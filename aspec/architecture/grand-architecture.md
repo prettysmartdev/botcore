@@ -1,0 +1,210 @@
+# botcore grand architecture
+
+## Purpose
+botcore is a small core that makes other people's agents durable. The core stays small and trustworthy; everything around it is an agent, a driver or an app that can be replaced without touching it. This document defines how the codebase is structured so that it stays that way: what lives in the server, what lives in the SDK, how each is layered, and which rules every change follows.
+
+[`design.md`](design.md) says what the system does and guarantees. This document says where the code for it lives and what that code may depend on. Vocabulary is in [`foundation.md`](../foundation.md).
+
+## Concept
+botcore has two sides that meet only at the Protobuf schema.
+
+- **The server** (`server/`) owns the truth. It stores turns, steps, events and refs, decides which runner owns a thread, checks every call and streams the log to readers. It is layered so that transport, behaviour, mechanics and storage never mix.
+- **The SDK** (`sdk/`, `ts/`, `rust/`) runs next to the user's code. It runs agents under a lease the server gave it, submits input, reads events and serves front ends. It knows nothing about the server beyond the schema.
+
+```
+┌────────────────────────── server · server/ ──────────────────────────┐
+│ L4  entry      cmd/botcore, server   main(), and the embedded library│
+│ L3  frontend   rpc, cli, submit      Connect, terminal, app's own tx │
+│ L2  command    command               operations, access, errors      │
+│ L1  engine     engine                turns, queue, trees, feeds,     │
+│                                      bus, outbox                     │
+│ L0  data       data                  values, stores, schema, config  │
+└───────────┬──────────────────────────────────────────────┬───────────┘
+            │ Protobuf · proto/                            │ Go · server/driver
+┌───────────┴────────── SDK ───────────────┐   ┌───────────┴───────────┐
+│ S3  adapters   acp, openresponses, bff   │   │ bridges/              │
+│ S2  parts      runtime, client           │   │ pgboss, dbos, river   │
+│ S1  wire       calls, retries, lease     │   └───────────────────────┘
+│ S0  core       ids, events, errors       │
+└───────────┬──────────────────────────────┘
+            │ public runtime interface
+     custom runtimes, ax/
+```
+
+## Tenets
+Every change upholds these.
+
+1. **Small core.** If a runner or an app can do it, botcore doesn't. The server contains no agent loop, model call, prompt, tool, sandbox control or login, and it never reads the value of a ref. It provides only what a runner cannot provide for itself: durable turns, ownership, the journal, the log, access checks and delivery to readers. Where a small core and a guarantee conflict, the guarantee wins: a check a runner could skip is not a check, so the server makes every one.
+2. **The schema is the only contract.** The server never imports the SDK and the SDK never imports the server. Embedding does not change that: the embedding program imports both and joins them in memory with the same messages. A behaviour the schema doesn't express does not exist for a runner or a client.
+3. **Layers depend downward.** A layer exposes its API only to the layers above it. When a lower layer needs something from a higher one (a place to send work, a reader to feed), it takes an interface that it defines and the higher layer implements. `make layers` enforces the tables in this document, and Go's `internal/` keeps other modules out of the server's layers.
+4. **Frontends translate; they never decide.** A frontend turns a request, a command line or a Go call into a command, and turns the result into a response. Validation, defaults, access, limits and error text live in Layer 2 and below, so the same input gets the same answer through every frontend.
+5. **The database is the truth.** Anything held anywhere else is a cache, and the feature must work after it is thrown away. Commit first, announce second. The only thing a reader sees before it is stored is early text, and it is labelled as such.
+6. **One owner, checked in every write.** Every write to a running thread checks epoch and owner in its own transaction. This is a property of the types, not of the caller's care: the one way to append an event, commit a step, save a ref or end a turn is a fenced transaction, and there is no other method that does it.
+7. **State the guarantee, don't fake it.** Runtimes declare capabilities, steps declare effects, and an outcome nobody knows is reported as unknown. No layer retries, trims, reorders or fills in something silently to make a result look better than it is.
+8. **Deny by default.** A call may do what its token and its grant both allow, and nothing else. Layer 2 checks this in one place, for every way in. A grant is only ever narrowed. A refusal is an error, never a shorter answer. See [`security.md`](security.md).
+9. **One behaviour, one suite.** Where one interface has several implementations, one suite runs against all of them: the store suite for Postgres and SQLite, the queue suite for every driver, the bridge suite for every bridge, and the conformance suite for every SDK. A behaviour that isn't in the suite isn't promised.
+10. **Typed objects over loose functions.** Build a value with everything it needs (`NewThing(…) (*Thing, error)`), then run it (`thing.Run(ctx, …)`). Checks happen in the constructor; side effects happen in `Run`. Dependencies are passed in: no package-level state, no registration in `init`, and no reading of the environment below the entry point. Whoever starts a goroutine also stops it, through the context it was given.
+11. **Errors are designed.** Every failure a caller can see is a typed error with a code from [`apis.md`](apis.md), a clear message and, where there is one, a fix. The code is the same in every SDK. Code reachable from a request, a runner or a driver never panics.
+12. **Fast to change, fast to release.** Blocking tests are quick and deterministic; load tests and long randomised runs go on a schedule. A release goes from decision to published, verified artifacts in under an hour.
+13. **Ask, don't guess.** When it is unclear where something belongs or a work item leaves a real choice open, ask the developer and record the answer here.
+
+## The execution model
+Each part of the model has one place that decides it. The behaviour itself is specified in [`design.md`](design.md) and [`genai/agents.md`](../genai/agents.md).
+
+- **Ownership.** The store decides who owns a thread: a claim is one statement that raises the epoch and sets owner and lease. Lease times come from the database's clock, never from an instance's or a runner's. The queue says where to look and the bus says when; neither can give a thread to anyone.
+- **The log.** Only the lease holder appends. A submit, cancel or answer writes to `turns` or `signals`. When botcore itself must end a turn that no runner holds, such as one past its attempt limit or a parked one that is cancelled, the engine claims the thread first and writes as its owner, through the same fenced transaction.
+- **The journal.** The server decides what a step does on a rerun: `BeginStep` returns the stored result, permission to run, or "outcome unknown", from the step's row and its declared effect. The SDK does as it is told. `Ask`, `Spawn`, `Join` and `Steer` are steps too, so replay has one mechanism and not five.
+- **Capabilities.** A runtime declares Replay, Steer and Park. The engine chooses the fallback where one is false. Neither the engine nor the SDK's runtime part ever branches on a runtime's name or kind.
+- **Refs.** The store commits refs with a step's events or after a pause, under the lease. The server checks a ref's size and who writes it, and nothing about its content.
+- **Trees.** A child is an ordinary thread. The tree rules (limits, scope inside the parent's, join, cancel, delete) live in one engine package. A transaction that touches several threads takes them from the store in one call, which locks the deepest first.
+- **Feeds.** A subscription is a selector and a cursor. The store reads the log in feed order; the engine merges early text by offset. A reader never receives an event straight from a runner or takes one from the bus as stored: a bus message is either early text or a reason to read the log.
+- **Bridges.** A bridge carries an app's jobs, so it is part of the I/O corner and not a queue driver. A job that arrives becomes the same submit command as any other input, under a grant the bridge was configured with. A job that leaves is written with the commit that causes it, in the app's queue where the driver can join the transaction, or else in `outbox`.
+- **Versions.** The server accepts the current and the previous protocol version. The difference between them is handled where messages are decoded and nowhere deeper. The runtime version is stored with the turn, and the claim honours it.
+
+## Server layers
+
+| Layer | Packages in `server/` | May import |
+|---|---|---|
+| Contract | `driver` | nothing of botcore's |
+| L0 data | `internal/data/…` | `driver` |
+| L1 engine | `internal/engine/…` | `driver`, L0 |
+| L2 command | `internal/command` | `driver`, L0, L1 |
+| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
+| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, L3 |
+
+`internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
+
+### The driver contract (`server/driver`)
+The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob` and `Job`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.
+
+### Layer 0: data (`server/internal/data`)
+Values, storage and configuration. No network besides the database, no goroutines of its own, no policy.
+
+- `model`: ids, `Scope`, `Selector`, `Grant`, `Cursor`, `Lease`, `Effect`, `Capabilities`, events, signals and refs, with their parsing, limits and pure rules, such as narrowing a grant or whether a scope lies under another.
+- `store`: the `Store` interface and everything that is one transaction: claim, renew, submit, signal, park, read a page, read a feed, sweep, delete.
+- Waking: an operation that makes a thread ready takes the `driver.Queue` and calls `Wake` with its own transaction, or after the commit where the driver can't join it.
+- `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. No row back is `lease lost`, and the whole transaction rolls back.
+- `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
+- `store/storetest`: the store suite.
+- `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables.
+- `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, and the one function that resolves them. It takes the environment as a value.
+
+### Layer 1: engine (`server/internal/engine`)
+Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.
+
+- `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
+- `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
+- `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. `queuetest` is the queue suite.
+- `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
+- `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the merge of stored and early text. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
+- `bus`: the `Bus` interface with `memory`, `poll`, `nats` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
+- `outbox`: delivers what could not join a commit, and retries until it is accepted, with the same ID each time.
+- `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.
+
+### Layer 2: command (`server/internal/command`)
+What botcore does, independent of how it was asked.
+
+- One type per operation in [`apis.md`](apis.md) and [`uxui/cli.md`](../uxui/cli.md) (`Submit`, `Answer`, `Subscribe`, `Work`, `CommitStep`, `Migrate`, `CreateToken` and so on), built with its input and the caller's `Identity`.
+- `Access`: turns a token and a grant into an `Identity` and checks an operation against it: the verb, the scope, the selector, and for a runner its runtimes and tenants. No operation can be built without an `Identity`, so none can forget the check. The CLI and an embedding program get an identity without a token, because they already hold the database; client calls are still checked against their grant.
+- `Error`: the error taxonomy. Each has a code, a message and a fix. The mapping from lower-layer errors is an exhaustive `switch`; what it doesn't know becomes an internal error, which is logged in full and shown without detail.
+- Limits: a thread's queue length and a tenant's running and waiting turns, checked in the transaction that would exceed them.
+- `Catalogue`: the single source of CLI commands, their flags (from `config`) and their help. The CLI projects from it.
+- `Bridges`: connects each configured `driver.Bridge` to the submit operation on the way in, and to the end of a step or a turn on the way out.
+
+### Layer 3: frontends
+Presentation and input only. Each holds no business strings, defaults or validation.
+
+- **RPC** (`server/internal/rpc`): the Connect handlers for `RuntimeService` and the client service, and the HTTP callback and stdio transports for runners, which carry the same messages. It is the only server package that imports the generated code. It decodes a message, reads the token and grant, runs the operation and encodes the result, for both supported protocol versions. It implements `RunnerConn` and `EventSink`.
+- **CLI** (`server/internal/cli`): builds `serve`, `migrate`, `token` and `generation raise` from the catalogue. Results go to stdout, logs and errors to stderr.
+- **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction. It runs the same submit operation, with the same grant, key, limits and errors, on the caller's `driver.Tx`. It needs no running instance in the app's process: the sweep finds the turn even if no wake arrives.
+
+### Layer 4: entry points
+Both do assembly and nothing else.
+
+- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export, and runs the CLI. It gives the CLI's `serve` the RPC frontend to listen with.
+- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration and the drivers as options and returns an `http.Handler` and a `Run(ctx)`. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. Below the transport, an embedded instance and a served one are the same code.
+
+Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
+
+## SDK layers
+The SDK has the same layers in every language. The implementations share no code. They share the schema, these rules and the conformance suite.
+
+| Layer | Go, in `sdk/` | TypeScript, in `@botcore/sdk` | May import |
+|---|---|---|---|
+| S0 core | `core` | internal, types re-exported by each part | nothing of botcore's |
+| S1 wire | `internal/wire` | internal | S0, generated code |
+| S2 parts | `runtime`, `client` | `/runtime`, `/client` | S0, S1, never each other |
+| S3 adapters | `acp`, `openresponses`, `bff` | `/acp`, `/openresponses`, `/bff` | S0 and the public API of one part |
+| Browser | | `/browser` | S0 |
+
+The Rust crate has the same parts as modules, under the same rules.
+
+- **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
+- **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat.
+- **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
+- **Client**: create, submit, answer, cancel, delete, read a page and subscribe.
+- **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
+- **Browser**: event types and the SSE reader. It has no service token and no way to take one. Every other package throws on import in a browser build.
+
+A change to the SDK is finished when it exists in every language and the conformance suite covers it.
+
+## Beside the two sides
+- `proto/`: the schema, and the Go code generated from it as a module of its own, so the server and the Go SDK can share it without depending on each other. TypeScript and Rust generate into their own packages.
+- `bridges/<name>`: one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's. It reads the app's schema version at start, refuses one it doesn't know, and never migrates. `server/driver/bridgetest` is the bridge suite they all run.
+- `ax/`: the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
+- `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built.
+
+## Enforcing the structure
+- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. CI runs it with the linters.
+- Tests follow the same tables. The one exception is a shared suite (`storetest`, `queuetest`, `bridgetest`), which only tests may import.
+- Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
+- A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite. It keeps the contract honest while there is one built-in driver.
+
+## Where things go
+
+| Thing | Place |
+|---|---|
+| Agent loop, prompt, tool, model provider, sandbox | the user's runner |
+| A new kind of agent | an adapter in each SDK, or a module like `ax/`, on the public runtime interface |
+| Operation on the API | `proto/`, an operation in `command`, a handler in `rpc`, every SDK, the conformance suite, [`apis.md`](apis.md) |
+| Error a caller can see | a code in `proto/`, an `Error` in `command`, every SDK, [`apis.md`](apis.md) |
+| Table or column | `schema`, both stores, the store suite, [`design.md`](design.md) |
+| Write by a runner | a method on `store.Fenced` |
+| SQL | `store/postgres` and `store/sqlite` |
+| Setting | `config`, and [`operations.md`](../devops/operations.md) |
+| CLI command | `Catalogue` and an operation in `command`; rendering in `cli` |
+| Access rule or limit | `command`, with its pure part in `model` |
+| Queue driver or bridge to another system | a module that implements `server/driver` |
+| Message bus | `engine/bus` |
+| Work or an event that must reach a connected process | an interface in the engine, implemented in `rpc` |
+| Browser format | `bff` in each SDK |
+
+## Layout
+
+```
+botcore/
+├── README.md, LICENSE, Makefile
+├── aspec/
+├── proto/                      # the schema, and the Go module generated from it
+├── server/                     # Go module
+│   ├── (root package)          # L4: the embedded library
+│   ├── cmd/botcore/            # L4: the binary
+│   ├── submit/                 # L3: submit in the app's own transaction
+│   ├── driver/                 # the contract for queue drivers and bridges
+│   │   └── bridgetest/
+│   └── internal/
+│       ├── rpc/  cli/          # L3
+│       ├── command/            # L2
+│       ├── engine/             # L1: turn/ dispatch/ queue/ tree/ feed/ bus/ outbox/
+│       └── data/               # L0: model/ store/ schema/ config/
+├── sdk/                        # Go module
+│   ├── core/  internal/wire/
+│   ├── runtime/  client/
+│   └── acp/  openresponses/  bff/
+├── ts/                         # npm package @botcore/sdk
+├── rust/                       # Rust crate
+├── bridges/                    # Go modules: pgboss/ dbos/ river/
+├── ax/                         # Go module: the runtime and its in-sandbox server
+├── conformance/                # drives each SDK as a separate process
+└── .github/workflows/
+```
