@@ -1,23 +1,32 @@
 # Continuous Integration and Deployment
 
-Platform: [github | gitlab]
+Platform: GitHub Actions
 
 ## Pipelines:
 
 Build:
-- guidance
+- Build every Go module, the npm package and the Rust crate.
+- Regenerate code from `proto/` and fail if the result differs from what is committed.
 
 Test:
-- guidance
+- Lint: `go vet`, TypeScript in strict mode, `buf lint`.
+- `buf breaking` against the default branch.
+- The store suite on Postgres and on SQLite.
+- The conformance suite against each SDK. It runs the SDK as a separate process, kills it at chosen points and compares what botcore stored.
+- Each bridge in both directions against the real library, for every version it supports.
+- Failure tests: runners killed at random, the bus killed during live turns, and every wake deleted.
+- On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile.
 
 Releases:
-- guidance
+- Tagged from the default branch once every pipeline passes.
 
 Versioning:
-- guidance
+- Semantic versions for the server, each SDK and each bridge.
+- The protocol version is separate. The server supports the current and the previous one.
 
 Publishing:
-- guidance
+- Server: binaries and a container image.
+- SDKs: Go modules, the npm package `@botcore/sdk` and a Rust crate.
 
 Deployment:
-- guidance
+- None from this repository. Users deploy their own.

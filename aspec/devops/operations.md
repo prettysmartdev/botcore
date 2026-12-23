@@ -2,21 +2,47 @@
 
 ## Installing and running
 Installation:
-- guidance
+- The `botcore` binary, the container image, or the Go server module embedded in a program.
 
 Setup and run:
-- guidance
+- Run `botcore migrate`, then `botcore serve`.
+- Create a token for each service and runner. See [`uxui/setup.md`](../uxui/setup.md).
 
 Environment variables:
-- guidance
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `BOTCORE_DATABASE_URL` | Server | Postgres URL or SQLite file |
+| `BOTCORE_BUS` | Server | `memory`, `poll`, `postgres`, or a NATS URL |
+| `BOTCORE_LISTEN` | Server | Address to listen on |
+| `BOTCORE_URL` | Runners, clients | Where botcore is |
+| `BOTCORE_TOKEN` | Runners, clients | Service token |
 
 Secrets:
-- guidance
+- The database URL and service tokens come from the environment or a secret manager, never from the repository.
+- Model keys belong to runners. botcore never sees them.
 
 ## Ongoing operations
 
 Version upgrades/downgrades:
-- guidance
+- Upgrade botcore first, then the runners.
+- A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
 Database migrations:
-- guidance
+- `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know.
+- botcore migrates only its own tables, never those of an app behind a bridge.
+
+Backup and restore:
+- The database is the only thing to back up.
+- After restoring a logical dump into a new cluster, or a failover that lost commits, raise the store generation. Readers then reload their threads instead of trusting old cursors.
+
+Retention:
+- Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
+
+Monitoring:
+- One OpenTelemetry trace per turn, with a span per step and links to child turns.
+- Numbers that show trouble first:
+  - Age of the oldest ready turn, per tenant
+  - Leases taken over, and writes refused by the epoch check
+  - Steps ending in "outcome unknown"
+  - Age of the oldest open Postgres transaction

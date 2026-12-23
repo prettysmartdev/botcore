@@ -1,18 +1,25 @@
 # Local Development
 
-Development: [local | docker | remote | other]
-Build tools: [make | npm | uv | other]
+Development: local, with Postgres and NATS in containers
+Build tools: make, go, npm, cargo, buf
 
 ## Workflows:
 
 Developer Loop:
-- directions
+- `make generate` after a change in `proto/`.
+- `make build` builds everything.
+- `make dev` runs botcore on SQLite with the memory bus and an example runner. It needs no containers.
 
 Local testing:
-- directions
+- `make test` runs unit tests and the store suite on SQLite.
+- `make test-all` starts Postgres and NATS, then adds the Postgres store suite, the conformance suite and the failure tests.
+- Tests use scripted model endpoints and a small test agent for ACP. They need no API keys.
+- Test storage behaviour against real databases, not mocks.
 
 Version control:
-- directions
+- Work on a branch and merge through a pull request with passing checks.
+- Keep a schema change and its generated code in the same commit.
 
 Documentation:
-- directions
+- `aspec/` is the specification. A change in behaviour updates it in the same pull request.
+- Public Go, TypeScript and Rust APIs have doc comments.

@@ -1,48 +1,122 @@
 # Project Foundation
 
-Name: projectname
-Type: [agent | saas | cli | microservice | datapipeline]
-Purpose: purpose
+Name: botcore
+Type: agent runtime (a service, plus an SDK)
+Purpose: run persistent agents whose threads survive crashes, restarts and moves between hosts, with one database as the only source of truth.
+
+botcore queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. It does not contain agents, call models or manage sandboxes. Those belong to the runners that connect to it.
+
+What sets it apart:
+- Custom, ACP, Open Responses and Google AX agents behind one contract, each with stated guarantees.
+- Subscriptions that follow a whole tenant tier or a tree of threads as one resumable stream.
+- Opaque refs that commit with the event log, so any sandbox or snapshot system can plug in.
+- Runners in different languages on the same botcore, kept equal by a shared conformance suite.
+
+# Vocabulary
+
+| Term | Meaning |
+|---|---|
+| Thread | One conversation with one agent, identified by a UUID. Runs one turn at a time. |
+| Turn | One unit of work sent to a thread. A row in the queue until a runner finishes it. |
+| Step | One model or tool call in a turn, with a stable key and a declared effect. |
+| Event | One entry in a thread's append-only log, numbered without gaps. |
+| Runner | A user's process that runs agent code through the SDK. |
+| Runtime | The code in a runner that knows how to run one kind of agent. |
+| Instance | The live agent for one thread inside a runner. Warm between turns, or closed and rebuilt. |
+| Lease, epoch | A runner's ownership of a thread, and the number that rises with each new owner. |
+| Ref | An opaque key and value on a thread, written by the runtime to restore an instance. |
+| Bot | A small versioned row: name, runtime and default refs. |
+| Scope | A thread's ordered path of tenancy tiers. The first tier is the tenant. |
+| Grant | A scope to stay within, plus the verbs `read`, `write` and `decide`. |
+| Signal | A message to a thread's owner: cancel, steer, an answer, or a child finishing. |
+| Bus | A hint channel for wake-ups and early text. It holds nothing that must be kept. |
 
 # Technical Foundation
 
 ## Languages and Frameworks
 
-### [Agent | Frontend | CLI]
-Language: lang
-Frameworks: frameworks
+### Server
+Language: Go
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, NATS client, OpenTelemetry
 Guidance:
-- guide
+- The server is its own Go module, so SDK users don't inherit its database and NATS drivers.
+- It keeps no state of its own between calls. Any instance can answer any call.
+- A Go program can embed it as a library. The runtime then talks to it in memory with the same messages, which gives a single binary with SQLite.
 
-### [Backend | Microservice | Pipeline]
-Language: lang
-Frameworks: frameworks
+### SDK
+Languages: Go, TypeScript, Rust
+Frameworks: Connect in each language
 Guidance:
-- guide
+- One SDK with three parts: runtime, client and BFF. Each part is a separate package.
+- The implementations share no code. They share the Protobuf schema and the conformance suite.
+- The ready-made runtimes use only the public runtime interface, so a custom runtime can do anything they can.
+- Third-party protocol libraries, such as an ACP SDK, stay behind the package that uses them.
+
+# Repository layout
+
+| Path | Holds |
+|---|---|
+| `proto/` | The Protobuf schema, the one contract between server and SDKs |
+| `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
+| `sdk/` | Go module: `core`, `runtime`, `acp`, `openresponses`, `client`, `bff` |
+| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
+| `rust/` | The Rust SDK |
+| `bridges/` | One Go module each for `pgboss`, `dbos` and `river` |
+| `ax/` | The Google AX runtime and its in-sandbox server |
+| `conformance/` | The suite that drives each SDK as a separate process |
 
 # Best Practices
-- Organize code in small, simple, modular components
-- Each component should contain unit tests that validate its behaviour in terms of inputs and outputs
-- The overall codebase should contain integration tests that validate the interation between components that are used together
-- practice
+- If it isn't in the database, it is a cache. Every feature must work after all caches are thrown away.
+- Commit first, announce second. A reader never sees an event that isn't stored, except early text, which is labelled as such.
+- Every write by a runner checks epoch and owner in the same transaction.
+- Organize code in small, simple, modular components.
+- Each component has unit tests for its inputs and outputs.
+- Components used together have integration tests against real databases, not mocks.
+- Every storage behaviour is covered by one suite that runs on Postgres and SQLite.
+- Every SDK behaviour is covered by the conformance suite, so languages can't drift.
 
 # Personas
 
 ### Persona 1:
-Name: name
-Purpose: purpose
+Name: Agent developer
+Purpose: builds agents and runs them in runners
 Use-cases:
-- usecase
+- Wrap an existing ACP agent or an Open Responses endpoint, or write a custom runtime
+- Save refs that restore a sandbox, snapshot or bundle
+- Spawn child threads and join their results
 RBAC:
-- allowed
-- disallowed
-
+- allowed: run the runtimes and tenants named in the runner token, and read the threads it runs, including refs
+- disallowed: any thread outside that token, and direct database access
 
 ### Persona 2:
-Name: name
-Purpose: purpose
+Name: Application developer
+Purpose: connects apps and front ends to agents
 Use-cases:
-- usecase
+- Submit turns from any service, inside the app's own transaction where the database is shared
+- Follow a thread, a tree or a tier, and resume from a cursor
+- Turn the app's login into a grant and stream events to a browser
+- Connect an app that already uses pg-boss, DBOS or River
 RBAC:
-- allowed
-- disallowed
+- allowed: what the service token and grant permit
+- disallowed: reading refs, or widening a grant
+
+### Persona 3:
+Name: Operator
+Purpose: runs botcore and its database
+Use-cases:
+- Deploy, upgrade, migrate and back up
+- Issue tokens and set limits
+- Watch queue age, takeovers and unknown outcomes
+RBAC:
+- allowed: administration, including reading refs
+- disallowed: nothing within the deployment
+
+### Persona 4:
+Name: End user
+Purpose: talks to agents through an app
+Use-cases:
+- Send input, watch the reply, steer or cancel it
+- Approve or refuse an action the agent asks about
+RBAC:
+- allowed: the verbs in the grant that the app's backend builds
+- disallowed: talking to botcore directly
