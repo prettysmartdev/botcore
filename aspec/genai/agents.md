@@ -1,22 +1,105 @@
 # Agents
 
-## Agent 1:
-Name: name
-Purpose: purpose
-Model: [claude | gpt | other]
-Provider: [anthropic | openai | ollama | other]
-Description:
-- description
-Guidance:
-- guidance
+botcore ships no agents, prompts or tools, and never calls a model. Those belong to the user's runners. This file specifies the runtimes that connect agents to botcore. Model and provider are the runner's choice in every case.
 
+## The runtime contract
 
-## Agent 1:
-Name: name
-Purpose: purpose
-Model: [claude | gpt | other]
-Provider: [anthropic | openai | ollama | other]
+```go
+type Runtime interface {
+  Name() string
+  Capabilities() Capabilities
+  // Open creates the instance, or restores it from th.Refs.
+  Open(ctx context.Context, th Thread) (Session, error)
+}
+
+type Session interface {
+  RunTurn(ctx context.Context, t Turn) error
+  Close() error
+}
+
+// Optional. Called on idle and on shutdown; the refs commit under the lease.
+type Pauser interface {
+  Pause(ctx context.Context) (refs map[string]string, err error)
+}
+
+type Thread struct {
+  ID      core.ThreadID
+  Refs    map[string]Ref // the bot's refs, overlaid with the thread's
+  LastSeq int64          // where the log ends now
+  Epoch   int64          // rises with each owner; for sandboxes
+}
+
+// Turn is all a runtime can touch. Every call carries the lease.
+type Turn interface {
+  Input() []core.Message
+  History(ctx context.Context, after int64) iter.Seq2[core.Event, error]
+  Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
+  Ask(ctx context.Context, key string, q Question) (Answer, error)
+  Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
+  Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error)
+  Steer(ctx context.Context, key string) ([]core.Message, error)
+}
+```
+
+- An optional `Deleter` is told when a thread is deleted, so the runtime can clean up what it owns.
+- If `Open` can't restore from a ref, it returns an error and the turn fails with it.
+- The TypeScript and Rust SDKs offer the same contract in their own style.
+
+| Capability | If false | Custom | Open Responses | ACP | AX |
+|---|---|---|---|---|---|
+| Replay | A turn that loses its runner fails | Declared | Yes | No | No |
+| Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
+| Park | A question holds the runner, up to a limit | Declared | Yes | No | No |
+
+## Runtime 1:
+Name: Custom
+Purpose: run any agent loop written in an SDK language
 Description:
-- description
+- A function that takes a turn, or a full `Runtime` where instances need opening and pausing.
 Guidance:
-- guidance
+- Give each step a stable key and the strictest effect that is true.
+- Declare Replay only if a rerun asks for the same steps.
+- To use another engine's steps, such as DBOS workflows, use the turn's ID as the workflow's ID and record the outcome in botcore.
+
+## Runtime 2:
+Name: Open Responses
+Purpose: run any model behind an Open Responses endpoint
+Description:
+- The SDK runs the loop. Each model call is a `pure` step and each tool call is a step with the tool's declared effect.
+- It sends `store: false` and resends the raw items from the log each time, including encrypted reasoning, so it can always be rebuilt.
+Guidance:
+- A tool can require approval before it runs. The SDK adds the question, because the protocol has none.
+- Tools that the provider runs on its side can't be journaled.
+- Provider extensions pass through as `x.*` events.
+
+## Runtime 3:
+Name: ACP
+Purpose: run any agent that speaks the Agent Client Protocol over stdio
+Description:
+- The agent runs its own tools and keeps its own session. botcore reports its tool calls and passes on its text, thinking, plans and usage.
+- `session/request_permission` becomes a question. A cancel answers pending questions as cancelled.
+Guidance:
+- The promise is "the next turn works", not "this turn survives". An interrupted prompt is never repeated.
+- To restore, try the agent's own resume, then its load, then a new session seeded with the transcript from the log.
+- Child results arrive as a new turn, because the agent can't park.
+- The protocol library stays inside this package, so a new ACP version touches nothing else.
+
+## Runtime 4:
+Name: Google AX
+Purpose: run each agent in a sandbox on Kubernetes through Google's Agent Executor
+Description:
+- One thread is one AX task. The runner stays outside the sandbox, holds the lease and talks to a small server inside it.
+
+| botcore | AX |
+|---|---|
+| Open, no ref yet | Create the task, resume it, keep its name and atespace as a ref |
+| Open, with a ref | Resume the task |
+| Run a turn | A request through AX's router to the server in the sandbox |
+| Pause | Suspend the task, then commit the ref |
+| Thread deleted | Delete the task |
+
+Guidance:
+- The server in the sandbox refuses a runner with an older epoch, and keeps its output until botcore has stored it.
+- Files survive a pause and memory doesn't. The agent loads its session from files or from the event log.
+- After a sandbox dies, the files are older than the log. The ref's position shows by how much, and the adapter tells the agent.
+- botcore's database stays the only history. AX's `sessionId` is only a label.

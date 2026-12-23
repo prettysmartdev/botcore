@@ -1,45 +1,252 @@
 # Project Architecture
 
-Pattern: [monolith | microservices | pipeline]
+Pattern: stateless service in front of one database, with agent execution in external runners
 
 ## Design Principles
 
-### Principle 1
+### Principle 1: The database is the source of truth
 Description:
-- description
+- Threads, turns, steps, signals, events, refs and bots live in the database. The bus, warm instances and connected readers can all be thrown away and rebuilt.
 Reasoning:
-- reasoning
+- One thing to back up and reason about.
+- The same code reads a live thread and a year-old one, so recovery is the normal read path and is exercised all day.
 
-### Principle 2
+### Principle 2: One owner per thread, checked in every write
 Description:
-- description
+- A runner holds a lease on a thread, not on a turn. Each claim raises the thread's epoch, and every write checks epoch and owner in its own transaction.
 Reasoning:
-- reasoning
+- A lease timer alone can't stop a stalled runner from writing after a takeover. The epoch check can.
+
+### Principle 3: Adaptable at three corners
+Description:
+- Storage, agent runtime and I/O are interfaces. The core around them is fixed.
+Reasoning:
+- Users keep their database, their agents and their existing apps.
+
+### Principle 4: Refs are opaque
+Description:
+- botcore stores refs and hands them back. It never reads a value, checks that its target exists or cleans it up.
+Reasoning:
+- An S3 key, a disk snapshot and a sandbox name all fit without a change to botcore.
+
+### Principle 5: State the guarantee, don't fake it
+Description:
+- Runtimes declare what they can do, steps declare their effect, and an unknown outcome is reported as unknown.
+Reasoning:
+- If a process died after a payment call and before the commit, only the payment system knows what happened.
 
 ## High-level Architecture:
 ```mermaid
 graph TD
-    subgraph "Cloud Services"
-        A[API Gateway] --> B(Lambda Function)
-        B --> C[Database]
+    subgraph IO["I/O corner"]
+        Apps[Apps and services] --> Client[SDK client]
+        Browser --> BFF[Your BFF with the SDK's bff part]
+        BFF --> Client
+        Jobs[Apps on pg-boss, DBOS or River] <--> Bridges
+        Bus[Message bus]
     end
-
-    User --> A
-    C -.-> D{Monitoring}
+    subgraph RT["Agent runtime corner"]
+        Runners["Your runners: custom, ACP, Open Responses, AX"] --> Tools[Tools, sandboxes, files]
+    end
+    Client <-->|turns, events| Core["botcore instances, stateless"]
+    Bridges <--> Core
+    Runners <-->|dial in, work under a lease| Core
+    Core <-->|wake, early text| Bus
+    Core <-->|every read and write| Store
+    subgraph ST["Storage corner"]
+        Queue[Turn queue] --- Store[("Postgres or SQLite")]
+    end
 ```
 
 ## Major Components
 
 ### Component 1:
-Name: name
-Purpose: purpose
+Name: Store
+Purpose: hold all state and enforce ownership
 Description and Scope:
-- description
-- scope
+- One interface with Postgres and SQLite implementations, checked by one test suite.
+
+| Table | Holds |
+|---|---|
+| `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease |
+| `turns` | The queue: input, status, attempts, key against double submits |
+| `steps` | Each turn's journal: key, effect, result |
+| `signals` | Cancel, steer, answers, a child finishing |
+| `events` | The log, numbered per thread |
+| `refs`, `bots` | Opaque refs and shared definitions |
+| `outbox` | Jobs to send after the commit, for anything that can't join it |
+
+- **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
+- **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
+- **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+- **Lock order.** A transaction that touches several threads locks the deepest thread first.
+- **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
+
+| | Postgres | SQLite |
+|---|---|---|
+| Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
+| Hosts | Many | One |
+| Used for | Anything shared | Local work, tests, single-binary apps |
 
 ### Component 2:
-Name: name
-Purpose: purpose
+Name: Turn queue
+Purpose: say which thread to look at next
 Description and Scope:
-- description
-- scope
+- The queue never decides who runs a thread. The store's lease does.
+
+```go
+type Queue interface {
+  // Wake records that a thread may have work at or after w.At,
+  // in the store's transaction where the driver can join it.
+  Wake(ctx context.Context, tx Tx, w Wake) error
+  // Run calls next on at most n goroutines until ctx ends.
+  // On an error, it delivers the wake again.
+  Run(ctx context.Context, n int, next Next) error
+  Info() QueueInfo // name, whether it shares the tx, whether it can delay
+}
+```
+
+- The built-in driver claims from the store and takes a few threads per tenant, so a busy tenant can't starve the others.
+- Any other driver may lose or repeat a wake. A sweep over ready threads finds missed work, and a late wake finds nothing to do.
+- The store provides one running turn per thread, turn order, completion, cancel and delays. No driver has to.
+
+### Component 3:
+Name: Turn engine
+Purpose: run a turn exactly as far as its runtime allows, through any crash
+Description and Scope:
+- **Claim:** raises the epoch and counts the attempt. Past the attempt limit the turn is marked failed and the thread moves on.
+- **Run:** the runner gets the turn, its journal and the refs. Each step commits its result, events and refs in one checked transaction.
+- **Stay warm:** the runner keeps the lease between turns, and the next turn goes to it. A full runner gives idle threads back.
+- **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result.
+- **Self-stop:** a runner that can't renew in time stops its own work. The epoch check covers the case where it doesn't.
+
+| Effect | On a rerun | Used for |
+|---|---|---|
+| `pure` | Repeated | Model calls, reads |
+| `idempotent` | Repeated with the same key | APIs that take an idempotency key |
+| `once` | Not repeated. Returns "outcome unknown". | Payments, emails |
+
+- **Input during a turn** is queued (the default), steers the running turn before its next model call, or interrupts it.
+- **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb.
+- **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
+
+### Component 4:
+Name: Runtimes
+Purpose: run agents inside runners
+Description and Scope:
+- Runners dial in over one server stream and make unary calls for everything else, so any instance can answer. Cancel arrives on the stream, or with the next heartbeat.
+- Runners that can't hold a connection use an HTTP callback or stdio transport with the same messages.
+- Custom, ACP, Open Responses and Google AX runtimes all implement the interface in [`genai/agents.md`](../genai/agents.md).
+- **Open** creates an instance or restores it from refs. **Pause** runs on idle and on shutdown, and returns refs to commit. A crash skips Pause, so the refs from the last commit stand.
+- A crashed or parked turn resumes only on the runtime version that started it.
+
+### Component 5:
+Name: Refs and bots
+Purpose: restore an instance anywhere
+Description and Scope:
+- A ref is accepted only from the lease holder, with a step or after a pause, and commits with that step's events.
+- A value is at most 4 KB. Each ref carries the log position it was committed at, so a runtime can restore a snapshot and then read the events after it.
+- A runtime writes a new object and then the ref. It never overwrites the object a ref points to.
+- When a thread is deleted, the runtime is told, with the last refs.
+- A bot holds a name, a runtime and default refs, and nothing else. A thread keeps the bot version it started with, and its own refs win over the bot's.
+
+### Component 6:
+Name: Threads in trees
+Purpose: let agents delegate
+Description and Scope:
+- A child is an ordinary thread with a parent and a root. It has its own queue, log, lease and refs, and can run on any runner.
+- `Spawn` takes a key, so a replayed parent finds the same children. `Join` parks the parent, which frees its slot until the children end.
+- A parent that can't park gets child results as a new turn.
+- A failed child gives the parent a result with an error. The parent decides what to do.
+- When a parent ends early, its children are cancelled unless they are detached.
+- Cancelling a tree stops running work and keeps the logs. Deleting a parent is refused while children exist, unless the whole tree is deleted.
+- A child's scope is the parent's or deeper, never outside it. It gets only the refs its parent passes, plus the bot's.
+- Default limits: 4 levels, 64 children per parent, 256 threads per tree. All are configurable.
+
+### Component 7:
+Name: Subscriptions
+Purpose: deliver output to any number of readers
+Description and Scope:
+
+| Selector | Gives |
+|---|---|
+| `Thread(id)` | One thread |
+| `Tree(root)` | A thread and everything spawned below it |
+| `Under("acme", "eng")` | Every thread at or below that tier |
+| `Label("project", "p7")` | Threads with that label |
+| `AnyOf(...)` | A mix, as one stream |
+
+- Selectors are rules, not lists. A thread created later is included at once.
+- Order within a thread always holds. Across threads it is roughly by time.
+- Nothing stored is lost. After a restart an event can repeat, and its id makes it easy to drop.
+- A slow reader loses only its early text, and catches up from the log.
+- **Text takes two paths.** Small batches go to live readers over the bus at once, and the text so far is committed at least once a second. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
+- Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events.
+
+### Component 8:
+Name: Message bus
+Purpose: wake instances and carry early text
+Description and Scope:
+
+| Bus | Used for |
+|---|---|
+| Memory | One process |
+| Polling, no bus | Any number of instances. Text arrives in chunks of about a second. |
+| NATS core | Low delay across instances. Subjects are `bc.ev.<root>.<thread>.<tiers>`. |
+| Postgres `NOTIFY` | Low delay with nothing extra to run, at modest load |
+
+- Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
+- Reconnecting readers are spread out in time, and catch-up reads are limited, so an outage doesn't flood the database.
+
+### Component 9:
+Name: Bridges
+Purpose: connect apps that already use pg-boss, DBOS or River
+Description and Scope:
+- Bridges sit at the I/O corner because an app's job carries a payload. The turn queue only carries wakes.
+
+```go
+type Bridge interface {
+  // Receive opens a store transaction for each job and calls fn in it.
+  // If fn fails, the same job comes again with the same ID.
+  Receive(ctx context.Context, queue string, fn OnJob) error
+  // Send queues a job for the app's workers, in the store's transaction
+  // where the driver can join it, or from the outbox after the commit.
+  Send(ctx context.Context, tx Tx, queue string, j Job) error
+}
+```
+
+- **App to botcore:** a job becomes a turn, with the job's ID as the turn's key. A repeated delivery changes nothing.
+- **botcore to app:** a step or a finished turn queues a job in the same commit as its events.
+- A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
+- A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
+
+| | pg-boss | DBOS | River |
+|---|---|---|---|
+| Go side | botcore's own SQL adapter | DBOS Go library | River Go library |
+| Taking a job shares the transaction | Yes | No. The turn's key covers it. | Yes |
+| Sending a job shares the transaction | Yes | Yes | Yes |
+
+- Sharing a transaction needs the app's tables and the store in the same Postgres database. Otherwise the key and the outbox do the job.
+- A DBOS workflow in a bridge only stores the turn. botcore's journal is in charge of the turn.
+
+### Component 10:
+Name: BFF helpers
+Purpose: serve front ends safely
+Description and Scope:
+- Turns the app's login into a grant, takes input, and sends events over server-sent events. The cursor is the SSE event id, so a browser that reconnects carries on where it stopped.
+- Encodes events in the native format, which keeps everything including thread trees, or as AG-UI for existing chat components.
+
+## What each failure costs
+
+| What dies | What is lost |
+|---|---|
+| The bus | Nothing. Live text arrives up to a second late. |
+| A botcore instance | Nothing. Runners and readers reconnect to another. |
+| A reader or BFF | Nothing. It resumes from its cursor. |
+| A runner, replayable runtime | Up to a second of text. The current model call runs again and is paid for again. |
+| A runner, ACP | Up to a second of text, and the turn. The next turn starts from refs or the transcript. |
+| Postgres primary, synchronous standby | Nothing that was confirmed |
+| Postgres primary, asynchronous standby | The last commits. A forgotten `once` step can then run again. |
+| The SQLite host | About a second, with Litestream |
+| Files behind refs | Outside botcore |
+| The whole database, for a while | No confirmed data, but everything stops until it returns |
