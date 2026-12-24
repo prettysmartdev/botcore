@@ -1,6 +1,7 @@
 // Package command is what botcore does, independent of how it was asked.
-// Every operation takes an Identity, which only Access hands out, so none
-// can forget the check. Validation, defaults, limits and error text live
+// Every operation takes an Identity, which only Access hands out. The compiler
+// doesn't see whether it is checked: operations_test.go does, for every
+// operation that there is. Validation, defaults, limits and error text live
 // here and below, so the same input gets the same answer through every
 // frontend.
 package command
