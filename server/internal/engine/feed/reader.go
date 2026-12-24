@@ -70,6 +70,7 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 	if err != nil {
 		return err
 	}
+	sink = &discreet{Sink: sink, own: at.At}
 	if known {
 		err = sink.Checkpoint(at, false)
 	} else {
@@ -100,8 +101,33 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 	}
 }
 
+// discreet keeps the ids of other threads out of a reader's cursors. A place in
+// the feed can be that of an event which the reader doesn't get, and on Postgres
+// that names the event's thread. A checkpoint then goes back to the beginning of
+// that transaction, but not behind what the reader has.
+type discreet struct {
+	Sink
+	own model.Position // of the last event sent, or where the reader began
+}
+
+func (d *discreet) Event(e model.Event, c model.Cursor) error {
+	d.own = c.At
+	return d.Sink.Event(e, c)
+}
+
+func (d *discreet) Checkpoint(c model.Cursor, live bool) error {
+	if c.At.Thread != "" && c.At != d.own {
+		c.At = model.Position{N: c.At.N}
+		if c.At.Before(d.own) {
+			c.At = d.own
+		}
+	}
+	return d.Sink.Checkpoint(c, live)
+}
+
 // checkThreads makes sure that the threads a selector names are there, and
-// that its trees are named by their roots.
+// that its trees are named by their roots. It doesn't say which root a thread
+// has, because that one can be outside of the caller's grant.
 func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
 	ids := sel.Threads()
 	if len(ids) == 0 {
@@ -126,7 +152,7 @@ func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
 		}
 		if p.Tree != "" && root != p.Tree {
 			return &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
-				Fix: "follow the tree of its root, " + root}
+				Fix: "follow the tree of its root, or the thread alone"}
 		}
 	}
 	return nil

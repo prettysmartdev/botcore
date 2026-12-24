@@ -524,7 +524,11 @@ func TestTreeNeedsItsRoot(t *testing.T) {
 	r.db.Exec(t, `UPDATE threads SET root_id = $1, parent_id = $1, spawn_key = 'k', depth = 2 WHERE id = $2`, root, child)
 	err := r.feed.Follow(t.Context(), model.Selector{Tree: child}, feed.Start{}, newSink())
 	var fix *model.FixError
-	if !errors.Is(err, model.ErrInvalid) || !errors.As(err, &fix) || !strings.Contains(fix.Fix, root) {
-		t.Fatalf("got %v; want an error that names the root", err)
+	if !errors.Is(err, model.ErrInvalid) || !errors.As(err, &fix) || !strings.Contains(fix.Fix, "root") {
+		t.Fatalf("got %v; want an error that says to name the root", err)
+	}
+	// The root can be outside of what the caller may read.
+	if strings.Contains(err.Error()+fix.Fix, root) {
+		t.Errorf("%v (%s) tells the id of the root", err, fix.Fix)
 	}
 }
