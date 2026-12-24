@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. The bridges to pg-boss, DBOS and River are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, over a message bus in memory, in Postgres or by polling, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. A conformance suite holds both SDKs to the same behaviour. What isn't there yet: the SDK for Rust, Google AX, the bridges to pg-boss, DBOS and River, AG-UI, selecting threads by label, OpenTelemetry, and input that interrupts a turn. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version.
 
 ## How it works
 
@@ -19,12 +19,12 @@ The database is the source of truth. The message bus, warm agent instances and c
 | Corner | Options |
 |---|---|
 | Storage | Postgres or SQLite, with a built-in turn queue behind a queue interface |
-| Agent runtime | Custom, Agent Client Protocol (ACP), Open Responses, Google AX |
-| I/O | Client and front-end SDK, a choice of message bus, bridges to pg-boss, DBOS and River |
+| Agent runtime | Custom, Agent Client Protocol (ACP), Open Responses. Planned: Google AX |
+| I/O | Client and front-end SDK, a choice of message bus. Planned: bridges to pg-boss, DBOS and River |
 
 ## One SDK
 
-The SDK has the same three parts in Go, TypeScript and Rust:
+The SDK has the same three parts in Go and TypeScript, and Rust is planned:
 
 | Part | Does |
 |---|---|
