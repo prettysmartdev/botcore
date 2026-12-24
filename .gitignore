@@ -33,3 +33,5 @@ go.work.sum
 
 # Built by `make build`
 bin/
+# Built by `go build` in tools/layers
+/tools/layers/layers
