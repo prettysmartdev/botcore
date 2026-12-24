@@ -2,6 +2,17 @@ import type { Client, Selector, Update } from "../client/index.js";
 import { endFrame, frame, heartbeat } from "./format.js";
 import type { Problem } from "./format.js";
 
+/**
+ * How much longer than the stream's age the connection to a browser that takes nothing can last,
+ * in milliseconds. The BFF for Go has the same.
+ */
+const writeLimit = 15_000;
+
+const limits = new WeakMap<Response, number>();
+
+/** How long the answer may take to send, in milliseconds. Only a stream has a limit. */
+export const sendingLimit = (response: Response): number | undefined => limits.get(response);
+
 interface Options {
   cursor: string;
   start: "now" | "beginning";
@@ -70,11 +81,13 @@ export async function eventStream(client: Client, selector: Selector, o: Options
     },
     cancel: done,
   });
-  return new Response(body, {
+  const response = new Response(body, {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-store",
       "X-Accel-Buffering": "no", // nginx would hold the events back
     },
   });
+  limits.set(response, o.maxAge + writeLimit);
+  return response;
 }

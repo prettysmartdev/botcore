@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import { Writable } from "node:stream";
 import { after, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { Client } from "../client/index.js";
-import type { Grant, Update } from "../client/index.js";
+import type { Grant, Selector, Update } from "../client/index.js";
 import { BotcoreError } from "../core/index.js";
 import type { ErrorCode, Event } from "../core/index.js";
 import { plain, Server, unreachable, until } from "../wiretest/index.js";
@@ -258,6 +261,44 @@ test("over HTTP", async () => {
   assert.ok(size > 2_000_000);
   leave.abort();
   await until("the subscription to end", () => ended === 1);
+});
+
+// On a clock that the test moves, like the test for Go.
+test("a browser that takes nothing can't keep its connection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const turns = async (what: string, ok: () => boolean) => {
+    for (let i = 0; !ok(); i++) {
+      assert.ok(i < 10_000, what);
+      await setImmediate();
+    }
+  };
+  let left = 0;
+  const client: Client = {
+    withGrant: () => client,
+    async *subscribe(_: Selector, { signal }: { signal: AbortSignal }): AsyncGenerator<Update> {
+      const end = once(signal, "abort").then(() => left++);
+      for (let i = 0; i < 1_000 && !signal.aborted; i++) yield { type: "checkpoint", cursor: "1.1", live: true };
+      await end;
+    },
+  } as unknown as Client;
+  const handler = nodeHandler(new Bff({ client, login: () => grant, path: "/bc", maxStreamAge: 60_000, logger: silent }));
+  const connect = (takes: boolean) => {
+    const res = new Writable({ autoDestroy: false, highWaterMark: 100, write: (_chunk, _encoding, done) => void (takes && done()) });
+    const req = { method: "GET", url: "/bc/events", headersDistinct: {} };
+    handler(req as unknown as http.IncomingMessage, Object.assign(res, { writeHead() {} }) as unknown as http.ServerResponse);
+    return res;
+  };
+  const [stalled, reader] = [connect(false), connect(true)];
+  await turns("a full buffer", () => stalled.writableNeedDrain);
+
+  t.mock.timers.tick(60_000);
+  await turns("the end of a stream that is read", () => reader.writableFinished);
+  t.mock.timers.tick(14_999);
+  assert.ok(!stalled.destroyed);
+  t.mock.timers.tick(1);
+  assert.ok(stalled.destroyed);
+  assert.ok(!reader.destroyed, "the connection is there for the next request");
+  await turns("the end of both subscriptions", () => left === 2);
 });
 
 test("Node's request is the context of the login", async () => {

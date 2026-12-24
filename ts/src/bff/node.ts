@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { timer } from "../core/index.js";
 import type { Bff } from "./bff.js";
+import { sendingLimit } from "./stream.js";
 
 /**
  * Serves a BFF with `node:http`, or as a handler of Express and others like it. Put it before
@@ -31,6 +33,13 @@ async function respond(bff: Bff<IncomingMessage>, req: IncomingMessage, res: Ser
   // The path is put behind the host as it is, so that one like //host/events stays a path.
   const url = req.url?.startsWith("/") ? literal(req.url) : "/";
   const response = await bff.handle(new Request(`http://localhost${url}`, { method, headers, body, signal, duplex: "half" }), req);
+  // Someone who takes nothing would keep the connection of a stream that is over. What is written
+  // waits for the browser, and so does the end of it.
+  const limit = sendingLimit(response);
+  if (limit !== undefined) {
+    const late = timer(() => res.destroy(), limit);
+    for (const event of ["finish", "close"]) res.once(event, () => clearTimeout(late));
+  }
   res.writeHead(response.status, Object.fromEntries(response.headers));
   const reader = response.body!.getReader();
   for (;;) {
