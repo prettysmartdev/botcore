@@ -115,7 +115,10 @@ message Lease {
 
 The BFF part of each SDK exposes input as HTTP requests and events as server-sent events, on the app's own origin. The paths, the JSON and the bytes of the events are the same in every language, so a browser that uses `/browser` works with any of them.
 
-**Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request and sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked.
+**Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request and sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
+
+- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
+- With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
 
 ### BFF: requests
 
@@ -133,6 +136,9 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 - `after`, `limit`, `key` and `mode` are optional. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
 - The events of a page are written as the data of server-sent events is. There is more to read while the last event's `seq` is below `last_seq`.
 - Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`.
+- Text is refused as `invalid`, and never repaired, if it isn't Unicode: bytes that are not UTF-8, or an escape such as `\ud83d` that is only half of a surrogate pair, anywhere in the body.
+- A query with a wrong percent-escape, with a percent-escape that isn't UTF-8 or with a `;` that isn't escaped is `invalid`, also in a parameter that the BFF doesn't know. Leaving a parameter out could make a stream cover more.
+- A wrong percent-escape in the path, such as `%zz`, is a 400 before everything else. Only the status is promised there, because some HTTP servers answer it by themselves, without JSON.
 - A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
 - Creating and deleting threads is up to the app's own backend, with the client part.
 - An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:
@@ -141,12 +147,12 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 |---|---|---|
 | 400 | `invalid` | |
 | 401 | `denied` | The app's function gave no grant |
-| 403 | `denied` | botcore refused the grant, or it lacks the verb |
+| 403 | `denied` | botcore refused the grant, it lacks the verb, or the app's function said so |
 | 404 | `not_found` | Also a path that isn't in the table, and 405 for a wrong method |
 | 409 | `has_children`, `limit_exceeded` and other codes | |
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
 | 429 | `busy` | |
-| 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails. |
+| 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails with an error that isn't botcore's. |
 | 503 | `unavailable` | The BFF can't reach botcore. No other part has this code. |
 
 ### BFF: server-sent events

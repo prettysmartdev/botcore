@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -124,6 +125,15 @@ func TestConformanceBFFQuiet(t *testing.T) {
 	})
 }
 
+// failing has logins for which the app's function fails, with an error of the
+// SDK and with another one.
+var failing = map[string]*grant{
+	"over":   {Error: &loginError{Code: "denied", Message: "your trial is over"}},
+	"crowd":  {Error: &loginError{Code: "busy", Message: "come back later"}},
+	"broken": {Error: &loginError{Code: "internal", Message: "secret"}},
+	"down":   {Error: &loginError{Message: "secret"}},
+}
+
 // What a browser asks for is held to its login, and what is wrong with a
 // request has the same status and code in every language.
 func TestConformanceBFFRequests(t *testing.T) {
@@ -148,6 +158,12 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"all", "GET", thread + "/submit", "", "", "405 not_found"},
 			{"token", "POST", "/events", js, "{}", "405 not_found"},
 
+			{"over", "GET", "/events", "", "", "403 denied"},
+			{"over", "GET", "/nothing", "", "", "404 not_found"},
+			{"crowd", "POST", thread + "/submit", js, `{"text":"[]"}`, "429 busy"},
+			{"broken", "GET", thread + "/events", "", "", "500 internal"},
+			{"down", "GET", "/events", "", "", "500 internal"},
+
 			{"read", "GET", thread + "/events", "", "", "200"},
 			{"write", "GET", thread + "/events", "", "", "403 denied"},
 			{"other", "GET", thread + "/events", "", "", "404 not_found"},
@@ -165,6 +181,11 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"read", "GET", "/events?start=later", "", "", "400 invalid"},
 			{"read", "GET", "/events?cursor=nonsense", "", "", "400 invalid"},
 			{"read", "GET", "/events?under=", "", "", "400 invalid"},
+			{"read", "GET", "/events?later=%zz", "", "", "400 invalid"},
+			{"read", "GET", "/events?thread=%ff", "", "", "400 invalid"},
+			{"read", "GET", "/events?later=1;thread=" + th.id, "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?after=0;limit=1", "", "", "400 invalid"},
+			{"read", "GET", "/threads/%ff/events", "", "", "400 invalid"},
 
 			{"write", "POST", thread + "/submit", js, `{"text":"[]"}`, "200"},
 			{"write", "POST", thread + "/submit", "Application/JSON; charset=utf-8", `{"text":"[]","later":1}`, "200"},
@@ -183,6 +204,9 @@ func TestConformanceBFFRequests(t *testing.T) {
 
 			{"write", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q","answer":1}`, "403 denied"},
 			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q"}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"\ud83d"}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, "{\"text\":\"\xff\"}", "400 invalid"},
+			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q","answer":{"a":["\uDF0D\uD83C"]}}`, "400 invalid"},
 			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"none","answer":1}`, "404 not_found"},
 
 			{"read", "POST", "/turns/" + turn + "/cancel", js, `{}`, "403 denied"},
@@ -192,9 +216,39 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"write", "POST", thread + "/cancel", js, ``, "400 invalid"},
 		}
 		for _, tc := range tests {
-			got, _ := c.request(logins[tc.login], tc.method, tc.path, tc.contentType, tc.body)
+			login := logins[tc.login]
+			if failing[tc.login] != nil {
+				login = failing[tc.login]
+			}
+			got, _ := c.request(login, tc.method, tc.path, tc.contentType, tc.body)
 			if got != tc.want {
 				t.Errorf("%s %s %.80s with the login %q: %s, want %s", tc.method, tc.path, tc.body, tc.login, got, tc.want)
+			}
+		}
+
+		// Go's own server refuses these before the BFF is asked, so only the status
+		// is the same.
+		for _, path := range []string{"/bff/threads/%zz/events", "/bff/nothing%4", "/%zz"} {
+			req, err := http.NewRequestWithContext(w.ctx, http.MethodGet, c.bff, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.URL.Opaque = path // as it is
+			res, err := direct.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusBadRequest {
+				t.Errorf("GET %s: %s, want 400", path, res.Status)
+			}
+		}
+
+		// What the app's error says is for the browser if the error is the SDK's.
+		for login, want := range map[string]string{"over": "your trial is over", "broken": "internal error", "down": "internal error"} {
+			_, got := c.request(failing[login], "GET", "/events", "", "")
+			if said := read[struct{ Error struct{ Message string } }](t, got).Error.Message; said != want {
+				t.Errorf("the login %q: the message is %q, want %q", login, said, want)
 			}
 		}
 
@@ -203,9 +257,9 @@ func TestConformanceBFFRequests(t *testing.T) {
 			_, got := c.request(logins["decide"], "POST", thread+"/answer", js, `{"turn":"`+turn+`","key":"q","answer":`+body+`}`)
 			return got
 		}
-		same(t, "the first answer", answer(`{"n":1.5,"none":null}`), op{"accepted": true})
+		same(t, "the first answer", answer(`{"n":1.5,"none":null,"text":"\uD83C\uDF0D \\ud83d"}`), op{"accepted": true})
 		same(t, "the second answer", answer(`false`), op{"accepted": false})
-		same(t, "the result", th.end(turn, "done").Result, op{"answer": op{"n": 1.5, "none": nil}})
+		same(t, "the result", th.end(turn, "done").Result, op{"answer": op{"n": 1.5, "none": nil, "text": `🌍 \ud83d`}})
 
 		submit := func(body op) submitted {
 			body["text"] = w.script(op{"op": "gate", "gate": "never"})

@@ -183,9 +183,24 @@ func login(r *http.Request) (*core.Grant, error) {
 	if raw == "" || err != nil {
 		return nil, err
 	}
-	var g *grant
-	err = json.Unmarshal([]byte(raw), &g)
-	return g.core(), err
+	var g *struct {
+		grant
+		Error *struct {
+			Code    core.Code `json:"code"`
+			Message string    `json:"message"`
+		} `json:"error"`
+	}
+	if err = json.Unmarshal([]byte(raw), &g); err != nil || g == nil {
+		return nil, err
+	}
+	switch e := g.Error; {
+	case e == nil:
+		return g.core(), nil
+	case e.Code == "":
+		return nil, errors.New(e.Message)
+	default:
+		return nil, &core.Error{Code: e.Code, Message: e.Message}
+	}
 }
 
 func (g *grant) core() *core.Grant {

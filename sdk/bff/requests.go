@@ -1,12 +1,13 @@
 package bff
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -51,9 +52,9 @@ func query(r *http.Request) (url.Values, error) {
 	if err != nil {
 		return nil, invalid("the query can't be read: %v", err)
 	}
-	for _, values := range q {
-		for i := range values {
-			values[i] = strings.ToValidUTF8(values[i], "\uFFFD")
+	for name, values := range q {
+		if !utf8.ValidString(name) || slices.ContainsFunc(values, func(v string) bool { return !utf8.ValidString(v) }) {
+			return nil, invalid("the query is not UTF-8")
 		}
 	}
 	return q, nil
@@ -175,6 +176,10 @@ func cancelTurn(w http.ResponseWriter, r *http.Request, c *client.Client, turn s
 // takes names in any case.
 type body map[string]json.RawMessage
 
+// escapes finds every escape in a JSON text that counts here: a whole surrogate
+// pair, half of one, or another. Only half of one has 6 characters.
+var escapes = regexp.MustCompile(`\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|\\u[dD][89a-fA-F][0-9a-fA-F]{2}|\\.`)
+
 func read(w http.ResponseWriter, r *http.Request) (body, error) {
 	// A form or a script of another site can send other types with the user's
 	// cookie, but not this one.
@@ -190,9 +195,16 @@ func read(w http.ResponseWriter, r *http.Request) (body, error) {
 	case err != nil:
 		return nil, invalid("the body can't be read")
 	}
-	raw = bytes.ToValidUTF8(raw, []byte("\uFFFD"))
+	if !utf8.Valid(raw) {
+		return nil, invalid("the body is not UTF-8")
+	}
 	if !json.Valid(raw) {
 		return nil, invalid("the body is not JSON")
+	}
+	// encoding/json would put U+FFFD in its place, and the runtime would get what
+	// nobody has said.
+	if slices.ContainsFunc(escapes.FindAll(raw, -1), func(e []byte) bool { return len(e) == 6 }) {
+		return nil, invalid("the body has half of a surrogate pair, which is not Unicode")
 	}
 	var b body
 	if json.Unmarshal(raw, &b) != nil || b == nil {

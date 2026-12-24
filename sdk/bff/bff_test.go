@@ -242,6 +242,8 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 		{400, "invalid", "GET", "/events?under=a/%25zz", "", nil},
 		// Without what can't be read it would be the whole scope of the grant.
 		{400, "invalid", "GET", "/events?thread=%zz", "", nil},
+		{400, "invalid", "GET", "/events?thread=%ff", "", nil},
+		{400, "invalid", "GET", "/events?thread=t;tree=t", "", nil},
 		{415, "invalid", "POST", "/threads/t/submit", `{"text":"x"}`, []string{"Content-Type", "text/plain"}},
 		{415, "invalid", "POST", "/threads/t/submit", `text=x`, []string{"Content-Type", "application/x-www-form-urlencoded"}},
 		{415, "invalid", "POST", "/turns/u/cancel", "", []string{"Content-Type", ""}},
@@ -255,6 +257,9 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 		{400, "invalid", "POST", "/threads/t/submit", `{"text":"x","key":1}`, nil},
 		{400, "invalid", "POST", "/threads/t/submit", `{"text":"x","mode":"interrupt"}`, nil},
 		{400, "invalid", "POST", "/threads/t/answer", `{"turn":"u","key":"q"}`, nil},
+		{400, "invalid", "POST", "/threads/t/submit", `{"text":"\ud83d"}`, nil},
+		{400, "invalid", "POST", "/threads/t/submit", "{\"text\":\"\xff\"}", nil},
+		{400, "invalid", "POST", "/threads/t/answer", `{"turn":"u","key":"q","answer":{"\udf0d\ud83c":1}}`, nil},
 		{400, "invalid", "POST", "/threads/t/cancel", `{"tree":"yes"}`, nil},
 		{413, "invalid", "POST", "/threads/t/submit", `{"text":"` + strings.Repeat("x", 1<<20) + `"}`, nil},
 	} {
@@ -310,11 +315,27 @@ func TestErrorsOfBotcore(t *testing.T) {
 
 func TestLoginThatFails(t *testing.T) {
 	b := &botcore{}
-	// Whatever the app's error is, it isn't the browser's business.
+	var fails error
 	h := newHandler(t, b, func(c *bff.Config) {
-		c.Login = func(*http.Request) (*core.Grant, error) { return &core.Grant{}, core.ErrNotFound }
+		c.Login = func(*http.Request) (*core.Grant, error) { return &core.Grant{}, fails }
 	})
-	want(t, send(h, request("GET", "/events", "")), 500, `{"error":{"code":"internal","message":"internal error"}}`)
+	const internal = `{"error":{"code":"internal","message":"internal error"}}`
+	for _, tc := range []struct {
+		err    error
+		status int
+		body   string
+	}{
+		{&core.Error{Code: core.CodeDenied, Message: "your trial is over", Fix: "for developers"}, 403, `{"error":{"code":"denied","message":"your trial is over"}}`},
+		{&core.Error{Code: core.CodeBusy}, 429, `{"error":{"code":"busy","message":"busy"}}`},
+		{&core.Error{Code: core.CodeInternal, Message: "secret"}, 500, internal},
+		// Whatever another error is, it isn't the browser's business.
+		{errors.New("the session store is down"), 500, internal},
+		{fmt.Errorf("reading the session: %w", core.ErrDenied), 500, internal},
+	} {
+		fails = tc.err
+		want(t, send(h, request("GET", "/events", "")), tc.status, tc.body)
+	}
+	fails = core.ErrNotFound
 	if _, err := h.Client(request("GET", "/", "")); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("Client: %v", err)
 	}

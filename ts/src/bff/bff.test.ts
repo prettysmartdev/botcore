@@ -83,6 +83,14 @@ test("what is wrong with a request", async () => {
     [405, "not_found", "GET", "/threads/t/submit"],
     [401, "denied", "GET", "/events", undefined, { Cookie: "" }],
     [400, "invalid", "GET", "/threads/%zz/events"],
+    [400, "invalid", "GET", "/nothing/%4", undefined, { Cookie: "" }],
+    [400, "invalid", "GET", "/threads/%ff/events"],
+    [400, "invalid", "GET", "/events?x=%zz"],
+    [400, "invalid", "GET", "/events?thread=%ff"],
+    [400, "invalid", "GET", "/events?thread=t;tree=t"],
+    [400, "invalid", "GET", "/threads/t/events?after=1;"],
+    [400, "invalid", "POST", "/threads/t/submit", `{"text":"\\ud83d"}`],
+    [400, "invalid", "POST", "/threads/t/answer", `{"turn":"u","key":"q","answer":{"\\udf0d\\ud83c":1}}`],
     [400, "invalid", "GET", "/events?start=then"],
     [400, "invalid", "GET", "/events?under=a/%25zz"],
     [415, "invalid", "POST", "/threads/t/submit", `{"text":"x"}`, { "Content-Type": "text/plain" }],
@@ -114,9 +122,26 @@ test("botcore's errors have a status", async () => {
   await refused(send("POST", "/threads/t/submit", { text: "x" }), 503, "unavailable");
 });
 
+test("whole surrogate pairs and escaped backslashes are text like any other", async () => {
+  const { s, send } = await setup();
+  await send("POST", "/threads/t/submit", `{"text":"\\uD83c\\uDF0d \\\\ud83d"}`);
+  assert.equal(s.submits[0]!.input[0]!.text, "🌍 \\ud83d");
+});
+
 test("a login that fails or gives something odd lets nobody in", async () => {
-  const thrower = await setup({}, { login: () => { throw new Error("the session store is down"); } });
-  assert.equal(await refused(thrower.send("GET", "/events"), 500, "internal"), "internal error");
+  let fails: unknown;
+  const thrower = await setup({}, { login: () => { throw fails; } });
+  for (const [err, status, code, message] of [
+    [new BotcoreError("denied", "your trial is over", "for developers"), 403, "denied", "your trial is over"],
+    [new BotcoreError("busy"), 429, "busy", "busy"],
+    [new BotcoreError("internal", "secret"), 500, "internal", "internal error"],
+    [new Error("the session store is down"), 500, "internal", "internal error"],
+    [new Error("reading the session", { cause: new BotcoreError("denied") }), 500, "internal", "internal error"],
+    [unreachable, 500, "internal", "internal error"],
+  ] as [unknown, number, string, string][]) {
+    fails = err;
+    assert.equal(await refused(thrower.send("GET", "/events"), status, code), message);
+  }
   for (const wrong of [{}, { scope: "acme", verbs: ["read"] }, "read;acme"]) {
     const { s, send } = await setup({}, { login: () => wrong as never });
     await refused(send("GET", "/events"), 500, "internal");

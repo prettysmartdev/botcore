@@ -41,8 +41,11 @@ type Config struct {
 	Client *client.Client
 	// Login turns the app's own login into a grant: what the user who sent the
 	// request may do. Without a login it returns nil, and the request is
-	// refused. An error is logged and isn't shown to the browser. Login is called
-	// for each request. Don't take the grant, or a part of it, from what a
+	// refused. If the error is a *core.Error, the browser gets its code and
+	// message, for example of &core.Error{Code: core.CodeDenied, Message: "your
+	// trial is over"}. Any other error, also one that wraps a *core.Error, is
+	// logged, and the browser only learns that there was one. Login is called for
+	// each request. Don't take the grant, or a part of it, from what a
 	// browser can choose.
 	Login func(*http.Request) (*core.Grant, error)
 	// Path is the prefix of the paths, such as "/botcore". It is empty by
@@ -106,7 +109,7 @@ var errNoLogin = &core.Error{Code: core.CodeDenied, Message: "there is no login"
 func (h *Handler) login(r *http.Request) (*client.Client, core.Grant, error) {
 	g, err := h.cfg.Login(r)
 	if err != nil {
-		return nil, core.Grant{}, fmt.Errorf("the login: %w", err)
+		return nil, core.Grant{}, err
 	}
 	if g == nil {
 		return nil, core.Grant{}, errNoLogin
@@ -192,7 +195,11 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	case err == errNoLogin:
 		return &refusal{http.StatusUnauthorized, "denied", errNoLogin.Message}
 	case err != nil:
-		// Whatever it is, it is the app's fault and not the browser's.
+		// Only an error that is itself botcore's kind is meant for the browser. One
+		// that wraps such an error is a call of the app's own that failed.
+		if e, ok := err.(*core.Error); ok && e != nil {
+			return e
+		}
 		h.log.Error("a browser's login failed", "err", err)
 		return internalError
 	case to.call == nil:

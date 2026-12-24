@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
 import { BotcoreError, Client, Texts } from "@botcore/sdk/client";
-import type { Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
+import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
 
 /** The JSON in CONFORMANCE_CONFIG. */
 interface Config {
@@ -55,6 +55,9 @@ function update(u: Update, step: StepText | undefined) {
   if (u.type === "text") return { ...shown, text: text(u.text) };
   return shown;
 }
+
+/** What a browser says about its login: a grant, an error, or nothing. */
+type Login = Partial<Grant> & { error?: { code?: ErrorCode; message: string } };
 
 interface Selected {
   thread?: string;
@@ -130,7 +133,11 @@ const bff = new Bff({
   client: root,
   path: "/bff",
   // The app's login is the browser's word here. No real app may do that.
-  login: (request) => JSON.parse(decodeURIComponent(request.headers.get("Conformance-Login") ?? "null")) as Grant | null,
+  login(request) {
+    const { error, ...grant } = JSON.parse(decodeURIComponent(request.headers.get("Conformance-Login") ?? "{}")) as Login;
+    if (error) throw error.code ? new BotcoreError(error.code, error.message) : new Error(error.message);
+    return grant.scope && (grant as Grant);
+  },
   heartbeat: config.heartbeat_ms,
   maxStreamAge: config.max_stream_age_ms,
 });

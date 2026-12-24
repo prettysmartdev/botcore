@@ -77,6 +77,14 @@ type stepText struct {
 type grant struct {
 	Scope []string `json:"scope"`
 	Verbs []string `json:"verbs"`
+	// Error is what the login fails with instead.
+	Error *loginError `json:"error,omitempty"`
+}
+
+// loginError is an error of the SDK's own type, or without a code another one.
+type loginError struct {
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message"`
 }
 
 type clientOptions struct {
@@ -313,6 +321,9 @@ func (w *world) relay() *relay {
 		if got := req.Header.Get(versionHeader); got != protocolVersion {
 			w.complain("the client sent %s with protocol version %q", req.URL.Path, got)
 		}
+		// Without this, Go's HTTP/1 server is done with the request's body when the
+		// answer begins, which can cut a stream short.
+		_ = http.NewResponseController(rw).EnableFullDuplex()
 		proxy.ServeHTTP(rw, req)
 	})}
 	go func() { _ = srv.Serve(ln) }()

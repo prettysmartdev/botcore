@@ -18,6 +18,10 @@ export interface Config<C = undefined> {
    * Turns the app's own login into a grant: what the user who sent the request may do. Without
    * one, the request is refused. It is called for each request, and never gets to see a grant
    * that the browser asks for, because browsers can't. `context` is what `handle` got.
+   *
+   * If it throws a {@link BotcoreError}, the browser gets its code and message, for example of
+   * `new BotcoreError("denied", "your trial is over")`. Of any other error, also one that a
+   * BotcoreError caused, it only learns that there was one.
    */
   login(request: Request, context: C): Grant | null | undefined | Promise<Grant | null | undefined>;
   /** The prefix of the paths, such as "/botcore". It is empty by default. */
@@ -107,20 +111,29 @@ export class Bff<C = undefined> {
   async #route(request: Request, context: C): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.startsWith(`${this.#path}/`) ? url.pathname.slice(this.#path.length) : "";
+    // First of all, because Go's net/http does this before any handler is asked.
+    if (/%(?![0-9a-f]{2})/i.test(url.pathname)) throw invalid("the path is not percent-encoded text");
     const found = routes.find(([, pattern]) => pattern.test(path));
     if (!found) throw new Refusal(404, { code: "not_found", message: "there is no such path" });
     const [method, pattern, call] = found;
     if (request.method !== method) {
       throw new Refusal(405, { code: "not_found", message: `this path takes ${method}` }, { Allow: method });
     }
-    const login = await this.#login(request, context);
+    let login;
+    try {
+      login = await this.#login(request, context);
+    } catch (err) {
+      if (err instanceof BotcoreError) throw err;
+      throw new Error("the login failed", { cause: err }); // also if it could not reach botcore
+    }
     if (!login) throw new Refusal(401, { code: "denied", message: "there is no login" });
     const { client, grant } = login;
     if (call !== "events") return call(client, unescape(pattern.exec(path)![1]!), request, url, grant);
 
-    return eventStream(client, selector(url.searchParams, grant), {
-      cursor: request.headers.get("Last-Event-ID") || url.searchParams.get("cursor") || "",
-      start: start(url.searchParams.get("start")),
+    const query = parameters(url);
+    return eventStream(client, selector(query, grant), {
+      cursor: request.headers.get("Last-Event-ID") || query.get("cursor") || "",
+      start: start(query.get("start")),
       signal: request.signal,
       maxAge: this.#config.maxStreamAge ?? 10 * 60_000,
       heartbeat: this.#config.heartbeat ?? 15_000,
@@ -154,6 +167,27 @@ function unescape(part: string): string {
   }
 }
 
+/**
+ * Reads the parameters. One that can't be read is refused, and not left out or guessed: without
+ * its selector a stream would cover more.
+ */
+function parameters({ search }: URL): URLSearchParams {
+  const text = (part: string) => {
+    try {
+      return decodeURIComponent(part.replaceAll("+", " "));
+    } catch {
+      throw invalid("the query is not percent-encoded text");
+    }
+  };
+  // Some read a semicolon as the end of a parameter, and others don't.
+  if (search.includes(";")) throw invalid("the query has a semicolon that is not percent-encoded");
+  const pairs = search.slice(1).split("&").filter(Boolean).map((pair): [string, string] => {
+    const [, name = "", value = ""] = /^([^=]*)=?(.*)$/s.exec(pair)!;
+    return [text(name), text(value)];
+  });
+  return new URLSearchParams(pairs);
+}
+
 function start(value: string | null): "now" | "beginning" {
   if (value === null || value === "" || value === "now") return "now";
   if (value === "beginning") return value;
@@ -170,9 +204,10 @@ function selector(query: URLSearchParams, grant: Grant): Selector {
   return parts.length === 1 ? parts[0]! : { anyOf: parts };
 }
 
-async function page(client: Client, thread: string, { signal }: Request, { searchParams }: URL): Promise<Response> {
+async function page(client: Client, thread: string, { signal }: Request, url: URL): Promise<Response> {
+  const query = parameters(url);
   const number = (name: string) => {
-    const value = searchParams.get(name) || "0";
+    const value = query.get(name) || "0";
     if (!/^\d+$/.test(value)) throw invalid(`${name} is a whole number`);
     return Number(value);
   };
@@ -216,6 +251,9 @@ function string(body: Record<string, unknown>, name: string): string {
   return value;
 }
 
+/** Every escape in a JSON text that counts here: a whole surrogate pair, half of one, or another. Only half of one has 6 characters. */
+const escapes = /\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|\\u[dD][89a-fA-F][0-9a-fA-F]{2}|\\./g;
+
 /** Reads the body of a request, which has to be a JSON object. */
 async function read(request: Request): Promise<Record<string, unknown>> {
   // A form or a script of another site can send other types with the user's cookie, but not this one.
@@ -228,12 +266,20 @@ async function read(request: Request): Promise<Record<string, unknown>> {
     if (size > maxBody) throw invalid("the body is too large", 413);
     chunks.push(chunk);
   }
+  let text: string;
   let body: unknown;
   try {
-    body = decodeExactJSON(Buffer.concat(chunks).toString("utf8"));
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+  } catch {
+    throw invalid("the body is not UTF-8");
+  }
+  try {
+    body = decodeExactJSON(text);
   } catch {
     throw invalid("the body is not JSON");
   }
+  // Nothing is put in its place, or the runtime would get what nobody has said.
+  if (text.match(escapes)?.some((e) => e.length === 6)) throw invalid("the body has half of a surrogate pair, which is not Unicode");
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw invalid("the body is not a JSON object");
   return body as Record<string, unknown>;
 }
