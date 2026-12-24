@@ -2244,7 +2244,12 @@ type LeaseState struct {
 	CancelledTurnId string `protobuf:"bytes,3,opt,name=cancelled_turn_id,json=cancelledTurnId,proto3" json:"cancelled_turn_id,omitempty"`
 	// The runner holds the thread between turns, and a turn is waiting. Ask
 	// for it with NextTurn.
-	Waiting       bool `protobuf:"varint,4,opt,name=waiting,proto3" json:"waiting,omitempty"`
+	Waiting bool `protobuf:"varint,4,opt,name=waiting,proto3" json:"waiting,omitempty"`
+	// The turn of the thread that is running under this lease, if there is
+	// one. A runner that holds the thread idle and doesn't know this turn was
+	// given it in an answer that never arrived: it asks with NextTurn, which
+	// returns the turn again.
+	RunningTurnId string `protobuf:"bytes,5,opt,name=running_turn_id,json=runningTurnId,proto3" json:"running_turn_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2305,6 +2310,13 @@ func (x *LeaseState) GetWaiting() bool {
 		return x.Waiting
 	}
 	return false
+}
+
+func (x *LeaseState) GetRunningTurnId() string {
+	if x != nil {
+		return x.RunningTurnId
+	}
+	return ""
 }
 
 // SaveRefsRequest stores refs outside a step, under the lease. A runner
@@ -2794,13 +2806,14 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\trunner_id\x18\x01 \x01(\tR\brunnerId\x12)\n" +
 	"\x06leases\x18\x02 \x03(\v2\x11.botcore.v1.LeaseR\x06leases\"C\n" +
 	"\x11HeartbeatResponse\x12.\n" +
-	"\x06leases\x18\x01 \x03(\v2\x16.botcore.v1.LeaseStateR\x06leases\"\x83\x01\n" +
+	"\x06leases\x18\x01 \x03(\v2\x16.botcore.v1.LeaseStateR\x06leases\"\xab\x01\n" +
 	"\n" +
 	"LeaseState\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x12\n" +
 	"\x04lost\x18\x02 \x01(\bR\x04lost\x12*\n" +
 	"\x11cancelled_turn_id\x18\x03 \x01(\tR\x0fcancelledTurnId\x12\x18\n" +
-	"\awaiting\x18\x04 \x01(\bR\awaiting\"\xf4\x01\n" +
+	"\awaiting\x18\x04 \x01(\bR\awaiting\x12&\n" +
+	"\x0frunning_turn_id\x18\x05 \x01(\tR\rrunningTurnId\"\xf4\x01\n" +
 	"\x0fSaveRefsRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x129\n" +
 	"\x04refs\x18\x02 \x03(\v2%.botcore.v1.SaveRefsRequest.RefsEntryR\x04refs\x12\x18\n" +

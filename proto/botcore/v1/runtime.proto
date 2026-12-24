@@ -294,6 +294,11 @@ message LeaseState {
   // The runner holds the thread between turns, and a turn is waiting. Ask
   // for it with NextTurn.
   bool waiting = 4;
+  // The turn of the thread that is running under this lease, if there is
+  // one. A runner that holds the thread idle and doesn't know this turn was
+  // given it in an answer that never arrived: it asks with NextTurn, which
+  // returns the turn again.
+  string running_turn_id = 5;
 }
 
 // SaveRefsRequest stores refs outside a step, under the lease. A runner
