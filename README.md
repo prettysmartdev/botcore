@@ -83,6 +83,8 @@ const bff = new Bff({
 http.createServer(nodeHandler(bff)).listen(3000);
 ```
 
+The BFF asks `login` again every 30 seconds for each open stream, and ends the stream when there is no login any more or it has another grant. To end the streams at logout already, return a `key` next to the grant, for example the id of the session, and call `bff.closeStreams(key)` after ending the session. That reaches the streams of this process.
+
 In Go, [`sdk/bff`](sdk/bff) is the same as an `http.Handler`, with the same requests and the same bytes.
 
 In the browser, [`/browser`](ts/src/browser) reads the events. It reconnects by itself and carries on in the middle of a reply:
