@@ -20,12 +20,13 @@ Environment variables:
 
 A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs.
 
-Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. Two matter for runtimes:
+Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. Three matter for runtimes and bridges:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
+| `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance has to send a job from the outbox before another one may. After a crash, the jobs it was about to send wait this long. |
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and needs `BOTCORE_TOKEN` only if the program puts it on a port.
 

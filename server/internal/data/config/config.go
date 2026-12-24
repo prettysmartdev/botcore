@@ -29,6 +29,8 @@ type Config struct {
 	AskHoldLimit time.Duration
 	// DeletionRedelivery is how long a runner has to confirm a deletion.
 	DeletionRedelivery time.Duration
+	// OutboxRedelivery is how long a bridge has to take a job.
+	OutboxRedelivery time.Duration
 }
 
 // DefaultMaxQueued is the default of MaxQueued. A program that submits in its
@@ -88,6 +90,9 @@ func Settings() []Setting {
 		{Name: "deletion-redelivery", Env: "BOTCORE_DELETION_REDELIVERY", Default: "1m",
 			Help: "how long a runner has to confirm a deleted thread before another is told",
 			set:  duration(func(c *Config) *time.Duration { return &c.DeletionRedelivery }, time.Second)},
+		{Name: "outbox-redelivery", Env: "BOTCORE_OUTBOX_REDELIVERY", Default: "1m",
+			Help: "how long an instance has to send a job from the outbox before another may",
+			set:  duration(func(c *Config) *time.Duration { return &c.OutboxRedelivery }, time.Second)},
 	}
 }
 
