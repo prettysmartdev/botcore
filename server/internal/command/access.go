@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -200,6 +201,7 @@ type Access struct {
 	// bootstrap is the hash of the admin token that the instance was started
 	// with. Nil if there is none.
 	bootstrap []byte
+	limits    config.Limits
 	log       *slog.Logger
 
 	ttl    time.Duration
@@ -220,7 +222,7 @@ type cached struct {
 // NewAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, log: log, ttl: tokenTTL, tokens: map[string]cached{},
+	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}}
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
@@ -228,6 +230,10 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	}
 	return a
 }
+
+// Limits are what a caller may send to this instance. The frontend that reads a
+// message checks it against them, before anything is done with it.
+func (a *Access) Limits() Limits { return a.limits }
 
 // Credentials are what a call carries.
 type Credentials struct {

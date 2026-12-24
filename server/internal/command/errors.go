@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 )
@@ -57,6 +58,23 @@ func UnsupportedVersion(got string) *Error {
 	return &Error{Code: CodeUnsupportedVersion,
 		Message: "protocol version " + got + " is not supported; this botcore speaks version " + ProtocolVersion,
 		Fix:     "upgrade botcore first, then the runners and clients"}
+}
+
+// TooMuch builds the error for a part of a message that is over its limit. env
+// is the variable that sets the limit, or empty if none does.
+func TooMuch(part string, got, most int, unit, env string) *Error {
+	e := invalid("%s has %d %s, and the most is %d", part, got, unit, most)
+	if e.Fix = "send less"; env != "" {
+		e.Fix += ", or raise " + env + " at botcore"
+	}
+	return e
+}
+
+// RequestTooBig builds the error for a request whose body is over the limit.
+func RequestTooBig(most int) *Error {
+	e := invalid("the request has more than %d bytes, which is the most", most)
+	e.Fix = "send less at once, or raise " + config.EnvMaxRequest + " at botcore"
+	return e
 }
 
 // ProtocolVersion is the protocol this server speaks.

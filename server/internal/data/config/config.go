@@ -43,6 +43,8 @@ type Config struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
+	// Limits are what one call may carry and how many streams a token may have.
+	Limits Limits
 }
 
 // The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
@@ -71,7 +73,7 @@ type Setting struct {
 
 // Settings lists every setting, in the order help shows them.
 func Settings() []Setting {
-	return []Setting{
+	return append([]Setting{
 		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
@@ -135,7 +137,7 @@ func Settings() []Setting {
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
-	}
+	}, limitSettings()...)
 }
 
 func duration(field func(*Config) *time.Duration, min time.Duration) func(*Config, string) error {
@@ -199,7 +201,7 @@ func (c Config) check() error {
 }
 
 func resolve(args []string, getenv func(string) string) (Config, []string, error) {
-	var c Config
+	c := Config{Limits: Limits{}.OrDefault()}
 	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	flags := map[string]*string{}

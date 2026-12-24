@@ -1,12 +1,12 @@
-// Package rpc is the Connect frontend. It decodes a message, reads the
-// token, runs the operation and encodes the result. It decides nothing:
-// validation, defaults, access and error text are the command layer's.
+// Package rpc is the Connect frontend. It reads the token, decodes a message
+// of limited size, runs the operation and encodes the result. It decides
+// nothing: validation, defaults, limits, access and error text are the command
+// layer's.
 package rpc
 
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -32,9 +32,14 @@ func NewHandler(cmds *command.Commands, access *command.Access, o Options) http.
 	if o.Ping <= 0 {
 		o.Ping = 10 * time.Second
 	}
+	limits := access.Limits()
+	opts := connect.WithHandlerOptions(connect.WithInterceptors(limiter{limits}), unpacking(limits.Request))
 	mux := http.NewServeMux()
-	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(&runtimeServer{cmds: cmds, access: access, ping: o.Ping}))
-	mux.Handle(botcorev1connect.NewClientServiceHandler(&clientServer{cmds: cmds, access: access}))
+	serve := func(path string, h http.Handler) {
+		mux.Handle(path, &edge{next: h, access: access, limits: limits, errs: connect.NewErrorWriter()})
+	}
+	serve(botcorev1connect.NewRuntimeServiceHandler(&runtimeServer{cmds: cmds, ping: o.Ping}, opts))
+	serve(botcorev1connect.NewClientServiceHandler(&clientServer{cmds: cmds}, opts))
 	return mux
 }
 
@@ -44,26 +49,6 @@ type localKey struct{}
 // needs no token. Only the program itself can: nothing that a caller sends
 // becomes a value of the context.
 func Local(ctx context.Context) context.Context { return context.WithValue(ctx, localKey{}, true) }
-
-// identify reads the token, the grant and the protocol version from a
-// request's headers.
-func identify(ctx context.Context, access *command.Access, h http.Header) (command.Identity, error) {
-	c := command.Credentials{Grants: h.Values(GrantHeader), Version: h.Get(VersionHeader)}
-	if auth := h.Get("Authorization"); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-		c.Token = auth[7:]
-	}
-	var id command.Identity
-	var cerr *command.Error
-	if ctx.Value(localKey{}) != nil {
-		id, cerr = access.Local(c)
-	} else {
-		id, cerr = access.Identify(ctx, c)
-	}
-	if cerr != nil {
-		return id, toConnect(cerr)
-	}
-	return id, nil
-}
 
 var codes = map[command.Code]struct {
 	connect connect.Code

@@ -1,14 +1,26 @@
 package command
 
 import (
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
+// The variables that set limits, for the errors that say so.
+const (
+	EnvMaxInput  = config.EnvMaxInput
+	EnvMaxResult = config.EnvMaxResult
+	EnvMaxEvent  = config.EnvMaxEvent
+	EnvMaxOutbox = config.EnvMaxOutbox
+	EnvMaxText   = config.EnvMaxText
+)
+
 // The values a frontend passes in and gets back. They are defined in the
 // layers below; a frontend names them through this package only.
 type (
+	Limits = config.Limits
+
 	CancelTarget = store.CancelTarget
 	LeaseState   = store.LeaseState
 

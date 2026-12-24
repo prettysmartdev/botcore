@@ -76,6 +76,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		o.Logger = slog.Default()
 	}
 	access := NewAccess(st, cfg.Token, o.Logger)
+	access.limits = cfg.Limits.OrDefault()
 	if o.TokenTTL > 0 {
 		access.ttl = o.TokenTTL
 	}
@@ -238,7 +239,9 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 		return fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
 	}
 	srv := &http.Server{Handler: fe(app.Commands, app.Access), Protocols: protocols, TLSConfig: secure,
-		ReadHeaderTimeout: 10 * time.Second,
+		// The frontend limits the body. There is no ReadTimeout, because it would
+		// end the streams too.
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute, MaxHeaderBytes: app.Access.Limits().Header,
 		// Notice a runner whose host vanished without closing its stream.
 		HTTP2:       &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
 		BaseContext: func(net.Listener) context.Context { return ctx }}

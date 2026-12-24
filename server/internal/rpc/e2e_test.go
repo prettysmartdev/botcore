@@ -26,6 +26,7 @@ const token = "test-token"
 // HTTP test server.
 type server struct {
 	url     string
+	http    *http.Client
 	runtime botcorev1connect.RuntimeServiceClient
 	client  botcorev1connect.ClientServiceClient
 }
@@ -70,6 +71,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppO
 	}))
 	return &server{
 		url:     url,
+		http:    http.DefaultClient,
 		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, url, auth),
 		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, url, auth),
 	}
@@ -119,6 +121,9 @@ func serveApp(t *testing.T, app *command.App) string {
 	go func() { defer close(done); _ = app.Run(ctx) }()
 	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
 	hs.Config.BaseContext = nil
+	hs.Config.Protocols = new(http.Protocols) // as Serve has them
+	hs.Config.Protocols.SetHTTP1(true)
+	hs.Config.Protocols.SetUnencryptedHTTP2(true)
 	hs.Start()
 	t.Cleanup(func() {
 		cancel()

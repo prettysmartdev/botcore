@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,5 +158,92 @@ func TestServeTLS(t *testing.T) {
 		if err := Serve(t.Context(), cfg, nil, slog.New(slog.DiscardHandler)); !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), bad[0]) {
 			t.Errorf("with %q: %v; want an ErrConfig that names the file", bad, err)
 		}
+	}
+}
+
+// output is a log that a test reads while it is written.
+type output struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
+}
+
+func (o *output) log() *slog.Logger { return slog.New(slog.NewTextHandler(o, nil)) }
+
+// await waits until the log has text, and returns all of it.
+func (o *output) await(t *testing.T, text string) string {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s := o.String()
+		if strings.Contains(s, text) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the log has no %q:\n%s", text, s)
+		}
+	}
+}
+
+// serving runs Serve on a new SQLite database until stop, and returns its
+// address and its log.
+func serving(t *testing.T, env map[string]string) (addr string, out *output, stop func()) {
+	t.Helper()
+	cfg, _, err := ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DatabaseURL = "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
+	if err := Migrate(t.Context(), cfg, new(bytes.Buffer)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	out = &output{}
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, cfg, func(*Commands, *Access) http.Handler { return http.NotFoundHandler() }, out.log())
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(stop)
+	log := out.await(t, "botcore is serving")
+	return regexp.MustCompile(`listen=(\S+)`).FindStringSubmatch(log)[1], out, stop
+}
+
+// Headers come before the token, so they have a limit for everyone.
+func TestServeLimitsHeaders(t *testing.T) {
+	addr, _, _ := serving(t, nil)
+	get := func(size int) int {
+		req, err := http.NewRequest("GET", "http://"+addr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Filler", strings.Repeat("x", size))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	if got := get(10 << 10); got != http.StatusNotFound {
+		t.Errorf("10 KiB of headers: %d", got)
+	}
+	if got := get(100 << 10); got != http.StatusRequestHeaderFieldsTooLarge {
+		t.Errorf("100 KiB of headers: %d", got)
 	}
 }
