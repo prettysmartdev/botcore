@@ -32,7 +32,7 @@ func TestNewChecksTargets(t *testing.T) {
 		"a queue twice":  {{Name: "a", Queues: []string{"q", "q"}, Send: send}},
 		"a shared queue": {{Name: "a", Queues: []string{"q"}, Send: send}, {Name: "b", Queues: []string{"q"}, Send: send}},
 	} {
-		if _, err := outbox.New(nil, outbox.Options{Targets: targets}); err == nil {
+		if _, err := outbox.New(nil, outbox.Options{Targets: targets}); err == nil || strings.HasPrefix(err.Error(), "outbox:") { // operators read it
 			t.Errorf("New accepted %s", name)
 		}
 	}

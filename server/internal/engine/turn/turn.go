@@ -42,7 +42,7 @@ type Turns struct {
 // New checks the options.
 func New(st store.Store, o Options) (*Turns, error) {
 	if o.LeaseTTL <= 0 || o.MaxAttempts < 1 {
-		return nil, fmt.Errorf("turn: lease TTL and attempt limit must be positive")
+		return nil, fmt.Errorf("the lease TTL and the attempt limit must be positive")
 	}
 	if o.WaitRetry <= 0 {
 		o.WaitRetry = time.Second

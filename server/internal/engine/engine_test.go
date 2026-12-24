@@ -242,7 +242,7 @@ func TestNewChecksOptions(t *testing.T) {
 		"no lease":    {Workers: 1, MaxAttempts: 1},
 		"no attempts": {Workers: 1, LeaseTTL: time.Second},
 	} {
-		if _, err := engine.New(nil, o); err == nil {
+		if _, err := engine.New(nil, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
 			t.Errorf("New accepted options with %s", name)
 		}
 	}

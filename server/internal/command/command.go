@@ -48,10 +48,10 @@ type Commands struct {
 // New checks the options.
 func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.MaxQueued < 1 {
-		return nil, fmt.Errorf("command: the queue limit must be at least 1")
+		return nil, fmt.Errorf("the queue limit must be at least 1")
 	}
 	if o.MaxTenant < 0 {
-		return nil, fmt.Errorf("command: the limit on a tenant's turns must be at least 1")
+		return nil, fmt.Errorf("the limit on a tenant's turns must be at least 1")
 	}
 	if o.MaxTenant == 0 {
 		o.MaxTenant = config.DefaultMaxTenantTurns

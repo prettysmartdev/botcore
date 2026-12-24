@@ -96,11 +96,11 @@ func New(st Store, o Options) (*Outbox, error) {
 	owner := map[string]string{}
 	for _, t := range o.Targets {
 		if t.Send == nil || len(t.Queues) == 0 {
-			return nil, fmt.Errorf("outbox: %q needs at least one queue and a way to send", t.Name)
+			return nil, fmt.Errorf("the bridge %q needs at least one queue and a way to send", t.Name)
 		}
 		for _, q := range t.Queues {
 			if other, ok := owner[q]; ok || q == "" {
-				return nil, fmt.Errorf("outbox: %q can't take the queue %q; it is empty or belongs to %q", t.Name, q, other)
+				return nil, fmt.Errorf("the bridge %q can't take the queue %q; it is empty or belongs to %q", t.Name, q, other)
 			}
 			owner[q] = t.Name
 			b.nudge[q] = make(chan struct{}, 1)

@@ -87,7 +87,7 @@ func TestErrorFrom(t *testing.T) {
 }
 
 func TestNewChecksOptions(t *testing.T) {
-	if _, err := New(nil, nil, Options{}); err == nil {
+	if _, err := New(nil, nil, Options{}); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
 		t.Fatal("New accepted a queue limit of 0")
 	}
 }

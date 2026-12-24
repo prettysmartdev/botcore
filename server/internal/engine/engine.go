@@ -79,7 +79,7 @@ type Engine struct {
 // New checks the options and connects the parts. Nothing runs until Run.
 func New(st store.Store, o Options) (*Engine, error) {
 	if o.Workers < 1 {
-		return nil, fmt.Errorf("engine: workers must be at least 1")
+		return nil, fmt.Errorf("the number of workers must be at least 1")
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
