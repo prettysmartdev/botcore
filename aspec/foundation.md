@@ -59,7 +59,7 @@ Guidance:
 | `proto/` | The Protobuf schema, the one contract between server and SDKs, and the Go module generated from it |
 | `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
 | `sdk/` | Go module: `core`, `runtime`, `acp`, `openresponses`, `client`, `bff` |
-| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
+| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
 | `rust/` | The Rust SDK |
 | `bridges/` | One Go module each for `pgboss`, `dbos` and `river` |
 | `ax/` | The Google AX runtime and its in-sandbox server |
