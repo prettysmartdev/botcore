@@ -195,10 +195,11 @@ Description and Scope:
 | `Thread(id)` | One thread |
 | `Tree(root)` | A thread and everything spawned below it |
 | `Under("acme", "eng")` | Every thread at or below that tier |
-| `Label("project", "p7")` | Threads with that label |
+| `Label("project", "p7")` (planned) | Threads with that label |
 | `AnyOf(...)` | A mix, as one stream |
 
-- Selectors are rules, not lists. A thread created later is included at once. `Label` is not built yet.
+- Selectors are rules, not lists. A thread created later is included at once.
+- **Labels** are given when a thread is created, and don't change. botcore stores them, gives a child those of its parent, and sends them to the runner with each turn. That is all: no call returns them, the SDKs don't hand them to a runtime, and nothing selects by them until there is the `Label` selector (planned).
 - A selector must lie within the caller's grant. [`security.md`](security.md) says how that is checked.
 - A tree is named by its root. Another thread of the tree is refused. The error doesn't say which root it has, because that can be outside of the caller's grant.
 - Order within a thread always holds. Across threads it is roughly by time.

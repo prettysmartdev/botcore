@@ -86,6 +86,7 @@ message Lease {
 | Subscribe to a selector from a cursor | server stream | `read` |
 
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
+- Labels are stored with the thread and sent to its runner. No operation returns them or selects by them yet: the `Label` selector is planned.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
