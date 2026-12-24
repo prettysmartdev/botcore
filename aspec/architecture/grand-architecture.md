@@ -83,10 +83,13 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `model`: ids, `Scope`, `Selector`, `Grant`, `Cursor`, `Lease`, `Effect`, `Capabilities`, events, signals and refs, with their parsing, limits and pure rules, such as narrowing a grant or whether a scope lies under another.
 - `store`: the `Store` interface and everything that is one transaction: claim, renew, submit, signal, park, read a page, read a feed, sweep, delete.
 - Waking: an operation that makes a thread ready takes the `driver.Queue` and calls `Wake` with its own transaction, or after the commit where the driver can't join it.
+- Nesting: code that runs inside a store transaction uses only that transaction. SQLite has one writer, so a second transaction inside the first would wait for itself.
 - `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. No row back is `lease lost`, and the whole transaction rolls back.
 - `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
-- `store/storetest`: the store suite.
-- `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables.
+- `store/storetest`: the store suite, migrations included. It runs on an empty database that an implementation's test opens.
+- `database`: turns the database URL into an open store, and migrates what the URL names. It is the one place that picks the implementation.
+- `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
+- `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. SQLite's first is version 2.
 - `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, and the one function that resolves them. It takes the environment as a value.
 
 ### Layer 1: engine (`server/internal/engine`)
@@ -156,7 +159,7 @@ A change to the SDK is finished when it exists in every language and the conform
 
 ## Enforcing the structure
 - `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. CI runs it with the linters.
-- Tests follow the same tables. The one exception is a shared suite (`storetest`, `queuetest`, `bridgetest`), which only tests may import.
+- Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`), which only tests may import.
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
 - A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite. It keeps the contract honest while there is one built-in driver.
 
@@ -168,7 +171,7 @@ A change to the SDK is finished when it exists in every language and the conform
 | A new kind of agent | an adapter in each SDK, or a module like `ax/`, on the public runtime interface |
 | Operation on the API | `proto/`, an operation in `command`, a handler in `rpc`, every SDK, the conformance suite, [`apis.md`](apis.md) |
 | Error a caller can see | a code in `proto/`, an `Error` in `command`, every SDK, [`apis.md`](apis.md) |
-| Table or column | `schema`, both stores, the store suite, [`design.md`](design.md) |
+| Table or column | `schema` with a migration for each database, both stores, the store suite, [`design.md`](design.md) |
 | Write by a runner | a method on `store.Fenced` |
 | SQL | `store/postgres` and `store/sqlite` |
 | Setting | `config`, and [`operations.md`](../devops/operations.md) |
@@ -196,7 +199,7 @@ botcore/
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
 │       ├── engine/             # L1: turn/ dispatch/ queue/ tree/ feed/ bus/ outbox/
-│       └── data/               # L0: model/ store/ schema/ config/
+│       └── data/               # L0: model/ store/ schema/ database/ config/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/
 │   ├── runtime/  client/

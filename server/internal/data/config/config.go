@@ -46,7 +46,7 @@ type Setting struct {
 func Settings() []Setting {
 	return []Setting{
 		{Name: "database-url", Env: "BOTCORE_DATABASE_URL", Secret: true,
-			Help: "Postgres URL",
+			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",

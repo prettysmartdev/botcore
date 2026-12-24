@@ -8,15 +8,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 )
 
@@ -74,34 +72,20 @@ func (a *App) Run(ctx context.Context) error { return a.eng.Run(ctx) }
 // point passes it in, because a frontend sits above this layer.
 type Frontend func(*Commands, *Access) http.Handler
 
-func openPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
+// checkDatabase refuses a configuration that names no database.
+func checkDatabase(cfg Config) error {
 	if cfg.DatabaseURL == "" {
-		return nil, fmt.Errorf("no database: set BOTCORE_DATABASE_URL to a Postgres URL")
+		return errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db")
 	}
-	if !strings.HasPrefix(cfg.DatabaseURL, "postgres://") && !strings.HasPrefix(cfg.DatabaseURL, "postgresql://") {
-		return nil, fmt.Errorf("BOTCORE_DATABASE_URL must be a Postgres URL; this version has no other store")
-	}
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("the database URL is not usable: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("can't reach the database: %w", err)
-	}
-	return pool, nil
+	return nil
 }
 
 // Migrate brings botcore's own tables to this version.
 func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
-	pool, err := openPool(ctx, cfg)
-	if err != nil {
+	if err := checkDatabase(cfg); err != nil {
 		return err
 	}
-	defer pool.Close()
-	if err := schema.Migrate(ctx, pool); err != nil {
+	if err := database.Migrate(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "schema is at version %d\n", schema.Version)
@@ -111,15 +95,19 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 // Serve runs an instance until ctx ends. It refuses a schema version it
 // doesn't know.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
-	pool, err := openPool(ctx, cfg)
+	if err := checkDatabase(cfg); err != nil {
+		return err
+	}
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	var version *schema.VersionError
+	if errors.As(err, &version) {
+		return fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore", err)
+	}
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	if err := schema.Check(ctx, pool); err != nil {
-		return fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore", err)
-	}
-	app, err := NewApp(postgres.New(pool), cfg, AppOptions{Logger: log})
+	defer db.Close()
+	app, err := NewApp(db.Store, cfg, AppOptions{Logger: log})
 	if err != nil {
 		return err
 	}

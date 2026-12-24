@@ -73,7 +73,7 @@ Description and Scope:
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
-| `events` | The log, numbered per thread |
+| `events` | The log, numbered per thread. On SQLite also with a row id in commit order, which is never used again. |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs to send after the commit, for anything that can't join it |
 
@@ -86,7 +86,9 @@ Description and Scope:
 | | Postgres | SQLite |
 |---|---|---|
 | Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
-| Hosts | Many | One |
+| Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. |
+| Clock | The database server's | The host's |
+| Hosts | Many | One, and any number of botcore processes on it |
 | Used for | Anything shared | Local work, tests, single-binary apps |
 
 ### Component 2:

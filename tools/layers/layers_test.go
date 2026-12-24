@@ -45,6 +45,9 @@ func TestCheck(t *testing.T) {
 		{"main not proto", "server/cmd/botcore", "proto/gen/botcore/v1", false, false},
 
 		{"suite only in tests", "server/internal/data/store/postgres", "server/internal/data/store/storetest", false, true},
+		{"suite uses dbtest", "server/internal/data/store/storetest", "server/internal/data/dbtest", true, true},
+		{"dbtest only in tests", "server/internal/engine", "server/internal/data/dbtest", false, true},
+		{"rpc uses dbtest in tests", "server/internal/rpc", "server/internal/data/dbtest", false, true},
 		{"suite still follows layers", "server/internal/data/store", "server/internal/engine/queue/queuetest", false, false},
 
 		{"server not sdk", "server/internal/rpc", "sdk/client", false, false},

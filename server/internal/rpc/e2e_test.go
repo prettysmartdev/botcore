@@ -2,32 +2,27 @@ package rpc_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/jackc/pgx/v5/pgxpool"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
 const token = "test-token"
 
-// server is a real botcore instance on a fresh Postgres schema, behind an
+// server is a real botcore instance on a database of its own, behind an
 // HTTP test server.
 type server struct {
 	url     string
@@ -37,36 +32,6 @@ type server struct {
 
 func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 	t.Helper()
-	dsn := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if dsn == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("BOTCORE_TEST_DATABASE_URL is not set")
-	}
-	ctx := context.Background()
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	name := "rpc_" + hex.EncodeToString(b)
-	admin, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+name); err != nil {
-		t.Fatal(err)
-	}
-	pc, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pc.ConnConfig.RuntimeParams["search_path"] = name
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
 	cfg.Token = token
 	if cfg.LeaseTTL == 0 {
 		cfg.LeaseTTL = 5 * time.Second
@@ -86,11 +51,11 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 	if cfg.Tree == (model.TreeLimits{}) {
 		cfg.Tree = model.DefaultTreeLimits
 	}
-	app, err := command.NewApp(postgres.New(pool), cfg, o)
+	app, err := command.NewApp(dbtest.Open(t).Store, cfg, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
 	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
@@ -101,9 +66,6 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 		hs.CloseClientConnections()
 		hs.Close()
 		<-done
-		pool.Close()
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+name+" CASCADE")
-		admin.Close()
 	})
 	auth := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {

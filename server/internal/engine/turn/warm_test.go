@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -329,8 +330,7 @@ func TestAskFailsAtTheHoldLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
 	later := func(key string) {
-		_, err := r.pool.Exec(r.ctx, `UPDATE steps SET created_at = created_at - interval '1 hour' WHERE key = $1`, key)
-		r.ok(err)
+		r.db.Exec(r, `UPDATE steps SET created_at = $2 WHERE key = $1`, key, r.db.Time(time.Now().Add(-holdLimit-time.Minute)))
 	}
 	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
 	r.equal(r.begin(l, id, "answered", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
@@ -364,8 +364,7 @@ func TestParkedAskHasNoLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
 	r.begin(l, id, "q", ask(`"?"`))
-	_, err := r.pool.Exec(r.ctx, `UPDATE steps SET created_at = created_at - interval '30 days'`)
-	r.ok(err)
+	r.db.Exec(r, `UPDATE steps SET created_at = $1`, r.db.Time(time.Now().Add(-30*24*time.Hour)))
 	r.submit(l.Thread)
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, id)

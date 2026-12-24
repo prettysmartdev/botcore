@@ -1,0 +1,85 @@
+package database_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/database"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+func TestMigrateAndOpen(t *testing.T) {
+	for name, empty := range map[string]func(testing.TB) *dbtest.DB{"SQLite": dbtest.SQLite, "Postgres": dbtest.Postgres} {
+		t.Run(name, func(t *testing.T) {
+			ctx, url := t.Context(), empty(t).URL
+			var wrong *schema.VersionError
+			if _, err := database.Open(ctx, url); !errors.As(err, &wrong) || wrong.Found != 0 {
+				t.Fatalf("opening an empty database: %v; want a VersionError for version 0", err)
+			}
+			if err := database.Migrate(ctx, url); err != nil {
+				t.Fatal(err)
+			}
+			var thread string
+			for range 2 { // what one stored, the next one finds
+				db, err := database.Open(ctx, url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if thread == "" {
+					th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					thread = th.ID
+				} else if _, err := db.Store.Peek(ctx, thread); err != nil {
+					t.Fatal(err)
+				}
+				db.Close()
+			}
+		})
+	}
+}
+
+func TestSQLiteFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx := t.Context()
+	abs := filepath.Join(t.TempDir(), "x.db")
+	for url, file := range map[string]string{"sqlite:rel.db": "rel.db", "sqlite:" + abs: abs, "sqlite://" + abs + "2": abs + "2"} {
+		var wrong *schema.VersionError
+		if _, err := database.Open(ctx, url); !errors.As(err, &wrong) || !strings.Contains(err.Error(), file) {
+			t.Errorf("%s before it exists: %v; want a VersionError that names the file", url, err)
+		}
+		if _, err := os.Stat(file); err == nil {
+			t.Errorf("opening %s created the file", url)
+		}
+		if err := database.Migrate(ctx, url); err != nil {
+			t.Error(err)
+		}
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("%s: %v", url, err)
+		}
+	}
+}
+
+func TestBadURLs(t *testing.T) {
+	for _, url := range []string{"", "botcore.db", "mysql://u:hunter2@h/db", "sqlite:", "sqlite://", "sqlite::memory:",
+		"postgres://u:hunter2@h:none/db"} {
+		_, err := database.Open(t.Context(), url)
+		if err == nil {
+			t.Errorf("%q was accepted", url)
+			continue
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error shows the password: %v", err)
+		}
+		if err := database.Migrate(t.Context(), url); err == nil {
+			t.Errorf("%q was migrated", url)
+		}
+	}
+}

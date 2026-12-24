@@ -1,5 +1,6 @@
 // Package storetest is the store suite: what every implementation of
-// store.Store must do. It knows nothing about the database underneath.
+// store.Store must do, and the migrations it needs. It never asks which
+// database is underneath.
 package storetest
 
 import (
@@ -16,13 +17,14 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// Run runs the suite. open returns a store with nothing in it, and cleans up
-// after the test it is given.
-func Run(t *testing.T, open func(t *testing.T) store.Store) {
+// Run runs the suite. open returns an empty database, without botcore's
+// tables, and cleans up after the test it is given.
+func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	for _, tc := range []struct {
 		name string
 		fn   func(*suite)
@@ -34,7 +36,9 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"BadValues", testBadValues},
 		{"StaleOwnerCannotWrite", testStaleOwner},
 		{"FencedRollsBack", testRollback},
+		{"FailedStatementRollsBack", testFailedStatement},
 		{"Claim", testClaim},
+		{"ClaimDuringATransaction", testClaimDuringTx},
 		{"Ready", testReady},
 		{"ReadyIsFair", testReadyFair},
 		{"ReadyMatchesVersions", testReadyVersions},
@@ -53,6 +57,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
+		{"WakeInTheTransaction", testWakeInTx},
 		{"HoldIdle", testHold},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
@@ -66,6 +71,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"StepAge", testStepAge},
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
+		{"GivingUp", testGivingUp},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
@@ -75,15 +81,24 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			tc.fn(&suite{T: t, ctx: ctx, s: open(t)})
+			db := open(t)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tc.fn(&suite{T: t, ctx: ctx, s: db.Store, db: db})
 		})
 	}
+	t.Run("Migrate", func(t *testing.T) {
+		t.Parallel()
+		testMigrate(t, open(t))
+	})
 }
 
 type suite struct {
 	*testing.T
 	ctx context.Context
 	s   store.Store
+	db  *dbtest.DB
 }
 
 const (
@@ -348,7 +363,7 @@ func testSubmitBusy(t *suite) {
 func testUnknownIDs(t *suite) {
 	l, turn := t.running("acme", "w1")
 	_, foreign := t.running("acme", "w1")
-	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "nonsense", "", "x' OR 1=1 --"} {
+	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "nonsense", "", "x' OR 1=1 --", "zero\x00byte", "not utf-8 \xff"} {
 		_, err := t.s.Submit(t.ctx, id, store.Submission{})
 		t.is(err, model.ErrNotFound)
 		_, err = t.s.Answer(t.ctx, id, turn, "k", json.RawMessage(`1`))
@@ -430,13 +445,23 @@ func testBadValues(t *suite) {
 	refused(err)
 	_, err = t.s.Held(t.ctx, "zero\x00byte")
 	refused(err)
-	for _, data := range []string{`{broken`, `"\u0000"`} {
+	for _, data := range []string{`{broken`, `"\u0000"`, `{"a\\\u0000":1}`, "\"\xff\"", `"\ud83d"`, `"\ude00\ud83d"`} {
 		refused(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
 			_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x", Data: json.RawMessage(data)})
 			return err
 		}))
 	}
 	t.equal(t.logEnd(l.Thread), int64(0))
+
+	// These look like the ones above and are fine.
+	const fine = `["\\u0000", "\ud83d\ude00", "\u00e9\"", "é"]`
+	t.fenced(l, func(f store.Fenced) {
+		_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x", Data: json.RawMessage(fine)})
+		t.ok(err)
+	})
+	events, _, err := t.s.Events(t.ctx, l.Thread, 0, 1)
+	t.ok(err)
+	t.sameJSON(events[0].Data, fine)
 }
 
 // incompressible is a key too long for an index, even compressed.
@@ -524,6 +549,48 @@ func testRollback(t *suite) {
 	t.equal(t.turn(l, turn).Status, model.TurnRunning)
 }
 
+// What a transaction did before a statement failed is not stored, even if
+// the caller overlooks the error.
+func testFailedStatement(t *suite) {
+	l, turn := t.running("acme", "w1")
+	good, bad := model.NewEvent{Type: "x"}, model.NewEvent{Type: "x", Data: json.RawMessage(`{broken`)}
+	if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+		if _, err := f.Append(t.ctx, turn, "", good, bad); err == nil {
+			t.Error("an event that is not JSON was accepted")
+		}
+		return nil
+	}); err == nil {
+		t.Error("the commit worked")
+	}
+	t.equal(t.logEnd(l.Thread), int64(0))
+}
+
+// A caller that gives up is told so, and nothing else is wrong.
+func testGivingUp(t *suite) {
+	l, turn := t.running("acme", "w1")
+	gone, cancel := context.WithCancel(t.ctx)
+	givesUp := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, context.Canceled) || errors.Is(err, model.ErrUnavailable) {
+			t.Fatalf("%s: %v; want context.Canceled alone", what, err)
+		}
+	}
+	givesUp("in a transaction", t.s.Fenced(gone, l, func(f store.Fenced) error {
+		_, err := f.Append(gone, turn, "", model.NewEvent{Type: "x"})
+		t.ok(err)
+		cancel()
+		_, err = f.Append(gone, turn, "", model.NewEvent{Type: "y"})
+		return err
+	}))
+	_, err := t.s.Submit(gone, l.Thread, store.Submission{})
+	givesUp("Submit", err)
+	_, err = t.s.Peek(gone, l.Thread)
+	givesUp("Peek", err)
+	_, _, err = t.s.Events(gone, l.Thread, 0, 1)
+	givesUp("Events", err)
+	t.equal(t.logEnd(l.Thread), int64(0))
+}
+
 func testClaim(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
@@ -547,14 +614,9 @@ func testClaim(t *suite) {
 	t.release(third, false)
 	t.notClaimable(thread)
 	t.submit(thread)
-	fourth := t.claim(thread, "w4", short)
+	t.claim(thread, "w4", short)
 	time.Sleep(10 * short)
 
-	// A row that another transaction has locked is skipped, not waited for.
-	t.fenced(fourth, func(store.Fenced) {
-		t.notClaimable(thread)
-		t.equal(t.isReady(thread, "r1"), false)
-	})
 	t.equal(t.isReady(thread, "r1"), true)
 
 	// Many claims at once: one wins.
@@ -573,6 +635,33 @@ func testClaim(t *suite) {
 
 	_, err = t.s.Claim(t.ctx, thread, "", long)
 	t.is(err, model.ErrInvalid)
+}
+
+// A lease has run out, but its owner is in the middle of a write that gives
+// the thread up. A claim made meanwhile may skip the thread or wait for the
+// write, but it must not take the thread from under it.
+func testClaimDuringTx(t *suite) {
+	thread := t.thread("acme")
+	t.submit(thread)
+	l := t.claim(thread, "w1", short)
+	time.Sleep(10 * short)
+	var claimed *model.Lease
+	done := make(chan error, 1)
+	t.fenced(l, func(f store.Fenced) {
+		go func() {
+			var err error
+			claimed, err = t.s.Claim(t.ctx, thread, "w2", long)
+			done <- err
+		}()
+		select {
+		case err := <-done: // skipped
+			done <- err
+		case <-time.After(50 * time.Millisecond): // waiting
+		}
+		t.ok(f.Release(t.ctx, false))
+	})
+	t.ok(<-done)
+	t.equal(claimed, (*model.Lease)(nil))
 }
 
 func testReady(t *suite) {
@@ -1311,4 +1400,34 @@ func testWake(t *suite) {
 	t.release(l, false)
 	woken("Release without work")
 	t.equal(q.tx, false)
+}
+
+// sharingQueue writes to the database through the transaction it is given.
+type sharingQueue struct{ fail bool }
+
+func (q *sharingQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{SharesTx: true} }
+func (q *sharingQueue) Run(context.Context, int, driver.Next) error { return nil }
+func (q *sharingQueue) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
+	if err := dbtest.ExecTx(ctx, tx, `INSERT INTO woken VALUES ($1)`, w.Thread); err != nil {
+		return err
+	}
+	if q.fail {
+		return errors.New("queue is down")
+	}
+	return nil
+}
+
+func testWakeInTx(t *suite) {
+	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
+	q := &sharingQueue{}
+	t.s.SetQueue(q)
+	thread := t.thread("acme")
+	t.send(thread, store.Submission{Key: "a"})
+	q.fail = true
+	if _, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "b"}); err == nil {
+		t.Fatal("a failed wake in the transaction must fail the submit")
+	}
+	var wakes, turns int
+	t.db.Row(t, []any{&wakes, &turns}, `SELECT (SELECT count(*) FROM woken), (SELECT count(*) FROM turns)`)
+	t.equal([]int{wakes, turns}, []int{1, 1}) // nothing from the failed submit
 }

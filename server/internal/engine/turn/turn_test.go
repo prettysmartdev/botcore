@@ -165,8 +165,7 @@ func TestAdvanceStartsTheOldestTurn(t *testing.T) {
 func TestAdvanceWithNothingToDo(t *testing.T) {
 	r := newRig(t)
 	th := r.thread()
-	_, err := r.pool.Exec(r.ctx, `UPDATE threads SET ready_at = clock_timestamp() WHERE id = $1`, th)
-	r.ok(err)
+	r.db.Exec(r, `UPDATE threads SET ready_at = created_at WHERE id = $1`, th)
 	r.settle(r.claim(th, "r1"), full)
 	r.free(th, false)
 	r.log(th)
