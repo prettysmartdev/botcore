@@ -66,14 +66,19 @@ func assignment(turn core.TurnID, ttl time.Duration) wire.Assignment {
 const longTTL = time.Minute
 
 // start runs a runner until the test ends or stop is called. stop waits for it.
-func start(t *testing.T, s *wiretest.Server, a *agent) (stop func()) {
+// It keeps no thread between turns, unless change says otherwise.
+func start(t *testing.T, s *wiretest.Server, a runtime.Runtime, change ...func(*runtime.Config)) (stop func()) {
+	cfg := runtime.Config{
+		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxTurns: 3,
+		IdleTimeout: -1, Logger: slog.New(slog.DiscardHandler),
+	}
+	for _, fn := range change {
+		fn(&cfg)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runtime.Run(ctx, runtime.Config{
-			URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxTurns: 3,
-			Logger: slog.New(slog.DiscardHandler),
-		})
+		done <- runtime.Run(ctx, cfg)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -695,6 +700,7 @@ func TestRunRefusals(t *testing.T) {
 		{URL: s.URL},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxTurns: -1},
+		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},
 	} {
 		if err := runtime.Run(t.Context(), cfg); !errors.Is(err, core.ErrInvalid) {
 			t.Errorf("got %v", err)

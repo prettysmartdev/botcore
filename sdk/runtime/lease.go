@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -10,15 +11,29 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
 
-// maxGrace bounds how long a stopping runner may still store what it finished.
-const maxGrace = 5 * time.Second
+// phase is what a hold is doing.
+type phase int
 
-// hold is a thread this runner owns.
+const (
+	// busy: a turn runs, or the next one is being asked for.
+	busy phase = iota
+	// idle: the instance is open and waits for a turn.
+	idle
+	// leaving: the thread is being given up. Its lease is still renewed while
+	// the instance is paused.
+	leaving
+	// gone: the lease was handed back, so there is nothing left to renew.
+	gone
+)
+
+// hold is a thread this runner owns. One goroutine, in serve, does everything
+// with it, one thing after the other. The rest of the runner only signals it.
 type hold struct {
-	lease wire.Lease
-	ttl   time.Duration
-	calls *wire.Held
-	log   *slog.Logger
+	lease   wire.Lease
+	ttl     time.Duration
+	runtime wire.RuntimeInfo
+	calls   *wire.Held
+	log     *slog.Logger
 
 	// owned lasts as long as the lease can be trusted. Finished work is stored
 	// under it, so that a cancel or a stopping runner doesn't throw it away.
@@ -33,15 +48,28 @@ type hold struct {
 	expiry *time.Timer
 	undo   func() bool
 
-	mu     sync.Mutex
-	turn   core.TurnID
-	cancel context.CancelCauseFunc
-	parked bool
+	wake  chan struct{} // a turn may be waiting
+	leave chan struct{} // closed to make an idle hold give the thread up
+	// closed is closed when the instance is. before is the same of the hold this
+	// runner had on the thread earlier, or nil.
+	closed, before chan struct{}
+
+	mu        sync.Mutex
+	phase     phase
+	waiting   bool // a wake arrived and hasn't been looked at
+	idleSince time.Time
+	turn      core.TurnID
+	cancel    context.CancelCauseFunc
 }
 
-func newHold(ctx context.Context, conn *wire.Conn, a wire.Assignment, log *slog.Logger) *hold {
-	h := &hold{lease: a.Lease, ttl: a.TTL, calls: conn.Held(a.Lease, a.TTL), log: log}
-	h.owned, h.lose = context.WithCancelCause(context.WithoutCancel(ctx))
+// newHold takes on a thread. ctx ends when the runner stops, and grace when it
+// can't wait any longer for its instances.
+func newHold(ctx, grace context.Context, conn *wire.Conn, a wire.Assignment, log *slog.Logger) *hold {
+	h := &hold{
+		lease: a.Lease, ttl: a.TTL, calls: conn.Held(a.Lease, a.TTL), log: log,
+		wake: make(chan struct{}, 1), leave: make(chan struct{}), closed: make(chan struct{}),
+	}
+	h.owned, h.lose = context.WithCancelCause(grace)
 	work, stop := context.WithCancelCause(h.owned)
 	h.work = work
 	h.expiry = time.AfterFunc(h.trust(), func() {
@@ -51,8 +79,11 @@ func newHold(ctx context.Context, conn *wire.Conn, a wire.Assignment, log *slog.
 		h.lose(core.ErrLeaseLost)
 	})
 	h.undo = context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), wire.ErrCrashed) {
+			h.lose(core.ErrLeaseLost)
+			return
+		}
 		stop(context.Cause(ctx))
-		h.expiry.Reset(min(maxGrace, h.ttl/3))
 	})
 	return h
 }
@@ -92,24 +123,117 @@ func (h *hold) cancelTurn(id core.TurnID) {
 func (h *hold) park() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.parked = true
+	h.phase = gone
 	h.cancel(core.ErrParked)
+}
+
+// handedBack notes that the lease is not to be renewed any more.
+func (h *hold) handedBack() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.phase = gone
+}
+
+// rest marks the hold as idle since the given time.
+func (h *hold) rest(since time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.phase, h.idleSince = idle, since
+}
+
+// woke notes that a turn may be waiting. It can come at any time, also just
+// before the hold learns that it has become idle.
+func (h *hold) woke() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.waiting = true
+	select {
+	case h.wake <- struct{}{}:
+	default:
+	}
+}
+
+// resume makes an idle hold busy, to ask for its next turn. It reports false if
+// the hold was told to leave first.
+func (h *hold) resume() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.phase != idle {
+		return false
+	}
+	h.phase, h.waiting = busy, false
+	return true
+}
+
+// depart begins to give the thread up. It reports false if there is nothing to
+// give up, because the lease is gone already.
+func (h *hold) depart() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.phase == gone || h.owned.Err() != nil {
+		return false
+	}
+	h.phase = leaving
+	return true
 }
 
 // renewable reports whether the lease should be in the next heartbeat.
 func (h *hold) renewable() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return !h.parked && h.owned.Err() == nil
+	return h.phase != gone && h.owned.Err() == nil
+}
+
+// makeRoom gives the thread back that has been idle the longest, if the runner
+// holds as many as it may. So a full runner always has a slot for a thread that
+// needs one. Threads that are on their way out don't count: their slots are
+// about to be free. An idle thread that has a turn waiting is left alone.
+func (r *runner) makeRoom() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	count := 0
+	var oldest *hold
+	var since time.Time
+	for _, h := range r.held {
+		h.mu.Lock()
+		if h.owned.Err() == nil && (h.phase == busy || h.phase == idle) {
+			count++
+			if h.phase == idle && !h.waiting && (oldest == nil || h.idleSince.Before(since)) {
+				oldest, since = h, h.idleSince
+			}
+		}
+		h.mu.Unlock()
+	}
+	if count < r.hello.MaxTurns || oldest == nil {
+		return
+	}
+	oldest.mu.Lock()
+	defer oldest.mu.Unlock()
+	// Its own goroutine may have found something to do in between.
+	if oldest.phase == idle && !oldest.waiting {
+		oldest.phase = leaving
+		close(oldest.leave)
+	}
+}
+
+// holding returns the hold on a thread, or nil.
+func (r *runner) holding(th core.ThreadID) *hold {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.held[th]
 }
 
 // cancelled handles a cancel notice from the work stream.
 func (r *runner) cancelled(th core.ThreadID, turn core.TurnID) {
-	r.mu.Lock()
-	h := r.held[th]
-	r.mu.Unlock()
-	if h != nil {
+	if h := r.holding(th); h != nil {
 		h.cancelTurn(turn)
+	}
+}
+
+// woken handles a wake notice from the work stream.
+func (r *runner) woken(th core.ThreadID) {
+	if h := r.holding(th); h != nil {
+		h.woke()
 	}
 }
 
@@ -123,7 +247,7 @@ func (r *runner) heartbeats(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-r.wake:
+			case <-r.taken:
 				last = time.Now()
 				continue
 			}
@@ -133,7 +257,7 @@ func (r *runner) heartbeats(ctx context.Context) {
 		case <-ctx.Done():
 			due.Stop()
 			return
-		case <-r.wake:
+		case <-r.taken:
 			due.Stop()
 		case <-due.C:
 			// Read again: the timer may have been started a while ago.
@@ -184,10 +308,17 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
 			// Nothing says it was renewed, so don't count on it.
 			h.log.Warn("heartbeat answer left out the lease")
 		case s.Lost:
-			h.lose(core.ErrLeaseLost)
+			// If the thread was given up while the heartbeat was on its way,
+			// this is no news, and must not cut the last call short.
+			if h.renewable() {
+				h.lose(core.ErrLeaseLost)
+			}
 		default:
 			h.renewed(sent)
 			h.cancelTurn(s.Cancelled)
+			if s.Waiting {
+				h.woke()
+			}
 		}
 	}
 }

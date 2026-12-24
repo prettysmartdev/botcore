@@ -6,8 +6,8 @@ package wiretest
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"sync"
@@ -15,8 +15,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
@@ -42,27 +40,17 @@ type Hooks struct {
 	End func(wire.End) (*wire.Assignment, error)
 	// Heartbeat: by default every lease is renewed.
 	Heartbeat func([]wire.Lease) ([]wire.LeaseState, error)
-}
-
-// Text is a recorded StreamText.
-type Text struct {
-	Key    string
-	Offset int64
-	Text   string
-}
-
-// Submit is a recorded Submit.
-type Submit struct {
-	Thread core.ThreadID
-	Input  []core.Message
-	Key    string
+	// Next: by default there is no turn.
+	Next func(wire.RuntimeInfo) (*wire.Assignment, error)
+	// SaveRefs: by default they are only recorded.
+	SaveRefs func(wire.Lease, Save) error
 }
 
 // Server is the stand-in. The recorded calls are read through its methods.
 type Server struct {
 	URL   string
 	hooks Hooks
-	work  chan *botcorev1.WorkResponse
+	work  chan Notice
 	drop  chan struct{}
 
 	mu      sync.Mutex
@@ -77,7 +65,11 @@ type Server struct {
 	ends    []wire.End
 	texts   []Text
 	threads []wire.NewThread
-	submits []Submit
+	submits []wire.Submit
+	bots    []wire.Bot
+	nexts   []wire.RuntimeInfo
+	saves   []Save
+	deleted []int64
 	targets []string
 	events  []core.Event
 }
@@ -86,26 +78,21 @@ type Server struct {
 func New(t testing.TB, hooks Hooks) *Server {
 	s := &Server{
 		hooks:  hooks,
-		work:   make(chan *botcorev1.WorkResponse, 16),
+		work:   make(chan Notice, 16),
 		drop:   make(chan struct{}),
 		stored: make(map[string]wire.Result),
 		fail:   make(map[string][]error),
 		calls:  make(map[string]int),
 	}
 	mux := http.NewServeMux()
-	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{Server: s}))
-	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{Server: s}))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{b: scripted{s}}))
+	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{historyService: historyService{b: scripted{s}}, Server: s}))
+	s.URL = serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.headers = append(s.headers, r.Header.Clone())
 		s.mu.Unlock()
 		mux.ServeHTTP(w, r)
 	}))
-	t.Cleanup(func() {
-		srv.CloseClientConnections()
-		srv.Close()
-	})
-	s.URL = srv.URL
 	return s
 }
 
@@ -123,16 +110,15 @@ func (s *Server) SetEvents(events []core.Event) {
 	s.events = events
 }
 
+// Send sends a notice on the work stream.
+func (s *Server) Send(n Notice) { s.work <- n }
+
 // Assign sends an assignment on the work stream.
-func (s *Server) Assign(a wire.Assignment) {
-	s.work <- &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Assignment{Assignment: toAssignment(&a)}}
-}
+func (s *Server) Assign(a wire.Assignment) { s.Send(Notice{Assign: &a}) }
 
 // Cancel sends a cancel notice on the work stream.
 func (s *Server) Cancel(th core.ThreadID, turn core.TurnID) {
-	s.work <- &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Cancel{
-		Cancel: &botcorev1.CancelNotice{ThreadId: string(th), TurnId: string(turn)},
-	}}
+	s.Send(Notice{Cancel: &Cancel{Thread: th, Turn: turn}})
 }
 
 // DropStream ends the work stream that is open now.
@@ -161,7 +147,12 @@ func (s *Server) Commits() []wire.Commit    { return recorded(s, &s.commits) }
 func (s *Server) Ends() []wire.End          { return recorded(s, &s.ends) }
 func (s *Server) Texts() []Text             { return recorded(s, &s.texts) }
 func (s *Server) Threads() []wire.NewThread { return recorded(s, &s.threads) }
-func (s *Server) Submits() []Submit         { return recorded(s, &s.submits) }
+func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
+func (s *Server) Nexts() []wire.RuntimeInfo { return recorded(s, &s.nexts) }
+func (s *Server) Saves() []Save             { return recorded(s, &s.saves) }
+
+// Confirmed returns the ids given to DeletionDone.
+func (s *Server) Confirmed() []int64 { return recorded(s, &s.deleted) }
 
 // Targets lists the cancels and deletes, such as "cancel tree x".
 func (s *Server) Targets() []string { return recorded(s, &s.targets) }
@@ -173,7 +164,7 @@ func (s *Server) enter(method string) error {
 	s.calls[method]++
 	if q := s.fail[method]; len(q) > 0 {
 		s.fail[method] = q[1:]
-		return toError(q[0])
+		return q[0]
 	}
 	return nil
 }
@@ -184,67 +175,15 @@ func (s *Server) record(fn func()) {
 	fn()
 }
 
-func toError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, ErrUnreachable) {
-		return connect.NewError(connect.CodeUnavailable, err)
-	}
-	var e *core.Error
-	if !errors.As(err, &e) {
-		return connect.NewError(connect.CodeUnknown, err)
-	}
-	code := botcorev1.ErrorCode(99) // from the future
-	for c, known := range map[botcorev1.ErrorCode]core.Code{
-		botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST:          core.CodeLeaseLost,
-		botcorev1.ErrorCode_ERROR_CODE_PARKED:              core.CodeParked,
-		botcorev1.ErrorCode_ERROR_CODE_BUSY:                core.CodeBusy,
-		botcorev1.ErrorCode_ERROR_CODE_DENIED:              core.CodeDenied,
-		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:           core.CodeNotFound,
-		botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION: core.CodeUnsupportedVersion,
-		botcorev1.ErrorCode_ERROR_CODE_OUTCOME_UNKNOWN:     core.CodeOutcomeUnknown,
-		botcorev1.ErrorCode_ERROR_CODE_INVALID:             core.CodeInvalid,
-		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED:      core.CodeLimitExceeded,
-		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:        core.CodeHasChildren,
-		botcorev1.ErrorCode_ERROR_CODE_INTERNAL:            core.CodeInternal,
-	} {
-		if known == e.Code {
-			code = c
-		}
-	}
-	// Unavailable on purpose: the detail has to win over the Connect code.
-	ce := connect.NewError(connect.CodeUnavailable, errors.New(e.Message))
-	d, derr := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: e.Message, Fix: e.Fix})
-	if derr != nil {
-		return derr
-	}
-	ce.AddDetail(d)
-	return ce
-}
+// scripted is the Backend of a Server.
+type scripted struct{ *Server }
 
-type runtimeService struct {
-	botcorev1connect.UnimplementedRuntimeServiceHandler
-	*Server
-}
-
-func (s runtimeService) lease(l *botcorev1.Lease) wire.Lease {
-	return wire.Lease{Thread: core.ThreadID(l.GetThreadId()), Epoch: l.GetEpoch(), RunnerID: l.GetRunnerId()}
-}
-
-func (s runtimeService) Work(ctx context.Context, req *connect.Request[botcorev1.WorkRequest], stream *connect.ServerStream[botcorev1.WorkResponse]) error {
+func (s scripted) Work(ctx context.Context, h wire.Hello, send func(Notice) error) error {
 	if err := s.enter("Work"); err != nil {
 		return err
 	}
-	h := wire.Hello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns())}
-	for _, r := range req.Msg.GetRuntimes() {
-		c := r.GetCapabilities()
-		h.Runtimes = append(h.Runtimes, wire.RuntimeInfo{
-			Name: r.GetName(), Version: r.GetVersion(), Replay: c.GetReplay(), Steer: c.GetSteer(), Park: c.GetPark(),
-		})
-	}
 	s.record(func() { s.hellos = append(s.hellos, h) })
-	if err := stream.Send(&botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}); err != nil {
+	if err := send(Notice{}); err != nil {
 		return err
 	}
 	for {
@@ -253,165 +192,141 @@ func (s runtimeService) Work(ctx context.Context, req *connect.Request[botcorev1
 			return nil
 		case <-s.drop:
 			return nil
-		case m := <-s.work:
-			if err := stream.Send(m); err != nil {
+		case n := <-s.work:
+			if err := send(n); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (s runtimeService) BeginStep(_ context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
+func (s scripted) BeginStep(l wire.Lease, b wire.Begin) (o wire.Outcome, err error) {
 	if err := s.enter("BeginStep"); err != nil {
-		return nil, err
-	}
-	m := req.Msg
-	b := wire.Begin{Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Effect: wire.Effect(m.GetEffect()), Ask: m.GetAsk().GetQuestion()}
-	if sp := m.GetSpawn(); sp != nil {
-		b.Spawn = &wire.Spawn{Runtime: sp.GetRuntime(), Input: fromMessages(sp.GetInput()), Refs: sp.GetRefs()}
-	}
-	for _, id := range m.GetJoin().GetThreadIds() {
-		b.Join = append(b.Join, core.ThreadID(id))
+		return o, err
 	}
 	s.record(func() {
 		s.begins = append(s.begins, b)
-		s.leases = append(s.leases, s.lease(m.GetLease()))
+		s.leases = append(s.leases, l)
 	})
-	var o wire.Outcome
 	if s.hooks.Begin != nil {
-		var err error
-		if o, err = s.hooks.Begin(b); err != nil {
-			return nil, toError(err)
-		}
-	} else {
-		s.record(func() {
-			o = wire.Outcome{Decision: wire.Run, Attempt: 1}
-			if r, ok := s.stored[m.GetTurnId()+"/"+m.GetKey()]; ok {
-				o = wire.Outcome{Decision: wire.Done, Result: r}
-			}
-		})
+		return s.hooks.Begin(b)
 	}
-	res := &botcorev1.BeginStepResponse{}
-	switch o.Decision {
-	case wire.Run:
-		res.Outcome = &botcorev1.BeginStepResponse_Run{Run: &botcorev1.StepRun{Attempt: int32(o.Attempt)}}
-	case wire.Done:
-		r := &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: o.Result.Value}}
-		if o.Result.Failed {
-			r.Result = &botcorev1.StepResult_Error{Error: &botcorev1.StepError{Message: o.Result.Error}}
+	s.record(func() {
+		o = wire.Outcome{Decision: wire.Run, Attempt: 1}
+		if r, ok := s.stored[string(b.Turn)+"/"+b.Key]; ok {
+			o = wire.Outcome{Decision: wire.Done, Result: r}
 		}
-		res.Outcome = &botcorev1.BeginStepResponse_Done{Done: r}
-	case wire.Unknown:
-		res.Outcome = &botcorev1.BeginStepResponse_Unknown{Unknown: &botcorev1.StepUnknown{}}
-	case wire.Parked:
-		res.Outcome = &botcorev1.BeginStepResponse_Parked{Parked: &botcorev1.StepParked{}}
-	case wire.Wait:
-		res.Outcome = &botcorev1.BeginStepResponse_Wait{Wait: &botcorev1.StepWait{RetryAfter: durationpb.New(o.RetryAfter)}}
-	}
-	return connect.NewResponse(res), nil
+	})
+	return o, nil
 }
 
-func (s runtimeService) CommitStep(_ context.Context, req *connect.Request[botcorev1.CommitStepRequest]) (*connect.Response[botcorev1.CommitStepResponse], error) {
+func (s scripted) CommitStep(_ wire.Lease, c wire.Commit) error {
 	if err := s.enter("CommitStep"); err != nil {
-		return nil, err
-	}
-	m := req.Msg
-	c := wire.Commit{Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Refs: m.GetRefs()}
-	if e, ok := m.GetResult().GetResult().(*botcorev1.StepResult_Error); ok {
-		c.Result = wire.Result{Failed: true, Error: e.Error.GetMessage()}
-	} else {
-		c.Result = wire.Result{Value: m.GetResult().GetValue()}
-	}
-	for _, e := range m.GetEvents() {
-		c.Events = append(c.Events, wire.NewEvent{Type: e.GetType(), ID: e.GetId(), Data: e.GetData()})
+		return err
 	}
 	if s.hooks.Commit != nil {
 		if err := s.hooks.Commit(c); err != nil {
-			return nil, toError(err)
+			return err
 		}
 	}
 	s.record(func() {
 		s.commits = append(s.commits, c)
-		s.stored[m.GetTurnId()+"/"+m.GetKey()] = c.Result
+		s.stored[string(c.Turn)+"/"+c.Key] = c.Result
 	})
-	return connect.NewResponse(&botcorev1.CommitStepResponse{}), nil
+	return nil
 }
 
-func (s runtimeService) StreamText(_ context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
+func (s scripted) StreamText(_ wire.Lease, _ core.TurnID, t Text) error {
 	if err := s.enter("StreamText"); err != nil {
-		return nil, err
+		return err
 	}
-	s.record(func() {
-		s.texts = append(s.texts, Text{Key: req.Msg.GetStepKey(), Offset: req.Msg.GetOffset(), Text: req.Msg.GetText()})
-	})
-	return connect.NewResponse(&botcorev1.StreamTextResponse{}), nil
+	s.record(func() { s.texts = append(s.texts, t) })
+	return nil
 }
 
-func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev1.EndTurnRequest]) (*connect.Response[botcorev1.EndTurnResponse], error) {
+func (s scripted) EndTurn(_ wire.Lease, e wire.End) (*wire.Assignment, error) {
 	if err := s.enter("EndTurn"); err != nil {
 		return nil, err
 	}
-	m := req.Msg
-	e := wire.End{Turn: core.TurnID(m.GetTurnId()), Result: m.GetResult(), Error: m.GetError()}
-	switch m.GetStatus() {
-	case botcorev1.TurnStatus_TURN_STATUS_DONE:
-		e.Status = wire.TurnDone
-	case botcorev1.TurnStatus_TURN_STATUS_FAILED:
-		e.Status = wire.TurnFailed
-	case botcorev1.TurnStatus_TURN_STATUS_CANCELLED:
-		e.Status = wire.TurnCancelled
-	}
 	s.record(func() { s.ends = append(s.ends, e) })
-	var next *wire.Assignment
 	if s.hooks.End != nil {
-		var err error
-		if next, err = s.hooks.End(e); err != nil {
-			return nil, toError(err)
-		}
+		return s.hooks.End(e)
 	}
-	return connect.NewResponse(&botcorev1.EndTurnResponse{Next: toAssignment(next)}), nil
+	return nil, nil
 }
 
-func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcorev1.HeartbeatRequest]) (*connect.Response[botcorev1.HeartbeatResponse], error) {
+func (s scripted) NextTurn(_ wire.Lease, rt wire.RuntimeInfo) (*wire.Assignment, error) {
+	if err := s.enter("NextTurn"); err != nil {
+		return nil, err
+	}
+	s.record(func() { s.nexts = append(s.nexts, rt) })
+	if s.hooks.Next != nil {
+		return s.hooks.Next(rt)
+	}
+	return nil, nil
+}
+
+func (s scripted) SaveRefs(l wire.Lease, save Save) error {
+	if err := s.enter("SaveRefs"); err != nil {
+		return err
+	}
+	s.record(func() { s.saves = append(s.saves, save) })
+	if s.hooks.SaveRefs != nil {
+		return s.hooks.SaveRefs(l, save)
+	}
+	return nil
+}
+
+func (s scripted) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 	if err := s.enter("Heartbeat"); err != nil {
 		return nil, err
 	}
-	var leases []wire.Lease
-	for _, l := range req.Msg.GetLeases() {
-		leases = append(leases, s.lease(l))
+	if s.hooks.Heartbeat != nil {
+		return s.hooks.Heartbeat(leases)
 	}
 	var states []wire.LeaseState
-	if s.hooks.Heartbeat != nil {
-		var err error
-		if states, err = s.hooks.Heartbeat(leases); err != nil {
-			return nil, toError(err)
-		}
-	} else {
-		for _, l := range leases {
-			states = append(states, wire.LeaseState{Thread: l.Thread})
-		}
+	for _, l := range leases {
+		states = append(states, wire.LeaseState{Thread: l.Thread})
 	}
-	res := &botcorev1.HeartbeatResponse{}
-	for _, st := range states {
-		res.Leases = append(res.Leases, &botcorev1.LeaseState{
-			ThreadId: string(st.Thread), Lost: st.Lost, CancelledTurnId: string(st.Cancelled),
-		})
-	}
-	return connect.NewResponse(res), nil
+	return states, nil
 }
 
-func (s runtimeService) SaveRefs(context.Context, *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("the SDK doesn't use this yet"))
+func (s scripted) DeletionDone(_ string, id int64) error {
+	if err := s.enter("DeletionDone"); err != nil {
+		return err
+	}
+	s.record(func() { s.deleted = append(s.deleted, id) })
+	return nil
 }
 
+// ListEvents gives two events at a time unless asked for fewer.
+func (s scripted) ListEvents(_ core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error) {
+	if err := s.enter("ListEvents"); err != nil {
+		return nil, 0, err
+	}
+	if limit != 1 {
+		limit = 2
+	}
+	s.record(func() {
+		for _, e := range s.events {
+			last = e.Seq
+			if e.Seq > after && len(events) < limit {
+				events = append(events, e)
+			}
+		}
+	})
+	return events, last, nil
+}
+
+// clientService scripts the client calls. ListEvents comes from historyService.
 type clientService struct {
-	botcorev1connect.UnimplementedClientServiceHandler
+	historyService
 	*Server
 }
 
 func (s clientService) CreateThread(_ context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
 	if err := s.enter("CreateThread"); err != nil {
-		return nil, err
+		return nil, toError(err)
 	}
 	var id string
 	s.record(func() {
@@ -425,27 +340,29 @@ func (s clientService) CreateThread(_ context.Context, req *connect.Request[botc
 
 func (s clientService) Submit(_ context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
 	if err := s.enter("Submit"); err != nil {
-		return nil, err
+		return nil, toError(err)
 	}
 	res := &botcorev1.SubmitResponse{}
 	s.record(func() {
 		for i, old := range s.submits {
 			if old.Key != "" && old.Key == req.Msg.GetKey() {
-				res.TurnId = "turn-" + strconv.Itoa(i+1)
+				res.TurnId, res.Steered = "turn-"+strconv.Itoa(i+1), old.Steer
 				return
 			}
 		}
-		s.submits = append(s.submits, Submit{
+		sub := wire.Submit{
 			Thread: core.ThreadID(req.Msg.GetThreadId()), Input: fromMessages(req.Msg.GetInput()), Key: req.Msg.GetKey(),
-		})
-		res.TurnId, res.Created = "turn-"+strconv.Itoa(len(s.submits)), true
+			Steer: req.Msg.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER,
+		}
+		s.submits = append(s.submits, sub)
+		res.TurnId, res.Created, res.Steered = "turn-"+strconv.Itoa(len(s.submits)), true, sub.Steer
 	})
 	return connect.NewResponse(res), nil
 }
 
 func (s clientService) Answer(_ context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
 	if err := s.enter("Answer"); err != nil {
-		return nil, err
+		return nil, toError(err)
 	}
 	res := &botcorev1.AnswerResponse{}
 	s.record(func() {
@@ -461,7 +378,7 @@ func (s clientService) Answer(_ context.Context, req *connect.Request[botcorev1.
 
 func (s clientService) Cancel(_ context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
 	if err := s.enter("Cancel"); err != nil {
-		return nil, err
+		return nil, toError(err)
 	}
 	var target string
 	switch t := req.Msg.GetTarget().(type) {
@@ -478,7 +395,7 @@ func (s clientService) Cancel(_ context.Context, req *connect.Request[botcorev1.
 
 func (s clientService) Delete(_ context.Context, req *connect.Request[botcorev1.DeleteRequest]) (*connect.Response[botcorev1.DeleteResponse], error) {
 	if err := s.enter("Delete"); err != nil {
-		return nil, err
+		return nil, toError(err)
 	}
 	what := "delete thread "
 	if req.Msg.GetTree() {
@@ -488,58 +405,51 @@ func (s clientService) Delete(_ context.Context, req *connect.Request[botcorev1.
 	return connect.NewResponse(&botcorev1.DeleteResponse{}), nil
 }
 
-// ListEvents gives two events at a time unless asked for fewer.
-func (s clientService) ListEvents(_ context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	if err := s.enter("ListEvents"); err != nil {
-		return nil, err
+// PutBot keeps every version, as botcore does.
+func (s clientService) PutBot(_ context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
+	if err := s.enter("PutBot"); err != nil {
+		return nil, toError(err)
 	}
-	limit := 2
-	if l := int(req.Msg.GetLimit()); l == 1 {
-		limit = l
-	}
-	res := &botcorev1.ListEventsResponse{}
+	b := wire.Bot{Name: req.Msg.GetName(), Runtime: req.Msg.GetRuntime(), Refs: req.Msg.GetRefs()}
+	created := true
 	s.record(func() {
-		for _, e := range s.events {
-			res.LastSeq = e.Seq
-			if e.Seq > req.Msg.GetAfterSeq() && len(res.Events) < limit {
-				res.Events = append(res.Events, &botcorev1.Event{
-					ThreadId: string(e.Thread), Seq: e.Seq, TurnId: string(e.Turn), StepKey: e.StepKey,
-					Type: e.Type, Id: e.ID, Data: e.Data, Time: timestamppb.New(e.Time),
-				})
-			}
+		if old, ok := s.bot(b.Name, 0); ok {
+			b.Version = old.Version
+			created = b.Runtime != old.Runtime || !maps.Equal(b.Refs, old.Refs)
+		}
+		if created {
+			b.Version++
+			s.bots = append(s.bots, b)
 		}
 	})
-	return connect.NewResponse(res), nil
+	return connect.NewResponse(&botcorev1.PutBotResponse{Bot: toBot(b), Created: created}), nil
 }
 
-func toAssignment(a *wire.Assignment) *botcorev1.Assignment {
-	if a == nil {
-		return nil
+func (s clientService) GetBot(_ context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
+	if err := s.enter("GetBot"); err != nil {
+		return nil, toError(err)
 	}
-	refs := make(map[string]*botcorev1.Ref)
-	for k, r := range a.Thread.Refs {
-		refs[k] = &botcorev1.Ref{Value: r.Value, Seq: r.Seq}
+	var b wire.Bot
+	var ok bool
+	s.record(func() { b, ok = s.bot(req.Msg.GetName(), int(req.Msg.GetVersion())) })
+	if !ok {
+		return nil, toError(core.ErrNotFound)
 	}
-	input := make([]*botcorev1.Message, 0, len(a.Turn.Input))
-	for _, m := range a.Turn.Input {
-		input = append(input, &botcorev1.Message{Role: m.Role, Text: m.Text})
-	}
-	return &botcorev1.Assignment{
-		Lease: &botcorev1.Lease{ThreadId: string(a.Lease.Thread), Epoch: a.Lease.Epoch, RunnerId: a.Lease.RunnerID},
-		Thread: &botcorev1.ThreadInfo{
-			Id: string(a.Thread.ID), Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refs, LastSeq: a.Thread.LastSeq,
-		},
-		Turn:     &botcorev1.TurnInfo{Id: string(a.Turn.ID), Input: input},
-		LeaseTtl: durationpb.New(a.TTL),
-	}
+	return connect.NewResponse(&botcorev1.GetBotResponse{Bot: toBot(b)}), nil
 }
 
-func fromMessages(in []*botcorev1.Message) []core.Message {
-	var out []core.Message
-	for _, m := range in {
-		out = append(out, core.Message{Role: m.GetRole(), Text: m.GetText()})
+// bot finds a version, or the newest for 0. The caller holds the lock.
+func (s *Server) bot(name string, version int) (found wire.Bot, ok bool) {
+	for _, b := range s.bots {
+		if b.Name == name && (version == 0 || version == b.Version) {
+			found, ok = b, true
+		}
 	}
-	return out
+	return found, ok
+}
+
+func toBot(b wire.Bot) *botcorev1.Bot {
+	return &botcorev1.Bot{Name: b.Name, Version: int32(b.Version), Runtime: b.Runtime, Refs: b.Refs}
 }
 
 // Wait fails the test if ok doesn't become true soon.

@@ -1,0 +1,831 @@
+package runtimetest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire/wiretest"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+const (
+	threadID = core.ThreadID("thread-1")
+	// leaseTTL is long enough for a slow machine, and shorter than patience, so
+	// that a runner that lets go without a word doesn't fail the test.
+	leaseTTL    = 5 * time.Second
+	maxAttempts = 5
+	maxRefBytes = 4 << 10
+	eventsPage  = 100
+)
+
+// The statuses of a turn that hasn't ended.
+const (
+	queued    = "queued"
+	isRunning = "running"
+	parked    = "parked"
+)
+
+// The states of a step.
+const (
+	begun    = "begun"
+	stepDone = "done"
+	failed   = "failed"
+	unknown  = "unknown"
+)
+
+// botcore is the stand-in: one thread with its turns, journal, log and refs. It
+// answers the runner as wiretest.Backend.
+type botcore struct {
+	runtime string
+	cfg     Config
+
+	mu      sync.Mutex
+	changed chan struct{} // closed and replaced with each change
+	expiry  *time.Timer   // fires when the lease has run out
+
+	runners  map[string]*runner
+	epoch    int64
+	owner    string // the runner that holds the thread, or empty
+	expires  time.Time
+	refs     map[string]wire.Ref
+	events   []core.Event
+	turns    []*turn
+	children []*child
+	deleted  bool
+	cleaned  bool // the deletion was confirmed
+}
+
+type runner struct {
+	id      string
+	notices chan wiretest.Notice
+	rt      *wire.RuntimeInfo // nil until it has dialled in
+	// retired runners get no more work. The calls of killed ones are refused.
+	retired, killed bool
+}
+
+type turn struct {
+	id     core.TurnID
+	input  []core.Message
+	status string
+	// rt is the runtime that started the turn last.
+	rt        wire.RuntimeInfo
+	attempts  int
+	cancelled bool
+	woken     bool // what a parked turn waits for has arrived
+	steps     []*step
+	steer     [][]core.Message // not yet taken
+	result    json.RawMessage
+	err       string
+}
+
+type step struct {
+	Step
+	epoch    int64
+	question json.RawMessage
+	asked    time.Time
+	answer   json.RawMessage
+	join     []core.ThreadID
+}
+
+type child struct {
+	Child
+	end *End
+}
+
+func newBotcore(name string, cfg Config) *botcore {
+	b := &botcore{runtime: name, cfg: cfg, changed: make(chan struct{}), runners: make(map[string]*runner), refs: make(map[string]wire.Ref)}
+	for k, v := range cfg.Refs {
+		b.refs[k] = wire.Ref{Value: v}
+	}
+	b.expiry = time.AfterFunc(time.Hour, b.expire)
+	b.expiry.Stop()
+	return b
+}
+
+func (b *botcore) close() { b.expiry.Stop() }
+
+func (t *turn) ended() bool { return t.status == Done || t.status == Failed || t.status == Cancelled }
+
+func (t *turn) step(key string) *step {
+	for _, s := range t.steps {
+		if s.Key == key {
+			return s
+		}
+	}
+	return nil
+}
+
+func invalid(format string, args ...any) error {
+	return &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf(format, args...)}
+}
+
+// update runs fn with the lock held and then hands out what there is to do.
+func (b *botcore) update(fn func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fn()
+	b.dispatch()
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+// fenced is update for a write under a lease, which is refused if it is stale.
+func (b *botcore) fenced(l wire.Lease, fn func() error) (err error) {
+	b.update(func() {
+		r := b.runners[l.RunnerID]
+		if b.deleted || r == nil || r.killed || l.Thread != threadID || l.Epoch != b.epoch || l.RunnerID != b.owner {
+			err = core.ErrLeaseLost
+			return
+		}
+		err = fn()
+	})
+	return err
+}
+
+// The methods from here to the handlers need the lock.
+
+func (b *botcore) turn(id core.TurnID) *turn {
+	for _, t := range b.turns {
+		if t.id == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// head is the turn the thread is at, or nil.
+func (b *botcore) head() *turn {
+	for _, t := range b.turns {
+		if !t.ended() {
+			return t
+		}
+	}
+	return nil
+}
+
+func (b *botcore) append(turn core.TurnID, stepKey, typ, id string, data json.RawMessage) int64 {
+	seq := int64(len(b.events) + 1)
+	b.events = append(b.events, core.Event{
+		Thread: threadID, Seq: seq, Turn: turn, StepKey: stepKey, Type: typ, ID: id, Data: data, Time: time.Now(),
+	})
+	return seq
+}
+
+// write appends one of botcore's own events.
+func (b *botcore) write(t *turn, stepKey, typ string, data map[string]any) {
+	raw, _ := json.Marshal(data)
+	b.append(t.id, stepKey, typ, "", raw)
+}
+
+func (b *botcore) queue(input []core.Message) core.TurnID {
+	id := core.TurnID("turn-" + strconv.Itoa(len(b.turns)+1))
+	b.turns = append(b.turns, &turn{id: id, input: input, status: queued})
+	return id
+}
+
+func (b *botcore) release() {
+	b.owner = ""
+	b.expiry.Stop()
+}
+
+func (b *botcore) renew() {
+	b.expires = time.Now().Add(leaseTTL)
+	b.expiry.Reset(leaseTTL)
+}
+
+func (b *botcore) expire() {
+	b.update(func() {
+		if b.owner != "" && !time.Now().Before(b.expires) {
+			b.release()
+		}
+	})
+}
+
+// dispatch gives the thread to a runner if nobody holds it and there is
+// something to run. If a runner holds it between turns, it is told to ask.
+func (b *botcore) dispatch() {
+	for !b.deleted {
+		t := b.head()
+		if t == nil || (t.status == parked && !t.woken && !t.cancelled) {
+			return
+		}
+		if b.owner != "" {
+			if t.status == queued {
+				b.runners[b.owner].send(wiretest.Notice{Wake: threadID})
+			}
+			return
+		}
+		r := b.available(t)
+		switch {
+		case t.cancelled:
+			b.end(t, End{Status: Cancelled, Error: "cancelled"})
+		case r == nil:
+			return
+		case t.status == isRunning && t.attempts >= maxAttempts:
+			b.end(t, End{Status: Failed, Error: fmt.Sprintf("the turn lost its runner %d times, which is the limit", t.attempts)})
+		case t.status == isRunning && !r.rt.Replay:
+			b.end(t, End{Status: Failed, Error: "the turn lost its runner and its runtime can't replay"})
+		default:
+			b.epoch++
+			b.owner = r.id
+			b.renew()
+			r.send(wiretest.Notice{Assign: b.start(t, *r.rt)})
+			return
+		}
+	}
+}
+
+// available finds a runner for a turn. One that has started before resumes only
+// on the same version of the runtime.
+func (b *botcore) available(t *turn) *runner {
+	for _, r := range b.runners {
+		if r.rt != nil && !r.retired && (t.status == queued || t.rt.Version == r.rt.Version) {
+			return r
+		}
+	}
+	return nil
+}
+
+func (r *runner) send(n wiretest.Notice) {
+	select {
+	case r.notices <- n:
+	default: // It doesn't read them. It hears the same from its heartbeat.
+	}
+}
+
+func (b *botcore) start(t *turn, rt wire.RuntimeInfo) *wire.Assignment {
+	t.status, t.rt, t.woken = isRunning, rt, false
+	t.attempts++
+	b.write(t, "", "turn.started", map[string]any{"attempt": t.attempts, "input": t.input})
+	return b.assignment(t)
+}
+
+func (b *botcore) assignment(t *turn) *wire.Assignment {
+	refs := make(map[string]wire.Ref, len(b.refs))
+	for k, r := range b.refs {
+		refs[k] = r
+	}
+	return &wire.Assignment{
+		Lease: wire.Lease{Thread: threadID, Epoch: b.epoch, RunnerID: b.owner},
+		TTL:   leaseTTL,
+		Thread: wire.ThreadInfo{
+			ID: threadID, Scope: b.cfg.Scope, Runtime: b.runtime, Refs: refs, LastSeq: int64(len(b.events)),
+		},
+		Turn: wire.TurnInfo{ID: t.id, Input: t.input},
+	}
+}
+
+// next starts the next turn under the lease that is held, or returns the one
+// that was started already, for a caller that didn't get the first answer.
+func (b *botcore) next(rt wire.RuntimeInfo) *wire.Assignment {
+	t := b.head()
+	switch {
+	case t == nil:
+		return nil
+	case t.status == queued:
+		return b.start(t, rt)
+	case t.status == isRunning:
+		return b.assignment(t)
+	}
+	return nil
+}
+
+func (b *botcore) end(t *turn, e End) {
+	t.status, t.result, t.err = e.Status, e.Result, e.Error
+	data := map[string]any{"status": e.Status}
+	if len(e.Result) > 0 {
+		data["result"] = e.Result
+	}
+	if e.Error != "" {
+		data["error"] = e.Error
+	}
+	b.write(t, "", "turn.ended", data)
+	// Children outlive only a turn that couldn't have waited for them.
+	if t.rt.Park || e.Status != Done {
+		for _, c := range b.children {
+			if c.Turn == t.id && c.end == nil {
+				c.end = &End{Status: Cancelled, Error: "cancelled"}
+			}
+		}
+	}
+	// Nothing that was sent is lost.
+	for _, input := range t.steer {
+		b.queue(input)
+	}
+	t.steer = nil
+}
+
+func checkRefs(refs map[string]string) error {
+	for k, v := range refs {
+		if len(v) > maxRefBytes {
+			return invalid("ref %q is %d bytes; the limit is %d", k, len(v), maxRefBytes)
+		}
+	}
+	return nil
+}
+
+func (b *botcore) saveRefs(refs map[string]string) {
+	for k, v := range refs {
+		b.refs[k] = wire.Ref{Value: v, Seq: int64(len(b.events))}
+	}
+}
+
+func (b *botcore) openQuestion(id core.TurnID) *step {
+	t := b.turn(id)
+	if t == nil || t.ended() {
+		return nil
+	}
+	for _, s := range t.steps {
+		if s.Kind == "ask" && s.State == begun && s.answer == nil {
+			return s
+		}
+	}
+	return nil
+}
+
+func (b *botcore) child(id core.ThreadID) *child {
+	for _, c := range b.children {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// joined returns the results of children, and whether all have ended.
+func (b *botcore) joined(ids []core.ThreadID) (results []json.RawMessage, all bool) {
+	for _, id := range ids {
+		c := b.child(id)
+		if c == nil || c.end == nil {
+			return nil, false
+		}
+		results = append(results, c.report())
+	}
+	return results, true
+}
+
+// report is how a parent learns of a child's end.
+func (c *child) report() json.RawMessage {
+	raw, _ := json.Marshal(struct {
+		Thread core.ThreadID   `json:"thread_id"`
+		Status string          `json:"status"`
+		Result json.RawMessage `json:"result,omitempty"`
+		Error  string          `json:"error,omitempty"`
+	}{c.ID, c.end.Status, c.end.Result, c.end.Error})
+	return raw
+}
+
+// What the test does.
+
+func (b *botcore) addRunner(id string) {
+	b.update(func() { b.runners[id] = &runner{id: id, notices: make(chan wiretest.Notice, 64)} })
+}
+
+func (b *botcore) retire(id string, kill bool) {
+	b.update(func() {
+		r := b.runners[id]
+		r.retired, r.killed = true, kill
+		if kill && b.owner == id {
+			b.release()
+		}
+	})
+}
+
+func (b *botcore) submit(input []core.Message) (id core.TurnID) {
+	b.update(func() { id = b.queue(input) })
+	return id
+}
+
+func (b *botcore) steer(input []core.Message) (id core.TurnID, steered bool) {
+	b.update(func() {
+		if t := b.head(); t != nil && t.status == isRunning && t.rt.Steer {
+			t.steer = append(t.steer, input)
+			id, steered = t.id, true
+			return
+		}
+		id = b.queue(input)
+	})
+	return id, steered
+}
+
+func (b *botcore) cancel(id core.TurnID) {
+	b.update(func() {
+		t := b.turn(id)
+		if t == nil || t.ended() {
+			return
+		}
+		t.cancelled = true
+		if t.status == isRunning && b.owner != "" {
+			b.runners[b.owner].send(wiretest.Notice{Cancel: &wiretest.Cancel{Thread: threadID, Turn: id}})
+			return
+		}
+		b.end(t, End{Status: Cancelled, Error: "cancelled"})
+	})
+}
+
+func (b *botcore) answer(id core.TurnID, key string, answer json.RawMessage) (ok bool) {
+	b.update(func() {
+		t := b.turn(id)
+		if t == nil || t.ended() {
+			return
+		}
+		if s := t.step(key); s != nil && s.Kind == "ask" && s.State == begun && s.answer == nil {
+			s.answer, t.woken, ok = answer, true, true
+		}
+	})
+	return ok
+}
+
+func (b *botcore) endChild(id core.ThreadID, end End) (ok bool) {
+	b.update(func() {
+		c := b.child(id)
+		if c == nil || c.end != nil {
+			return
+		}
+		c.end, ok = &end, true
+		parent := b.turn(c.Turn)
+		if !parent.rt.Park {
+			b.queue([]core.Message{{Role: "child", Text: string(c.report())}})
+			return
+		}
+		for _, s := range parent.steps {
+			if s.Kind == "join" && s.State == begun {
+				_, all := b.joined(s.join)
+				parent.woken = parent.woken || all
+			}
+		}
+	})
+	return ok
+}
+
+// delete deletes the thread, if it is still there, and tells a runner.
+func (b *botcore) delete() {
+	b.update(func() {
+		b.deleted = true
+		b.release()
+		for _, r := range b.runners {
+			if r.rt != nil && !r.retired {
+				r.send(wiretest.Notice{Deleted: &wire.Deletion{
+					ID: 1, Thread: threadID, Runtime: b.runtime, Scope: b.cfg.Scope, Refs: b.refs,
+				}})
+			}
+		}
+	})
+}
+
+// isCleaned reports whether the runtime has confirmed the deletion, and returns
+// a channel that is closed when that may have changed.
+func (b *botcore) isCleaned() (bool, <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cleaned, b.changed
+}
+
+// describe says where things stand, for a test that failed.
+func (b *botcore) describe() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var s strings.Builder
+	fmt.Fprintf(&s, "held by %q under epoch %d\n", b.owner, b.epoch)
+	for _, t := range b.turns {
+		fmt.Fprintf(&s, "%s: %s %s\n", t.id, t.status, t.err)
+	}
+	for _, e := range b.events[max(0, len(b.events)-20):] {
+		fmt.Fprintf(&s, "%4d %s %s %s %s\n", e.Seq, e.Turn, e.Type, e.StepKey, e.Data)
+	}
+	return s.String()
+}
+
+// What the runner calls.
+
+func (b *botcore) Work(ctx context.Context, h wire.Hello, send func(wiretest.Notice) error) error {
+	b.mu.Lock()
+	r := b.runners[h.RunnerID]
+	b.mu.Unlock()
+	if r == nil {
+		return core.ErrDenied
+	}
+	if err := send(wiretest.Notice{}); err != nil {
+		return err
+	}
+	b.update(func() { r.rt = &h.Runtimes[0] })
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case n := <-r.notices:
+			if err := send(n); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (b *botcore) BeginStep(l wire.Lease, req wire.Begin) (o wire.Outcome, err error) {
+	err = b.fenced(l, func() (err error) { o, err = b.begin(req); return err })
+	return o, err
+}
+
+func (b *botcore) begin(req wire.Begin) (wire.Outcome, error) {
+	t := b.turn(req.Turn)
+	if t == nil || t.status != isRunning {
+		return wire.Outcome{}, invalid("turn %s is not running", req.Turn)
+	}
+	if req.Key == "" {
+		return wire.Outcome{}, invalid("a step needs a key")
+	}
+	kind := "step"
+	switch {
+	case req.Ask != nil:
+		kind = "ask"
+	case req.Spawn != nil:
+		kind = "spawn"
+	case req.Join != nil:
+		kind = "join"
+	case req.Steer:
+		kind = "steer"
+	case req.Effect < wire.Pure || req.Effect > wire.Once:
+		return wire.Outcome{}, invalid("step %q needs an effect: pure, idempotent or once", req.Key)
+	}
+	s := t.step(req.Key)
+	if s != nil && s.Kind != kind {
+		return wire.Outcome{}, invalid("step %q was a %s step before and is a %s step now; a rerun must ask for the same steps", req.Key, s.Kind, kind)
+	}
+	if s != nil && s.State != begun {
+		return s.outcome(), nil
+	}
+	fresh := s == nil
+	if fresh {
+		s = &step{Step: Step{Key: req.Key, Kind: kind, State: begun, Attempts: 1}, epoch: b.epoch, join: req.Join}
+	}
+	var o wire.Outcome
+	var err error
+	switch kind {
+	case "ask":
+		o = b.ask(t, s, fresh, req.Ask)
+	case "spawn":
+		o, err = b.spawn(t, s, req.Spawn)
+	case "join":
+		o, err = b.join(t, s)
+	case "steer":
+		o = b.takeSteer(t, s)
+	default:
+		o, err = b.work(t, s, fresh, req.Effect)
+	}
+	if err == nil && fresh {
+		t.steps = append(t.steps, s)
+	}
+	return o, err
+}
+
+func (s *step) outcome() wire.Outcome {
+	switch s.State {
+	case unknown:
+		return wire.Outcome{Decision: wire.Unknown}
+	case failed:
+		return wire.Outcome{Decision: wire.Done, Result: wire.Result{Failed: true, Error: s.Error}}
+	}
+	return wire.Outcome{Decision: wire.Done, Result: wire.Result{Value: s.Result}}
+}
+
+func (s *step) finish(result any) wire.Outcome {
+	s.State = stepDone
+	s.Result, _ = json.Marshal(result)
+	return s.outcome()
+}
+
+func (b *botcore) work(t *turn, s *step, fresh bool, effect wire.Effect) (wire.Outcome, error) {
+	if fresh {
+		s.Effect = runtime.Effect(effect)
+	}
+	switch {
+	case s.Effect != runtime.Effect(effect):
+		return wire.Outcome{}, invalid("step %q changed its effect between runs", s.Key)
+	case s.epoch == b.epoch:
+	case s.Effect == runtime.Once:
+		s.State = unknown
+		b.write(t, s.Key, "step.unknown", map[string]any{})
+		return s.outcome(), nil
+	default:
+		s.epoch = b.epoch
+		s.Attempts++
+		b.write(t, s.Key, "step.retried", map[string]any{"attempt": s.Attempts})
+	}
+	return wire.Outcome{Decision: wire.Run, Attempt: s.Attempts}, nil
+}
+
+func (b *botcore) ask(t *turn, s *step, fresh bool, question json.RawMessage) wire.Outcome {
+	if fresh {
+		s.question, s.asked = question, time.Now()
+		b.write(t, s.Key, "question", map[string]any{"key": s.Key, "question": question})
+	}
+	switch {
+	case s.answer != nil:
+		b.write(t, s.Key, "answer", map[string]any{"key": s.Key, "answer": s.answer})
+		return s.finish(s.answer)
+	case !t.rt.Park && time.Since(s.asked) >= b.cfg.AskLimit:
+		s.State, s.Error = failed, "nobody answered within the limit"
+		return s.outcome()
+	}
+	return b.park(t, s)
+}
+
+// park stops a turn, or tells a runtime that can't park to ask again.
+func (b *botcore) park(t *turn, s *step) wire.Outcome {
+	if !t.rt.Park {
+		return wire.Outcome{Decision: wire.Wait, RetryAfter: 5 * time.Millisecond}
+	}
+	t.status, t.attempts, t.woken = parked, 0, false
+	b.write(t, s.Key, "turn.parked", map[string]any{"on": s.Kind, "key": s.Key})
+	b.release()
+	return wire.Outcome{Decision: wire.Parked}
+}
+
+func (b *botcore) spawn(t *turn, s *step, sp *wire.Spawn) (wire.Outcome, error) {
+	if (sp.Runtime == "") == (sp.Bot == "") {
+		return wire.Outcome{}, invalid("spawn %q needs a runtime or a bot, and not both", s.Key)
+	}
+	c := &child{Child: Child{
+		ID: core.ThreadID("child-" + strconv.Itoa(len(b.children)+1)), Turn: t.id, Key: s.Key,
+		Child: runtime.Child{Runtime: sp.Runtime, Bot: sp.Bot, Refs: sp.Refs},
+	}}
+	for _, m := range sp.Input {
+		c.Input += m.Text
+	}
+	b.children = append(b.children, c)
+	b.write(t, s.Key, "child.spawned", map[string]any{"key": s.Key, "thread_id": c.ID})
+	return s.finish(map[string]any{"thread_id": c.ID}), nil
+}
+
+func (b *botcore) join(t *turn, s *step) (wire.Outcome, error) {
+	if !t.rt.Park {
+		return wire.Outcome{}, &core.Error{
+			Code: core.CodeInvalid, Message: "this runtime can't park, so it can't join",
+			Fix: "child results arrive as a new turn",
+		}
+	}
+	for _, id := range s.join {
+		if b.child(id) == nil {
+			return wire.Outcome{}, invalid("thread %s is not a child of this one", id)
+		}
+	}
+	results, all := b.joined(s.join)
+	if !all {
+		return b.park(t, s), nil
+	}
+	b.write(t, s.Key, "child.joined", map[string]any{"results": results})
+	return s.finish(results), nil
+}
+
+func (b *botcore) takeSteer(t *turn, s *step) wire.Outcome {
+	input := slices.Concat(t.steer...)
+	t.steer = nil
+	if len(input) == 0 {
+		return s.finish([]core.Message{})
+	}
+	b.write(t, s.Key, "turn.steered", map[string]any{"key": s.Key, "input": input})
+	return s.finish(input)
+}
+
+func (b *botcore) CommitStep(l wire.Lease, c wire.Commit) error {
+	return b.fenced(l, func() error {
+		t := b.turn(c.Turn)
+		if t == nil || t.step(c.Key) == nil || t.step(c.Key).Kind != "step" {
+			return invalid("step %q of turn %s has not begun", c.Key, c.Turn)
+		}
+		s := t.step(c.Key)
+		if s.State != begun {
+			return nil
+		}
+		if t.status != isRunning {
+			return invalid("turn %s is not running", c.Turn)
+		}
+		if !c.Result.Failed && !json.Valid(c.Result.Value) {
+			return invalid("the result of step %q is not JSON", c.Key)
+		}
+		for _, e := range c.Events {
+			if e.Type == "" || reserved(e.Type) {
+				return invalid("event type %q is empty or one of botcore's own", e.Type)
+			}
+		}
+		if err := checkRefs(c.Refs); err != nil {
+			return err
+		}
+		for _, e := range c.Events {
+			b.append(t.id, s.Key, e.Type, e.ID, e.Data)
+		}
+		b.saveRefs(c.Refs)
+		if c.Result.Failed {
+			s.State, s.Error = failed, c.Result.Error
+		} else {
+			s.State, s.Result = stepDone, c.Result.Value
+		}
+		return nil
+	})
+}
+
+func reserved(typ string) bool {
+	for _, p := range []string{"turn.", "step.", "child."} {
+		if strings.HasPrefix(typ, p) {
+			return true
+		}
+	}
+	return typ == "question" || typ == "answer"
+}
+
+func (b *botcore) StreamText(l wire.Lease, id core.TurnID, text wiretest.Text) error {
+	return b.fenced(l, func() error {
+		t := b.turn(id)
+		if t == nil || t.status != isRunning || t.step(text.Key) == nil || t.step(text.Key).State != begun {
+			return invalid("text belongs to a step that has begun and not finished, in a running turn")
+		}
+		b.write(t, text.Key, "step.text", map[string]any{"offset": text.Offset, "text": text.Text})
+		return nil
+	})
+}
+
+func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Assignment, err error) {
+	err = b.fenced(l, func() error {
+		t := b.turn(e.Turn)
+		switch {
+		case t == nil:
+			return core.ErrNotFound
+		case t.status == isRunning:
+			status := map[wire.Status]string{wire.TurnDone: Done, wire.TurnFailed: Failed, wire.TurnCancelled: Cancelled}[e.Status]
+			b.end(t, End{Status: status, Result: nonEmpty(e.Result), Error: e.Error})
+		case !t.ended():
+			return invalid("turn %s is %s, not running", t.id, t.status)
+		}
+		next = b.next(t.rt)
+		return nil
+	})
+	return next, err
+}
+
+func nonEmpty(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	return raw
+}
+
+func (b *botcore) NextTurn(l wire.Lease, rt wire.RuntimeInfo) (next *wire.Assignment, err error) {
+	err = b.fenced(l, func() error { next = b.next(rt); return nil })
+	return next, err
+}
+
+func (b *botcore) SaveRefs(l wire.Lease, s wiretest.Save) error {
+	return b.fenced(l, func() error {
+		if err := checkRefs(s.Refs); err != nil {
+			return err
+		}
+		b.saveRefs(s.Refs)
+		if s.Release {
+			b.release()
+		}
+		return nil
+	})
+}
+
+func (b *botcore) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
+	var states []wire.LeaseState
+	for _, l := range leases {
+		st := wire.LeaseState{Thread: l.Thread}
+		err := b.fenced(l, func() error {
+			b.renew()
+			if t := b.head(); t != nil && t.status == isRunning && t.cancelled {
+				st.Cancelled = t.id
+			} else if t != nil && t.status == queued {
+				st.Waiting = true
+			}
+			return nil
+		})
+		st.Lost = err != nil
+		states = append(states, st)
+	}
+	return states, nil
+}
+
+func (b *botcore) DeletionDone(string, int64) error {
+	b.update(func() { b.cleaned = true })
+	return nil
+}
+
+func (b *botcore) ListEvents(_ core.ThreadID, after int64, limit int) ([]core.Event, int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if limit <= 0 || limit > eventsPage {
+		limit = eventsPage
+	}
+	last := int64(len(b.events))
+	from := min(max(after, 0), last)
+	return slices.Clone(b.events[from:min(from+int64(limit), last)]), last, nil
+}

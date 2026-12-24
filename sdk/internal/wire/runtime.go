@@ -37,6 +37,10 @@ type Lease struct {
 	RunnerID string
 }
 
+func (r RuntimeInfo) capabilities() *botcorev1.Capabilities {
+	return &botcorev1.Capabilities{Replay: r.Replay, Steer: r.Steer, Park: r.Park}
+}
+
 func (l Lease) proto() *botcorev1.Lease {
 	return &botcorev1.Lease{ThreadId: string(l.Thread), Epoch: l.Epoch, RunnerId: l.RunnerID}
 }
@@ -71,13 +75,17 @@ type TurnInfo struct {
 	Input []core.Message
 }
 
+func fromRefs(in map[string]*botcorev1.Ref) map[string]Ref {
+	refs := make(map[string]Ref, len(in))
+	for k, r := range in {
+		refs[k] = Ref{Value: r.GetValue(), Seq: r.GetSeq()}
+	}
+	return refs
+}
+
 func fromAssignment(a *botcorev1.Assignment) *Assignment {
 	if a == nil {
 		return nil
-	}
-	refs := make(map[string]Ref, len(a.GetThread().GetRefs()))
-	for k, r := range a.GetThread().GetRefs() {
-		refs[k] = Ref{Value: r.GetValue(), Seq: r.GetSeq()}
 	}
 	return &Assignment{
 		Lease: Lease{
@@ -90,7 +98,7 @@ func fromAssignment(a *botcorev1.Assignment) *Assignment {
 			ID:      core.ThreadID(a.GetThread().GetId()),
 			Scope:   a.GetThread().GetScope(),
 			Runtime: a.GetThread().GetRuntime(),
-			Refs:    refs,
+			Refs:    fromRefs(a.GetThread().GetRefs()),
 			LastSeq: a.GetThread().GetLastSeq(),
 		},
 		Turn: TurnInfo{
@@ -100,16 +108,37 @@ func fromAssignment(a *botcorev1.Assignment) *Assignment {
 	}
 }
 
+// Deletion says that a thread was deleted.
+type Deletion struct {
+	// ID names the notice in DeletionDone.
+	ID      int64
+	Thread  core.ThreadID
+	Runtime string
+	Scope   core.Scope
+	Refs    map[string]Ref
+}
+
+// Notices are called with what arrives on the work stream, one at a time. They
+// must not block.
+type Notices struct {
+	// Opened is called when the first message arrives.
+	Opened func()
+	Assign func(Assignment)
+	Cancel func(core.ThreadID, core.TurnID)
+	// Wake says that a turn waits for a thread the runner holds between turns.
+	Wake    func(core.ThreadID)
+	Deleted func(Deletion)
+}
+
 // Work dials in and passes on what botcore sends until the stream breaks or
-// ctx ends. It calls opened when the first message arrives. The callbacks run
-// one at a time and must not block. It never returns nil.
-func (c *Conn) Work(ctx context.Context, h Hello, opened func(), assign func(Assignment), cancel func(core.ThreadID, core.TurnID)) error {
+// ctx ends. It never returns nil.
+func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 	req := &botcorev1.WorkRequest{RunnerId: h.RunnerID, MaxTurns: int32(h.MaxTurns)}
 	for _, r := range h.Runtimes {
 		req.Runtimes = append(req.Runtimes, &botcorev1.RuntimeInfo{
 			Name:         r.Name,
 			Version:      r.Version,
-			Capabilities: &botcorev1.Capabilities{Replay: r.Replay, Steer: r.Steer, Park: r.Park},
+			Capabilities: r.capabilities(),
 		})
 	}
 
@@ -134,13 +163,23 @@ func (c *Conn) Work(ctx context.Context, h Hello, opened func(), assign func(Ass
 		silence.Reset(silenceLimit)
 		if first {
 			first = false
-			opened()
+			on.Opened()
 		}
 		switch m := s.Msg().GetMessage().(type) {
 		case *botcorev1.WorkResponse_Assignment:
-			assign(*fromAssignment(m.Assignment))
+			on.Assign(*fromAssignment(m.Assignment))
 		case *botcorev1.WorkResponse_Cancel:
-			cancel(core.ThreadID(m.Cancel.GetThreadId()), core.TurnID(m.Cancel.GetTurnId()))
+			on.Cancel(core.ThreadID(m.Cancel.GetThreadId()), core.TurnID(m.Cancel.GetTurnId()))
+		case *botcorev1.WorkResponse_Wake:
+			on.Wake(core.ThreadID(m.Wake.GetThreadId()))
+		case *botcorev1.WorkResponse_Deleted:
+			on.Deleted(Deletion{
+				ID:      m.Deleted.GetId(),
+				Thread:  core.ThreadID(m.Deleted.GetThreadId()),
+				Runtime: m.Deleted.GetRuntime(),
+				Scope:   m.Deleted.GetScope(),
+				Refs:    fromRefs(m.Deleted.GetRefs()),
+			})
 		}
 	}
 	if err := s.Err(); err != nil {
@@ -158,6 +197,8 @@ type LeaseState struct {
 	Lost   bool
 	// Cancelled is the running turn, if it was cancelled.
 	Cancelled core.TurnID
+	// Waiting says that a turn waits for a thread held between turns.
+	Waiting bool
 }
 
 // Heartbeat renews leases. It keeps trying for about as long as limit.
@@ -178,9 +219,17 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 			Thread:    core.ThreadID(s.GetThreadId()),
 			Lost:      s.GetLost(),
 			Cancelled: core.TurnID(s.GetCancelledTurnId()),
+			Waiting:   s.GetWaiting(),
 		})
 	}
 	return states, nil
+}
+
+// DeletionDone confirms a Deletion. It is repeated: a second call finds the
+// notice gone, which is what it asks for.
+func (c *Conn) DeletionDone(ctx context.Context, runnerID string, id int64) error {
+	_, err := repeat(ctx, clientRetryFor, c.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: runnerID, Id: id})
+	return err
 }
 
 // Held makes the calls that need a lease, and attaches it to each. All of them
@@ -221,8 +270,8 @@ func (e Effect) proto() botcorev1.Effect {
 	}
 }
 
-// Begin is the start of a step. If Ask, Spawn and Join are all nil, it is a
-// step whose work the runner does, with the given Effect.
+// Begin is the start of a step. If Ask, Spawn, Join and Steer are all unset, it
+// is a step whose work the runner does, with the given Effect.
 type Begin struct {
 	Turn   core.TurnID
 	Key    string
@@ -230,11 +279,13 @@ type Begin struct {
 	Ask    json.RawMessage
 	Spawn  *Spawn
 	Join   []core.ThreadID
+	Steer  bool
 }
 
-// Spawn describes the child thread to start.
+// Spawn describes the child thread to start. Either Runtime or Bot is set.
 type Spawn struct {
 	Runtime string
+	Bot     string
 	Input   []core.Message
 	Refs    map[string]string
 }
@@ -278,7 +329,7 @@ func (h *Held) BeginStep(ctx context.Context, b Begin) (Outcome, error) {
 		req.Step = &botcorev1.BeginStepRequest_Ask{Ask: &botcorev1.AskSpec{Question: b.Ask}}
 	case b.Spawn != nil:
 		req.Step = &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{
-			Runtime: b.Spawn.Runtime, Input: toMessages(b.Spawn.Input), Refs: b.Spawn.Refs,
+			Runtime: b.Spawn.Runtime, Bot: b.Spawn.Bot, Input: toMessages(b.Spawn.Input), Refs: b.Spawn.Refs,
 		}}
 	case b.Join != nil:
 		ids := make([]string, len(b.Join))
@@ -286,6 +337,8 @@ func (h *Held) BeginStep(ctx context.Context, b Begin) (Outcome, error) {
 			ids[i] = string(id)
 		}
 		req.Step = &botcorev1.BeginStepRequest_Join{Join: &botcorev1.JoinSpec{ThreadIds: ids}}
+	case b.Steer:
+		req.Step = &botcorev1.BeginStepRequest_Steer{Steer: &botcorev1.SteerSpec{}}
 	default:
 		req.Step = &botcorev1.BeginStepRequest_Effect{Effect: b.Effect.proto()}
 	}
@@ -387,7 +440,7 @@ type End struct {
 }
 
 // EndTurn ends a turn. It returns the thread's next turn, which runs under the
-// same lease, or nil if there is none and the lease is released.
+// same lease, or nil if there is none. The lease goes on either way.
 func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 	res, err := repeat(ctx, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
@@ -397,4 +450,29 @@ func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 		return nil, err
 	}
 	return fromAssignment(res.GetNext()), nil
+}
+
+// NextTurn asks for the next turn of a thread that is held with no turn running.
+// It returns nil if there is none. rt is the runtime that would run it. It is
+// repeated: once a turn was started, a second call returns the same one.
+func (h *Held) NextTurn(ctx context.Context, rt RuntimeInfo) (*Assignment, error) {
+	res, err := repeat(ctx, h.limit, h.conn.runtime.NextTurn, &botcorev1.NextTurnRequest{
+		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fromAssignment(res.GetNext()), nil
+}
+
+// SaveRefs stores refs outside a step. If release is set, it also gives the
+// thread up. It is repeated then too: if the first call got through, the lease is
+// gone and the second is refused with core.ErrLeaseLost, so it can't overwrite
+// the refs of the next owner. After a release, that error therefore means that
+// the thread is given up, one way or the other.
+func (h *Held) SaveRefs(ctx context.Context, refs map[string]string, release bool) error {
+	_, err := repeat(ctx, h.limit, h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
+		Lease: h.lease.proto(), Refs: refs, Release: release,
+	})
+	return err
 }

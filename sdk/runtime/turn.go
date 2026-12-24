@@ -59,9 +59,11 @@ func (t *turn) conclude(err error) *wire.End {
 	switch {
 	case errors.Is(cause, core.ErrParked), errors.Is(err, core.ErrParked):
 		t.log.Debug("turn parked")
+		t.hold.handedBack()
 		return nil
 	case t.hold.owned.Err() != nil, errors.Is(err, core.ErrLeaseLost):
 		t.log.Warn("lease lost, dropping the turn")
+		t.hold.lose(core.ErrLeaseLost)
 		return nil
 	case err == nil:
 		t.mu.Lock()
@@ -213,14 +215,22 @@ func (t *turn) Ask(ctx context.Context, key string, q Question) (Answer, error) 
 	return Answer{Data: data}, err
 }
 
-// Steer is not built yet.
 func (t *turn) Steer(ctx context.Context, key string) ([]core.Message, error) {
-	return nil, nil
+	data, err := t.await(ctx, wire.Begin{Key: key, Steer: true})
+	if err != nil || len(data) == 0 {
+		return nil, err
+	}
+	var in []core.Message
+	if err := json.Unmarshal(data, &in); err != nil {
+		return nil, fmt.Errorf("reading the result of steer %q: %w", key, err)
+	}
+	return in, nil
 }
 
 func (t *turn) Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error) {
 	data, err := t.await(ctx, wire.Begin{Key: key, Spawn: &wire.Spawn{
 		Runtime: c.Runtime,
+		Bot:     c.Bot,
 		Input:   []core.Message{{Role: "user", Text: c.Input}},
 		Refs:    c.Refs,
 	}})

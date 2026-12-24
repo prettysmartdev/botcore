@@ -5,6 +5,7 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -29,6 +30,11 @@ const (
 	minBackoff     = 50 * time.Millisecond
 	maxBackoff     = time.Second
 )
+
+// ErrCrashed, as the cause of the context that a runner runs under, makes the
+// runner drop its threads the way a crash would: nothing is paused, stored or
+// given up. It is for tests, which can't kill a runner in their own process.
+var ErrCrashed = errors.New("the runner crashed")
 
 // Options say which botcore to talk to, and as whom.
 type Options struct {
