@@ -1,8 +1,9 @@
+import { decodeExactJSON, encodePlainJSON } from "../core/index.js";
 import type { Event, Message } from "../core/index.js";
 import { eventTypes, mergeToolCall } from "./events.js";
 import type { ToolCall } from "./events.js";
 import { renderInput } from "./input.js";
-import { firstBytes, isObject, lastBytes, members } from "./json.js";
+import { firstBytes, isObject, lastBytes, members, sorted } from "./json.js";
 
 // The most bytes of a tool's input, and of its output, that go into a transcript.
 const maxToolText = 1000;
@@ -175,9 +176,14 @@ function renderTool(c: ToolCall): string {
   return s;
 }
 
-/** Shows a JSON string as its text and other JSON as it is, and cuts what is too long. */
+/**
+ * Shows a JSON string as its text, and cuts what is too long. Other JSON is written anew: one
+ * database keeps it as it was sent and another in a form of its own, and the agent is to read the
+ * same text from both.
+ */
 function short(json: string): string {
-  return cut(json.startsWith('"') ? (JSON.parse(json) as string) : json);
+  const value = decodeExactJSON(json);
+  return cut(typeof value === "string" ? value : encodePlainJSON(sorted(value)));
 }
 
 function cut(s: string): string {

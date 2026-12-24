@@ -34,7 +34,7 @@ export function cleanJSONText(text: string): string {
 }
 
 /** Orders the members of objects as Go's encoder does. */
-function sorted(value: unknown): unknown {
+export function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
   if (!isObject(value)) return value;
   const byBytes = ([a]: [string, unknown], [b]: [string, unknown]) => Buffer.compare(Buffer.from(a), Buffer.from(b));

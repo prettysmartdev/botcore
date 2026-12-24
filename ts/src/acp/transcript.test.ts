@@ -19,7 +19,7 @@ const events = [
   ev("1", "acp/2", "step.text", `{"offset":0,"text":"hi "}`),
   ev("1", "acp/2", "step.text", `{"offset":3,"text":"there"}`),
   ev("1", "acp/2", "message", `{"text":"hi there"}`),
-  ev("1", "acp/3", "tool_call", `{"id":"a","title":"ls","status":"in_progress","input":{"cmd": "ls", "n": 1.0}}`),
+  ev("1", "acp/3", "tool_call", `{"id":"a","title":"ls","status":"in_progress","input":{"n": 1.50, "cmd": "ls \\u003c&\\u2028"}}`),
   ev("1", "acp/4", "tool_call", `{"id":"a","status":"completed","output":"raw","content":[{"type":"content","content":{"type":"text","text":"file.txt"}},{"type":"diff","path":"/x"}]}`),
   ev("1", "acp/ask/1", "answer", `{"key":"acp/ask/1","answer":{"option":"yes"}}`),
   ev("1", "", "turn.ended", `{"status":"done"}`),
@@ -40,7 +40,7 @@ hello
 hi there
 
 [Tool] ls (completed)
-input: {"cmd": "ls", "n": 1.0}
+input: {"cmd":"ls <&\u2028","n":1.50}
 output: file.txt
 changed /x
 
