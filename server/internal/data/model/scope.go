@@ -37,3 +37,9 @@ func (s Scope) Path() string { return strings.Join(s, "/") + "/" }
 func ParseScope(path string) Scope {
 	return Scope(strings.Split(strings.TrimSuffix(path, "/"), "/"))
 }
+
+// Covers reports whether other is at or below s. It compares whole tiers, so
+// "acme/eng" doesn't cover "acme/engineering".
+func (s Scope) Covers(other Scope) bool {
+	return len(s) > 0 && strings.HasPrefix(other.Path(), s.Path())
+}

@@ -73,13 +73,16 @@ Description and Scope:
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
-| `events` | The log, numbered per thread. On SQLite also with a row id in commit order, which is never used again. |
+| `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
+| `feed` | One row: the store generation |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
 - **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+  - A transaction can get its id before it gets the thread's lock. So an event takes the id of its transaction or the position of the event before it in its thread, whichever is higher. Without that, a feed would show a thread's events out of order.
+  - Postgres counts every open transaction in the cluster that has written or locked something, those of other databases too. While one stays open, no feed gets past it: stored events arrive late, and none are lost. botcore logs it. A transaction that only reads doesn't count.
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.

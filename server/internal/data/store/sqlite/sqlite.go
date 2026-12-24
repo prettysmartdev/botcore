@@ -333,14 +333,29 @@ const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :now)`
 const threadCols = `id, scope, labels, runtime, coalesce(parent_id, ''), root_id,
 	depth, last_seq, epoch, coalesce(owner, '')`
 
-// getThread reads a thread from a query for threadCols.
-func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.Thread, error) {
+// eachThread reads threads from a query for threadCols.
+func (c *conn) eachThread(ctx context.Context, query string, args ...any) ([]model.Thread, error) {
+	var out []model.Thread
 	var t model.Thread
 	var scope string
-	err := c.get(ctx, []any{&t.ID, &scope, fromJSON{&t.Labels}, &t.Runtime, &t.ParentID, &t.RootID,
-		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner}, query, args...)
-	t.Scope = model.ParseScope(scope)
-	return t, err
+	err := c.each(ctx, []any{&t.ID, &scope, fromJSON{&t.Labels}, &t.Runtime, &t.ParentID, &t.RootID,
+		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner}, func() {
+		t.Scope = model.ParseScope(scope)
+		out = append(out, t)
+	}, query, args...)
+	return out, err
+}
+
+// getThread reads one thread. Without one it is sql.ErrNoRows.
+func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.Thread, error) {
+	threads, err := c.eachThread(ctx, query, args...)
+	if err != nil {
+		return model.Thread{}, err
+	}
+	if len(threads) == 0 {
+		return model.Thread{}, sql.ErrNoRows
+	}
+	return threads[0], nil
 }
 
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,

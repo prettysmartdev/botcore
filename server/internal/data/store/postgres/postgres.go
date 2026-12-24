@@ -134,27 +134,9 @@ func isUnique(err error, index string) bool {
 	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == index
 }
 
-// isID reports whether s has the form of an id this store hands out: a
-// UUID in lower case with hyphens. Anything else can't exist, and Postgres
-// would answer it with a syntax error.
-func isID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i, c := range []byte(s) {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-				return false
-			}
-		}
-	}
-	return true
-}
+// isID reports whether s has the form of an id this store hands out.
+// Anything else can't exist, and Postgres would answer it with a syntax error.
+func isID(s string) bool { return model.IsID(s) }
 
 func notFound(what, id string) error {
 	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)

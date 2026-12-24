@@ -1,0 +1,144 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+)
+
+// Feeds is the part of Store that reads the log across threads.
+//
+// Every event has a position in feed order, which is fixed when it is stored.
+// The positions of a thread's events rise with their numbers. An event that
+// a transaction stores while a reader has already read past it would be
+// missed, so a page ends where that can't happen any more: on Postgres, at the
+// oldest transaction that is open. Nothing at or before a page's End will
+// ever be added.
+//
+// The events of a deleted thread are gone from the feed too, and nothing takes
+// their place.
+type Feeds interface {
+	// Tail reads the events of all threads after a position, at most limit of
+	// them. With 0, it only finds the end.
+	Tail(ctx context.Context, after model.Position, limit int) (Page, error)
+	// Feed reads the events of the threads that a selector covers. It looks at
+	// about limit events and returns those that match, so a page can be empty
+	// and still have More after it.
+	Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (Page, error)
+	// RaiseGeneration makes every cursor that is out there an old one, and
+	// returns the new number. It is for a database that has lost commits or
+	// was moved: it also makes the order of what is stored from now on follow
+	// that of what is there.
+	RaiseGeneration(ctx context.Context) (int64, error)
+}
+
+// Page is a part of a feed.
+type Page struct {
+	// Generation is the store's when the page was read.
+	Generation int64
+	Events     []Fed
+	// To is how far the page got: every event of the feed after the position
+	// it was read from, up to and including To, is in it.
+	To model.Position
+	// End is how far one could read at that moment.
+	End model.Position
+	// More says that the limit ended the page, and not End.
+	More bool
+	// Waiting says that there are events after End, which can't be read yet
+	// because a transaction that began before them is still open.
+	Waiting bool
+}
+
+// Fed is an event in a feed, and what a selector asks about its thread.
+type Fed struct {
+	model.Event
+	At    model.Position
+	Scope model.Scope
+	Root  string
+}
+
+// SplitSelector turns a selector into the ids it names and the stored forms of
+// its scopes, without a scope that another one covers.
+func SplitSelector(sel model.Selector) (threads, trees, scopes []string) {
+	for _, p := range sel.Parts() {
+		switch {
+		case p.Thread != "":
+			threads = append(threads, p.Thread)
+		case p.Tree != "":
+			trees = append(trees, p.Tree)
+		case len(p.Under) > 0:
+			scopes = append(scopes, p.Under.Path())
+		}
+	}
+	slices.Sort(scopes)
+	var out []string
+	for _, s := range scopes {
+		// Sorted, so the one that covers it is the last that was kept.
+		if len(out) == 0 || !strings.HasPrefix(s, out[len(out)-1]) {
+			out = append(out, s)
+		}
+	}
+	return threads, trees, out
+}
+
+// MergePages makes one page of pages that were read from the same position
+// for the parts of a selector. It goes as far as the one that got least far.
+// Pages read one after the other end at different places, and that covers it
+// too.
+func MergePages(pages []Page) Page {
+	out := pages[0]
+	for _, p := range pages[1:] {
+		if p.To.Before(out.To) {
+			out.To = p.To
+		}
+		if p.End.Before(out.End) {
+			out.End = p.End
+		}
+		if p.Generation != out.Generation {
+			// Raised in between. The older one makes the reader notice.
+			out.Generation = min(out.Generation, p.Generation)
+		}
+		out.More = out.More || p.More
+		out.Waiting = out.Waiting || p.Waiting
+		out.Events = append(out.Events, p.Events...)
+	}
+	slices.SortFunc(out.Events, func(a, b Fed) int {
+		switch {
+		case a.At.Before(b.At):
+			return -1
+		case b.At.Before(a.At):
+			return 1
+		}
+		return 0
+	})
+	// Several parts can cover the same thread.
+	out.Events = slices.CompactFunc(out.Events, func(a, b Fed) bool { return a.At == b.At })
+	n := len(out.Events)
+	for n > 0 && out.To.Before(out.Events[n-1].At) {
+		n--
+	}
+	out.Events = out.Events[:n]
+	return out
+}
+
+// Notifier carries short messages between the botcore instances on one
+// database, through the database. A message can be lost, and nothing says so
+// but a new call of ready.
+type Notifier interface {
+	// Listen calls fn for each message until ctx or the connection ends, and
+	// returns why. It calls ready when it has begun to listen: messages before
+	// that are lost. The connection is one of its own.
+	Listen(ctx context.Context, ready func(), fn func(payload string)) error
+	// Sender opens a connection to send with.
+	Sender(ctx context.Context) (Sender, error)
+	// MaxPayload is the most bytes of a message.
+	MaxPayload() int
+}
+
+// Sender sends messages on a connection of its own. One goroutine uses it.
+type Sender interface {
+	Send(ctx context.Context, payloads []string) error
+	Close()
+}
