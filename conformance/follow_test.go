@@ -306,6 +306,11 @@ func TestConformanceFollow(t *testing.T) {
 
 		w.open("one")
 		n := c.awaitUpdate("all", "text of the second step", func(u updated) bool { return u.Step != nil && u.Step.StepKey == "two" })
+		// Early text can overtake what is stored, so the end of the first step may
+		// still have to come.
+		n = max(n, c.awaitUpdate("all", "the stored end of the first step", func(u updated) bool {
+			return strings.Contains(string(u.Event), `"step.text"`) && strings.Contains(string(u.Event), "79 ")
+		}))
 		before := c.said("all")[:n]
 		c.stop()
 
