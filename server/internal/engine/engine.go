@@ -230,10 +230,21 @@ func (e *Engine) sendDeletions(ctx context.Context) error {
 // Only threads that these can run are worth listing; the rest would be
 // looked at and dropped on every sweep.
 func (e *Engine) available(ctx context.Context) []store.RuntimeVersion {
-	return unique(slices.DeleteFunc(e.Runners.All(), func(rn *dispatch.Runner) bool {
-		held, err := e.st.Held(ctx, rn.ID)
-		return err != nil || held >= rn.MaxTurns
-	}))
+	runners := e.Runners.All()
+	if len(runners) == 0 {
+		return nil
+	}
+	ids := make([]string, len(runners))
+	for i, rn := range runners {
+		ids[i] = rn.ID
+	}
+	// One query for all of them, because this comes before every look. It only
+	// says what is worth listing: claimFor counts again, under the runner's lock.
+	held, err := e.st.HeldBy(ctx, ids)
+	if err != nil {
+		return nil
+	}
+	return unique(slices.DeleteFunc(runners, func(rn *dispatch.Runner) bool { return held[rn.ID] >= rn.MaxTurns }))
 }
 
 // unique lists what the runners offer, each once.

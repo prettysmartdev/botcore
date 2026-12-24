@@ -291,6 +291,9 @@ type Store interface {
 	// Held counts the threads an owner holds under a live lease, idle ones
 	// too.
 	Held(ctx context.Context, owner string) (int, error)
+	// HeldBy is Held for many owners in one query. An owner that holds nothing
+	// is not in the result.
+	HeldBy(ctx context.Context, owners []string) (map[string]int, error)
 
 	// Fenced runs fn in one transaction under the lease, once at most. If fn
 	// returns an error, nothing is stored.

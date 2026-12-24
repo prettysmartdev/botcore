@@ -79,6 +79,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OutboxTakers", testOutboxTakers},
 		{"Values", testValues},
 		{"HoldIdle", testHold},
+		{"HeldByMany", testHeldBy},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
 		{"SteerQueues", testSteerQueues},
@@ -496,6 +497,8 @@ func testBadValues(t *suite) {
 	_, err := t.s.Claim(t.ctx, l.Thread, "zero\x00byte", long)
 	refused(err)
 	_, err = t.s.Held(t.ctx, "zero\x00byte")
+	refused(err)
+	_, err = t.s.HeldBy(t.ctx, []string{"w1", "zero\x00byte"})
 	refused(err)
 	for _, data := range []string{`{broken`, `"\u0000"`, `{"a\\\u0000":1}`, "\"\xff\"", `"\ud83d"`, `"\ude00\ud83d"`} {
 		refused(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

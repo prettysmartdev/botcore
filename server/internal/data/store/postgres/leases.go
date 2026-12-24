@@ -248,3 +248,17 @@ func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 		WHERE owner = $1 AND lease_until > clock_timestamp()`, owner).Scan(&n)
 	return n, dbErr(ctx, err)
 }
+
+// HeldBy implements store.Store.
+func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT owner, count(*) FROM threads
+		WHERE owner = ANY ($1::text[]) AND lease_until > clock_timestamp() GROUP BY owner`, owners)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	var owner string
+	var n int
+	_, err = pgx.ForEachRow(rows, []any{&owner, &n}, func() error { out[owner] = n; return nil })
+	return out, dbErr(ctx, err)
+}

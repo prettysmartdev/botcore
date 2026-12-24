@@ -116,6 +116,30 @@ func testHold(t *suite) {
 	t.notClaimable(l.Thread)
 }
 
+// HeldBy says for many owners at once what Held says for each.
+func testHeldBy(t *suite) {
+	t.idle("w1")
+	t.running("acme", "w1")
+	t.running("other", "w2")
+	gone, _ := t.running("acme", "w3")
+	t.running("acme", "not asked for")
+	_, err := t.s.Renew(t.ctx, []model.Lease{gone}, short)
+	t.ok(err)
+	time.Sleep(10 * short) // for its lease to end
+	owners := []string{"w1", "w2", "w3", "w4"}
+	got, err := t.s.HeldBy(t.ctx, owners)
+	t.ok(err)
+	t.equal(got, map[string]int{"w1": 2, "w2": 1})
+	for _, o := range owners {
+		n, err := t.s.Held(t.ctx, o)
+		t.ok(err)
+		t.equal(got[o], n)
+	}
+	got, err = t.s.HeldBy(t.ctx, nil)
+	t.ok(err)
+	t.equal(len(got), 0)
+}
+
 // The owner of an idle thread dies. Nothing happens until there is work, and
 // then anybody can have the thread.
 func testIdleOwnerDies(t *suite) {

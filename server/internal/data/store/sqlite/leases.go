@@ -143,3 +143,14 @@ func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND lease_until > :now`, owner)
 	return n, dbErr(ctx, err)
 }
+
+// HeldBy implements store.Store.
+func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	out := map[string]int{}
+	var owner string
+	var n int
+	c := s.reader()
+	err := c.each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
+		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :now GROUP BY owner`, owners)
+	return out, dbErr(ctx, err)
+}

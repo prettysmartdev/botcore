@@ -34,9 +34,15 @@ type rig struct {
 
 func newRig(t *testing.T, change func(*engine.Options)) *rig {
 	t.Helper()
+	return newRigOn(t, change, func(st store.Store) store.Store { return st })
+}
+
+// newRigOn is newRig with a store that the test puts in front of the real one.
+func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store) store.Store) *rig {
+	t.Helper()
 	t.Parallel()
 	db := dbtest.Open(t)
-	st := db.Store
+	st := wrap(db.Store)
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 4,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	if change != nil {
@@ -245,6 +251,54 @@ func TestNewChecksOptions(t *testing.T) {
 		if _, err := engine.New(nil, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
 			t.Errorf("New accepted options with %s", name)
 		}
+	}
+}
+
+// counting counts what a look asks the store for.
+type counting struct {
+	store.Store
+	looks, single, grouped atomic.Int64
+}
+
+func (c *counting) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	c.looks.Add(1)
+	return c.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (c *counting) Held(ctx context.Context, owner string) (int, error) {
+	c.single.Add(1)
+	return c.Store.Held(ctx, owner)
+}
+
+func (c *counting) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	c.grouped.Add(1)
+	return c.Store.HeldBy(ctx, owners)
+}
+
+// A look costs the same number of queries however many runners are connected.
+func TestLookAsksOnceForAllRunners(t *testing.T) {
+	c := &counting{}
+	r := newRigOn(t, nil, func(st store.Store) store.Store { c.Store = st; return c })
+	const runners = 25
+	for i := range runners {
+		r.connect(fmt.Sprint("r", i), "agent", "v1", 1)
+	}
+	from := c.looks.Load() + 1 // that one can have begun before the last runner came
+	r.eventually("some looks", func() bool { return c.looks.Load() >= from+10 })
+	looks, single, grouped := c.looks.Load(), c.single.Load(), c.grouped.Load()
+	if single != 0 || grouped > looks+1 {
+		t.Fatalf("%d looks with %d runners made %d queries for one runner and %d for all", looks, runners, single, grouped)
+	}
+	// It still finds the one that has room.
+	rn := r.connect("last", "other", "v1", 1)
+	r.submit("other")
+	first := rn.assignment()
+	_, second := r.submit("other")
+	r.barrier()
+	rn.idle()
+	rn.finish(first)
+	if a := rn.assignment(); a.Turn.ID != second {
+		t.Fatalf("got turn %s; want %s", a.Turn.ID, second)
 	}
 }
 
