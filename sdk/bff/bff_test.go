@@ -229,6 +229,12 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 		{404, "not_found", "GET", "/threads//events", "", nil},
 		{404, "not_found", "GET", "events", "", nil},
 		{404, "not_found", "GET", "/events/", "", nil},
+		// Nothing is resolved.
+		{404, "not_found", "GET", "/threads/x/../t/events", "", nil},
+		{404, "not_found", "GET", "/threads/x/%2E%2e/t/events", "", nil},
+		{404, "not_found", "GET", "/threads/../events", "", nil},
+		{404, "not_found", "GET", "/threads/%2e/events", "", nil},
+		{404, "not_found", "GET", "/./events", "", nil},
 		{404, "not_found", "GET", "/nothing", "", []string{"Cookie", ""}},
 		{405, "not_found", "GET", "/threads/t/submit", "", nil},
 		{405, "not_found", "HEAD", "/events", "", nil},
@@ -269,6 +275,14 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 		}
 		if allow := w.Header().Get("Allow"); (allow != "") != (tc.status == 405) {
 			t.Errorf("%s %s: Allow is %q", tc.method, tc.path, allow)
+		}
+	}
+	// Without the prefix, a path is somebody else's.
+	for _, path := range []string{"/events", "/threads/t/events", "/b/events", "/bcevents", "/BC/events"} {
+		r := request("GET", "", "")
+		r.URL.Path = path
+		if w := send(h, r); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d %s", path, w.Code, w.Body)
 		}
 	}
 	equal(t, "botcore was asked", b.noted(), []string(nil))

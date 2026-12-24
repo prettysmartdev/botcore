@@ -29,7 +29,7 @@ async function respond(bff: Bff<IncomingMessage>, req: IncomingMessage, res: Ser
   const method = req.method ?? "GET";
   const body = method === "GET" || method === "HEAD" ? null : bodyOf(req);
   // The path is put behind the host as it is, so that one like //host/events stays a path.
-  const url = req.url?.startsWith("/") ? req.url : "/";
+  const url = req.url?.startsWith("/") ? literal(req.url) : "/";
   const response = await bff.handle(new Request(`http://localhost${url}`, { method, headers, body, signal, duplex: "half" }), req);
   res.writeHead(response.status, Object.fromEntries(response.headers));
   const reader = response.body!.getReader();
@@ -50,6 +50,15 @@ async function respond(bff: Bff<IncomingMessage>, req: IncomingMessage, res: Ser
     if (signal.aborted) return reader.cancel();
   }
   res.end();
+}
+
+/**
+ * Keeps a Request from changing the path. It would resolve segments like "..", so they become
+ * empty ones, which no path of a BFF has, and it would take a backslash for a slash.
+ */
+function literal(url: string): string {
+  const [path, query] = [/^[^?]*/.exec(url)![0], /\?.*$/s.exec(url)?.[0] ?? ""];
+  return path.replaceAll("\\", "%5C").replace(/(?<=\/)(?:\.|%2e){1,2}(?=\/|$)/gi, "") + query;
 }
 
 /** The body of a request. If it isn't read to its end, the rest is thrown away and the connection stays. */

@@ -139,6 +139,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 - Text is refused as `invalid`, and never repaired, if it isn't Unicode: bytes that are not UTF-8, or an escape such as `\ud83d` that is only half of a surrogate pair, anywhere in the body.
 - A query with a wrong percent-escape, with a percent-escape that isn't UTF-8 or with a `;` that isn't escaped is `invalid`, also in a parameter that the BFF doesn't know. Leaving a parameter out could make a stream cover more.
 - A wrong percent-escape in the path, such as `%zz`, is a 400 before everything else. Only the status is promised there, because some HTTP servers answer it by themselves, without JSON.
+- A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404.
 - A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
 - Creating and deleting threads is up to the app's own backend, with the client part.
 - An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:

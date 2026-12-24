@@ -98,7 +98,13 @@ export class Bff<C = undefined> {
     }
   }
 
-  /** Answers a request. It never throws. */
+  /**
+   * Answers a request. It never throws.
+   *
+   * A Request has its path with segments like ".." resolved already, and says nothing of a
+   * connection. So with a server other than {@link nodeHandler}, it is up to that server to refuse
+   * such paths, and to close the connection of a browser that takes nothing.
+   */
   async handle(request: Request, ...[context]: C extends undefined ? [context?: C] : [context: C]): Promise<Response> {
     try {
       return await this.#route(request, context as C);

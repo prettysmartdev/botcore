@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,13 +178,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serve returns an error if nothing was written yet.
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
-	path, _ := strings.CutPrefix(r.URL.EscapedPath(), h.cfg.Path)
+	path, ours := strings.CutPrefix(r.URL.EscapedPath(), h.cfg.Path)
 	parts, id := strings.Split(path, "/"), ""
+	ours = ours && !slices.ContainsFunc(parts, dots)
 	if len(parts) == 4 && parts[2] != "" {
 		id, parts[2] = parts[2], "{id}"
 	}
 	to, ok := routes[strings.Join(parts, "/")]
-	if !ok || len(parts) == 4 && id == "" {
+	if !ours || !ok || len(parts) == 4 && id == "" {
 		return &refusal{http.StatusNotFound, "not_found", "there is no such path"}
 	}
 	if r.Method != to.method {
@@ -218,6 +220,13 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	}
 	reply(w, http.StatusOK, body)
 	return nil
+}
+
+// dots reports whether a segment of a path, still encoded, is "." or "..". Some
+// servers and proxies resolve those and others don't, so no path has any.
+func dots(segment string) bool {
+	s := strings.ReplaceAll(strings.ToLower(segment), "%2e", ".")
+	return s == "." || s == ".."
 }
 
 func reply(w http.ResponseWriter, status int, body []byte) {

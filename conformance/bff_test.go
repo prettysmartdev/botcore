@@ -134,6 +134,25 @@ var failing = map[string]*grant{
 	"down":   {Error: &loginError{Message: "secret"}},
 }
 
+// raw makes a GET with the path as it is, and returns the status.
+func (c *client) raw(login *grant, path string) int {
+	c.w.t.Helper()
+	req, err := http.NewRequestWithContext(c.w.ctx, http.MethodGet, c.bff, nil)
+	if err != nil {
+		c.w.t.Fatal(err)
+	}
+	req.URL.Opaque = path
+	if login != nil {
+		req.Header.Set("Conformance-Login", url.PathEscape(string(encode(login))))
+	}
+	res, err := direct.Do(req)
+	if err != nil {
+		c.w.t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	return res.StatusCode
+}
+
 // What a browser asks for is held to its login, and what is wrong with a
 // request has the same status and code in every language.
 func TestConformanceBFFRequests(t *testing.T) {
@@ -226,21 +245,36 @@ func TestConformanceBFFRequests(t *testing.T) {
 			}
 		}
 
+		// Without the prefix there is nothing, and no path is resolved.
+		for path, want := range map[string]int{
+			"/bff" + thread + "/events":                   200,
+			thread + "/events":                            404,
+			"/events":                                     404,
+			"/BFF" + thread + "/events":                   404,
+			"//bff" + thread + "/events":                  404,
+			"/bff/threads/x/.." + "/" + th.id + "/events": 404,
+			"/bff/x/.." + thread + "/events":              404,
+			"/bff/x/%2E%2e" + thread + "/events":          404,
+			"/bff/." + thread + "/events":                 404,
+			"/x/../bff" + thread + "/events":              404,
+			"/bff/threads/../events":                      404,
+			"/bff/threads/%2e/events":                     404,
+			"/bff/threads\\" + th.id + "/events":          404,
+			"/bff" + thread + "/events?after=0&x=/../y":   200,
+			"/bff" + thread + "/events/..":                404,
+			"/bff" + thread + "/events/":                  404,
+			"/bff/threads/" + th.id[:8] + "..%2F/events":  404,
+		} {
+			if got := c.raw(logins["read"], path); got != want {
+				t.Errorf("GET %s: %d, want %d", path, got, want)
+			}
+		}
+
 		// Go's own server refuses these before the BFF is asked, so only the status
 		// is the same.
 		for _, path := range []string{"/bff/threads/%zz/events", "/bff/nothing%4", "/%zz"} {
-			req, err := http.NewRequestWithContext(w.ctx, http.MethodGet, c.bff, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.URL.Opaque = path // as it is
-			res, err := direct.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = res.Body.Close()
-			if res.StatusCode != http.StatusBadRequest {
-				t.Errorf("GET %s: %s, want 400", path, res.Status)
+			if got := c.raw(nil, path); got != http.StatusBadRequest {
+				t.Errorf("GET %s: %d, want 400", path, got)
 			}
 		}
 

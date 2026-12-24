@@ -228,6 +228,17 @@ test("over HTTP", async () => {
   assert.equal(s.submits[0]!.input[0]!.text, "hé");
   await refused(fetch(`${url}//127.0.0.1/bc/events`, { headers }), 404, "not_found");
 
+  // fetch would resolve these itself.
+  const raw = (path: string) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      http.get(url, { path, headers }, (res) => { res.resume(); resolve(res.statusCode); }).once("error", reject);
+    });
+  assert.equal(await raw("/bc/threads/t/events?x=/../y"), 200);
+  for (const path of ["/bc/threads/x/../t/events", "/bc/x/%2E./threads/t/events", "/bc/./events", "/x/../bc/events", "/bc/threads\\t/events", "/events"]) {
+    assert.equal(await raw(path), 404, path);
+  }
+  assert.equal(await raw("/bc/x/../%zz"), 400);
+
   // A reader that takes its time gets everything, and one that leaves ends the subscription.
   const leave = new AbortController();
   const response = await fetch(`${url}/bc/events`, { headers, signal: leave.signal });
