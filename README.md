@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres with the built-in queue, the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore, and custom runtimes in TypeScript. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. SQLite, subscriptions, the bus and the rest of the TypeScript SDK are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres with the built-in queue, the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore, and custom and Open Responses runtimes in TypeScript. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. SQLite, subscriptions, the bus and the rest of the TypeScript SDK are not there yet.
 
 ## How it works
 
@@ -57,7 +57,7 @@ bin/botcore serve
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), and `/runtimetest` tests a runtime. The package is in [`ts/`](ts) and not on npm yet.
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` has the Open Responses runtime, and `/runtimetest` tests a runtime. The package is in [`ts/`](ts) and not on npm yet.
 
 ## Read the spec
 

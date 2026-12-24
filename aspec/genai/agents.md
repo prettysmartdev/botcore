@@ -92,6 +92,8 @@ Guidance:
 - A tool can require approval before it runs. The SDK adds the question, because the protocol has none.
 - Tools that the provider runs on its side can't be journaled.
 - Provider extensions pass through as `x.*` events.
+- The adapters in every SDK use the same step keys and store the same events, down to the digits of a number. The error text of a broken connection or of unreadable JSON is the language's own.
+- In TypeScript an endpoint may be silent for 5 minutes, and for 10 in Go, because Node's `fetch` waits no longer. A `fetch` of the app's own can.
 
 ## Runtime 3:
 Name: ACP

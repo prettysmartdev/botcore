@@ -16,7 +16,8 @@
   "files": [
     "dist",
     "!dist/**/*.test.*",
-    "!dist/e2e"
+    "!dist/e2e",
+    "!dist/openresponsestest"
   ],
   "exports": {
     "./runtime": {
