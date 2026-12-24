@@ -1,0 +1,12 @@
+{
+  "go": {
+    "dir": "runners/go",
+    "build": ["go", "build", "-o", "{bin}", "."],
+    "run": ["{bin}"]
+  },
+  "ts": {
+    "dir": "../ts",
+    "build": ["npm", "run", "--silent", "build"],
+    "run": ["node", "--enable-source-maps", "dist/conformance/main.js"]
+  }
+}

@@ -1,0 +1,150 @@
+// A real botcore on a real database, for the tests that need one. They need
+// BOTCORE_TEST_DATABASE_URL and bin/botcore, which `make build` makes.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+
+import { createClient } from "@connectrpc/connect";
+import type { Client } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
+import pg from "pg";
+
+import { ClientService, SubmitMode } from "../gen/botcore/v1/client_pb.js";
+import type { Event } from "../gen/botcore/v1/common_pb.js";
+
+const database = process.env.BOTCORE_TEST_DATABASE_URL;
+/** Set where a test must not skip because something it needs is missing. */
+export const required = process.env.BOTCORE_TEST_REQUIRE_DB === "1";
+/** What to give a suite as its `skip`. */
+export const skip = !database && !required && "BOTCORE_TEST_DATABASE_URL is not set";
+
+/** Where a file of the repository is, for example "bin/botcore". */
+export const inRepository = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
+const bin = process.env.BOTCORE_BIN ?? inRepository("bin/botcore");
+
+export const token = "e2e-token";
+export const text = (b: Uint8Array) => new TextDecoder().decode(b);
+export const user = (input: string) => [{ role: "user", text: input }];
+
+/** Listens on a free port, and returns where. */
+export async function listen(server: http.Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** Waits until a program has ended, and returns its exit code. */
+export async function ended(p: ChildProcess): Promise<number | null> {
+  if (p.exitCode === null && p.signalCode === null) await new Promise((resolve) => p.once("exit", resolve));
+  return p.exitCode;
+}
+
+/** One botcore with a schema of its own, and the programs that work with it. */
+export class World {
+  /** Is part of every name that others on the database could also use. */
+  readonly id = randomBytes(6).toString("hex");
+  /** What the programs wrote. */
+  readonly logs: string[] = [];
+  readonly db = new pg.Client(database);
+  url = "";
+  api!: Client<typeof ClientService>;
+
+  readonly #schema = `ts_${this.id}`;
+  readonly #programs = new Set<ChildProcess>();
+  #connected = false;
+
+  async start(): Promise<void> {
+    assert.ok(database, "BOTCORE_TEST_DATABASE_URL is not set");
+    assert.ok(existsSync(bin), `${bin} is not there; run make build`);
+    await this.db.connect();
+    this.#connected = true;
+    await this.db.query(`CREATE SCHEMA ${this.#schema}`);
+    await this.db.query(`SET search_path TO ${this.#schema}`);
+    const own = new URL(database);
+    own.searchParams.set("search_path", this.#schema);
+
+    const probe = http.createServer();
+    this.url = await listen(probe);
+    await new Promise((resolve) => probe.close(resolve));
+
+    const env = { BOTCORE_DATABASE_URL: own.href, BOTCORE_TOKEN: token };
+    assert.equal(await ended(this.program(bin, ["migrate"], env)), 0, this.logs.join(""));
+    this.program(bin, ["serve", "--listen", new URL(this.url).host, "--lease-ttl", "5s", "--sweep-interval", "100ms"], env);
+    const transport = createConnectTransport({
+      baseUrl: this.url,
+      httpVersion: "1.1",
+      interceptors: [
+        (next) => (req) => {
+          req.header.set("Authorization", `Bearer ${token}`);
+          req.header.set("Botcore-Protocol-Version", "2");
+          return next(req);
+        },
+      ],
+    });
+    this.api = createClient(ClientService, transport);
+    await this.until("botcore", () => this.thread("nobody").then(() => true, () => undefined));
+  }
+
+  async stop(): Promise<void> {
+    for (const p of [...this.#programs].reverse()) await this.kill(p, "SIGKILL");
+    if (!this.#connected) return;
+    await this.db.query(`DROP SCHEMA IF EXISTS ${this.#schema} CASCADE`);
+    await this.db.end();
+  }
+
+  /** Starts a program, which is killed at the end if it still runs. */
+  program(path: string, args: string[], env: Record<string, string>): ChildProcess {
+    const p = spawn(path, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    p.stdout.on("data", (b: Buffer) => this.logs.push(b.toString()));
+    p.stderr.on("data", (b: Buffer) => this.logs.push(b.toString()));
+    p.once("exit", () => this.#programs.delete(p));
+    this.#programs.add(p);
+    return p;
+  }
+
+  /** Runs a file next to this one in a process of its own. */
+  script(file: string, env: Record<string, string>): ChildProcess {
+    return this.program(process.execPath, ["--enable-source-maps", fileURLToPath(new URL(file, import.meta.url))], env);
+  }
+
+  async kill(p: ChildProcess, signal: NodeJS.Signals): Promise<number | null> {
+    p.kill(signal);
+    return ended(p);
+  }
+
+  /** Waits until get returns something. */
+  async until<T>(what: string, get: () => Promise<T | undefined> | T | undefined): Promise<T> {
+    const deadline = performance.now() + 60_000;
+    for (;;) {
+      const got = await get();
+      if (got !== undefined) return got;
+      if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}\n${this.logs.join("").slice(-20_000)}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  async thread(runtime: string): Promise<string> {
+    return (await this.api.createThread({ scope: ["acme"], agent: { case: "runtime", value: runtime } })).threadId;
+  }
+
+  async submit(threadId: string, input: string, mode = SubmitMode.QUEUE): Promise<string> {
+    return (await this.api.submit({ threadId, input: user(input), mode })).turnId;
+  }
+
+  async events(threadId: string): Promise<Event[]> {
+    return (await this.api.listEvents({ threadId })).events;
+  }
+
+  /** Waits for the end of a turn, and returns the data of its last event. */
+  end(threadId: string, turn: string): Promise<{ status: string; result?: unknown; error?: string }> {
+    return this.until(`turn ${turn} to end`, async () => {
+      const last = (await this.events(threadId)).find((e) => e.turnId === turn && e.type === "turn.ended");
+      return last && JSON.parse(text(last.data));
+    });
+  }
+}

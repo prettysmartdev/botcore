@@ -1,0 +1,75 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "pay": {
+              "error": "outcome_unknown"
+            }
+          },
+          "steps": [
+            {
+              "key": "hold",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "pay",
+              "kind": "step",
+              "effect": "once",
+              "state": "unknown"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "pay": {
+                "error": "outcome_unknown"
+              }
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "failing",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "step \"pay\" began earlier and never reported back, so its outcome is unknown",
+          "steps": [
+            {
+              "key": "pay",
+              "kind": "step",
+              "effect": "once",
+              "state": "unknown"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "step \"pay\" began earlier and never reported back, so its outcome is unknown",
+            "status": "failed"
+          }
+        }
+      ]
+    }
+  ]
+}

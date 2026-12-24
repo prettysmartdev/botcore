@@ -1,0 +1,67 @@
+{
+  "name": "@botcore/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The botcore SDK for TypeScript: write runners that botcore sends turns to.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prettysmartdev/botcore.git",
+    "directory": "ts"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/conformance",
+    "!dist/e2e",
+    "!dist/openresponsestest"
+  ],
+  "exports": {
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "browser": "./dist/browser/runtime.js",
+      "default": "./dist/runtime/index.js"
+    },
+    "./runtimetest": {
+      "types": "./dist/runtimetest/index.d.ts",
+      "browser": "./dist/browser/runtimetest.js",
+      "default": "./dist/runtimetest/index.js"
+    },
+    "./openresponses": {
+      "types": "./dist/openresponses/index.d.ts",
+      "browser": "./dist/browser/openresponses.js",
+      "default": "./dist/openresponses/index.js"
+    },
+    "./acp": {
+      "types": "./dist/acp/index.d.ts",
+      "browser": "./dist/browser/acp.js",
+      "default": "./dist/acp/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc",
+    "lint": "tsc --noEmit",
+    "layers": "node scripts/layers.mjs",
+    "test": "npm run build && node --enable-source-maps --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "~2.16.0",
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.4.2",
+    "@connectrpc/connect-node": "^2.4.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@bufbuild/protoc-gen-es": "2.17.0",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  }
+}

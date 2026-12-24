@@ -1,0 +1,395 @@
+// The one place in the SDK that talks to botcore. It connects, attaches the
+// token, protocol version and lease, repeats calls where that is safe, and turns
+// generated messages and error codes into plain types.
+
+import * as http from "node:http";
+import * as https from "node:https";
+
+import type { MessageInitShape } from "@bufbuild/protobuf";
+import { timestampDate } from "@bufbuild/protobuf/wkt";
+import type { Duration } from "@bufbuild/protobuf/wkt";
+import { createClient } from "@connectrpc/connect";
+import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
+
+import { decodeJSON } from "../core/index.js";
+import type { Event } from "../core/index.js";
+import { ClientService } from "../gen/botcore/v1/client_pb.js";
+import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
+import type * as pbc from "../gen/botcore/v1/common_pb.js";
+import * as pb from "../gen/botcore/v1/runtime_pb.js";
+import { fromConnect, TransportError } from "./errors.js";
+import { backoff, now, Scope, sleep, timer } from "./scope.js";
+import type * as t from "./types.js";
+
+export { TransportError } from "./errors.js";
+export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "./scope.js";
+export type * from "./types.js";
+
+/** The version of the schema this SDK speaks. */
+export const protocolVersion = "2";
+
+/** Carries protocolVersion on every request. */
+export const versionHeader = "Botcore-Protocol-Version";
+
+// Bounds how long an app's call is repeated. Calls under a lease are bounded by
+// the lease's length instead.
+const clientRetryFor = 5_000;
+// Ends one attempt of a call that may be repeated, so that a dead connection
+// doesn't use up all the time there is.
+const attemptTimeout = 10_000;
+const minBackoff = 50;
+const maxBackoff = 1_000;
+// How long the work stream may say nothing before the connection counts as dead.
+// botcore pings well within it.
+const silenceLimit = 60_000;
+
+/**
+ * As the reason of the signal that a runner runs under, this makes the runner
+ * drop its threads the way a crash would: nothing is paused, stored or given up.
+ * It is for tests, which can't kill a runner in their own process.
+ */
+export const crashed = new Error("the runner crashed");
+
+type Unary<I, O> = (request: I, options?: CallOptions) => Promise<O>;
+
+const effects = { pure: pb.Effect.PURE, idempotent: pb.Effect.IDEMPOTENT, once: pb.Effect.ONCE };
+const statuses = { done: TurnStatus.DONE, failed: TurnStatus.FAILED, cancelled: TurnStatus.CANCELLED };
+
+const bytes = (json: string) => new TextEncoder().encode(json);
+const text = (json: Uint8Array) => new TextDecoder().decode(json);
+
+/** Makes calls to one botcore. It doesn't connect until the first call. */
+export class Conn {
+  readonly #agent: http.Agent;
+  readonly #runtime: Client<typeof pb.RuntimeService>;
+  readonly #client: Client<typeof ClientService>;
+
+  constructor(options: { url: string; token: string }) {
+    // A runner makes many small calls at once, all to the same host.
+    const pool = { keepAlive: true, maxFreeSockets: 64 };
+    this.#agent = options.url.startsWith("https:") ? new https.Agent(pool) : new http.Agent(pool);
+    const headers: Interceptor = (next) => (req) => {
+      req.header.set("Authorization", `Bearer ${options.token}`);
+      req.header.set(versionHeader, protocolVersion);
+      return next(req);
+    };
+    const transport = createConnectTransport({
+      baseUrl: options.url,
+      httpVersion: "1.1",
+      useBinaryFormat: true,
+      nodeOptions: { agent: this.#agent },
+      interceptors: [headers],
+    });
+    this.#runtime = createClient(pb.RuntimeService, transport);
+    this.#client = createClient(ClientService, transport);
+  }
+
+  /** Closes the connections. Calls that are still open fail. */
+  close(): void {
+    this.#agent.destroy();
+  }
+
+  /**
+   * Dials in and passes on what botcore sends, until the stream breaks or the
+   * signal ends. It always ends with an error.
+   */
+  async work(signal: AbortSignal, hello: t.Hello, on: t.Notices): Promise<never> {
+    const stream = new Scope(signal);
+    const quiet = () => timer(() => stream.end(new TransportError("the work stream went silent")), silenceLimit);
+    let silence = quiet();
+    try {
+      const messages = this.#runtime.work(
+        {
+          runnerId: hello.runnerId,
+          maxTurns: hello.maxTurns,
+          runtimes: hello.runtimes.map((r) => ({ name: r.name, version: r.version, capabilities: capabilities(r) })),
+        },
+        { signal: stream.signal },
+      );
+      let first = true;
+      for await (const { message } of messages) {
+        clearTimeout(silence);
+        silence = quiet();
+        if (first) on.opened();
+        first = false;
+        switch (message.case) {
+          case "assignment":
+            on.assign(fromAssignment(message.value));
+            break;
+          case "cancel":
+            on.cancel(message.value.threadId, message.value.turnId);
+            break;
+          case "wake":
+            on.wake(message.value.threadId);
+            break;
+          case "deleted": {
+            const { id, threadId, runtime, scope, refs } = message.value;
+            on.deleted({ id, thread: threadId, runtime, scope, refs: fromRefs(refs) });
+          }
+        }
+      }
+    } catch (err) {
+      throw fromConnect(stream.signal, err);
+    } finally {
+      clearTimeout(silence);
+      stream.end(new Error("the work stream is over"));
+    }
+    throw new TransportError("the work stream ended");
+  }
+
+  /** Renews leases. It keeps trying for about as long as limit. */
+  async heartbeat(signal: AbortSignal, limit: number, runnerId: string, leases: t.Lease[]): Promise<t.LeaseState[]> {
+    const scope = new Scope(signal);
+    const deadline = timer(() => scope.end(new TransportError("the heartbeat took too long")), limit);
+    try {
+      const res = await repeat(scope.signal, limit, this.#runtime.heartbeat, {
+        runnerId,
+        leases: leases.map(toLease),
+      });
+      return res.leases.map((s) => ({
+        thread: s.threadId,
+        lost: s.lost,
+        notRenewed: s.notRenewed,
+        cancelled: s.cancelledTurnId,
+        waiting: s.waiting,
+        running: s.runningTurnId,
+      }));
+    } finally {
+      clearTimeout(deadline);
+      scope.end(undefined);
+    }
+  }
+
+  /**
+   * Confirms a deletion. It is repeated: a second call finds the notice gone, which
+   * is what it asks for.
+   */
+  async deletionDone(signal: AbortSignal, runnerId: string, id: bigint): Promise<void> {
+    await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id });
+  }
+
+  /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
+  async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+    const res = await repeat(signal, clientRetryFor, this.#client.listEvents, {
+      threadId: thread,
+      afterSeq: BigInt(after),
+      limit,
+    });
+    return {
+      lastSeq: Number(res.lastSeq),
+      events: res.events.map((e) => {
+        const json = text(e.data);
+        return {
+          thread: e.threadId,
+          seq: Number(e.seq),
+          turn: e.turnId,
+          stepKey: e.stepKey,
+          type: e.type,
+          id: e.id,
+          data: json ? decodeJSON(json) : undefined,
+          json,
+          time: e.time ? timestampDate(e.time) : new Date(0),
+        };
+      }),
+    };
+  }
+
+  /** Returns the calls for one lease, which lasts ttl milliseconds. */
+  held(lease: t.Lease, ttl: number): Held {
+    return new Held(this.#runtime, lease, ttl);
+  }
+}
+
+/**
+ * Makes the calls that need a lease, and attaches it to each. All of them are safe
+ * to repeat under the same lease, so they are, for as long as the lease can last
+ * without being renewed.
+ */
+export class Held {
+  readonly #calls: Client<typeof pb.RuntimeService>;
+  readonly #lease: ReturnType<typeof toLease>;
+  readonly #limit: number;
+
+  constructor(calls: Client<typeof pb.RuntimeService>, lease: t.Lease, ttl: number) {
+    this.#calls = calls;
+    this.#lease = toLease(lease);
+    this.#limit = ttl;
+  }
+
+  /** Records the intent to run a step, or returns its stored result. */
+  async beginStep(signal: AbortSignal, { turn, key, step }: t.Begin): Promise<t.Outcome> {
+    const { outcome } = await repeat(signal, this.#limit, this.#calls.beginStep, {
+      lease: this.#lease,
+      turnId: turn,
+      key,
+      step: toStep(step),
+    });
+    switch (outcome.case) {
+      case "run":
+        return { decision: "run", attempt: outcome.value.attempt };
+      case "done": {
+        const { result } = outcome.value;
+        if (result.case === "error") return { decision: "done", result: { error: result.value.message } };
+        return { decision: "done", result: { value: result.value ? text(result.value) : "" } };
+      }
+      case "unknown":
+      case "parked":
+        return { decision: outcome.case };
+      case "wait":
+        return { decision: "wait", retryAfter: fromDuration(outcome.value.retryAfter) };
+      default:
+        return { decision: "other" };
+    }
+  }
+
+  /** Stores a step's result, events, refs and jobs together. */
+  async commitStep(signal: AbortSignal, c: t.Commit): Promise<void> {
+    await repeat(signal, this.#limit, this.#calls.commitStep, {
+      lease: this.#lease,
+      turnId: c.turn,
+      key: c.key,
+      result: {
+        result:
+          "error" in c.result
+            ? { case: "error", value: { message: c.result.error.toWellFormed() } }
+            : { case: "value", value: bytes(c.result.value) },
+      },
+      events: c.events.map((e) => ({ type: e.type, id: e.id, data: bytes(e.data) })),
+      refs: c.refs,
+      outbox: toOutbox(c.outbox),
+    });
+  }
+
+  /** Stores a piece of a step's text. offset is where it starts in the step's text, in bytes. */
+  async streamText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string): Promise<void> {
+    await repeat(signal, this.#limit, this.#calls.streamText, {
+      lease: this.#lease,
+      turnId: turn,
+      stepKey: key,
+      offset: BigInt(offset),
+      text: piece,
+    });
+  }
+
+  /**
+   * Ends a turn. It returns the thread's next turn, which runs under the same lease,
+   * or undefined if there is none. The lease goes on either way.
+   */
+  async endTurn(signal: AbortSignal, e: t.End): Promise<t.Assignment | undefined> {
+    const { next } = await repeat(signal, this.#limit, this.#calls.endTurn, {
+      lease: this.#lease,
+      turnId: e.turn,
+      status: statuses[e.status],
+      result: bytes(e.result ?? ""),
+      error: (e.error ?? "").toWellFormed(),
+      outbox: toOutbox(e.outbox),
+    });
+    return next && fromAssignment(next);
+  }
+
+  /**
+   * Asks for the next turn of a thread that is held with no turn running. It returns
+   * undefined if there is none. last is the last turn that ran under the lease, and
+   * runtime the one that would run the next. It is repeated: once a turn was started, a
+   * second call returns the same one. A call that arrives late, when a turn after last
+   * has started and ended, starts nothing.
+   */
+  async nextTurn(signal: AbortSignal, last: string, runtime: t.RuntimeInfo): Promise<t.Assignment | undefined> {
+    const { next } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
+      lease: this.#lease,
+      runtimeVersion: runtime.version,
+      capabilities: capabilities(runtime),
+      lastTurnId: last,
+    });
+    return next && fromAssignment(next);
+  }
+
+  /**
+   * Stores refs outside a step, and can give the thread up. It is repeated then too: if
+   * the first call got through, the lease is gone and the second is refused with
+   * lease_lost, so it can't overwrite the refs of the next owner. After a release, that
+   * error therefore means that the thread is given up, one way or the other.
+   */
+  async saveRefs(signal: AbortSignal, s: t.Save): Promise<void> {
+    await repeat(signal, this.#limit, this.#calls.saveRefs, {
+      lease: this.#lease,
+      refs: s.refs,
+      release: s.release,
+      unstartedTurnId: s.unstarted,
+    });
+  }
+}
+
+/**
+ * Makes a call that is safe to repeat. It tries again after transport errors, for
+ * about as long as limit, and gives up early when the signal ends.
+ */
+async function repeat<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O>, request: I): Promise<O> {
+  const deadline = now() + limit;
+  for (let attempt = 0; ; attempt++) {
+    // Without this, a call under a signal that has ended might still be sent.
+    signal.throwIfAborted();
+    const timeoutMs = Math.min(attemptTimeout, Math.max(limit / 2, minBackoff));
+    try {
+      return await call(request, { signal, timeoutMs: Math.ceil(timeoutMs) });
+    } catch (thrown) {
+      // Judged by the caller's signal: the end of one attempt is a reason to try
+      // again, and the end of the signal isn't.
+      const err = fromConnect(signal, thrown);
+      const wait = backoff(attempt, minBackoff, maxBackoff);
+      if (!(err instanceof TransportError) || now() + wait > deadline) throw err;
+      await sleep(wait, signal);
+    }
+  }
+}
+
+function capabilities(r: t.RuntimeInfo) {
+  return { replay: r.replay, steer: r.steer, park: r.park };
+}
+
+function toOutbox(jobs: t.Job[] = []) {
+  return jobs.map((j) => ({ queue: j.queue, kind: j.kind, data: bytes(j.data) }));
+}
+
+function toLease(l: t.Lease) {
+  return { threadId: l.thread, epoch: l.epoch, runnerId: l.runnerId };
+}
+
+function toStep(step: t.Begin["step"]): NonNullable<MessageInitShape<typeof pb.BeginStepRequestSchema>["step"]> {
+  switch (step.kind) {
+    case "step":
+      return { case: "effect", value: effects[step.effect] ?? pb.Effect.UNSPECIFIED };
+    case "ask":
+      return { case: "ask", value: { question: bytes(step.question) } };
+    case "spawn":
+      return { case: "spawn", value: { runtime: step.runtime, bot: step.bot, input: step.input, refs: step.refs } };
+    case "join":
+      return { case: "join", value: { threadIds: step.threads } };
+    case "steer":
+      return { case: "steer", value: {} };
+  }
+}
+
+function fromDuration(d: Duration | undefined): number {
+  return d ? Number(d.seconds) * 1000 + d.nanos / 1e6 : 0;
+}
+
+function fromRefs(refs: Record<string, pbc.Ref>): Record<string, t.Ref> {
+  return Object.fromEntries(Object.entries(refs).map(([k, r]) => [k, { value: r.value, seq: Number(r.seq) }]));
+}
+
+function fromAssignment(a: pb.Assignment): t.Assignment {
+  return {
+    lease: { thread: a.lease?.threadId ?? "", epoch: a.lease?.epoch ?? 0n, runnerId: a.lease?.runnerId ?? "" },
+    ttl: fromDuration(a.leaseTtl),
+    thread: {
+      id: a.thread?.id ?? "",
+      scope: a.thread?.scope ?? [],
+      runtime: a.thread?.runtime ?? "",
+      refs: fromRefs(a.thread?.refs ?? {}),
+      lastSeq: Number(a.thread?.lastSeq ?? 0),
+    },
+    turn: { id: a.turn?.id ?? "", input: (a.turn?.input ?? []).map((m) => ({ role: m.role, text: m.text })) },
+  };
+}

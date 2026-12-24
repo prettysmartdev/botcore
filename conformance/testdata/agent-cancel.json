@@ -1,0 +1,359 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "agent",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "I'll look.",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_6980f970febd",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  },
+                  {
+                    "arguments": "{\"a\":1,\"b\":1}",
+                    "call_id": "add-1",
+                    "id": "fc_6980f970febd_0",
+                    "name": "add",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{}",
+                    "call_id": "read-1",
+                    "id": "fc_6980f970febd_1",
+                    "name": "read",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{\"a\":2,\"b\":2}",
+                    "call_id": "add-2",
+                    "id": "fc_6980f970febd_2",
+                    "name": "add",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            },
+            {
+              "key": "tool/0/0/add-1",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "output": "2"
+              }
+            },
+            {
+              "key": "tool/0/1/read-1",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_cd53ea20f650",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "wait"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "model/0",
+          "data": {
+            "offset": 0,
+            "text": "I'll look."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "I'll look.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_6980f970febd",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{\"a\":1,\"b\":1}",
+                "call_id": "add-1",
+                "id": "fc_6980f970febd_0",
+                "name": "add",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "read-1",
+                "id": "fc_6980f970febd_1",
+                "name": "read",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{\"a\":2,\"b\":2}",
+                "call_id": "add-2",
+                "id": "fc_6980f970febd_2",
+                "name": "add",
+                "status": "completed",
+                "type": "function_call"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "model/0",
+          "id": "msg_6980f970febd",
+          "data": {
+            "role": "assistant",
+            "text": "I'll look."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "add-1",
+          "data": {
+            "arguments": "{\"a\":1,\"b\":1}",
+            "call_id": "add-1",
+            "name": "add"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "read-1",
+          "data": {
+            "arguments": "{}",
+            "call_id": "read-1",
+            "name": "read"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "add-2",
+          "data": {
+            "arguments": "{\"a\":2,\"b\":2}",
+            "call_id": "add-2",
+            "name": "add"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_6980f970febd",
+            "usage": {
+              "input_tokens": 1,
+              "output_tokens": 4,
+              "total_tokens": 5
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/0/add-1",
+          "data": {
+            "items": [
+              {
+                "call_id": "add-1",
+                "output": "2",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/0/add-1",
+          "id": "add-1",
+          "data": {
+            "call_id": "add-1",
+            "name": "add",
+            "output": "2"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "and now?"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "step.text",
+          "step": "model/0",
+          "data": {
+            "offset": 0,
+            "text": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_cd53ea20f650",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "message",
+          "step": "model/0",
+          "id": "msg_cd53ea20f650",
+          "data": {
+            "role": "assistant",
+            "text": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_cd53ea20f650",
+            "usage": {
+              "input_tokens": 9,
+              "output_tokens": 1,
+              "total_tokens": 10
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": "user: wait | assistant: I'll look. | function_call | function_call | function_call | output: 2 | output: The turn ended before this call had a result. The tool may or may not have run. | output: The turn ended before this call had a result. The tool may or may not have run. | user: and now?",
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

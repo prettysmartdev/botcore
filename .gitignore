@@ -33,6 +33,11 @@ go.work.sum
 
 # Built by `make build`
 bin/
+ts/dist/
+
+# npm packages
+node_modules/
+
 # Built by `go build` in tools/layers
 /tools/layers/layers
 # The database of the README and of `make dev`

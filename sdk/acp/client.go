@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +41,7 @@ type agent struct {
 func launch(ctx context.Context, cfg Config, place Place, log *slog.Logger) (*agent, error) {
 	proc, err := startProcess(cfg.Command, environment(cfg.Env, place.Env), place.Dir, log)
 	if err != nil {
-		return nil, fmt.Errorf("starting the agent: %w", err)
+		return nil, fmt.Errorf("starting the agent: %w", startError(cfg.Command[0], err))
 	}
 	a := &agent{proc: proc, log: log}
 	a.conn = sdk.NewClientSideConnection(client{a}, proc, proc.stdout)
@@ -71,10 +73,25 @@ func launch(ctx context.Context, cfg Config, place Place, log *slog.Logger) (*ag
 	return a, nil
 }
 
+// startError words the common reasons why a program can't be started the same in
+// every SDK, because a turn that fails with one stores it.
+func startError(program string, err error) error {
+	why := ""
+	switch {
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		why = "there is no such program, or no such directory"
+	case errors.Is(err, fs.ErrPermission):
+		why = "it may not be run"
+	default:
+		return err
+	}
+	return fmt.Errorf("%s: %s", program, why)
+}
+
 // name is what the agent calls itself.
 func (a *agent) name() (name, version string) {
 	if i := a.hello.AgentInfo; i != nil {
-		return i.Name, i.Version
+		return cleanText(i.Name), cleanText(i.Version)
 	}
 	return "", ""
 }
@@ -192,7 +209,7 @@ func (a *agent) prompt(blocks []string) *inbox {
 			done.err = a.explain(err)
 			done.stop.Error = done.err.Error()
 		} else {
-			done.stop.Reason = string(r.StopReason)
+			done.stop.Reason = cleanText(string(r.StopReason))
 			if r.Usage != nil {
 				done.stop.Usage = encode(r.Usage)
 			}
@@ -271,12 +288,12 @@ func (c client) RequestPermission(ctx context.Context, p sdk.RequestPermissionRe
 		return cancelled, nil
 	}
 	req := &permission{
-		Permission: Permission{Kind: "permission", ToolCall: toolCall(p.ToolCall)},
+		Permission: Permission{Kind: "permission", ToolCall: toolCall(p.ToolCall), Options: []PermissionOption{}},
 		ctx:        ctx,
 		reply:      make(chan string, 1),
 	}
 	for _, o := range p.Options {
-		req.Options = append(req.Options, PermissionOption{ID: string(o.OptionId), Name: cleanText(o.Name), Kind: string(o.Kind)})
+		req.Options = append(req.Options, PermissionOption{ID: cleanText(string(o.OptionId)), Name: cleanText(o.Name), Kind: string(o.Kind)})
 	}
 	in.push(item{kind: itemPermission, permission: req})
 	select {
@@ -284,7 +301,12 @@ func (c client) RequestPermission(ctx context.Context, p sdk.RequestPermissionRe
 		if option == "" {
 			return cancelled, nil
 		}
-		return sdk.RequestPermissionResponse{Outcome: sdk.NewRequestPermissionOutcomeSelected(sdk.PermissionOptionId(option))}, nil
+		for _, o := range p.Options {
+			if cleanText(string(o.OptionId)) == option { // the agent gets the id as it wrote it
+				return sdk.RequestPermissionResponse{Outcome: sdk.NewRequestPermissionOutcomeSelected(o.OptionId)}, nil
+			}
+		}
+		return cancelled, nil
 	case <-ctx.Done():
 		return cancelled, nil
 	}
@@ -344,7 +366,7 @@ func translate(u sdk.SessionUpdate) (item, bool) {
 		}
 		return event(EventUsage, "", &v)
 	case u.CurrentModeUpdate != nil:
-		return event(EventMode, "", &Mode{ID: string(u.CurrentModeUpdate.CurrentModeId)})
+		return event(EventMode, "", &Mode{ID: cleanText(string(u.CurrentModeUpdate.CurrentModeId))})
 	}
 	raw := encode(u)
 	var kind struct {

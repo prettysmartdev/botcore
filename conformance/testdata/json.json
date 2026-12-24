@@ -1,0 +1,1229 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "aa": null,
+            "ab": true,
+            "ac": false,
+            "ad": "",
+            "ae": 0,
+            "af": 0,
+            "ag": 1,
+            "ah": -1,
+            "ai": 9007199254740991,
+            "aj": -9007199254740991,
+            "ak": 9007199254740992,
+            "al": 12345678901234567000,
+            "am": 0.12345678901234568,
+            "an": 1,
+            "ao": 100,
+            "ap": 100000000000000000000,
+            "aq": 1e21,
+            "ar": 1e-7,
+            "as": 0.000001,
+            "at": 0.1,
+            "au": 0.30000000000000004,
+            "av": 5e-324,
+            "aw": 1.7976931348623157e308,
+            "ax": -0.0025,
+            "ay": "é, é, 漢字, 🌍",
+            "az": "<a href=\"x\">&amp;</a>",
+            "ba": "line\nbreak\ttab \\ / \u2028  \u0001",
+            "bb": "null",
+            "bc": "9007199254740993",
+            "bd": [],
+            "be": {},
+            "bf": [
+              null,
+              [
+                null,
+                {
+                  "n": null
+                }
+              ]
+            ],
+            "bg": {
+              "": 6,
+              "10": 4,
+              "9": 5,
+              "Z": 3,
+              "a": 2,
+              "z": 1,
+              "é": {
+                "a": {},
+                "b": []
+              }
+            }
+          },
+          "steps": [
+            {
+              "key": "aa",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "ab",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": true
+            },
+            {
+              "key": "ac",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": false
+            },
+            {
+              "key": "ad",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": ""
+            },
+            {
+              "key": "ae",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0
+            },
+            {
+              "key": "af",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0
+            },
+            {
+              "key": "ag",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 1
+            },
+            {
+              "key": "ah",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": -1
+            },
+            {
+              "key": "ai",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 9007199254740991
+            },
+            {
+              "key": "aj",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": -9007199254740991
+            },
+            {
+              "key": "ak",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 9007199254740992
+            },
+            {
+              "key": "al",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 12345678901234567000
+            },
+            {
+              "key": "am",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0.12345678901234568
+            },
+            {
+              "key": "an",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 1
+            },
+            {
+              "key": "ao",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 100
+            },
+            {
+              "key": "ap",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 100000000000000000000
+            },
+            {
+              "key": "aq",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 1e21
+            },
+            {
+              "key": "ar",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 1e-7
+            },
+            {
+              "key": "as",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0.000001
+            },
+            {
+              "key": "at",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0.1
+            },
+            {
+              "key": "au",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 0.30000000000000004
+            },
+            {
+              "key": "av",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 5e-324
+            },
+            {
+              "key": "aw",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 1.7976931348623157e308
+            },
+            {
+              "key": "ax",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": -0.0025
+            },
+            {
+              "key": "ay",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "é, é, 漢字, 🌍"
+            },
+            {
+              "key": "az",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "<a href=\"x\">&amp;</a>"
+            },
+            {
+              "key": "ba",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "line\nbreak\ttab \\ / \u2028  \u0001"
+            },
+            {
+              "key": "bb",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "null"
+            },
+            {
+              "key": "bc",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "9007199254740993"
+            },
+            {
+              "key": "bd",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "be",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {}
+            },
+            {
+              "key": "bf",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": [
+                null,
+                [
+                  null,
+                  {
+                    "n": null
+                  }
+                ]
+              ]
+            },
+            {
+              "key": "bg",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "": 6,
+                "10": 4,
+                "9": 5,
+                "Z": 3,
+                "a": 2,
+                "z": 1,
+                "é": {
+                  "a": {},
+                  "b": []
+                }
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": [
+            null,
+            true,
+            false,
+            "",
+            0,
+            0,
+            1,
+            -1,
+            9007199254740991,
+            -9007199254740991,
+            9007199254740992,
+            12345678901234567000,
+            0.12345678901234568,
+            1,
+            100,
+            100000000000000000000,
+            1e21,
+            1e-7,
+            0.000001,
+            0.1,
+            0.30000000000000004,
+            5e-324,
+            1.7976931348623157e308,
+            -0.0025,
+            "é, é, 漢字, 🌍",
+            "<a href=\"x\">&amp;</a>",
+            "line\nbreak\ttab \\ / \u2028  \u0001",
+            "null",
+            "9007199254740993",
+            [],
+            {},
+            [
+              null,
+              [
+                null,
+                {
+                  "n": null
+                }
+              ]
+            ],
+            {
+              "": 6,
+              "10": 4,
+              "9": 5,
+              "Z": 3,
+              "a": 2,
+              "z": 1,
+              "é": {
+                "a": {},
+                "b": []
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "answer": {
+              "a": [
+                null,
+                "é"
+              ],
+              "b": 1.5
+            }
+          },
+          "steps": [
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "a": [
+                  null,
+                  "é"
+                ],
+                "b": 1.5
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": [
+                  null,
+                  true,
+                  false,
+                  "",
+                  0,
+                  0,
+                  1,
+                  -1,
+                  9007199254740991,
+                  -9007199254740991,
+                  9007199254740992,
+                  12345678901234567000,
+                  0.12345678901234568,
+                  1,
+                  100,
+                  100000000000000000000,
+                  1e21,
+                  1e-7,
+                  0.000001,
+                  0.1,
+                  0.30000000000000004,
+                  5e-324,
+                  1.7976931348623157e308,
+                  -0.0025,
+                  "é, é, 漢字, 🌍",
+                  "<a href=\"x\">&amp;</a>",
+                  "line\nbreak\ttab \\ / \u2028  \u0001",
+                  "null",
+                  "9007199254740993",
+                  [],
+                  {},
+                  [
+                    null,
+                    [
+                      null,
+                      {
+                        "n": null
+                      }
+                    ]
+                  ],
+                  {
+                    "": 6,
+                    "10": 4,
+                    "9": 5,
+                    "Z": 3,
+                    "a": 2,
+                    "z": 1,
+                    "é": {
+                      "a": {},
+                      "b": []
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "join <root/kid>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": [
+                    null,
+                    true,
+                    false,
+                    "",
+                    0,
+                    0,
+                    1,
+                    -1,
+                    9007199254740991,
+                    -9007199254740991,
+                    9007199254740992,
+                    12345678901234567000,
+                    0.12345678901234568,
+                    1,
+                    100,
+                    100000000000000000000,
+                    1e21,
+                    1e-7,
+                    0.000001,
+                    0.1,
+                    0.30000000000000004,
+                    5e-324,
+                    1.7976931348623157e308,
+                    -0.0025,
+                    "é, é, 漢字, 🌍",
+                    "<a href=\"x\">&amp;</a>",
+                    "line\nbreak\ttab \\ / \u2028  \u0001",
+                    "null",
+                    "9007199254740993",
+                    [],
+                    {},
+                    [
+                      null,
+                      [
+                        null,
+                        {
+                          "n": null
+                        }
+                      ]
+                    ],
+                    {
+                      "": 6,
+                      "10": 4,
+                      "9": 5,
+                      "Z": 3,
+                      "a": 2,
+                      "z": 1,
+                      "é": {
+                        "a": {},
+                        "b": []
+                      }
+                    }
+                  ],
+                  "status": "done",
+                  "thread_id": "<root/kid>"
+                }
+              ]
+            },
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/kid>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "aa",
+          "id": "aa",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ab",
+          "id": "ab",
+          "data": true
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ac",
+          "id": "ac",
+          "data": false
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ad",
+          "id": "ad",
+          "data": ""
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ae",
+          "id": "ae",
+          "data": 0
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "af",
+          "id": "af",
+          "data": 0
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ag",
+          "id": "ag",
+          "data": 1
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ah",
+          "id": "ah",
+          "data": -1
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ai",
+          "id": "ai",
+          "data": 9007199254740991
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "aj",
+          "id": "aj",
+          "data": -9007199254740991
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ak",
+          "id": "ak",
+          "data": 9007199254740992
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "al",
+          "id": "al",
+          "data": 12345678901234567000
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "am",
+          "id": "am",
+          "data": 0.12345678901234568
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "an",
+          "id": "an",
+          "data": 1
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ao",
+          "id": "ao",
+          "data": 100
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ap",
+          "id": "ap",
+          "data": 100000000000000000000
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "aq",
+          "id": "aq",
+          "data": 1e21
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ar",
+          "id": "ar",
+          "data": 1e-7
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "as",
+          "id": "as",
+          "data": 0.000001
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "at",
+          "id": "at",
+          "data": 0.1
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "au",
+          "id": "au",
+          "data": 0.30000000000000004
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "av",
+          "id": "av",
+          "data": 5e-324
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "aw",
+          "id": "aw",
+          "data": 1.7976931348623157e308
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ax",
+          "id": "ax",
+          "data": -0.0025
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ay",
+          "id": "ay",
+          "data": "é, é, 漢字, 🌍"
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "az",
+          "id": "az",
+          "data": "<a href=\"x\">&amp;</a>"
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "ba",
+          "id": "ba",
+          "data": "line\nbreak\ttab \\ / \u2028  \u0001"
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "bb",
+          "id": "bb",
+          "data": "null"
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "bc",
+          "id": "bc",
+          "data": "9007199254740993"
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "bd",
+          "id": "bd",
+          "data": []
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "be",
+          "id": "be",
+          "data": {}
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "bf",
+          "id": "bf",
+          "data": [
+            null,
+            [
+              null,
+              {
+                "n": null
+              }
+            ]
+          ]
+        },
+        {
+          "turn": 1,
+          "type": "value",
+          "step": "bg",
+          "id": "bg",
+          "data": {
+            "": 6,
+            "10": 4,
+            "9": 5,
+            "Z": 3,
+            "a": 2,
+            "z": 1,
+            "é": {
+              "a": {},
+              "b": []
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "aa": null,
+              "ab": true,
+              "ac": false,
+              "ad": "",
+              "ae": 0,
+              "af": 0,
+              "ag": 1,
+              "ah": -1,
+              "ai": 9007199254740991,
+              "aj": -9007199254740991,
+              "ak": 9007199254740992,
+              "al": 12345678901234567000,
+              "am": 0.12345678901234568,
+              "an": 1,
+              "ao": 100,
+              "ap": 100000000000000000000,
+              "aq": 1e21,
+              "ar": 1e-7,
+              "as": 0.000001,
+              "at": 0.1,
+              "au": 0.30000000000000004,
+              "av": 5e-324,
+              "aw": 1.7976931348623157e308,
+              "ax": -0.0025,
+              "ay": "é, é, 漢字, 🌍",
+              "az": "<a href=\"x\">&amp;</a>",
+              "ba": "line\nbreak\ttab \\ / \u2028  \u0001",
+              "bb": "null",
+              "bc": "9007199254740993",
+              "bd": [],
+              "be": {},
+              "bf": [
+                null,
+                [
+                  null,
+                  {
+                    "n": null
+                  }
+                ]
+              ],
+              "bg": {
+                "": 6,
+                "10": 4,
+                "9": 5,
+                "Z": 3,
+                "a": 2,
+                "z": 1,
+                "é": {
+                  "a": {},
+                  "b": []
+                }
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": [
+              null,
+              true,
+              false,
+              "",
+              0,
+              0,
+              1,
+              -1,
+              9007199254740991,
+              -9007199254740991,
+              9007199254740992,
+              12345678901234567000,
+              0.12345678901234568,
+              1,
+              100,
+              100000000000000000000,
+              1e21,
+              1e-7,
+              0.000001,
+              0.1,
+              0.30000000000000004,
+              5e-324,
+              1.7976931348623157e308,
+              -0.0025,
+              "é, é, 漢字, 🌍",
+              "<a href=\"x\">&amp;</a>",
+              "line\nbreak\ttab \\ / \u2028  \u0001",
+              "null",
+              "9007199254740993",
+              [],
+              {},
+              [
+                null,
+                [
+                  null,
+                  {
+                    "n": null
+                  }
+                ]
+              ],
+              {
+                "": 6,
+                "10": 4,
+                "9": 5,
+                "Z": 3,
+                "a": 2,
+                "z": 1,
+                "é": {
+                  "a": {},
+                  "b": []
+                }
+              }
+            ],
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "data": {
+                "n": 1.5,
+                "none": null
+              },
+              "text": "é <&> \"?\""
+            }
+          }
+        },
+        {
+          "turn": 3,
+          "type": "answer",
+          "step": "q",
+          "data": {
+            "answer": {
+              "a": [
+                null,
+                "é"
+              ],
+              "b": 1.5
+            },
+            "key": "q"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "answer": {
+                "a": [
+                  null,
+                  "é"
+                ],
+                "b": 1.5
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<root/kid>"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "child.joined",
+          "step": "join <root/kid>",
+          "data": {
+            "results": [
+              {
+                "result": [
+                  null,
+                  true,
+                  false,
+                  "",
+                  0,
+                  0,
+                  1,
+                  -1,
+                  9007199254740991,
+                  -9007199254740991,
+                  9007199254740992,
+                  12345678901234567000,
+                  0.12345678901234568,
+                  1,
+                  100,
+                  100000000000000000000,
+                  1e21,
+                  1e-7,
+                  0.000001,
+                  0.1,
+                  0.30000000000000004,
+                  5e-324,
+                  1.7976931348623157e308,
+                  -0.0025,
+                  "é, é, 漢字, 🌍",
+                  "<a href=\"x\">&amp;</a>",
+                  "line\nbreak\ttab \\ / \u2028  \u0001",
+                  "null",
+                  "9007199254740993",
+                  [],
+                  {},
+                  [
+                    null,
+                    [
+                      null,
+                      {
+                        "n": null
+                      }
+                    ]
+                  ],
+                  {
+                    "": 6,
+                    "10": 4,
+                    "9": 5,
+                    "Z": 3,
+                    "a": 2,
+                    "z": 1,
+                    "é": {
+                      "a": {},
+                      "b": []
+                    }
+                  }
+                ],
+                "status": "done",
+                "thread_id": "<root/kid>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": [
+                    null,
+                    true,
+                    false,
+                    "",
+                    0,
+                    0,
+                    1,
+                    -1,
+                    9007199254740991,
+                    -9007199254740991,
+                    9007199254740992,
+                    12345678901234567000,
+                    0.12345678901234568,
+                    1,
+                    100,
+                    100000000000000000000,
+                    1e21,
+                    1e-7,
+                    0.000001,
+                    0.1,
+                    0.30000000000000004,
+                    5e-324,
+                    1.7976931348623157e308,
+                    -0.0025,
+                    "é, é, 漢字, 🌍",
+                    "<a href=\"x\">&amp;</a>",
+                    "line\nbreak\ttab \\ / \u2028  \u0001",
+                    "null",
+                    "9007199254740993",
+                    [],
+                    {},
+                    [
+                      null,
+                      [
+                        null,
+                        {
+                          "n": null
+                        }
+                      ]
+                    ],
+                    {
+                      "": 6,
+                      "10": 4,
+                      "9": 5,
+                      "Z": 3,
+                      "a": 2,
+                      "z": 1,
+                      "é": {
+                        "a": {},
+                        "b": []
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/kid",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": [
+            null,
+            true,
+            false,
+            "",
+            0,
+            0,
+            1,
+            -1,
+            9007199254740991,
+            -9007199254740991,
+            9007199254740992,
+            12345678901234567000,
+            0.12345678901234568,
+            1,
+            100,
+            100000000000000000000,
+            1e21,
+            1e-7,
+            0.000001,
+            0.1,
+            0.30000000000000004,
+            5e-324,
+            1.7976931348623157e308,
+            -0.0025,
+            "é, é, 漢字, 🌍",
+            "<a href=\"x\">&amp;</a>",
+            "line\nbreak\ttab \\ / \u2028  \u0001",
+            "null",
+            "9007199254740993",
+            [],
+            {},
+            [
+              null,
+              [
+                null,
+                {
+                  "n": null
+                }
+              ]
+            ],
+            {
+              "": 6,
+              "10": 4,
+              "9": 5,
+              "Z": 3,
+              "a": 2,
+              "z": 1,
+              "é": {
+                "a": {},
+                "b": []
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": [
+              null,
+              true,
+              false,
+              "",
+              0,
+              0,
+              1,
+              -1,
+              9007199254740991,
+              -9007199254740991,
+              9007199254740992,
+              12345678901234567000,
+              0.12345678901234568,
+              1,
+              100,
+              100000000000000000000,
+              1e21,
+              1e-7,
+              0.000001,
+              0.1,
+              0.30000000000000004,
+              5e-324,
+              1.7976931348623157e308,
+              -0.0025,
+              "é, é, 漢字, 🌍",
+              "<a href=\"x\">&amp;</a>",
+              "line\nbreak\ttab \\ / \u2028  \u0001",
+              "null",
+              "9007199254740993",
+              [],
+              {},
+              [
+                null,
+                [
+                  null,
+                  {
+                    "n": null
+                  }
+                ]
+              ],
+              {
+                "": 6,
+                "10": 4,
+                "9": 5,
+                "Z": 3,
+                "a": 2,
+                "z": 1,
+                "é": {
+                  "a": {},
+                  "b": []
+                }
+              }
+            ],
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

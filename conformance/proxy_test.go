@@ -1,0 +1,453 @@
+package conformance
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+)
+
+// Everything a runner says to botcore passes through the suite. That is what
+// makes the kills exact, and the same for every language without any help from
+// the runner: a runner's work lies between two calls to botcore, so killing it
+// when a call has arrived here, or when botcore has answered it and the runner
+// hasn't seen the answer yet, covers every moment that botcore can tell apart.
+//
+// A point is such a moment, and its name looks like
+//
+//	before CommitStep root pay (turn 1, #2)
+//
+// for the second time this runner stores the step "pay" in the first turn it
+// runs of the thread "root". A thread that no scenario made itself is "child".
+
+// network says what goes wrong between a runner and botcore.
+type network struct {
+	killAt string // the point to kill the runner at
+	// at is called at every point, and says whether to kill the runner there.
+	at func(point string) bool
+	// restartAt is a point at which botcore is killed and started again.
+	restartAt string
+	// loseAnswers drops botcore's first answer to each call.
+	loseAnswers bool
+	// version replaces the protocol version the runner sends.
+	version string
+}
+
+// isolation is how much a runner that botcore no longer hears from notices.
+type isolation int
+
+const (
+	connected isolation = iota
+	// cutOff: heartbeats, the work stream and requests for the next turn fail.
+	cutOff
+	// deceived: the same, but heartbeats are answered as if they had arrived.
+	deceived
+)
+
+// wiring is the state of one runner's connection.
+type wiring struct {
+	net     network
+	started chan struct{} // closed when the process is known
+
+	mu        sync.Mutex
+	isolation isolation
+	cut       chan struct{} // closed when the work stream has to end
+	beats     int           // heartbeats that botcore answered
+	beat      answer        // the last such answer
+	seen      map[string]int
+	turns     map[string][]string // the turns seen, by thread
+	trace     []string
+	refused   []string // the methods of calls that botcore refused after isolate
+}
+
+type answer struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func newWiring(n network) *wiring {
+	return &wiring{net: n, started: make(chan struct{}), cut: make(chan struct{}), seen: map[string]int{}, turns: map[string][]string{}}
+}
+
+// direct is the suite's own client. It must not use a proxy from the
+// environment.
+var direct = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 64, IdleConnTimeout: 5 * time.Second}}
+
+func (r *runner) listen() (*http.Server, string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", r.forward)
+	mux.Handle("/suite/", http.StripPrefix("/suite", http.HandlerFunc(r.serve)))
+	srv := &http.Server{Handler: mux, Protocols: protocols}
+	go func() { _ = srv.Serve(ln) }()
+	return srv, "http://" + ln.Addr().String(), nil
+}
+
+// isolate cuts the runner off from what keeps a lease and brings work, once a
+// heartbeat has worked. Its other calls still arrive, so a late one is really
+// refused by botcore.
+func (r *runner) isolate(how isolation) {
+	r.w.t.Helper()
+	r.w.until("a heartbeat of "+r.id, func() bool {
+		r.wiring.mu.Lock()
+		defer r.wiring.mu.Unlock()
+		if r.beats == 0 {
+			return false
+		}
+		r.isolation = how
+		close(r.cut)
+		return true
+	})
+}
+
+func (r *runner) refusals(method string) (n int) {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	for _, m := range r.refused {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+// repeatable returns the points the runner has reached that another run reaches
+// too. How often a runner asks for the next turn depends on when it is woken,
+// so only the first time counts.
+func (r *runner) repeatable() []string {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(r.trace), func(p string) bool {
+		return strings.Contains(p, " NextTurn ") && !strings.HasSuffix(p, "#1)")
+	})
+}
+
+// forward passes a call on to botcore.
+func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
+	<-r.started
+	method := path.Base(req.URL.Path)
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return
+	}
+	header := req.Header.Clone()
+	if got := header.Get("Authorization"); got != "Bearer "+token {
+		r.w.complain("runner %s sent %s with Authorization %q", r.id, method, got)
+	}
+	if got := header.Get(versionHeader); got != protocolVersion {
+		r.w.complain("runner %s sent %s with protocol version %q", r.id, method, got)
+	}
+	if r.net.version != "" {
+		header.Set(versionHeader, r.net.version)
+	}
+
+	r.wiring.mu.Lock()
+	isolation, beat := r.isolation, r.beat
+	r.wiring.mu.Unlock()
+	if method == "Work" || method == "Heartbeat" || method == "NextTurn" {
+		if isolation == deceived && method == "Heartbeat" {
+			beat.write(w)
+			return
+		}
+		if isolation != connected {
+			panic(http.ErrAbortHandler)
+		}
+	}
+
+	point, name := r.name(method, header, body)
+	r.reach("before", point)
+	out, err := http.NewRequestWithContext(req.Context(), req.Method, r.w.d.url+req.URL.Path, bytes.NewReader(body))
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	out.URL.RawQuery = req.URL.RawQuery
+	header.Del("Connection")
+	out.Header = header
+	if out.Header.Get("Accept-Encoding") == "" {
+		// Otherwise Go would ask for gzip and unpack the answer by itself.
+		out.Header.Set("Accept-Encoding", "identity")
+	}
+	res, err := direct.Do(out)
+	if err != nil {
+		panic(http.ErrAbortHandler) // to the runner, botcore's fault is a broken connection
+	}
+	defer res.Body.Close()
+	if method == "Work" {
+		r.stream(w, res)
+		return
+	}
+	a := answer{status: res.StatusCode, header: res.Header}
+	if a.body, err = io.ReadAll(res.Body); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	r.wiring.mu.Lock()
+	if method == "Heartbeat" && a.status == http.StatusOK {
+		r.beats, r.beat = r.beats+1, a
+	}
+	if r.isolation != connected && a.status != http.StatusOK {
+		r.refused = append(r.refused, method)
+	}
+	r.wiring.mu.Unlock()
+	r.reach("after", point)
+	if r.net.loseAnswers && name != "" && strings.HasSuffix(point, "#1)") && r.first("lost "+point) {
+		panic(http.ErrAbortHandler)
+	}
+	a.write(w)
+}
+
+func (a answer) write(w http.ResponseWriter) {
+	for k, v := range a.header {
+		if k != "Content-Length" && k != "Transfer-Encoding" && k != "Connection" {
+			w.Header()[k] = v
+		}
+	}
+	w.WriteHeader(a.status)
+	_, _ = w.Write(a.body)
+}
+
+func (r *runner) first(what string) bool {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	r.seen[what]++
+	return r.seen[what] == 1
+}
+
+func (r *runner) stream(w http.ResponseWriter, res *http.Response) {
+	for k, v := range res.Header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(res.StatusCode)
+	flush := http.NewResponseController(w)
+	_ = flush.Flush()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-r.cut:
+			_ = res.Body.Close()
+		case <-done:
+		}
+	}()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := res.Body.Read(buf)
+		if _, werr := w.Write(buf[:n]); werr != nil {
+			return
+		}
+		_ = flush.Flush()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+	}
+}
+
+// requests has the calls at which there are points: those of one thread.
+var requests = map[string]func() proto.Message{
+	"BeginStep":  func() proto.Message { return new(botcorev1.BeginStepRequest) },
+	"StreamText": func() proto.Message { return new(botcorev1.StreamTextRequest) },
+	"CommitStep": func() proto.Message { return new(botcorev1.CommitStepRequest) },
+	"EndTurn":    func() proto.Message { return new(botcorev1.EndTurnRequest) },
+	"NextTurn":   func() proto.Message { return new(botcorev1.NextTurnRequest) },
+	"SaveRefs":   func() proto.Message { return new(botcorev1.SaveRefsRequest) },
+}
+
+// name gives the points of a call their name, without "before" or "after". Both
+// results are empty for a call without points; the second is also the name
+// without its number.
+func (r *runner) name(method string, header http.Header, body []byte) (point, name string) {
+	if requests[method] == nil {
+		return "", ""
+	}
+	m := requests[method]()
+	if err := unmarshal(header, body, m); err != nil {
+		r.w.complain("runner %s sent a %s that can't be read: %v", r.id, method, err)
+		return "", ""
+	}
+	lease := m.(interface{ GetLease() *botcorev1.Lease }).GetLease()
+	who := "child"
+	r.w.mu.Lock()
+	for _, th := range r.w.threads {
+		if th.id == lease.GetThreadId() {
+			who = th.name
+		}
+	}
+	r.w.mu.Unlock()
+	name = method + " " + who
+
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	if t, ok := m.(interface{ GetTurnId() string }); ok {
+		turns := r.turns[lease.GetThreadId()]
+		n := slices.Index(turns, t.GetTurnId())
+		if n < 0 {
+			n = len(turns)
+			r.turns[lease.GetThreadId()] = append(turns, t.GetTurnId())
+		}
+		switch k := m.(type) {
+		case interface{ GetKey() string }:
+			name += " " + r.w.keyName(k.GetKey())
+		case interface{ GetStepKey() string }:
+			name += " " + r.w.keyName(k.GetStepKey())
+		}
+		name += fmt.Sprintf(" (turn %d,", n+1)
+	} else {
+		name += " ("
+	}
+	r.seen[name]++
+	return strings.Replace(fmt.Sprintf("%s #%d)", name, r.seen[name]), "( ", "(", 1), name
+}
+
+// keyName is a step's key without the ids in it, which differ between runs.
+func (w *world) keyName(key string) string {
+	if strings.HasPrefix(key, "join/") {
+		return "join"
+	}
+	return key
+}
+
+// unmarshal reads a message in either of the encodings Connect has.
+func unmarshal(header http.Header, body []byte, m proto.Message) error {
+	switch enc := cmp.Or(header.Get("Content-Encoding"), "identity"); enc {
+	case "identity":
+	case "gzip":
+		z, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		if body, err = io.ReadAll(z); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("content encoding %q", enc)
+	}
+	if strings.Contains(header.Get("Content-Type"), "json") {
+		return protojson.Unmarshal(body, m)
+	}
+	return proto.Unmarshal(body, m)
+}
+
+// reach is called at each point. It doesn't return if the runner is to die
+// there.
+func (r *runner) reach(when, point string) {
+	if point == "" {
+		return
+	}
+	point = when + " " + point
+	r.wiring.mu.Lock()
+	r.trace = append(r.trace, point)
+	r.wiring.mu.Unlock()
+	if point == r.net.killAt || r.net.at != nil && r.net.at(point) {
+		r.kill()
+		panic(http.ErrAbortHandler)
+	}
+	if point == r.net.restartAt {
+		r.w.d.restart()
+		if when == "after" {
+			panic(http.ErrAbortHandler) // the answer died with it
+		}
+	}
+}
+
+// serve is the outside world of the runtimes. See the README.
+func (r *runner) serve(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path == "/responses" {
+		if r.w.model == nil {
+			http.Error(w, "the scenario has no model", http.StatusNotFound)
+			return
+		}
+		r.w.model.ServeHTTP(w, req)
+		return
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return
+	}
+	read := func(into any) bool {
+		if err := json.Unmarshal(body, into); err != nil {
+			r.w.complain("runner %s sent %s to %s: %v", r.id, body, req.URL.Path, err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return false
+		}
+		return true
+	}
+	switch req.URL.Path {
+	case "/note":
+		n := note{runner: r.id}
+		if !read(&n) {
+			return
+		}
+		r.w.mu.Lock()
+		r.w.notes = append(r.w.notes, n)
+		refusal := r.w.refused[n.What]
+		r.w.mu.Unlock()
+		if refusal != "" {
+			http.Error(w, refusal, http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "/ran":
+		v := ran{runner: r.id}
+		if !read(&v) {
+			return
+		}
+		if want := v.Turn + "/" + v.Key; v.IdempotencyKey != want {
+			r.w.complain("step %q has the idempotency key %q, want %q", v.Key, v.IdempotencyKey, want)
+		}
+		r.w.mu.Lock()
+		r.w.rans = append(r.w.rans, v)
+		r.w.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	case "/gate":
+		var v struct{ Name string }
+		if !read(&v) {
+			return
+		}
+		select {
+		case <-r.w.gate(v.Name):
+			w.WriteHeader(http.StatusNoContent)
+		case <-req.Context().Done():
+		}
+	case "/tool":
+		var v toolCall
+		if !read(&v) {
+			return
+		}
+		r.w.mu.Lock()
+		r.w.calls = append(r.w.calls, v)
+		r.w.mu.Unlock()
+		out, err := r.w.tool(v)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(encode(out))
+	default:
+		r.w.complain("runner %s called %s", r.id, req.URL.Path)
+		http.NotFound(w, req)
+	}
+}

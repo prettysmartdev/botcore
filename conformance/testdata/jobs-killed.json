@@ -1,0 +1,82 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "one": 1
+          },
+          "steps": [
+            {
+              "key": "one",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "next": "next"
+          },
+          "steps": [
+            {
+              "key": "next",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "next"
+            }
+          ]
+        }
+      ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "step",
+          "data": 1
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "end",
+          "data": "bye"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "one": 1
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "next",
+          "data": "next"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "next": "next"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

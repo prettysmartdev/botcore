@@ -1,0 +1,205 @@
+{
+  "threads": [
+    {
+      "name": "idle",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "one": "one"
+          },
+          "steps": [
+            {
+              "key": "one",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "one"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "two": "two"
+          },
+          "steps": [
+            {
+              "key": "two",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "two"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "snap": {
+          "value": "a after 1"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "one",
+          "data": "one"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "one": "one"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "two",
+          "data": "two"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "two": "two"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "busy",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "before": "before"
+          },
+          "steps": [
+            {
+              "key": "before",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "before"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "next": "next"
+          },
+          "steps": [
+            {
+              "key": "next",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "next"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "snap": {
+          "value": "a after 1"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "before",
+          "data": "before"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "before": "before"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "next",
+          "data": "next"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "next": "next"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cut",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "before": "before"
+          },
+          "steps": [
+            {
+              "key": "before",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "before"
+            },
+            {
+              "key": "hold",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "snap": {
+          "value": "a after 1"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "before",
+          "data": "before"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "before": "before"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

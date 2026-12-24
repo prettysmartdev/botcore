@@ -1,0 +1,103 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "before",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "before"
+            },
+            {
+              "key": "never",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "next": "next"
+          },
+          "steps": [
+            {
+              "key": "next",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "next"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"effect\":\"pure\",\"gate\":\"never\",\"key\":\"never\",\"op\":\"step\"},{\"as\":\"after\",\"effect\":\"pure\",\"events\":[{\"data\":\"after\",\"type\":\"worked\"}],\"key\":\"after\",\"op\":\"step\",\"value\":\"after\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "before",
+          "data": "before"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"next\",\"effect\":\"pure\",\"events\":[{\"data\":\"next\",\"type\":\"worked\"}],\"key\":\"next\",\"op\":\"step\",\"value\":\"next\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "next",
+          "data": "next"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "next": "next"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

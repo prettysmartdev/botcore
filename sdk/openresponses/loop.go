@@ -1,6 +1,7 @@
 package openresponses
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	return &core.Error{
 		Code:    core.CodeLimitExceeded,
 		Message: fmt.Sprintf("openresponses: the turn made %d model calls and is not finished", s.r.cfg.MaxModelCalls),
-		Fix:     "raise MaxModelCalls if the task needs more",
+		Fix:     "raise the runtime's limit on model calls if the task needs more",
 	}
 }
 
@@ -261,19 +262,27 @@ func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect,
 	return res, nil
 }
 
-// encodeOutput runtime.Turns what a tool returned into text. The tool has done its work
+// encodeOutput turns what a tool returned into text. The tool has done its work
 // by then, so a value that can't be encoded is reported to the model and not as
 // a failure of the step.
 func encodeOutput(v any) (toolResult, error) {
 	if s, ok := v.(string); ok {
 		return toolResult{Output: clean(s)}, nil
 	}
-	raw, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	// The model reads this text, and the SDK of another language writes the same:
+	// only what JSON itself asks for is escaped.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + err.Error()), Error: true}, nil
 	}
-	return toolResult{Output: string(raw)}, nil
+	return toolResult{Output: lineSeparators.Replace(strings.TrimSuffix(b.String(), "\n"))}, nil
 }
+
+// lineSeparators takes back the two escapes that an Encoder can't be told to
+// leave out. A backslash that is escaped itself is passed over.
+var lineSeparators = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
 
 // clean replaces NUL characters, which botcore's database can't store. A tool
 // that has done its work must not lose its result to one.

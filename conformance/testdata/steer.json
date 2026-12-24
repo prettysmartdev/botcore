@@ -1,0 +1,205 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "s0": [],
+            "s1": [
+              "left",
+              "right"
+            ],
+            "s2": [
+              "up"
+            ],
+            "s3": []
+          },
+          "steps": [
+            {
+              "key": "one",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "s0",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "s1",
+              "kind": "steer",
+              "state": "done",
+              "value": [
+                {
+                  "role": "user",
+                  "text": "left"
+                },
+                {
+                  "role": "user",
+                  "text": "right"
+                }
+              ]
+            },
+            {
+              "key": "s2",
+              "kind": "steer",
+              "state": "done",
+              "value": [
+                {
+                  "role": "user",
+                  "text": "up"
+                }
+              ]
+            },
+            {
+              "key": "s3",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "three",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "two",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "leftover": "leftover"
+          },
+          "steps": [
+            {
+              "key": "leftover",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "leftover"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.steered",
+          "step": "s1",
+          "data": {
+            "input": [
+              {
+                "role": "user",
+                "text": "left"
+              },
+              {
+                "role": "user",
+                "text": "right"
+              }
+            ],
+            "key": "s1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.steered",
+          "step": "s2",
+          "data": {
+            "input": [
+              {
+                "role": "user",
+                "text": "up"
+              }
+            ],
+            "key": "s2"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "s0": [],
+              "s1": [
+                "left",
+                "right"
+              ],
+              "s2": [
+                "up"
+              ],
+              "s3": []
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "leftover",
+          "data": "leftover"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "leftover": "leftover"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "nosteer",
+      "runtime": "nosteer",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "four",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}
