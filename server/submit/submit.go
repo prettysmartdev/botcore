@@ -35,7 +35,8 @@
 //
 // One thing can undo that: the thread was deleted before the input was queued.
 // Then the turn has failed, and Submitter.Turn says so with CodeNotFound, for
-// seven days.
+// seven days. The id of a submit whose key had been used, which leads to the turn
+// that has it, can be read for as long.
 //
 // Submit can't see what other transactions have not committed. So two more
 // things are only known once the input is queued. Neither is an error:

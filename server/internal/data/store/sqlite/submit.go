@@ -409,8 +409,16 @@ func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 
 // PurgeInbox implements store.Store.
 func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
-	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM inbox WHERE refused AND decided_at < :now - $1`, age.Microseconds())
-		return err
-	})
+	for {
+		// Each round is a transaction of its own, which is over soon.
+		var n int64
+		err := s.inTx(ctx, func(t *txn) (err error) {
+			n, err = t.exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
+				WHERE decided_at < :now - $1 ORDER BY decided_at LIMIT $2)`, age.Microseconds(), store.PurgeBatch)
+			return err
+		})
+		if err != nil || n < store.PurgeBatch {
+			return err
+		}
+	}
 }

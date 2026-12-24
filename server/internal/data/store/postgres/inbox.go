@@ -366,7 +366,13 @@ func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
 
 // PurgeInbox implements store.Store.
 func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM inbox
-		WHERE refused AND decided_at < clock_timestamp() - $1::bigint * interval '1 microsecond'`, age.Microseconds())
-	return dbErr(ctx, err)
+	for {
+		// Each round is a transaction of its own, which is over soon.
+		tag, err := s.pool.Exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
+			WHERE decided_at < statement_timestamp() - $1::bigint * interval '1 microsecond'
+			ORDER BY decided_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, age.Microseconds(), store.PurgeBatch)
+		if err != nil || tag.RowsAffected() < store.PurgeBatch {
+			return dbErr(ctx, err)
+		}
+	}
 }

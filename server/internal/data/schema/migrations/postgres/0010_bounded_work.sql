@@ -8,3 +8,8 @@ CREATE INDEX threads_runnable ON threads (runtime, hashtextextended(tenant, 0), 
 -- Names the last time that the deletion was handed out. Only a confirmation
 -- that has it counts.
 ALTER TABLE deletions ADD COLUMN take text;
+
+-- What became no turn of its own is forgotten after a while, also that of
+-- threads that live on.
+DROP INDEX inbox_refused;
+CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;

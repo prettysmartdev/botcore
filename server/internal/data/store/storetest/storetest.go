@@ -69,6 +69,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SubmitInIsBusy", testSubmitInBusy},
 		{"CommitIsFinal", testCommitIsFinal},
 		{"InboxOfADeletedThread", testDeletedInbox},
+		{"PurgeInbox", testPurgeInbox},
 		{"InboxRepeat", testRepeatInInbox},
 		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},

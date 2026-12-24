@@ -51,7 +51,8 @@ const (
 	// A thread that is locked is normal. One that stays locked for this long is
 	// logged, and again each time that this has doubled.
 	stuckAfter = 2 * time.Second
-	// Refused turns of deleted threads can be read for this long.
+	// What became of a submit that got no turn of its own can be read for this
+	// long.
 	keep  = 7 * 24 * time.Hour
 	purge = time.Hour
 )
@@ -103,7 +104,7 @@ func (b *Inbox) Run(ctx context.Context) {
 		if time.Since(purged) >= purge {
 			purged = time.Now()
 			if err := b.st.PurgeInbox(ctx, keep); err != nil && ctx.Err() == nil {
-				b.o.Logger.Error("inbox: forgetting old refusals", "err", err)
+				b.o.Logger.Error("inbox: forgetting old submits", "err", err)
 			}
 		}
 		more, err := b.Look(ctx)

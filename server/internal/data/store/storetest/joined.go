@@ -424,6 +424,35 @@ func testDeletedInbox(t *suite) {
 	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, gone); return err }), model.ErrNotFound)
 }
 
+// What became no turn of its own is forgotten after a while, also on a thread
+// that lives on. What waits is not.
+func testPurgeInbox(t *suite) {
+	thread := t.thread("acme")
+	turn := t.submit(thread)
+	// As if each had come with the key of that turn.
+	uuid, now := "$1 || (100000000000 + i)", t.db.Time(time.Now())
+	if t.db.Pool() != nil {
+		uuid = "($1::text || (100000000000 + i))::uuid"
+	}
+	const repeats = 2*store.PurgeBatch + 5
+	t.db.Exec(t, `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < `+fmt.Sprint(repeats)+`)
+		INSERT INTO inbox (id, thread_id, tenant, scope, input, steer, created_at, decided_at, turn_id)
+		SELECT `+uuid+`, $2, 'acme', 'acme/', '[]', false, $3, $3, $4 FROM n`,
+		"00000000-0000-4000-8000-", thread, now, turn)
+	waiting := t.submitIn(thread, store.Submission{}, nil).Turn.ID
+	const repeat = "00000000-0000-4000-8000-100000000001"
+	left := func() (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM inbox`)
+		return n
+	}
+	t.ok(t.s.PurgeInbox(t.ctx, long))
+	t.equal([]any{t.find(repeat).Turn.ID, left()}, []any{turn, repeats + 1})
+	t.ok(t.s.PurgeInbox(t.ctx, -long))
+	t.equal(left(), 1)
+	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, repeat); return err }), model.ErrNotFound)
+	t.equal(t.find(waiting).Turn.ID, waiting)
+}
+
 // A key that somebody used between the submit and the move adds nothing, and
 // the id leads to the first.
 func testRepeatInInbox(t *suite) {

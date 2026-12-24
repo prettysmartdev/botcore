@@ -164,8 +164,10 @@ type Store interface {
 	// too long, they are model.ErrUnavailable, and can be tried again. Submit has
 	// stored nothing then, and Cancel has cancelled what is in the queue.
 	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)
-	// PurgeInbox forgets the refused turns of deleted threads that are older
-	// than age.
+	// PurgeInbox forgets the submits that became no turn of their own longer
+	// than age ago: those of deleted threads, and those whose key had been used.
+	// FindTurn doesn't find their ids after that. It removes PurgeBatch of them
+	// at a time.
 	PurgeInbox(ctx context.Context, age time.Duration) error
 	// FindTurn reads, in a transaction as SubmitIn has it, what became of a
 	// submit that returned this id. It is the turn of that id, pending ones
@@ -468,6 +470,9 @@ type NewChild struct {
 	Input   []model.Message
 	Refs    map[string]string
 }
+
+// PurgeBatch is how many rows of the inbox one transaction removes.
+const PurgeBatch = 1000
 
 // CancelTarget names what to cancel. Exactly one field is set.
 type CancelTarget struct {
