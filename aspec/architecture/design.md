@@ -80,6 +80,7 @@ Description and Scope:
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
 - **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+- **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
 
@@ -87,6 +88,7 @@ Description and Scope:
 |---|---|---|
 | Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
 | Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. |
+| JSON comes back | With its keys sorted, without repeated ones, and with numbers and spaces rewritten | As the text that was stored |
 | Clock | The database server's | The host's |
 | Hosts | Many | One, and any number of botcore processes on it |
 | Used for | Anything shared | Local work, tests, single-binary apps |

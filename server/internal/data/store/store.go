@@ -27,8 +27,11 @@
 //     work.
 //   - Values. What one database can't store, every implementation refuses
 //     with model.ErrInvalid: text with a zero byte or that is not UTF-8, JSON
-//     that is not valid, and keys that are too long to index. How long that
-//     is differs, and 2600 bytes always fit.
+//     that model.CheckJSON refuses, and keys that are too long to index. How
+//     long that is differs, and 2600 bytes always fit. JSON comes back with
+//     the same meaning, and not always as the same text: SQLite keeps the
+//     text, and Postgres orders keys, keeps the last of two that are the
+//     same, and writes spaces and numbers its own way.
 //   - Waking. An operation that makes a thread ready calls the queue's
 //     Wake, in the transaction if the driver shares it and after the
 //     commit if not. A failed Wake after a commit is ignored: the sweep

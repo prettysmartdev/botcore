@@ -37,6 +37,9 @@ func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 type txn struct {
 	pgx.Tx
 	wakes []driver.Wake
+	// refused is set when a value was refused before it got to the database.
+	// Then the transaction fails, as it does if the database refuses one.
+	refused error
 }
 
 // wake records that the transaction made a thread ready. Several wakes for
@@ -95,6 +98,9 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		if err := fn(t); err != nil {
 			return err
 		}
+		if t.refused != nil {
+			return t.refused
+		}
 		if shared {
 			return s.sendWakes(ctx, t)
 		}
@@ -152,6 +158,18 @@ func isID(s string) bool {
 
 func notFound(what, id string) error {
 	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
+}
+
+// checkJSON is model.CheckJSON for a parameter of jsonArg, which may be empty.
+func (t *txn) checkJSON(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	err := model.CheckJSON(raw)
+	if err != nil {
+		t.refused = err
+	}
+	return err
 }
 
 // jsonArg passes JSON as a parameter. Empty means SQL null.

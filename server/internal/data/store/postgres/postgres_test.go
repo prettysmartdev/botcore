@@ -2,7 +2,10 @@ package postgres_test
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,5 +208,26 @@ func TestTerminatedConnections(t *testing.T) {
 	defer down.Close()
 	if _, err := postgres.New(down).Peek(ctx, th.ID); !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("no server: %v; want ErrUnavailable", err)
+	}
+}
+
+// model.CheckJSON refuses the numbers that Postgres does, and no others.
+func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
+	pool := dbtest.Postgres(t).Pool()
+	for range 400 {
+		number := []string{"", "-"}[rand.IntN(2)]
+		if whole := strings.Repeat("0", rand.IntN(2)) + fmt.Sprint(rand.IntN(200)); whole[0] == '0' {
+			number += "0"
+		} else {
+			number += whole
+		}
+		if rand.IntN(2) == 0 {
+			number += "." + strings.Repeat("0", rand.IntN(4)) + fmt.Sprint(rand.IntN(100))
+		}
+		number += fmt.Sprintf("e%d", []int{131071, -16383, 0, 1 << 30, -400000}[rand.IntN(5)]+rand.IntN(9)-4)
+		_, err := pool.Exec(t.Context(), `SELECT $1::text::jsonb`, number)
+		if ours := model.CheckJSON([]byte(number)); (ours == nil) != (err == nil) {
+			t.Errorf("%s: CheckJSON says %v, and Postgres %v", number, ours, err)
+		}
 	}
 }

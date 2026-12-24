@@ -67,6 +67,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OutboxOutlivesTheThread", testOutboxOutlives},
 		{"OutboxInTheTransaction", testOutboxInTx},
 		{"OutboxTakers", testOutboxTakers},
+		{"Values", testValues},
 		{"HoldIdle", testHold},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},

@@ -4,10 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -50,7 +48,7 @@ func bind(query string, args []any) ([]any, error) {
 		case nil, bool, int, int64:
 			out[i] = a
 		case ident:
-			if checkText(string(a)) != nil {
+			if model.CheckText(string(a)) != nil {
 				a = ""
 			}
 			out[i] = string(a)
@@ -58,17 +56,17 @@ func bind(query string, args []any) ([]any, error) {
 			if len(a) > maxKey {
 				return nil, fmt.Errorf("%w: a key or another value is too long to store", model.ErrInvalid)
 			}
-			if err := checkText(string(a)); err != nil {
+			if err := model.CheckText(string(a)); err != nil {
 				return nil, err
 			}
 			out[i] = string(a)
 		case string:
-			if err := checkText(a); err != nil {
+			if err := model.CheckText(a); err != nil {
 				return nil, err
 			}
 			out[i] = a
 		case json.RawMessage:
-			if err := checkJSON(a); err != nil {
+			if err := model.CheckJSON(a); err != nil {
 				return nil, err
 			}
 			out[i] = string(a)
@@ -77,7 +75,7 @@ func bind(query string, args []any) ([]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := checkJSON(b); err != nil {
+			if err := model.CheckJSON(b); err != nil {
 				return nil, err
 			}
 			out[i] = string(b)
@@ -87,55 +85,6 @@ func bind(query string, args []any) ([]any, error) {
 		out = append(out, sql.Named("now", time.Now().UnixMicro()))
 	}
 	return out, nil
-}
-
-func checkText(s string) error {
-	if strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
-		return fmt.Errorf("%w: a value contains a zero byte or text that is not UTF-8", model.ErrInvalid)
-	}
-	return nil
-}
-
-// checkJSON refuses what is not JSON, and strings that are not text: with a
-// zero byte or half a surrogate pair.
-func checkJSON(b []byte) error {
-	if !json.Valid(b) {
-		return fmt.Errorf("%w: a value is not valid JSON", model.ErrInvalid)
-	}
-	if !utf8.Valid(b) {
-		return checkText(string(b))
-	}
-	// A backslash is only ever inside a string, and valid JSON has four
-	// digits after \u.
-	unit := func(i int) uint64 {
-		if i+6 > len(b) || b[i] != '\\' || b[i+1] != 'u' {
-			return 0
-		}
-		u, _ := strconv.ParseUint(string(b[i+2:i+6]), 16, 16)
-		return u
-	}
-	for i := 0; i < len(b); i++ {
-		if b[i] != '\\' {
-			continue
-		}
-		if b[i+1] != 'u' {
-			i++
-			continue
-		}
-		u := unit(i)
-		i += 5
-		high, low := u >= 0xd800 && u < 0xdc00, u >= 0xdc00 && u < 0xe000
-		if high {
-			if next := unit(i + 1); next >= 0xdc00 && next < 0xe000 {
-				i += 6
-				continue
-			}
-		}
-		if u == 0 || high || low {
-			return fmt.Errorf("%w: a value contains a zero byte or text that is not UTF-8", model.ErrInvalid)
-		}
-	}
-	return nil
 }
 
 // fromJSON scans a JSON column into the variable that to points to. Null

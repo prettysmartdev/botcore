@@ -184,6 +184,9 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 		if err != nil || status.Ended() || !asked { // nobody would read the answer
 			return err
 		}
+		if err := t.checkJSON(answer); err != nil {
+			return err
+		}
 		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
 			VALUES ($1, $2, 'answer', $3, $4)
 			ON CONFLICT (turn_id, key) WHERE kind = 'answer' DO NOTHING`,
