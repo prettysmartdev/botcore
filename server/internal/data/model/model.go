@@ -1,0 +1,193 @@
+// Package model holds botcore's plain values and their pure rules. It is
+// the only part of the data layer a frontend may use.
+package model
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Lease is a runner's ownership of a thread. Every write by a runner
+// carries one, and the store checks it in the write's own transaction.
+type Lease struct {
+	Thread string
+	Epoch  int64
+	Owner  string
+}
+
+// Effect says what a step does on a rerun.
+type Effect int
+
+const (
+	EffectNone       Effect = iota // ask, spawn and join steps
+	EffectPure                     // repeated
+	EffectIdempotent               // repeated with the same key
+	EffectOnce                     // never repeated: "outcome unknown"
+)
+
+// StepKind says who does a step's work.
+type StepKind string
+
+const (
+	KindStep  StepKind = "step" // the runner, between begin and commit
+	KindAsk   StepKind = "ask"
+	KindSpawn StepKind = "spawn"
+	KindJoin  StepKind = "join"
+)
+
+// StepState is where a step is in the journal.
+type StepState string
+
+const (
+	StepBegun   StepState = "begun"
+	StepDone    StepState = "done"    // Value holds the result
+	StepFailed  StepState = "failed"  // Error holds the message; final
+	StepUnknown StepState = "unknown" // a once step that never reported back; final
+)
+
+// TurnStatus is where a turn is in the queue.
+type TurnStatus string
+
+const (
+	TurnQueued    TurnStatus = "queued"
+	TurnRunning   TurnStatus = "running"
+	TurnParked    TurnStatus = "parked"
+	TurnDone      TurnStatus = "done"
+	TurnFailed    TurnStatus = "failed"
+	TurnCancelled TurnStatus = "cancelled"
+)
+
+// Ended reports whether the turn will never run again.
+func (s TurnStatus) Ended() bool {
+	return s == TurnDone || s == TurnFailed || s == TurnCancelled
+}
+
+// Capabilities are what a runtime declares.
+type Capabilities struct {
+	Replay bool
+	Steer  bool
+	Park   bool
+}
+
+// Message is one piece of input to a turn.
+type Message struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+}
+
+// Thread is one conversation with one agent.
+type Thread struct {
+	ID       string
+	Scope    Scope
+	Labels   map[string]string
+	Runtime  string
+	ParentID string // empty for a root
+	RootID   string // its own id for a root
+	Depth    int    // 0 for a root
+	LastSeq  int64
+	Epoch    int64
+	Owner    string // empty when nobody holds it
+}
+
+// Turn is one unit of work sent to a thread.
+type Turn struct {
+	ID       string
+	ThreadID string
+	// N orders the turns of a thread, in the order they were stored.
+	N               int64
+	Key             string
+	Input           []Message
+	Status          TurnStatus
+	Attempts        int
+	RuntimeVersion  string // set when the turn first starts
+	CanPark         bool   // the capability of the runtime that started it
+	CancelRequested bool
+	Result          json.RawMessage
+	Error           string
+}
+
+// Step is one row of a turn's journal.
+type Step struct {
+	TurnID   string
+	Key      string
+	Kind     StepKind
+	Effect   Effect
+	State    StepState
+	Attempts int // how many times it began
+	// Epoch is the thread's epoch when the step last began. A step that
+	// begins again under the same epoch is the same runner asking twice.
+	Epoch int64
+	Value json.RawMessage
+	Error string
+}
+
+// Final reports whether the step has a stored outcome.
+func (s Step) Final() bool { return s.State != StepBegun }
+
+// NewEvent is an event before it has a number.
+type NewEvent struct {
+	Type string
+	ID   string
+	Data json.RawMessage
+}
+
+// Event is one entry in a thread's log.
+type Event struct {
+	ThreadID string
+	Seq      int64
+	TurnID   string
+	StepKey  string
+	Type     string
+	ID       string
+	Data     json.RawMessage
+	Time     time.Time
+}
+
+// The event types botcore writes itself.
+const (
+	EventTurnStarted    = "turn.started"  // {"attempt":n}
+	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
+	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}
+	EventStepRetried    = "step.retried"  // {"attempt":n}; earlier text of the step is void
+	EventStepUnknown    = "step.unknown"  // {}
+	EventStepText       = "step.text"     // {"offset":n,"text":s}
+	EventQuestion       = "question"      // {"key":k,"question":json}
+	EventAnswer         = "answer"        // {"key":k,"answer":json}
+	EventChildSpawned   = "child.spawned" // {"key":k,"thread_id":id}
+	EventChildrenJoined = "child.joined"  // {"results":[ChildResult]}
+)
+
+// Ref is an opaque value a runtime saved, and where the log was then.
+type Ref struct {
+	Value string
+	Seq   int64
+}
+
+// MaxRefBytes is the largest ref value.
+const MaxRefBytes = 4 << 10
+
+// OutboxJob is something to send after a commit.
+type OutboxJob struct {
+	Queue string
+	Kind  string
+	Data  json.RawMessage
+}
+
+// ChildResult is what a parent's join stores for one child: the outcome of
+// the turn the spawn gave it.
+type ChildResult struct {
+	ThreadID string          `json:"thread_id"`
+	Status   TurnStatus      `json:"status"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+// Limits on a tree of threads.
+type TreeLimits struct {
+	Depth    int // levels, the root included
+	Children int // per parent
+	Threads  int // per tree
+}
+
+// DefaultTreeLimits are the limits in design.md.
+var DefaultTreeLimits = TreeLimits{Depth: 4, Children: 64, Threads: 256}

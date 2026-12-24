@@ -1,0 +1,160 @@
+package main
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+)
+
+// root is the import path every botcore module sits under. The rules below use
+// paths relative to it.
+const root = "github.com/prettysmartdev/botcore"
+
+// A rule says what the packages matching pkgs may import from botcore. Imports
+// from outside botcore are never checked, and a package may always be imported
+// by its own external tests.
+//
+// A pattern is a path relative to root. One ending in "/..." matches that path
+// and everything under it.
+type rule struct {
+	layer string   // the name used in messages
+	pkgs  []string // the packages the rule is for
+	may   []string // what any of their files may import
+	tests []string // what only their test files may import, as well as may
+}
+
+// The layers of the server, named once so the rules read like the tables in
+// aspec/architecture/grand-architecture.md.
+const (
+	driver  = "server/driver"
+	model   = "server/internal/data/model"
+	l0      = "server/internal/data/..."
+	l1      = "server/internal/engine/..."
+	l2      = "server/internal/command"
+	rpc     = "server/internal/rpc/..."
+	cli     = "server/internal/cli/..."
+	schemas = "proto/..."
+	core    = "sdk/core"
+	wire    = "sdk/internal/wire"
+)
+
+// rules covers every package in the repository. The first rule that matches a
+// package applies. A package that none matches is an error, so a new one has to
+// be given a layer.
+var rules = []rule{
+	{layer: "contract", pkgs: []string{driver}},
+	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
+	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}},
+	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}},
+	{
+		layer: "L3 rpc",
+		pkgs:  []string{rpc},
+		may:   []string{driver, model, l2, rpc, schemas},
+		// End-to-end tests build a real server on the layers below.
+		tests: []string{l0, l1},
+	},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
+	{
+		layer: "L4 entry",
+		pkgs:  []string{"server/cmd/botcore"},
+		may:   []string{driver, l2, rpc, cli},
+	},
+
+	{layer: "S0 core", pkgs: []string{core}},
+	{layer: "S1 wire", pkgs: []string{wire + "/..."}, may: []string{core, wire + "/...", schemas}},
+	{
+		layer: "S2 runtime",
+		pkgs:  []string{"sdk/runtime/..."},
+		may:   []string{core, wire, "sdk/runtime/..."},
+		tests: []string{wire + "/wiretest"},
+	},
+	{
+		layer: "S2 client",
+		pkgs:  []string{"sdk/client/..."},
+		may:   []string{core, wire, "sdk/client/..."},
+		tests: []string{wire + "/wiretest"},
+	},
+
+	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
+	// Go itself keeps the example out of sdk/internal.
+	{layer: "example", pkgs: []string{"example/..."}, may: []string{"sdk/...", "example/..."}},
+	{layer: "tools", pkgs: []string{"tools/layers"}},
+}
+
+// suites names the shared test suites, by the last element of their path. Only
+// test files may import one, whatever the layer.
+var suites = []string{"storetest", "queuetest", "wiretest"}
+
+// A pkg is what the rules need to know about one package. All paths are full
+// import paths.
+type pkg struct {
+	path        string
+	imports     []string // from its ordinary files
+	testImports []string // from its test files, in the package or beside it
+}
+
+// check returns one message for each import of p that breaks a rule.
+func check(p pkg) []string {
+	from, ok := relative(p.path)
+	if !ok {
+		return []string{fmt.Sprintf("%s is not under %s", p.path, root)}
+	}
+	i := slices.IndexFunc(rules, func(r rule) bool { return matchAny(r.pkgs, from) })
+	if i < 0 {
+		return []string{fmt.Sprintf("%s has no layer; add it to tools/layers/rules.go", from)}
+	}
+	r := rules[i]
+
+	var broken []string
+	report := func(imp, file, why string) {
+		broken = append(broken, fmt.Sprintf("%s (%s) imports %s%s: %s", from, r.layer, imp, file, why))
+	}
+	for _, full := range p.imports {
+		imp, ok := relative(full)
+		switch {
+		case !ok:
+		case isSuite(imp):
+			report(imp, "", "only test files may import a shared suite")
+		case !matchAny(r.may, imp):
+			report(imp, "", allowed(r.may))
+		}
+	}
+	mayInTests := slices.Concat(r.may, r.tests)
+	for _, full := range p.testImports {
+		imp, ok := relative(full)
+		if ok && imp != from && !matchAny(mayInTests, imp) {
+			report(imp, " in a test", allowed(mayInTests))
+		}
+	}
+	return broken
+}
+
+// relative strips root from an import path. It reports false for a path that
+// isn't botcore's.
+func relative(importPath string) (string, bool) {
+	if importPath == root {
+		return ".", true
+	}
+	return strings.CutPrefix(importPath, root+"/")
+}
+
+func matchAny(patterns []string, rel string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return match(p, rel) })
+}
+
+func match(pattern, rel string) bool {
+	if dir, ok := strings.CutSuffix(pattern, "/..."); ok {
+		return rel == dir || strings.HasPrefix(rel, dir+"/")
+	}
+	return rel == pattern
+}
+
+func isSuite(rel string) bool { return slices.Contains(suites, path.Base(rel)) }
+
+func allowed(patterns []string) string {
+	if len(patterns) == 0 {
+		return "it may import nothing of botcore's"
+	}
+	return "it may import only " + strings.Join(patterns, ", ")
+}

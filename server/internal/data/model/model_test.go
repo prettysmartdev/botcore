@@ -1,0 +1,71 @@
+package model_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+)
+
+func TestNewScope(t *testing.T) {
+	long := strings.Repeat("x", 128)
+	for _, tiers := range [][]string{{"acme"}, {"acme", "eng", "u17"}, {"a b", "ü", "."}, {long}} {
+		s, err := model.NewScope(tiers)
+		if err != nil {
+			t.Errorf("NewScope(%q): %v", tiers, err)
+			continue
+		}
+		if s.Tenant() != tiers[0] {
+			t.Errorf("tenant of %q is %q", tiers, s.Tenant())
+		}
+		if got := s.Path(); got != strings.Join(tiers, "/")+"/" {
+			t.Errorf("path of %q is %q", tiers, got)
+		}
+		if back := model.ParseScope(s.Path()); !slices.Equal(back, s) {
+			t.Errorf("%q came back from its path as %q", s, back)
+		}
+	}
+	for _, tiers := range [][]string{nil, {}, {""}, {"acme", ""}, {"", "eng"}, {"a/b"}, {"acme", "/"}, {"a\x00"}, {long + "x"}} {
+		if s, err := model.NewScope(tiers); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("NewScope(%q) = %q, %v; want ErrInvalid", tiers, s, err)
+		}
+	}
+}
+
+func TestNewScopeCopies(t *testing.T) {
+	tiers := []string{"acme", "eng"}
+	s, err := model.NewScope(tiers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiers[0] = "other"
+	if s.Tenant() != "acme" {
+		t.Fatal("a scope changes with the slice it was made from")
+	}
+	if model.Scope(nil).Tenant() != "" {
+		t.Fatal("an empty scope has a tenant")
+	}
+}
+
+func TestTurnStatusEnded(t *testing.T) {
+	for s, want := range map[model.TurnStatus]bool{
+		model.TurnQueued: false, model.TurnRunning: false, model.TurnParked: false, "": false,
+		model.TurnDone: true, model.TurnFailed: true, model.TurnCancelled: true,
+	} {
+		if s.Ended() != want {
+			t.Errorf("%q.Ended() = %v", s, !want)
+		}
+	}
+}
+
+func TestStepFinal(t *testing.T) {
+	for s, want := range map[model.StepState]bool{
+		model.StepBegun: false, model.StepDone: true, model.StepFailed: true, model.StepUnknown: true,
+	} {
+		if (model.Step{State: s}).Final() != want {
+			t.Errorf("a %s step has Final() = %v", s, !want)
+		}
+	}
+}

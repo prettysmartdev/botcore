@@ -1,0 +1,419 @@
+package turn_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+)
+
+func effect(e model.Effect) turn.Spec { return turn.Spec{Effect: e} }
+
+func ask(q string) turn.Spec { return turn.Spec{Ask: &turn.Ask{Question: json.RawMessage(q)}} }
+
+func join(ids ...string) turn.Spec { return turn.Spec{Join: &turn.Join{Threads: ids}} }
+
+func TestBeginSameEpoch(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	for _, e := range []model.Effect{model.EffectPure, model.EffectIdempotent, model.EffectOnce} {
+		for range 3 {
+			r.equal(r.begin(l, id, fmt.Sprint("k", e), effect(e)), turn.Outcome{Run: 1})
+		}
+	}
+	r.log(l.Thread, model.EventTurnStarted)
+	r.equal(r.count(`SELECT count(*) FROM steps WHERE state = 'begun' AND attempts = 1`), 3)
+}
+
+func TestBeginNewEpochRepeats(t *testing.T) {
+	for name, e := range map[string]model.Effect{"pure": model.EffectPure, "idempotent": model.EffectIdempotent} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			l, id := r.running(full)
+			r.begin(l, id, "k", effect(e))
+			l = r.lose(l.Thread, "r2")
+			r.run(l, full, id)
+			r.equal(r.begin(l, id, "k", effect(e)), turn.Outcome{Run: 2})
+			// Asked again under the same lease: the same attempt, no event.
+			r.equal(r.begin(l, id, "k", effect(e)), turn.Outcome{Run: 2})
+			evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted, model.EventStepRetried)
+			r.sameJSON(evs[2].Data, `{"attempt":2}`)
+			r.equal(evs[2].StepKey, "k")
+			r.equal(evs[2].TurnID, id)
+		})
+	}
+}
+
+func TestBeginNewEpochOnceIsUnknown(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "pay", effect(model.EffectOnce))
+	l = r.lose(l.Thread, "r2")
+	r.run(l, full, id)
+	for range 2 {
+		r.equal(r.begin(l, id, "pay", effect(model.EffectOnce)), turn.Outcome{Unknown: true})
+	}
+	l = r.lose(l.Thread, "r3")
+	r.run(l, full, id)
+	r.equal(r.begin(l, id, "pay", effect(model.EffectOnce)), turn.Outcome{Unknown: true})
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted, model.EventStepUnknown, model.EventTurnStarted)
+	r.equal(evs[2].StepKey, "pay")
+
+	// Unknown is final: a late result doesn't replace it.
+	r.commit(l, id, "pay", `1`)
+	r.equal(r.begin(l, id, "pay", effect(model.EffectOnce)), turn.Outcome{Unknown: true})
+}
+
+func TestBeginFinishedStep(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "good", effect(model.EffectOnce))
+	r.commit(l, id, "good", `{"n":1}`)
+	r.begin(l, id, "bad", effect(model.EffectPure))
+	msg := "it broke"
+	_, err := r.turns.Commit(r.ctx, l, id, "bad", nil, &msg, nil, nil, nil)
+	r.ok(err)
+
+	check := func() {
+		t.Helper()
+		out := r.begin(l, id, "good", effect(model.EffectOnce))
+		if out.Done == nil || out.Done.State != model.StepDone {
+			t.Fatalf("got %+v; want the stored value", out)
+		}
+		r.sameJSON(out.Done.Value, `{"n":1}`)
+		out = r.begin(l, id, "bad", effect(model.EffectPure))
+		if out.Done == nil || out.Done.State != model.StepFailed || out.Done.Error != msg {
+			t.Fatalf("got %+v; want the stored failure", out)
+		}
+	}
+	check()
+	l = r.lose(l.Thread, "r2")
+	r.run(l, full, id)
+	check()
+	r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted)
+}
+
+func TestBeginRefusesAChangedStep(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "k", effect(model.EffectPure))
+	r.begin(l, id, "done", effect(model.EffectPure))
+	r.commit(l, id, "done", `1`)
+	for name, tc := range map[string]struct {
+		key  string
+		spec turn.Spec
+	}{
+		"effect":                  {"k", effect(model.EffectOnce)},
+		"kind ask":                {"k", ask(`"?"`)},
+		"kind spawn":              {"k", turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}}},
+		"kind join":               {"k", join("x")},
+		"kind of a finished step": {"done", ask(`"?"`)},
+	} {
+		if _, err := r.turns.Begin(r.ctx, l, id, tc.key, tc.spec); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("%s changed: got %v; want ErrInvalid", name, err)
+		}
+	}
+	r.log(l.Thread, model.EventTurnStarted)
+	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), turn.Outcome{Run: 1})
+}
+
+func TestBeginRefusesBadInput(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	for name, tc := range map[string]struct {
+		key  string
+		spec turn.Spec
+	}{
+		"no key":                {"", effect(model.EffectPure)},
+		"no effect":             {"k", turn.Spec{}},
+		"an unknown effect":     {"k", effect(model.EffectOnce + 1)},
+		"a broken question":     {"k", ask(`{`)},
+		"an empty question":     {"k", ask(``)},
+		"a spawn of no runtime": {"k", turn.Spec{Spawn: &turn.Spawn{}}},
+		"a join of nothing":     {"k", join()},
+		"a spawn with a ref over the limit": {"k", turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName,
+			Refs: map[string]string{"r": string(make([]byte, model.MaxRefBytes+1))}}}},
+	} {
+		if _, err := r.turns.Begin(r.ctx, l, id, tc.key, tc.spec); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("%s: got %v; want ErrInvalid", name, err)
+		}
+	}
+	r.equal(r.count(`SELECT count(*) FROM steps`), 0)
+	r.equal(r.count(`SELECT count(*) FROM threads`), 1)
+}
+
+func TestBeginNeedsARunningTurn(t *testing.T) {
+	r := newRig(t)
+	l, first := r.running(full)
+	second := r.submit(l.Thread)
+	_, err := r.turns.Begin(r.ctx, l, second, "k", effect(model.EffectPure)) // queued
+	r.is(err, model.ErrInvalid)
+	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "")
+	r.ok(err)
+	r.equal(next.Turn.ID, second)
+	_, err = r.turns.Begin(r.ctx, l, first, "k", effect(model.EffectPure)) // ended
+	r.is(err, model.ErrInvalid)
+
+	// Parked, and claimed again but not started.
+	r.begin(l, second, "q", ask(`"?"`))
+	r.answer(l.Thread, second, "q", `1`)
+	l = r.claim(l.Thread, "r2")
+	_, err = r.turns.Begin(r.ctx, l, second, "q", ask(`"?"`))
+	r.is(err, model.ErrInvalid)
+
+	_, other := r.running(full) // another thread's turn
+	_, err = r.turns.Begin(r.ctx, l, other, "k", effect(model.EffectPure))
+	r.is(err, model.ErrNotFound)
+}
+
+// Every write of a runner that lost its thread is refused and leaves nothing.
+func TestStaleLeaseStoresNothing(t *testing.T) {
+	r := newRig(t)
+	old, id := r.running(full)
+	r.begin(old, id, "k", effect(model.EffectPure))
+	l := r.lose(old.Thread, "r2")
+	r.run(l, full, id)
+	before := len(r.events(l.Thread))
+
+	wrongOwner := l
+	wrongOwner.Owner = old.Owner
+	for _, stale := range []model.Lease{old, wrongOwner} {
+		for key, spec := range map[string]turn.Spec{
+			"k": effect(model.EffectPure), "new": effect(model.EffectOnce), "ask": ask(`"?"`),
+			"spawn": {Spawn: &turn.Spawn{Runtime: runtimeName}},
+		} {
+			_, err := r.turns.Begin(r.ctx, stale, id, key, spec)
+			r.is(err, model.ErrLeaseLost)
+		}
+		_, err := r.turns.Commit(r.ctx, stale, id, "k", json.RawMessage(`1`), nil,
+			[]model.NewEvent{{Type: "x"}}, map[string]string{"a": "b"}, []model.OutboxJob{{Queue: "q", Kind: "k"}})
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.Text(r.ctx, stale, id, "k", 0, "late")
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"})
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.End(r.ctx, stale, id, model.TurnDone, nil, "")
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.Advance(r.ctx, stale, full)
+		r.is(err, model.ErrLeaseLost)
+	}
+	r.equal(len(r.events(l.Thread)), before)
+	r.equal(r.count(`SELECT (SELECT count(*) FROM refs) + (SELECT count(*) FROM outbox)`), 0)
+	r.equal(r.count(`SELECT count(*) FROM steps`), 1)
+	r.equal(r.count(`SELECT count(*) FROM steps WHERE state = 'begun' AND attempts = 1`), 1)
+	r.equal(r.count(`SELECT count(*) FROM threads`), 1)
+	r.equal(r.turnState(id).Status, model.TurnRunning)
+	r.equal(r.state(l.Thread).Owned, true)
+}
+
+func TestAskParks(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	spec := ask(`{"text":"go on?"}`)
+	r.equal(r.begin(l, id, "q", spec), turn.Outcome{Parked: true})
+	r.free(l.Thread, false)
+	r.equal(r.turnState(id).Status, model.TurnParked)
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnParked)
+	r.sameJSON(evs[1].Data, `{"key":"q","question":{"text":"go on?"}}`)
+	r.sameJSON(evs[2].Data, `{"on":"ask","key":"q"}`)
+
+	r.answer(l.Thread, id, "q", `{"yes":true}`)
+	r.free(l.Thread, true)
+
+	l = r.claim(l.Thread, "r2")
+	r.equal(r.run(l, full, id).Attempt, 1) // waiting is not a lost runner
+	for range 2 {
+		out := r.begin(l, id, "q", spec)
+		if out.Done == nil || out.Done.State != model.StepDone {
+			t.Fatalf("got %+v; want the answer", out)
+		}
+		r.sameJSON(out.Done.Value, `{"yes":true}`)
+	}
+	evs = r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnParked,
+		model.EventTurnStarted, model.EventAnswer)
+	r.sameJSON(evs[4].Data, `{"key":"q","answer":{"yes":true}}`)
+}
+
+// A turn woken before the answer is there parks again and doesn't repeat
+// its question.
+func TestAskParksAgainWithoutAnswer(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "q", ask(`"?"`))
+	r.submit(l.Thread) // makes the thread ready
+	l = r.claim(l.Thread, "r2")
+	r.run(l, full, id) // the parked turn comes before the queued one
+	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Parked: true})
+	r.free(l.Thread, false)
+	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnParked,
+		model.EventTurnStarted, model.EventTurnParked)
+}
+
+func TestAskWaitsWhenTheRuntimeCannotPark(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(&turn.Runtime{Version: "v1"})
+	for range 2 {
+		r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
+	}
+	r.equal(r.state(l.Thread).Owned, true)
+	r.equal(r.turnState(id).Status, model.TurnRunning)
+	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion)
+
+	r.answer(l.Thread, id, "q", `42`)
+	out := r.begin(l, id, "q", ask(`"?"`)) // under the same lease
+	if out.Done == nil {
+		t.Fatalf("got %+v; want the answer", out)
+	}
+	r.sameJSON(out.Done.Value, `42`)
+	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventAnswer)
+}
+
+func TestCancelBeforeParkEndsTheTurn(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.cancel(id)
+	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Parked: true})
+	r.free(l.Thread, true)
+	r.settle(r.claim(l.Thread, "engine"), nil)
+	r.equal(r.turnState(id).Status, model.TurnCancelled)
+	r.free(l.Thread, false)
+}
+
+func TestSpawn(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	input := []model.Message{{Role: "user", Text: "sub"}}
+	spec := turn.Spec{Spawn: &turn.Spawn{Runtime: "helper", Input: input, Refs: map[string]string{"doc": "d1"}}}
+	child := r.spawned(r.begin(l, id, "s", spec))
+	r.free(child, true)
+	r.equal(r.count(`SELECT count(*) FROM turns WHERE thread_id = $1 AND status = 'queued'`, child), 1)
+	r.equal(r.count(`SELECT count(*) FROM threads WHERE id = $1 AND parent_id = $2 AND runtime = 'helper'`, child, l.Thread), 1)
+
+	r.equal(r.spawned(r.begin(l, id, "s", spec)), child)
+	l = r.lose(l.Thread, "r2")
+	r.run(l, full, id)
+	r.equal(r.spawned(r.begin(l, id, "s", spec)), child)
+	r.equal(r.count(`SELECT count(*) FROM threads`), 2)
+
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventChildSpawned, model.EventTurnStarted)
+	r.sameJSON(evs[1].Data, fmt.Sprintf(`{"key":"s","thread_id":%q}`, child))
+	r.log(child)
+	a := r.advance(r.claim(child, "c"), full)
+	r.equal(a.Turn.Input, input)
+	r.equal(a.Refs["doc"].Value, "d1")
+}
+
+func TestSpawnLimits(t *testing.T) {
+	refuse := func(r *rig, l model.Lease, id, key string) {
+		r.Helper()
+		stored := func() []int {
+			return []int{r.count(`SELECT count(*) FROM threads`), r.count(`SELECT count(*) FROM turns`),
+				r.count(`SELECT count(*) FROM steps`), r.count(`SELECT count(*) FROM events`)}
+		}
+		before := stored()
+		_, err := r.turns.Begin(r.ctx, l, id, key, turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}})
+		r.is(err, model.ErrLimit)
+		r.equal(stored(), before)
+	}
+	t.Run("depth", func(t *testing.T) {
+		r := newRigWith(t, model.TreeLimits{Depth: 2, Children: 9, Threads: 9})
+		l, id := r.running(full)
+		cl, cid := r.start(r.spawn(l, id, "a"), "c")
+		refuse(r, cl, cid, "b")
+	})
+	t.Run("children", func(t *testing.T) {
+		r := newRigWith(t, model.TreeLimits{Depth: 9, Children: 2, Threads: 9})
+		l, id := r.running(full)
+		first := r.spawn(l, id, "a")
+		r.spawn(l, id, "b")
+		refuse(r, l, id, "c")
+		r.equal(r.spawn(l, id, "a"), first) // a repeat is not a new child
+	})
+	t.Run("threads", func(t *testing.T) {
+		r := newRigWith(t, model.TreeLimits{Depth: 9, Children: 9, Threads: 3})
+		l, id := r.running(full)
+		cl, cid := r.start(r.spawn(l, id, "a"), "c")
+		r.spawn(cl, cid, "b")
+		refuse(r, cl, cid, "c")
+		refuse(r, l, id, "c")
+	})
+}
+
+func TestJoin(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	good, bad, gone := r.spawn(l, id, "a"), r.spawn(l, id, "b"), r.spawn(l, id, "c")
+	spec := join(good, bad, gone)
+	r.equal(r.begin(l, id, "j", spec), turn.Outcome{Parked: true})
+	r.free(l.Thread, false)
+	evs := r.events(l.Thread)
+	r.equal(evs[len(evs)-1].Type, model.EventTurnParked)
+	r.sameJSON(evs[len(evs)-1].Data, `{"on":"join","key":"j"}`)
+
+	// One child ends: the parent looks and parks again.
+	r.finish(good, model.TurnDone, `{"n":1}`, "")
+	r.free(l.Thread, true)
+	l = r.claim(l.Thread, "r2")
+	r.run(l, full, id)
+	r.equal(r.begin(l, id, "j", spec), turn.Outcome{Parked: true})
+	r.free(l.Thread, false)
+
+	r.finish(bad, model.TurnFailed, "", "it broke")
+	r.finish(gone, model.TurnCancelled, "", "stopped")
+	r.free(l.Thread, true)
+	l = r.claim(l.Thread, "r3")
+	r.run(l, full, id)
+	want := fmt.Sprintf(`[{"thread_id":%q,"status":"done","result":{"n":1}},
+		{"thread_id":%q,"status":"failed","error":"it broke"},
+		{"thread_id":%q,"status":"cancelled","error":"stopped"}]`, good, bad, gone)
+	for range 2 {
+		out := r.begin(l, id, "j", spec)
+		if out.Done == nil {
+			t.Fatalf("got %+v; want the results", out)
+		}
+		r.sameJSON(out.Done.Value, want)
+	}
+	evs = r.events(l.Thread)
+	r.equal(evs[len(evs)-1].Type, model.EventChildrenJoined)
+	r.sameJSON(evs[len(evs)-1].Data, `{"results":`+want+`}`)
+}
+
+func TestJoinOfEndedChildrenDoesNotPark(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	child := r.spawn(l, id, "a")
+	r.finish(child, model.TurnDone, `1`, "")
+	if out := r.begin(l, id, "j", join(child)); out.Done == nil {
+		t.Fatalf("got %+v; want the results", out)
+	}
+	r.equal(r.state(l.Thread).Owned, true)
+}
+
+func TestJoinWaitsWhenTheRuntimeCannotPark(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
+	child := r.spawn(l, id, "a")
+	for range 2 {
+		r.equal(r.begin(l, id, "j", join(child)), turn.Outcome{Wait: waitRetry})
+	}
+	r.equal(r.state(l.Thread).Owned, true)
+	r.finish(child, model.TurnDone, `1`, "")
+	if out := r.begin(l, id, "j", join(child)); out.Done == nil {
+		t.Fatalf("got %+v; want the results", out)
+	}
+}
+
+func TestJoinRefusesOtherThreads(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	child := r.spawn(l, id, "a")
+	for _, other := range []string{r.thread(), l.Thread, "not-an-id"} {
+		_, err := r.turns.Begin(r.ctx, l, id, "j", join(child, other))
+		r.is(err, model.ErrInvalid)
+	}
+	r.equal(r.count(`SELECT count(*) FROM steps WHERE kind = 'join'`), 0)
+	r.equal(r.state(l.Thread).Owned, true)
+}

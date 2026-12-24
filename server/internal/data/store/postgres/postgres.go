@@ -1,0 +1,217 @@
+// Package postgres is the Store on Postgres 13 or later. Its transactions
+// rely on read committed isolation: a statement that runs after a lock was
+// taken sees everything the previous holder committed.
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// Store implements store.Store on a pool. The tables must be there already;
+// see package schema.
+type Store struct {
+	pool  *pgxpool.Pool
+	queue driver.Queue
+}
+
+var _ store.Store = (*Store)(nil)
+
+// New returns a store on the pool. The caller closes the pool.
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// SetQueue implements store.Store.
+func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+
+// txn is one transaction and the wakes it has to send.
+type txn struct {
+	pgx.Tx
+	wakes []driver.Wake
+}
+
+// wake records that the transaction made a thread ready. Several wakes for
+// one thread become one.
+func (t *txn) wake(thread, tenant string) {
+	for _, w := range t.wakes {
+		if w.Thread == thread {
+			return
+		}
+	}
+	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
+}
+
+// makeThreadReady makes a thread ready and wakes it. It locks the thread,
+// so a caller that holds others must hold only deeper ones.
+func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+	var tenant string
+	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
+		thread).Scan(&tenant); err != nil {
+		return err
+	}
+	t.wake(thread, tenant)
+	return nil
+}
+
+// driverTx is the transaction as a queue driver sees it.
+type driverTx struct{ tx pgx.Tx }
+
+// Driver implements driver.Tx.
+func (t driverTx) Driver() any { return t.tx }
+
+// inTx runs fn in one transaction and sends its wakes: as the last thing
+// before the commit if the queue shares the transaction, else after it.
+func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
+	t := &txn{}
+	shared := s.queue != nil && s.queue.Info().SharesTx
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		t.Tx = tx
+		if err := fn(t); err != nil {
+			return err
+		}
+		if shared {
+			for _, w := range t.wakes {
+				if err := s.queue.Wake(ctx, driverTx{tx}, w); err != nil {
+					return fmt.Errorf("wake thread %s: %w", w.Thread, err)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return dbErr(ctx, err)
+	}
+	if s.queue != nil && !shared {
+		for _, w := range t.wakes {
+			// The work is committed. If this fails, the sweep finds it.
+			_ = s.queue.Wake(ctx, nil, w)
+		}
+	}
+	return nil
+}
+
+// isUnique reports whether err is a violation of the named unique index.
+func isUnique(err error, index string) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == index
+}
+
+// isID reports whether s has the form of an id this store hands out: a
+// UUID in lower case with hyphens. Anything else can't exist, and Postgres
+// would answer it with a syntax error.
+func isID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range []byte(s) {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func notFound(what, id string) error {
+	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
+}
+
+// jsonArg passes JSON as a parameter. Empty means SQL null.
+func jsonArg(raw json.RawMessage) *string { return nullable(string(raw)) }
+
+// nullable passes an optional text or id. Empty means SQL null.
+func nullable(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// openTurn is true for a turn that has not ended. The text matches the
+// predicate of the turns_open index.
+const openTurn = `status IN ('queued', 'running', 'parked')`
+
+// makeReady is the assignment that makes a thread ready now, unless it
+// already was.
+const makeReady = `ready_at = least(ready_at, clock_timestamp())`
+
+// claimable is true for a thread that has work and no live owner.
+const claimable = `ready_at <= clock_timestamp() AND (owner IS NULL OR lease_until < clock_timestamp())`
+
+const threadCols = `id::text, scope, labels, runtime, coalesce(parent_id::text, ''), root_id::text,
+	depth, last_seq, epoch, coalesce(owner, '')`
+
+func scanThread(row pgx.Row) (model.Thread, error) {
+	var t model.Thread
+	var scope string
+	err := row.Scan(&t.ID, &scope, &t.Labels, &t.Runtime, &t.ParentID, &t.RootID,
+		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner)
+	t.Scope = model.ParseScope(scope)
+	return t, err
+}
+
+const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
+	runtime_version, can_park, cancel_requested, result, error`
+
+func scanTurn(row pgx.Row) (model.Turn, error) {
+	var t model.Turn
+	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
+		&t.RuntimeVersion, &t.CanPark, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
+	return t, err
+}
+
+// headOrder picks the turn a thread should work on: the running or parked
+// one, else the oldest queued. The turns_one_active index allows only one
+// running or parked turn.
+const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
+
+// headVersion is the runtime version that the head turn of a row of threads
+// started on. Empty if it has not started or there is no turn.
+const headVersion = `coalesce((SELECT runtime_version FROM turns
+	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
+
+// insertTurn stores a queued turn. The caller has the thread's row locked
+// and has taken n from its next_turn.
+func insertTurn(ctx context.Context, t *txn, thread string, n int64, input []model.Message, key string) (model.Turn, error) {
+	if input == nil {
+		input = []model.Message{}
+	}
+	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, n, key, input)
+		VALUES ($1, $2, $3, $4) RETURNING `+turnCols, thread, n, nullable(key), input))
+}
+
+// saveRefs stores refs at the log's current position.
+func saveRefs(ctx context.Context, t *txn, thread string, refs map[string]string) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	var keys, values []string
+	for k, v := range refs {
+		if len(v) > model.MaxRefBytes {
+			return fmt.Errorf("%w: ref %q has %d bytes, and the most is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
+		}
+		keys, values = append(keys, k), append(values, v)
+	}
+	_, err := t.Exec(ctx, `INSERT INTO refs (thread_id, key, value, seq)
+		SELECT t.id, r.key, r.value, t.last_seq
+		FROM threads t, unnest($2::text[], $3::text[]) AS r (key, value)
+		WHERE t.id = $1
+		ON CONFLICT (thread_id, key) DO UPDATE SET value = excluded.value, seq = excluded.seq`,
+		thread, keys, values)
+	return err
+}

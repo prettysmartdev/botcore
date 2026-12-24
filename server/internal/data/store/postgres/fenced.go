@@ -1,0 +1,335 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// fenced is one transaction that has the thread's row locked under a
+// matching epoch and owner. Everything it changes is safe until the commit.
+type fenced struct {
+	*txn
+	thread model.Thread
+	// Whether the thread's children are locked too.
+	tree bool
+	// The last turn found to belong to the thread. A turn never moves, so
+	// one check for a run of calls is enough.
+	own string
+}
+
+var _ store.Fenced = (*fenced)(nil)
+
+// Fenced implements store.Store.
+func (s *Store) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	return s.fenced(ctx, l, false, fn)
+}
+
+// FencedTree implements store.Store. fn runs at most once: starting over
+// because the tree grew happens before it.
+func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	for {
+		err := s.fenced(ctx, l, true, fn)
+		if !errors.Is(err, errGrew) {
+			return err
+		}
+	}
+}
+
+func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(store.Fenced) error) error {
+	if !isID(l.Thread) {
+		return leaseLost(l)
+	}
+	return s.inTx(ctx, func(t *txn) error {
+		var children []string
+		if tree {
+			rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
+			if err != nil {
+				return err
+			}
+			if children, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				return err
+			}
+		}
+		// The lease's time is not checked: an owner whose lease ran out may
+		// go on writing until somebody else claims the thread.
+		thread, err := scanThread(t.QueryRow(ctx, `SELECT `+threadCols+` FROM threads
+			WHERE id = $1 AND epoch = $2 AND owner = $3 FOR UPDATE`, l.Thread, l.Epoch, l.Owner))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return leaseLost(l)
+		}
+		if err != nil {
+			return err
+		}
+		if tree {
+			// Another call of the same owner may have spawned a child
+			// before we had the thread. Now none can.
+			var grew bool
+			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads
+				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[]))`, l.Thread, children).Scan(&grew); err != nil {
+				return err
+			}
+			if grew {
+				return errGrew
+			}
+		}
+		return fn(&fenced{txn: t, thread: thread, tree: tree})
+	})
+}
+
+func leaseLost(l model.Lease) error {
+	return fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
+}
+
+// Thread implements store.Fenced.
+func (f *fenced) Thread() model.Thread { return f.thread }
+
+// HeadTurn implements store.Fenced.
+func (f *fenced) HeadTurn(ctx context.Context) (*model.Turn, error) {
+	t, err := scanTurn(f.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE thread_id = $1 AND `+openTurn+` `+headOrder, f.thread.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// Turn implements store.Fenced.
+func (f *fenced) Turn(ctx context.Context, id string) (model.Turn, error) {
+	if !isID(id) {
+		return model.Turn{}, f.noTurn(id)
+	}
+	t, err := scanTurn(f.QueryRow(ctx, `SELECT `+turnCols+` FROM turns WHERE id = $1 AND thread_id = $2`, id, f.thread.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Turn{}, f.noTurn(id)
+	}
+	if err != nil {
+		return model.Turn{}, err
+	}
+	f.own = t.ID
+	return t, nil
+}
+
+// CancelledTurns implements store.Fenced.
+func (f *fenced) CancelledTurns(ctx context.Context) ([]model.Turn, error) {
+	rows, err := f.Query(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE thread_id = $1 AND status = 'queued' AND cancel_requested ORDER BY n`, f.thread.ID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
+}
+
+func (f *fenced) noTurn(id string) error {
+	return fmt.Errorf("%w: thread %s has no turn %q", model.ErrNotFound, f.thread.ID, id)
+}
+
+// check refuses a turn that is not the thread's.
+func (f *fenced) check(ctx context.Context, turn string) error {
+	if turn != "" && turn == f.own {
+		return nil
+	}
+	_, err := f.Turn(ctx, turn)
+	return err
+}
+
+// refused explains why an update of a turn's status found no row.
+func (f *fenced) refused(ctx context.Context, turn, what string) error {
+	t, err := f.Turn(ctx, turn)
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: turn %s is %s, so it can't be %s", model.ErrInvalid, turn, t.Status, what)
+}
+
+// StartTurn implements store.Fenced.
+func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, canPark bool) (int, error) {
+	if err := f.check(ctx, turn); err != nil {
+		return 0, err
+	}
+	var attempts int
+	err := f.QueryRow(ctx, `UPDATE turns SET status = 'running', attempts = attempts + 1,
+			runtime_version = $2, can_park = $3, started_at = coalesce(started_at, clock_timestamp())
+		WHERE id = $1 AND `+openTurn+` RETURNING attempts`, turn, runtimeVersion, canPark).Scan(&attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, f.refused(ctx, turn, "started")
+	}
+	if isUnique(err, "turns_one_active") {
+		return 0, fmt.Errorf("%w: turn %s can't start while another turn of thread %s is running or parked",
+			model.ErrInvalid, turn, f.thread.ID)
+	}
+	return attempts, err
+}
+
+// ParkTurn implements store.Fenced.
+func (f *fenced) ParkTurn(ctx context.Context, turn string) error {
+	if err := f.check(ctx, turn); err != nil {
+		return err
+	}
+	tag, err := f.Exec(ctx, `UPDATE turns SET status = 'parked', attempts = 0
+		WHERE id = $1 AND status = 'running'`, turn)
+	if err == nil && tag.RowsAffected() == 0 {
+		return f.refused(ctx, turn, "parked")
+	}
+	return err
+}
+
+// EndTurn implements store.Fenced.
+func (f *fenced) EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error {
+	if !status.Ended() {
+		return fmt.Errorf("%w: %q is not a status a turn can end with", model.ErrInvalid, status)
+	}
+	if err := f.check(ctx, turn); err != nil {
+		return err
+	}
+	tag, err := f.Exec(ctx, `UPDATE turns SET status = $2, result = $3, error = $4, ended_at = clock_timestamp()
+		WHERE id = $1 AND `+openTurn, turn, string(status), jsonArg(result), errMsg)
+	if err == nil && tag.RowsAffected() == 0 {
+		return f.refused(ctx, turn, "ended again")
+	}
+	return err
+}
+
+// Step implements store.Fenced.
+func (f *fenced) Step(ctx context.Context, turn, key string) (*model.Step, error) {
+	if err := f.check(ctx, turn); err != nil {
+		return nil, err
+	}
+	s := model.Step{TurnID: turn, Key: key}
+	err := f.QueryRow(ctx, `SELECT kind, effect, state, attempts, epoch, value, error
+		FROM steps WHERE turn_id = $1 AND key = $2`, turn, key).
+		Scan(&s.Kind, &s.Effect, &s.State, &s.Attempts, &s.Epoch, (*[]byte)(&s.Value), &s.Error)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// PutStep implements store.Fenced.
+func (f *fenced) PutStep(ctx context.Context, s model.Step) error {
+	if err := f.check(ctx, s.TurnID); err != nil {
+		return err
+	}
+	_, err := f.Exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, value, error)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		ON CONFLICT (turn_id, key) DO UPDATE SET kind = excluded.kind, effect = excluded.effect,
+			state = excluded.state, attempts = excluded.attempts, epoch = excluded.epoch,
+			value = excluded.value, error = excluded.error`,
+		s.TurnID, s.Key, string(s.Kind), int16(s.Effect), string(s.State), s.Attempts, s.Epoch, jsonArg(s.Value), s.Error)
+	return err
+}
+
+// Append implements store.Fenced. An empty turn is allowed, for an event
+// that belongs to the thread as a whole.
+func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...model.NewEvent) (int64, error) {
+	if turn != "" {
+		if err := f.check(ctx, turn); err != nil {
+			return 0, err
+		}
+	}
+	types, ids, data := make([]string, len(events)), make([]string, len(events)), make([]*string, len(events))
+	for i, e := range events {
+		types[i], ids[i], data[i] = e.Type, e.ID, jsonArg(e.Data)
+	}
+	// The numbers come from the locked row and go back to it in the same
+	// statement, so they have no gaps and nobody else can take them.
+	var last int64
+	err := f.QueryRow(ctx, `
+		WITH t AS (
+			UPDATE threads SET last_seq = last_seq + $4::bigint WHERE id = $1 RETURNING id, last_seq
+		), added AS (
+			INSERT INTO events (thread_id, seq, turn_id, step_key, type, id, data)
+			SELECT t.id, t.last_seq - $4::bigint + e.n, $2::uuid, $3, e.type, e.id, e.data::jsonb
+			FROM t, unnest($5::text[], $6::text[], $7::text[]) WITH ORDINALITY AS e (type, id, data, n)
+		)
+		SELECT last_seq FROM t`,
+		f.thread.ID, nullable(turn), stepKey, len(events), types, ids, data).Scan(&last)
+	return last, err
+}
+
+// SaveRefs implements store.Fenced.
+func (f *fenced) SaveRefs(ctx context.Context, refs map[string]string) error {
+	return saveRefs(ctx, f.txn, f.thread.ID, refs)
+}
+
+// Refs implements store.Fenced. A ref from the bot has log position 0.
+func (f *fenced) Refs(ctx context.Context) (map[string]model.Ref, error) {
+	defaults := map[string]string{}
+	err := f.QueryRow(ctx, `SELECT b.refs FROM threads t
+		JOIN bots b ON b.name = t.bot_name AND b.version = t.bot_version
+		WHERE t.id = $1`, f.thread.ID).Scan(&defaults)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	refs := map[string]model.Ref{}
+	for k, v := range defaults {
+		refs[k] = model.Ref{Value: v}
+	}
+	rows, err := f.Query(ctx, `SELECT key, value, seq FROM refs WHERE thread_id = $1`, f.thread.ID)
+	if err != nil {
+		return nil, err
+	}
+	var key string
+	var r model.Ref
+	if _, err := pgx.ForEachRow(rows, []any{&key, &r.Value, &r.Seq}, func() error {
+		refs[key] = r
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+// Outbox implements store.Fenced.
+func (f *fenced) Outbox(ctx context.Context, turn string, jobs []model.OutboxJob) error {
+	if err := f.check(ctx, turn); err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if _, err := f.Exec(ctx, `INSERT INTO outbox (thread_id, turn_id, queue, kind, data)
+			VALUES ($1, $2, $3, $4, $5)`, f.thread.ID, turn, j.Queue, j.Kind, jsonArg(j.Data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TakeAnswer implements store.Fenced. It returns the answer again if it is
+// asked again, so a rerun of the same step sees the same answer.
+func (f *fenced) TakeAnswer(ctx context.Context, turn, key string) (json.RawMessage, bool, error) {
+	if err := f.check(ctx, turn); err != nil {
+		return nil, false, err
+	}
+	var answer []byte
+	err := f.QueryRow(ctx, `UPDATE signals SET used_at = coalesce(used_at, clock_timestamp())
+		WHERE turn_id = $1 AND key = $2 AND kind = 'answer' RETURNING payload`, turn, key).Scan(&answer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return answer, true, nil
+}
+
+// Release implements store.Fenced.
+func (f *fenced) Release(ctx context.Context, ready bool) error {
+	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL,
+		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
+	if err == nil && ready {
+		f.wake(f.thread.ID, f.thread.Scope.Tenant())
+	}
+	return err
+}

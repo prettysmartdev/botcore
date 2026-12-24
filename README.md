@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** nothing is implemented yet. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the first minimal version.
+> **Status:** an experiment. The first slice works: durable turns on Postgres with the built-in queue, and the Go runtime and client for custom agents. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. SQLite, subscriptions, the bus, Open Responses, ACP and TypeScript are not there yet.
 
 ## How it works
 
@@ -41,6 +41,19 @@ The SDK has the same three parts in Go, TypeScript and Rust:
 | A runner with an ACP agent | Up to a second of text, and the turn. The next turn works. |
 
 A step marked `once`, such as a payment, is never repeated on a guess. If its outcome is unknown, the agent is told so.
+
+## Try it
+
+It needs Go, and a Postgres to point at.
+
+```sh
+make build
+export BOTCORE_DATABASE_URL=postgres://localhost/botcore BOTCORE_TOKEN=dev
+bin/botcore migrate
+bin/botcore serve
+```
+
+[`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. `make test-all` runs everything against Postgres 16.
 
 ## Read the spec
 

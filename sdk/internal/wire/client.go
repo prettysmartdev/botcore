@@ -1,0 +1,139 @@
+package wire
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"strings"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+// NewThread is what CreateThread sends. Either Runtime or Bot is set.
+type NewThread struct {
+	Scope        core.Scope
+	Labels       map[string]string
+	Runtime, Bot string
+}
+
+// CreateThread makes a thread. It isn't repeated: a second call would make a
+// second thread.
+func (c *Conn) CreateThread(ctx context.Context, n NewThread) (core.ThreadID, error) {
+	req := &botcorev1.CreateThreadRequest{Scope: n.Scope, Labels: n.Labels}
+	switch {
+	case n.Runtime != "" && n.Bot != "":
+		// The schema can only carry one of them.
+		return "", &core.Error{Code: core.CodeInvalid, Message: "a thread takes a runtime or a bot, not both"}
+	case n.Bot != "":
+		req.Agent = &botcorev1.CreateThreadRequest_Bot{Bot: n.Bot}
+	case n.Runtime != "":
+		req.Agent = &botcorev1.CreateThreadRequest_Runtime{Runtime: n.Runtime}
+	}
+	res, err := once(ctx, c.client.CreateThread, req)
+	return core.ThreadID(res.GetThreadId()), err
+}
+
+// Submit queues a turn. It is repeated after a transport error only if it has
+// a key.
+func (c *Conn) Submit(ctx context.Context, th core.ThreadID, input []core.Message, key string) (turn core.TurnID, created bool, err error) {
+	req := &botcorev1.SubmitRequest{ThreadId: string(th), Input: toMessages(input), Key: key}
+	var res *botcorev1.SubmitResponse
+	if key == "" {
+		res, err = once(ctx, c.client.Submit, req)
+	} else {
+		res, err = repeat(ctx, clientRetryFor, c.client.Submit, req)
+	}
+	return core.TurnID(res.GetTurnId()), res.GetCreated(), err
+}
+
+// Answer answers a question. It isn't repeated: if the first call got through
+// and its response was lost, the second would report "not accepted" for an
+// answer that was.
+func (c *Conn) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer json.RawMessage) (accepted bool, err error) {
+	res, err := once(ctx, c.client.Answer, &botcorev1.AnswerRequest{
+		ThreadId: string(th), TurnId: string(turn), Key: key, Answer: answer,
+	})
+	return res.GetAccepted(), err
+}
+
+// CancelTurn cancels one turn.
+func (c *Conn) CancelTurn(ctx context.Context, turn core.TurnID) error {
+	return c.cancel(ctx, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_TurnId{TurnId: string(turn)}})
+}
+
+// CancelThread cancels every unfinished turn of a thread.
+func (c *Conn) CancelThread(ctx context.Context, th core.ThreadID) error {
+	return c.cancel(ctx, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_ThreadId{ThreadId: string(th)}})
+}
+
+// CancelTree cancels every unfinished turn of a thread and of all threads
+// below it.
+func (c *Conn) CancelTree(ctx context.Context, root core.ThreadID) error {
+	return c.cancel(ctx, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_TreeId{TreeId: string(root)}})
+}
+
+func (c *Conn) cancel(ctx context.Context, req *botcorev1.CancelRequest) error {
+	_, err := repeat(ctx, clientRetryFor, c.client.Cancel, req)
+	return err
+}
+
+// Delete deletes a thread and, if tree is set, every thread below it. It isn't
+// repeated: a second call would report "not found" for a delete that worked.
+func (c *Conn) Delete(ctx context.Context, th core.ThreadID, tree bool) error {
+	_, err := once(ctx, c.client.Delete, &botcorev1.DeleteRequest{ThreadId: string(th), Tree: tree})
+	return err
+}
+
+// ListEvents reads one page of a thread's log, and says where the log ends.
+func (c *Conn) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
+	res, err := repeat(ctx, clientRetryFor, c.client.ListEvents, &botcorev1.ListEventsRequest{
+		ThreadId: string(th), AfterSeq: after, Limit: int32(max(math.MinInt32, min(limit, math.MaxInt32))),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	events = make([]core.Event, 0, len(res.GetEvents()))
+	for _, e := range res.GetEvents() {
+		events = append(events, core.Event{
+			Thread:  core.ThreadID(e.GetThreadId()),
+			Seq:     e.GetSeq(),
+			Turn:    core.TurnID(e.GetTurnId()),
+			StepKey: e.GetStepKey(),
+			Type:    e.GetType(),
+			ID:      e.GetId(),
+			Data:    rawJSON(e.GetData()),
+			Time:    e.GetTime().AsTime(),
+		})
+	}
+	return events, res.GetLastSeq(), nil
+}
+
+func toMessages(in []core.Message) []*botcorev1.Message {
+	out := make([]*botcorev1.Message, 0, len(in))
+	for _, m := range in {
+		out = append(out, &botcorev1.Message{Role: m.Role, Text: m.Text})
+	}
+	return out
+}
+
+func fromMessages(in []*botcorev1.Message) []core.Message {
+	out := make([]core.Message, 0, len(in))
+	for _, m := range in {
+		out = append(out, core.Message{Role: m.GetRole(), Text: m.GetText()})
+	}
+	return out
+}
+
+// rawJSON makes absent data nil, because an empty json.RawMessage that isn't
+// nil can't be encoded again.
+func rawJSON(b []byte) json.RawMessage {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+// valid makes free text, such as another program's error message, safe for a
+// protobuf string.
+func valid(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }

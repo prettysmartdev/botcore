@@ -1,0 +1,89 @@
+package command
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+)
+
+// Code names a kind of failure. The set is the same in every SDK.
+type Code int
+
+const (
+	CodeInternal Code = iota
+	CodeLeaseLost
+	CodeBusy
+	CodeDenied
+	CodeNotFound
+	CodeUnsupportedVersion
+	CodeInvalid
+	CodeLimitExceeded
+	CodeHasChildren
+	// CodeUnavailable is not botcore's own failure: the call was cut short
+	// or the database could not be reached, and a retry may work.
+	CodeUnavailable
+)
+
+// Error is a failure a caller can see: a code, a clear message and, where
+// there is one, a fix.
+type Error struct {
+	Code    Code
+	Message string
+	Fix     string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// Denied builds the error for a call its token doesn't allow.
+func Denied(msg string) *Error {
+	return &Error{Code: CodeDenied, Message: msg,
+		Fix: "send the service token as \"Authorization: Bearer <token>\""}
+}
+
+// UnsupportedVersion builds the error for a protocol version botcore
+// doesn't speak.
+func UnsupportedVersion(got string) *Error {
+	return &Error{Code: CodeUnsupportedVersion,
+		Message: "protocol version " + got + " is not supported; this botcore speaks version " + ProtocolVersion,
+		Fix:     "upgrade botcore first, then the runners and clients"}
+}
+
+// ProtocolVersion is the protocol this server speaks. There is no previous
+// version to accept yet.
+const ProtocolVersion = "1"
+
+// errorFrom turns an error from the layers below into one a caller may
+// see. What it doesn't know becomes an internal error, which is logged in
+// full and shown without detail.
+func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Error {
+	var ce *Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &ce):
+		return ce
+	case errors.Is(err, model.ErrLeaseLost):
+		return &Error{Code: CodeLeaseLost, Message: err.Error(),
+			Fix: "stop the work and drop the instance; another owner has the thread or it was deleted"}
+	case errors.Is(err, model.ErrNotFound):
+		return &Error{Code: CodeNotFound, Message: err.Error()}
+	case errors.Is(err, model.ErrBusy):
+		return &Error{Code: CodeBusy, Message: err.Error(), Fix: "try again when earlier turns have finished"}
+	case errors.Is(err, model.ErrInvalid):
+		return &Error{Code: CodeInvalid, Message: err.Error()}
+	case errors.Is(err, model.ErrLimit):
+		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
+	case errors.Is(err, model.ErrHasChildren):
+		return &Error{Code: CodeHasChildren, Message: err.Error(), Fix: "delete the whole tree"}
+	case errors.Is(err, model.ErrUnavailable):
+		log.WarnContext(ctx, "the database is not available", "op", op, "err", err)
+		return &Error{Code: CodeUnavailable, Message: "botcore can't reach its database right now"}
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return &Error{Code: CodeUnavailable, Message: "the call was cut short"}
+	default:
+		log.ErrorContext(ctx, "internal error", "op", op, "err", err)
+		return &Error{Code: CodeInternal, Message: "botcore failed; the detail is in its log"}
+	}
+}

@@ -1,0 +1,104 @@
+package wire
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+
+	"connectrpc.com/connect"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+// TransportError means botcore couldn't be reached or the connection broke. It
+// isn't known whether botcore handled the call.
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return "can't reach botcore: " + e.Err.Error() }
+
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// IsTransport reports whether err is a TransportError.
+func IsTransport(err error) bool {
+	var t *TransportError
+	return errors.As(err, &t)
+}
+
+// fromConnect turns an error from a call into a *core.Error, a TransportError
+// or, if ctx has ended, the reason it did.
+func fromConnect(ctx context.Context, err error) error {
+	var ce *connect.Error
+	if errors.As(err, &ce) {
+		if e := fromDetail(ce); e != nil {
+			return e
+		}
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if ce == nil {
+		return &TransportError{Err: err}
+	}
+	switch ce.Code() {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return &TransportError{Err: err}
+	}
+	if !connect.IsWireError(err) && isNetwork(err) {
+		// The connection broke while the answer was being read.
+		return &TransportError{Err: err}
+	}
+	return &core.Error{Code: core.CodeInternal, Message: ce.Message()}
+}
+
+func isNetwork(err error) bool {
+	var ne net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &ne)
+}
+
+func fromDetail(ce *connect.Error) *core.Error {
+	for _, d := range ce.Details() {
+		v, err := d.Value()
+		if err != nil {
+			continue
+		}
+		if detail, ok := v.(*botcorev1.ErrorDetail); ok {
+			e := &core.Error{Code: fromCode(detail.GetCode()), Message: detail.GetMessage(), Fix: detail.GetFix()}
+			if e.Message == "" {
+				e.Message = ce.Message()
+			}
+			return e
+		}
+	}
+	return nil
+}
+
+// fromCode maps a code to the SDK's own. A code this SDK doesn't know, from a
+// newer botcore, becomes an internal error and keeps its message.
+func fromCode(c botcorev1.ErrorCode) core.Code {
+	switch c {
+	case botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST:
+		return core.CodeLeaseLost
+	case botcorev1.ErrorCode_ERROR_CODE_PARKED:
+		return core.CodeParked
+	case botcorev1.ErrorCode_ERROR_CODE_BUSY:
+		return core.CodeBusy
+	case botcorev1.ErrorCode_ERROR_CODE_DENIED:
+		return core.CodeDenied
+	case botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:
+		return core.CodeNotFound
+	case botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION:
+		return core.CodeUnsupportedVersion
+	case botcorev1.ErrorCode_ERROR_CODE_OUTCOME_UNKNOWN:
+		return core.CodeOutcomeUnknown
+	case botcorev1.ErrorCode_ERROR_CODE_INVALID:
+		return core.CodeInvalid
+	case botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED:
+		return core.CodeLimitExceeded
+	case botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:
+		return core.CodeHasChildren
+	default:
+		return core.CodeInternal
+	}
+}

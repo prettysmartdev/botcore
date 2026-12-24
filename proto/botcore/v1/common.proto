@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package botcore.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1";
+
+// Lease is sent with every runtime write. botcore refuses a stale one.
+message Lease {
+  string thread_id = 1;
+  int64 epoch = 2;
+  string runner_id = 3;
+}
+
+// Message is one piece of input to a turn.
+message Message {
+  string role = 1;
+  string text = 2;
+}
+
+// Event is one entry in a thread's append-only log. seq has no gaps.
+message Event {
+  string thread_id = 1;
+  int64 seq = 2;
+  string turn_id = 3;
+  // The step that wrote the event, if one did.
+  string step_key = 4;
+  // Types botcore writes itself start with "turn.", "step.", "question",
+  // "answer" or "child.". Any other type is the runtime's own, and readers
+  // pass unknown types through.
+  string type = 5;
+  // The runtime's own id for the event, such as a message id. May be empty.
+  string id = 6;
+  // JSON.
+  bytes data = 7;
+  google.protobuf.Timestamp time = 8;
+}
+
+// Ref is an opaque pointer a runtime saved, and the log position it was
+// committed at.
+message Ref {
+  string value = 1;
+  int64 seq = 2;
+}
+
+// ErrorCode is the same set in every SDK. It travels as an ErrorDetail in
+// the details of a Connect error.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The lease is gone: another owner has the thread, or it was deleted.
+  ERROR_CODE_LEASE_LOST = 1;
+  // The turn is parked and its runner should let go of it.
+  ERROR_CODE_PARKED = 2;
+  // A queue or tenant limit is reached. Try again later.
+  ERROR_CODE_BUSY = 3;
+  // The token is missing or wrong, or doesn't allow the call.
+  ERROR_CODE_DENIED = 4;
+  ERROR_CODE_NOT_FOUND = 5;
+  // The protocol version is neither the current nor the previous one.
+  ERROR_CODE_UNSUPPORTED_VERSION = 6;
+  // A once step began and never reported back.
+  ERROR_CODE_OUTCOME_UNKNOWN = 7;
+  // The request itself is wrong and a retry won't help.
+  ERROR_CODE_INVALID = 8;
+  // A tree limit is reached: depth, children per parent or threads per tree.
+  ERROR_CODE_LIMIT_EXCEEDED = 9;
+  // A thread with children can only be deleted as a whole tree.
+  ERROR_CODE_HAS_CHILDREN = 10;
+  // botcore failed. The detail is in its log.
+  ERROR_CODE_INTERNAL = 11;
+}
+
+message ErrorDetail {
+  ErrorCode code = 1;
+  string message = 2;
+  // What the caller can do about it, where there is something.
+  string fix = 3;
+}
+
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_QUEUED = 1;
+  TURN_STATUS_RUNNING = 2;
+  TURN_STATUS_PARKED = 3;
+  TURN_STATUS_DONE = 4;
+  TURN_STATUS_FAILED = 5;
+  TURN_STATUS_CANCELLED = 6;
+}

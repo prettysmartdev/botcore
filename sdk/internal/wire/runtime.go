@@ -1,0 +1,400 @@
+package wire
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"connectrpc.com/connect"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+// silenceLimit is how long the Work stream may say nothing before the
+// connection counts as dead. botcore pings well within it.
+const silenceLimit = time.Minute
+
+// Hello is what a runner says when it dials in.
+type Hello struct {
+	RunnerID string
+	Runtimes []RuntimeInfo
+	MaxTurns int
+}
+
+// RuntimeInfo describes one runtime a runner can run.
+type RuntimeInfo struct {
+	Name, Version       string
+	Replay, Steer, Park bool
+}
+
+// Lease is a runner's ownership of a thread.
+type Lease struct {
+	Thread   core.ThreadID
+	Epoch    int64
+	RunnerID string
+}
+
+func (l Lease) proto() *botcorev1.Lease {
+	return &botcorev1.Lease{ThreadId: string(l.Thread), Epoch: l.Epoch, RunnerId: l.RunnerID}
+}
+
+// Assignment gives a runner a thread, under a lease, and the turn to run.
+type Assignment struct {
+	Lease  Lease
+	TTL    time.Duration
+	Thread ThreadInfo
+	Turn   TurnInfo
+}
+
+// ThreadInfo is what a runner is told about the thread.
+type ThreadInfo struct {
+	ID      core.ThreadID
+	Scope   core.Scope
+	Runtime string
+	Refs    map[string]Ref
+	LastSeq int64
+}
+
+// Ref is an opaque value a runtime saved, and the log position it was
+// committed at.
+type Ref struct {
+	Value string
+	Seq   int64
+}
+
+// TurnInfo is the turn to run.
+type TurnInfo struct {
+	ID    core.TurnID
+	Input []core.Message
+}
+
+func fromAssignment(a *botcorev1.Assignment) *Assignment {
+	if a == nil {
+		return nil
+	}
+	refs := make(map[string]Ref, len(a.GetThread().GetRefs()))
+	for k, r := range a.GetThread().GetRefs() {
+		refs[k] = Ref{Value: r.GetValue(), Seq: r.GetSeq()}
+	}
+	return &Assignment{
+		Lease: Lease{
+			Thread:   core.ThreadID(a.GetLease().GetThreadId()),
+			Epoch:    a.GetLease().GetEpoch(),
+			RunnerID: a.GetLease().GetRunnerId(),
+		},
+		TTL: a.GetLeaseTtl().AsDuration(),
+		Thread: ThreadInfo{
+			ID:      core.ThreadID(a.GetThread().GetId()),
+			Scope:   a.GetThread().GetScope(),
+			Runtime: a.GetThread().GetRuntime(),
+			Refs:    refs,
+			LastSeq: a.GetThread().GetLastSeq(),
+		},
+		Turn: TurnInfo{
+			ID:    core.TurnID(a.GetTurn().GetId()),
+			Input: fromMessages(a.GetTurn().GetInput()),
+		},
+	}
+}
+
+// Work dials in and passes on what botcore sends until the stream breaks or
+// ctx ends. It calls opened when the first message arrives. The callbacks run
+// one at a time and must not block. It never returns nil.
+func (c *Conn) Work(ctx context.Context, h Hello, opened func(), assign func(Assignment), cancel func(core.ThreadID, core.TurnID)) error {
+	req := &botcorev1.WorkRequest{RunnerId: h.RunnerID, MaxTurns: int32(h.MaxTurns)}
+	for _, r := range h.Runtimes {
+		req.Runtimes = append(req.Runtimes, &botcorev1.RuntimeInfo{
+			Name:         r.Name,
+			Version:      r.Version,
+			Capabilities: &botcorev1.Capabilities{Replay: r.Replay, Steer: r.Steer, Park: r.Park},
+		})
+	}
+
+	stream, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	silence := time.AfterFunc(silenceLimit, func() {
+		stop(&TransportError{Err: errors.New("the work stream went silent")})
+	})
+	defer silence.Stop()
+
+	s, err := c.runtime.Work(stream, connect.NewRequest(req))
+	if err != nil {
+		return fromConnect(stream, err)
+	}
+	defer func() {
+		// Close waits for the rest of the stream, so end that first.
+		stop(nil)
+		_ = s.Close()
+	}()
+	first := true
+	for s.Receive() {
+		silence.Reset(silenceLimit)
+		if first {
+			first = false
+			opened()
+		}
+		switch m := s.Msg().GetMessage().(type) {
+		case *botcorev1.WorkResponse_Assignment:
+			assign(*fromAssignment(m.Assignment))
+		case *botcorev1.WorkResponse_Cancel:
+			cancel(core.ThreadID(m.Cancel.GetThreadId()), core.TurnID(m.Cancel.GetTurnId()))
+		}
+	}
+	if err := s.Err(); err != nil {
+		return fromConnect(stream, err)
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	return &TransportError{Err: io.EOF}
+}
+
+// LeaseState is what a heartbeat says about one lease.
+type LeaseState struct {
+	Thread core.ThreadID
+	Lost   bool
+	// Cancelled is the running turn, if it was cancelled.
+	Cancelled core.TurnID
+}
+
+// Heartbeat renews leases. It keeps trying for about as long as limit.
+func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID string, leases []Lease) ([]LeaseState, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	req := &botcorev1.HeartbeatRequest{RunnerId: runnerID}
+	for _, l := range leases {
+		req.Leases = append(req.Leases, l.proto())
+	}
+	res, err := repeat(ctx, limit, c.runtime.Heartbeat, req)
+	if err != nil {
+		return nil, err
+	}
+	states := make([]LeaseState, 0, len(res.GetLeases()))
+	for _, s := range res.GetLeases() {
+		states = append(states, LeaseState{
+			Thread:    core.ThreadID(s.GetThreadId()),
+			Lost:      s.GetLost(),
+			Cancelled: core.TurnID(s.GetCancelledTurnId()),
+		})
+	}
+	return states, nil
+}
+
+// Held makes the calls that need a lease, and attaches it to each. All of them
+// are safe to repeat under the same lease, so they are, for as long as the
+// lease can last without being renewed.
+type Held struct {
+	conn  *Conn
+	lease Lease
+	limit time.Duration
+}
+
+// Held returns the calls for one lease.
+func (c *Conn) Held(l Lease, ttl time.Duration) *Held {
+	return &Held{conn: c, lease: l, limit: ttl}
+}
+
+// Effect says what botcore does with a step on a rerun.
+type Effect int
+
+// The effects of the schema. The zero value is none of them, and botcore
+// refuses it.
+const (
+	Pure Effect = iota + 1
+	Idempotent
+	Once
+)
+
+func (e Effect) proto() botcorev1.Effect {
+	switch e {
+	case Pure:
+		return botcorev1.Effect_EFFECT_PURE
+	case Idempotent:
+		return botcorev1.Effect_EFFECT_IDEMPOTENT
+	case Once:
+		return botcorev1.Effect_EFFECT_ONCE
+	default:
+		return botcorev1.Effect_EFFECT_UNSPECIFIED
+	}
+}
+
+// Begin is the start of a step. If Ask, Spawn and Join are all nil, it is a
+// step whose work the runner does, with the given Effect.
+type Begin struct {
+	Turn   core.TurnID
+	Key    string
+	Effect Effect
+	Ask    json.RawMessage
+	Spawn  *Spawn
+	Join   []core.ThreadID
+}
+
+// Spawn describes the child thread to start.
+type Spawn struct {
+	Runtime string
+	Input   []core.Message
+	Refs    map[string]string
+}
+
+// Decision is what botcore says to do with a step.
+type Decision int
+
+// The decisions of the schema. The zero value is one this SDK doesn't know.
+const (
+	Run Decision = iota + 1
+	Done
+	Unknown
+	Parked
+	Wait
+)
+
+// Outcome is botcore's answer to Begin.
+type Outcome struct {
+	Decision Decision
+	// Attempt is set for Run.
+	Attempt int
+	// Result is set for Done.
+	Result Result
+	// RetryAfter is set for Wait.
+	RetryAfter time.Duration
+}
+
+// Result is what a finished step stored: a JSON value, or an error message if
+// Failed is set.
+type Result struct {
+	Value  json.RawMessage
+	Failed bool
+	Error  string
+}
+
+// BeginStep records the intent to run a step, or returns its stored result.
+func (h *Held) BeginStep(ctx context.Context, b Begin) (Outcome, error) {
+	req := &botcorev1.BeginStepRequest{Lease: h.lease.proto(), TurnId: string(b.Turn), Key: b.Key}
+	switch {
+	case b.Ask != nil:
+		req.Step = &botcorev1.BeginStepRequest_Ask{Ask: &botcorev1.AskSpec{Question: b.Ask}}
+	case b.Spawn != nil:
+		req.Step = &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{
+			Runtime: b.Spawn.Runtime, Input: toMessages(b.Spawn.Input), Refs: b.Spawn.Refs,
+		}}
+	case b.Join != nil:
+		ids := make([]string, len(b.Join))
+		for i, id := range b.Join {
+			ids[i] = string(id)
+		}
+		req.Step = &botcorev1.BeginStepRequest_Join{Join: &botcorev1.JoinSpec{ThreadIds: ids}}
+	default:
+		req.Step = &botcorev1.BeginStepRequest_Effect{Effect: b.Effect.proto()}
+	}
+	res, err := repeat(ctx, h.limit, h.conn.runtime.BeginStep, req)
+	if err != nil {
+		return Outcome{}, err
+	}
+	switch o := res.GetOutcome().(type) {
+	case *botcorev1.BeginStepResponse_Run:
+		return Outcome{Decision: Run, Attempt: int(o.Run.GetAttempt())}, nil
+	case *botcorev1.BeginStepResponse_Done:
+		if e, ok := o.Done.GetResult().(*botcorev1.StepResult_Error); ok {
+			return Outcome{Decision: Done, Result: Result{Failed: true, Error: e.Error.GetMessage()}}, nil
+		}
+		return Outcome{Decision: Done, Result: Result{Value: rawJSON(o.Done.GetValue())}}, nil
+	case *botcorev1.BeginStepResponse_Unknown:
+		return Outcome{Decision: Unknown}, nil
+	case *botcorev1.BeginStepResponse_Parked:
+		return Outcome{Decision: Parked}, nil
+	case *botcorev1.BeginStepResponse_Wait:
+		return Outcome{Decision: Wait, RetryAfter: o.Wait.GetRetryAfter().AsDuration()}, nil
+	default:
+		return Outcome{}, nil
+	}
+}
+
+// Commit is a finished step, stored in one transaction.
+type Commit struct {
+	Turn   core.TurnID
+	Key    string
+	Result Result
+	Events []NewEvent
+	Refs   map[string]string
+}
+
+// NewEvent is an event to append with a step. Data is JSON.
+type NewEvent struct {
+	Type, ID string
+	Data     json.RawMessage
+}
+
+// CommitStep stores a step's result, events and refs together.
+func (h *Held) CommitStep(ctx context.Context, c Commit) error {
+	req := &botcorev1.CommitStepRequest{
+		Lease: h.lease.proto(), TurnId: string(c.Turn), Key: c.Key, Refs: c.Refs,
+	}
+	if c.Result.Failed {
+		req.Result = &botcorev1.StepResult{Result: &botcorev1.StepResult_Error{
+			Error: &botcorev1.StepError{Message: valid(c.Result.Error)},
+		}}
+	} else {
+		req.Result = &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: c.Result.Value}}
+	}
+	for _, e := range c.Events {
+		req.Events = append(req.Events, &botcorev1.NewEvent{Type: e.Type, Id: e.ID, Data: e.Data})
+	}
+	_, err := repeat(ctx, h.limit, h.conn.runtime.CommitStep, req)
+	return err
+}
+
+// StreamText stores a piece of a step's text. offset is where the piece starts
+// in the step's text, in bytes.
+func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
+	_, err := repeat(ctx, h.limit, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
+		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text,
+	})
+	return err
+}
+
+// Status is how a turn ended.
+type Status int
+
+// The ways a runner can end a turn.
+const (
+	TurnDone Status = iota + 1
+	TurnFailed
+	TurnCancelled
+)
+
+func (s Status) proto() botcorev1.TurnStatus {
+	switch s {
+	case TurnDone:
+		return botcorev1.TurnStatus_TURN_STATUS_DONE
+	case TurnFailed:
+		return botcorev1.TurnStatus_TURN_STATUS_FAILED
+	case TurnCancelled:
+		return botcorev1.TurnStatus_TURN_STATUS_CANCELLED
+	default:
+		return botcorev1.TurnStatus_TURN_STATUS_UNSPECIFIED
+	}
+}
+
+// End is the end of a turn. Result is JSON, or nil if the turn has none.
+type End struct {
+	Turn   core.TurnID
+	Status Status
+	Result json.RawMessage
+	Error  string
+}
+
+// EndTurn ends a turn. It returns the thread's next turn, which runs under the
+// same lease, or nil if there is none and the lease is released.
+func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
+	res, err := repeat(ctx, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
+		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
+		Result: e.Result, Error: valid(e.Error),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fromAssignment(res.GetNext()), nil
+}

@@ -1,0 +1,341 @@
+package storetest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// mark is what the stress workers write in each event.
+type mark struct {
+	Epoch int64
+	Owner string
+}
+
+// stressOwners races 8 workers over 60 threads with 5 turns each. Some
+// claims get a lease so short that others take the thread over while its
+// owner is still writing. The log must then read as if one owner at a time
+// had written it: no gaps, epochs that never go back, one owner for each,
+// and turns in order.
+func stressOwners(t *suite) {
+	const workers, threads, turns = 8, 60, 5
+	ids := make([]string, threads)
+	order := make([][]string, threads)
+	for i := range ids {
+		ids[i] = t.thread(fmt.Sprintf("tenant%d", i%7))
+	}
+	var ended, lost atomic.Int64
+
+	t.parallel(workers+4, func(w int) error {
+		if w >= workers { // submitters, each with a quarter of the threads
+			for n := range turns {
+				for i := w - workers; i < threads; i += 4 {
+					turn, _, err := t.s.Submit(t.ctx, ids[i], nil, fmt.Sprint(n), 0)
+					if err != nil {
+						return err
+					}
+					order[i] = append(order[i], turn.ID)
+				}
+			}
+			return nil
+		}
+		me := fmt.Sprintf("w%d", w)
+		for ended.Load() < threads*turns {
+			wakes, err := t.s.Ready(t.ctx, []store.RuntimeVersion{{Name: "r1", Version: "v1"}}, 8, 2)
+			if err != nil {
+				return err
+			}
+			if len(wakes) == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			for _, wake := range wakes {
+				ttl := long
+				if rand.IntN(4) == 0 {
+					ttl = 2 * time.Millisecond
+				}
+				l, err := t.s.Claim(t.ctx, wake.Thread, me, ttl)
+				if err != nil {
+					return err
+				}
+				if l == nil {
+					continue
+				}
+				err = work(t, *l, &ended)
+				if errors.Is(err, model.ErrLeaseLost) {
+					lost.Add(1)
+				} else if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	t.Logf("%d leases were lost to a takeover", lost.Load())
+
+	for i, id := range ids {
+		events, last, err := t.s.Events(t.ctx, id, 0, 1<<20)
+		t.ok(err)
+		t.equal(int64(len(events)), last)
+		owners := map[int64]string{}
+		var epoch int64
+		var done []string
+		for n, e := range events {
+			t.equal(e.Seq, int64(n+1))
+			var m mark
+			t.ok(json.Unmarshal(e.Data, &m))
+			if m.Epoch < epoch {
+				t.Fatalf("thread %s: event %d has epoch %d after epoch %d", id, e.Seq, m.Epoch, epoch)
+			}
+			epoch = m.Epoch
+			if o, ok := owners[epoch]; ok && o != m.Owner {
+				t.Fatalf("thread %s: epoch %d was written by %s and %s", id, epoch, o, m.Owner)
+			}
+			owners[epoch] = m.Owner
+			if len(done) < turns && e.TurnID != order[i][len(done)] {
+				t.Fatalf("thread %s: event %d is for the wrong turn", id, e.Seq)
+			}
+			if e.Type == "end" {
+				done = append(done, e.TurnID)
+			}
+		}
+		t.equal(done, order[i])
+	}
+}
+
+// work runs the turns of a claimed thread until there are none, each in
+// three transactions with several calls appending at once.
+func work(t *suite, l model.Lease, ended *atomic.Int64) error {
+	data, err := json.Marshal(mark{l.Epoch, l.Owner})
+	if err != nil {
+		return err
+	}
+	for {
+		var turn string
+		if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+			head, err := f.HeadTurn(t.ctx)
+			if err != nil {
+				return err
+			}
+			if head == nil {
+				return f.Release(t.ctx, false)
+			}
+			turn = head.ID
+			if _, err := f.StartTurn(t.ctx, turn, "v1", true); err != nil {
+				return err
+			}
+			_, err = f.Append(t.ctx, turn, "", model.NewEvent{Type: "start", Data: data})
+			return err
+		}); err != nil || turn == "" {
+			return err
+		}
+		errs := make([]error, 3)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() {
+				errs[i] = t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+					e := model.NewEvent{Type: "step", Data: data}
+					_, err := f.Append(t.ctx, turn, fmt.Sprint(i), e, e)
+					return err
+				})
+			})
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
+		if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+			if _, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "end", Data: data}); err != nil {
+				return err
+			}
+			return f.EndTurn(t.ctx, turn, model.TurnDone, nil, "")
+		}); err != nil {
+			return err
+		}
+		ended.Add(1)
+	}
+}
+
+// stressLockOrder ends a parent, which cancels its children, while every
+// child ends and tells the parent, the whole tree is cancelled, and all the
+// leases are renewed. In any order but deepest first, these deadlock.
+func stressLockOrder(t *suite) {
+	const rounds, children = 150, 4
+	for range rounds {
+		parent, turn := t.running("acme", "w1")
+		leases := []model.Lease{parent}
+		turns := make([]string, children)
+		for i := range children {
+			child := t.spawn(parent, turn, fmt.Sprint(i))
+			l := t.claim(child.ID, "w1", long)
+			t.fenced(l, func(f store.Fenced) {
+				head, err := f.HeadTurn(t.ctx)
+				t.ok(err)
+				turns[i] = head.ID
+			})
+			leases = append(leases, l)
+		}
+		t.parallel(children+3, func(i int) error {
+			switch i {
+			case children:
+				return t.s.FencedTree(t.ctx, parent, func(f store.Fenced) error {
+					if err := f.CancelChildren(t.ctx, turn); err != nil {
+						return err
+					}
+					return f.EndTurn(t.ctx, turn, model.TurnDone, nil, "")
+				})
+			case children + 1:
+				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+				return err
+			case children + 2:
+				_, err := t.s.Renew(t.ctx, leases, long)
+				return err
+			}
+			return t.s.Fenced(t.ctx, leases[i+1], func(f store.Fenced) error {
+				if err := f.EndTurn(t.ctx, turns[i], model.TurnDone, nil, ""); err != nil {
+					return err
+				}
+				return f.NotifyParent(t.ctx, turns[i])
+			})
+		})
+	}
+}
+
+// stressSpawnCancel spawns children while the tree, or the turn's children,
+// are cancelled. A child that was stored before the cancel must be
+// cancelled by it.
+func stressSpawnCancel(t *suite) {
+	for round := range 40 {
+		parent, turn := t.running("acme", "w1")
+		var mu sync.Mutex
+		var before []string // spawned before the cancel took effect
+		t.parallel(5, func(i int) error {
+			if i == 4 {
+				time.Sleep(time.Duration(rand.IntN(4000)) * time.Microsecond)
+				if round%2 == 0 {
+					_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+					return err
+				}
+				return t.s.FencedTree(t.ctx, parent, func(f store.Fenced) error {
+					if err := f.CancelChildren(t.ctx, turn); err != nil {
+						return err
+					}
+					_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "cancelled"})
+					return err
+				})
+			}
+			for n := range 4 {
+				var id string
+				var after bool
+				if err := t.s.Fenced(t.ctx, parent, func(f store.Fenced) error {
+					// Under the thread's lock, this says which came first.
+					own, err := f.Turn(t.ctx, turn)
+					if err != nil {
+						return err
+					}
+					after = own.CancelRequested || f.Thread().LastSeq > 0
+					child, err := f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: fmt.Sprint(i, n), Runtime: "r1"})
+					id = child.ID
+					return err
+				}); err != nil {
+					return err
+				}
+				if !after {
+					mu.Lock()
+					before = append(before, id)
+					mu.Unlock()
+				}
+			}
+			return nil
+		})
+		for _, id := range before {
+			l := t.claim(id, "w2", long)
+			t.fenced(l, func(f store.Fenced) {
+				head, err := f.HeadTurn(t.ctx)
+				t.ok(err)
+				if !head.CancelRequested {
+					t.Fatalf("round %d: child %s was spawned before the cancel, and missed it", round, id)
+				}
+			})
+		}
+	}
+}
+
+// stressTreeLimit lets the children of one root spawn at once, each only if
+// the tree has room, as the engine does. The tree must end up exactly full.
+// Meanwhile the root ends children, the tree is cancelled, leases are
+// renewed, children tell their parent, and one is deleted. Taking the root's
+// lock to count must not deadlock with any of them.
+func stressTreeLimit(t *suite) {
+	const rounds, children, limit = 40, 6, 16
+	for range rounds {
+		root, rootTurn := t.running("acme", "w1")
+		leases := []model.Lease{root}
+		turns := []string{rootTurn}
+		for i := range children {
+			child := t.spawn(root, rootTurn, fmt.Sprint(i))
+			l := t.claim(child.ID, "w1", long)
+			t.fenced(l, func(f store.Fenced) {
+				head, err := f.HeadTurn(t.ctx)
+				t.ok(err)
+				turns = append(turns, head.ID)
+			})
+			leases = append(leases, l)
+		}
+		doomed := t.spawn(root, rootTurn, "doomed")
+
+		var spawned atomic.Int64
+		t.parallel(children+4, func(i int) error {
+			switch i {
+			case children:
+				return t.s.FencedTree(t.ctx, root, func(f store.Fenced) error { return f.CancelChildren(t.ctx, rootTurn) })
+			case children + 1:
+				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
+				return err
+			case children + 2:
+				_, err := t.s.Renew(t.ctx, leases, long)
+				return err
+			case children + 3:
+				return t.s.Delete(t.ctx, doomed.ID, true)
+			}
+			l, turn := leases[i+1], turns[i+1]
+			for n := range 4 {
+				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+					_, threads, err := f.TreeSize(t.ctx)
+					if err != nil {
+						return err
+					}
+					if threads >= limit {
+						return model.ErrLimit
+					}
+					_, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: fmt.Sprint(n), Runtime: "r1"})
+					return err
+				}); errors.Is(err, model.ErrLimit) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				spawned.Add(1)
+				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.NotifyParent(t.ctx, turn) }); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		// The deleted child may have counted against the limit until the end.
+		t.fenced(root, func(f store.Fenced) {
+			_, threads, err := f.TreeSize(t.ctx)
+			t.ok(err)
+			t.equal(threads, 1+children+int(spawned.Load()))
+			if threads > limit || threads < limit-1 {
+				t.Fatalf("the tree has %d threads; want its limit, %d, or one less", threads, limit)
+			}
+		})
+	}
+}

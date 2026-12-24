@@ -1,0 +1,130 @@
+package config_test
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+)
+
+func env(kv ...string) func(string) string {
+	m := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return func(k string) string { return m[k] }
+}
+
+func defaults() config.Config {
+	return config.Config{Listen: "127.0.0.1:8080", LeaseTTL: 30 * time.Second, SweepInterval: time.Second,
+		Workers: 8, MaxAttempts: 5, MaxQueued: 100, Tree: model.DefaultTreeLimits}
+}
+
+func TestDefaults(t *testing.T) {
+	got, rest, err := config.Resolve(nil, env())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := defaults(); got != want || len(rest) != 0 {
+		t.Fatalf("got %+v and %v; want %+v", got, rest, want)
+	}
+}
+
+func TestEverySettingFromTheEnvironment(t *testing.T) {
+	got, _, err := config.Resolve(nil, env(
+		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret",
+		"BOTCORE_LEASE_TTL", "2m", "BOTCORE_SWEEP_INTERVAL", "50ms", "BOTCORE_WORKERS", "2",
+		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_TREE_DEPTH", "5",
+		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret", LeaseTTL: 2 * time.Minute,
+		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4,
+		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}}
+	if got != want {
+		t.Fatalf("got %+v; want %+v", got, want)
+	}
+	// A new field needs a line above.
+	for i, v := 0, reflect.ValueOf(want); i < v.NumField(); i++ {
+		if v.Field(i).IsZero() {
+			t.Errorf("this test doesn't set %s", v.Type().Field(i).Name)
+		}
+	}
+}
+
+func TestFlagWins(t *testing.T) {
+	got, rest, err := config.Resolve([]string{"--workers=3", "-listen", ":2", "left", "--workers=9"},
+		env("BOTCORE_WORKERS", "nonsense", "BOTCORE_LISTEN", ":1", "BOTCORE_MAX_QUEUED", "5"))
+	if err != nil {
+		t.Fatal(err) // the variable the flag overrides is not even read
+	}
+	if got.Workers != 3 || got.Listen != ":2" || got.MaxQueued != 5 {
+		t.Fatalf("got %+v; want workers 3, listen :2 and max-queued 5", got)
+	}
+	// Flags end at the first argument that is not one.
+	if !reflect.DeepEqual(rest, []string{"left", "--workers=9"}) {
+		t.Fatalf("left over: %v", rest)
+	}
+}
+
+func TestSecretsAreNotFlags(t *testing.T) {
+	for _, s := range config.Settings() {
+		if want := s.Name == "token" || s.Name == "database-url"; s.Secret != want {
+			t.Errorf("setting %s has Secret=%v", s.Name, s.Secret)
+		}
+		if !s.Secret {
+			continue
+		}
+		_, _, err := config.Resolve([]string{"--" + s.Name + "=hunter2"}, env())
+		if err == nil {
+			t.Errorf("--%s was accepted as a flag", s.Name)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error shows the secret: %v", err)
+		}
+	}
+}
+
+func TestBadValuesNameTheirSource(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		env  func(string) string
+		want []string
+	}{
+		{nil, env("BOTCORE_WORKERS", "many"), []string{"BOTCORE_WORKERS", `"many"`}},
+		{nil, env("BOTCORE_MAX_QUEUED", "0"), []string{"BOTCORE_MAX_QUEUED", "at least 1"}},
+		{nil, env("BOTCORE_LEASE_TTL", "30"), []string{"BOTCORE_LEASE_TTL", `"30"`}},
+		{nil, env("BOTCORE_SWEEP_INTERVAL", "1ms"), []string{"BOTCORE_SWEEP_INTERVAL", "at least 10ms"}},
+		{[]string{"--lease-ttl=1ms"}, env("BOTCORE_LEASE_TTL", "1m"), []string{"--lease-ttl", "at least 1s"}},
+		{[]string{"--tree-depth=-1"}, env(), []string{"--tree-depth", "at least 1"}},
+		{[]string{"--nope"}, env(), []string{"nope"}},
+	} {
+		_, _, err := config.Resolve(tc.args, tc.env)
+		if err == nil {
+			t.Errorf("%v: no error; want one with %q", tc.args, tc.want)
+			continue
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%v: %q doesn't say %q", tc.args, err, w)
+			}
+		}
+	}
+}
+
+// An empty flag, as from --listen="$UNSET", must not turn a setting into
+// its zero value.
+func TestEmptyFlag(t *testing.T) {
+	for _, s := range config.Settings() {
+		if s.Secret {
+			continue
+		}
+		got, _, err := config.Resolve([]string{"--" + s.Name + "="}, env())
+		if err == nil && got != defaults() {
+			t.Errorf("--%s= was accepted and gave %+v; want an error or the default", s.Name, got)
+		}
+	}
+}

@@ -1,0 +1,196 @@
+// Package runtime connects agent code to botcore. Wrap an agent loop with
+// Custom, or implement Runtime where instances need opening and closing, and
+// hand it to Run. botcore then sends turns, and keeps what they do so that
+// another runner can carry on if this one is lost.
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"iter"
+
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
+)
+
+// Capabilities are what a runtime declares it can do. botcore falls back where
+// one is false.
+type Capabilities struct {
+	// Replay: a turn that lost its runner can run again from the top, because
+	// a rerun asks for the same steps. Without it, such a turn fails.
+	Replay bool
+	// Steer: input can reach a running turn. Without it, input that arrives
+	// during a turn waits for the next one.
+	Steer bool
+	// Park: a turn can stop at a question or a join and resume later,
+	// anywhere. Without it, the turn holds its runner while it waits.
+	Park bool
+}
+
+// Runtime knows how to run one kind of agent.
+//
+// A Runtime may also have a method Version() string. A crashed or parked turn
+// resumes only on the version that started it.
+type Runtime interface {
+	// Name is what threads refer to the runtime by.
+	Name() string
+	Capabilities() Capabilities
+	// Open creates the instance for a thread, or restores it from th.Refs. If
+	// it returns an error, the turn fails with it. ctx lasts as long as the
+	// runner may use the instance.
+	Open(ctx context.Context, th Thread) (Session, error)
+}
+
+// Session is the live instance for one thread. botcore runs one turn at a time
+// on it.
+type Session interface {
+	// RunTurn runs one turn. Returning nil means that the turn is done, and
+	// any other error than those below that it failed.
+	//
+	// ctx ends when the turn has to stop, and context.Cause says why:
+	// core.ErrCancelled, core.ErrLeaseLost, or that the runner is stopping.
+	// Return an error then, not nil, unless the turn was in fact finished.
+	//
+	// If a call on t returns core.ErrParked, return that error. The turn runs
+	// again, from the top and maybe on another runner, when what it waits for
+	// has arrived.
+	RunTurn(ctx context.Context, t Turn) error
+	// Close frees the instance. It is called once, when the runner lets go of
+	// the thread for whatever reason.
+	Close() error
+}
+
+// Thread is what a runtime needs to open an instance.
+type Thread struct {
+	ID    core.ThreadID
+	Scope core.Scope
+	// Refs are the bot's refs, overlaid with the thread's own.
+	Refs map[string]Ref
+	// LastSeq is where the thread's log ends now.
+	LastSeq int64
+	// Epoch rises with each owner of the thread. Something outside botcore,
+	// such as a sandbox, can use it to refuse an older owner.
+	Epoch int64
+}
+
+// Ref is an opaque value a runtime saved with SetRef, and the log position it
+// was committed at.
+type Ref struct {
+	Value string
+	Seq   int64
+}
+
+// Effect says what a step does to the world, and so what botcore does when the
+// step was interrupted and the turn runs again. Declare the strictest one that
+// is true.
+type Effect int
+
+const (
+	// Pure: the step can be repeated freely.
+	Pure = Effect(wire.Pure)
+	// Idempotent: the step can be repeated if it sends the same key, for which
+	// there is Step.IdempotencyKey.
+	Idempotent = Effect(wire.Idempotent)
+	// Once: the step must never be repeated. If it was interrupted, a rerun
+	// gets core.ErrOutcomeUnknown.
+	Once = Effect(wire.Once)
+)
+
+// StepFunc does the work of a step. Its result is stored as JSON. ctx ends when
+// the turn has to stop. s is only for use until the function returns.
+type StepFunc func(ctx context.Context, s *Step) (any, error)
+
+// Turn is all a runtime can touch while it runs a turn. Its methods are safe
+// for concurrent use.
+//
+// Step, Ask, Spawn and Join are journaled: a rerun of the turn gets the stored
+// result of those that finished. That is why each takes a key, which must be
+// unique in the turn and the same on every run. Keys that start with "join/"
+// are used by Join.
+type Turn interface {
+	ID() core.TurnID
+	// Input is what was sent to the thread for this turn.
+	Input() []core.Message
+	// History reads the thread's log from after the given number up to where
+	// it ends now. Use 0 to read from the start.
+	History(ctx context.Context, after int64) iter.Seq2[core.Event, error]
+	// Step runs fn and stores its result, or returns the result stored by an
+	// earlier run without calling fn.
+	//
+	// If fn fails, a Once step stores the failure, so that every rerun fails in
+	// the same way, and returns it as a *StepError. For the other effects
+	// nothing is stored, and Step returns fn's own error.
+	//
+	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
+	// began earlier and never reported back.
+	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
+	// Ask puts a question to the thread's clients and returns the answer. It
+	// returns core.ErrParked if the turn stops to wait for it: return that from
+	// RunTurn. If the runtime can't park, Ask blocks instead.
+	Ask(ctx context.Context, key string, q Question) (Answer, error)
+	// Spawn starts a child thread and doesn't wait for it.
+	Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
+	// Join waits until the child threads have finished and returns a result
+	// for each. It parks or blocks as Ask does.
+	Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error)
+	// SetResult sets what a parent's Join receives from this turn. It is
+	// encoded as JSON and stored when the turn ends well.
+	SetResult(v any)
+}
+
+// Question is what Ask asks. Clients see it as a JSON object with the fields
+// "text" and "data".
+type Question struct {
+	Text string `json:"text"`
+	// Data is optional JSON for the client, such as the choices.
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+// Answer is what a client answered, as JSON.
+type Answer struct{ Data json.RawMessage }
+
+// Decode stores the answer in the value v points to, as json.Unmarshal does.
+func (a Answer) Decode(v any) error { return json.Unmarshal(a.Data, v) }
+
+// Child describes a thread to spawn.
+type Child struct {
+	Runtime string
+	// Input is the text of the child's first turn, sent as the user.
+	Input string
+	// Refs are the only refs the child gets, besides its bot's.
+	Refs map[string]string
+}
+
+// ChildResult is how a child thread's turn ended.
+type ChildResult struct {
+	Thread core.ThreadID
+	// Result is the JSON of what the child passed to SetResult, or nil.
+	Result json.RawMessage
+	// Err is set if the child's turn failed or was cancelled. It matches
+	// core.ErrCancelled in the second case.
+	Err error
+}
+
+// StepError is the stored failure of a step. It is the same on every rerun, so
+// it holds the message and not the original error.
+type StepError struct{ Key, Message string }
+
+func (e *StepError) Error() string { return "step " + e.Key + " failed: " + e.Message }
+
+// Custom makes a Runtime out of one function, for agents that keep nothing
+// between turns.
+func Custom(name string, caps Capabilities, fn func(ctx context.Context, t Turn) error) Runtime {
+	return custom{name: name, caps: caps, fn: fn}
+}
+
+type custom struct {
+	name string
+	caps Capabilities
+	fn   func(ctx context.Context, t Turn) error
+}
+
+func (c custom) Name() string                                  { return c.name }
+func (c custom) Capabilities() Capabilities                    { return c.caps }
+func (c custom) Open(context.Context, Thread) (Session, error) { return c, nil }
+func (c custom) RunTurn(ctx context.Context, t Turn) error     { return c.fn(ctx, t) }
+func (c custom) Close() error                                  { return nil }

@@ -1,0 +1,344 @@
+package command
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
+	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+)
+
+const testToken = "right"
+
+func testIdentity(t *testing.T) Identity {
+	t.Helper()
+	a, err := NewAccess(testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, e := a.Identify(testToken, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	return id
+}
+
+func code(t *testing.T, what string, e *Error, want Code) {
+	t.Helper()
+	if e == nil {
+		t.Errorf("%s was accepted; want code %d", what, want)
+	} else if e.Code != want || e.Message == "" {
+		t.Errorf("%s: code %d, message %q; want code %d", what, e.Code, e.Message, want)
+	}
+}
+
+func TestIdentify(t *testing.T) {
+	if _, err := NewAccess(""); err == nil || !strings.Contains(err.Error(), "BOTCORE_TOKEN") {
+		t.Errorf("NewAccess without a token: %v; want an error that names BOTCORE_TOKEN", err)
+	}
+	a, err := NewAccess(testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"", ProtocolVersion} {
+		if id, e := a.Identify(testToken, version); e != nil || !id.ok {
+			t.Errorf("the right token with version %q: %v", version, e)
+		}
+	}
+	for _, token := range []string{"", "wrong", testToken + " ", "righ"} {
+		id, e := a.Identify(token, ProtocolVersion)
+		code(t, fmt.Sprintf("token %q", token), e, CodeDenied)
+		if id.ok {
+			t.Errorf("token %q gave an identity", token)
+		}
+	}
+	for _, version := range []string{"0", "2", "1.0"} {
+		id, e := a.Identify(testToken, version)
+		code(t, "version "+version, e, CodeUnsupportedVersion)
+		if id.ok || e != nil && !strings.Contains(e.Message, version) {
+			t.Errorf("version %s: identity %v, error %v; want none and the version named", version, id.ok, e)
+		}
+	}
+}
+
+func TestErrorFrom(t *testing.T) {
+	ctx := context.Background()
+	var out bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&out, nil))
+	if e := errorFrom(ctx, log, "op", nil); e != nil {
+		t.Errorf("no error became %v", e)
+	}
+	for _, tc := range []struct {
+		err  error
+		want Code
+	}{
+		{model.ErrLeaseLost, CodeLeaseLost},
+		{model.ErrNotFound, CodeNotFound},
+		{model.ErrBusy, CodeBusy},
+		{model.ErrInvalid, CodeInvalid},
+		{model.ErrLimit, CodeLimitExceeded},
+		{model.ErrHasChildren, CodeHasChildren},
+		{model.ErrUnavailable, CodeUnavailable},
+		{context.Canceled, CodeUnavailable},
+		{context.DeadlineExceeded, CodeUnavailable},
+		{Denied("no"), CodeDenied},
+	} {
+		code(t, tc.err.Error(), errorFrom(ctx, log, "op", tc.err), tc.want)
+		code(t, "wrapped "+tc.err.Error(), errorFrom(ctx, log, "op", fmt.Errorf("why: %w", tc.err)), tc.want)
+	}
+	// The caller is told what was wrong with what it sent.
+	if e := errorFrom(ctx, log, "op", fmt.Errorf("%w: the thing", model.ErrInvalid)); !strings.Contains(e.Message, "the thing") {
+		t.Errorf("message %q lost the detail", e.Message)
+	}
+
+	// Trouble inside botcore is logged and not shown.
+	const secret = "password=hunter2"
+	for err, want := range map[error]Code{
+		errors.New(secret): CodeInternal,
+		fmt.Errorf("%w: %s", model.ErrUnavailable, secret): CodeUnavailable,
+	} {
+		out.Reset()
+		e := errorFrom(ctx, log, "submit", err)
+		code(t, err.Error(), e, want)
+		if strings.Contains(e.Message+e.Fix, "hunter2") {
+			t.Errorf("the caller sees %q", e.Message+e.Fix)
+		}
+		if s := out.String(); !strings.Contains(s, "hunter2") || !strings.Contains(s, "op=submit") {
+			t.Errorf("the log says %q; want the operation and the full error", s)
+		}
+	}
+}
+
+func TestNewChecksOptions(t *testing.T) {
+	if _, err := New(nil, nil, Options{}); err == nil {
+		t.Fatal("New accepted a queue limit of 0")
+	}
+}
+
+// These calls are refused before the store or the engine is used, which
+// are nil here.
+func TestCallsRefusedUpFront(t *testing.T) {
+	ctx := t.Context()
+	c, err := New(nil, nil, Options{MaxQueued: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := func(id Identity) map[string]*Error {
+		msg := []model.Message{{Text: "hi"}}
+		lease := model.Lease{Thread: "t", Epoch: 1, Owner: "r"}
+		runtimes := map[string]RuntimeInfo{"agent": {}}
+		work := func(h RunnerHello) *Error { return c.Work(ctx, id, h, nil) }
+		out := map[string]*Error{
+			"cancel of nothing": c.Cancel(ctx, id, store.CancelTarget{}),
+			"cancel of two":     c.Cancel(ctx, id, store.CancelTarget{Turn: "a", Thread: "b"}),
+			"delete of nothing": c.Delete(ctx, id, "", true),
+
+			"work without an id":        work(RunnerHello{Runtimes: runtimes, MaxTurns: 1}),
+			"work with a long id":       work(RunnerHello{RunnerID: strings.Repeat("x", 201), Runtimes: runtimes, MaxTurns: 1}),
+			"work without runtimes":     work(RunnerHello{RunnerID: "r", MaxTurns: 1}),
+			"work with a nameless one":  work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"": {}}, MaxTurns: 1}),
+			"work without slots":        work(RunnerHello{RunnerID: "r", Runtimes: runtimes}),
+			"work: park without replay": work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a": {Caps: model.Capabilities{Park: true}}}, MaxTurns: 1}),
+		}
+		add := func(name string, e *Error) { out[name] = e }
+		create := func(name string, scope []string, runtime, bot string) {
+			_, e := c.CreateThread(ctx, id, scope, nil, runtime, bot)
+			add("create "+name, e)
+		}
+		create("without a scope", nil, "agent", "")
+		create("with a bad scope", []string{"a/b"}, "agent", "")
+		create("without a runtime", []string{"a"}, "", "")
+		create("with runtime and bot", []string{"a"}, "agent", "bot")
+		_, _, e := c.Submit(ctx, id, "t", nil, "")
+		add("submit without messages", e)
+		_, _, e = c.Submit(ctx, id, "", msg, "")
+		add("submit without a thread", e)
+		_, e = c.Answer(ctx, id, "t", "u", "k", json.RawMessage(`{`))
+		add("answer that is not JSON", e)
+		_, e = c.Answer(ctx, id, "t", "u", "", json.RawMessage(`1`))
+		add("answer without a key", e)
+		_, _, e = c.ListEvents(ctx, id, "", 0, 0)
+		add("events of nothing", e)
+		_, _, e = c.ListEvents(ctx, id, "t", -1, 0)
+		add("events after -1", e)
+		_, _, e = c.ListEvents(ctx, id, "t", 0, -1)
+		add("-1 events", e)
+		_, e = c.StreamText(ctx, id, lease, "u", "k", -1, "x")
+		add("text at -1", e)
+		_, e = c.Heartbeat(ctx, id, "other", []model.Lease{lease})
+		add("heartbeat for another runner", e)
+		for name, l := range map[string]model.Lease{
+			"no lease": {}, "no epoch": {Thread: "t", Owner: "r"}, "no owner": {Thread: "t", Epoch: 1}, "no thread": {Owner: "r", Epoch: 1},
+		} {
+			_, e = c.BeginStep(ctx, id, l, "u", "k", turn.Spec{Effect: model.EffectPure})
+			add("begin with "+name, e)
+			_, e = c.CommitStep(ctx, id, l, "u", "k", StepCommit{})
+			add("commit with "+name, e)
+			_, e = c.StreamText(ctx, id, l, "u", "k", 0, "x")
+			add("text with "+name, e)
+			_, e = c.EndTurn(ctx, id, l, "u", model.TurnDone, nil, "")
+			add("end with "+name, e)
+			_, e = c.SaveRefs(ctx, id, l, nil)
+			add("refs with "+name, e)
+			_, e = c.Heartbeat(ctx, id, l.Owner, []model.Lease{l})
+			add("heartbeat with "+name, e)
+		}
+		return out
+	}
+	for name, e := range calls(testIdentity(t)) {
+		code(t, name, e, CodeInvalid)
+	}
+	// Without an identity, every operation says so and nothing else.
+	for name, e := range calls(Identity{}) {
+		code(t, name+", no identity", e, CodeDenied)
+	}
+}
+
+func testApp(t *testing.T) *App {
+	t.Helper()
+	url := os.Getenv("BOTCORE_TEST_DATABASE_URL")
+	if url == "" {
+		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
+			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
+		}
+		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
+	}
+	pc, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "test_" + strings.ToLower(rand.Text())
+	pc.ConnConfig.RuntimeParams["search_path"] = name
+	ctx := context.Background()
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, `DROP SCHEMA `+name+` CASCADE`); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := schema.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := ResolveConfig([]string{"--max-queued=2"}, func(k string) string {
+		return map[string]string{"BOTCORE_TOKEN": testToken}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewApp(postgres.New(pool), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func TestClientOperations(t *testing.T) {
+	ctx, id := t.Context(), testIdentity(t)
+	c := testApp(t).Commands
+	thread, e := c.CreateThread(ctx, id, []string{"acme"}, nil, "agent", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	msg := []model.Message{{Role: "user", Text: "hi"}}
+	first, created, e := c.Submit(ctx, id, thread, msg, "k")
+	if e != nil || !created {
+		t.Fatalf("submit: created %v, %v", created, e)
+	}
+	again, created, e := c.Submit(ctx, id, thread, msg, "k")
+	if e != nil || created || again != first {
+		t.Fatalf("a repeated submit gave turn %s, created %v, %v; want %s and false", again, created, e, first)
+	}
+	if _, _, e := c.Submit(ctx, id, thread, msg, ""); e != nil {
+		t.Fatal(e)
+	}
+	_, _, e = c.Submit(ctx, id, thread, msg, "")
+	code(t, "a submit over the queue limit", e, CodeBusy)
+
+	_, e = c.CreateThread(ctx, id, []string{"acme"}, nil, "", "nobody")
+	code(t, "a thread for an unknown bot", e, CodeNotFound)
+	for _, unknown := range []string{"nope", "00000000-0000-0000-0000-000000000000"} {
+		_, _, e = c.Submit(ctx, id, unknown, msg, "")
+		code(t, "a submit to an unknown thread", e, CodeNotFound)
+		_, _, e = c.ListEvents(ctx, id, unknown, 0, 0)
+		code(t, "events of an unknown thread", e, CodeNotFound)
+		code(t, "cancel of an unknown tree", c.Cancel(ctx, id, store.CancelTarget{Tree: unknown}), CodeNotFound)
+		code(t, "delete of an unknown thread", c.Delete(ctx, id, unknown, false), CodeNotFound)
+	}
+	if e := c.Delete(ctx, id, thread, false); e != nil {
+		t.Fatal(e)
+	}
+	_, _, e = c.ListEvents(ctx, id, thread, 0, 0)
+	code(t, "events of a deleted thread", e, CodeNotFound)
+}
+
+type sink struct{}
+
+func (sink) Send(context.Context, dispatch.Work) error { return nil }
+
+func TestWorkRegistersUntilItEnds(t *testing.T) {
+	app, id := testApp(t), testIdentity(t)
+	hello := RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"agent": {Version: "v1"}}, MaxTurns: 1}
+	start := func(ctx context.Context) chan *Error {
+		done := make(chan *Error, 1)
+		go func() { done <- app.Commands.Work(ctx, id, hello, sink{}) }()
+		return done
+	}
+	returned := func(done chan *Error) {
+		t.Helper()
+		select {
+		case e := <-done:
+			if e != nil {
+				t.Fatal(e)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Work did not return")
+		}
+	}
+	registered := func(not *dispatch.Runner) *dispatch.Runner {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if rn := app.eng.Runners.ByID("r"); rn != nil && rn != not {
+				return rn
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the runner was not registered")
+			}
+		}
+	}
+	first := start(t.Context())
+	old := registered(nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	second := start(ctx) // the same runner dials in again
+	registered(old)
+	returned(first)
+	if app.eng.Runners.ByID("r") == nil {
+		t.Fatal("the end of the old stream removed the new one")
+	}
+	cancel()
+	returned(second)
+	if app.eng.Runners.ByID("r") != nil {
+		t.Fatal("the runner is still registered")
+	}
+}
