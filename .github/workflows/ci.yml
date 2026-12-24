@@ -147,4 +147,12 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
+      # Every SDK in conformance/sdks.json, and every pair of them.
       - run: make conformance
