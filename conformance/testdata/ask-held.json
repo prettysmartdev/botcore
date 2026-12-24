@@ -1,0 +1,234 @@
+{
+  "threads": [
+    {
+      "name": "answered",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "after": "after",
+            "q": "yes"
+          },
+          "steps": [
+            {
+              "key": "after",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "after"
+            },
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": "yes"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"after\",\"effect\":\"pure\",\"events\":[{\"data\":\"after\",\"type\":\"worked\"}],\"key\":\"after\",\"op\":\"step\",\"value\":\"after\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "q",
+          "data": {
+            "answer": "yes",
+            "key": "q"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "after",
+          "data": "after"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "after": "after",
+              "q": "yes"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cancelled",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "old",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "step q failed: nobody answered within the limit of 3s",
+          "steps": [
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "failed",
+              "attempts": 1,
+              "error": "nobody answered within the limit of 3s"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "next": "next"
+          },
+          "steps": [
+            {
+              "key": "next",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "next"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"never\",\"effect\":\"pure\",\"events\":[{\"data\":\"never\",\"type\":\"worked\"}],\"key\":\"never\",\"op\":\"step\",\"value\":\"never\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "step q failed: nobody answered within the limit of 3s",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"next\",\"effect\":\"pure\",\"events\":[{\"data\":\"next\",\"type\":\"worked\"}],\"key\":\"next\",\"op\":\"step\",\"value\":\"next\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "next",
+          "data": "next"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "next": "next"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

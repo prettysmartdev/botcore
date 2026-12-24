@@ -150,7 +150,7 @@ The Rust crate has the same parts as modules, under the same rules.
 - **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page and subscribe.
 - **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
-- **Browser**: event types and the SSE reader. It has no service token and no way to take one. Every other package throws on import in a browser build.
+- **Browser**: event types and the SSE reader. It has no service token and no way to take one. Every other package throws on import in a browser build: its `browser` export is a stand-in that throws, and its first import is a check that throws where a bundler ignores that export.
 
 A change to the SDK is finished when it exists in every language and the conformance suite covers it.
 
@@ -159,10 +159,11 @@ A change to the SDK is finished when it exists in every language and the conform
 - `bridges/<name>`: one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's but `server/driver/bridgetest`, the bridge suite they all run, in its tests. It reads the app's schema version at start, refuses one it doesn't know, and never migrates.
 - `ax/`: the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
 - `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers, as another module would.
-- `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built.
+- `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built. It uses the generated code to call the client API, and reads the journal, the refs and the outbox, which that API doesn't show, from the database, Postgres or SQLite. Runners reach botcore through a proxy in the suite, so a kill point is the same moment in every language and needs no code in a runner. A runner is a program on the SDK's public API: `conformance/runners/go` for Go, and `ts/src/conformance` for TypeScript, which the npm package leaves out. [`conformance/README.md`](../../conformance/README.md) is their contract.
 
 ## Enforcing the structure
-- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. CI runs it with the linters.
+- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. For the npm package, where a layer is a directory in `ts/src/`, `ts/scripts/layers.mjs` does the same. CI runs both with the linters.
+- Each SDK has a `runtimetest` (`/runtimetest` in TypeScript), which runs a runtime against a stand-in for botcore, for people who write one. It uses the public API of `runtime`, and nothing but tests may import it.
 - Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`), which only tests may import.
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
 - A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite, and a plain table through the bridge suite. They keep the contract honest while there is one built-in queue and no bridge.

@@ -1,0 +1,123 @@
+// What Go's context gives the Go SDK: work that ends with something else, and a
+// reason why it did.
+
+/**
+ * Calls fn when the signal is aborted, or at once if it is already. The returned function
+ * undoes that. It reports false if fn was called already.
+ */
+export function onAbort(signal: AbortSignal, fn: () => void): () => boolean {
+  if (signal.aborted) {
+    fn();
+    return () => false;
+  }
+  let called = false;
+  const listener = () => {
+    called = true;
+    fn();
+  };
+  signal.addEventListener("abort", listener, { once: true });
+  return () => {
+    signal.removeEventListener("abort", listener);
+    return !called;
+  };
+}
+
+/** A signal that ends when it is told to, or with the first of its parents. */
+export class Scope {
+  readonly #controller = new AbortController();
+  readonly #undo: (() => boolean)[] = [];
+  readonly signal: AbortSignal = this.#controller.signal;
+
+  constructor(...parents: (AbortSignal | undefined)[]) {
+    for (const p of parents) {
+      if (p) this.#undo.push(onAbort(p, () => this.end(p.reason)));
+      if (this.ended) break;
+    }
+    if (this.ended) this.#detach();
+  }
+
+  get ended(): boolean {
+    return this.signal.aborted;
+  }
+
+  /** Ends the scope. Only the first reason counts. */
+  end(reason: unknown): void {
+    if (this.ended) return;
+    this.#detach();
+    this.#controller.abort(reason);
+  }
+
+  #detach(): void {
+    for (const undo of this.#undo.splice(0)) undo();
+  }
+}
+
+/** Milliseconds on a clock that is never set back. */
+export function now(): number {
+  return performance.now();
+}
+
+// A longer timer than this fires at once.
+const longestTimer = 2 ** 31 - 1;
+
+/** setTimeout for any length. A very long timer fires early, so check the time. */
+export function timer(fn: () => void, ms: number): NodeJS.Timeout {
+  return setTimeout(fn, Math.min(Math.max(ms, 0), longestTimer));
+}
+
+/** Waits. If the signal ends first, it throws the reason. */
+export async function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const undo = onAbort(signal, () => {
+      clearTimeout(t);
+      reject(signal.reason);
+    });
+    const t = timer(() => {
+      undo();
+      resolve();
+    }, ms);
+  });
+}
+
+/** Wakes one waiter. A ring that nobody waits for is kept for the next one. */
+export class Bell {
+  #rung = false;
+  #wake: (() => void) | undefined;
+
+  ring(): void {
+    this.#rung = true;
+    this.#wake?.();
+  }
+
+  /** Waits for a ring, the end of the signal or the time, whichever is first. */
+  async wait(signal: AbortSignal, ms: number): Promise<"rung" | "ended" | "due"> {
+    if (!this.#rung && !signal.aborted && ms > 0) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(t);
+          undo();
+          this.#wake = undefined;
+          resolve();
+        };
+        const t = timer(done, ms);
+        this.#wake = done;
+        const undo = onAbort(signal, done);
+      });
+    }
+    if (signal.aborted) return "ended";
+    if (!this.#rung) return "due";
+    this.#rung = false;
+    return "rung";
+  }
+}
+
+/**
+ * How long to wait after failed attempt number `attempt`, counted from 0. It
+ * doubles from lowest up to highest, and is spread at random so that many callers
+ * don't come back at the same moment.
+ */
+export function backoff(attempt: number, lowest: number, highest: number): number {
+  const d = Math.min(lowest * 2 ** Math.min(attempt, 16), highest);
+  return d / 2 + (Math.random() * d) / 2;
+}

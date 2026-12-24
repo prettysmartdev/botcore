@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -110,7 +109,8 @@ func newJob(queue, kind string, data any) (wire.Job, error) {
 }
 
 // Text adds to the text the step produces. It returns at once; the text is sent
-// about once a second, so that readers can follow a step while it runs.
+// about once a second, so that readers can follow a step while it runs. What a
+// database can't store, a zero character, is replaced by U+FFFD.
 func (s *Step) Text(chunk string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -188,7 +188,7 @@ func (s *Step) takeText(all bool) string {
 			}
 		}
 	}
-	piece := strings.ToValidUTF8(string(s.text[:n]), "\uFFFD")
+	piece := wire.ErrorText(string(s.text[:n]))
 	s.text = append(s.text[:0], s.text[n:]...)
 	return piece
 }

@@ -55,8 +55,18 @@ type Turn interface {
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
+- If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
 - The TypeScript and Rust SDKs offer the same contract in their own style.
+
+In TypeScript:
+- Methods return promises, and `pause`, `close` and `deleted` are optional. An `AbortSignal` takes the place of the context, and `turn.signal` ends with the turn.
+- Typed errors are `BotcoreError` with the code from the schema. A runtime lets the code `parked` out of `runTurn`, as it does `core.ErrParked` in Go.
+- `step` and `ask` return a decoded value. `step` returns what JSON kept of the result on the first run too, so a rerun sees the same.
+- `turn.send` and `step.send` are `Send`. A job that can't be encoded fails the step or the turn it was added to.
+- There is no in-memory transport. Only a Go program can embed botcore, so a TypeScript runner always connects to one.
+- An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
+- The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
 
 | Capability | If false | Custom | Open Responses | ACP | AX |
 |---|---|---|---|---|---|
@@ -88,6 +98,8 @@ Guidance:
 - A tool can require approval before it runs. The SDK adds the question, because the protocol has none.
 - Tools that the provider runs on its side can't be journaled.
 - Provider extensions pass through as `x.*` events.
+- The adapters in every SDK use the same step keys and store the same events, down to the digits of a number. The text of an error that the SDK writes is the same too. What a library or the system says, such as about a broken connection or unreadable JSON, is the language's own.
+- In TypeScript an endpoint may be silent for 5 minutes, and for 10 in Go, because Node's `fetch` waits no longer. A `fetch` of the app's own can.
 
 ## Runtime 3:
 Name: ACP
@@ -100,6 +112,8 @@ Guidance:
 - To restore, try the agent's own resume, then its load, then a new session seeded with the transcript from the log.
 - Child results arrive as a new turn, because the agent can't park.
 - The protocol library stays inside this package, so a new ACP version touches nothing else.
+- An agent must not outlive its runner, because another runner soon has the thread. After a crash of the runner, Go has the kernel end the agent, on Linux only and without what the agent started. TypeScript starts a small `/bin/sh` next to each agent that ends both, wherever there is a `/bin/sh`.
+- The adapters in every SDK store the same events, refs and results. An update that breaks the schema, such as a tool call without a title, may be stored by one and dropped by the other, because the protocol libraries check differently.
 
 ## Runtime 4:
 Name: Google AX

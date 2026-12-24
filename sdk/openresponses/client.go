@@ -173,21 +173,27 @@ func readHTTPError(res *http.Response) error {
 func parseError(raw json.RawMessage) *Error {
 	var v struct {
 		Error                      json.RawMessage
-		Type, Code, Param, Message any
+		Type, Code, Param, Message json.RawMessage
 	}
 	_ = json.Unmarshal(raw, &v) // what can't be read stays empty
 	if len(v.Error) > 0 && v.Error[0] == '{' {
 		return parseError(v.Error)
 	}
-	str := func(v any) string {
-		if v == nil {
-			return ""
+	str := func(raw json.RawMessage) string {
+		var s string
+		if len(raw) == 0 || json.Unmarshal(raw, &s) == nil { // null is empty too
+			return s
 		}
-		return fmt.Sprint(v)
+		var b bytes.Buffer
+		_ = json.Compact(&b, raw) // it was read as JSON just now
+		return b.String()
 	}
 	e := &Error{Type: str(v.Type), Code: str(v.Code), Param: str(v.Param), Message: str(v.Message)}
 	if e.Message == "" {
 		_ = json.Unmarshal(v.Error, &e.Message) // {"error":"text"}
+	}
+	if e.Message == "" {
+		_ = json.Unmarshal(raw, &e.Message) // "text"
 	}
 	return e
 }

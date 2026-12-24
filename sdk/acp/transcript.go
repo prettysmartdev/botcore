@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -223,14 +224,29 @@ func renderTool(c ToolCall) string {
 	return s
 }
 
-// plain shows a JSON string as its text and other JSON as it is.
+// plain shows a JSON string as its text. Other JSON is written anew: one
+// database keeps it as it was sent and another in a form of its own, and the
+// agent is to read the same text from both.
 func plain(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return string(raw)
+	}
+	if s, ok := v.(string); ok {
 		return s
 	}
-	return string(raw)
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v) // what was decoded always encodes
+	return lineSeparators.Replace(strings.TrimSuffix(b.String(), "\n"))
 }
+
+// lineSeparators takes back the two escapes that an Encoder can't be told to
+// leave out. A backslash that is escaped itself is passed over.
+var lineSeparators = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
 
 // short cuts a value that is too long, and turns it into a string for that.
 func short(raw json.RawMessage) json.RawMessage {

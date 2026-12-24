@@ -1,0 +1,348 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "approve": {
+              "yes": true
+            },
+            "kids": [
+              {
+                "result": {
+                  "work": "left"
+                }
+              },
+              {
+                "result": {
+                  "work": "right"
+                }
+              }
+            ],
+            "pay": "paid",
+            "plan": {
+              "n": 1
+            },
+            "steer": [],
+            "sum": 2
+          },
+          "steps": [
+            {
+              "key": "approve",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "yes": true
+              }
+            },
+            {
+              "key": "join <root/left> <root/right>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "work": "left"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/left>"
+                },
+                {
+                  "result": {
+                    "work": "right"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/right>"
+                }
+              ]
+            },
+            {
+              "key": "left",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/left>"
+              }
+            },
+            {
+              "key": "pay",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": "paid"
+            },
+            {
+              "key": "plan",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "n": 1
+              }
+            },
+            {
+              "key": "right",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/right>"
+              }
+            },
+            {
+              "key": "steer",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "sum",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "b-2"
+        }
+      },
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "log",
+          "kind": "planned",
+          "data": {
+            "n": 1
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "receipt",
+          "data": {
+            "paid": 42
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "ledger",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "bye",
+          "data": "all done"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "plan",
+          "id": "m-1",
+          "data": {
+            "text": "a plan"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "approve",
+          "data": {
+            "key": "approve",
+            "question": {
+              "text": "Pay?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "approve",
+          "data": {
+            "answer": {
+              "yes": true
+            },
+            "key": "approve"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "payment",
+          "step": "pay",
+          "data": 42
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "left",
+          "data": {
+            "key": "left",
+            "thread_id": "<root/left>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "right",
+          "data": {
+            "key": "right",
+            "thread_id": "<root/right>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/left> <root/right>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "work": "left"
+                },
+                "status": "done",
+                "thread_id": "<root/left>"
+              },
+              {
+                "result": {
+                  "work": "right"
+                },
+                "status": "done",
+                "thread_id": "<root/right>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "approve": {
+                "yes": true
+              },
+              "kids": [
+                {
+                  "result": {
+                    "work": "left"
+                  }
+                },
+                {
+                  "result": {
+                    "work": "right"
+                  }
+                }
+              ],
+              "pay": "paid",
+              "plan": {
+                "n": 1
+              },
+              "steer": [],
+              "sum": 2
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/left",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "work": "left"
+          },
+          "steps": [
+            {
+              "key": "work-left",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "value": "left"
+            }
+          ]
+        }
+      ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "work",
+          "data": "left"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "work-left",
+          "data": "left"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "work": "left"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/right",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "work": "right"
+          },
+          "steps": [
+            {
+              "key": "work-right",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "value": "right"
+            }
+          ]
+        }
+      ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "work",
+          "data": "right"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "work-right",
+          "data": "right"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "work": "right"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

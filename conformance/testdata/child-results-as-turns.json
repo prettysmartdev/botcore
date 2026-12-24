@@ -1,0 +1,266 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "held",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": {
+              "error": "invalid"
+            }
+          },
+          "steps": [
+            {
+              "key": "one",
+              "kind": "spawn",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "thread_id": "<root/one>"
+              }
+            },
+            {
+              "key": "two",
+              "kind": "spawn",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "thread_id": "<root/two>"
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "child": {
+              "result": {
+                "n": 1.5,
+                "s": "é <&>"
+              },
+              "status": "done",
+              "thread_id": "<root/one>"
+            }
+          }
+        },
+        {
+          "status": "done",
+          "result": {
+            "child": {
+              "error": "no luck",
+              "status": "failed",
+              "thread_id": "<root/two>"
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"key\":\"one\",\"op\":\"spawn\",\"runtime\":\"script\",\"script\":\"[{\\\"effect\\\":\\\"pure\\\",\\\"gate\\\":\\\"one\\\",\\\"key\\\":\\\"one\\\",\\\"op\\\":\\\"step\\\"},{\\\"op\\\":\\\"result\\\",\\\"value\\\":{\\\"n\\\":1.5,\\\"s\\\":\\\"é <&>\\\"}}]\"},{\"key\":\"two\",\"op\":\"spawn\",\"runtime\":\"script\",\"script\":\"[{\\\"effect\\\":\\\"pure\\\",\\\"gate\\\":\\\"two\\\",\\\"key\\\":\\\"two\\\",\\\"op\\\":\\\"step\\\"},{\\\"fail\\\":\\\"no luck\\\",\\\"op\\\":\\\"fail\\\"}]\"},{\"as\":\"kids\",\"catch\":true,\"op\":\"join\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "one",
+          "data": {
+            "key": "one",
+            "thread_id": "<root/one>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "two",
+          "data": {
+            "key": "two",
+            "thread_id": "<root/two>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": {
+                "error": "invalid"
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "child",
+                "text": {
+                  "result": {
+                    "n": 1.5,
+                    "s": "é <&>"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/one>"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "child": {
+                "result": {
+                  "n": 1.5,
+                  "s": "é <&>"
+                },
+                "status": "done",
+                "thread_id": "<root/one>"
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "child",
+                "text": {
+                  "error": "no luck",
+                  "status": "failed",
+                  "thread_id": "<root/two>"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "child": {
+                "error": "no luck",
+                "status": "failed",
+                "thread_id": "<root/two>"
+              }
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/one",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "n": 1.5,
+            "s": "é <&>"
+          },
+          "steps": [
+            {
+              "key": "one",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"gate\":\"one\",\"key\":\"one\",\"op\":\"step\"},{\"op\":\"result\",\"value\":{\"n\":1.5,\"s\":\"é <&>\"}}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "n": 1.5,
+              "s": "é <&>"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/two",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "no luck",
+          "steps": [
+            {
+              "key": "two",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"gate\":\"two\",\"key\":\"two\",\"op\":\"step\"},{\"fail\":\"no luck\",\"op\":\"fail\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "no luck",
+            "status": "failed"
+          }
+        }
+      ]
+    }
+  ]
+}

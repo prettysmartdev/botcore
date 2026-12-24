@@ -1,0 +1,82 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "opening the instance: the box is gone"
+        },
+        {
+          "status": "done",
+          "result": {
+            "again": "again"
+          },
+          "steps": [
+            {
+              "key": "again",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "again"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"never\",\"effect\":\"pure\",\"events\":[{\"data\":\"never\",\"type\":\"worked\"}],\"key\":\"never\",\"op\":\"step\",\"value\":\"never\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "opening the instance: the box is gone",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"again\",\"effect\":\"pure\",\"events\":[{\"data\":\"again\",\"type\":\"worked\"}],\"key\":\"again\",\"op\":\"step\",\"value\":\"again\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "again",
+          "data": "again"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "again": "again"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

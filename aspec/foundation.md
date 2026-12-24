@@ -58,12 +58,14 @@ Guidance:
 |---|---|
 | `proto/` | The Protobuf schema, the one contract between server and SDKs, and the Go module generated from it |
 | `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
-| `sdk/` | Go module: `core`, `runtime`, `acp`, `openresponses`, `client`, `bff` |
-| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
+| `sdk/` | Go module: `core`, `runtime`, `runtime/runtimetest`, `acp`, `openresponses`, `client`, `bff` |
+| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
 | `rust/` | The Rust SDK |
 | `bridges/` | One Go module each for `pgboss`, `dbos` and `river` |
 | `ax/` | The Google AX runtime and its in-sandbox server |
-| `conformance/` | The suite that drives each SDK as a separate process |
+| `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
+| `example/` | A custom agent, a program that embeds botcore, and the failure tests |
+| `tools/layers/` | The check of the import rules |
 
 # Best Practices
 - If it isn't in the database, it is a cache. Every feature must work after all caches are thrown away.

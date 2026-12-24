@@ -134,6 +134,14 @@ var rules = []rule{
 		may:   []string{"sdk/...", "example/...", embedded, driver},
 		tests: []string{queuetest, bridgetest},
 	},
+	// A conformance runner is a program on an SDK's public packages.
+	{
+		layer: "conformance runner",
+		pkgs:  []string{"conformance/runners/go/..."},
+		may:   []string{core, runtime, "sdk/openresponses", "sdk/acp", "conformance/runners/go/..."},
+	},
+	// The suite imports neither side of what it tests.
+	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
 	{layer: "tools", pkgs: []string{"tools/layers"}},
 }
 

@@ -51,6 +51,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -194,18 +195,21 @@ var (
 
 // New checks the configuration and returns the runtime. It starts nothing.
 func New(cfg Config) (*Runtime, error) {
+	invalid := func(message string) error {
+		return &core.Error{Code: core.CodeInvalid, Message: "acp: " + message}
+	}
 	switch {
 	case cfg.Name == "":
-		return nil, errors.New("acp: the runtime needs a Name")
+		return nil, invalid("the runtime needs a Name")
 	case len(cfg.Command) == 0 || cfg.Command[0] == "":
-		return nil, errors.New("acp: the runtime needs a Command")
+		return nil, invalid("the runtime needs a Command")
 	case cfg.Workspace == nil:
-		return nil, errors.New("acp: the runtime needs a Workspace, such as acp.Dir")
+		return nil, invalid("the runtime needs a Workspace, such as acp.Dir")
 	case cfg.TranscriptLimit < 0, cfg.StartTimeout < 0, cfg.CancelTimeout < 0:
-		return nil, errors.New("acp: a limit or timeout is negative")
+		return nil, invalid("a limit or timeout is negative")
 	}
 	if d, ok := cfg.Workspace.(Dir); ok && d.Root == "" {
-		return nil, errors.New("acp: acp.Dir needs a Root")
+		return nil, invalid("acp.Dir needs a Root")
 	}
 	if cfg.TranscriptLimit == 0 {
 		cfg.TranscriptLimit = defaultTranscriptLimit

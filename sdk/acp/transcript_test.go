@@ -33,7 +33,7 @@ func TestTranscript(t *testing.T) {
 		ev("1", "acp/2", "step.text", `{"offset":0,"text":"hi "}`),
 		ev("1", "acp/2", "step.text", `{"offset":3,"text":"there"}`),
 		ev("1", "acp/2", EventMessage, `{"text":"hi there"}`),
-		ev("1", "acp/3", EventToolCall, `{"id":"a","title":"ls","status":"in_progress","input":{"cmd":"ls"}}`),
+		ev("1", "acp/3", EventToolCall, `{"id":"a","title":"ls","status":"in_progress","input":{"n": 1.50, "cmd": "ls \u003c&\u2028"}}`),
 		ev("1", "acp/4", EventToolCall, `{"id":"a","status":"completed","output":"raw","content":[{"type":"content","content":{"type":"text","text":"file.txt"}},{"type":"diff","path":"/x"}]}`),
 		ev("1", "acp/ask/1", "answer", `{"key":"acp/ask/1","answer":{"option":"yes"}}`),
 		ev("1", "", "turn.ended", `{"status":"done"}`),
@@ -53,7 +53,7 @@ hello
 hi there
 
 [Tool] ls (completed)
-input: {"cmd":"ls"}
+input: {"cmd":"ls <&` + "\u2028" + `","n":1.50}
 output: file.txt
 changed /x
 

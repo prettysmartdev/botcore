@@ -159,6 +159,10 @@ type Turn interface {
 	// the same way, and returns it as a *StepError. For the other effects
 	// nothing is stored, and Step returns fn's own error.
 	//
+	// botcore can't store everything that JSON allows: a string must not have
+	// a zero character. If it refuses what fn returned or added, the step
+	// fails. A Once step stores that failure too, because its work was done.
+	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
 	// began earlier and never reported back.
 	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)

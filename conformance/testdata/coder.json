@@ -1,0 +1,650 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "coder",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "done é 🌍"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/session",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "permission: yes"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/ask/1",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "option": "yes"
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "permission: no"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/ask/1",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "option": "no"
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "max_tokens",
+            "text": ""
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "Internal error {\"details\":\"it broke\"} (code -32603)",
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/ask/1",
+              "kind": "ask",
+              "state": "begun"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "session <session>, prompts 8, seeded false, facts []"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "acp.prompted": {
+          "value": "<session>"
+        },
+        "acp.session": {
+          "value": "<session>"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "acp.session",
+          "step": "acp/session",
+          "data": {
+            "agent": "testagent",
+            "path": "new",
+            "session_id": "<session>",
+            "version": "1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "thinking",
+          "step": "acp/1",
+          "data": {
+            "text": "hmm"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-1-1",
+          "data": {
+            "id": "t-1-1",
+            "input": {
+              "arg": "build <&>"
+            },
+            "kind": "execute",
+            "output": "did build <&> �",
+            "status": "completed",
+            "title": "build <&>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "plan",
+          "step": "acp/1",
+          "data": {
+            "entries": [
+              {
+                "content": "test it",
+                "priority": "high",
+                "status": "pending"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "acp/1",
+          "data": {
+            "size": 1000,
+            "used": 12
+          }
+        },
+        {
+          "turn": 1,
+          "type": "mode",
+          "step": "acp/1",
+          "data": {
+            "id": "code"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "x.acp.available_commands_update",
+          "step": "acp/1",
+          "data": {
+            "availableCommands": [],
+            "sessionUpdate": "available_commands_update"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-1-6",
+          "data": {
+            "text": "done é 🌍"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "done é 🌍"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-2-0",
+          "data": {
+            "id": "t-2-0",
+            "status": "pending",
+            "title": "rm"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "question",
+          "step": "acp/ask/1",
+          "data": {
+            "key": "acp/ask/1",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-2-0",
+                  "title": "rm"
+                }
+              },
+              "text": "The agent asks for permission: rm"
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "answer",
+          "step": "acp/ask/1",
+          "data": {
+            "answer": {
+              "option": "yes"
+            },
+            "key": "acp/ask/1"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-2-0",
+          "data": {
+            "text": "permission: yes"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "permission: yes"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-3-0",
+          "data": {
+            "id": "t-3-0",
+            "status": "pending",
+            "title": "rm"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "question",
+          "step": "acp/ask/1",
+          "data": {
+            "key": "acp/ask/1",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-3-0",
+                  "title": "rm"
+                }
+              },
+              "text": "The agent asks for permission: rm"
+            }
+          }
+        },
+        {
+          "turn": 3,
+          "type": "answer",
+          "step": "acp/ask/1",
+          "data": {
+            "answer": {
+              "option": "no"
+            },
+            "key": "acp/ask/1"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-3-0",
+          "data": {
+            "text": "permission: no"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "permission: no"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "reason": "max_tokens"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "max_tokens",
+              "text": ""
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 5,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "error": "Internal error {\"details\":\"it broke\"} (code -32603)"
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.ended",
+          "data": {
+            "error": "Internal error {\"details\":\"it broke\"} (code -32603)",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-6-0",
+          "data": {
+            "id": "t-6-0",
+            "input": {
+              "arg": "one"
+            },
+            "kind": "execute",
+            "output": "did one �",
+            "status": "completed",
+            "title": "one"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-6-1",
+          "data": {
+            "text": "hanging"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "message",
+          "step": "acp/2",
+          "data": {
+            "text": "stopping"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "cancelled"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-7-0",
+          "data": {
+            "id": "t-7-0",
+            "status": "pending",
+            "title": "deploy"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "question",
+          "step": "acp/ask/1",
+          "data": {
+            "key": "acp/ask/1",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-7-0",
+                  "title": "deploy"
+                }
+              },
+              "text": "The agent asks for permission: deploy"
+            }
+          }
+        },
+        {
+          "turn": 7,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "cancelled"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        },
+        {
+          "turn": 8,
+          "type": "message",
+          "step": "acp/1",
+          "id": "m-8-0",
+          "data": {
+            "text": "session <session>, prompts 8, seeded false, facts []"
+          }
+        },
+        {
+          "turn": 8,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "session <session>, prompts 8, seeded false, facts []"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

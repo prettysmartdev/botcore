@@ -1,0 +1,303 @@
+package conformance
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+)
+
+// pausing is the scripted runtime with a ref from its pause, which names the
+// runner and says how many turns the instance ran.
+var pausing = func() runtimeSpec { rt := scripted; rt.Pause = true; return rt }()
+
+// whats is the kinds of a thread's notes in order, without the turns' own.
+func (w *world) whats(th *thread) string {
+	var out []string
+	for _, n := range w.noted(th, "") {
+		if n.What != "run" {
+			out = append(out, n.What)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func (n note) refs(w *world) map[string]string {
+	out := map[string]string{}
+	for k, r := range n.Refs {
+		out[k] = w.unscoped(r.Value)
+	}
+	return out
+}
+
+func wantRefs(t *testing.T, what string, got, want map[string]string) {
+	t.Helper()
+	if !maps.Equal(got, want) {
+		t.Errorf("%s: the refs are %v, want %v", what, got, want)
+	}
+}
+
+func box(name string) op {
+	return op{"op": "step", "key": "box", "effect": "idempotent", "value": name, "refs": op{"box": name}}
+}
+
+// Turns of a thread share an instance. When the thread has been idle, the
+// instance is paused and the thread given up, and another runner opens it again
+// from the refs, those of the pause included.
+func TestConformancePauseAndRestore(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}, idle: 700 * time.Millisecond})
+		th := w.thread("root", "script")
+		th.end(th.run(box("b-1")), "done")
+		th.end(th.run(work("warm")), "done")
+		th.released()
+		a.terminate()
+		if got, want := w.whats(th), "open pause close"; got != want {
+			t.Errorf("the runtime was called with %q, want %q", got, want)
+		}
+		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+		th.end(th.run(work("restored")), "done")
+		opened := w.awaitNote(th, "open", 2)
+		wantRefs(t, "opened by "+opened.runner, opened.refs(w), map[string]string{"box": "b-1", "snap": "a after 2"})
+		if first := w.noted(th, "open")[0]; opened.runner != "b" || opened.Epoch <= first.Epoch || opened.LastSeq <= first.LastSeq ||
+			fmt.Sprint(opened.Scope) != "[acme eng]" {
+			t.Errorf("opened with %+v after %+v", opened, first)
+		}
+		// The pause's ref is newer than the step's: it says where the log was.
+		if box, snap := opened.Refs["box"].Seq, opened.Refs["snap"].Seq; box >= snap || snap > opened.LastSeq {
+			t.Errorf("the step's ref is at %d and the pause's at %d, with the log at %d", box, snap, opened.LastSeq)
+		}
+		w.check("pause-restore", whole)
+	})
+}
+
+// A runner that dies with an idle instance leaves the refs of its last commit.
+func TestConformanceCrashWhileIdle(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: time.Second})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		th := w.thread("root", "script")
+		th.end(th.run(box("b-1")), "done")
+		th.idleOn(a)
+		a.kill()
+		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+		th.end(th.run(work("restored")), "done")
+		wantRefs(t, "opened", w.awaitNote(th, "open", 2).refs(w), map[string]string{"box": "b-1"})
+		w.check("crash-idle", whole)
+	})
+}
+
+// A runner that is asked to stop lets its turns end, for a while, then pauses
+// its instances and gives the threads up, so that others go on at once: the
+// lease is far longer than the test.
+func TestConformanceShutdown(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		idle, busy := w.thread("idle", "script"), w.thread("busy", "script")
+		idle.end(idle.run(work("one")), "done")
+		idle.idleOn(a)
+		running := busy.run(work("before"), op{"op": "drain"})
+		queued := busy.run(work("next"))
+		w.awaitRun(running, "before", 1)
+		cut := w.thread("cut", "script")
+		interrupted := cut.run(work("before"), hold("hold"))
+		w.awaitRun(interrupted, "hold", 1)
+		a.terminate()
+		for _, th := range []*thread{idle, busy, cut} {
+			if owner, _ := th.holder(); owner != "" {
+				t.Errorf("%s is still held by %q", th.name, owner)
+			}
+			if got := w.whats(th); !strings.HasSuffix(got, "pause close") {
+				t.Errorf("the calls about %s were %q, want a pause and a close at the end", th.name, got)
+			}
+		}
+		w.open("hold")
+		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+		busy.end(running, "done")
+		busy.end(queued, "done")
+		cut.end(interrupted, "done")
+		idle.end(idle.run(work("two")), "done")
+		w.check("shutdown", outcome)
+	})
+}
+
+// A runner with one slot gives an idle thread up when another one waits, so many
+// threads share it.
+func TestConformanceOneSlot(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{slots: 1})
+		var threads []*thread
+		var turns []string
+		for i := range 8 {
+			th := w.thread(fmt.Sprint("t", i), "script")
+			th.run(work("one"))
+			threads, turns = append(threads, th), append(turns, th.run(work("two")))
+		}
+		for i, th := range threads {
+			th.end(turns[i], "done")
+			if n := len(find(th.events(), "", "worked")); n != 2 {
+				t.Errorf("%s has the events of %d turns, want 2", th.name, n)
+			}
+		}
+	})
+}
+
+// An instance that can't be opened fails the turn, and not the thread.
+func TestConformanceCannotOpen(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{idle: -1})
+		th := w.thread("root", "script")
+		w.refuse("open", "the box is gone")
+		th.end(th.run(work("never")), "failed")
+		w.refuse("open", "")
+		th.end(th.run(work("again")), "done")
+		w.check("cannot-open", whole)
+	})
+}
+
+// A thread of a bot starts from the refs of the bot's version when the thread
+// was made, and its own refs win.
+func TestConformanceBots(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{idle: -1})
+		put := func(box string) {
+			must(call(w.ctx, w.api.PutBot, &botcorev1.PutBotRequest{Name: w.runtime("helper"), Runtime: w.runtime("script"),
+				Refs: map[string]string{"box": box, "prompt": "p"}}))(t)
+		}
+		put("v1")
+		th := w.create("root", &botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Bot{Bot: w.runtime("helper")}})
+		put("v2")
+		th.end(th.run(box("mine")), "done")
+		th.released()
+		th.end(th.run(), "done")
+		first := w.awaitNote(th, "open", 1)
+		wantRefs(t, "opened first", first.refs(w), map[string]string{"box": "v1", "prompt": "p"})
+		if seq := first.Refs["box"].Seq; seq != 0 {
+			t.Errorf("a ref of the bot is at %d in the log, want 0", seq)
+		}
+		wantRefs(t, "opened again", w.awaitNote(th, "open", 2).refs(w), map[string]string{"box": "mine", "prompt": "p"})
+	})
+}
+
+// A runner that no longer has the lease can't change anything, whether it knows
+// that or not, and closes its instance without a pause that would store refs.
+func TestConformanceStaleRunner(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	for _, tc := range []struct {
+		name string
+		how  isolation
+	}{{"it stops itself", cutOff}, {"botcore refuses", deceived}} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachSDK(t, func(t *testing.T, s sdk) {
+				w := d.world(t)
+				a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+				th := w.thread("root", "script")
+				turn := th.run(op{"op": "step", "key": "work", "effect": "pure", "gate": "late", "deaf": true, "value": 1,
+					"refs": op{"box": "b-1"}, "events": []op{{"type": "worked"}}})
+				w.awaitRun(turn, "work", 1)
+				a.isolate(tc.how)
+				b := w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+				if r := w.awaitRun(turn, "work", 2); r.runner != "b" {
+					t.Fatalf("the turn went on on %s", r.runner)
+				}
+				w.open("late")
+				th.end(turn, "done")
+				w.until("a to close its instance", func() bool { return strings.Contains(w.whats(th), "close") })
+				if n := w.awaitNote(th, "stopped", 1); n.runner != "a" || n.Code != "lease_lost" {
+					t.Errorf("the turn on %s was stopped with %q, want lease_lost on a", n.runner, n.Code)
+				}
+				if n := a.refusals("CommitStep"); tc.how == deceived && n != 1 {
+					t.Errorf("botcore refused %d commits, want 1", n)
+				}
+				b.terminate()
+				w.check("stale-runner", whole)
+			})
+		})
+	}
+}
+
+// An idle instance whose thread went elsewhere can't store the refs of its pause.
+func TestConformanceStalePause(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		th := w.thread("root", "script")
+		th.end(th.run(box("old")), "done")
+		th.idleOn(a)
+		a.isolate(deceived)
+		b := w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+		th.end(th.run(box("new")), "done")
+		_ = a.cmd.Process.Signal(syscall.SIGTERM)
+		a.exit()
+		if n := a.refusals("SaveRefs"); n != 1 {
+			t.Errorf("botcore refused %d pauses, want 1", n)
+		}
+		b.terminate()
+		w.check("stale-pause", whole)
+	})
+}
+
+// The runtime of a deleted thread is told, with the last refs, until it has
+// cleaned up. The runner that has the thread lets go of it first.
+func TestConformanceDeleted(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: time.Second, env: []string{"BOTCORE_DELETION_REDELIVERY=1s"}})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		idle, busy := w.thread("idle", "script"), w.thread("busy", "script")
+		idle.end(idle.run(box("b-1")), "done")
+		idle.idleOn(a)
+		w.awaitRun(busy.run(hold("never")), "never", 1)
+		w.refuse("deleted", "the box doesn't answer")
+		for _, th := range []*thread{idle, busy} {
+			must(call(w.ctx, w.api.Delete, &botcorev1.DeleteRequest{ThreadId: th.id}))(t)
+		}
+		w.awaitNote(idle, "deleted", 2)
+		w.awaitNote(busy, "deleted", 1)
+		pending := func(th *thread) bool {
+			return d.query(w.ctx, "count(*) FROM deletions", "thread_id", th.id, "")[0][0] != "0"
+		}
+		if !pending(idle) {
+			t.Error("the clean-up failed, and nothing waits for another try")
+		}
+		w.refuse("deleted", "")
+		w.until("the clean-ups to be confirmed", func() bool { return !pending(idle) && !pending(busy) })
+		if n := w.awaitNote(busy, "stopped", 1); n.Code != "lease_lost" {
+			t.Errorf("the running turn was stopped with %q, want lease_lost", n.Code)
+		}
+		if got := w.whats(idle); !strings.HasPrefix(got, "open close deleted deleted") {
+			t.Errorf("the calls were %q, want no pause, and the instance closed first", got)
+		}
+		for _, n := range w.noted(idle, "deleted") {
+			wantRefs(t, "deleted", n.refs(w), map[string]string{"box": "b-1"})
+			if fmt.Sprint(n.Scope) != "[acme eng]" {
+				t.Errorf("the clean-up got the scope %v", n.Scope)
+			}
+		}
+	})
+}

@@ -1,0 +1,588 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": {
+                  "a": "a",
+                  "kids": [
+                    {
+                      "result": {
+                        "b": "b"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "error": "failed"
+              },
+              {
+                "result": null
+              },
+              {
+                "result": {
+                  "c": "c"
+                }
+              },
+              {
+                "error": "cancelled"
+              }
+            ],
+            "two": [
+              {
+                "error": "failed"
+              },
+              {
+                "result": {
+                  "a": "a",
+                  "kids": [
+                    {
+                      "result": {
+                        "b": "b"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "bad",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/bad>"
+              }
+            },
+            {
+              "key": "bot",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/bot>"
+              }
+            },
+            {
+              "key": "empty",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/empty>"
+              }
+            },
+            {
+              "key": "good",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/good>"
+              }
+            },
+            {
+              "key": "join <root/bad> <root/good>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "error": "no luck",
+                  "status": "failed",
+                  "thread_id": "<root/bad>"
+                },
+                {
+                  "result": {
+                    "a": "a",
+                    "kids": [
+                      {
+                        "result": {
+                          "b": "b"
+                        }
+                      }
+                    ]
+                  },
+                  "status": "done",
+                  "thread_id": "<root/good>"
+                }
+              ]
+            },
+            {
+              "key": "join <root/good> <root/bad> <root/empty> <root/bot> <root/stopped>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "a": "a",
+                    "kids": [
+                      {
+                        "result": {
+                          "b": "b"
+                        }
+                      }
+                    ]
+                  },
+                  "status": "done",
+                  "thread_id": "<root/good>"
+                },
+                {
+                  "error": "no luck",
+                  "status": "failed",
+                  "thread_id": "<root/bad>"
+                },
+                {
+                  "status": "done",
+                  "thread_id": "<root/empty>"
+                },
+                {
+                  "result": {
+                    "c": "c"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/bot>"
+                },
+                {
+                  "status": "cancelled",
+                  "thread_id": "<root/stopped>"
+                }
+              ]
+            },
+            {
+              "key": "stopped",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/stopped>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "good",
+          "data": {
+            "key": "good",
+            "thread_id": "<root/good>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "bad",
+          "data": {
+            "key": "bad",
+            "thread_id": "<root/bad>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "empty",
+          "data": {
+            "key": "empty",
+            "thread_id": "<root/empty>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "bot",
+          "data": {
+            "key": "bot",
+            "thread_id": "<root/bot>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "stopped",
+          "data": {
+            "key": "stopped",
+            "thread_id": "<root/stopped>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/bad> <root/good>",
+          "data": {
+            "results": [
+              {
+                "error": "no luck",
+                "status": "failed",
+                "thread_id": "<root/bad>"
+              },
+              {
+                "result": {
+                  "a": "a",
+                  "kids": [
+                    {
+                      "result": {
+                        "b": "b"
+                      }
+                    }
+                  ]
+                },
+                "status": "done",
+                "thread_id": "<root/good>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/good> <root/bad> <root/empty> <root/bot> <root/stopped>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "a": "a",
+                  "kids": [
+                    {
+                      "result": {
+                        "b": "b"
+                      }
+                    }
+                  ]
+                },
+                "status": "done",
+                "thread_id": "<root/good>"
+              },
+              {
+                "error": "no luck",
+                "status": "failed",
+                "thread_id": "<root/bad>"
+              },
+              {
+                "status": "done",
+                "thread_id": "<root/empty>"
+              },
+              {
+                "result": {
+                  "c": "c"
+                },
+                "status": "done",
+                "thread_id": "<root/bot>"
+              },
+              {
+                "status": "cancelled",
+                "thread_id": "<root/stopped>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": {
+                    "a": "a",
+                    "kids": [
+                      {
+                        "result": {
+                          "b": "b"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "error": "failed"
+                },
+                {
+                  "result": null
+                },
+                {
+                  "result": {
+                    "c": "c"
+                  }
+                },
+                {
+                  "error": "cancelled"
+                }
+              ],
+              "two": [
+                {
+                  "error": "failed"
+                },
+                {
+                  "result": {
+                    "a": "a",
+                    "kids": [
+                      {
+                        "result": {
+                          "b": "b"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/bad",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "no luck"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "no luck",
+            "status": "failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/bot",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "c": "c"
+          },
+          "steps": [
+            {
+              "key": "c",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "c"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "of the parent"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "c",
+          "data": "c"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "c": "c"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/empty",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/good",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "a": "a",
+            "kids": [
+              {
+                "result": {
+                  "b": "b"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "a",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "a"
+            },
+            {
+              "key": "grandchild",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/good/grandchild>"
+              }
+            },
+            {
+              "key": "join <root/good/grandchild>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "b": "b"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/good/grandchild>"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "a",
+          "data": "a"
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "grandchild",
+          "data": {
+            "key": "grandchild",
+            "thread_id": "<root/good/grandchild>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/good/grandchild>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "b": "b"
+                },
+                "status": "done",
+                "thread_id": "<root/good/grandchild>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "a": "a",
+              "kids": [
+                {
+                  "result": {
+                    "b": "b"
+                  }
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/good/grandchild",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "b": "b"
+          },
+          "steps": [
+            {
+              "key": "b",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "b"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "b",
+          "data": "b"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "b": "b"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/stopped",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "never",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        }
+      ]
+    }
+  ]
+}

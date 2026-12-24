@@ -1,0 +1,228 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "before": "before",
+            "q": {
+              "yes": true
+            },
+            "r": null
+          },
+          "steps": [
+            {
+              "key": "before",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "before"
+            },
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "yes": true
+              }
+            },
+            {
+              "key": "r",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"r\",\"key\":\"r\",\"op\":\"ask\",\"question\":\"Go on?\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "before",
+          "data": "before"
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"r\",\"key\":\"r\",\"op\":\"ask\",\"question\":\"Go on?\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "q",
+          "data": {
+            "answer": {
+              "yes": true
+            },
+            "key": "q"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "r",
+          "data": {
+            "key": "r",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "r",
+          "data": {
+            "key": "r",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"r\",\"key\":\"r\",\"op\":\"ask\",\"question\":\"Go on?\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "r",
+          "data": {
+            "answer": null,
+            "key": "r"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "before": "before",
+              "q": {
+                "yes": true
+              },
+              "r": null
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cancelled",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "error": "cancelled",
+          "steps": [
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "cancelled",
+            "status": "cancelled"
+          }
+        }
+      ]
+    }
+  ]
+}

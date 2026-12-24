@@ -1,0 +1,338 @@
+{
+  "threads": [
+    {
+      "name": "crashed",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "version": "v1",
+          "result": {
+            "before": "before"
+          },
+          "steps": [
+            {
+              "key": "before",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "before"
+            },
+            {
+              "key": "hold",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 2,
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"effect\":\"pure\",\"gate\":\"hold\",\"key\":\"hold\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "before",
+          "data": "before"
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 2,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"before\",\"effect\":\"pure\",\"events\":[{\"data\":\"before\",\"type\":\"worked\"}],\"key\":\"before\",\"op\":\"step\",\"value\":\"before\"},{\"effect\":\"pure\",\"gate\":\"hold\",\"key\":\"hold\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.retried",
+          "step": "hold",
+          "data": {
+            "attempt": 2
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "before": "before"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parked",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "version": "v1",
+          "result": {
+            "after": "after",
+            "q": 1
+          },
+          "steps": [
+            {
+              "key": "after",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "after"
+            },
+            {
+              "key": "q",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"after\",\"effect\":\"pure\",\"events\":[{\"data\":\"after\",\"type\":\"worked\"}],\"key\":\"after\",\"op\":\"step\",\"value\":\"after\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "question": {
+              "text": "Go on?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "q",
+          "data": {
+            "key": "q",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"q\",\"key\":\"q\",\"op\":\"ask\",\"question\":\"Go on?\"},{\"as\":\"after\",\"effect\":\"pure\",\"events\":[{\"data\":\"after\",\"type\":\"worked\"}],\"key\":\"after\",\"op\":\"step\",\"value\":\"after\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "q",
+          "data": {
+            "answer": 1,
+            "key": "q"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "after",
+          "data": "after"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "after": "after",
+              "q": 1
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "other",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "version": "v2",
+          "result": {
+            "on v2": "on v2"
+          },
+          "steps": [
+            {
+              "key": "on v2",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "on v2"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "version": "v2",
+          "result": {
+            "on v2": "on v2"
+          },
+          "steps": [
+            {
+              "key": "on v2",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "on v2"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "version": "v2",
+          "result": {
+            "on v2": "on v2"
+          },
+          "steps": [
+            {
+              "key": "on v2",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "on v2"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"on v2\",\"effect\":\"pure\",\"events\":[{\"data\":\"on v2\",\"type\":\"worked\"}],\"key\":\"on v2\",\"op\":\"step\",\"value\":\"on v2\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "on v2",
+          "data": "on v2"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "on v2": "on v2"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"on v2\",\"effect\":\"pure\",\"events\":[{\"data\":\"on v2\",\"type\":\"worked\"}],\"key\":\"on v2\",\"op\":\"step\",\"value\":\"on v2\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "on v2",
+          "data": "on v2"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "on v2": "on v2"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"on v2\",\"effect\":\"pure\",\"events\":[{\"data\":\"on v2\",\"type\":\"worked\"}],\"key\":\"on v2\",\"op\":\"step\",\"value\":\"on v2\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "worked",
+          "step": "on v2",
+          "data": "on v2"
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "on v2": "on v2"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -342,6 +342,11 @@ func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (jso
 		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
 	}
 	if err := t.commit(s, wire.Result{Value: value}); err != nil {
+		if e == Once && errors.Is(err, core.ErrInvalid) {
+			// botcore said no, so asking again won't help. A rerun has to
+			// hear that the work was done, not that nobody knows.
+			return nil, t.storeFailure(s, fmt.Errorf("the work was done, but what came of it can't be stored: %w", err))
+		}
 		return nil, fmt.Errorf("storing the result of step %q: %w", key, err)
 	}
 	if flushed != nil {
@@ -378,10 +383,17 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 	if ferr := s.flush(t.hold.owned, true); ferr != nil {
 		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
 	}
-	if cerr := t.commit(s, wire.Result{Failed: true, Error: err.Error()}); cerr != nil {
+	return t.storeFailure(s, err)
+}
+
+// storeFailure stores that a Once step failed, so that every rerun gets the
+// same error, and returns that error.
+func (t *turn) storeFailure(s *Step, err error) error {
+	message := wire.ErrorText(err.Error()) // as every rerun gets it
+	if cerr := t.commit(s, wire.Result{Failed: true, Error: message}); cerr != nil {
 		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
 	}
-	return &StepError{Key: s.key, Message: err.Error()}
+	return &StepError{Key: s.key, Message: message}
 }
 
 // commit stores a finished step. The events, refs and jobs of a failed one

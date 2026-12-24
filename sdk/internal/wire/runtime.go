@@ -408,7 +408,7 @@ func (h *Held) CommitStep(ctx context.Context, c Commit) error {
 	}
 	if c.Result.Failed {
 		req.Result = &botcorev1.StepResult{Result: &botcorev1.StepResult_Error{
-			Error: &botcorev1.StepError{Message: valid(c.Result.Error)},
+			Error: &botcorev1.StepError{Message: ErrorText(c.Result.Error)},
 		}}
 	} else {
 		req.Result = &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: c.Result.Value}}
@@ -466,7 +466,7 @@ type End struct {
 func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 	res, err := repeat(ctx, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
-		Result: e.Result, Error: valid(e.Error), Outbox: outbox(e.Outbox),
+		Result: e.Result, Error: ErrorText(e.Error), Outbox: outbox(e.Outbox),
 	})
 	if err != nil {
 		return nil, err

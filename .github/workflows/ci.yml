@@ -25,6 +25,13 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make tools
       - run: make lint
       - run: make breaking
@@ -42,17 +49,24 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make tools
       - run: make generate
       - name: Check that the generated code is committed
         run: |
           # Without this, git diff would not show files that are new.
-          git add --intent-to-add proto
-          git diff --exit-code -- proto
+          git add --intent-to-add proto ts/src/gen
+          git diff --exit-code -- proto ts/src/gen
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -73,27 +87,43 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make build
-      # Every test but the failure tests, which have their own job. The store
-      # suite runs on Postgres and on SQLite here, the other tests on Postgres.
+      # Every test but the failure tests and the conformance suite, which have
+      # their own jobs. The store suite runs on Postgres and on SQLite here, the
+      # other tests on Postgres.
       - run: make test-db GOTESTFLAGS=-race
 
-  # Everything again on SQLite, the failure tests included.
+  # Everything again on SQLite, the failure tests included. The conformance job
+  # has the suite on both.
   sqlite:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make test
       - run: make test-failure-sqlite
 
   failure:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -115,3 +145,37 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
       - run: make test-failure
+
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: botcore_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d botcore_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BOTCORE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/botcore_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
+      # Every SDK in conformance/sdks.json, and every pair of them.
+      - run: make conformance
+      - run: make conformance-sqlite

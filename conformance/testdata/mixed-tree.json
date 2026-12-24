@@ -1,0 +1,354 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": {
+                  "b": "b",
+                  "kids": [
+                    {
+                      "result": {
+                        "list": [
+                          1.5,
+                          1e21
+                        ],
+                        "n": 12345678901234567000,
+                        "none": null,
+                        "s": "é <&> \u2028"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "error": "failed"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "bad",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/bad>"
+              }
+            },
+            {
+              "key": "good",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/good>"
+              }
+            },
+            {
+              "key": "join <root/good> <root/bad>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "b": "b",
+                    "kids": [
+                      {
+                        "result": {
+                          "list": [
+                            1.5,
+                            1e21
+                          ],
+                          "n": 12345678901234567000,
+                          "none": null,
+                          "s": "é <&> \u2028"
+                        }
+                      }
+                    ]
+                  },
+                  "status": "done",
+                  "thread_id": "<root/good>"
+                },
+                {
+                  "error": "no luck",
+                  "status": "failed",
+                  "thread_id": "<root/bad>"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "good",
+          "data": {
+            "key": "good",
+            "thread_id": "<root/good>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "bad",
+          "data": {
+            "key": "bad",
+            "thread_id": "<root/bad>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/good> <root/bad>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "b": "b",
+                  "kids": [
+                    {
+                      "result": {
+                        "list": [
+                          1.5,
+                          1e21
+                        ],
+                        "n": 12345678901234567000,
+                        "none": null,
+                        "s": "é <&> \u2028"
+                      }
+                    }
+                  ]
+                },
+                "status": "done",
+                "thread_id": "<root/good>"
+              },
+              {
+                "error": "no luck",
+                "status": "failed",
+                "thread_id": "<root/bad>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": {
+                    "b": "b",
+                    "kids": [
+                      {
+                        "result": {
+                          "list": [
+                            1.5,
+                            1e21
+                          ],
+                          "n": 12345678901234567000,
+                          "none": null,
+                          "s": "é <&> \u2028"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "error": "failed"
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/bad",
+      "runtime": "other",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "no luck"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "no luck",
+            "status": "failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/good",
+      "runtime": "other",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "b": "b",
+            "kids": [
+              {
+                "result": {
+                  "list": [
+                    1.5,
+                    1e21
+                  ],
+                  "n": 12345678901234567000,
+                  "none": null,
+                  "s": "é <&> \u2028"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "b",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "b"
+            },
+            {
+              "key": "back",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/good/back>"
+              }
+            },
+            {
+              "key": "join <root/good/back>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "list": [
+                      1.5,
+                      1e21
+                    ],
+                    "n": 12345678901234567000,
+                    "none": null,
+                    "s": "é <&> \u2028"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/good/back>"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "b",
+          "data": "b"
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "back",
+          "data": {
+            "key": "back",
+            "thread_id": "<root/good/back>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/good/back>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "list": [
+                    1.5,
+                    1e21
+                  ],
+                  "n": 12345678901234567000,
+                  "none": null,
+                  "s": "é <&> \u2028"
+                },
+                "status": "done",
+                "thread_id": "<root/good/back>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "b": "b",
+              "kids": [
+                {
+                  "result": {
+                    "list": [
+                      1.5,
+                      1e21
+                    ],
+                    "n": 12345678901234567000,
+                    "none": null,
+                    "s": "é <&> \u2028"
+                  }
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/good/back",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "list": [
+              1.5,
+              1e21
+            ],
+            "n": 12345678901234567000,
+            "none": null,
+            "s": "é <&> \u2028"
+          }
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "list": [
+                1.5,
+                1e21
+              ],
+              "n": 12345678901234567000,
+              "none": null,
+              "s": "é <&> \u2028"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}
