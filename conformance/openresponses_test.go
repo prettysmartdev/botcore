@@ -288,6 +288,9 @@ func TestConformanceOpenResponsesEndpoint(t *testing.T) {
 		"whole": answer(200, "application/json; charset=utf-8", `{"id":"r-2","model":"scripted","status":"completed","usage":null,"output":[
 			{"type":"message","id":"m-2","role":"assistant","content":[{"type":"output_text","text":"one"},{"type":"output_text","text":" é"}]},
 			{"type":"message","id":"m-3","role":"assistant","content":[{"type":"output_text","text":"two"}]}]}`),
+		// botcore can't store a zero character.
+		"zero":     answer(200, "application/json", `{"id":"r-3","status":"completed","output":[{"type":"message","id":"m-4","role":"assistant","content":[{"type":"output_text","text":"a\u0000b"}]}]}`),
+		"zero pay": {calls: []modelCall{{"pay-0", "pay", `{"order":"a\u0000b"}`}}},
 	}
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
@@ -300,7 +303,7 @@ func TestConformanceOpenResponsesEndpoint(t *testing.T) {
 		}
 		w.start(s, "a", options{runtimes: []runtimeSpec{agent(true)}})
 		th := w.thread("root", "agent")
-		for _, name := range []string{"busy", "proxy", "text", "empty", "failed", "no reason", "incomplete", "error", "cut off", "done early", "no item"} {
+		for _, name := range []string{"busy", "proxy", "text", "empty", "failed", "no reason", "incomplete", "error", "cut off", "done early", "no item", "zero", "zero pay"} {
 			th.end(th.submit(name), "failed")
 		}
 		for _, name := range []string{"extended", "whole", "and then?"} {

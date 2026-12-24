@@ -225,6 +225,58 @@
           ]
         },
         {
+          "status": "failed",
+          "error": "storing the result of step \"model/0\": invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "arguments": "{\"order\":\"a\\u0000b\"}",
+                    "call_id": "pay-0",
+                    "id": "fc_20ab166336b3_0",
+                    "name": "pay",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
           "status": "done",
           "result": "I won't.",
           "steps": [
@@ -320,7 +372,7 @@
         },
         {
           "status": "done",
-          "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+          "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
           "steps": [
             {
               "key": "model/0",
@@ -334,11 +386,11 @@
                     "content": [
                       {
                         "annotations": [],
-                        "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+                        "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
                         "type": "output_text"
                       }
                     ],
-                    "id": "msg_0fef2fffa655",
+                    "id": "msg_46fa38bc86e3",
                     "role": "assistant",
                     "status": "completed",
                     "type": "message"
@@ -596,13 +648,97 @@
             "input": [
               {
                 "role": "user",
-                "text": "extended"
+                "text": "zero"
               }
             ]
           }
         },
         {
           "turn": 12,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the result of step \"model/0\": invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "zero pay"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 13,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "arguments": "{\"order\":\"a\\u0000b\"}",
+                "call_id": "pay-0",
+                "id": "fc_20ab166336b3_0",
+                "name": "pay",
+                "status": "completed",
+                "type": "function_call"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 13,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "pay-0",
+          "data": {
+            "arguments": "{\"order\":\"a\\u0000b\"}",
+            "call_id": "pay-0",
+            "name": "pay"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_20ab166336b3",
+            "usage": {
+              "input_tokens": 13,
+              "output_tokens": 1,
+              "total_tokens": 14
+            }
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.ended",
+          "data": {
+            "error": "invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 14,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "extended"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 14,
           "type": "x.acme:trace",
           "step": "model/0",
           "data": {
@@ -616,7 +752,7 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "openresponses.items",
           "step": "model/0",
           "data": {
@@ -645,7 +781,7 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "x.acme:note",
           "step": "model/0",
           "id": "n-1",
@@ -659,7 +795,7 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "message",
           "step": "model/0",
           "id": "m-1",
@@ -670,7 +806,7 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "usage",
           "step": "model/0",
           "data": {
@@ -683,7 +819,7 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "turn.ended",
           "data": {
             "result": "I won't.",
@@ -691,7 +827,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -704,7 +840,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "openresponses.items",
           "step": "model/0",
           "data": {
@@ -739,7 +875,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "message",
           "step": "model/0",
           "id": "m-2",
@@ -749,7 +885,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "message",
           "step": "model/0",
           "id": "m-3",
@@ -759,7 +895,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "turn.ended",
           "data": {
             "result": "one é\n\ntwo",
@@ -767,7 +903,7 @@
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -780,16 +916,16 @@
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "step.text",
           "step": "model/0",
           "data": {
             "offset": 0,
-            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
+            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "openresponses.items",
           "step": "model/0",
           "data": {
@@ -798,11 +934,11 @@
                 "content": [
                   {
                     "annotations": [],
-                    "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+                    "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
                     "type": "output_text"
                   }
                 ],
-                "id": "msg_0fef2fffa655",
+                "id": "msg_46fa38bc86e3",
                 "role": "assistant",
                 "status": "completed",
                 "type": "message"
@@ -811,34 +947,34 @@
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "message",
           "step": "model/0",
-          "id": "msg_0fef2fffa655",
+          "id": "msg_46fa38bc86e3",
           "data": {
             "role": "assistant",
-            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
+            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "usage",
           "step": "model/0",
           "data": {
             "model": "scripted",
-            "response_id": "resp_0fef2fffa655",
+            "response_id": "resp_46fa38bc86e3",
             "usage": {
-              "input_tokens": 18,
+              "input_tokens": 22,
               "output_tokens": 1,
-              "total_tokens": 19
+              "total_tokens": 23
             }
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "turn.ended",
           "data": {
-            "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+            "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: zero | user: zero pay | function_call | output: The turn ended before this call had a result. The tool may or may not have run. | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
             "status": "done"
           }
         }
