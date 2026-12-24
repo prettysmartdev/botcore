@@ -14,8 +14,75 @@ Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
 - `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases.
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
-- Tests use scripted model endpoints and a small test agent for ACP. They need no API keys.
+- Tests use scripted model endpoints and a small test agent for ACP. They need no API keys. `make test-real` is the exception, see below.
 - Test storage behaviour against real databases, not mocks.
+
+## Against real agents and endpoints:
+
+`make test-real` runs the ACP and Open Responses runtimes against real programs, with the runner of each SDK. It is not in `make test-all` or in CI. What the variables don't name is skipped:
+
+| Variable | Names |
+|---|---|
+| `BOTCORE_OPENRESPONSES_REAL`, `_MODEL`, `_KEY` | The endpoint without `/responses`, the model, and the key if it needs one |
+| `BOTCORE_ACP_REAL` | The agents, as `name=command`. The top of [`acp_real_test.go`](../../example/acp_real_test.go) has the rest. |
+
+With a model on your own machine, no key is needed. For the endpoint, [Ollama](https://ollama.com) and a small model that calls tools well:
+
+```sh
+ollama pull granite4:micro-h   # the test used the same model from Docker Hub, ai/granite-4.0-h-micro
+export BOTCORE_OPENRESPONSES_REAL=http://127.0.0.1:11434/v1 BOTCORE_OPENRESPONSES_REAL_MODEL=granite4:micro-h
+make test-real
+```
+
+For ACP, OpenCode (`npm install --prefix ~/acp-agents opencode-ai`) with the same model, and these settings in a file:
+
+```json
+{
+  "model": "ollama/granite4:micro-h", "small_model": "ollama/granite4:micro-h",
+  "enabled_providers": ["ollama"], "autoupdate": false, "share": "disabled",
+  "provider": { "ollama": {
+    "npm": "@ai-sdk/openai-compatible",
+    "options": { "baseURL": "http://127.0.0.1:11434/v1", "timeout": false },
+    "models": { "granite4:micro-h": { "tool_call": true, "limit": { "context": 10240, "output": 2048 } } }
+  } },
+  "agent": {
+    "title": { "disable": true },
+    "build": {
+      "prompt": "You write files. Every message you send must contain a write call for the next file that is missing. Add your comment on the last file as text in the same message. Send a message without a tool call only when all the files the user asked for exist, or when the user asks you a question. To list the files, call read with the working directory.",
+      "temperature": 0, "steps": 14, "permission": { "edit": "ask" },
+      "tools": { "bash": false, "glob": false, "grep": false, "task": false, "todowrite": false, "webfetch": false, "websearch": false, "skill": false, "question": false }
+    }
+  }
+}
+```
+
+```sh
+export OPENCODE_CONFIG=~/opencode-test.json BOTCORE_ACP_REAL="opencode=$HOME/acp-agents/node_modules/.bin/opencode acp"
+make test-real
+```
+
+- Give Ollama a context of at least 10,000 tokens (`OLLAMA_CONTEXT_LENGTH`).
+- With Granite 4, limit what its `llama-server` keeps: `LLAMA_ARG_CACHE_RAM=256 LLAMA_ARG_CTX_CHECKPOINTS=3`. It grew to 11 GB without that.
+- The runner's lease is 10 seconds, so on a machine that stalls for longer the turn fails with "lost its runner", which says nothing about the agent.
+- A small model often fails by itself: it ends the second turn after one file, or doesn't look before it answers. The report and the log show which it was.
+
+What was run, in December 2026:
+
+| What | With | Result |
+|---|---|---|
+| Open Responses, Go and TypeScript, on the stand-in for botcore | Ollama 0.40.25, Granite 4.0 H Micro (3B, Q4_K_M) | All 6 cases pass in both: a conversation carried on by another runner, a tool, an approval given and refused, a lost runner, a cancel, an error |
+| The same, Go only | Ollama 0.40.25, Qwen3 1.7B (Q4_K_M), which reasons | 5 of 6. In the tool case the model said that the tool had not named the city, which it had. |
+| ACP stop test, Go and TypeScript runner, on a real botcore, with SQLite and with Postgres, files lost | OpenCode 1.19.6, Granite as above | Pass: resume and load fail, the new session gets the transcript, and the code word comes back |
+| The same, files kept | The same | Pass: OpenCode's own resume, and the story is continued |
+| ACP cancel, Go and TypeScript runner | The same | Pass, on SQLite: the turn ends within half a second, and the same session goes on |
+| ACP stop test, Go runner, on a real botcore with Postgres | claude-agent-acp 0.119.2, Claude Haiku, in an earlier change | Pass, files lost and kept |
+
+The model ran at temperature 0 on two CPU threads. Earlier OpenCode runs failed for the last two reasons in the list above, and settled the settings that are shown here.
+
+What that doesn't show:
+
+- Another Open Responses provider. Ollama puts readable text where others put encrypted reasoning, and has no hosted tools, so neither those nor items of its own (`x.*`) were seen.
+- Whether OpenCode's work after a loss is good enough. With this small model it wasn't: it named files that were gone, and went on in the first host's directory, whose path is in the transcript, although it was told the new one. In some runs it wrote no file in the last turn.
 
 Version control:
 - Work on a branch and merge through a pull request with passing checks.

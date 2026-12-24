@@ -63,7 +63,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -128,6 +128,15 @@ layers:
 	@node ts/scripts/layers.mjs
 
 ## Tests
+
+# The runtimes against real agents and a real model endpoint, with the runner of
+# each SDK. Variables say which; without them, everything skips. See
+# aspec/devops/localdev.md.
+test-real: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
+	cd sdk && go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
+	cd ts && npm run --silent build && node --test --test-reporter=spec dist/openresponses/real.test.js
+	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=go go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=ts go test . -run TestACPRealAgents -count=1 -v -timeout 60m
 
 # Everything except the failure tests and the conformance suite, on SQLite. The
 # tests of ts/ that need a botcore are in test-db.

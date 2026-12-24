@@ -87,10 +87,7 @@ func Test(t *testing.T, bench func(t *testing.T) Bench) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := Options{Keep: os.Getenv(EnvKeep) != ""}
-	if v := os.Getenv(EnvFiles); v != "" {
-		o.Files = strings.Split(v, ",")
-	}
+	o := Options{Keep: os.Getenv(EnvKeep) != "", Files: Files()}
 	for _, a := range agents {
 		t.Run(a.Name, func(t *testing.T) {
 			r, err := Check(t.Context(), a, bench(t), t.TempDir(), o)
@@ -107,6 +104,14 @@ func Test(t *testing.T, bench func(t *testing.T) Bench) {
 			}
 		})
 	}
+}
+
+// Files returns what EnvFiles names.
+func Files() []string {
+	if v := os.Getenv(EnvFiles); v != "" {
+		return strings.Split(v, ",")
+	}
+	return nil
 }
 
 // Bench is a thread on a botcore, or on something that stands in for one, and
@@ -224,7 +229,8 @@ type Host struct {
 	PID string
 }
 
-func newHost(a Agent, dir string, files []string) (h Host, err error) {
+// NewHost makes the directories of a host in dir. files are as in Options.
+func NewHost(a Agent, dir string, files []string) (h Host, err error) {
 	h = Host{Agent: a, Root: filepath.Join(dir, "workspaces"), Home: filepath.Join(dir, "home"), PID: filepath.Join(dir, "agent.pid")}
 	if err := errors.Join(os.MkdirAll(h.Root, 0o700), os.MkdirAll(h.Home, 0o700)); err != nil {
 		return h, err
@@ -319,7 +325,7 @@ type check struct {
 
 func (c *check) run(ctx context.Context) error {
 	p := c.Prompts(c.r.Fact)
-	one, err := newHost(c.r.Agent, filepath.Join(c.dir, "host-1"), c.Files)
+	one, err := NewHost(c.r.Agent, filepath.Join(c.dir, "host-1"), c.Files)
 	if err != nil {
 		return err
 	}
@@ -359,7 +365,7 @@ func (c *check) run(ctx context.Context) error {
 		if err := os.RemoveAll(filepath.Join(c.dir, "host-1")); err != nil {
 			return err
 		}
-		if two, err = newHost(c.r.Agent, filepath.Join(c.dir, "host-2"), c.Files); err != nil {
+		if two, err = NewHost(c.r.Agent, filepath.Join(c.dir, "host-2"), c.Files); err != nil {
 			return err
 		}
 	}

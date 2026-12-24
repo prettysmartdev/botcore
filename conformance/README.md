@@ -257,4 +257,4 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 
 - What a bridge does with a job. botcore as a program has no bridges yet, so the outbox is where a job stays.
 - A runner on the previous protocol version. The current version is 2 and botcore refuses version 1, so there is no such runner. The suite checks the refusal instead.
-- Real model providers and real ACP agents.
+- Real model providers and real ACP agents. `make test-real` has those, see [`localdev.md`](../aspec/devops/localdev.md).
