@@ -2,22 +2,16 @@ package turn_test
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
@@ -34,11 +28,11 @@ var full = &turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true, S
 // bare is one with none.
 var bare = &turn.Runtime{Version: "v1"}
 
-// rig is a turn engine on a Postgres schema of its own.
+// rig is a turn engine on a database of its own.
 type rig struct {
 	*testing.T
 	ctx   context.Context
-	pool  *pgxpool.Pool
+	db    *dbtest.DB
 	st    store.Store
 	turns *turn.Turns
 }
@@ -51,45 +45,15 @@ func newRig(t *testing.T) *rig {
 func newRigWith(t *testing.T, limits model.TreeLimits) *rig {
 	t.Helper()
 	t.Parallel()
-	url := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if url == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
-	}
-	cfg, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "test_" + strings.ToLower(rand.Text())
-	cfg.ConnConfig.RuntimeParams["search_path"] = name
-	cfg.MaxConns = 4
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(context.Background(), `CREATE SCHEMA `+name); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(context.Background(), `DROP SCHEMA `+name+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-	})
+	db := dbtest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	if err := schema.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	st := postgres.New(pool)
-	turns, err := turn.New(st, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: limits, WaitRetry: waitRetry,
+	turns, err := turn.New(db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: limits, WaitRetry: waitRetry,
 		HoldLimit: holdLimit})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rig{T: t, ctx: ctx, pool: pool, st: st, turns: turns}
+	return &rig{T: t, ctx: ctx, db: db, st: db.Store, turns: turns}
 }
 
 func (r *rig) ok(err error) {
@@ -113,7 +77,7 @@ func (r *rig) equal(got, want any) {
 	}
 }
 
-// sameJSON compares by meaning, because Postgres reformats JSON.
+// sameJSON compares by meaning, because a store may reformat JSON.
 func (r *rig) sameJSON(got json.RawMessage, want string) {
 	r.Helper()
 	var g, w any
@@ -253,7 +217,7 @@ func (r *rig) spawned(out turn.Outcome) string {
 func (r *rig) finish(thread string, status model.TurnStatus, result, errMsg string) {
 	r.Helper()
 	l, id := r.start(thread, "child-runner")
-	next, err := r.turns.End(r.ctx, l, id, status, json.RawMessage(result), errMsg)
+	next, err := r.turns.End(r.ctx, l, id, status, json.RawMessage(result), errMsg, nil)
 	r.ok(err)
 	if next != nil {
 		r.Fatalf("the child has another turn: %+v", next)
@@ -287,8 +251,8 @@ type threadState struct{ Owned, Idle, Ready, Settle bool }
 func (r *rig) state(thread string) threadState {
 	r.Helper()
 	var s threadState
-	r.ok(r.pool.QueryRow(r.ctx, `SELECT owner IS NOT NULL, idle, coalesce(ready_at <= clock_timestamp(), false), settle
-		FROM threads WHERE id = $1`, thread).Scan(&s.Owned, &s.Idle, &s.Ready, &s.Settle))
+	r.db.Row(r, []any{&s.Owned, &s.Idle, &s.Ready, &s.Settle}, `SELECT owner IS NOT NULL, idle, ready_at IS NOT NULL, settle
+		FROM threads WHERE id = $1`, thread)
 	return s
 }
 
@@ -312,7 +276,7 @@ func (r *rig) held(l model.Lease) {
 // end ends a turn, after which the thread must have nothing else to run.
 func (r *rig) end(l model.Lease, turnID string, status model.TurnStatus) {
 	r.Helper()
-	next, err := r.turns.End(r.ctx, l, turnID, status, nil, "")
+	next, err := r.turns.End(r.ctx, l, turnID, status, nil, "", nil)
 	r.ok(err)
 	if next != nil {
 		r.Fatalf("the thread has another turn: %+v", next)
@@ -330,10 +294,8 @@ func (r *rig) idle(rt *turn.Runtime) (l model.Lease, last string) {
 // expire lets a thread's lease run out.
 func (r *rig) expire(thread string) {
 	r.Helper()
-	tag, err := r.pool.Exec(r.ctx, `UPDATE threads SET lease_until = clock_timestamp() - interval '1 second'
-		WHERE id = $1 AND owner IS NOT NULL`, thread)
-	r.ok(err)
-	r.equal(tag.RowsAffected(), int64(1))
+	r.equal(r.db.Exec(r, `UPDATE threads SET lease_until = $2 WHERE id = $1 AND owner IS NOT NULL`,
+		thread, r.db.Time(time.Now().Add(-time.Hour))), int64(1))
 }
 
 func (r *rig) next(l model.Lease, last string, rt *turn.Runtime) *turn.Assignment {
@@ -356,8 +318,8 @@ var cancelled = turnState{Status: model.TurnCancelled, Error: "cancelled", Cance
 func (r *rig) turnState(id string) turnState {
 	r.Helper()
 	var s turnState
-	r.ok(r.pool.QueryRow(r.ctx, `SELECT status, attempts, error, cancel_requested FROM turns WHERE id = $1`, id).
-		Scan(&s.Status, &s.Attempts, &s.Error, &s.Cancel))
+	r.db.Row(r, []any{&s.Status, &s.Attempts, &s.Error, &s.Cancel},
+		`SELECT status, attempts, error, cancel_requested FROM turns WHERE id = $1`, id)
 	return s
 }
 
@@ -365,6 +327,6 @@ func (r *rig) turnState(id string) turnState {
 func (r *rig) count(sql string, args ...any) int {
 	r.Helper()
 	var n int
-	r.ok(r.pool.QueryRow(r.ctx, sql, args...).Scan(&n))
+	r.db.Row(r, []any{&n}, sql, args...)
 	return n
 }

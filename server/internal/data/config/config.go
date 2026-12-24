@@ -29,7 +29,13 @@ type Config struct {
 	AskHoldLimit time.Duration
 	// DeletionRedelivery is how long a runner has to confirm a deletion.
 	DeletionRedelivery time.Duration
+	// OutboxRedelivery is how long an instance has the jobs it took to send.
+	OutboxRedelivery time.Duration
 }
+
+// DefaultMaxQueued is the default of MaxQueued. A program that submits in its
+// own transaction uses it without the other settings.
+const DefaultMaxQueued = 100
 
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
@@ -46,7 +52,7 @@ type Setting struct {
 func Settings() []Setting {
 	return []Setting{
 		{Name: "database-url", Env: "BOTCORE_DATABASE_URL", Secret: true,
-			Help: "Postgres URL",
+			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",
@@ -66,7 +72,7 @@ func Settings() []Setting {
 		{Name: "max-attempts", Env: "BOTCORE_MAX_ATTEMPTS", Default: "5",
 			Help: "how many runners may be lost on one turn before it is failed",
 			set:  positive(func(c *Config) *int { return &c.MaxAttempts })},
-		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: "100",
+		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: strconv.Itoa(DefaultMaxQueued),
 			Help: "how many unfinished turns one thread may hold",
 			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
 		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),
@@ -84,6 +90,9 @@ func Settings() []Setting {
 		{Name: "deletion-redelivery", Env: "BOTCORE_DELETION_REDELIVERY", Default: "1m",
 			Help: "how long a runner has to confirm a deleted thread before another is told",
 			set:  duration(func(c *Config) *time.Duration { return &c.DeletionRedelivery }, time.Second)},
+		{Name: "outbox-redelivery", Env: "BOTCORE_OUTBOX_REDELIVERY", Default: "1m",
+			Help: "how long an instance keeps a job for a bridge before another may send it; a send may take a quarter",
+			set:  duration(func(c *Config) *time.Duration { return &c.OutboxRedelivery }, time.Second)},
 	}
 }
 

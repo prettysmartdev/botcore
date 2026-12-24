@@ -46,12 +46,15 @@ type Turn interface {
   Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
   Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error)
   Steer(ctx context.Context, key string) ([]core.Message, error)
+  SetResult(v any)                    // for a parent's Join; stored if the turn ends well
+  Send(queue, kind string, data any) // a job for the app; stored if the turn ends well
 }
 ```
 
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
+- `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
 - The TypeScript and Rust SDKs offer the same contract in their own style.
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -266,6 +267,29 @@ func TestQuestions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestJobs(t *testing.T) {
+	th := runtimetest.Start(t, runtime.Custom("agent", all, func(ctx context.Context, tn runtime.Turn) error {
+		tn.Send("mail", "bye", "all done")
+		_, err := tn.Step(ctx, "s", runtime.Pure, func(_ context.Context, s *runtime.Step) (any, error) {
+			s.Send(tn.Input()[0].Text, "", 1)
+			return nil, nil
+		})
+		return err
+	}), runtimetest.Config{})
+	turn := th.Submit("log")
+	wantDone(t, th.Wait(turn))
+	if end := th.Wait(th.Submit("")); end.Status != runtimetest.Failed || !strings.Contains(end.Error, "queue") {
+		t.Errorf("a job without a queue: %+v", end)
+	}
+	want := []runtimetest.Job{
+		{Turn: turn, Step: "s", Queue: "log", Data: json.RawMessage("1")},
+		{Turn: turn, Queue: "mail", Kind: "bye", Data: json.RawMessage(`"all done"`)},
+	}
+	if got := th.Jobs(); !reflect.DeepEqual(got, want) {
+		t.Errorf("jobs %+v; want %+v", got, want)
+	}
 }
 
 func TestSteer(t *testing.T) {

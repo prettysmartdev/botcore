@@ -1,142 +1,82 @@
-// Package schema holds botcore's own tables as numbered migrations. It
-// works in whatever Postgres schema the connection's search_path selects,
-// and never touches an app's tables.
+// Package schema holds botcore's own tables as numbered migrations, for each
+// database it supports. It never touches an app's tables.
+//
+// A schema version means the same on every database: what the tables can
+// hold. A change to the tables adds a migration with the next number for
+// each of them.
 package schema
 
 import (
-	"context"
 	"embed"
-	"errors"
 	"fmt"
 	"io/fs"
+	"path"
+	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 2
+const Version = 3
 
-//go:embed migrations/*.sql
-var files embed.FS
+// VersionError says that a database is not at Version. Found is 0 if
+// botcore's tables are not there.
+type VersionError struct{ Found int }
 
-// Beginner is a connection or a pool that can open a transaction.
-type Beginner interface {
-	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("the database has botcore schema version %d, but this build expects version %d", e.Found, Version)
 }
 
-// Querier is a connection, a pool or a transaction that can read.
-type Querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-// Migrate brings the database to Version in one transaction, so a failed
-// migration leaves nothing behind. Several instances may call it at once:
-// one migrates and the others wait and find nothing to do. A database that
-// is newer than Version is an error and is left alone.
-func Migrate(ctx context.Context, conn Beginner) error {
-	all, err := migrations()
-	if err != nil {
-		return err
-	}
-	// Read committed, so that what is read after waiting for the lock is
-	// what the instance before us committed.
-	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var target *string
-		if err := tx.QueryRow(ctx, `SELECT current_schema()::text`).Scan(&target); err != nil {
-			return err
-		}
-		if target == nil {
-			return errors.New("the connection's search_path names no existing schema to create tables in")
-		}
-		// One lock per Postgres schema, so separate installations in one
-		// database don't wait for each other.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('botcore schema ' || $1, 0))`, *target); err != nil {
-			return err
-		}
-		found, err := installed(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if found > Version {
-			return mismatch(found)
-		}
-		if found == 0 {
-			if _, err := tx.Exec(ctx, `CREATE TABLE botcore_schema (
-				version    integer PRIMARY KEY,
-				applied_at timestamptz NOT NULL DEFAULT clock_timestamp())`); err != nil {
-				return err
-			}
-		}
-		for v := found + 1; v <= Version; v++ {
-			if _, err := tx.Exec(ctx, all[v-1]); err != nil {
-				return fmt.Errorf("migration %d: %w", v, err)
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO botcore_schema (version) VALUES ($1)`, v); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("migrate the database schema: %w", err)
-	}
-	return nil
-}
-
-// Check returns an error that names both versions if the database is not
-// at Version. Version 0 means botcore's tables are not there.
-func Check(ctx context.Context, conn Querier) error {
-	found, err := installed(ctx, conn)
+// checkVersion returns a VersionError unless found is Version.
+func checkVersion(found int, err error) error {
 	if err != nil {
 		return fmt.Errorf("read the database schema version: %w", err)
 	}
 	if found != Version {
-		return mismatch(found)
+		return &VersionError{Found: found}
 	}
 	return nil
 }
 
-func mismatch(found int) error {
-	return fmt.Errorf("the database has botcore schema version %d, but this build expects version %d", found, Version)
+//go:embed migrations
+var files embed.FS
+
+// A migration brings a database to a version.
+type migration struct {
+	version int
+	sql     string
 }
 
-// installed returns the version of the database, or 0 for an empty one.
-func installed(ctx context.Context, conn Querier) (int, error) {
-	// A plain read of the catalog, which sees a table that was committed
-	// while the transaction waited for the lock. to_regclass may not.
-	var exists bool
-	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
-		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relname = 'botcore_schema' AND n.nspname = ANY (current_schemas(false)))`).Scan(&exists); err != nil || !exists {
-		return 0, err
+// migrations returns what a database at version found still needs, in
+// order. A database newer than Version is an error.
+//
+// The files of a database are numbered up to Version with none missing. The
+// first has the number of the version that first supported the database, and
+// makes all the tables of that version.
+func migrations(database string, found int) ([]migration, error) {
+	if found > Version {
+		return nil, &VersionError{Found: found}
 	}
-	var v int
-	err := conn.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM botcore_schema`).Scan(&v)
-	return v, err
-}
-
-// migrations returns the SQL of each migration in order. The files must be
-// numbered 0001 to Version with none missing.
-func migrations() ([]string, error) {
-	entries, err := fs.ReadDir(files, "migrations")
+	dir := path.Join("migrations", database)
+	entries, err := fs.ReadDir(files, dir)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) != Version {
-		return nil, fmt.Errorf("this build has %d migrations but schema version %d", len(entries), Version)
-	}
-	var out []string
-	for i, e := range entries {
-		if !strings.HasPrefix(e.Name(), fmt.Sprintf("%04d_", i+1)) {
-			return nil, fmt.Errorf("migration %d is missing: found %s in its place", i+1, e.Name())
+	var out []migration
+	next := Version - len(entries) + 1
+	for _, e := range entries {
+		number, _, _ := strings.Cut(e.Name(), "_")
+		if v, err := strconv.Atoi(number); err != nil || v != next {
+			return nil, fmt.Errorf("migration %d for %s is missing: found %s in its place", next, database, e.Name())
 		}
-		sql, err := fs.ReadFile(files, "migrations/"+e.Name())
+		sql, err := fs.ReadFile(files, path.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, string(sql))
+		if next > found {
+			out = append(out, migration{version: next, sql: string(sql)})
+		}
+		next++
 	}
 	return out, nil
 }

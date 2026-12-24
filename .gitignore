@@ -37,3 +37,8 @@ ts/dist/
 
 # npm packages
 node_modules/
+
+# Built by `go build` in tools/layers
+/tools/layers/layers
+# The database of the README and of `make dev`
+/botcore.db*

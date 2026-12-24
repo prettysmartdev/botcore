@@ -38,6 +38,8 @@ type turn struct {
 	onceBegun map[string]bool
 	result    any
 	hasResult bool
+	jobs      []wire.Job
+	jobErr    error // the first job that couldn't be encoded
 }
 
 func newTurn(conn *wire.Conn, h *hold, info wire.TurnInfo) *turn {
@@ -73,8 +75,13 @@ func (t *turn) conclude(err error) *wire.End {
 			end.Result, err = json.Marshal(t.result)
 		}
 		if err != nil {
-			end.Status, end.Result, end.Error = wire.TurnFailed, nil, "encoding the turn's result: "+err.Error()
+			err = fmt.Errorf("encoding the turn's result: %w", err)
 		}
+		if err = errors.Join(err, t.jobErr); err != nil {
+			end.Status, end.Result, end.Error = wire.TurnFailed, nil, err.Error()
+			break
+		}
+		end.Outbox = t.jobs
 	case errors.Is(cause, core.ErrCancelled):
 		end.Status = wire.TurnCancelled
 	case stopped:
@@ -95,6 +102,19 @@ func (t *turn) SetResult(v any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.result, t.hasResult = v, true
+}
+
+func (t *turn) Send(queue, kind string, data any) {
+	j, err := newJob(queue, kind, data)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err != nil {
+		if t.jobErr == nil {
+			t.jobErr = err
+		}
+		return
+	}
+	t.jobs = append(t.jobs, j)
 }
 
 func (t *turn) History(ctx context.Context, after int64) iter.Seq2[core.Event, error] {
@@ -365,12 +385,12 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 	return &StepError{Key: s.key, Message: message}
 }
 
-// commit stores a finished step. The events and refs of a failed one are left
-// out: they describe work that did not come to its end.
+// commit stores a finished step. The events, refs and jobs of a failed one
+// are left out: they describe work that did not come to its end.
 func (t *turn) commit(s *Step, r wire.Result) error {
 	c := wire.Commit{Turn: t.info.ID, Key: s.key, Result: r}
 	if !r.Failed {
-		c.Events, c.Refs = s.events, s.refs
+		c.Events, c.Refs, c.Outbox = s.events, s.refs, s.jobs
 	}
 	return t.check(t.hold.calls.CommitStep(t.hold.owned, c))
 }

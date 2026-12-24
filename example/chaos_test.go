@@ -22,13 +22,33 @@ import (
 // right after the charge and before its commit. Every turn must finish or
 // fail cleanly, and no order may be charged twice.
 func TestChaosExampleTurn(t *testing.T) {
-	rounds := 30
-	if v, err := strconv.Atoi(os.Getenv("BOTCORE_CHAOS_ROUNDS")); err == nil && v > 0 {
-		rounds = v
-	}
 	e := newEnv(t, envOptions{instances: 2, leaseTTL: 1500 * time.Millisecond, attempts: 40})
 	for i := range 3 {
 		e.startRunner(i, 0.04)
+	}
+	chaos(t, e, 150*time.Millisecond, func() *proc {
+		if rand.IntN(4) == 0 {
+			return e.botcores[rand.IntN(len(e.botcores))]
+		}
+		return e.runners[rand.IntN(len(e.runners))]
+	})
+}
+
+// TestChaosEmbedded is the same with botcore embedded: one process is botcore,
+// the runner and the agent, and all of it dies at once and starts again on the
+// same database. The kills are further apart, as each stops every turn until
+// the leases of the dead runner have run out.
+func TestChaosEmbedded(t *testing.T) {
+	e := newEnv(t, envOptions{embedded: true, leaseTTL: time.Second, attempts: 40, env: crashEnv(0.04)})
+	chaos(t, e, 250*time.Millisecond, func() *proc { return e.botcores[0] })
+}
+
+// chaos runs example turns while it kills a victim every pause to four times
+// that, and checks what became of each.
+func chaos(t *testing.T, e *env, pause time.Duration, victim func() *proc) {
+	rounds := 30
+	if v, err := strconv.Atoi(os.Getenv("BOTCORE_CHAOS_ROUNDS")); err == nil && v > 0 {
+		rounds = v
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rounds)*20*time.Second+2*time.Minute)
 	defer cancel()
@@ -44,13 +64,9 @@ func TestChaosExampleTurn(t *testing.T) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(time.Duration(150+rand.IntN(450)) * time.Millisecond):
+			case <-time.After(pause + rand.N(3*pause)):
 			}
-			if rand.IntN(4) == 0 {
-				e.botcores[rand.IntN(len(e.botcores))].kill()
-			} else {
-				e.runners[rand.IntN(len(e.runners))].kill()
-			}
+			victim().kill()
 			kills.Add(1)
 		}
 	}()

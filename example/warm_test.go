@@ -329,7 +329,7 @@ func TestBots(t *testing.T) {
 	}
 	var child string
 	var version int
-	e.scan(ctx, `SELECT id::text, bot_version FROM threads WHERE parent_id = $1`, []any{string(parent)}, &child, &version)
+	e.scan(ctx, `SELECT CAST(id AS text), bot_version FROM threads WHERE parent_id = $1`, []any{string(parent)}, &child, &version)
 	if version != 4 {
 		t.Errorf("the child has version %d of the bot, want 4", version)
 	}

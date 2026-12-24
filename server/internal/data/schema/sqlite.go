@@ -1,0 +1,77 @@
+package schema
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+)
+
+// MigrateSQLite brings the tables in the file to Version. It works in one
+// transaction, so a failed migration leaves nothing behind. Transactions on
+// db must take the write lock as they begin, as those of the store's
+// connection do: then several instances may call it at once, and one
+// migrates while the others wait and find nothing to do. A database that is
+// newer than Version is an error and is left alone.
+func MigrateSQLite(ctx context.Context, db *sql.DB) error {
+	if err := migrateSQLite(ctx, db); err != nil {
+		return fmt.Errorf("migrate the database schema: %w", err)
+	}
+	return nil
+}
+
+func migrateSQLite(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // after a commit it does nothing
+	found, err := installedSQLite(ctx, tx)
+	if err != nil {
+		return err
+	}
+	todo, err := migrations("sqlite", found)
+	if err != nil {
+		return err
+	}
+	if found == 0 {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE botcore_schema (
+			version    INTEGER PRIMARY KEY,
+			applied_at INTEGER NOT NULL) STRICT`); err != nil {
+			return err
+		}
+	}
+	for _, m := range todo {
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("migration %d: %w", m.version, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO botcore_schema (version, applied_at) VALUES ($1, $2)`,
+			m.version, time.Now().UnixMicro()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SQLiteQuerier is a database or a transaction that can read.
+type SQLiteQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// CheckSQLite returns a VersionError if the database is not at Version.
+func CheckSQLite(ctx context.Context, db SQLiteQuerier) error {
+	return checkVersion(installedSQLite(ctx, db))
+}
+
+// installedSQLite returns the version of the database, or 0 for an empty
+// one.
+func installedSQLite(ctx context.Context, q SQLiteQuerier) (int, error) {
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema
+		WHERE type = 'table' AND name = 'botcore_schema')`).Scan(&exists); err != nil || !exists {
+		return 0, err
+	}
+	var v int
+	err := q.QueryRowContext(ctx, `SELECT coalesce(max(version), 0) FROM botcore_schema`).Scan(&v)
+	return v, err
+}

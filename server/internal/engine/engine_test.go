@@ -4,78 +4,48 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
-	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-func newStore(t *testing.T) store.Store {
-	t.Helper()
-	t.Parallel()
-	url := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if url == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
-	}
-	cfg, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "test_" + strings.ToLower(rand.Text())
-	cfg.ConnConfig.RuntimeParams["search_path"] = name
-	cfg.MaxConns = 8
-	ctx := context.Background()
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+name); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA `+name+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := schema.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	return postgres.New(pool)
-}
-
-// rig is a running engine on a Postgres schema of its own.
+// rig is a running engine on a database of its own.
 type rig struct {
 	*testing.T
 	ctx context.Context
+	db  *dbtest.DB
 	st  store.Store
 	e   *engine.Engine
 }
 
 func newRig(t *testing.T, change func(*engine.Options)) *rig {
 	t.Helper()
-	st := newStore(t)
+	t.Parallel()
+	db := dbtest.Open(t)
+	st := db.Store
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 4,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	if change != nil {
 		change(&o)
+	}
+	if m, ok := modes.Load(t); ok {
+		o.Queue = queuetest.NewThrowaway(t, m.(queuetest.Mode))
+		// A lost wake is found with the sweep, so that can't be far away.
+		o.SweepInterval = min(o.SweepInterval, 20*time.Millisecond)
 	}
 	e, err := engine.New(st, o)
 	if err != nil {
@@ -90,7 +60,7 @@ func newRig(t *testing.T, change func(*engine.Options)) *rig {
 			t.Errorf("Run: %v", err)
 		}
 	})
-	return &rig{T: t, ctx: ctx, st: st, e: e}
+	return &rig{T: t, ctx: ctx, db: db, st: st, e: e}
 }
 
 func (r *rig) ok(err error) {
@@ -126,12 +96,13 @@ type runner struct {
 	work    chan dispatch.Work
 	dropped atomic.Int32
 	broken  atomic.Bool
-	bare    bool // its runtime can do nothing
+	gone    atomic.Bool // its stream has ended, so nothing can be sent
+	bare    bool        // its runtime can do nothing
 	remove  func()
 }
 
 func (rn *runner) Send(_ context.Context, w dispatch.Work) error {
-	if rn.broken.Load() {
+	if rn.broken.Load() || rn.gone.Load() {
 		return errors.New("the stream is broken")
 	}
 	rn.work <- w
@@ -149,9 +120,14 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 	if rn.bare {
 		caps = model.Capabilities{}
 	}
-	rn.remove = r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
+	rn.gone.Store(false)
+	remove := r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
 		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: caps}},
 		Drop:     func() { rn.dropped.Add(1) }})
+	rn.remove = func() {
+		rn.gone.Store(true)
+		remove()
+	}
 }
 
 func (rn *runner) next() dispatch.Work {
@@ -186,7 +162,7 @@ func (rn *runner) idle() {
 // end ends the thread's last turn, after which the runner holds it idle.
 func (rn *runner) end(a *turn.Assignment) {
 	rn.Helper()
-	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "")
+	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
 	rn.ok(err)
 	if next != nil {
 		rn.Fatalf("thread %s had another turn", a.Thread.ID)
@@ -218,6 +194,45 @@ func (r *rig) barrier() {
 	for range 2 {
 		r.submit("barrier")
 		rn.finish(rn.assignment())
+	}
+}
+
+// modes holds the tests that run on a throwaway queue, and how it misbehaves.
+var modes sync.Map // from *testing.T to queuetest.Mode
+
+// The engine does the same with a driver that shares no transaction, can't
+// delay, and repeats, delays or loses every wake.
+func TestOnAThrowawayQueue(t *testing.T) {
+	for _, m := range queuetest.Modes {
+		t.Run(m.Name, func(t *testing.T) {
+			t.Parallel()
+			for name, fn := range map[string]func(*testing.T){
+				"RunnerGetsReadyThread":               TestRunnerGetsReadyThread,
+				"ConnectingRunnerGetsWaitingThread":   TestConnectingRunnerGetsWaitingThread,
+				"FullRunnerGetsNothing":               TestFullRunnerGetsNothing,
+				"CancelledTurnEndsWithoutARunner":     TestCancelledTurnEndsWithoutARunner,
+				"CancelReachesTheRunner":              TestCancelReachesTheRunner,
+				"DeadRunnerIsReplaced":                TestDeadRunnerIsReplaced,
+				"SilentRunnerIsDropped":               TestSilentRunnerIsDropped,
+				"BrokenStreamIsDropped":               TestBrokenStreamIsDropped,
+				"StrandedVersionsDoNotBlockATenant":   TestStrandedVersionsDoNotBlockATenant,
+				"HeldThreadWakesItsOwner":             TestHeldThreadWakesItsOwner,
+				"HeldThreadWakesAReconnectedOwner":    TestHeldThreadWakesAReconnectedOwner,
+				"FailedWakeIsNoReasonToDrop":          TestFailedWakeIsNoReasonToDrop,
+				"IdleOwnerDies":                       TestIdleOwnerDies,
+				"AbandonedIdleThreadIsNoReasonToDrop": TestAbandonedIdleThreadIsNoReasonToDrop,
+				"DeletionReachesOneRunner":            TestDeletionReachesOneRunner,
+				"DeletionWaitsForARunner":             TestDeletionWaitsForARunner,
+				"DeletionComesAgainUntilConfirmed":    TestDeletionComesAgainUntilConfirmed,
+				"TurnsRunInOrder":                     TestTurnsRunInOrder,
+				"DelayedThreadWaits":                  TestDelayedThreadWaits,
+			} {
+				t.Run(name, func(t *testing.T) {
+					modes.Store(t, m)
+					fn(t)
+				})
+			}
+		})
 	}
 }
 
@@ -400,9 +415,9 @@ func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
 	}
 }
 
-// wrapped counts what passes through a queue.
+// wrapped is a throwaway queue that counts what passes through it.
 type wrapped struct {
-	driver.Queue
+	*queuetest.Throwaway
 	mu    sync.Mutex
 	wakes int
 	looks int
@@ -412,11 +427,11 @@ func (q *wrapped) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
 	q.mu.Lock()
 	q.wakes++
 	q.mu.Unlock()
-	return q.Queue.Wake(ctx, tx, w)
+	return q.Throwaway.Wake(ctx, tx, w)
 }
 
 func (q *wrapped) Run(ctx context.Context, n int, next driver.Next) error {
-	return q.Queue.Run(ctx, n, func(ctx context.Context, w driver.Wake) error {
+	return q.Throwaway.Run(ctx, n, func(ctx context.Context, w driver.Wake) error {
 		q.mu.Lock()
 		q.looks++
 		q.mu.Unlock()
@@ -425,24 +440,106 @@ func (q *wrapped) Run(ctx context.Context, n int, next driver.Next) error {
 }
 
 func TestQueueOption(t *testing.T) {
-	q := &wrapped{}
+	q := &wrapped{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
 	r := newRig(t, func(o *engine.Options) {
 		o.SweepInterval = time.Hour
-		o.Queue = func(builtin driver.Queue) driver.Queue {
-			q.Queue = builtin
-			return q
-		}
+		o.Queue = q
 	})
-	if name := q.Info().Name; name != "builtin" {
-		t.Fatalf("the engine passed a queue called %q; want the built-in one", name)
-	}
 	rn := r.connect("r1", "agent", "v1", 1)
 	r.submit("agent")
 	rn.assignment()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.wakes < 2 || q.looks < 1 { // the runner's and the submit's
-		t.Fatalf("%d wakes and %d looks went through the given queue; want all of them", q.wakes, q.looks)
+	if q.wakes != 1 || q.looks != 1 {
+		t.Fatalf("%d wakes and %d looks went through the given queue; want the submit's", q.wakes, q.looks)
+	}
+}
+
+// Many threads with several turns each, on two runners. Each turn runs once,
+// after the one before it, and no thread is with two runners.
+func TestTurnsRunInOrder(t *testing.T) {
+	r := newRig(t, nil)
+	const threads, turns = 8, 4
+	order := map[string][]string{}
+	for range threads {
+		thread, first := r.submit("agent")
+		order[thread] = []string{first}
+	}
+	var wg sync.WaitGroup
+	var left atomic.Int32
+	left.Store(threads * turns)
+	stop := make(chan struct{})
+	for i := range 2 {
+		rn := r.connect(fmt.Sprintf("r%d", i), "agent", "v1", 3)
+		wg.Go(func() {
+			for {
+				var w dispatch.Work
+				select {
+				case <-stop:
+					return
+				case w = <-rn.work:
+				}
+				for a := w.Assignment; a != nil; {
+					if a.Attempt != 1 {
+						t.Errorf("turn %s was given out %d times", a.Turn.ID, a.Attempt)
+					}
+					next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
+					if err != nil {
+						t.Errorf("ending turn %s: %v", a.Turn.ID, err)
+						return
+					}
+					if next == nil {
+						if _, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, nil, true, ""); err != nil {
+							t.Errorf("giving up thread %s: %v", a.Thread.ID, err)
+						}
+						r.e.Nudge(r.ctx)
+					}
+					a = next
+					left.Add(-1)
+				}
+			}
+		})
+	}
+	for range turns - 1 {
+		for thread := range order {
+			order[thread] = append(order[thread], r.resubmit(thread))
+		}
+	}
+	r.eventually("every turn to end", func() bool { return left.Load() == 0 })
+	close(stop)
+	wg.Wait()
+	for thread, want := range order {
+		evs, _, err := r.st.Events(r.ctx, thread, 0, 100)
+		r.ok(err)
+		var got []string
+		for _, e := range evs {
+			got = append(got, e.Type+" "+e.TurnID)
+		}
+		var all []string
+		for _, id := range want {
+			all = append(all, model.EventTurnStarted+" "+id, model.EventTurnEnded+" "+id)
+		}
+		if !slices.Equal(got, all) {
+			t.Fatalf("thread %s has the log %v; want %v", thread, got, all)
+		}
+	}
+}
+
+// A thread that has a time doesn't run before it, however often the engine
+// is woken. Then the sweep finds it.
+func TestDelayedThreadWaits(t *testing.T) {
+	r := newRig(t, nil)
+	thread, id := r.submit("agent")
+	due := time.Now().Add(300 * time.Millisecond)
+	r.db.Exec(t, `UPDATE threads SET ready_at = $2 WHERE id = $1`, thread, r.db.Time(due))
+	rn := r.connect("r1", "agent", "v1", 5)
+	r.barrier()
+	if time.Now().Before(due) {
+		rn.idle()
+	}
+	a := rn.assignment()
+	if now := time.Now(); a.Turn.ID != id || now.Before(due) {
+		t.Fatalf("got turn %s at %s; want %s, and not before %s", a.Turn.ID, now, id, due)
 	}
 }
 

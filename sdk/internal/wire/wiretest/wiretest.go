@@ -48,7 +48,10 @@ type Hooks struct {
 
 // Server is the stand-in. The recorded calls are read through its methods.
 type Server struct {
-	URL   string
+	URL string
+	// Handler is what listens at URL.
+	Handler http.Handler
+
 	hooks Hooks
 	work  chan Notice
 	drop  chan struct{}
@@ -88,12 +91,13 @@ func New(t testing.TB, hooks Hooks) *Server {
 	mux := http.NewServeMux()
 	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{b: scripted{s}}))
 	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{historyService: historyService{b: scripted{s}}, Server: s}))
-	s.URL = serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.headers = append(s.headers, r.Header.Clone())
 		s.mu.Unlock()
 		mux.ServeHTTP(w, r)
-	}))
+	})
+	s.URL = serve(t, s.Handler)
 	return s
 }
 

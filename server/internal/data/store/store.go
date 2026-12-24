@@ -12,11 +12,26 @@
 //   - One writer per log. Submit, Answer, Cancel and Delete never append
 //     to events.
 //   - Lock order. A transaction that touches several threads locks the
-//     deepest first, and threads of one depth in id order.
-//   - Time. Leases and ready times use the database's clock.
+//     deepest first, and threads of one depth in id order. Where only one
+//     transaction writes at a time, there is no order to keep.
+//   - No nesting. While a function given to Fenced or FencedTree runs, it
+//     uses the Fenced it was given and calls no method of Store: where only
+//     one transaction writes at a time, that would wait for itself.
+//   - All or nothing. A statement that fails fails its transaction, even if
+//     the function that ran it returns nil.
+//   - Time. Leases and ready times use the database's clock. For a database
+//     in a file, that is the clock of the one host that has it.
 //   - Outages. A failure to reach the database, a connection it closed, a
-//     serialisation failure or a deadlock is returned wrapped in
-//     model.ErrUnavailable, so callers know a retry may work.
+//     lock it waited for too long, a serialisation failure or a deadlock is
+//     returned wrapped in model.ErrUnavailable, so callers know a retry may
+//     work.
+//   - Values. What one database can't store, every implementation refuses
+//     with model.ErrInvalid: text with a zero byte or that is not UTF-8, JSON
+//     that model.CheckJSON refuses, and keys that are too long to index. How
+//     long that is differs, and 2600 bytes always fit. JSON comes back with
+//     the same meaning, and not always as the same text: SQLite keeps the
+//     text, and Postgres orders keys, keeps the last of two that are the
+//     same, and writes spaces and numbers its own way.
 //   - Waking. An operation that makes a thread ready calls the queue's
 //     Wake, in the transaction if the driver shares it and after the
 //     commit if not. A failed Wake after a commit is ignored: the sweep
@@ -69,6 +84,17 @@ type Store interface {
 	// not ended and steer signals that nobody took, it is model.ErrBusy.
 	Submit(ctx context.Context, thread string, s Submission) (Submitted, error)
 
+	// SubmitIn is Submit in a transaction on the same database that the
+	// caller began and ends itself. If it fails, the transaction is as it was
+	// before the call and can go on, unless the database cut it off. What tx
+	// holds must be what the implementation works with, or it is
+	// model.ErrInvalid.
+	//
+	// The thread stays locked until the caller's transaction ends. The queue
+	// is woken only if it shares transactions: nobody here learns of the
+	// commit, so without that the sweep finds the turn.
+	SubmitIn(ctx context.Context, tx driver.Tx, thread string, s Submission) (Submitted, error)
+
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
 	// exist on that thread, else model.ErrNotFound. Only the first answer
@@ -97,11 +123,29 @@ type Store interface {
 
 	// TakeDeletions lists the runtimes' deletions that are due and were
 	// never taken, or were taken longer than their redelivery time ago,
-	// oldest first. It marks them taken for that long. Rows that another
-	// transaction is taking are skipped.
+	// oldest first. It marks them taken for that long. No two calls take the
+	// same one: rows that another transaction is taking are skipped, or
+	// waited for and then found taken.
 	TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error)
 	// DeletionDone removes a deletion. One that is gone is no error.
 	DeletionDone(ctx context.Context, id int64) error
+
+	// TakeOutbox lists the queues' outbox entries that are due, oldest first,
+	// and marks them taken for the redelivery time, so that nobody else sends
+	// them meanwhile. One that is still there after that is due again. As
+	// with TakeDeletions, no two calls take the same one.
+	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
+	// OutboxDone removes an entry that was accepted. With send, it calls that
+	// in the same transaction, after the removal, and if send fails the entry
+	// stays. If the entry is gone, send isn't called and there is no error.
+	// send writes through its transaction only; see the rule on nesting.
+	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
+	// OutboxRetry makes an entry that was not accepted due again after wait.
+	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
+	// OutboxReturn gives back an entry that was taken and then not sent: it is
+	// due at once, and that attempt doesn't count. If someone else has taken it
+	// since, it changes nothing.
+	OutboxReturn(ctx context.Context, e model.OutboxEntry) error
 
 	// Events reads a page of a thread's log after a sequence number, and
 	// where the log ends now. An unknown thread is model.ErrNotFound.
@@ -122,7 +166,8 @@ type Store interface {
 	// Threads held idle under a live lease by one of the runners, and with
 	// work. They are not claimable: the owner has to be told.
 	//
-	// Rows another transaction is claiming are skipped, not waited for.
+	// It never waits for another transaction. A thread that one is claiming
+	// may be listed or skipped: the list is a hint, and the claim decides.
 	Ready(ctx context.Context, runtimes []RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)
 
 	// Peek reads what the dispatcher needs to pick a runner, without a
@@ -131,21 +176,26 @@ type Store interface {
 
 	// Claim takes the thread for owner if it is claimable: it raises the
 	// epoch, sets the owner and the lease, and clears the settle and idle
-	// marks, in one statement that skips a locked row. It returns nil if the thread
-	// is not claimable or another transaction has it.
+	// marks, in one statement. It returns nil if the thread is not claimable.
+	// If another transaction has the thread, it returns nil too, or waits for
+	// that transaction's end and then decides.
 	Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error)
 
 	// Renew extends each lease that still matches, and reports for each
 	// whether it is lost, whether its running turn is cancel-requested, and
-	// whether the thread is held idle and has work.
+	// whether the thread is held idle and has work. A thread that another
+	// transaction has locked, such as one of SubmitIn, doesn't keep the other
+	// leases from being extended for long: its own is left as it is and
+	// reported as NotRenewed. Where only one transaction writes at a time,
+	// all of them wait for that one.
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
 	// too.
 	Held(ctx context.Context, owner string) (int, error)
 
-	// Fenced runs fn in one transaction under the lease. If fn returns an
-	// error, nothing is stored.
+	// Fenced runs fn in one transaction under the lease, once at most. If fn
+	// returns an error, nothing is stored.
 	Fenced(ctx context.Context, l model.Lease, fn func(Fenced) error) error
 
 	// FencedTree is Fenced, and it locks the thread's children before the
@@ -202,7 +252,8 @@ type Fenced interface {
 	SaveRefs(ctx context.Context, refs map[string]string) error
 	// Refs are the bot's default refs overlaid with the thread's.
 	Refs(ctx context.Context) (map[string]model.Ref, error)
-	// Outbox stores jobs to send after the commit.
+	// Outbox stores jobs to send after the commit, and gives each its id.
+	// They outlive the thread.
 	Outbox(ctx context.Context, turn string, jobs []model.OutboxJob) error
 
 	// TakeAnswer returns the stored answer to the question (turn, key) and
@@ -318,6 +369,9 @@ type Peeked struct {
 	LeaseExpired bool
 	// The owner holds the thread and runs no turn.
 	Idle bool
+	// The thread has something to do now. Without it, a wake was a repeat, or
+	// came too late or too early.
+	Ready bool
 }
 
 // RuntimeVersion names a runtime, at one version, that an instance can
@@ -331,6 +385,8 @@ type RuntimeVersion struct {
 type LeaseState struct {
 	Thread string
 	Lost   bool
+	// The lease still stands and was not extended: the thread was locked.
+	NotRenewed bool
 	// The running turn, if it is cancel-requested.
 	CancelledTurn string
 	// The thread is held idle and has work.

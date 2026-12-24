@@ -37,6 +37,9 @@ func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 type txn struct {
 	pgx.Tx
 	wakes []driver.Wake
+	// refused is set when a value was refused before it got to the database.
+	// Then the transaction fails, as it does if the database refuses one.
+	refused error
 }
 
 // wake records that the transaction made a thread ready. Several wakes for
@@ -95,12 +98,11 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		if err := fn(t); err != nil {
 			return err
 		}
+		if t.refused != nil {
+			return t.refused
+		}
 		if shared {
-			for _, w := range t.wakes {
-				if err := s.queue.Wake(ctx, driverTx{tx}, w); err != nil {
-					return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-				}
-			}
+			return s.sendWakes(ctx, t)
 		}
 		return nil
 	})
@@ -111,6 +113,16 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		for _, w := range t.wakes {
 			// The work is committed. If this fails, the sweep finds it.
 			_ = s.queue.Wake(ctx, nil, w)
+		}
+	}
+	return nil
+}
+
+// sendWakes wakes a queue that shares the transaction.
+func (s *Store) sendWakes(ctx context.Context, t *txn) error {
+	for _, w := range t.wakes {
+		if err := s.queue.Wake(ctx, driverTx{t.Tx}, w); err != nil {
+			return fmt.Errorf("wake thread %s: %w", w.Thread, err)
 		}
 	}
 	return nil
@@ -146,6 +158,18 @@ func isID(s string) bool {
 
 func notFound(what, id string) error {
 	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
+}
+
+// checkJSON is model.CheckJSON for a parameter of jsonArg, which may be empty.
+func (t *txn) checkJSON(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	err := model.CheckJSON(raw)
+	if err != nil {
+		t.refused = err
+	}
+	return err
 }
 
 // jsonArg passes JSON as a parameter. Empty means SQL null.

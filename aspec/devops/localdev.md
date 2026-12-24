@@ -8,7 +8,7 @@ Build tools: make, go, npm, cargo, buf
 Developer Loop:
 - `make generate` after a change in `proto/`. It needs `make tools` once, and npm for the TypeScript generator.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
-- `make dev` runs botcore on SQLite with the memory bus and an example runner. It needs no containers.
+- `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
 
 Local testing:
 - `make test` runs unit tests and the store suite on SQLite.

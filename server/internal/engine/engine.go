@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
@@ -35,9 +36,15 @@ type Options struct {
 	// DeletionRedelivery is how long a runner has to confirm a deletion
 	// before it is sent again. 0 means a minute.
 	DeletionRedelivery time.Duration
-	// Queue replaces the built-in queue. It is for drivers and tests.
-	Queue  func(builtin driver.Queue) driver.Queue
-	Logger *slog.Logger
+	// Queue carries the wakes instead of the built-in queue. The engine sweeps
+	// over ready threads besides, whatever the driver does.
+	Queue driver.Queue
+	// Outbox is where the jobs in the outbox go.
+	Outbox []outbox.Target
+	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
+	// means a minute.
+	OutboxRedelivery time.Duration
+	Logger           *slog.Logger
 }
 
 // Engine is one instance's mechanics.
@@ -47,6 +54,7 @@ type Engine struct {
 
 	st    store.Store
 	q     driver.Queue
+	out   *outbox.Outbox
 	o     Options
 	log   *slog.Logger
 	owner string // this instance, as the owner of threads it settles itself
@@ -79,21 +87,28 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
 		owner: "botcore/" + hex.EncodeToString(id), deletions: make(chan struct{}, 1)}
-	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
+	builtin := queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
 		Runners: e.Runners.IDs, Logger: o.Logger})
+	e.q = builtin
 	if o.Queue != nil {
-		q = o.Queue(q)
+		e.q = queue.NewSwept(o.Queue, builtin)
 	}
-	e.q = q
-	st.SetQueue(q)
+	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
+		Retry: o.SweepInterval, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
+	st.SetQueue(e.q)
 	return e, nil
 }
 
-// Run looks at ready threads and delivers deletions until ctx ends.
+// Run looks at ready threads and delivers deletions and the outbox until ctx
+// ends.
 func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.deliver(ctx) })
+	wg.Go(func() { e.out.Run(ctx) })
 	defer wg.Wait()
 	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)
@@ -107,6 +122,10 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 	e.nudgeDeletions()
 	return remove
 }
+
+// JobsStored says that jobs were committed to the outbox, so that they are
+// sent now.
+func (e *Engine) JobsStored(jobs []model.OutboxJob) { e.out.Stored(jobs) }
 
 // Delete removes a thread, or with tree, the thread and all below it, and
 // tells the runtimes.
@@ -216,6 +235,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !p.Ready {
+		// A driver may repeat a wake or deliver it late or early. The owner of
+		// an idle thread must not hear of it then.
+		return nil
 	}
 	if p.Owner != "" && p.LeaseExpired && !p.Idle {
 		// The owner let its lease run out. If it is connected here, its

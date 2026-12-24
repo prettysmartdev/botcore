@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sync"
 )
@@ -79,6 +80,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type Client struct {
 	URL  string
 	HTTP *http.Client
+}
+
+// Local returns a client of a Server in this process, without a port. The
+// Server forgets its charges with the process.
+func Local() *Client {
+	return &Client{URL: "http://fakes", HTTP: &http.Client{Transport: local{NewServer()}}}
+}
+
+type local struct{ s *Server }
+
+func (l local) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	w := httptest.NewRecorder()
+	l.s.ServeHTTP(w, r)
+	return w.Result(), nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {

@@ -27,17 +27,25 @@ type rule struct {
 // The layers of the server, named once so the rules read like the tables in
 // aspec/architecture/grand-architecture.md.
 const (
-	driver  = "server/driver"
-	model   = "server/internal/data/model"
-	l0      = "server/internal/data/..."
-	l1      = "server/internal/engine/..."
-	l2      = "server/internal/command"
-	rpc     = "server/internal/rpc/..."
-	cli     = "server/internal/cli/..."
-	schemas = "proto/..."
-	core    = "sdk/core"
-	wire    = "sdk/internal/wire"
-	runtime = "sdk/runtime"
+	driver = "server/driver"
+	model  = "server/internal/data/model"
+	l0     = "server/internal/data/..."
+	// dbtest gives the tests of every layer a real database.
+	dbtest    = "server/internal/data/dbtest"
+	storetest = "server/internal/data/store/storetest"
+	// The suites for drivers. They are public, so that a module outside can run
+	// them, and stand on the layers that they test a driver with.
+	queuetest  = "server/driver/queuetest"
+	bridgetest = "server/driver/bridgetest"
+	l1         = "server/internal/engine/..."
+	l2         = "server/internal/command"
+	rpc        = "server/internal/rpc/..."
+	cli        = "server/internal/cli/..."
+	embedded   = "server"
+	schemas    = "proto/..."
+	core       = "sdk/core"
+	wire       = "sdk/internal/wire"
+	runtime    = "sdk/runtime"
 	// runtimetest is the public helper for testing a runtime. It builds on
 	// wiretest, so that a runtime's author needs neither.
 	runtimetest = "sdk/runtime/runtimetest"
@@ -48,21 +56,40 @@ const (
 // be given a layer.
 var rules = []rule{
 	{layer: "contract", pkgs: []string{driver}},
+	// The store suite sets up the databases it runs on.
+	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest}},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
-	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}},
+	// The queue suite runs a queue on a real store.
+	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest}},
+	// The bridge suite runs a bridge on whole instances.
+	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest}},
+	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest}},
 	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}},
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
 		may:   []string{driver, model, l2, rpc, schemas},
 		// End-to-end tests build a real server on the layers below.
-		tests: []string{l0, l1},
+		tests: []string{l0, l1, queuetest},
+	},
+	{
+		layer: "L3 submit",
+		pkgs:  []string{"server/submit"},
+		may:   []string{driver, model, l2},
+		tests: []string{l0},
 	},
 	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
 		may:   []string{driver, l2, rpc, cli},
+	},
+	{
+		// The library that a program embeds. Its tests make calls to it.
+		layer: "L4 entry",
+		pkgs:  []string{embedded},
+		may:   []string{driver, l2, rpc},
+		tests: []string{schemas},
 	},
 
 	{layer: "S0 core", pkgs: []string{core}},
@@ -98,8 +125,15 @@ var rules = []rule{
 	},
 
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
-	// Go itself keeps the example out of sdk/internal.
-	{layer: "example", pkgs: []string{"example/..."}, may: []string{"sdk/...", "example/..."}},
+	// Go itself keeps the example out of sdk/internal and server/internal. It
+	// embeds botcore, and its tests run the drivers' suites as another module
+	// would.
+	{
+		layer: "example",
+		pkgs:  []string{"example/..."},
+		may:   []string{"sdk/...", "example/...", embedded, driver},
+		tests: []string{queuetest, bridgetest},
+	},
 	// A conformance runner is a program on an SDK's public packages.
 	{
 		layer: "conformance runner",
@@ -113,7 +147,7 @@ var rules = []rule{
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "queuetest", "wiretest", "runtimetest"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.

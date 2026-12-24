@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -250,7 +251,7 @@ func TestReleaseAnUnstartedTurn(t *testing.T) {
 	a := r.run(now, other, id)
 	r.equal([]any{a.Attempt, a.Refs["snap"].Value}, []any{1, "s1"})
 	r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted)
-	next, err := r.turns.End(r.ctx, now, id, model.TurnDone, nil, "")
+	next, err := r.turns.End(r.ctx, now, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	r.equal(next.Turn.ID, later)
 
@@ -329,8 +330,7 @@ func TestAskFailsAtTheHoldLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
 	later := func(key string) {
-		_, err := r.pool.Exec(r.ctx, `UPDATE steps SET created_at = created_at - interval '1 hour' WHERE key = $1`, key)
-		r.ok(err)
+		r.db.Exec(r, `UPDATE steps SET created_at = $2 WHERE key = $1`, key, r.db.Time(time.Now().Add(-holdLimit-time.Minute)))
 	}
 	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
 	r.equal(r.begin(l, id, "answered", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
@@ -364,8 +364,7 @@ func TestParkedAskHasNoLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
 	r.begin(l, id, "q", ask(`"?"`))
-	_, err := r.pool.Exec(r.ctx, `UPDATE steps SET created_at = created_at - interval '30 days'`)
-	r.ok(err)
+	r.db.Exec(r, `UPDATE steps SET created_at = $1`, r.db.Time(time.Now().Add(-30*24*time.Hour)))
 	r.submit(l.Thread)
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, id)
@@ -428,11 +427,11 @@ func TestSteerThatNobodyTook(t *testing.T) {
 	waiting := r.submit(l.Thread)
 	r.steer(l.Thread, "one", "k1")
 	r.steer(l.Thread, "two", "k2")
-	a, err := r.turns.End(r.ctx, l, id, model.TurnFailed, nil, "it broke")
+	a, err := r.turns.End(r.ctx, l, id, model.TurnFailed, nil, "it broke", nil)
 	r.ok(err)
 	r.equal(a.Turn.ID, waiting)
 	for _, key := range []string{"k1", "k2"} {
-		a, err = r.turns.End(r.ctx, l, a.Turn.ID, model.TurnDone, nil, "")
+		a, err = r.turns.End(r.ctx, l, a.Turn.ID, model.TurnDone, nil, "", nil)
 		r.ok(err)
 		r.equal(a.Turn.Key, key)
 		again := r.steer(l.Thread, "x", key)
@@ -462,7 +461,7 @@ func TestCancelAndSteer(t *testing.T) {
 	l, id = r.running(full)
 	r.steer(l.Thread, "one", "k")
 	r.cancel(id)
-	a, err := r.turns.End(r.ctx, l, id, model.TurnCancelled, nil, "")
+	a, err := r.turns.End(r.ctx, l, id, model.TurnCancelled, nil, "", nil)
 	r.ok(err)
 	r.equal(a.Turn.Key, "k")
 }
@@ -472,7 +471,7 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	l, id := r.running(bare)
 	child, slow := r.spawn(l, id, "a"), r.spawn(l, id, "b")
 	r.finish(child, model.TurnDone, `{"n":1}`, "") // while the parent's turn runs
-	a, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "")
+	a, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	expect := func(a *turn.Assignment, child, want string) {
 		t.Helper()

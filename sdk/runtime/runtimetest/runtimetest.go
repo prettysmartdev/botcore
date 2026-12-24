@@ -19,7 +19,8 @@
 // differs in these ways:
 //
 //   - Nothing is stored, and there is one thread and one runner at a time. There
-//     are no bots, limits on queues or trees, tokens or outbox.
+//     are no bots, limits on queues or trees, or tokens.
+//   - Jobs go nowhere. Jobs returns what was stored.
 //   - A spawned child doesn't run. The test says how it ended, with EndChild.
 //   - A killed runner loses its lease at once instead of when it runs out, and
 //     its instances are closed, which a real crash would not do.
@@ -122,6 +123,15 @@ type Child struct {
 	Turn core.TurnID
 	Key  string
 	runtime.Child
+}
+
+// Job is a job that a step or a turn sent.
+type Job struct {
+	Turn core.TurnID
+	// Step is the key of the step that sent it, or empty if the turn did.
+	Step        string
+	Queue, Kind string
+	Data        json.RawMessage
 }
 
 // Start makes a thread for the runtime and starts a runner. Both end with the
@@ -332,6 +342,13 @@ func (th *Thread) Steps(turn core.TurnID) []Step {
 		}
 	}
 	return steps
+}
+
+// Jobs returns the jobs that were stored, in order.
+func (th *Thread) Jobs() []Job {
+	th.b.mu.Lock()
+	defer th.b.mu.Unlock()
+	return append([]Job(nil), th.b.jobs...)
 }
 
 // Children returns the threads that were spawned, in order.

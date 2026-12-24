@@ -16,7 +16,8 @@ BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_CONNECT_VERSION := v1.21.1
 
-# Database tests read BOTCORE_TEST_DATABASE_URL. Without it they skip, unless
+# Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
+# Without it they run on SQLite, and those only for Postgres skip, unless
 # BOTCORE_TEST_REQUIRE_DB=1 makes that a failure. If the caller has set the URL,
 # that database is used; otherwise the targets that need one start a container.
 POSTGRES_IMAGE     ?= postgres:16
@@ -25,12 +26,13 @@ POSTGRES_PORT      ?= 5433
 TEST_DATABASE_URL  := $(or $(BOTCORE_TEST_DATABASE_URL),postgres://postgres@127.0.0.1:$(POSTGRES_PORT)/botcore_test?sslmode=disable)
 NEEDS_POSTGRES     := $(if $(BOTCORE_TEST_DATABASE_URL),,postgres)
 WITH_DB            := BOTCORE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' BOTCORE_TEST_REQUIRE_DB=1
+WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB
 
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
 GOTESTFLAGS ?=
 
-# The tests in example/ that kill processes. test-failure runs these and
-# test-db skips them, so together they cover every test once.
+# The tests in example/ that kill processes. test-failure and
+# test-failure-sqlite run these; test-db and test skip them.
 FAILURE_TESTS   ?= Chaos|Failure
 FAILURE_TIMEOUT ?= 20m
 
@@ -38,6 +40,9 @@ FAILURE_TIMEOUT ?= 20m
 # languages, and CONFORMANCE_ROUNDS sets the turns with random kills.
 CONFORMANCE_TESTS   ?= TestConformance
 CONFORMANCE_TIMEOUT ?= 15m
+
+# Sets $$skip to the tests of the module $$m that have targets of their own.
+SKIP_SLOW = skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif [ "$$m" = conformance ]; then skip=TestConformance; fi
 
 # `make tools` installs here. The plugins must be on PATH for buf to find them.
 GOTOOLS_BIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
@@ -58,7 +63,15 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: tools generate build botcore lint breaking layers test test-db test-failure conformance test-all postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite conformance test-all postgres postgres-stop
+
+# botcore on SQLite and the example runner, in one process that needs nothing but
+# Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
+dev: export BOTCORE_DATABASE_URL ?= sqlite:$(CURDIR)/botcore.db
+dev: export BOTCORE_LISTEN ?= 127.0.0.1:8080
+dev: export BOTCORE_TOKEN ?= dev
+dev:
+	@cd example && go build -o ../bin/embedded ./cmd/embedded && exec ../bin/embedded
 
 ## Code generation
 
@@ -116,15 +129,16 @@ layers:
 
 ## Tests
 
-# Tests that need no database. The others skip.
+# Everything except the failure tests and the conformance suite, on SQLite. The
+# tests of ts/ that need a botcore are in test-db.
 test: $(NPM_INSTALLED)
-	$(call each_module,env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB go test $(GOTESTFLAGS) ./...)
-	@echo "== ts" && cd ts && env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB npm test --silent
+	$(call each_module,$(SKIP_SLOW) && $(WITH_SQLITE) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
+	@echo "== ts" && cd ts && $(WITH_SQLITE) npm test --silent
 
-# Everything except the failure tests and the conformance suite, with a
-# database. The tests of ts/ start bin/botcore.
+# The same on Postgres. The SQLite store's own tests run here too, and the tests
+# of ts/ that start bin/botcore.
 test-db: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
-	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif [ "$$m" = conformance ]; then skip=TestConformance; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+	$(call each_module,$(SKIP_SLOW) && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
 	@echo "== ts" && cd ts && $(WITH_DB) npm test --silent
 
 # The failure tests: botcore and runner processes killed at random.
@@ -132,11 +146,14 @@ test-failure: $(NEEDS_POSTGRES)
 	@if [ ! -f example/go.mod ]; then echo "== example: not there, skipped"; exit 0; fi; \
 	cd example && $(WITH_DB) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
 
+test-failure-sqlite:
+	cd example && $(WITH_SQLITE) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
+
 # Every SDK's runner against a real botcore. The suite builds what it starts.
 conformance: $(NEEDS_POSTGRES) $(NPM_INSTALLED)
 	cd conformance && $(WITH_DB) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
 
-test-all: test-db test-failure conformance
+test-all: test test-db test-failure test-failure-sqlite conformance
 
 # A throwaway Postgres for local tests. It has no volume, so its data goes with
 # it. The check uses TCP because the image's temporary set-up server listens only

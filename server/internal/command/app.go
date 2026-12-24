@@ -8,15 +8,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
+	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 )
 
@@ -34,13 +33,17 @@ type App struct {
 	Commands *Commands
 	Access   *Access
 	eng      *engine.Engine
+	bridges  *bridges
+	db       *database.Database // nil if the caller opened the store
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
 type AppOptions struct {
-	// Queue replaces the built-in queue, which it is given.
-	Queue  func(builtin driver.Queue) driver.Queue
-	Logger *slog.Logger
+	// Queue carries the wakes instead of the built-in queue.
+	Queue driver.Queue
+	// Bridges connect the job queues of apps.
+	Bridges []BridgeOptions
+	Logger  *slog.Logger
 }
 
 // NewApp checks the configuration and connects the parts on a store.
@@ -52,10 +55,14 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkBridges(o.Bridges); err != nil {
+		return nil, err
+	}
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
-		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Logger: o.Logger,
+		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
+		OutboxRedelivery: cfg.OutboxRedelivery, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -64,65 +71,82 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &App{Commands: cmds, Access: access, eng: eng}, nil
+	in := &bridges{cmds: cmds, all: o.Bridges, retry: cfg.SweepInterval, log: o.Logger}
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in}, nil
+}
+
+// OpenApp opens the configured database and connects an App to it. It
+// refuses a schema version it doesn't know. The caller closes the App.
+func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
+	if err := checkDatabase(cfg); err != nil {
+		return nil, err
+	}
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	var version *schema.VersionError
+	if errors.As(err, &version) {
+		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	app, err := NewApp(db.Store, cfg, o)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	app.db = db
+	return app, nil
+}
+
+// Close closes the database that OpenApp opened. No operation may be
+// running.
+func (a *App) Close() {
+	if a.db != nil {
+		a.db.Close()
+	}
 }
 
 // Run works until ctx ends.
-func (a *App) Run(ctx context.Context) error { return a.eng.Run(ctx) }
+func (a *App) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	wg.Go(func() { a.bridges.run(ctx) })
+	return a.eng.Run(ctx)
+}
 
 // Frontend builds the HTTP handler that serve listens with. The entry
 // point passes it in, because a frontend sits above this layer.
 type Frontend func(*Commands, *Access) http.Handler
 
-func openPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
+// checkDatabase refuses a configuration that names no database.
+func checkDatabase(cfg Config) error {
 	if cfg.DatabaseURL == "" {
-		return nil, fmt.Errorf("no database: set BOTCORE_DATABASE_URL to a Postgres URL")
+		return errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db")
 	}
-	if !strings.HasPrefix(cfg.DatabaseURL, "postgres://") && !strings.HasPrefix(cfg.DatabaseURL, "postgresql://") {
-		return nil, fmt.Errorf("BOTCORE_DATABASE_URL must be a Postgres URL; this version has no other store")
-	}
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("the database URL is not usable: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("can't reach the database: %w", err)
-	}
-	return pool, nil
+	return nil
 }
 
 // Migrate brings botcore's own tables to this version.
 func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
-	pool, err := openPool(ctx, cfg)
-	if err != nil {
+	if err := checkDatabase(cfg); err != nil {
 		return err
 	}
-	defer pool.Close()
-	if err := schema.Migrate(ctx, pool); err != nil {
+	if err := database.Migrate(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "schema is at version %d\n", schema.Version)
 	return nil
 }
 
-// Serve runs an instance until ctx ends. It refuses a schema version it
-// doesn't know.
+// Serve runs an instance until ctx ends.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
-	pool, err := openPool(ctx, cfg)
+	app, err := OpenApp(ctx, cfg, AppOptions{Logger: log})
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	if err := schema.Check(ctx, pool); err != nil {
-		return fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore", err)
-	}
-	app, err := NewApp(postgres.New(pool), cfg, AppOptions{Logger: log})
-	if err != nil {
-		return err
-	}
+	defer app.Close()
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
