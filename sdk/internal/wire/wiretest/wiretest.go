@@ -43,7 +43,7 @@ type Hooks struct {
 	// Next: by default there is no turn.
 	Next func(Next) (*wire.Assignment, error)
 	// SaveRefs: by default they are only recorded.
-	SaveRefs func(wire.Lease, Save) error
+	SaveRefs func(wire.Lease, wire.Save) error
 }
 
 // Server is the stand-in. The recorded calls are read through its methods.
@@ -68,10 +68,11 @@ type Server struct {
 	submits []wire.Submit
 	bots    []wire.Bot
 	nexts   []Next
-	saves   []Save
+	saves   []wire.Save
 	deleted []int64
 	targets []string
 	events  []core.Event
+	left    int
 }
 
 // New starts a Server that stops with the test.
@@ -149,10 +150,17 @@ func (s *Server) Texts() []Text             { return recorded(s, &s.texts) }
 func (s *Server) Threads() []wire.NewThread { return recorded(s, &s.threads) }
 func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
 func (s *Server) Nexts() []Next             { return recorded(s, &s.nexts) }
-func (s *Server) Saves() []Save             { return recorded(s, &s.saves) }
+func (s *Server) Saves() []wire.Save        { return recorded(s, &s.saves) }
 
 // Confirmed returns the ids given to DeletionDone.
 func (s *Server) Confirmed() []int64 { return recorded(s, &s.deleted) }
+
+// Left returns how many work streams have ended.
+func (s *Server) Left() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.left
+}
 
 // Targets lists the cancels and deletes, such as "cancel tree x".
 func (s *Server) Targets() []string { return recorded(s, &s.targets) }
@@ -186,6 +194,7 @@ func (s scripted) Work(ctx context.Context, h wire.Hello, send func(Notice) erro
 	if err := send(Notice{}); err != nil {
 		return err
 	}
+	defer s.record(func() { s.left++ })
 	for {
 		select {
 		case <-ctx.Done():
@@ -266,7 +275,7 @@ func (s scripted) NextTurn(_ wire.Lease, n Next) (*wire.Assignment, error) {
 	return nil, nil
 }
 
-func (s scripted) SaveRefs(l wire.Lease, save Save) error {
+func (s scripted) SaveRefs(l wire.Lease, save wire.Save) error {
 	if err := s.enter("SaveRefs"); err != nil {
 		return err
 	}

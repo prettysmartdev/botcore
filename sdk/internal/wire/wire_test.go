@@ -183,7 +183,7 @@ func TestCallsBetweenTurns(t *testing.T) {
 	var saved wire.Lease
 	s := wiretest.New(t, wiretest.Hooks{
 		Next:     func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
-		SaveRefs: func(l wire.Lease, _ wiretest.Save) error { saved = l; return nil },
+		SaveRefs: func(l wire.Lease, _ wire.Save) error { saved = l; return nil },
 		Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
 			return []wire.LeaseState{{Thread: "th", Waiting: true}}, nil
 		},
@@ -202,11 +202,11 @@ func TestCallsBetweenTurns(t *testing.T) {
 	if got := s.Nexts(); len(got) != 1 || got[0] != (wiretest.Next{Last: "t1", Runtime: wire.RuntimeInfo{Version: "v1", Park: true}}) {
 		t.Errorf("NextTurn sent %v", got)
 	}
-	if err := h.SaveRefs(t.Context(), map[string]string{"a": "1"}, true); err != nil {
+	want := wire.Save{Refs: map[string]string{"a": "1"}, Release: true, Unstarted: "t2"}
+	if err := h.SaveRefs(t.Context(), want); err != nil {
 		t.Error(err)
 	}
-	want := []wiretest.Save{{Refs: map[string]string{"a": "1"}, Release: true}}
-	if got := s.Saves(); !reflect.DeepEqual(got, want) || saved != next.Lease {
+	if got := s.Saves(); !reflect.DeepEqual(got, []wire.Save{want}) || saved != next.Lease {
 		t.Errorf("SaveRefs sent %v under %v", got, saved)
 	}
 	if err := c.DeletionDone(t.Context(), "r", 7); err != nil {

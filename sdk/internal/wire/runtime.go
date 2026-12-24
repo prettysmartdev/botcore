@@ -467,14 +467,24 @@ func (h *Held) NextTurn(ctx context.Context, last core.TurnID, rt RuntimeInfo) (
 	return fromAssignment(res.GetNext()), nil
 }
 
-// SaveRefs stores refs outside a step. If release is set, it also gives the
-// thread up. It is repeated then too: if the first call got through, the lease is
-// gone and the second is refused with core.ErrLeaseLost, so it can't overwrite
-// the refs of the next owner. After a release, that error therefore means that
-// the thread is given up, one way or the other.
-func (h *Held) SaveRefs(ctx context.Context, refs map[string]string, release bool) error {
+// Save is refs to store outside a step.
+type Save struct {
+	Refs map[string]string
+	// Release also gives the thread up.
+	Release bool
+	// Unstarted, with Release, is a turn that was handed to the runner and that
+	// it never began to run. It goes back to the queue, as if nobody had it.
+	Unstarted core.TurnID
+}
+
+// SaveRefs stores refs outside a step, and can give the thread up. It is
+// repeated then too: if the first call got through, the lease is gone and the
+// second is refused with core.ErrLeaseLost, so it can't overwrite the refs of
+// the next owner. After a release, that error therefore means that the thread is
+// given up, one way or the other.
+func (h *Held) SaveRefs(ctx context.Context, s Save) error {
 	_, err := repeat(ctx, h.limit, h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
-		Lease: h.lease.proto(), Refs: refs, Release: release,
+		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted),
 	})
 	return err
 }

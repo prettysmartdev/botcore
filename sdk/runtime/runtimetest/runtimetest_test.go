@@ -191,6 +191,26 @@ func TestLostRunnerWithoutReplay(t *testing.T) {
 	wantDone(t, th.Wait(second))
 }
 
+// A turn that a stopping runner was given and never began runs elsewhere, also if
+// the runtime can't replay.
+func TestStopHandsBackATurnThatNeverBegan(t *testing.T) {
+	running := make(chan struct{}, 2)
+	rt := runtime.Custom("agent", runtime.Capabilities{}, func(ctx context.Context, tn runtime.Turn) error {
+		if tn.Input()[0].Text == "go" {
+			running <- struct{}{}
+			<-ctx.Done()
+		}
+		return nil
+	})
+	th := runtimetest.Start(t, rt, runtimetest.Config{})
+	first, second := th.Submit("go"), th.Submit("next")
+	<-running
+	th.Stop()
+	wantDone(t, th.Wait(first))
+	th.StartRunner(rt)
+	wantDone(t, th.Wait(second))
+}
+
 // asker asks and gives the answer as its result.
 func asker(caps runtime.Capabilities) runtime.Runtime {
 	return runtime.Custom("agent", caps, func(ctx context.Context, tn runtime.Turn) error {

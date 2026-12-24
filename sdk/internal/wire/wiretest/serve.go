@@ -27,7 +27,7 @@ type Backend interface {
 	StreamText(l wire.Lease, turn core.TurnID, t Text) error
 	EndTurn(l wire.Lease, e wire.End) (*wire.Assignment, error)
 	NextTurn(l wire.Lease, n Next) (*wire.Assignment, error)
-	SaveRefs(l wire.Lease, s Save) error
+	SaveRefs(l wire.Lease, s wire.Save) error
 	Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error)
 	DeletionDone(runner string, id int64) error
 	// ListEvents is the one client call that a runner makes, for its history.
@@ -60,12 +60,6 @@ type Text struct {
 type Next struct {
 	Last    core.TurnID
 	Runtime wire.RuntimeInfo
-}
-
-// Save is a SaveRefs.
-type Save struct {
-	Refs    map[string]string
-	Release bool
 }
 
 // Serve serves a Backend until the test ends, and returns its URL.
@@ -255,7 +249,7 @@ func (s runtimeService) NextTurn(_ context.Context, req *connect.Request[botcore
 }
 
 func (s runtimeService) SaveRefs(_ context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
-	save := Save{Refs: req.Msg.GetRefs(), Release: req.Msg.GetRelease()}
+	save := wire.Save{Refs: req.Msg.GetRefs(), Release: req.Msg.GetRelease(), Unstarted: core.TurnID(req.Msg.GetUnstartedTurnId())}
 	return answer(&botcorev1.SaveRefsResponse{}, s.b.SaveRefs(fromLease(req.Msg.GetLease()), save))
 }
 

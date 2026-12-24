@@ -44,6 +44,7 @@ func binaries(t *testing.T) (botcore, runner string) {
 		for _, b := range []struct{ out, dir, pkg string }{
 			{"botcore", "../server", "./cmd/botcore"},
 			{"runner", ".", "./cmd/runner"},
+			{"probe", ".", "./cmd/probe"},
 		} {
 			cmd := exec.Command("go", "build", "-o", filepath.Join(buildDir, b.out), b.pkg)
 			cmd.Dir = b.dir
@@ -159,6 +160,7 @@ type envOptions struct {
 	instances int
 	leaseTTL  time.Duration
 	attempts  int
+	env       []string // more settings for botcore
 }
 
 func newEnv(t *testing.T, o envOptions) *env {
@@ -209,7 +211,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: botcore, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
 			args: []string{"serve", "--listen", addr, "--lease-ttl", o.leaseTTL.String(), "--sweep-interval", "100ms",
 				"--max-attempts", fmt.Sprint(o.attempts)},
-			env: []string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token}}
+			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token}, o.env...)}
 		p.run(t)
 		e.botcores = append(e.botcores, p)
 		e.urls = append(e.urls, "http://"+addr)

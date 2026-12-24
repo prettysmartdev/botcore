@@ -43,7 +43,7 @@ func (b *box) noted() []string {
 }
 
 // saves is a hook that notes each SaveRefs.
-func (b *box) saves(l wire.Lease, s wiretest.Save) error {
+func (b *box) saves(l wire.Lease, s wire.Save) error {
 	b.note(fmt.Sprintf("save %s %v release=%v", l.Thread, s.Refs, s.Release))
 	return nil
 }
@@ -307,6 +307,83 @@ func TestShutdownPausesEveryThread(t *testing.T) {
 	}
 }
 
+// A turn that the runner is given while it stops goes back to the queue, unless
+// RunTurn was called for it.
+func TestUnstartedTurnIsHandedBack(t *testing.T) {
+	check := func(t *testing.T, b *box, s *wiretest.Server, want core.TurnID) {
+		t.Helper()
+		saves := s.Saves()
+		if len(saves) != 1 || !saves[0].Release || saves[0].Unstarted != want {
+			t.Errorf("saves %+v, want one that hands back %q", saves, want)
+		}
+		if slices.Contains(b.noted(), "run "+string(want)) {
+			t.Errorf("RunTurn was called for the turn: %q", b.noted())
+		}
+	}
+	next := on("th", 1, "t2", longTTL)
+	t.Run("from EndTurn", func(t *testing.T) {
+		running := make(chan struct{})
+		b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
+			close(running)
+			<-ctx.Done()
+			return nil // it was finished all the same
+		}}
+		s := wiretest.New(t, wiretest.Hooks{End: func(wire.End) (*wire.Assignment, error) { return &next, nil }})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		<-running
+		stop()
+		check(t, b, s, "t2")
+	})
+	t.Run("from NextTurn", func(t *testing.T) {
+		b := &box{}
+		asked, answer := make(chan struct{}), make(chan struct{})
+		s := wiretest.New(t, wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) {
+			close(asked)
+			<-answer
+			return &next, nil
+		}})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		s.Send(wiretest.Notice{Wake: "th"})
+		<-asked
+		stopped := make(chan struct{})
+		go func() { stop(); close(stopped) }()
+		wiretest.Wait(t, "the runner to have left", func() bool { return s.Left() == 1 })
+		close(answer)
+		<-stopped
+		check(t, b, s, "t2")
+	})
+	t.Run("while opening", func(t *testing.T) {
+		opening := make(chan struct{})
+		b := &box{open: func(ctx context.Context, _ runtime.Thread) error {
+			close(opening)
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		s := wiretest.New(t, wiretest.Hooks{})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		<-opening
+		stop()
+		check(t, b, s, "t1")
+	})
+	t.Run("not one that began", func(t *testing.T) {
+		running := make(chan struct{})
+		b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
+			close(running)
+			<-ctx.Done()
+			return ctx.Err()
+		}}
+		s := wiretest.New(t, wiretest.Hooks{})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		<-running
+		stop()
+		check(t, b, s, "")
+	})
+}
+
 func TestPauseTimeout(t *testing.T) {
 	b := &box{pause: func(ctx context.Context) (map[string]string, error) {
 		<-ctx.Done()
@@ -324,7 +401,7 @@ func TestPauseTimeout(t *testing.T) {
 		t.Errorf("took %v, longer than one PauseTimeout for both", d)
 	}
 	// There is time left to give the threads up.
-	equal(t, "saves", s.Saves(), []wiretest.Save{{Release: true}, {Release: true}})
+	equal(t, "saves", s.Saves(), []wire.Save{{Release: true}, {Release: true}})
 }
 
 // A Pause that ignores its context can't hold the thread forever.
@@ -436,7 +513,7 @@ func TestPauseFailureStillGivesTheThreadUp(t *testing.T) {
 func TestSaveRefsRefused(t *testing.T) {
 	t.Run("stale lease", func(t *testing.T) {
 		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{SaveRefs: func(wire.Lease, wiretest.Save) error { return core.ErrLeaseLost }})
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: func(wire.Lease, wire.Save) error { return core.ErrLeaseLost }})
 		start(t, s, b)
 		s.Assign(on("th", 1, "t1", longTTL))
 		b.await(t, "open th", "run t1", "pause th", "close th")
@@ -444,7 +521,7 @@ func TestSaveRefsRefused(t *testing.T) {
 	})
 	t.Run("bad refs", func(t *testing.T) {
 		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{SaveRefs: func(_ wire.Lease, s wiretest.Save) error {
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: func(_ wire.Lease, s wire.Save) error {
 			if len(s.Refs) > 0 {
 				return core.ErrInvalid
 			}
@@ -453,7 +530,7 @@ func TestSaveRefsRefused(t *testing.T) {
 		start(t, s, b)
 		s.Assign(on("th", 1, "t1", longTTL))
 		b.await(t, "open th", "run t1", "pause th", "close th")
-		equal(t, "saves", s.Saves(), []wiretest.Save{{Refs: map[string]string{"snap": "th"}, Release: true}, {Release: true}})
+		equal(t, "saves", s.Saves(), []wire.Save{{Refs: map[string]string{"snap": "th"}, Release: true}, {Release: true}})
 	})
 }
 
