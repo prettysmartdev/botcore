@@ -9,11 +9,11 @@ import type { Event, Update } from "../core/index.js";
 import type * as t from "../wire/index.js";
 import { Queue } from "./queue.js";
 import { serve } from "./serve.js";
-import type { Answer, Backend, ClientBackend, Next, Notice, Served, Text } from "./serve.js";
+import type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 export { Queue } from "./queue.js";
 export { plain, serve, unreachable } from "./serve.js";
-export type { Answer, Backend, ClientBackend, Next, Notice, Served, Text } from "./serve.js";
+export type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -23,12 +23,14 @@ export interface Hooks {
   begin?(b: t.Begin): Awaitable<t.Outcome>;
   /** By default a step is stored. */
   commit?(c: t.Commit): Awaitable<void>;
-  /** By default there is no next turn. */
+  /** By default a turn that was assigned is handed out, each time it is asked for, and any other is not to be run. */
+  accept?(a: Accept): Awaitable<t.Accepted>;
+  /** By default there is no next turn. An assignment is offered as by assign. */
   end?(e: t.End): Awaitable<t.Assignment | undefined>;
   /** By default every lease is renewed. */
   heartbeat?(leases: t.Lease[]): Awaitable<t.LeaseState[]>;
-  /** By default there is no turn. */
-  next?(n: Next): Awaitable<t.Assignment | undefined>;
+  /** By default there is no turn. An assignment is offered as by assign. */
+  next?(runtime: t.RuntimeInfo): Awaitable<t.Assignment | undefined>;
   /** By default they are only recorded. */
   saveRefs?(l: t.Lease, s: t.Save): Awaitable<void>;
   /** By default the stream has one checkpoint and stays open. When it returns, the connection breaks. */
@@ -51,7 +53,9 @@ export class Server implements Backend, ClientBackend {
   readonly texts: Text[] = [];
   /** The text that was only for live readers. */
   readonly early: Text[] = [];
-  readonly nexts: Next[] = [];
+  readonly accepts: Accept[] = [];
+  /** The runtimes that nextTurn was called for. */
+  readonly nexts: t.RuntimeInfo[] = [];
   readonly saves: t.Save[] = [];
   /** The ids and takes given to deletionDone, such as "7/a". */
   readonly confirmed: string[] = [];
@@ -70,6 +74,8 @@ export class Server implements Backend, ClientBackend {
 
   readonly #hooks: Hooks;
   readonly #notices = new Queue<Notice | "drop">();
+  /** The assignments that were offered, by lease and turn. */
+  readonly #assigned = new Map<string, t.Assignment>();
   readonly #stored = new Map<string, t.Result>();
   readonly #fail = new Map<Method, Error[]>();
   readonly #calls = new Map<Method, number>();
@@ -104,8 +110,14 @@ export class Server implements Backend, ClientBackend {
     this.#notices.push(n);
   }
 
+  /** Offers a turn, and answers the runner that accepts it with the assignment. */
   assign(a: t.Assignment): void {
-    this.send({ assign: a });
+    this.send({ offer: this.#offer(a) });
+  }
+
+  #offer(a: t.Assignment): t.Offer {
+    this.#assigned.set(named(a.lease, a.turn.id), a);
+    return { lease: a.lease, turn: a.turn.id, runtime: a.thread.runtime, ttl: a.ttl };
   }
 
   cancel(thread: string, turn: string): void {
@@ -165,16 +177,26 @@ export class Server implements Backend, ClientBackend {
     this.texts.push(text);
   }
 
-  async endTurn(_lease: t.Lease, e: t.End): Promise<t.Assignment | undefined> {
-    this.#enter("endTurn");
-    this.ends.push(e);
-    return this.#hooks.end?.(e);
+  async acceptTurn(lease: t.Lease, a: Accept): Promise<t.Accepted> {
+    this.#enter("acceptTurn");
+    this.accepts.push(a);
+    if (this.#hooks.accept) return this.#hooks.accept(a);
+    const assignment = this.#assigned.get(named(lease, a.turn));
+    return assignment ? { assignment } : {};
   }
 
-  async nextTurn(_lease: t.Lease, n: Next): Promise<t.Assignment | undefined> {
+  async endTurn(_lease: t.Lease, e: t.End): Promise<t.Offer | undefined> {
+    this.#enter("endTurn");
+    this.ends.push(e);
+    const next = await this.#hooks.end?.(e);
+    return next && this.#offer(next);
+  }
+
+  async nextTurn(_lease: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
     this.#enter("nextTurn");
-    this.nexts.push(n);
-    return this.#hooks.next?.(n);
+    this.nexts.push(runtime);
+    const next = await this.#hooks.next?.(runtime);
+    return next && this.#offer(next);
   }
 
   async saveRefs(lease: t.Lease, s: t.Save): Promise<void> {
@@ -253,9 +275,11 @@ export class Server implements Backend, ClientBackend {
   }
 }
 
+const named = (l: t.Lease, turn: string) => `${l.thread}/${l.epoch}/${turn}`;
+
 /** The state of a lease that was renewed, changed as given. */
 export function state(thread: string, change: Partial<t.LeaseState> = {}): t.LeaseState {
-  return { thread, lost: false, notRenewed: false, cancelled: "", waiting: false, running: "", ...change };
+  return { thread, lost: false, notRenewed: false, cancelled: "", waiting: false, ...change };
 }
 
 /** Waits until ok returns true, and throws if that takes too long. */

@@ -3,7 +3,7 @@ import type { ErrorCode, Event, Message } from "../core/index.js";
 import type { Child, Effect, Question } from "../runtime/index.js";
 import type * as t from "../wire/index.js";
 import { Queue, state } from "../wiretest/index.js";
-import type { Backend, Next, Notice, Text } from "../wiretest/index.js";
+import type { Accept, Backend, Notice, Text } from "../wiretest/index.js";
 
 export const threadId = "thread-1";
 // Long enough for a slow machine, and shorter than patience, so that a runner that lets go
@@ -73,6 +73,8 @@ interface TurnState {
   id: string;
   input: Message[];
   status: End["status"] | "queued" | "running" | "parked";
+  /** The epoch it started under last. */
+  epoch: bigint;
   /** The runtime that started the turn last. */
   runtime: t.RuntimeInfo;
   attempts: number;
@@ -120,9 +122,11 @@ export class Botcore implements Backend {
   readonly #runners = new Map<string, Runner>();
   readonly #turns: TurnState[] = [];
   #epoch = 0n;
+  /** The owner holds the thread between turns. */
+  #idle = false;
+  /** The turn that the owner was offered last, or empty. */
+  #offered = "";
   #expiry: NodeJS.Timeout | undefined;
-  /** The turn that started last. */
-  #newest = "";
   #deleted = false;
   #watchers: (() => void)[] = [];
 
@@ -176,6 +180,20 @@ export class Botcore implements Backend {
     return this.#turns.find((turn) => !turn.end);
   }
 
+  /** Whether the thread's owner has accepted the turn. If not, a running turn has lost its runner. */
+  #accepted(turn: TurnState): boolean {
+    return turn.status === "running" && this.owner !== "" && turn.epoch === this.#epoch;
+  }
+
+  /** The turn that a runner said it runs, or an error if it doesn't run there. */
+  #running(id: string): TurnState {
+    const turn = this.turn(id);
+    if (!turn) throw fail("not_found", `there is no turn ${id}`);
+    if (turn.status !== "running") throw invalid(`turn ${id} is ${turn.status}, not running`);
+    if (!this.#accepted(turn)) throw invalid(`turn ${id} was not accepted under this lease`);
+    return turn;
+  }
+
   #append(turn: TurnState, stepKey: string, type: string, id: string, data: unknown): void {
     // What a reader gets has been through JSON.
     const json = encodeJSON(data);
@@ -185,12 +203,14 @@ export class Botcore implements Backend {
   #queue(input: Message[]): string {
     const id = `turn-${this.#turns.length + 1}`;
     const runtime = { name: "", version: "", replay: false, steer: false, park: false };
-    this.#turns.push({ id, input, status: "queued", runtime, attempts: 0, cancelled: false, woken: false, steps: [], steer: [] });
+    this.#turns.push({ id, input, status: "queued", epoch: 0n, runtime, attempts: 0, cancelled: false, woken: false, steps: [], steer: [] });
     return id;
   }
 
   #release(): void {
     this.owner = "";
+    this.#idle = false;
+    this.#offered = "";
     clearTimeout(this.#expiry);
   }
 
@@ -200,33 +220,42 @@ export class Botcore implements Backend {
   }
 
   /**
-   * Gives the thread to a runner if nobody holds it and there is something to run. If a
-   * runner holds it between turns, it is told to ask.
+   * Offers the thread to a runner if nobody holds it and there is something to run. If a
+   * runner holds it between turns and doesn't know, it is told to ask.
    */
   #dispatch(): void {
     while (!this.#deleted) {
       const turn = this.#head;
       if (!turn || (turn.status === "parked" && !turn.woken && !turn.cancelled)) return;
       if (this.owner) {
-        if (turn.status === "queued") this.#runners.get(this.owner)!.notices.push({ wake: threadId });
+        if (this.#idle && turn.id !== this.#offered) this.#runners.get(this.owner)!.notices.push({ wake: threadId });
         return;
       }
       const r = this.#available(turn);
+      if (!r && !turn.cancelled) return;
+      if (this.#settle(!!r?.runtime!.replay) !== turn) continue;
+      this.#epoch++;
+      this.owner = r!.id;
+      this.#renew();
+      r!.notices.push({ offer: this.#offer(turn) });
+      return;
+    }
+  }
+
+  /** Ends every turn that has to end without running, and returns the one the thread is at then, if any. */
+  #settle(replay: boolean): TurnState | undefined {
+    for (;;) {
+      const turn = this.#head;
+      if (!turn || this.#accepted(turn)) return turn;
       const lost = turn.status === "running";
       if (turn.cancelled) {
         this.#end(turn, { status: "cancelled", error: "cancelled" });
-      } else if (!r) {
-        return;
       } else if (lost && turn.attempts >= maxAttempts) {
         this.#end(turn, { status: "failed", error: `the turn lost its runner ${turn.attempts} times, which is the limit` });
-      } else if (lost && !r.runtime!.replay) {
+      } else if (lost && !replay) {
         this.#end(turn, { status: "failed", error: "the turn lost its runner and its runtime can't replay" });
       } else {
-        this.#epoch++;
-        this.owner = r.id;
-        this.#renew();
-        r.notices.push({ assign: this.#start(turn, r.runtime!) });
-        return;
+        return turn;
       }
     }
   }
@@ -238,20 +267,29 @@ export class Botcore implements Backend {
     );
   }
 
-  #start(turn: TurnState, runtime: t.RuntimeInfo): t.Assignment {
+  #start(turn: TurnState, runtime: t.RuntimeInfo): void {
     turn.status = "running";
+    turn.epoch = this.#epoch;
     turn.runtime = runtime;
     turn.woken = false;
     turn.attempts++;
-    this.#newest = turn.id;
+    this.#idle = false;
     this.#append(turn, "", "turn.started", "", { attempt: turn.attempts, input: turn.input });
-    return this.#assignment(turn);
+  }
+
+  get #lease(): t.Lease {
+    return { thread: threadId, epoch: this.#epoch, runnerId: this.owner };
+  }
+
+  #offer(turn: TurnState): t.Offer {
+    this.#offered = turn.id;
+    return { lease: this.#lease, turn: turn.id, runtime: this.#runtime, ttl: leaseTTL };
   }
 
   #assignment(turn: TurnState): t.Assignment {
     const { scope } = this.#settings;
     return {
-      lease: { thread: threadId, epoch: this.#epoch, runnerId: this.owner },
+      lease: this.#lease,
       ttl: leaseTTL,
       thread: { id: threadId, scope, runtime: this.#runtime, refs: { ...this.refs }, lastSeq: this.events.length },
       turn: { id: turn.id, input: turn.input },
@@ -259,15 +297,14 @@ export class Botcore implements Backend {
   }
 
   /**
-   * Starts the turn after last under the lease that is held, or returns the one that was
-   * started already, for a caller that didn't get the first answer. A request that comes too
-   * late, when a later turn has started, starts nothing.
+   * Notes that the owner holds the thread between turns, and offers it the next one, if there is one.
+   * For a call that comes too late, when a turn was accepted already, it changes nothing.
    */
-  #next(last: string, runtime: t.RuntimeInfo): t.Assignment | undefined {
-    const turn = this.#head;
-    if (turn?.status === "queued" && last === this.#newest) return this.#start(turn, runtime);
-    if (turn?.status === "running" && turn.id !== last) return this.#assignment(turn);
-    return undefined;
+  #next(replay: boolean): t.Offer | undefined {
+    const turn = this.#settle(replay);
+    if (turn && this.#accepted(turn)) return undefined;
+    this.#idle = true;
+    return turn && this.#offer(turn);
   }
 
   #end(turn: TurnState, end: End): void {
@@ -329,7 +366,7 @@ export class Botcore implements Backend {
       const turn = this.turn(id);
       if (!turn || turn.end) return;
       turn.cancelled = true;
-      if (turn.status === "running" && this.owner) {
+      if (this.#accepted(turn)) {
         this.#runners.get(this.owner)!.notices.push({ cancel: { thread: threadId, turn: id } });
       } else {
         this.#end(turn, { status: "cancelled", error: "cancelled" });
@@ -406,8 +443,7 @@ export class Botcore implements Backend {
 
   async beginStep(l: t.Lease, { turn: id, key, step: spec, rerun = false }: t.Begin): Promise<t.Outcome> {
     return this.#fenced(l, () => {
-      const turn = this.turn(id);
-      if (turn?.status !== "running") throw invalid(`turn ${id} is not running`);
+      const turn = this.#running(id);
       if (!key) throw invalid("a step needs a key");
       if (spec.kind === "step" && !["pure", "idempotent", "once"].includes(spec.effect)) {
         throw invalid(`step "${key}" needs an effect: pure, idempotent or once`);
@@ -513,7 +549,7 @@ export class Botcore implements Backend {
       const s = turn?.steps.find((s) => s.key === c.key);
       if (!turn || s?.kind !== "step") throw invalid(`step "${c.key}" of turn ${c.turn} has not begun`);
       if (s.state !== "begun") return;
-      if (turn.status !== "running") throw invalid(`turn ${c.turn} is not running`);
+      this.#running(c.turn);
       for (const { type } of c.events) {
         if (!type || /^(turn\.|step\.|child\.|question\.|question$|answer$)/.test(type)) {
           throw invalid(`event type "${type}" is empty or one of botcore's own`);
@@ -537,7 +573,7 @@ export class Botcore implements Backend {
     this.#fenced(l, () => {
       const turn = this.turn(id);
       const s = turn?.steps.find((s) => s.key === key);
-      if (turn?.status !== "running" || s?.state !== "begun") {
+      if (!turn || !this.#accepted(turn) || s?.state !== "begun") {
         throw invalid("text belongs to a step that has begun and not finished, in a running turn");
       }
       if (early) return;
@@ -551,11 +587,31 @@ export class Botcore implements Backend {
     });
   }
 
-  async endTurn(l: t.Lease, e: t.End): Promise<t.Assignment | undefined> {
+  /** Starts a turn that was offered, or returns it again to a caller that didn't get the first answer. */
+  async acceptTurn(l: t.Lease, { turn: id, runtime }: Accept): Promise<t.Accepted> {
     return this.#fenced(l, () => {
-      const turn = this.turn(e.turn);
-      if (!turn) throw fail("not_found", `there is no turn ${e.turn}`);
-      if (turn.status === "running") {
+      const turn = this.#settle(runtime.replay);
+      if (turn?.id !== id) {
+        const offer = this.#next(runtime.replay);
+        return offer ? { offer } : {};
+      }
+      if (!this.#accepted(turn)) {
+        if (turn.status !== "queued" && turn.runtime.version !== runtime.version) {
+          this.#release();
+          throw fail("lease_lost", "the turn started on another version of the runtime");
+        }
+        this.#start(turn, runtime);
+      }
+      this.#renew();
+      return { assignment: this.#assignment(turn) };
+    });
+  }
+
+  async endTurn(l: t.Lease, e: t.End): Promise<t.Offer | undefined> {
+    return this.#fenced(l, () => {
+      // One that has ended may be the turn of a repeated call.
+      const turn = this.turn(e.turn)?.end ? this.turn(e.turn)! : this.#running(e.turn);
+      if (!turn.end) {
         const { outbox = [] } = e;
         checkJobs(outbox);
         this.#saveJobs(turn.id, "", outbox);
@@ -563,15 +619,13 @@ export class Botcore implements Backend {
         if (e.result !== undefined) end.result = decodeJSON(e.result);
         if (e.error !== undefined) end.error = e.error;
         this.#end(turn, end);
-      } else if (!turn.end) {
-        throw invalid(`turn ${turn.id} is ${turn.status}, not running`);
       }
-      return this.#next(turn.id, turn.runtime);
+      return this.#next(turn.runtime.replay);
     });
   }
 
-  async nextTurn(l: t.Lease, { last, runtime }: Next): Promise<t.Assignment | undefined> {
-    return this.#fenced(l, () => this.#next(last, runtime));
+  async nextTurn(l: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+    return this.#fenced(l, () => this.#next(runtime.replay));
   }
 
   async saveRefs(l: t.Lease, { refs, release, unstarted }: t.Save): Promise<void> {
@@ -580,7 +634,7 @@ export class Botcore implements Backend {
       this.#saveRefs(refs);
       if (!release) return;
       const turn = this.turn(unstarted);
-      if (turn?.status === "running" && turn.steps.length === 0) {
+      if (turn && this.#accepted(turn) && turn.steps.length === 0) {
         this.#append(turn, "", "turn.requeued", "", { attempt: turn.attempts });
         turn.status = "queued";
         turn.attempts--;
@@ -595,8 +649,10 @@ export class Botcore implements Backend {
         return this.#fenced(l, () => {
           this.#renew();
           const turn = this.#head;
-          const running = turn?.status === "running" ? turn.id : "";
-          return state(l.thread, { waiting: turn?.status === "queued", running, cancelled: turn?.cancelled ? running : "" });
+          return state(l.thread, {
+            waiting: this.#idle && turn !== undefined,
+            cancelled: turn?.cancelled && this.#accepted(turn) ? turn.id : "",
+          });
         });
       } catch {
         return state(l.thread, { lost: true });

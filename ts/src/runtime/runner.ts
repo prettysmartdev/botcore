@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, shortError, toError } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import { backoff, Bell, checkURL, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
-import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
+import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, Offer, Ref, RuntimeInfo, Save } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
@@ -157,7 +157,7 @@ class Runner {
       try {
         await this.#conn.work(signal, this.#hello, {
           opened: () => (attempt = 0),
-          assign: (a) => this.#accept(a),
+          offer: (o) => this.#offered(o),
           cancel: (thread, turn) => this.#held.get(thread)?.cancelTurn(turn),
           wake: (thread) => this.#held.get(thread)?.woke(),
           deleted: (d) => this.#deleted(d),
@@ -181,31 +181,41 @@ class Runner {
     this.#tasks.add(running);
   }
 
-  /** Takes on a thread and starts running its turns. */
-  #accept(a: Assignment): void {
-    const log = this.#log.with({ thread: a.lease.thread, epoch: Number(a.lease.epoch) });
-    if (a.ttl <= 0) {
-      log.error("ignored an assignment without a lease length");
+  /**
+   * Takes on a thread, and accepts and runs its turns. A turn that can't run here is not accepted,
+   * so it counts no attempt. The thread goes back at once then, for another runner.
+   */
+  #offered(o: Offer): void {
+    const log = this.#log.with({ thread: o.lease.thread, epoch: Number(o.lease.epoch) });
+    if (o.ttl <= 0) {
+      log.error("ignored an offer without a lease length");
       return;
     }
-    const old = this.#held.get(a.lease.thread);
-    if (old && old.lease.epoch >= a.lease.epoch) {
-      log.warn("ignored an assignment that is not newer than the lease held");
+    const old = this.#held.get(o.lease.thread);
+    if (old && old.lease.epoch >= o.lease.epoch) {
+      log.warn("ignored an offer that is not newer than the lease held");
       return;
     }
-    const runtime = this.#hello.runtimes.find((r) => r.name === a.thread.runtime) ?? noRuntime;
-    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, a, runtime, log);
+    const runtime = this.#hello.runtimes.find((r) => r.name === o.runtime);
+    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, o, runtime ?? noRuntime, log);
     if (old) {
       // A newer epoch means that the older one is over.
       old.loseLease();
       h.before = old.closed;
     }
-    this.#held.set(a.lease.thread, h);
+    this.#held.set(o.lease.thread, h);
     this.#newLease.ring();
-    this.#makeRoom();
+    let first: Offer | undefined = o;
+    if (!runtime) {
+      log.error("this runner doesn't have the thread's runtime, giving the thread back", { turn: o.turn, runtime: o.runtime });
+      first = undefined;
+    } else if (!this.#makeRoom()) {
+      log.info("the runner is full, giving the thread back", { turn: o.turn });
+      first = undefined;
+    }
     this.#go(async () => {
       try {
-        await this.#serve(h, a);
+        await this.#serve(h, first);
       } finally {
         h.release();
         if (this.#held.get(h.lease.thread) === h) this.#held.delete(h.lease.thread);
@@ -213,40 +223,63 @@ class Runner {
     });
   }
 
-  #makeRoom(): void {
-    makeRoom(this.#held.values(), this.#hello.maxTurns);
+  /** Reports false if the runner is full and has no thread to give back. */
+  #makeRoom(): boolean {
+    return makeRoom(this.#held.values(), this.#hello.maxTurns);
   }
 
   /**
    * Runs a thread's turns, one after the other, and keeps the instance open between them,
-   * until the thread is given up or lost.
+   * until the thread is given up or lost. Without an offer, it only gives the thread up.
    */
-  async #serve(h: Hold, a: Assignment): Promise<void> {
+  async #serve(h: Hold, offer: Offer | undefined): Promise<void> {
     let session: Session | undefined;
+    // A turn that botcore may have started and that runTurn was not called for.
+    let unstarted = "";
     try {
-      for (;;) {
-        const ran = await this.#turn(h, session, a);
-        session = ran.session;
-        let { next, unstarted } = ran;
-        if (ran.stay && !next && session) next = await this.#idle(h, a.turn.id);
-        if (next && h.work.ended) {
-          unstarted = next.turn.id;
-          next = undefined;
+      // A runner that is stopping accepts nothing any more.
+      while (offer && !h.work.ended) {
+        unstarted = offer.turn;
+        const got = await this.#accept(h, offer);
+        if (!got) break;
+        const a = got.assignment;
+        unstarted = a?.turn.id ?? "";
+        if (h.work.ended) break;
+        offer = got.offer;
+        if (a) {
+          const ran = await this.#turn(h, session, a);
+          ({ session, unstarted, offer } = ran);
+          if (!ran.stay) break;
         }
-        if (!next) {
-          await this.#giveUp(h, session, unstarted);
-          return;
-        }
-        a = next;
+        if (!offer && session) offer = await this.#idle(h);
       }
+      await this.#giveUp(h, session, unstarted);
     } finally {
       if (session) await this.#close(h, session);
     }
   }
 
   /**
+   * Tells botcore that an offered turn will run here, which starts it. It returns undefined if the
+   * thread has to be given up, or is lost. The turn may have started then all the same.
+   */
+  async #accept(h: Hold, offer: Offer): Promise<Accepted | undefined> {
+    try {
+      // Not under h.work: if the runner stops now, it has to know whether the turn started, to
+      // hand it back.
+      const got = await h.calls.acceptTurn(h.owned.signal, offer.turn, h.runtime);
+      if (got.assignment) h.accepted(got.sent, got.assignment.ttl);
+      return got;
+    } catch (err) {
+      if (hasCode(err, "lease_lost")) h.loseLease();
+      h.log.warn("accepting a turn failed, letting go of the thread", { turn: offer.turn, error: err });
+      return undefined;
+    }
+  }
+
+  /**
    * Runs one turn, on session or on a new instance if there is none. It returns the
-   * instance, the next turn if botcore handed one on, and whether the thread can stay here
+   * instance, the next turn if botcore offered one, and whether the thread can stay here
    * without one. unstarted is this turn's id if the runner stopped before runTurn was called
    * for it, and otherwise empty.
    */
@@ -254,7 +287,7 @@ class Runner {
     h: Hold,
     session: Session | undefined,
     a: Assignment,
-  ): Promise<{ session: Session | undefined; next?: Assignment | undefined; unstarted: string; stay: boolean }> {
+  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
     const turn = new TurnRun(h, a.turn);
     let unstarted = a.turn.id;
     const err = await guard(async () => {
@@ -265,22 +298,30 @@ class Runner {
     });
     const end = turn.conclude(err);
     if (!end) return { session, unstarted, stay: false };
+    h.ending();
     try {
-      return { session, next: await this.#end(h, end), unstarted: "", stay: true };
+      return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
     } catch (err) {
-      // Either the end was not stored, and the turn is as good as lost, or it was and only
-      // the answer is missing, perhaps with a next turn.
-      turn.log.warn("ending the turn failed, letting go of the thread", { error: err });
-      h.unsure = true;
+      if (hasCode(err, "lease_lost") || hasCode(h.owned.signal.reason, "lease_lost")) {
+        h.loseLease();
+        turn.log.warn("the thread was lost before the end of the turn was stored", { error: err });
+      } else if (h.owned.ended) {
+        // Nothing is given up: a try that is still on its way can only win while the lease stands.
+        turn.log.error("the runner stopped before botcore confirmed the end of the turn, so its result may not be stored", { error: err });
+      } else {
+        turn.log.error("botcore refused the end of the turn, so its result is not stored, letting go of the thread", { error: err });
+      }
       return { session, unstarted: "", stay: false };
+    } finally {
+      h.ended();
     }
   }
 
   /**
-   * Waits until the thread has a turn to run after last, and returns it. It returns
-   * undefined if the thread should be given up instead, or is lost.
+   * Waits until the thread has a turn to run, and returns its offer. It returns undefined if the
+   * thread should be given up instead, or is lost.
    */
-  async #idle(h: Hold, last: string): Promise<Assignment | undefined> {
+  async #idle(h: Hold): Promise<Offer | undefined> {
     if (this.#idleTimeout < 0) return undefined;
     const since = now();
     const until = since + this.#idleTimeout;
@@ -303,21 +344,17 @@ class Runner {
       h.resume();
       again = Infinity;
       try {
-        // Not under h.work: if the runner stops now, it has to know whether it was given a
-        // turn, to hand it back.
-        const next = await h.calls.nextTurn(h.owned.signal, last, h.runtime);
-        h.unsure = false;
+        // It starts nothing, so a runner that stops doesn't have to wait for the answer.
+        const offer = await h.calls.nextTurn(h.work.signal, h.runtime);
         failures = 0;
-        if (next) return next;
+        if (offer) return offer;
       } catch (err) {
-        h.unsure = true;
         if (hasCode(err, "lease_lost")) {
           h.loseLease();
           return undefined;
         }
-        if (h.work.ended) continue;
-        // The turn may have started all the same, and then nobody wakes this hold for it any
-        // more.
+        if (h.work.ended) return undefined;
+        // The turn that woke this hold still waits, and only a heartbeat would say so again.
         h.log.warn("asking for the next turn failed", { error: err });
         again = now() + backoff(failures++, minReconnect, maxReconnect);
       }
@@ -326,8 +363,8 @@ class Runner {
 
   /**
    * Pauses the instance, if there is one, and hands the thread back with the refs, and with a
-   * turn that never began, if there is one: unstarted, or one that the runner was given in an
-   * answer that never arrived. It does nothing if the thread is not this runner's any more.
+   * turn that botcore may have started and that never began here, if there is one. It does nothing
+   * if the thread is not this runner's any more.
    */
   async #giveUp(h: Hold, session: Session | undefined, unstarted: string): Promise<void> {
     if (!h.depart()) return;
@@ -340,10 +377,6 @@ class Runner {
       if (h.owned.ended) {
         h.log.warn("the thread was lost before it could be given up", { error: h.owned.signal.reason });
         return;
-      }
-      if (!unstarted) {
-        if (h.unsure) await this.#beat(h.owned.signal, [h], h.ttl / 3); // the answer names the turn
-        unstarted = h.missed;
       }
       h.handedBack();
       if (unstarted) h.log.info("handing back a turn that never began", { turn: unstarted });
@@ -479,22 +512,17 @@ class Runner {
     });
   }
 
-  /** Ends a turn and returns the next one, if there is one. */
-  async #end(h: Hold, end: End): Promise<Assignment | undefined> {
+  /** Ends a turn and returns the offer of the next one, if there is one. */
+  async #end(h: Hold, end: End): Promise<Offer | undefined> {
     try {
-      try {
-        return await h.calls.endTurn(h.owned.signal, end);
-      } catch (err) {
-        if (!hasCode(err, "invalid") || end.status === "cancelled") throw err;
-        // botcore won't store this result, one of the jobs or the error, for example because of a
-        // zero character or its size. The turn can still end, with the reason. Otherwise it would
-        // run again, only to end the same way.
-        const why = end.status === "done" ? `storing the turn's result: ${errorText(toError(err))}` : (end.error ?? "");
-        return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
-      }
+      return await h.calls.endTurn(h.owned.signal, end);
     } catch (err) {
-      if (hasCode(err, "lease_lost")) h.loseLease();
-      throw err;
+      if (!hasCode(err, "invalid") || end.status === "cancelled") throw err;
+      // botcore won't store this result, one of the jobs or the error, for example because of a
+      // zero character or its size. The turn can still end, with the reason. Otherwise it would
+      // run again, only to end the same way.
+      const why = end.status === "done" ? `storing the turn's result: ${errorText(toError(err))}` : (end.error ?? "");
+      return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
     }
   }
 
@@ -557,7 +585,6 @@ class Runner {
         }
         h.cancelTurn(s.cancelled);
         if (s.waiting) h.woke();
-        h.runs(s.running);
       }
     }
     return extended;

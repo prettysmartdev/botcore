@@ -11,7 +11,7 @@ import { createClient } from "@connectrpc/connect";
 import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 
-import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
+import { backoff, BotcoreError, decodeJSON, formatGrant, hasCode, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
@@ -39,6 +39,8 @@ export const grantHeader = "Botcore-Grant";
 // Bounds how long an app's call is repeated. Calls under a lease are bounded by
 // the lease's length instead.
 const clientRetryFor = 5_000;
+// How long botcore may answer endTurn with nothing but internal errors.
+const internalFor = 60_000;
 // Ends one attempt of a call that may be repeated, so that a dead connection
 // doesn't use up all the time there is.
 const attemptTimeout = 10_000;
@@ -140,8 +142,8 @@ export class Conn {
         if (first) on.opened();
         first = false;
         switch (message.case) {
-          case "assignment":
-            on.assign(fromAssignment(message.value));
+          case "offer":
+            on.offer(fromOffer(message.value));
             break;
           case "cancel":
             on.cancel(message.value.threadId, message.value.turnId);
@@ -179,7 +181,6 @@ export class Conn {
         notRenewed: s.notRenewed,
         cancelled: s.cancelledTurnId,
         waiting: s.waiting,
-        running: s.runningTurnId,
       }));
     } finally {
       clearTimeout(deadline);
@@ -330,19 +331,45 @@ export class Conn {
 /**
  * Makes the calls that need a lease, and attaches it to each. All of them are safe
  * to repeat under the same lease, so they are, for as long as the lease can last
- * without being renewed.
+ * without being renewed. Only endTurn goes on for longer.
  */
 export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
   readonly #client: Client<typeof ClientService>;
   readonly #lease: ReturnType<typeof toLease>;
-  readonly #limit: number;
+  #limit: number;
 
   constructor(calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: t.Lease, ttl: number) {
     this.#calls = calls;
     this.#client = client;
     this.#lease = toLease(lease);
     this.#limit = ttl;
+  }
+
+  /** Notes how long the lease lasts from now on. The lease of an offer is shorter than that of a turn. */
+  lasts(ttl: number): void {
+    this.#limit = ttl;
+  }
+
+  /**
+   * Accepts a turn that was offered. Only this starts it. runtime is the one that will run it. A
+   * repeat returns the same turn again, so it runs once even if an answer is lost. sent is when the
+   * call that was answered was sent: it extended the lease, and those before it may not have arrived.
+   */
+  async acceptTurn(signal: AbortSignal, turn: string, runtime: t.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
+    let sent = 0;
+    const call: typeof this.#calls.acceptTurn = (request, options) => {
+      sent = now();
+      return this.#calls.acceptTurn(request, options);
+    };
+    const { assignment, offer } = await repeat(signal, this.#limit, call, {
+      lease: this.#lease,
+      turnId: turn,
+      runtimeVersion: runtime.version,
+      capabilities: capabilities(runtime),
+    });
+    if (assignment) return { sent, assignment: fromAssignment(assignment) };
+    return { sent, ...(offer && { offer: fromOffer(offer) }) };
   }
 
   /** Records the intent to run a step, or returns its stored result. */
@@ -413,36 +440,47 @@ export class Held {
   }
 
   /**
-   * Ends a turn. It returns the thread's next turn, which runs under the same lease,
-   * or undefined if there is none. The lease goes on either way.
+   * Ends a turn. It returns the thread's next turn, for the runner to accept under the same
+   * lease, or undefined if there is none. The lease goes on either way.
+   *
+   * What the turn did is only here until botcore has it, so this has no time limit: it is
+   * repeated until botcore stores or refuses the end, or the signal ends. Being unavailable or busy
+   * is no refusal. An internal error is one once botcore has answered nothing else for a minute.
    */
-  async endTurn(signal: AbortSignal, e: t.End): Promise<t.Assignment | undefined> {
-    const { next } = await repeat(signal, this.#limit, this.#calls.endTurn, {
+  async endTurn(signal: AbortSignal, e: t.End): Promise<t.Offer | undefined> {
+    const request = {
       lease: this.#lease,
       turnId: e.turn,
       status: statuses[e.status],
       result: bytes(e.result ?? ""),
       error: (e.error ?? "").toWellFormed(),
       outbox: toOutbox(e.outbox),
-    });
-    return next && fromAssignment(next);
+    };
+    let broken: number | undefined; // since when there were only internal errors
+    const again = (err: unknown) => {
+      if (!hasCode(err, "internal")) {
+        broken = undefined;
+        return isRetryable(err);
+      }
+      broken ??= now();
+      return now() - broken < internalFor;
+    };
+    const { offer } = await repeat(signal, Infinity, this.#calls.endTurn, request, {}, again);
+    return offer && fromOffer(offer);
   }
 
   /**
-   * Asks for the next turn of a thread that is held with no turn running. It returns
-   * undefined if there is none. last is the last turn that ran under the lease, and
-   * runtime the one that would run the next. It is repeated: once a turn was started, a
-   * second call returns the same one. A call that arrives late, when a turn after last
-   * has started and ended, starts nothing.
+   * Asks for the next turn of a thread that is held with no turn running, for the runner to
+   * accept. It returns undefined if there is none. runtime is the one that would run it. It starts
+   * nothing, so it can be repeated and can arrive late.
    */
-  async nextTurn(signal: AbortSignal, last: string, runtime: t.RuntimeInfo): Promise<t.Assignment | undefined> {
-    const { next } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
+  async nextTurn(signal: AbortSignal, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+    const { offer } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
       lease: this.#lease,
       runtimeVersion: runtime.version,
       capabilities: capabilities(runtime),
-      lastTurnId: last,
     });
-    return next && fromAssignment(next);
+    return offer && fromOffer(offer);
   }
 
   /**
@@ -472,10 +510,11 @@ export class Held {
 
 /**
  * Makes a call that is safe to repeat. It tries again after transport errors and while
- * botcore is unavailable, for about as long as limit, and gives up early when the signal ends.
+ * botcore is unavailable, or after the errors that again names, for about as long as limit, and
+ * gives up early when the signal ends.
  */
 async function repeat<I, O>(
-  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
+  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {}, again = isPassing,
 ): Promise<O> {
   const deadline = now() + limit;
   for (let attempt = 0; ; attempt++) {
@@ -489,7 +528,7 @@ async function repeat<I, O>(
       // again, and the end of the signal isn't.
       const err = fromConnect(signal, thrown);
       const wait = backoff(attempt, minBackoff, maxBackoff);
-      if (!isPassing(err) || now() + wait > deadline) throw err;
+      if (!again(err) || now() + wait > deadline) throw err;
       await sleep(wait, signal);
     }
   }
@@ -596,9 +635,17 @@ function fromRefs(refs: Record<string, pbc.Ref>): Record<string, t.Ref> {
   return Object.fromEntries(Object.entries(refs).map(([k, r]) => [k, { value: r.value, seq: Number(r.seq) }]));
 }
 
+function fromLease(l: pbc.Lease | undefined): t.Lease {
+  return { thread: l?.threadId ?? "", epoch: l?.epoch ?? 0n, runnerId: l?.runnerId ?? "" };
+}
+
+function fromOffer(o: pb.TurnOffer): t.Offer {
+  return { lease: fromLease(o.lease), turn: o.turnId, runtime: o.runtime, ttl: fromDuration(o.leaseTtl) };
+}
+
 function fromAssignment(a: pb.Assignment): t.Assignment {
   return {
-    lease: { thread: a.lease?.threadId ?? "", epoch: a.lease?.epoch ?? 0n, runnerId: a.lease?.runnerId ?? "" },
+    lease: fromLease(a.lease),
     ttl: fromDuration(a.leaseTtl),
     thread: {
       id: a.thread?.id ?? "",

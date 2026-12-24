@@ -180,9 +180,28 @@ test("a turn that a stopping runner never began", async () => {
   await begun;
   await th.stop();
   wantDone(await th.wait(first));
-  await th.waitEvent(second, "turn.requeued"); // so its first start isn't left open in the log
   th.startRunner(rt);
   wantDone(await th.wait(second));
+  // The runner that stopped was offered it and didn't accept it.
+  const starts = th.events().filter((e) => e.turn === second && e.type !== "turn.ended");
+  assert.deepEqual(starts.map((e) => [e.type, (e.data as { attempt: number }).attempt]), [["turn.started", 1]]);
+});
+
+test("a turn that was accepted and never began", async () => {
+  let opening!: () => void;
+  const begun = new Promise<void>((resolve) => (opening = resolve));
+  const stuck: Runtime = {
+    name: "agent",
+    capabilities: {},
+    open: async (_, signal) => (opening(), await stopped(signal), Promise.reject(new Error("too late"))),
+  };
+  const th = await start(stuck);
+  const turn = th.submit("go");
+  await begun;
+  await th.stop();
+  await th.waitEvent(turn, "turn.requeued"); // so its first start isn't left open in the log
+  th.startRunner(custom("agent", {}, () => {}));
+  wantDone(await th.wait(turn));
 });
 
 const asker = (capabilities: Capabilities) =>
@@ -361,9 +380,11 @@ test("a read needs the lease", async () => {
     b.addRunner("r");
     b.submit([{ role: "user", text: "go" }]);
     const hello = { runnerId: "r", maxTurns: 1, runtimes: [{ name: "agent", version: "", replay: true, steer: false, park: false }] };
-    let lease;
-    for await (const n of b.work(stop.signal, hello)) if ((lease = n.assign?.lease)) break;
-    assert.ok(lease);
+    let offer;
+    for await (const n of b.work(stop.signal, hello)) if ((offer = n.offer)) break;
+    assert.ok(offer);
+    const lease = offer.lease;
+    await b.acceptTurn(lease, { turn: offer.turn, runtime: hello.runtimes[0]! });
     b.children.push({ id: "child-1", turn: "", key: "c", runtime: "helper", input: "", refs: {} });
     assert.equal((await b.listEvents(lease, threadId, 0, 0)).events.length, 1);
     assert.deepEqual(await b.listEvents(lease, "child-1", 0, 0), { events: [], lastSeq: 0 });
