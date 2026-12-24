@@ -194,3 +194,23 @@ func TestEvents(t *testing.T) {
 	}
 	equal(t, "limited page", page, client.Page{Events: events[1:2], LastSeq: 3})
 }
+
+func TestGrant(t *testing.T) {
+	c, s := setup(t)
+	eng := core.Grant{Scope: core.Scope{"acme", "eng"}, Verbs: []core.Verb{core.Read, core.Write}}
+	narrow := c.WithGrant(eng)
+	all := client.New(client.Config{URL: s.URL, Token: "secret", Grant: &eng})
+	for _, c := range []*client.Client{c, narrow, all, all.WithGrant(core.Grant{Scope: core.Scope{"ü"}, Verbs: []core.Verb{core.Decide}}), c} {
+		if _, err := c.Create(t.Context(), client.NewThread{Runtime: "echo"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got [][]string
+	for _, h := range s.Headers() {
+		got = append(got, h.Values(wire.GrantHeader))
+		if h.Get("Authorization") != "Bearer secret" {
+			t.Errorf("the token is %q", h.Get("Authorization"))
+		}
+	}
+	equal(t, "grants", got, [][]string{nil, {"read,write;acme/eng"}, {"read,write;acme/eng"}, {"decide;%C3%BC"}, nil})
+}
