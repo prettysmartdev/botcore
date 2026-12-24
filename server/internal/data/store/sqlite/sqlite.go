@@ -404,14 +404,14 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 }
 
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error, refused`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
 
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
 	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error, &t.Refused},
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error},
 		func() { out = append(out, t) }, query, args...)
 	return out, err
 }
@@ -427,10 +427,6 @@ func (c *conn) getTurn(ctx context.Context, query string, args ...any) (model.Tu
 	}
 	return turns[0], nil
 }
-
-// unannounced is true for a row of threads with a turn that was refused and
-// whose end isn't in the log yet.
-const unannounced = `EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND unannounced)`
 
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one

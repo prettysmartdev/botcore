@@ -191,7 +191,7 @@ type Found struct {
 	// for if the input went to a running turn, or if the key had been used.
 	model.Turn
 	Created, Steered bool
-	// Refused is why the turn was refused after the commit. Nil means it wasn't.
+	// Refused is set if the thread was deleted before the input got to the queue.
 	Refused *Error
 }
 
@@ -213,17 +213,9 @@ func (j *Joined) Turn(ctx context.Context, tx driver.Tx, turn string) (Found, *E
 	if err != nil {
 		return Found{}, errorFrom(ctx, j.o.Logger, "read turn", err)
 	}
-	return Found{Turn: found.Turn, Created: found.Created, Steered: found.Steered, Refused: refusal(found.Turn)}, nil
-}
-
-// refusal is the error that the submit would have had if it had known.
-func refusal(t model.Turn) *Error {
-	switch t.Refused {
-	case "":
-		return nil
-	case model.RefusedNotFound:
-		return &Error{Code: CodeNotFound, Message: t.Error}
-	default:
-		return &Error{Code: CodeBusy, Message: t.Error, Fix: "submit again when earlier turns have finished"}
+	out := Found{Turn: found.Turn, Created: found.Created, Steered: found.Steered}
+	if found.Turn.Refused {
+		out.Refused = &Error{Code: CodeNotFound, Message: found.Turn.Error}
 	}
+	return out, nil
 }

@@ -56,54 +56,45 @@ func putInInbox(ctx context.Context, tx pgx.Tx, thread string, scope model.Scope
 	if in.Input == nil {
 		in.Input = []model.Message{}
 	}
-	for range 3 {
-		if in.Key != "" {
-			// First the inbox, because a row goes from there to the turns.
-			if out.Turn, err = scanPending(tx.QueryRow(ctx, `SELECT `+pendingCols+` FROM inbox
-				WHERE thread_id = $1 AND key = $2 AND `+waits, thread, in.Key)); !errors.Is(err, pgx.ErrNoRows) {
-				return out, err
-			}
-			first, seen, err := submitted(ctx, tx, thread, in.Key)
-			if err != nil || seen {
-				return first, err
-			}
-		}
-		if err := seemsFull(ctx, tx, thread, scope.Tenant(), in); err != nil {
+	if in.Key != "" {
+		// First the inbox, because a row goes from there to the turns.
+		if out.Turn, err = scanPending(tx.QueryRow(ctx, `SELECT `+pendingCols+` FROM inbox
+			WHERE thread_id = $1 AND key = $2 AND `+waits+` ORDER BY seq LIMIT 1`, thread, in.Key)); !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
-		out.Turn, err = scanPending(tx.QueryRow(ctx, `INSERT INTO inbox (thread_id, tenant, scope, key, input, steer, max_queued, max_tenant)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (thread_id, key) WHERE `+waits+` DO NOTHING
-			RETURNING `+pendingCols, thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, in.Steer, in.MaxQueued, in.MaxTenant))
-		if !errors.Is(err, pgx.ErrNoRows) {
-			out.Created = err == nil
-			return out, err
+		first, seen, err := submitted(ctx, tx, thread, in.Key)
+		if err != nil || seen {
+			return first, err
 		}
-		// Another transaction had the key and has committed it meanwhile. It is
-		// in the inbox now, or already a turn.
 	}
-	return out, fmt.Errorf("%w: the key is being used at the same time", model.ErrUnavailable)
+	if err := hasRoom(ctx, tx, thread, scope.Tenant(), in); err != nil {
+		return out, err
+	}
+	out.Turn, err = scanPending(tx.QueryRow(ctx, `INSERT INTO inbox (thread_id, tenant, scope, key, input, steer)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+pendingCols,
+		thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, in.Steer))
+	out.Created = err == nil
+	return out, err
 }
 
-// seemsFull refuses input that is past a limit as far as the transaction can
-// see. The one that moves it to the queue decides.
-func seemsFull(ctx context.Context, q querier, thread, tenant string, in store.Submission) error {
+// hasRoom refuses input that is past a limit as far as the transaction can see.
+// This is the only check: what is committed gets its turn. So the limits can be
+// passed by what is in other transactions meanwhile.
+func hasRoom(ctx context.Context, q querier, thread, tenant string, in store.Submission) error {
 	if in.MaxQueued > 0 {
 		var open int
-		if err := q.QueryRow(ctx, `SELECT `+openOnThread+` + (SELECT count(*) FROM inbox WHERE thread_id = $1 AND `+waits+`)`,
-			thread).Scan(&open); err != nil {
+		if err := q.QueryRow(ctx, `SELECT `+openOnThread, thread).Scan(&open); err != nil {
 			return err
 		}
 		if open >= in.MaxQueued {
 			return threadFull(thread, open, in.MaxQueued)
 		}
 	}
-	if in.MaxTenant > 0 && !in.Steer {
+	if in.MaxTenant > 0 {
+		// As in submit, input for a turn that is running needs no place.
 		var full bool
-		if err := q.QueryRow(ctx, `SELECT count(*) >= $2 FROM (
-				(SELECT FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2)
-				UNION ALL (SELECT FROM inbox WHERE tenant = $1 AND `+waits+` AND NOT steer LIMIT $2)
-			) open`, tenant, in.MaxTenant).Scan(&full); err != nil {
+		if err := q.QueryRow(ctx, `SELECT `+tenantHas+` AND NOT ($3 AND EXISTS (SELECT FROM turns
+			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Steer, thread).Scan(&full); err != nil {
 			return err
 		}
 		if full {
@@ -120,7 +111,7 @@ const pendingCols = `id::text, thread_id::text, coalesce(key, ''), input, refuse
 func scanPending(row pgx.Row, more ...any) (model.Turn, error) {
 	t := model.Turn{Status: model.TurnPending}
 	err := row.Scan(append([]any{&t.ID, &t.ThreadID, &t.Key, &t.Input, &t.Refused, &t.Error}, more...)...)
-	if t.Refused != "" {
+	if t.Refused {
 		t.Status = model.TurnFailed
 	}
 	return t, err
@@ -226,10 +217,8 @@ func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, 
 		return nil, nil
 	}
 	var seq int64
-	var tenant string
-	var most int
-	err := s.pool.QueryRow(ctx, `SELECT seq, tenant, max_tenant FROM inbox
-		WHERE thread_id = $1 AND `+waits+` ORDER BY seq LIMIT 1`, thread).Scan(&seq, &tenant, &most)
+	err := s.pool.QueryRow(ctx, `SELECT seq FROM inbox
+		WHERE thread_id = $1 AND `+waits+` ORDER BY seq LIMIT 1`, thread).Scan(&seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -237,11 +226,14 @@ func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, 
 		return nil, dbErr(ctx, err)
 	}
 	var out store.Submitted
-	err = s.submitting(ctx, tenant, most, func(t *txn, r room) error {
+	// Without a limit: that was checked before the commit, and the app counts on
+	// the turn now. The tenant's turns and rows are as many after this as before,
+	// so it needs none of the tenant's locks.
+	err = s.submitting(ctx, "", 0, func(t *txn, r room) error {
 		var id string
 		var in store.Submission
-		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, steer, max_queued FROM inbox
-			WHERE seq = $1 AND `+waits+` FOR UPDATE SKIP LOCKED`, seq).Scan(&id, &in.Key, &in.Input, &in.Steer, &in.MaxQueued)
+		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, steer FROM inbox
+			WHERE seq = $1 AND `+waits+` FOR UPDATE SKIP LOCKED`, seq).Scan(&id, &in.Key, &in.Input, &in.Steer)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errTaken
 		}
@@ -255,13 +247,8 @@ func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, 
 			// says so instead.
 			out = store.Submitted{Created: true}
 			out.Turn, err = scanPending(t.QueryRow(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]',
-				refused = $2, error = $3 WHERE seq = $1 RETURNING `+pendingCols, seq, model.RefusedNotFound, err.Error()))
+				refused = true, error = $2 WHERE seq = $1 RETURNING `+pendingCols, seq, err.Error()))
 			return err
-		case errors.Is(err, model.ErrBusy):
-			out = store.Submitted{Created: true}
-			if out.Turn, err = t.refuseTurn(ctx, thread, id, in.Input, model.RefusedBusy, err.Error()); err != nil {
-				return err
-			}
 		case err != nil:
 			return err
 		case !out.Created:
@@ -276,23 +263,6 @@ func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, 
 		return nil, err
 	}
 	return &out, nil
-}
-
-// refuseTurn stores a turn that has failed before it could run, and has the
-// thread settled, because only its owner can write that to the log. The turn
-// leaves its key free, so that the same submit can be made again. The caller has
-// the thread locked.
-func (t *txn) refuseTurn(ctx context.Context, thread, id string, input []model.Message, code, why string) (model.Turn, error) {
-	var n int64
-	var tenant string
-	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, settle = true, `+makeReady+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
-		return model.Turn{}, err
-	}
-	t.wake(thread, tenant)
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (id, thread_id, tenant, n, input, status, refused, error, unannounced, ended_at)
-		VALUES ($1, $2, $3, $4, $5, 'failed', $6, $7, true, clock_timestamp()) RETURNING `+turnCols,
-		id, thread, tenant, n, input, code, why))
 }
 
 // drain moves what waits for the threads now, so that what the caller does next
@@ -372,6 +342,6 @@ func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
 // PurgeInbox implements store.Store.
 func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM inbox
-		WHERE refused <> '' AND decided_at < clock_timestamp() - $1::bigint * interval '1 microsecond'`, age.Microseconds())
+		WHERE refused AND decided_at < clock_timestamp() - $1::bigint * interval '1 microsecond'`, age.Microseconds())
 	return dbErr(ctx, err)
 }

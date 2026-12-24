@@ -101,17 +101,6 @@ func (f *fenced) CancelledTurns(ctx context.Context) ([]model.Turn, error) {
 		WHERE thread_id = $1 AND status = 'queued' AND cancel_requested ORDER BY n`, f.thread.ID)
 }
 
-// TakeRefused implements store.Fenced.
-func (f *fenced) TakeRefused(ctx context.Context) ([]model.Turn, error) {
-	const taken = ` thread_id = $1 AND unannounced`
-	turns, err := f.eachTurn(ctx, `SELECT `+turnCols+` FROM turns WHERE`+taken+` ORDER BY n`, f.thread.ID)
-	if err != nil || len(turns) == 0 {
-		return nil, err
-	}
-	_, err = f.exec(ctx, `UPDATE turns SET unannounced = 0 WHERE`+taken, f.thread.ID)
-	return turns, err
-}
-
 // check refuses a turn that is not the thread's.
 func (f *fenced) check(ctx context.Context, turn string) error {
 	if turn != "" && turn == f.own {
@@ -372,10 +361,8 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	err := f.get(ctx, []any{&ready}, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = 0,
-			ready_at = CASE WHEN $2 OR `+unannounced+` THEN :now END,
-			settle = settle OR `+unannounced+`
-		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready)
+	_, err := f.exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = 0,
+		ready_at = CASE WHEN $2 THEN :now END WHERE id = $1`, f.thread.ID, ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

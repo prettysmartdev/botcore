@@ -124,9 +124,9 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 			for thread := range next {
 				moved, e := b.st.MoveInbox(ctx, thread, rows)
 				for _, m := range moved {
-					if m.Turn.Refused != "" {
-						b.o.Logger.Warn("inbox: a submit was refused after its commit", "thread", m.Turn.ThreadID, "turn", m.Turn.ID,
-							"code", m.Turn.Refused, "err", m.Turn.Error)
+					if m.Turn.Refused {
+						b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",
+							"thread", m.Turn.ThreadID, "turn", m.Turn.ID)
 					}
 				}
 				mu.Lock()

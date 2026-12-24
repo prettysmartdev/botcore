@@ -85,9 +85,18 @@ func submit(ctx context.Context, t *txn, r room, thread, id string, in store.Sub
 	return out, err
 }
 
-// openOnThread counts the input of the thread $1 that is not done with.
+// openOnThread counts the input of the thread $1 that is not done with, what is
+// in the inbox included.
 const openOnThread = `(SELECT count(*) FROM turns WHERE thread_id = $1 AND ` + openTurn + `) +
-	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`
+	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL) +
+	(SELECT count(*) FROM inbox WHERE thread_id = $1 AND ` + waits + `)`
+
+// tenantHas is true if the tenant $1 has at least $2 turns that have not ended
+// or that are in the inbox. A row goes from there to the turns in one commit,
+// and this looks at both in one statement, so it counts each once.
+const tenantHas = `(SELECT count(*) >= $2 FROM (
+	(SELECT FROM turns WHERE tenant = $1 AND ` + openTurn + ` LIMIT $2)
+	UNION ALL (SELECT FROM inbox WHERE tenant = $1 AND ` + waits + ` LIMIT $2)) open)`
 
 func threadFull(thread string, open, most int) error {
 	return fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
@@ -134,6 +143,11 @@ func submitted(ctx context.Context, q querier, thread, key string) (store.Submit
 // it stores turns itself, take no lock. So the count can be too high by turns
 // that have just ended, and too low by turns that botcore has just stored, such
 // as those of children.
+//
+// Submits in apps' transactions take no lock either, because it would be held
+// until the app commits. They count, and are counted once they are committed. So
+// they can take the tenant past its limit. Then every submit here finds it full,
+// after having the lock alone, until enough turns have ended.
 
 // maxSlots is how many submits for one tenant can run at once, and how near to
 // the limit they start to go one at a time.
@@ -213,8 +227,7 @@ func (r room) check(ctx context.Context, t *txn) error {
 		most -= slots(r.most)
 	}
 	var full bool
-	if err := t.QueryRow(ctx, `SELECT count(*) >= $2 FROM
-		(SELECT FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2) open`, r.tenant, most).Scan(&full); err != nil {
+	if err := t.QueryRow(ctx, `SELECT `+tenantHas, r.tenant, most).Scan(&full); err != nil {
 		return err
 	}
 	if full && r.hold != alone {

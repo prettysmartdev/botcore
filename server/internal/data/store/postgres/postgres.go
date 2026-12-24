@@ -241,18 +241,14 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 }
 
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error, refused`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
 
 func scanTurn(row pgx.Row) (model.Turn, error) {
 	var t model.Turn
 	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error, &t.Refused)
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
 	return t, err
 }
-
-// unannounced is true for a row of threads with a turn that was refused and
-// whose end isn't in the log yet.
-const unannounced = `EXISTS (SELECT FROM turns WHERE thread_id = threads.id AND unannounced)`
 
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one

@@ -86,8 +86,7 @@ func (t *txn) submit(ctx context.Context, thread, id string, in store.Submission
 	}
 	if in.MaxTenant > 0 {
 		var full bool
-		if err := t.get(ctx, []any{&full}, `SELECT count(*) >= $2 FROM
-			(SELECT 1 FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2)`, place.Scope.Tenant(), in.MaxTenant); err != nil {
+		if err := t.get(ctx, []any{&full}, `SELECT `+tenantHas, place.Scope.Tenant(), in.MaxTenant); err != nil {
 			return store.Submitted{}, err
 		}
 		if full {
@@ -99,9 +98,16 @@ func (t *txn) submit(ctx context.Context, thread, id string, in store.Submission
 	return out, err
 }
 
-// openOnThread counts the input of the thread $1 that is not done with.
+// openOnThread counts the input of the thread $1 that is not done with, what is
+// in the inbox included.
 const openOnThread = `(SELECT count(*) FROM turns WHERE thread_id = $1 AND ` + openTurn + `) +
-	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`
+	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL) +
+	(SELECT count(*) FROM inbox WHERE thread_id = $1 AND ` + waits + `)`
+
+// tenantHas is true if the tenant $1 has at least $2 turns that have not ended
+// or that are in the inbox.
+const tenantHas = `(SELECT count(*) FROM (SELECT 1 FROM turns WHERE tenant = $1 AND ` + openTurn + ` LIMIT $2)) +
+	(SELECT count(*) FROM inbox WHERE tenant = $1 AND ` + waits + `) >= $2`
 
 func threadFull(thread string, open, most int) error {
 	return fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
@@ -168,7 +174,7 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 				return err
 			}
 			waiting, err := t.pending(ctx, `SELECT `+pendingCols+` FROM inbox
-				WHERE thread_id = $1 AND key = $2 AND `+waits, thread, in.Key)
+				WHERE thread_id = $1 AND key = $2 AND `+waits+` ORDER BY seq LIMIT 1`, thread, in.Key)
 			if err != nil {
 				return err
 			}
@@ -177,12 +183,12 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 				return nil
 			}
 		}
-		if err := t.seemsFull(ctx, thread, tenant, in); err != nil {
+		if err := t.hasRoom(ctx, thread, tenant, in); err != nil {
 			return err
 		}
-		added, err := t.pending(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, max_queued, max_tenant, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, :now) RETURNING `+pendingCols, newID(), thread, tenant, place.Scope.Path(),
-			optional{key(in.Key)}, list(in.Input), in.Steer, in.MaxQueued, in.MaxTenant)
+		added, err := t.pending(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, :now) RETURNING `+pendingCols, newID(), thread, tenant, place.Scope.Path(),
+			optional{key(in.Key)}, list(in.Input), in.Steer)
 		if err != nil {
 			return err
 		}
@@ -195,24 +201,23 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	return out, nil
 }
 
-// seemsFull refuses input that is past a limit now. The transaction that moves
-// it to the queue decides.
-func (t *txn) seemsFull(ctx context.Context, thread, tenant string, in store.Submission) error {
+// hasRoom refuses input that is past a limit. This is the only check: what is
+// committed gets its turn.
+func (t *txn) hasRoom(ctx context.Context, thread, tenant string, in store.Submission) error {
 	if in.MaxQueued > 0 {
 		var open int
-		if err := t.get(ctx, []any{&open}, `SELECT `+openOnThread+` + (SELECT count(*) FROM inbox WHERE thread_id = $1 AND `+waits+`)`,
-			thread); err != nil {
+		if err := t.get(ctx, []any{&open}, `SELECT `+openOnThread, thread); err != nil {
 			return err
 		}
 		if open >= in.MaxQueued {
 			return threadFull(thread, open, in.MaxQueued)
 		}
 	}
-	if in.MaxTenant > 0 && !in.Steer {
+	if in.MaxTenant > 0 {
+		// As in submit, input for a turn that is running needs no place.
 		var full bool
-		if err := t.get(ctx, []any{&full}, `SELECT
-			(SELECT count(*) FROM (SELECT 1 FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2)) +
-			(SELECT count(*) FROM inbox WHERE tenant = $1 AND `+waits+` AND NOT steer) >= $2`, tenant, in.MaxTenant); err != nil {
+		if err := t.get(ctx, []any{&full}, `SELECT `+tenantHas+` AND NOT ($3 AND EXISTS (SELECT 1 FROM turns
+			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Steer, thread); err != nil {
 			return err
 		}
 		if full {
@@ -222,7 +227,7 @@ func (t *txn) seemsFull(ctx context.Context, thread, tenant string, in store.Sub
 	return nil
 }
 
-const pendingCols = `id, thread_id, coalesce(key, ''), input, refused, error, scope, seq, steer, max_queued, max_tenant`
+const pendingCols = `id, thread_id, coalesce(key, ''), input, refused, error, scope, seq, steer`
 
 // pending is a row of the inbox.
 type pending struct {
@@ -237,9 +242,9 @@ func (c *conn) pending(ctx context.Context, query string, args ...any) ([]pendin
 	var out []pending
 	var p pending
 	err := c.each(ctx, []any{&p.ID, &p.ThreadID, &p.Key, fromJSON{&p.Input}, &p.Refused, &p.Error, &p.scope, &p.seq,
-		&p.in.Steer, &p.in.MaxQueued, &p.in.MaxTenant}, func() {
+		&p.in.Steer}, func() {
 		p.Status = model.TurnPending
-		if p.Refused != "" {
+		if p.Refused {
 			p.Status = model.TurnFailed
 		}
 		p.in.Key, p.in.Input = p.Key, p.Input
@@ -343,21 +348,17 @@ func (t *txn) moveInbox(ctx context.Context, thread string, limit int) ([]store.
 	return out, nil
 }
 
+// move queues what a row has, without a limit: that was checked before the
+// commit, and the app counts on the turn now.
 func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 	out, err := t.submit(ctx, p.ThreadID, p.ID, p.in)
 	switch {
 	case errors.Is(err, model.ErrNotFound):
 		// The thread was deleted, so there is nothing to hold a turn. The row
 		// says so instead.
-		p.Status, p.Refused, p.Error, p.Input = model.TurnFailed, model.RefusedNotFound, err.Error(), nil
-		_, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = $2, error = $3 WHERE seq = $1`,
-			p.seq, p.Refused, p.Error)
+		p.Status, p.Refused, p.Error, p.Input = model.TurnFailed, true, err.Error(), nil
+		_, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = 1, error = $2 WHERE seq = $1`, p.seq, p.Error)
 		return store.Submitted{Turn: p.Turn, Created: true}, err
-	case errors.Is(err, model.ErrBusy):
-		out = store.Submitted{Created: true}
-		if out.Turn, err = t.refuseTurn(ctx, p.ThreadID, p.ID, p.Input, model.RefusedBusy, err.Error()); err != nil {
-			return out, err
-		}
 	case err != nil:
 		return out, err
 	case !out.Created:
@@ -368,26 +369,10 @@ func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 	return out, err
 }
 
-// refuseTurn stores a turn that has failed before it could run, and has the
-// thread settled, because only its owner can write that to the log. The turn
-// leaves its key free, so that the same submit can be made again.
-func (t *txn) refuseTurn(ctx context.Context, thread, id string, input []model.Message, code, why string) (model.Turn, error) {
-	var n int64
-	var tenant string
-	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, settle = 1, `+makeReady+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
-		return model.Turn{}, err
-	}
-	t.wake(thread, tenant)
-	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, n, input, status, refused, error, unannounced, created_at, ended_at)
-		VALUES ($1, $2, $3, $4, $5, 'failed', $6, $7, 1, :now, :now) RETURNING `+turnCols,
-		id, thread, tenant, n, list(input), code, why)
-}
-
 // PurgeInbox implements store.Store.
 func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM inbox WHERE refused <> '' AND decided_at < :now - $1`, age.Microseconds())
+		_, err := t.exec(ctx, `DELETE FROM inbox WHERE refused AND decided_at < :now - $1`, age.Microseconds())
 		return err
 	})
 }

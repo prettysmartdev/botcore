@@ -142,17 +142,6 @@ func (f *fenced) CancelledTurns(ctx context.Context) ([]model.Turn, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
 }
 
-// TakeRefused implements store.Fenced.
-func (f *fenced) TakeRefused(ctx context.Context) ([]model.Turn, error) {
-	rows, err := f.Query(ctx, `WITH taken AS (
-			UPDATE turns SET unannounced = false WHERE thread_id = $1 AND unannounced RETURNING *
-		) SELECT `+turnCols+` FROM taken ORDER BY n`, f.thread.ID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
-}
-
 func (f *fenced) noTurn(id string) error {
 	return fmt.Errorf("%w: thread %s has no turn %q", model.ErrNotFound, f.thread.ID, id)
 }
@@ -468,10 +457,8 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	err := f.QueryRow(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
-			ready_at = CASE WHEN $2::boolean OR `+unannounced+` THEN clock_timestamp() END,
-			settle = settle OR `+unannounced+`
-		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready).Scan(&ready)
+	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
+		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

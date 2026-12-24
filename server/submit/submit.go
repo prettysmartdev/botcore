@@ -25,25 +25,53 @@
 // on. Two errors mean that it can't: CodeUnavailable, after which the program
 // should run the whole transaction again, and a context that ended.
 //
-// # What is known when
+// # A commit is final
 //
 // Submit checks the input, the grant, that the thread exists, whether the key
-// has been used, and the limits. It checks them with what the transaction can
-// see. So it can miss what others are storing at the same time, and the rest is
-// decided after the commit, in this order:
+// has been used, and the limits. If the thread or the tenant is full, it fails
+// with CodeBusy, and the program can roll back or do without the turn. Once the
+// transaction is committed, the input is queued, also if others have filled the
+// thread or the tenant up by then.
 //
-//   - The thread was deleted meanwhile. The turn is refused with CodeNotFound.
-//   - The key was used meanwhile by a submit over the API. The input adds
-//     nothing, and the id leads to the turn that the key belongs to.
-//   - The thread or the tenant is full. The turn is refused with CodeBusy. It
-//     has failed without running, the thread's log has its turn.ended with the
-//     code, and it leaves its key free, so the program can submit again.
-//   - With Steer, the input goes to the turn that is running then, if that can
-//     steer. The id leads to that turn.
+// One thing can undo that: the thread was deleted before the input was queued.
+// Then the turn has failed, and Submitter.Turn says so with CodeNotFound, for
+// seven days.
+//
+// Submit can't see what other transactions have not committed. So two more
+// things are only known once the input is queued. Neither is an error:
+//
+//   - The key was used meanwhile, by a submit over the API or in another
+//     transaction. Then this input adds nothing, although Created was true. The
+//     id leads to the turn of the input that was queued first, and Submitter.Turn
+//     returns that one with Created false.
+//   - With Steer, the input goes to the turn that is running when the input is
+//     queued, if that can steer, and the id leads to that turn. It need not be
+//     the one that was running when Submit was called. If none is running that
+//     can take it, the input is a turn of its own, with this id. The same goes
+//     for input that the running turn ends without taking.
 //
 // Submitter.Turn reads what became of a submit, by its id. API calls that take a
-// turn, such as cancel, know the id as soon as the transaction is committed. A
-// refusal for a deleted thread can be read for seven days.
+// turn, such as cancel, know the id as soon as the transaction is committed.
+//
+// # Limits
+//
+// Submit counts what the transaction can see: turns that have not ended, input
+// that is committed and not queued yet, and what the transaction itself has
+// submitted. What it can't see can take a thread or a tenant past its limit. The
+// most there can be is the limit, plus the submits in other transactions that
+// were not committed yet when the last one that was let in was checked. In a
+// transaction above read committed, these are the ones that its snapshot doesn't
+// have. One transaction can hold many submits, so a program that keeps many
+// large ones open can go far past a limit. On SQLite nobody submits while
+// another transaction does, so the limits hold exactly.
+//
+// Submits over the API alone never go past a limit. While a thread or a tenant is
+// past it, they and new calls of Submit are busy, until enough turns have ended.
+//
+// Input with Steer needs no place in the tenant's limit if a turn is running
+// that can take it. If that turn ends first, the turn that the input becomes is
+// not refused, and comes on top. So do the turns that botcore stores itself, such
+// as those of children.
 //
 // # Order
 //
@@ -56,9 +84,7 @@
 //
 // On Postgres, Submit locks neither the thread nor the tenant. While the
 // transaction is open, runners go on writing to the thread, and cancels,
-// answers and other submits go through. Only one thing waits: a Submit to the
-// same thread with the same key in another transaction waits until this one ends,
-// because that decides whether the key has been used.
+// answers and other submits go through, also one with the same key.
 //
 // A long transaction still has a cost that has nothing to do with Submit. Once a
 // transaction has written anything, live readers of botcore's event feeds get
@@ -67,10 +93,7 @@
 // # Postgres
 //
 // The transaction is a pgx.Tx. Another library has to give access to one, and
-// a *sql.Tx on Postgres will not do. Any isolation level works. Above read
-// committed, a submit fails with CodeUnavailable if its key was put into the
-// inbox by another transaction since this one began. Run the transaction again
-// then.
+// a *sql.Tx on Postgres will not do. Any isolation level works.
 //
 // botcore's tables are found with the transaction's search_path. If they are
 // in a schema that isn't on it, or if a schema before theirs has tables of the
@@ -128,13 +151,12 @@ import (
 // Options configure a Submitter. The zero value will do.
 type Options struct {
 	// MaxQueued is how many unfinished turns a thread may hold. Past it, a
-	// submit fails with CodeBusy, or the turn is refused with it after the
-	// commit. It should be what botcore's instances have as BOTCORE_MAX_QUEUED. 0 means their default.
+	// submit fails with CodeBusy. It should be what botcore's instances have as
+	// BOTCORE_MAX_QUEUED. 0 means their default.
 	MaxQueued int
 	// MaxTenant is how many unfinished turns a tenant may have, over all its
-	// threads. Past it, a submit fails with CodeBusy, or the turn is refused
-	// with it after the commit. It should be what botcore's instances have as
-	// BOTCORE_MAX_TENANT_TURNS. 0 means their
+	// threads. Past it, a submit fails with CodeBusy. It should be what
+	// botcore's instances have as BOTCORE_MAX_TENANT_TURNS. 0 means their
 	// default.
 	MaxTenant int
 	// Grant is what the program may do. A submit needs the verb Write, reading
@@ -197,7 +219,8 @@ type Result struct {
 	// Turn is the id of the input's turn, for Submitter.Turn. If the key had
 	// been used, it is the turn that the first input went to.
 	Turn string
-	// Created is false if the key had been used and nothing was added.
+	// Created is false if the transaction saw that the key had been used, and
+	// nothing was added.
 	Created bool
 	// Steered is true if the key had been used and that input went to a turn
 	// that was running. For new input nobody knows yet.
@@ -258,8 +281,8 @@ type Turn struct {
 	Result json.RawMessage
 	// Error is why the turn failed.
 	Error string
-	// Refused is set if botcore refused the turn after the commit. Its Status is
-	// Failed then.
+	// Refused is set if the thread was deleted before the input was queued. Its
+	// Code is CodeNotFound, and the Status is Failed.
 	Refused *Error
 	// Created is false if the key had been used and nothing was added.
 	Created bool

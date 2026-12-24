@@ -16,34 +16,22 @@ CREATE TABLE inbox (
     key        text,
     input      jsonb NOT NULL,
     steer      boolean NOT NULL,
-    -- The limits of the submit. 0 means none.
-    max_queued integer NOT NULL,
-    max_tenant integer NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     -- Null while the row waits. Only rows that became no turn of their own stay
     -- after that, so that their id can still be read: with turn_id set, the key
     -- had been used by that turn, and with refused set, the thread was gone.
     decided_at timestamptz,
     turn_id    uuid,
-    refused    text NOT NULL DEFAULT '',
+    refused    boolean NOT NULL DEFAULT false,
     error      text NOT NULL DEFAULT ''
 );
 CREATE INDEX inbox_waiting ON inbox (thread_id, seq) WHERE decided_at IS NULL;
 CREATE INDEX inbox_tenant ON inbox (tenant) WHERE decided_at IS NULL;
--- A key waits once per thread. Whoever inserts it again waits for the first
--- transaction to end.
-CREATE UNIQUE INDEX inbox_key ON inbox (thread_id, key) WHERE decided_at IS NULL;
+-- Not unique: that would make a submit wait for another app's transaction that
+-- has the same key. The first row to be moved gets the turn.
+CREATE INDEX inbox_key ON inbox (thread_id, key) WHERE decided_at IS NULL;
 CREATE INDEX inbox_decided ON inbox (thread_id) WHERE decided_at IS NOT NULL;
-CREATE INDEX inbox_refused ON inbox (decided_at) WHERE refused <> '';
-
-ALTER TABLE turns
-    -- Why the turn was refused after its submit was committed: the code of an
-    -- error. Such a turn has failed and never ran.
-    ADD COLUMN refused     text NOT NULL DEFAULT '',
-    -- The turn has ended and the log doesn't say so yet. Only the owner of the
-    -- thread can write that.
-    ADD COLUMN unannounced boolean NOT NULL DEFAULT false;
-CREATE INDEX turns_unannounced ON turns (thread_id, n) WHERE unannounced;
+CREATE INDEX inbox_refused ON inbox (decided_at) WHERE refused;
 
 -- For steer that came through the inbox: the id that its submit returned. If
 -- nobody takes the input, the turn it becomes has that id.

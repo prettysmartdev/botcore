@@ -264,7 +264,7 @@ func TestSchema(t *testing.T) {
 }
 
 // Above read committed, a write that the transaction's snapshot doesn't have
-// never leads to a second turn with its key, or to one turn too many.
+// never leads to a second turn with its key, or to a turn that is lost.
 func TestRepeatableRead(t *testing.T) {
 	db := dbtest.Postgres(t)
 	if err := db.Migrate(t.Context()); err != nil {
@@ -309,22 +309,39 @@ func TestRepeatableRead(t *testing.T) {
 		}
 		got, err := a.read(over.Turn)
 		a.ok(err)
-		if got.ID != over.Turn || got.Status != submit.Failed || got.Refused == nil {
-			t.Fatalf("%s: one too many reads as %+v; want it refused", name, got)
+		if got.ID != over.Turn || got.Status != submit.Queued || got.Refused != nil {
+			t.Fatalf("%s: the one past the limit reads as %+v; want it queued", name, got)
 		}
-		a.code("one too many", got.Refused, submit.CodeBusy)
 	}
 
 	// The inbox itself may have the key.
 	thread := a.thread()
 	old := snapshot()
 	tx, commit, _ := a.begin()
-	_, err := a.s.Submit(t.Context(), tx, hello(thread, "k"))
+	first, err := a.s.Submit(t.Context(), tx, hello(thread, "k"))
 	a.ok(err)
 	a.ok(commit())
-	_, err = a.s.Submit(t.Context(), submit.Postgres(old), hello(thread, "k"))
-	a.code("a key in the inbox that the snapshot misses", err, submit.CodeUnavailable)
-	a.ok(old.Rollback(t.Context()))
+	same, err := a.s.Submit(t.Context(), submit.Postgres(old), hello(thread, "k"))
+	a.ok(err)
+	a.ok(old.Commit(t.Context()))
+	a.queue(thread)
+	if got, err := a.read(same.Turn); err != nil || got.ID != first.Turn || got.Created || got.Refused != nil || a.turns(thread) != 1 {
+		t.Errorf("the repeat reads as %+v, %v; want turn %s", got, err, first.Turn)
+	}
+
+	// The thread is the one thing that a commit can't bring back.
+	tx, commit, _ = a.begin()
+	gone, err := a.s.Submit(t.Context(), tx, hello(thread, "gone"))
+	a.ok(err)
+	a.ok(db.Store.Delete(t.Context(), thread, false))
+	a.ok(commit())
+	a.queue(thread)
+	got, err := a.read(gone.Turn)
+	a.ok(err)
+	if got.Status != submit.Failed || got.Refused == nil {
+		t.Fatalf("a submit to a deleted thread reads as %+v; want it refused", got)
+	}
+	a.code("a submit to a deleted thread", got.Refused, submit.CodeNotFound)
 }
 
 // Without the settings the documentation asks for, a transaction that

@@ -286,8 +286,8 @@ func testTenantLimit(t *suite) {
 	t.send(a, in)
 }
 
-// A transaction that doesn't see the turns of later submits doesn't get past the
-// limit because of that: the turn is refused after the commit.
+// A transaction that doesn't see the turns of later submits gets its turn past
+// the limit, however old its snapshot is. One that sees them is busy.
 func testTenantLimitSnapshot(t *suite) {
 	if !t.concurrent() {
 		t.Skip("nothing is stored while a transaction is open")
@@ -316,11 +316,12 @@ func testTenantLimitSnapshot(t *suite) {
 		var other string
 		moved, err := try("acme", func() { other = t.thread("acme"); t.send(other, in) })
 		t.ok(err)
-		t.equal([]any{moved.Turn.Status, moved.Turn.Refused}, []any{model.TurnFailed, model.RefusedBusy})
-		t.equal(open("acme"), 1)
+		t.equal(moved.Turn.Status, model.TurnQueued)
+		t.equal(open("acme"), 2)
 		_, err = try("acme", func() {})
 		t.is(err, model.ErrBusy)
 		t.ok(t.s.Delete(t.ctx, other, false))
+		t.ok(t.s.Delete(t.ctx, moved.Turn.ThreadID, false))
 	}
 	moved, err := try("acme", func() { t.send(t.thread("other"), in) })
 	t.ok(err)
@@ -359,8 +360,8 @@ func testTenantLimitExact(t *suite) {
 	}
 }
 
-// However many submits there are at once, no more than the limit get in, while
-// others end turns.
+// However many submits there are at once, no more than the limit get in, but for
+// those in apps' transactions that were open meanwhile, while others end turns.
 func testTenantLimitRace(t *suite) {
 	const most, callers = 5, 12
 	threads := make([]string, callers)
@@ -391,10 +392,7 @@ func testTenantLimitRace(t *suite) {
 				}); err != nil {
 					return err
 				}
-				moved, err := t.s.MoveInbox(t.ctx, threads[i], 10)
-				if err == nil && moved[0].Turn.Refused != "" {
-					err = model.ErrBusy
-				}
+				_, err = t.s.MoveInbox(t.ctx, threads[i], 10)
 				return err
 			}
 			err := submit()
@@ -407,8 +405,8 @@ func testTenantLimitRace(t *suite) {
 			}
 			return nil
 		})
-		if n := open(); n > most || int64(n) != in.Load() {
-			t.Fatalf("round %d: %d turns are open and %d got in; want the same and at most %d", round, n, in.Load(), most)
+		if n := open(); n > most+callers/4 || int64(n) != in.Load() { // a quarter commits a SubmitIn
+			t.Fatalf("round %d: %d turns are open and %d got in; want the same and at most %d", round, n, in.Load(), most+callers/4)
 		}
 		// One that rolled back left its place free.
 		for n := open(); n < most; n++ {
