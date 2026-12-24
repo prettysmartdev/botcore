@@ -26,6 +26,7 @@ POSTGRES_PORT      ?= 5433
 TEST_DATABASE_URL  := $(or $(BOTCORE_TEST_DATABASE_URL),postgres://postgres@127.0.0.1:$(POSTGRES_PORT)/botcore_test?sslmode=disable)
 NEEDS_POSTGRES     := $(if $(BOTCORE_TEST_DATABASE_URL),,postgres)
 WITH_DB            := BOTCORE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' BOTCORE_TEST_REQUIRE_DB=1
+WITH_REAL          := BOTCORE_TEST_REAL=1
 WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB
 
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
@@ -130,13 +131,15 @@ layers:
 ## Tests
 
 # The runtimes against real agents and a real model endpoint, with the runner of
-# each SDK. Variables say which; without them, everything skips. See
-# aspec/devops/localdev.md.
+# each SDK. Variables say which; without them, everything skips. They cost model
+# calls, so this target alone turns them on, and no other one passes the switch
+# on. See aspec/devops/localdev.md.
+unexport BOTCORE_TEST_REAL
 test-real: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
-	cd sdk && go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
-	cd ts && npm run --silent build && node --test --test-reporter=spec dist/openresponses/real.test.js
-	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=go go test . -run TestACPRealAgents -count=1 -v -timeout 60m
-	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=ts go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+	cd sdk && $(WITH_REAL) go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
+	cd ts && npm run --silent build && $(WITH_REAL) node --test --test-reporter=spec dist/openresponses/real.test.js
+	cd example && $(WITH_DB) $(WITH_REAL) BOTCORE_TEST_REAL_ACP_SDK=go go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+	cd example && $(WITH_DB) $(WITH_REAL) BOTCORE_TEST_REAL_ACP_SDK=ts go test . -run TestACPRealAgents -count=1 -v -timeout 60m
 
 # Everything except the failure tests and the conformance suite, on SQLite. The
 # tests of ts/ that need a botcore are in test-db.

@@ -1,14 +1,16 @@
 // The runtime against a real Open Responses endpoint, on the stand-in for botcore. It does what
 // TestRealEndpoint in sdk/openresponses/real_test.go does, and is told the endpoint by the same
-// variables. Without them it is skipped:
+// variables. Without them it is skipped. The first one is the switch, which only `make test-real`
+// sets, so that the others can stay in a shell without a cost:
 //
-//   BOTCORE_OPENRESPONSES_REAL        the endpoint without its last part, /responses
-//   BOTCORE_OPENRESPONSES_REAL_MODEL  the model, which has to be able to call tools
-//   BOTCORE_OPENRESPONSES_REAL_KEY    the key, for an endpoint that needs one
+//   BOTCORE_TEST_REAL                      1
+//   BOTCORE_TEST_REAL_OPENRESPONSES        the endpoint without its last part, /responses
+//   BOTCORE_TEST_REAL_OPENRESPONSES_MODEL  the model, which has to be able to call tools
+//   BOTCORE_TEST_REAL_OPENRESPONSES_KEY    the key, for an endpoint that needs one
 //
 // After `make build`, from ts/:
 //
-//   node --test --test-reporter=spec dist/openresponses/real.test.js
+//   BOTCORE_TEST_REAL=1 node --test --test-reporter=spec dist/openresponses/real.test.js
 //
 // A failure can also be the model's: the output has every event of the thread.
 
@@ -23,7 +25,17 @@ import type { End, TestThread } from "../runtimetest/index.js";
 import { ofType, run, start } from "./helpers.test.js";
 import { openResponses } from "./index.js";
 
-const { BOTCORE_OPENRESPONSES_REAL: baseUrl = "", BOTCORE_OPENRESPONSES_REAL_MODEL: model = "", BOTCORE_OPENRESPONSES_REAL_KEY: apiKey } = process.env;
+/** Returns the endpoint to test, or why there is none. */
+function realEndpoint(env: NodeJS.ProcessEnv): { baseUrl: string; skip: string | false } {
+  if (env.BOTCORE_TEST_REAL !== "1") {
+    return { baseUrl: "", skip: "BOTCORE_TEST_REAL isn't 1; `make test-real` runs the tests that use a real endpoint" };
+  }
+  const baseUrl = env.BOTCORE_TEST_REAL_OPENRESPONSES ?? "";
+  return { baseUrl, skip: baseUrl === "" && "BOTCORE_TEST_REAL_OPENRESPONSES names no endpoint" };
+}
+
+const { baseUrl, skip } = realEndpoint(process.env);
+const { BOTCORE_TEST_REAL_OPENRESPONSES_MODEL: model = "", BOTCORE_TEST_REAL_OPENRESPONSES_KEY: apiKey } = process.env;
 
 /** Bounds each turn. A small model without a GPU is slow. */
 const patience = 10 * 60_000;
@@ -98,7 +110,17 @@ function streamed(th: TestThread, turn: string): void {
   assert.ok(events.some((e) => e.type === "usage"), "the endpoint sent no usage");
 }
 
-describe("a real endpoint", { skip: !baseUrl && "BOTCORE_OPENRESPONSES_REAL names no endpoint", concurrency: 1 }, () => {
+// An endpoint that is named somewhere in a shell's profile isn't called, and paid for, with every
+// `npm test`. Only the switch does that.
+test("only the switch calls a real endpoint", () => {
+  for (const [on, url, want] of [["", "", ""], ["", "http://m", ""], ["0", "http://m", ""], ["1", "", ""], ["1", "http://m", "http://m"]]) {
+    const got = realEndpoint({ BOTCORE_TEST_REAL: on, BOTCORE_TEST_REAL_OPENRESPONSES: url });
+    assert.equal(got.baseUrl, want);
+    assert.equal(got.skip === false, want !== "");
+  }
+});
+
+describe("a real endpoint", { skip, concurrency: 1 }, () => {
   test("a conversation is carried on by another runner", async (t) => {
     const th = await begin(t);
     const first = th.submit("The code word is heron-4417. Just say that you noted it.");

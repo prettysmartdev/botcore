@@ -30,14 +30,17 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-// The environment variables a test takes its settings from: the agents, as for
-// ParseAgents; files for Options.Files, separated by commas; anything for
+// The environment variables a test takes its settings from. EnvSwitch has to be 1
+// for any of them to count, because real agents cost model calls, and people
+// keep the others in their shell. Only "make test-real" sets it. The rest are
+// the agents, as for ParseAgents; files for Options.Files, separated by commas; anything for
 // Options.Keep; and the directory for the reports.
 const (
-	Env      = "BOTCORE_ACP_REAL"
-	EnvFiles = "BOTCORE_ACP_REAL_FILES"
-	EnvKeep  = "BOTCORE_ACP_REAL_KEEP"
-	EnvOut   = "BOTCORE_ACP_REAL_OUT"
+	EnvSwitch = "BOTCORE_TEST_REAL"
+	Env       = "BOTCORE_TEST_REAL_ACP"
+	EnvFiles  = "BOTCORE_TEST_REAL_ACP_FILES"
+	EnvKeep   = "BOTCORE_TEST_REAL_ACP_KEEP"
+	EnvOut    = "BOTCORE_TEST_REAL_ACP_OUT"
 )
 
 // Agent is an agent to check.
@@ -68,16 +71,35 @@ func ParseAgents(s string) ([]Agent, error) {
 	return out, nil
 }
 
-// Test runs Check for the agents named in the environment, with a new Bench for
-// each, and writes a report for each. It skips the test if there are none.
-func Test(t *testing.T, bench func(t *testing.T) Bench) {
-	if os.Getenv(Env) == "" {
-		t.Skipf("%s names no agents", Env)
-	}
-	agents, err := ParseAgents(os.Getenv(Env))
+// Agents returns the agents that the variable names. It skips the test if there
+// are none, or if EnvSwitch isn't 1.
+func Agents(t *testing.T, variable string) []Agent {
+	t.Helper()
+	agents, skip, err := named(os.Getenv, variable)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if skip != "" {
+		t.Skip(skip)
+	}
+	return agents
+}
+
+func named(getenv func(string) string, variable string) (agents []Agent, skip string, err error) {
+	if getenv(EnvSwitch) != "1" {
+		return nil, EnvSwitch + " isn't 1; \"make test-real\" runs the tests that use real agents", nil
+	}
+	if agents, err = ParseAgents(getenv(variable)); len(agents) == 0 {
+		skip = variable + " names no agents"
+	}
+	return agents, skip, err
+}
+
+// Test runs Check for the agents named in the environment, with a new Bench for
+// each, and writes a report for each. It skips the test as Agents does.
+func Test(t *testing.T, bench func(t *testing.T) Bench) {
+	agents := Agents(t, Env)
+	var err error
 	out := os.Getenv(EnvOut)
 	if out == "" {
 		out, err = os.MkdirTemp("", "botcore-acp-real-")
