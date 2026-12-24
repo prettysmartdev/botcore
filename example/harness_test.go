@@ -45,6 +45,7 @@ func binaries(t *testing.T) (botcore, runner string) {
 			{"botcore", "../server", "./cmd/botcore"},
 			{"runner", ".", "./cmd/runner"},
 			{"probe", ".", "./cmd/probe"},
+			{"embedded", ".", "./cmd/embedded"},
 		} {
 			cmd := exec.Command("go", "build", "-o", filepath.Join(buildDir, b.out), b.pkg)
 			cmd.Dir = b.dir
@@ -160,6 +161,9 @@ type envOptions struct {
 	leaseTTL  time.Duration
 	attempts  int
 	env       []string // more settings for botcore
+	// embedded starts cmd/embedded, which is botcore and the example runner in
+	// one process, instead of botcore.
+	embedded bool
 }
 
 // newDatabase returns the URL of an empty database that is gone after the
@@ -172,7 +176,7 @@ func newDatabase(t *testing.T) string {
 		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
 			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
 		}
-		return "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
+		return sqliteDatabase(t)
 	}
 	ctx := context.Background()
 	b := make([]byte, 6)
@@ -196,6 +200,10 @@ func newDatabase(t *testing.T) string {
 	return base + sep + "search_path=" + schema
 }
 
+func sqliteDatabase(t *testing.T) string {
+	return "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
+}
+
 func newEnv(t *testing.T, o envOptions) *env {
 	t.Helper()
 	botcore, _ := binaries(t)
@@ -203,10 +211,15 @@ func newEnv(t *testing.T, o envOptions) *env {
 	hs := httptest.NewServer(e.svc)
 	e.svcURL = hs.URL
 
-	migrate := exec.Command(botcore, "migrate")
-	migrate.Env = append(os.Environ(), "BOTCORE_DATABASE_URL="+e.dsn)
-	if out, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("migrate: %v\n%s", err, out)
+	path, args := botcore, []string{"serve"}
+	if o.embedded {
+		path, args = filepath.Join(buildDir, "embedded"), nil // it migrates by itself
+	} else {
+		migrate := exec.Command(botcore, "migrate")
+		migrate.Env = append(os.Environ(), "BOTCORE_DATABASE_URL="+e.dsn)
+		if out, err := migrate.CombinedOutput(); err != nil {
+			t.Fatalf("migrate: %v\n%s", err, out)
+		}
 	}
 	if o.instances < 1 {
 		o.instances = 1
@@ -219,10 +232,10 @@ func newEnv(t *testing.T, o envOptions) *env {
 	}
 	for i := range o.instances {
 		addr := freeAddr(t)
-		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: botcore, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
-			args: []string{"serve", "--listen", addr, "--lease-ttl", o.leaseTTL.String(), "--sweep-interval", "100ms",
-				"--max-attempts", fmt.Sprint(o.attempts)},
-			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token}, o.env...)}
+		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: path, args: args, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
+			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + addr,
+				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
+				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
 		p.run(t)
 		e.botcores = append(e.botcores, p)
 		e.urls = append(e.urls, "http://"+addr)
@@ -245,14 +258,18 @@ func newEnv(t *testing.T, o envOptions) *env {
 	return e
 }
 
+// crashEnv makes an example runner kill itself at the agent's marked points.
+func crashEnv(rate float64) []string {
+	return []string{fmt.Sprintf("EXAMPLE_CRASH_RATE=%g", rate), fmt.Sprintf("EXAMPLE_CRASH_AFTER_CHARGE_RATE=%g", 5*rate)}
+}
+
 // startRunner starts an example runner process against one instance.
 func (e *env) startRunner(instance int, crashRate float64) *proc {
 	_, runner := binaries(e.t)
 	n := len(e.runners)
 	p := &proc{name: fmt.Sprintf("runner-%d", n), path: runner, log: filepath.Join(e.dir, fmt.Sprintf("runner-%d.log", n)),
-		env: []string{"BOTCORE_URL=" + e.urls[instance%len(e.urls)], "BOTCORE_TOKEN=" + token,
-			"EXAMPLE_SERVICES_URL=" + e.svcURL, fmt.Sprintf("EXAMPLE_CRASH_RATE=%g", crashRate),
-			fmt.Sprintf("EXAMPLE_CRASH_AFTER_CHARGE_RATE=%g", 5*crashRate)}}
+		env: append(crashEnv(crashRate), "BOTCORE_URL="+e.urls[instance%len(e.urls)], "BOTCORE_TOKEN="+token,
+			"EXAMPLE_SERVICES_URL="+e.svcURL)}
 	p.run(e.t)
 	e.runners = append(e.runners, p)
 	return p
