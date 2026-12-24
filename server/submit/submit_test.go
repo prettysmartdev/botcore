@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	_ "modernc.org/sqlite"
@@ -229,17 +230,36 @@ func TestRepeatableRead(t *testing.T) {
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	a := newApp(t, db, submit.Options{})
-	thread := a.thread()
-	tx, err := db.Pool().BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	a.ok(err)
-	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	var n int
-	a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
-	_, err = db.Store.Submit(t.Context(), thread, store.Submission{Key: "k"})
-	a.ok(err)
-	_, err = a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, "k"))
-	a.code("a key used after the snapshot", err, submit.CodeUnavailable)
+	a := newApp(t, db, submit.Options{MaxQueued: 2})
+	for name, steer := range map[string]bool{"a turn": false, "a steer signal": true} {
+		thread := a.thread()
+		if steer { // which needs a turn that runs
+			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{})
+			a.ok(err)
+			l, err := db.Store.Claim(t.Context(), thread, "r", time.Minute)
+			a.ok(err)
+			a.ok(db.Store.Fenced(t.Context(), *l, func(f store.Fenced) error {
+				_, err := f.StartTurn(t.Context(), sent.Turn.ID, "", model.Capabilities{Steer: true})
+				return err
+			}))
+		}
+		// With the key of what was stored after the snapshot, it would be
+		// stored twice, and with another it would be one turn too many.
+		for _, key := range []string{"k", "other"} {
+			tx, err := db.Pool().BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			a.ok(err)
+			var n int
+			a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
+			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k/" + key, Steer: steer})
+			a.ok(err)
+			if sent.Steered != steer {
+				t.Fatalf("%s: steered is %v", name, sent.Steered)
+			}
+			_, err = a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, map[string]string{"k": "k/k", "other": "new"}[key]))
+			a.code("after "+name+" that the snapshot misses", err, submit.CodeUnavailable)
+			a.ok(tx.Rollback(t.Context()))
+		}
+	}
 }
 
 // Without the settings the documentation asks for, a transaction that

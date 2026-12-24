@@ -131,8 +131,14 @@ func submit(ctx context.Context, t *txn, thread string, in store.Submission) (ou
 			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
 		if err == nil {
 			out.Created, out.Steered = true, true
-			_, err = t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
-				VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input)
+			if _, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+				VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input); err != nil {
+				return out, err
+			}
+			// Changes nothing, and makes a transaction whose snapshot is older
+			// than the signal fail when it locks the thread. It would submit
+			// without seeing the signal's key, or that it counts as open.
+			_, err := t.Exec(ctx, `UPDATE threads SET next_turn = next_turn WHERE id = $1`, thread)
 			return out, err
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
