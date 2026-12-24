@@ -31,6 +31,15 @@ type Config struct {
 	// MaxTurns is how many threads the runner holds at once. The default
 	// is 10.
 	MaxTurns int
+	// IdleTimeout is how long the runner holds a thread after its last turn,
+	// with the instance open, before it pauses the instance and gives the
+	// thread up. The default is 5 minutes. A negative value gives a thread
+	// up as soon as it has no turn to run.
+	IdleTimeout time.Duration
+	// PauseTimeout bounds one Pause and the storing of its refs. The default
+	// is 30 seconds. When the runner stops, it waits this long at most for
+	// all its instances together.
+	PauseTimeout time.Duration
 	// RunnerID names this process. It must be new each time a runner starts,
 	// so leave it empty for a random one unless something needs to know it.
 	RunnerID string

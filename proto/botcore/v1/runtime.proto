@@ -18,6 +18,10 @@ service RuntimeService {
   rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
+  // Asks for the next turn of a thread the runner holds between turns.
+  rpc NextTurn(NextTurnRequest) returns (NextTurnResponse);
+  // Confirms that a deleted thread's runtime has cleaned up.
+  rpc DeletionDone(DeletionDoneRequest) returns (DeletionDoneResponse);
 }
 
 // Capabilities are what a runtime declares. botcore falls back where one is
@@ -53,6 +57,8 @@ message WorkResponse {
     // Sent when there is nothing else to say, so both ends notice a dead
     // connection.
     Ping ping = 3;
+    WakeNotice wake = 4;
+    DeletedNotice deleted = 5;
   }
 }
 
@@ -95,6 +101,27 @@ message CancelNotice {
 
 message Ping {}
 
+// WakeNotice says a thread the runner holds between turns has a turn to
+// run. The runner asks for it with NextTurn. The same news comes with the
+// next heartbeat.
+message WakeNotice {
+  string thread_id = 1;
+}
+
+// DeletedNotice says a thread was deleted, with its last refs, so the
+// runtime can clean up what it owns. It is sent to one runner that offers
+// the runtime, and again later until a runner confirms it with
+// DeletionDone. So a runtime can hear of the same deletion twice.
+message DeletedNotice {
+  // Names the notice in DeletionDone.
+  int64 id = 1;
+  string thread_id = 2;
+  string runtime = 3;
+  repeated string scope = 4;
+  // The bot's refs, overlaid with the thread's, as they were at the end.
+  map<string, Ref> refs = 5;
+}
+
 enum Effect {
   EFFECT_UNSPECIFIED = 0;
   // Repeated on a rerun.
@@ -118,6 +145,7 @@ message BeginStepRequest {
     AskSpec ask = 5;
     SpawnSpec spawn = 6;
     JoinSpec join = 7;
+    SteerSpec steer = 8;
   }
 }
 
@@ -127,15 +155,23 @@ message AskSpec {
 }
 
 message SpawnSpec {
+  // The child's runtime. Empty if bot is set.
   string runtime = 1;
   repeated Message input = 2;
   // The only refs the child gets, besides its bot's.
   map<string, string> refs = 3;
+  // The child's bot, at its newest version. It gives the runtime.
+  string bot = 4;
 }
 
 message JoinSpec {
   repeated string thread_ids = 1;
 }
+
+// SteerSpec takes the input that was sent to the running turn as steer and
+// that no earlier steer step took. The step's result is a JSON array of
+// messages, which may be empty.
+message SteerSpec {}
 
 message BeginStepResponse {
   oneof outcome {
@@ -234,8 +270,9 @@ message EndTurnRequest {
 }
 
 message EndTurnResponse {
-  // The thread's next turn, under the same lease. Without one, the lease
-  // is released.
+  // The thread's next turn, under the same lease. Without one, the runner
+  // goes on holding the thread: it keeps renewing the lease, and gives the
+  // thread up with SaveRefs.
   Assignment next = 1;
 }
 
@@ -254,14 +291,44 @@ message LeaseState {
   bool lost = 2;
   // Set when the running turn was cancelled.
   string cancelled_turn_id = 3;
+  // The runner holds the thread between turns, and a turn is waiting. Ask
+  // for it with NextTurn.
+  bool waiting = 4;
 }
 
-// SaveRefsRequest stores refs outside a step, under the lease.
+// SaveRefsRequest stores refs outside a step, under the lease. A runner
+// sends it after it has paused an instance.
 message SaveRefsRequest {
   Lease lease = 1;
   map<string, string> refs = 2;
+  // Give the thread up in the same transaction. A turn that is still
+  // running is then treated as one that lost its runner.
+  bool release = 3;
 }
 
 message SaveRefsResponse {
   int64 last_seq = 1;
 }
+
+// NextTurnRequest asks for the next turn of a thread that the runner holds
+// with no turn running.
+message NextTurnRequest {
+  Lease lease = 1;
+  // The runtime that would run the turn, as the runner announced it in Work.
+  string runtime_version = 2;
+  Capabilities capabilities = 3;
+}
+
+message NextTurnResponse {
+  // The turn to run, under the same lease. Without one, the runner goes on
+  // holding the thread.
+  Assignment next = 1;
+}
+
+message DeletionDoneRequest {
+  string runner_id = 1;
+  // The id of the DeletedNotice.
+  int64 id = 2;
+}
+
+message DeletionDoneResponse {}

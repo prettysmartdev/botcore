@@ -51,6 +51,11 @@ const (
 	RuntimeServiceHeartbeatProcedure = "/botcore.v1.RuntimeService/Heartbeat"
 	// RuntimeServiceSaveRefsProcedure is the fully-qualified name of the RuntimeService's SaveRefs RPC.
 	RuntimeServiceSaveRefsProcedure = "/botcore.v1.RuntimeService/SaveRefs"
+	// RuntimeServiceNextTurnProcedure is the fully-qualified name of the RuntimeService's NextTurn RPC.
+	RuntimeServiceNextTurnProcedure = "/botcore.v1.RuntimeService/NextTurn"
+	// RuntimeServiceDeletionDoneProcedure is the fully-qualified name of the RuntimeService's
+	// DeletionDone RPC.
+	RuntimeServiceDeletionDoneProcedure = "/botcore.v1.RuntimeService/DeletionDone"
 )
 
 // RuntimeServiceClient is a client for the botcore.v1.RuntimeService service.
@@ -64,6 +69,10 @@ type RuntimeServiceClient interface {
 	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
 	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
 	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
+	// Asks for the next turn of a thread the runner holds between turns.
+	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)
+	// Confirms that a deleted thread's runtime has cleaned up.
+	DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error)
 }
 
 // NewRuntimeServiceClient constructs a client for the botcore.v1.RuntimeService service. By
@@ -119,18 +128,32 @@ func NewRuntimeServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(runtimeServiceMethods.ByName("SaveRefs")),
 			connect.WithClientOptions(opts...),
 		),
+		nextTurn: connect.NewClient[v1.NextTurnRequest, v1.NextTurnResponse](
+			httpClient,
+			baseURL+RuntimeServiceNextTurnProcedure,
+			connect.WithSchema(runtimeServiceMethods.ByName("NextTurn")),
+			connect.WithClientOptions(opts...),
+		),
+		deletionDone: connect.NewClient[v1.DeletionDoneRequest, v1.DeletionDoneResponse](
+			httpClient,
+			baseURL+RuntimeServiceDeletionDoneProcedure,
+			connect.WithSchema(runtimeServiceMethods.ByName("DeletionDone")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // runtimeServiceClient implements RuntimeServiceClient.
 type runtimeServiceClient struct {
-	work       *connect.Client[v1.WorkRequest, v1.WorkResponse]
-	beginStep  *connect.Client[v1.BeginStepRequest, v1.BeginStepResponse]
-	commitStep *connect.Client[v1.CommitStepRequest, v1.CommitStepResponse]
-	streamText *connect.Client[v1.StreamTextRequest, v1.StreamTextResponse]
-	endTurn    *connect.Client[v1.EndTurnRequest, v1.EndTurnResponse]
-	heartbeat  *connect.Client[v1.HeartbeatRequest, v1.HeartbeatResponse]
-	saveRefs   *connect.Client[v1.SaveRefsRequest, v1.SaveRefsResponse]
+	work         *connect.Client[v1.WorkRequest, v1.WorkResponse]
+	beginStep    *connect.Client[v1.BeginStepRequest, v1.BeginStepResponse]
+	commitStep   *connect.Client[v1.CommitStepRequest, v1.CommitStepResponse]
+	streamText   *connect.Client[v1.StreamTextRequest, v1.StreamTextResponse]
+	endTurn      *connect.Client[v1.EndTurnRequest, v1.EndTurnResponse]
+	heartbeat    *connect.Client[v1.HeartbeatRequest, v1.HeartbeatResponse]
+	saveRefs     *connect.Client[v1.SaveRefsRequest, v1.SaveRefsResponse]
+	nextTurn     *connect.Client[v1.NextTurnRequest, v1.NextTurnResponse]
+	deletionDone *connect.Client[v1.DeletionDoneRequest, v1.DeletionDoneResponse]
 }
 
 // Work calls botcore.v1.RuntimeService.Work.
@@ -168,6 +191,16 @@ func (c *runtimeServiceClient) SaveRefs(ctx context.Context, req *connect.Reques
 	return c.saveRefs.CallUnary(ctx, req)
 }
 
+// NextTurn calls botcore.v1.RuntimeService.NextTurn.
+func (c *runtimeServiceClient) NextTurn(ctx context.Context, req *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error) {
+	return c.nextTurn.CallUnary(ctx, req)
+}
+
+// DeletionDone calls botcore.v1.RuntimeService.DeletionDone.
+func (c *runtimeServiceClient) DeletionDone(ctx context.Context, req *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error) {
+	return c.deletionDone.CallUnary(ctx, req)
+}
+
 // RuntimeServiceHandler is an implementation of the botcore.v1.RuntimeService service.
 type RuntimeServiceHandler interface {
 	// The runner dials in and says what it can run.
@@ -179,6 +212,10 @@ type RuntimeServiceHandler interface {
 	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
 	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
 	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
+	// Asks for the next turn of a thread the runner holds between turns.
+	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)
+	// Confirms that a deleted thread's runtime has cleaned up.
+	DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error)
 }
 
 // NewRuntimeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -230,6 +267,18 @@ func NewRuntimeServiceHandler(svc RuntimeServiceHandler, opts ...connect.Handler
 		connect.WithSchema(runtimeServiceMethods.ByName("SaveRefs")),
 		connect.WithHandlerOptions(opts...),
 	)
+	runtimeServiceNextTurnHandler := connect.NewUnaryHandler(
+		RuntimeServiceNextTurnProcedure,
+		svc.NextTurn,
+		connect.WithSchema(runtimeServiceMethods.ByName("NextTurn")),
+		connect.WithHandlerOptions(opts...),
+	)
+	runtimeServiceDeletionDoneHandler := connect.NewUnaryHandler(
+		RuntimeServiceDeletionDoneProcedure,
+		svc.DeletionDone,
+		connect.WithSchema(runtimeServiceMethods.ByName("DeletionDone")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/botcore.v1.RuntimeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RuntimeServiceWorkProcedure:
@@ -246,6 +295,10 @@ func NewRuntimeServiceHandler(svc RuntimeServiceHandler, opts ...connect.Handler
 			runtimeServiceHeartbeatHandler.ServeHTTP(w, r)
 		case RuntimeServiceSaveRefsProcedure:
 			runtimeServiceSaveRefsHandler.ServeHTTP(w, r)
+		case RuntimeServiceNextTurnProcedure:
+			runtimeServiceNextTurnHandler.ServeHTTP(w, r)
+		case RuntimeServiceDeletionDoneProcedure:
+			runtimeServiceDeletionDoneHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -281,4 +334,12 @@ func (UnimplementedRuntimeServiceHandler) Heartbeat(context.Context, *connect.Re
 
 func (UnimplementedRuntimeServiceHandler) SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.SaveRefs is not implemented"))
+}
+
+func (UnimplementedRuntimeServiceHandler) NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.NextTurn is not implemented"))
+}
+
+func (UnimplementedRuntimeServiceHandler) DeletionDone(context.Context, *connect.Request[v1.DeletionDoneRequest]) (*connect.Response[v1.DeletionDoneResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.RuntimeService.DeletionDone is not implemented"))
 }

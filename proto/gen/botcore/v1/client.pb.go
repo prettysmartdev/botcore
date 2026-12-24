@@ -21,6 +21,60 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// SubmitMode says what happens to input that arrives while a turn runs.
+type SubmitMode int32
+
+const (
+	// The same as QUEUE.
+	SubmitMode_SUBMIT_MODE_UNSPECIFIED SubmitMode = 0
+	// A new turn, which runs after the ones before it.
+	SubmitMode_SUBMIT_MODE_QUEUE SubmitMode = 1
+	// The running turn reads the input before its next model call, if its
+	// runtime can steer. Otherwise the input is queued as a new turn.
+	SubmitMode_SUBMIT_MODE_STEER SubmitMode = 2
+)
+
+// Enum value maps for SubmitMode.
+var (
+	SubmitMode_name = map[int32]string{
+		0: "SUBMIT_MODE_UNSPECIFIED",
+		1: "SUBMIT_MODE_QUEUE",
+		2: "SUBMIT_MODE_STEER",
+	}
+	SubmitMode_value = map[string]int32{
+		"SUBMIT_MODE_UNSPECIFIED": 0,
+		"SUBMIT_MODE_QUEUE":       1,
+		"SUBMIT_MODE_STEER":       2,
+	}
+)
+
+func (x SubmitMode) Enum() *SubmitMode {
+	p := new(SubmitMode)
+	*p = x
+	return p
+}
+
+func (x SubmitMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SubmitMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_botcore_v1_client_proto_enumTypes[0].Descriptor()
+}
+
+func (SubmitMode) Type() protoreflect.EnumType {
+	return &file_botcore_v1_client_proto_enumTypes[0]
+}
+
+func (x SubmitMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SubmitMode.Descriptor instead.
+func (SubmitMode) EnumDescriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{0}
+}
+
 type CreateThreadRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The tiers of the scope. The first is the tenant.
@@ -169,7 +223,8 @@ type SubmitRequest struct {
 	ThreadId string                 `protobuf:"bytes,1,opt,name=thread_id,json=threadId,proto3" json:"thread_id,omitempty"`
 	Input    []*Message             `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
 	// A repeat with the same key is a no-op that returns the first turn.
-	Key           string `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	Key           string     `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	Mode          SubmitMode `protobuf:"varint,4,opt,name=mode,proto3,enum=botcore.v1.SubmitMode" json:"mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -225,11 +280,21 @@ func (x *SubmitRequest) GetKey() string {
 	return ""
 }
 
+func (x *SubmitRequest) GetMode() SubmitMode {
+	if x != nil {
+		return x.Mode
+	}
+	return SubmitMode_SUBMIT_MODE_UNSPECIFIED
+}
+
 type SubmitResponse struct {
-	state  protoimpl.MessageState `protogen:"open.v1"`
-	TurnId string                 `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The new turn, or with steered set, the running turn that got the input.
+	TurnId string `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
 	// False when the key had been used and nothing was added.
-	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	Created bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	// The input went to the running turn as steer.
+	Steered       bool `protobuf:"varint,3,opt,name=steered,proto3" json:"steered,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -274,6 +339,13 @@ func (x *SubmitResponse) GetTurnId() string {
 func (x *SubmitResponse) GetCreated() bool {
 	if x != nil {
 		return x.Created
+	}
+	return false
+}
+
+func (x *SubmitResponse) GetSteered() bool {
+	if x != nil {
+		return x.Steered
 	}
 	return false
 }
@@ -734,6 +806,290 @@ func (x *ListEventsResponse) GetLastSeq() int64 {
 	return 0
 }
 
+// Bot is a shared definition a thread can start from: a name, a runtime and
+// default refs. Every change is a new version, and a thread keeps the
+// version it started with.
+type Bot struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Name    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Version int32                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Runtime string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	// Opaque, at most 4 KB per value. A thread's own refs win over these.
+	Refs          map[string]string `protobuf:"bytes,4,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Bot) Reset() {
+	*x = Bot{}
+	mi := &file_botcore_v1_client_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Bot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Bot) ProtoMessage() {}
+
+func (x *Bot) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Bot.ProtoReflect.Descriptor instead.
+func (*Bot) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *Bot) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Bot) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *Bot) GetRuntime() string {
+	if x != nil {
+		return x.Runtime
+	}
+	return ""
+}
+
+func (x *Bot) GetRefs() map[string]string {
+	if x != nil {
+		return x.Refs
+	}
+	return nil
+}
+
+// PutBotRequest stores a new version of a bot. If the newest version has the
+// same runtime and refs, nothing is stored and that version is returned.
+type PutBotRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Runtime       string                 `protobuf:"bytes,2,opt,name=runtime,proto3" json:"runtime,omitempty"`
+	Refs          map[string]string      `protobuf:"bytes,3,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutBotRequest) Reset() {
+	*x = PutBotRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutBotRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutBotRequest) ProtoMessage() {}
+
+func (x *PutBotRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutBotRequest.ProtoReflect.Descriptor instead.
+func (*PutBotRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PutBotRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PutBotRequest) GetRuntime() string {
+	if x != nil {
+		return x.Runtime
+	}
+	return ""
+}
+
+func (x *PutBotRequest) GetRefs() map[string]string {
+	if x != nil {
+		return x.Refs
+	}
+	return nil
+}
+
+type PutBotResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Bot   *Bot                   `protobuf:"bytes,1,opt,name=bot,proto3" json:"bot,omitempty"`
+	// False when the newest version was already the same.
+	Created       bool `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutBotResponse) Reset() {
+	*x = PutBotResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutBotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutBotResponse) ProtoMessage() {}
+
+func (x *PutBotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutBotResponse.ProtoReflect.Descriptor instead.
+func (*PutBotResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *PutBotResponse) GetBot() *Bot {
+	if x != nil {
+		return x.Bot
+	}
+	return nil
+}
+
+func (x *PutBotResponse) GetCreated() bool {
+	if x != nil {
+		return x.Created
+	}
+	return false
+}
+
+type GetBotRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// 0 means the newest.
+	Version       int32 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBotRequest) Reset() {
+	*x = GetBotRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBotRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBotRequest) ProtoMessage() {}
+
+func (x *GetBotRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBotRequest.ProtoReflect.Descriptor instead.
+func (*GetBotRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetBotRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *GetBotRequest) GetVersion() int32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type GetBotResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bot           *Bot                   `protobuf:"bytes,1,opt,name=bot,proto3" json:"bot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBotResponse) Reset() {
+	*x = GetBotResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBotResponse) ProtoMessage() {}
+
+func (x *GetBotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBotResponse.ProtoReflect.Descriptor instead.
+func (*GetBotResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetBotResponse) GetBot() *Bot {
+	if x != nil {
+		return x.Bot
+	}
+	return nil
+}
+
 var File_botcore_v1_client_proto protoreflect.FileDescriptor
 
 const file_botcore_v1_client_proto_rawDesc = "" +
@@ -750,14 +1106,16 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\a\n" +
 	"\x05agent\"3\n" +
 	"\x14CreateThreadResponse\x12\x1b\n" +
-	"\tthread_id\x18\x01 \x01(\tR\bthreadId\"i\n" +
+	"\tthread_id\x18\x01 \x01(\tR\bthreadId\"\x95\x01\n" +
 	"\rSubmitRequest\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12)\n" +
 	"\x05input\x18\x02 \x03(\v2\x13.botcore.v1.MessageR\x05input\x12\x10\n" +
-	"\x03key\x18\x03 \x01(\tR\x03key\"C\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\x12*\n" +
+	"\x04mode\x18\x04 \x01(\x0e2\x16.botcore.v1.SubmitModeR\x04mode\"]\n" +
 	"\x0eSubmitResponse\x12\x17\n" +
 	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12\x18\n" +
-	"\acreated\x18\x02 \x01(\bR\acreated\"o\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\x12\x18\n" +
+	"\asteered\x18\x03 \x01(\bR\asteered\"o\n" +
 	"\rAnswerRequest\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x10\n" +
@@ -781,7 +1139,35 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\"Z\n" +
 	"\x12ListEventsResponse\x12)\n" +
 	"\x06events\x18\x01 \x03(\v2\x11.botcore.v1.EventR\x06events\x12\x19\n" +
-	"\blast_seq\x18\x02 \x01(\x03R\alastSeq2\xb3\x03\n" +
+	"\blast_seq\x18\x02 \x01(\x03R\alastSeq\"\xb5\x01\n" +
+	"\x03Bot\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\x12\x18\n" +
+	"\aruntime\x18\x03 \x01(\tR\aruntime\x12-\n" +
+	"\x04refs\x18\x04 \x03(\v2\x19.botcore.v1.Bot.RefsEntryR\x04refs\x1a7\n" +
+	"\tRefsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xaf\x01\n" +
+	"\rPutBotRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aruntime\x18\x02 \x01(\tR\aruntime\x127\n" +
+	"\x04refs\x18\x03 \x03(\v2#.botcore.v1.PutBotRequest.RefsEntryR\x04refs\x1a7\n" +
+	"\tRefsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"M\n" +
+	"\x0ePutBotResponse\x12!\n" +
+	"\x03bot\x18\x01 \x01(\v2\x0f.botcore.v1.BotR\x03bot\x12\x18\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\"=\n" +
+	"\rGetBotRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\"3\n" +
+	"\x0eGetBotResponse\x12!\n" +
+	"\x03bot\x18\x01 \x01(\v2\x0f.botcore.v1.BotR\x03bot*W\n" +
+	"\n" +
+	"SubmitMode\x12\x1b\n" +
+	"\x17SUBMIT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11SUBMIT_MODE_QUEUE\x10\x01\x12\x15\n" +
+	"\x11SUBMIT_MODE_STEER\x10\x022\xb5\x04\n" +
 	"\rClientService\x12Q\n" +
 	"\fCreateThread\x12\x1f.botcore.v1.CreateThreadRequest\x1a .botcore.v1.CreateThreadResponse\x12?\n" +
 	"\x06Submit\x12\x19.botcore.v1.SubmitRequest\x1a\x1a.botcore.v1.SubmitResponse\x12?\n" +
@@ -789,7 +1175,9 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x06Cancel\x12\x19.botcore.v1.CancelRequest\x1a\x1a.botcore.v1.CancelResponse\x12?\n" +
 	"\x06Delete\x12\x19.botcore.v1.DeleteRequest\x1a\x1a.botcore.v1.DeleteResponse\x12K\n" +
 	"\n" +
-	"ListEvents\x12\x1d.botcore.v1.ListEventsRequest\x1a\x1e.botcore.v1.ListEventsResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
+	"ListEvents\x12\x1d.botcore.v1.ListEventsRequest\x1a\x1e.botcore.v1.ListEventsResponse\x12?\n" +
+	"\x06PutBot\x12\x19.botcore.v1.PutBotRequest\x1a\x1a.botcore.v1.PutBotResponse\x12?\n" +
+	"\x06GetBot\x12\x19.botcore.v1.GetBotRequest\x1a\x1a.botcore.v1.GetBotResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
 
 var (
 	file_botcore_v1_client_proto_rawDescOnce sync.Once
@@ -803,45 +1191,63 @@ func file_botcore_v1_client_proto_rawDescGZIP() []byte {
 	return file_botcore_v1_client_proto_rawDescData
 }
 
-var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_botcore_v1_client_proto_goTypes = []any{
-	(*CreateThreadRequest)(nil),  // 0: botcore.v1.CreateThreadRequest
-	(*CreateThreadResponse)(nil), // 1: botcore.v1.CreateThreadResponse
-	(*SubmitRequest)(nil),        // 2: botcore.v1.SubmitRequest
-	(*SubmitResponse)(nil),       // 3: botcore.v1.SubmitResponse
-	(*AnswerRequest)(nil),        // 4: botcore.v1.AnswerRequest
-	(*AnswerResponse)(nil),       // 5: botcore.v1.AnswerResponse
-	(*CancelRequest)(nil),        // 6: botcore.v1.CancelRequest
-	(*CancelResponse)(nil),       // 7: botcore.v1.CancelResponse
-	(*DeleteRequest)(nil),        // 8: botcore.v1.DeleteRequest
-	(*DeleteResponse)(nil),       // 9: botcore.v1.DeleteResponse
-	(*ListEventsRequest)(nil),    // 10: botcore.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),   // 11: botcore.v1.ListEventsResponse
-	nil,                          // 12: botcore.v1.CreateThreadRequest.LabelsEntry
-	(*Message)(nil),              // 13: botcore.v1.Message
-	(*Event)(nil),                // 14: botcore.v1.Event
+	(SubmitMode)(0),              // 0: botcore.v1.SubmitMode
+	(*CreateThreadRequest)(nil),  // 1: botcore.v1.CreateThreadRequest
+	(*CreateThreadResponse)(nil), // 2: botcore.v1.CreateThreadResponse
+	(*SubmitRequest)(nil),        // 3: botcore.v1.SubmitRequest
+	(*SubmitResponse)(nil),       // 4: botcore.v1.SubmitResponse
+	(*AnswerRequest)(nil),        // 5: botcore.v1.AnswerRequest
+	(*AnswerResponse)(nil),       // 6: botcore.v1.AnswerResponse
+	(*CancelRequest)(nil),        // 7: botcore.v1.CancelRequest
+	(*CancelResponse)(nil),       // 8: botcore.v1.CancelResponse
+	(*DeleteRequest)(nil),        // 9: botcore.v1.DeleteRequest
+	(*DeleteResponse)(nil),       // 10: botcore.v1.DeleteResponse
+	(*ListEventsRequest)(nil),    // 11: botcore.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),   // 12: botcore.v1.ListEventsResponse
+	(*Bot)(nil),                  // 13: botcore.v1.Bot
+	(*PutBotRequest)(nil),        // 14: botcore.v1.PutBotRequest
+	(*PutBotResponse)(nil),       // 15: botcore.v1.PutBotResponse
+	(*GetBotRequest)(nil),        // 16: botcore.v1.GetBotRequest
+	(*GetBotResponse)(nil),       // 17: botcore.v1.GetBotResponse
+	nil,                          // 18: botcore.v1.CreateThreadRequest.LabelsEntry
+	nil,                          // 19: botcore.v1.Bot.RefsEntry
+	nil,                          // 20: botcore.v1.PutBotRequest.RefsEntry
+	(*Message)(nil),              // 21: botcore.v1.Message
+	(*Event)(nil),                // 22: botcore.v1.Event
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
-	12, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
-	13, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
-	14, // 2: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	0,  // 3: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	2,  // 4: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	4,  // 5: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	6,  // 6: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	8,  // 7: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	10, // 8: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	1,  // 9: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	3,  // 10: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	5,  // 11: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	7,  // 12: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	9,  // 13: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	11, // 14: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	9,  // [9:15] is the sub-list for method output_type
-	3,  // [3:9] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	18, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
+	21, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
+	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
+	22, // 3: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	19, // 4: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	20, // 5: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	13, // 6: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
+	13, // 7: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
+	1,  // 8: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	3,  // 9: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	5,  // 10: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	7,  // 11: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	9,  // 12: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	11, // 13: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	14, // 14: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	16, // 15: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	2,  // 16: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	4,  // 17: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	6,  // 18: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	8,  // 19: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	10, // 20: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	12, // 21: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	15, // 22: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	17, // 23: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	16, // [16:24] is the sub-list for method output_type
+	8,  // [8:16] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }
@@ -864,13 +1270,14 @@ func file_botcore_v1_client_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_client_proto_rawDesc), len(file_botcore_v1_client_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   13,
+			NumEnums:      1,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_botcore_v1_client_proto_goTypes,
 		DependencyIndexes: file_botcore_v1_client_proto_depIdxs,
+		EnumInfos:         file_botcore_v1_client_proto_enumTypes,
 		MessageInfos:      file_botcore_v1_client_proto_msgTypes,
 	}.Build()
 	File_botcore_v1_client_proto = out.File

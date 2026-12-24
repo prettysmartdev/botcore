@@ -15,6 +15,8 @@ service ClientService {
   rpc Cancel(CancelRequest) returns (CancelResponse);
   rpc Delete(DeleteRequest) returns (DeleteResponse);
   rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
+  rpc PutBot(PutBotRequest) returns (PutBotResponse);
+  rpc GetBot(GetBotRequest) returns (GetBotResponse);
 }
 
 message CreateThreadRequest {
@@ -36,12 +38,27 @@ message SubmitRequest {
   repeated Message input = 2;
   // A repeat with the same key is a no-op that returns the first turn.
   string key = 3;
+  SubmitMode mode = 4;
+}
+
+// SubmitMode says what happens to input that arrives while a turn runs.
+enum SubmitMode {
+  // The same as QUEUE.
+  SUBMIT_MODE_UNSPECIFIED = 0;
+  // A new turn, which runs after the ones before it.
+  SUBMIT_MODE_QUEUE = 1;
+  // The running turn reads the input before its next model call, if its
+  // runtime can steer. Otherwise the input is queued as a new turn.
+  SUBMIT_MODE_STEER = 2;
 }
 
 message SubmitResponse {
+  // The new turn, or with steered set, the running turn that got the input.
   string turn_id = 1;
   // False when the key had been used and nothing was added.
   bool created = 2;
+  // The input went to the running turn as steer.
+  bool steered = 3;
 }
 
 message AnswerRequest {
@@ -91,4 +108,39 @@ message ListEventsResponse {
   repeated Event events = 1;
   // Where the log ends now.
   int64 last_seq = 2;
+}
+
+// Bot is a shared definition a thread can start from: a name, a runtime and
+// default refs. Every change is a new version, and a thread keeps the
+// version it started with.
+message Bot {
+  string name = 1;
+  int32 version = 2;
+  string runtime = 3;
+  // Opaque, at most 4 KB per value. A thread's own refs win over these.
+  map<string, string> refs = 4;
+}
+
+// PutBotRequest stores a new version of a bot. If the newest version has the
+// same runtime and refs, nothing is stored and that version is returned.
+message PutBotRequest {
+  string name = 1;
+  string runtime = 2;
+  map<string, string> refs = 3;
+}
+
+message PutBotResponse {
+  Bot bot = 1;
+  // False when the newest version was already the same.
+  bool created = 2;
+}
+
+message GetBotRequest {
+  string name = 1;
+  // 0 means the newest.
+  int32 version = 2;
+}
+
+message GetBotResponse {
+  Bot bot = 1;
 }

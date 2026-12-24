@@ -60,6 +60,29 @@ type Session interface {
 	Close() error
 }
 
+// Pauser is an optional interface of a Session. The runner calls Pause before
+// it lets go of a thread that has no turn running: when the thread has been
+// idle for Config.IdleTimeout, when the runner is full and gives an idle
+// thread back, and when the runner stops. The refs it returns are stored under
+// the lease, and the next Open, on any runner, gets them in Thread.Refs.
+// Close follows in every case.
+//
+// Pause is not called after a crash, when the lease is lost, or when a turn
+// parks: the refs from the last commit stand then. A runtime that needs
+// fresher ones calls Step.SetRef during the turn.
+type Pauser interface {
+	Pause(ctx context.Context) (refs map[string]string, err error)
+}
+
+// Deleter is an optional interface of a Runtime. Deleted is called after a
+// thread of the runtime was deleted, with the thread's last refs, so the
+// runtime can clean up what it owns. It runs on any runner that offers the
+// runtime, and can run more than once for the same thread: botcore repeats
+// the notice until one call returns nil. th.LastSeq and th.Epoch are zero.
+type Deleter interface {
+	Deleted(ctx context.Context, th Thread) error
+}
+
 // Thread is what a runtime needs to open an instance.
 type Thread struct {
 	ID    core.ThreadID
@@ -131,8 +154,16 @@ type Turn interface {
 	// Spawn starts a child thread and doesn't wait for it.
 	Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
 	// Join waits until the child threads have finished and returns a result
-	// for each. It parks or blocks as Ask does.
+	// for each. It needs a runtime that can park, and fails with
+	// core.ErrInvalid otherwise: a turn that can't park gets each child's
+	// result as the input of a new turn, with the role "child".
 	Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error)
+	// Steer returns the input that was sent to this turn as steer since the
+	// last call, oldest first. It is journaled, so a rerun gets the same
+	// messages at the same key. It returns nothing if there is none, or if
+	// the runtime didn't declare Steer. Input that no call took before the
+	// turn ended runs as the thread's next turn.
+	Steer(ctx context.Context, key string) ([]core.Message, error)
 	// SetResult sets what a parent's Join receives from this turn. It is
 	// encoded as JSON and stored when the turn ends well.
 	SetResult(v any)
@@ -154,7 +185,11 @@ func (a Answer) Decode(v any) error { return json.Unmarshal(a.Data, v) }
 
 // Child describes a thread to spawn.
 type Child struct {
+	// Runtime names the child's runtime. Leave it empty if Bot is set.
 	Runtime string
+	// Bot names the child's bot, whose newest version gives the runtime and
+	// the default refs.
+	Bot string
 	// Input is the text of the child's first turn, sent as the user.
 	Input string
 	// Refs are the only refs the child gets, besides its bot's.

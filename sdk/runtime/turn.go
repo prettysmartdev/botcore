@@ -213,6 +213,11 @@ func (t *turn) Ask(ctx context.Context, key string, q Question) (Answer, error) 
 	return Answer{Data: data}, err
 }
 
+// Steer is not built yet.
+func (t *turn) Steer(ctx context.Context, key string) ([]core.Message, error) {
+	return nil, nil
+}
+
 func (t *turn) Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error) {
 	data, err := t.await(ctx, wire.Begin{Key: key, Spawn: &wire.Spawn{
 		Runtime: c.Runtime,

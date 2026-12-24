@@ -5,12 +5,15 @@ import (
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type clientServer struct {
+	botcorev1connect.UnimplementedClientServiceHandler
+
 	cmds   *command.Commands
 	access *command.Access
 }

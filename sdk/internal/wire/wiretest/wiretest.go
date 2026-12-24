@@ -93,8 +93,8 @@ func New(t testing.TB, hooks Hooks) *Server {
 		calls:  make(map[string]int),
 	}
 	mux := http.NewServeMux()
-	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{s}))
-	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{s}))
+	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{Server: s}))
+	mux.Handle(botcorev1connect.NewClientServiceHandler(clientService{Server: s}))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.headers = append(s.headers, r.Header.Clone())
@@ -223,7 +223,10 @@ func toError(err error) error {
 	return ce
 }
 
-type runtimeService struct{ *Server }
+type runtimeService struct {
+	botcorev1connect.UnimplementedRuntimeServiceHandler
+	*Server
+}
 
 func (s runtimeService) lease(l *botcorev1.Lease) wire.Lease {
 	return wire.Lease{Thread: core.ThreadID(l.GetThreadId()), Epoch: l.GetEpoch(), RunnerID: l.GetRunnerId()}
@@ -401,7 +404,10 @@ func (s runtimeService) SaveRefs(context.Context, *connect.Request[botcorev1.Sav
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("the SDK doesn't use this yet"))
 }
 
-type clientService struct{ *Server }
+type clientService struct {
+	botcorev1connect.UnimplementedClientServiceHandler
+	*Server
+}
 
 func (s clientService) CreateThread(_ context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
 	if err := s.enter("CreateThread"); err != nil {

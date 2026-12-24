@@ -7,12 +7,15 @@ import (
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 type runtimeServer struct {
+	botcorev1connect.UnimplementedRuntimeServiceHandler
+
 	cmds   *command.Commands
 	access *command.Access
 	ping   time.Duration
