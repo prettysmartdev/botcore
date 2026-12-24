@@ -309,3 +309,42 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 	reading.Wait()
 	t.Logf("%d events", stored.Load())
 }
+
+// Instances that see a restore at the same time raise the generation once.
+func TestOneRaiseForARestore(t *testing.T) {
+	m := newMovedLog(t)
+	old := m.all(2)
+	m.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	var wg sync.WaitGroup
+	var raises atomic.Int64
+	generations := make([]int64, 6)
+	for i := range generations {
+		wg.Go(func() {
+			st := postgres.New(m.db.Pool())
+			defer st.Close()
+			p, err := st.Tail(t.Context(), model.Position{}, 10)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if p.Raised != "" {
+				raises.Add(1)
+			}
+			if len(p.Events) != 2 {
+				t.Errorf("%d events; want 2", len(p.Events))
+			}
+			generations[i] = p.Generation
+		})
+	}
+	wg.Wait()
+	for _, g := range generations {
+		if g <= old.Generation || g != generations[0] {
+			t.Fatalf("generations %d after %d; want one that is higher", generations, old.Generation)
+		}
+	}
+	if raises.Load() != 1 {
+		t.Errorf("raised %d times; want once", raises.Load())
+	}
+	m.add(0, "c")
+	m.all(3)
+}

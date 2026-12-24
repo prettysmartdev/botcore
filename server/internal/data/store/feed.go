@@ -29,7 +29,8 @@ type Feeds interface {
 	// RaiseGeneration makes every cursor that is out there an old one, and
 	// returns the new number. It is for a database that has lost commits or
 	// was moved: it also makes the order of what is stored from now on follow
-	// that of what is there.
+	// that of what is there. Tail and Feed do it by themselves, once, where the
+	// database shows that it was restored.
 	RaiseGeneration(ctx context.Context) (int64, error)
 }
 
@@ -55,6 +56,11 @@ type Page struct {
 	// Deletes is how many times threads were deleted. When it changes, events
 	// that were read before may be those of a thread that is gone.
 	Deletes int64
+	// Raised is set on the page whose read raised the generation, and says what
+	// showed that the database was restored.
+	Raised string
+	// Unsure says that the store can't see all that would show a restore.
+	Unsure bool
 }
 
 // Fed is an event in a feed, and what a selector asks about its thread.

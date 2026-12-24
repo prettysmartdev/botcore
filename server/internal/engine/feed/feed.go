@@ -125,6 +125,8 @@ type Feed struct {
 	deletes int64
 	gone    map[string]time.Time
 	serial  uint64
+
+	unsure sync.Once
 }
 
 // item is an event, read once for all readers.
@@ -281,6 +283,24 @@ func (f *Feed) follow(ctx context.Context) {
 	}
 }
 
+// noted logs what a page says to the operator.
+func (f *Feed) noted(p store.Page, err error) (store.Page, error) {
+	if err != nil {
+		return p, err
+	}
+	if p.Raised != "" {
+		f.log.Warn("feed: the database was restored or its server had to recover, so the store generation was raised "+
+			"and live readers load their threads again", "generation", p.Generation, "history", p.Raised)
+	}
+	if p.Unsure {
+		f.unsure.Do(func() {
+			f.log.Warn("feed: this Postgres doesn't tell its timeline, so botcore may not notice a restore or a promoted standby; " +
+				"run \"botcore generation raise\" after one")
+		})
+	}
+	return p, nil
+}
+
 func pause(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -421,7 +441,7 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
 	began := time.Now()
-	p, err := f.st.Tail(ctx, after, f.o.Page)
+	p, err := f.noted(f.st.Tail(ctx, after, f.o.Page))
 	if err != nil {
 		f.mu.Lock()
 		f.failing = true
@@ -469,7 +489,7 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 
 // reload starts over in a new generation, and so do all readers.
 func (f *Feed) reload(ctx context.Context) error {
-	p, err := f.st.Tail(ctx, model.Position{}, 0)
+	p, err := f.noted(f.st.Tail(ctx, model.Position{}, 0))
 	if err != nil {
 		return err
 	}

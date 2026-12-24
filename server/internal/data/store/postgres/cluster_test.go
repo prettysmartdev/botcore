@@ -271,6 +271,156 @@ func (i *instance) wants(p store.Page, types ...string) {
 	}
 }
 
+// raised checks that the generation was raised since old, once, and that readers
+// then get new events.
+func (i *instance) raised(what string, old store.Page) store.Page {
+	i.Helper()
+	p := i.tail(model.Position{})
+	if p.Generation <= old.Generation || p.Raised == "" {
+		i.Fatalf("%s: generation %d after %d, %q; want it raised", what, p.Generation, old.Generation, p.Raised)
+	}
+	i.Logf("%s: %s", what, p.Raised)
+	i.add("after " + what)
+	next := i.tail(p.End)
+	i.wants(next, "after "+what)
+	if next.Generation != p.Generation || next.Raised != "" {
+		i.Errorf("%s: raised again, from %d to %d", what, p.Generation, next.Generation)
+	}
+	return next
+}
+
+func (i *instance) notRaised(what string, old store.Page) {
+	i.Helper()
+	if p := i.tail(old.End); p.Generation != old.Generation {
+		i.Errorf("%s: the generation was raised: %s", what, p.Raised)
+	}
+}
+
+func TestRestoresAreNoticed(t *testing.T) {
+	c := newClusters(t)
+	archive := filepath.Join(c.dir, "archive")
+	c.mkdir(archive)
+	first := c.init("first", "archive_mode = on", fmt.Sprintf("archive_command = 'cp %%p %s/%%f'", archive)).start()
+	b := first.instance("postgres", "postgres").install()
+	b.add("1", "2")
+	before := b.tail(model.Position{})
+	b.wants(before, "1", "2")
+	if before.Unsure {
+		t.Error("the timeline is not known")
+	}
+
+	// A standby, and a backup to restore from.
+	c.run("pg_basebackup", "-D", filepath.Join(c.dir, "standby"), "-h", first.socket(), "-U", "postgres", "-R", "-X", "stream", "-c", "fast", "--no-sync")
+	c.run("pg_basebackup", "-D", filepath.Join(c.dir, "backup"), "-h", first.socket(), "-U", "postgres", "-X", "none", "-c", "fast", "--no-sync")
+
+	// A restart doesn't lose anything.
+	first.stop("fast")
+	first.start()
+	b = b.at(first)
+	b.notRaised("a restart", before)
+
+	// The standby is left behind, and becomes the primary.
+	standby := c.copied("standby")
+	standby.set("archive_mode = off")
+	standby.start()
+	reached := func() (n int) {
+		if err := standby.pool("postgres", "postgres").QueryRow(t.Context(), `SELECT count(*) FROM events`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for deadline := time.Now().Add(time.Minute); reached() < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the standby doesn't get the events")
+		}
+	}
+	b.add("3")
+	first.exec(b.pool, `SELECT pg_create_restore_point('here')`)
+	b.add("4", "5", "6")
+	last := b.tail(model.Position{})
+	b.wants(last, "1", "2", "3", "4", "5", "6")
+	first.exec(b.pool, `SELECT pg_switch_wal()`)
+	first.stop("fast")
+	standby.run("pg_ctl", "-D", standby.data, "-w", "promote")
+	promoted := b.at(standby).raised("a promotion", last)
+	standby.stop("fast")
+	standby.start()
+	b.at(standby).notRaised("a restart after it", promoted)
+
+	// To a point in time.
+	if err := os.WriteFile(filepath.Join(c.dir, "backup", "recovery.signal"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restored := c.copied("backup")
+	restored.set("archive_mode = off", fmt.Sprintf("restore_command = 'cp %s/%%f %%p'", archive),
+		"recovery_target_timeline = 'current'", "recovery_target_name = 'here'", "recovery_target_action = 'promote'")
+	restored.start()
+	r := b.at(restored)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		var recovering bool
+		if err := r.pool.QueryRow(t.Context(), `SELECT pg_is_in_recovery()`).Scan(&recovering); err != nil {
+			t.Fatal(err)
+		}
+		if !recovering {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore doesn't end")
+		}
+	}
+	r.wants(r.tail(model.Position{}), "1", "2", "3")
+	if p := r.tail(model.Position{}); p.Generation <= last.Generation {
+		t.Errorf("generation %d after a restore to a point in time; it was %d", p.Generation, last.Generation)
+	}
+}
+
+// A crash can take back transaction ids that nobody stored anything durable
+// with. A reader can have a cursor behind them. The copy of a running server's
+// disk starts as after a crash.
+func TestCrashesAndCopiesAreNoticed(t *testing.T) {
+	c := newClusters(t)
+	p := c.init("first").start()
+	b := p.instance("postgres", "postgres").install()
+	b.add("1")
+	p.exec(b.pool, `CHECKPOINT`)
+	for range 5 {
+		tx, err := b.pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `SELECT pg_current_xact_id()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := b.tail(model.Position{})
+	p.stop("immediate")
+	c.run("cp", "-r", p.data, filepath.Join(c.dir, "disk"))
+	p.start()
+	b = b.at(p)
+	var next int64
+	if err := b.pool.QueryRow(t.Context(), `SELECT pg_snapshot_xmax(pg_current_snapshot())::text::bigint`).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	if next >= old.End.N {
+		t.Logf("the crash took no ids back: %d, and a cursor at %d", next, old.End.N)
+	}
+	b.raised("a crash", old)
+	b.at(c.copied("disk").start()).raised("the copy of a disk", old)
+
+	// A dump, in the same cluster.
+	now := b.tail(model.Position{})
+	dump := filepath.Join(c.dir, "dump")
+	c.run("pg_dump", "-h", p.socket(), "-U", "postgres", "-f", dump, "postgres")
+	p.exec(b.pool, `CREATE DATABASE restored`)
+	c.run("psql", "-h", p.socket(), "-U", "postgres", "-d", "restored", "-v", "ON_ERROR_STOP=1", "-f", dump)
+	r := p.instance("postgres", "restored")
+	r.lease = b.lease
+	r.raised("a dump", now)
+}
+
 // Two roles without any privilege, on a cluster whose transaction ids have gone
 // around once before and do it again in the middle of the test. pg_locks has
 // only their low 32 bits.
@@ -307,8 +457,8 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 	b.add("1")
 	start := second.tail(model.Position{})
 	second.wants(start, "1")
-	if start.End.N>>32 != 3 {
-		t.Fatalf("at %d; want epoch 3", start.End.N)
+	if start.Unsure || start.End.N>>32 != 3 {
+		t.Fatalf("at %d, unsure %v; want a sure one in epoch 3", start.End.N, start.Unsure)
 	}
 	// A writer of the one role holds readers of the other up.
 	writer, id := open(t, b.pool, lockFeed)

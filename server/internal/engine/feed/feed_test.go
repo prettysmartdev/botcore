@@ -383,6 +383,31 @@ func TestReload(t *testing.T) {
 	r.until(lost, "no reload", func() bool { return lost.reloads == 1 })
 }
 
+// A database that shows that it was restored makes every reader start over, at
+// each instance, without anybody's help.
+func TestRestoreIsNoticed(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	if r.db.Pool() == nil {
+		t.Skip("only Postgres shows it")
+	}
+	other := r.another(feed.Options{})
+	a := r.thread("acme")
+	r.add(a, ev("1"))
+	readers := map[*sink]*rig{r.follow(acme, feed.Start{}): r, other.follow(acme, feed.Start{}): other}
+	for s, at := range readers {
+		at.live(s)
+	}
+	r.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	for s, at := range readers {
+		at.until(s, "it doesn't load its threads again", func() bool { return s.reloads > 0 })
+	}
+	r.add(a, ev("2"))
+	for s, at := range readers {
+		at.events(s, "2")
+		at.until(s, "it did so more than once", func() bool { return s.reloads == 1 })
+	}
+}
+
 func TestDeletedThread(t *testing.T) {
 	r := newRig(t, feed.Options{})
 	a, b := r.thread("acme"), r.thread("acme")
