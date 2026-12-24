@@ -159,6 +159,7 @@ type envOptions struct {
 	instances int
 	leaseTTL  time.Duration
 	attempts  int
+	settings  []string // more of botcore's environment, as "BOTCORE_X=value"
 }
 
 func newEnv(t *testing.T, o envOptions) *env {
@@ -209,7 +210,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: botcore, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
 			args: []string{"serve", "--listen", addr, "--lease-ttl", o.leaseTTL.String(), "--sweep-interval", "100ms",
 				"--max-attempts", fmt.Sprint(o.attempts)},
-			env: []string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token}}
+			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token}, o.settings...)}
 		p.run(t)
 		e.botcores = append(e.botcores, p)
 		e.urls = append(e.urls, "http://"+addr)

@@ -23,18 +23,20 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/acp"
 	"github.com/prettysmartdev/botcore/sdk/core"
-	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
-// Env names the environment variable that ParseAgents is meant for, and
-// EnvFiles the one for Options.Files.
+// The environment variables a test takes its settings from: the agents, as for
+// ParseAgents; files for Options.Files, separated by commas; anything for
+// Options.Keep; and the directory for the reports.
 const (
 	Env      = "BOTCORE_ACP_REAL"
 	EnvFiles = "BOTCORE_ACP_REAL_FILES"
+	EnvKeep  = "BOTCORE_ACP_REAL_KEEP"
 	EnvOut   = "BOTCORE_ACP_REAL_OUT"
 )
 
@@ -66,26 +68,68 @@ func ParseAgents(s string) ([]Agent, error) {
 	return out, nil
 }
 
+// Test runs Check for the agents named in the environment, with a new Bench for
+// each, and writes a report for each. It skips the test if there are none.
+func Test(t *testing.T, bench func(t *testing.T) Bench) {
+	if os.Getenv(Env) == "" {
+		t.Skipf("%s names no agents", Env)
+	}
+	agents, err := ParseAgents(os.Getenv(Env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := os.Getenv(EnvOut)
+	if out == "" {
+		out, err = os.MkdirTemp("", "botcore-acp-real-")
+	} else {
+		err = os.MkdirAll(out, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Keep: os.Getenv(EnvKeep) != ""}
+	if v := os.Getenv(EnvFiles); v != "" {
+		o.Files = strings.Split(v, ",")
+	}
+	for _, a := range agents {
+		t.Run(a.Name, func(t *testing.T) {
+			r, err := Check(t.Context(), a, bench(t), t.TempDir(), o)
+			report := filepath.Join(out, a.Name+".md")
+			if werr := os.WriteFile(report, []byte(r.String()), 0o600); werr != nil {
+				t.Error(werr)
+			}
+			t.Logf("report: %s", report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.FactCameBack {
+				t.Error("the agent does not know the code word any more")
+			}
+		})
+	}
+}
+
 // Bench is a thread on a botcore, or on something that stands in for one, and
-// the runner that has it.
+// the runner that has it. Check calls its methods one at a time.
 type Bench interface {
-	// Use starts a runner with the runtime, in place of the one before.
-	Use(rt runtime.Runtime) error
+	// Use starts a runner that offers the runtime of a host, after the one
+	// before was killed.
+	Use(h Host) error
 	// Submit sends text to the thread as the user, and doesn't wait.
-	Submit(ctx context.Context, text string) error
-	// Wait waits for the last turn to end. It returns an error if the turn
-	// failed.
-	Wait(ctx context.Context) error
-	// Kill loses the runner without giving it a chance to clean up. The agent
-	// itself is killed by the check.
+	Submit(ctx context.Context, text string) (core.TurnID, error)
+	// Answer answers a question of the turn.
+	Answer(ctx context.Context, turn core.TurnID, key string, answer json.RawMessage) error
+	// Kill loses the runner without giving it a chance to clean up. Check
+	// itself kills the agent. A turn that was running ends as failed at the
+	// latest when the next runner starts.
 	Kill()
 	// Events returns the thread's log so far.
 	Events(ctx context.Context) ([]core.Event, error)
 }
 
-// Approve answers a question from an agent with the first option that allows
-// what it asks for. A Bench answers every question of the thread with it.
-func Approve(question json.RawMessage) (json.RawMessage, error) {
+// approve answers a question from an agent with the first option that allows
+// what it asks for.
+func approve(question json.RawMessage) (json.RawMessage, error) {
 	var p acp.Permission
 	if err := json.Unmarshal(question, &p); err != nil {
 		return nil, err
@@ -104,9 +148,11 @@ type Options struct {
 	Files []string
 	// Prompts replaces what the agent is told, for a test of the check itself.
 	Prompts func(fact string) Prompts
+	// Keep leaves the first host's files as they are and carries on there, for
+	// comparison: the agent can then use its own resume or load.
+	Keep bool
 	// TurnTimeout bounds each turn. The default is 10 minutes.
 	TurnTimeout time.Duration
-	Logger      *slog.Logger
 }
 
 // Prompts are the four turns of the check.
@@ -144,6 +190,9 @@ type Report struct {
 	KilledMidTurn bool
 	// Restored is how the agent got its memory back on the second host.
 	Restored acp.SessionInfo
+	// RestoredIn is the time from the start of the turn until the agent had its
+	// session. The prompt with the transcript comes after that.
+	RestoredIn time.Duration
 	// Transcript is what it was given, if Restored.Path is "seeded".
 	Transcript string
 	// FactCameBack says that the first answer on the second host has the fact.
@@ -154,19 +203,30 @@ type Report struct {
 
 // Turn is one turn of the check.
 type Turn struct {
+	ID     core.TurnID
 	Prompt string
 	Reply  string
 	Tools  []string
+	Status string // empty if it has not ended
 	Err    string
 	Took   time.Duration
+
+	finished int // tool calls
 }
 
-// host is one set of directories. Each stands for a machine.
-type host struct{ root, home, pid string }
+// Host is one set of directories, and stands for a machine. It can be sent to a
+// runner process as JSON.
+type Host struct {
+	Agent Agent
+	// Root is for the workspaces, and Home is the agent's home directory.
+	Root, Home string
+	// PID is a file that gets the agent's process id.
+	PID string
+}
 
-func newHost(dir string, files []string) (h host, err error) {
-	h = host{root: filepath.Join(dir, "workspaces"), home: filepath.Join(dir, "home"), pid: filepath.Join(dir, "agent.pid")}
-	if err := errors.Join(os.MkdirAll(h.root, 0o700), os.MkdirAll(h.home, 0o700)); err != nil {
+func newHost(a Agent, dir string, files []string) (h Host, err error) {
+	h = Host{Agent: a, Root: filepath.Join(dir, "workspaces"), Home: filepath.Join(dir, "home"), PID: filepath.Join(dir, "agent.pid")}
+	if err := errors.Join(os.MkdirAll(h.Root, 0o700), os.MkdirAll(h.Home, 0o700)); err != nil {
 		return h, err
 	}
 	if len(files) == 0 {
@@ -184,7 +244,7 @@ func newHost(dir string, files []string) (h host, err error) {
 		if err != nil {
 			return h, err
 		}
-		to := filepath.Join(h.home, name)
+		to := filepath.Join(h.Home, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(to), 0o700), os.WriteFile(to, raw, 0o600)); err != nil {
 			return h, err
 		}
@@ -192,29 +252,30 @@ func newHost(dir string, files []string) (h host, err error) {
 	return h, nil
 }
 
-// runtime starts the agent with this host's home directory, and through a shell
+// Runtime starts the agent with this host's home directory, and through a shell
 // that notes the process id, so that the agent can be killed from outside.
-func (h host) runtime(a Agent, log *slog.Logger) (*acp.Runtime, error) {
-	command := append([]string{"/bin/sh", "-c", `echo $$ > "$0" && exec "$@"`, h.pid}, a.Command...)
+func (h Host) Runtime(log *slog.Logger) (*acp.Runtime, error) {
+	command := append([]string{"/bin/sh", "-c", `echo $$ > "$0" && exec "$@"`, h.PID}, h.Agent.Command...)
 	return acp.New(acp.Config{
-		Name: a.Name, Command: command, AuthMethod: a.AuthMethod, Logger: log,
-		Env: h.environ(), Workspace: acp.Dir{Root: h.root},
+		Name: h.Agent.Name, Command: command, AuthMethod: h.Agent.AuthMethod, Logger: log,
+		Env: h.environ(), Workspace: acp.Dir{Root: h.Root},
 	})
 }
 
 // environ is the environment of this process with another home, and without
-// what would lead the agent to the real one.
-func (h host) environ() []string {
+// what would lead the agent to the real one, or to botcore.
+func (h Host) environ() []string {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return name == "HOME" || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "BOTCORE_")
 	})
-	return append(env, "HOME="+h.home)
+	return append(env, "HOME="+h.Home)
 }
 
-// kill ends the agent and everything it started, as a power cut would.
-func (h host) kill() error {
-	raw, err := os.ReadFile(h.pid)
+// kill ends the agent and everything it started, as a power cut would. It is
+// fine if the agent is gone already.
+func (h Host) kill() error {
+	raw, err := os.ReadFile(h.PID)
 	if err != nil {
 		return err
 	}
@@ -231,197 +292,237 @@ func (h host) kill() error {
 // Check runs one agent through the loss of its host. dir is an empty directory
 // for the two hosts. An error means that the check could not be finished, and
 // the report then has what there is.
-func Check(ctx context.Context, a Agent, b Bench, dir string, o Options) (r *Report, err error) {
+func Check(ctx context.Context, a Agent, b Bench, dir string, o Options) (*Report, error) {
 	if o.Prompts == nil {
 		o.Prompts = prompts
 	}
 	if o.TurnTimeout == 0 {
 		o.TurnTimeout = 10 * time.Minute
 	}
-	if o.Logger == nil {
-		o.Logger = slog.Default()
-	}
-	c := &check{Options: o, bench: b, r: &Report{Agent: a, Fact: "heron-" + strings.ToLower(rand.Text()[:6])}}
-	p := o.Prompts(c.r.Fact)
-
-	one, err := newHost(filepath.Join(dir, "host-1"), o.Files)
-	if err != nil {
-		return c.r, err
-	}
-	rt, err := one.runtime(a, o.Logger)
-	if err != nil {
-		return c.r, err
-	}
-	if err := b.Use(rt); err != nil {
-		return c.r, err
-	}
-	defer b.Kill()
-	if err := c.turn(ctx, p.Plant, nil); err != nil {
-		return c.r, fmt.Errorf("the first turn: %w", err)
-	}
-
-	err = c.turn(ctx, p.Long, func() error { b.Kill(); return one.kill() })
-	if !c.r.KilledMidTurn {
-		return c.r, fmt.Errorf("the second turn ended before the agent could be killed: %w", errors.Join(err, errors.New("nothing was tested")))
-	}
-	if err != nil {
-		return c.r, err
-	}
-	if err := os.RemoveAll(filepath.Join(dir, "host-1")); err != nil {
-		return c.r, err
-	}
-
-	two, err := newHost(filepath.Join(dir, "host-2"), o.Files)
-	if err != nil {
-		return c.r, err
-	}
-	if rt, err = two.runtime(a, o.Logger); err != nil {
-		return c.r, err
-	}
-	if err := b.Use(rt); err != nil {
-		return c.r, err
-	}
-	before, err := b.Events(ctx)
-	if err != nil {
-		return c.r, err
-	}
-	err = c.turn(ctx, p.Recall, nil)
-	events, eerr := b.Events(ctx)
-	if err := errors.Join(err, eerr); err != nil {
-		return c.r, fmt.Errorf("the third turn, on the second host: %w", err)
-	}
-	for _, e := range events[len(before):] {
-		if e.Type == acp.EventSession {
-			_ = json.Unmarshal(e.Data, &c.r.Restored)
+	c := &check{Options: o, bench: b, dir: dir, r: &Report{Agent: a, Fact: "heron-" + strings.ToLower(rand.Text()[:6])}}
+	err := c.run(ctx)
+	// The killed turn has no end until the thread has a new runner.
+	if events, eerr := b.Events(context.WithoutCancel(ctx)); eerr == nil {
+		for i := range c.r.Turns {
+			c.r.Turns[i].fill(events)
 		}
 	}
-	if c.r.Restored.Path == acp.PathSeeded {
-		c.r.Transcript, err = acp.Transcript(func(yield func(core.Event, error) bool) {
-			for _, e := range before {
-				if !yield(e, nil) {
-					return
-				}
-			}
-		}, 1<<20)
-		if err != nil {
-			return c.r, err
-		}
-	}
-	c.r.FactCameBack = strings.Contains(strings.ToLower(c.r.Turns[2].Reply), c.r.Fact)
-
-	err = c.turn(ctx, p.Continue, nil)
-	c.r.Files = list(two.root)
-	if err != nil {
-		return c.r, fmt.Errorf("the fourth turn: %w", err)
-	}
-	return c.r, nil
+	return c.r, err
 }
 
 type check struct {
 	Options
 	bench Bench
+	dir   string
 	r     *Report
 }
 
-// turn runs a turn and adds it to the report. With kill, it is ended that way
-// once two tool calls have finished.
-func (c *check) turn(ctx context.Context, prompt string, kill func() error) error {
+func (c *check) run(ctx context.Context) error {
+	p := c.Prompts(c.r.Fact)
+	one, err := newHost(c.r.Agent, filepath.Join(c.dir, "host-1"), c.Files)
+	if err != nil {
+		return err
+	}
+	if err := c.bench.Use(one); err != nil {
+		return err
+	}
+	running := true
+	defer func() {
+		if running {
+			c.bench.Kill()
+		}
+	}()
+	if err := c.turn(ctx, p.Plant); err != nil {
+		return fmt.Errorf("the first turn: %w", err)
+	}
+
+	// The second turn, up to where the host is lost.
+	turn, err := c.submit(ctx, p.Long)
+	if err != nil {
+		return err
+	}
+	err = c.watch(ctx, turn, func(t Turn) bool { return t.finished >= 2 })
+	if err == nil && c.last().Status != "" {
+		err = fmt.Errorf("it ended as %s: %s", c.last().Status, c.last().Err)
+	}
+	if err != nil {
+		return fmt.Errorf("the second turn could not be killed in the middle, so nothing was tested: %w", err)
+	}
+	c.bench.Kill()
+	running = false
+	if err := one.kill(); err != nil {
+		return fmt.Errorf("killing the agent: %w", err)
+	}
+	c.r.KilledMidTurn = true
+	two := one
+	if !c.Keep {
+		if err := os.RemoveAll(filepath.Join(c.dir, "host-1")); err != nil {
+			return err
+		}
+		if two, err = newHost(c.r.Agent, filepath.Join(c.dir, "host-2"), c.Files); err != nil {
+			return err
+		}
+	}
+	if err := c.bench.Use(two); err != nil {
+		return err
+	}
+	running = true
+	defer func() { c.r.Files = list(two.Root) }()
+	err = c.turn(ctx, p.Recall)
+	if eerr := c.restored(ctx); err == nil {
+		err = eerr
+	}
+	if err != nil {
+		return fmt.Errorf("the third turn, on the second host: %w", err)
+	}
+	c.r.FactCameBack = strings.Contains(strings.ToLower(c.last().Reply), c.r.Fact)
+	if err := c.turn(ctx, p.Continue); err != nil {
+		return fmt.Errorf("the fourth turn: %w", err)
+	}
+	return nil
+}
+
+// restored notes how the last turn's agent got its memory.
+func (c *check) restored(ctx context.Context) error {
+	events, err := c.bench.Events(ctx)
+	if err != nil {
+		return err
+	}
+	var before []core.Event
+	var started time.Time
+	for _, e := range events {
+		if e.Turn != c.last().ID {
+			before = append(before, e)
+		} else if e.Type == "turn.started" {
+			started = e.Time
+		} else if e.Type == acp.EventSession {
+			_ = json.Unmarshal(e.Data, &c.r.Restored)
+			c.r.RestoredIn = e.Time.Sub(started)
+		}
+	}
+	if c.r.Restored.Path != acp.PathSeeded {
+		return nil
+	}
+	c.r.Transcript, err = acp.Transcript(func(yield func(core.Event, error) bool) {
+		for _, e := range before {
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}, 1<<20)
+	return err
+}
+
+func (c *check) last() Turn { return c.r.Turns[len(c.r.Turns)-1] }
+
+func (c *check) submit(ctx context.Context, prompt string) (core.TurnID, error) {
+	id, err := c.bench.Submit(ctx, prompt)
+	if err == nil {
+		c.r.Turns = append(c.r.Turns, Turn{ID: id, Prompt: prompt})
+	}
+	return id, err
+}
+
+// turn runs a turn to its end, which has to be a good one.
+func (c *check) turn(ctx context.Context, prompt string) error {
+	id, err := c.submit(ctx, prompt)
+	if err != nil {
+		return err
+	}
+	if err := c.watch(ctx, id, func(Turn) bool { return false }); err != nil {
+		return err
+	}
+	if t := c.last(); t.Status != "done" {
+		return fmt.Errorf("it %s: %s", t.Status, t.Err)
+	}
+	return nil
+}
+
+// watch follows the last turn until it has ended or enough returns true, and
+// answers its questions.
+func (c *check) watch(ctx context.Context, id core.TurnID, enough func(Turn) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, c.TurnTimeout)
 	defer cancel()
-	before, err := c.bench.Events(ctx)
-	if err != nil {
-		return err
-	}
-	start := time.Now()
-	if err := c.bench.Submit(ctx, prompt); err != nil {
-		return err
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- c.bench.Wait(ctx) }()
-
-	var turnErr error
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for running := true; running; {
-		select {
-		case turnErr = <-ended:
-			running = false
-		case <-tick.C:
-			if kill == nil {
+	answered := make(map[string]bool)
+	for {
+		events, err := c.bench.Events(ctx)
+		if err != nil {
+			return err
+		}
+		t := &c.r.Turns[len(c.r.Turns)-1]
+		t.fill(events)
+		if t.Status != "" || enough(*t) {
+			return nil
+		}
+		for _, e := range events {
+			var q struct {
+				Key      string
+				Question struct{ Data json.RawMessage }
+			}
+			if e.Turn != id || e.Type != "question" || json.Unmarshal(e.Data, &q) != nil || answered[q.Key] {
 				continue
 			}
-			events, err := c.bench.Events(ctx)
+			answered[q.Key] = true
+			answer, err := approve(q.Question.Data)
+			if err == nil {
+				err = c.bench.Answer(ctx, id, q.Key, answer)
+			}
 			if err != nil {
-				return err
+				return fmt.Errorf("answering a question: %w", err)
 			}
-			if finished(events[len(before):]) < 2 {
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the turn has not ended: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// fill reads the turn's part of the log.
+func (t *Turn) fill(events []core.Event) {
+	var said []string
+	var calls []acp.ToolCall
+	var started time.Time
+	for _, e := range events {
+		if e.Turn != t.ID {
+			continue
+		}
+		t.Took = e.Time.Sub(started).Round(100 * time.Millisecond)
+		switch e.Type {
+		case "turn.started":
+			started = e.Time
+		case "turn.ended":
+			var end struct{ Status, Error string }
+			_ = json.Unmarshal(e.Data, &end)
+			t.Status, t.Err = end.Status, end.Error
+		case acp.EventMessage:
+			var text acp.Text
+			_ = json.Unmarshal(e.Data, &text)
+			said = append(said, text.Text)
+		case acp.EventToolCall:
+			var call acp.ToolCall
+			_ = json.Unmarshal(e.Data, &call)
+			i := slices.IndexFunc(calls, func(o acp.ToolCall) bool { return o.ID == call.ID })
+			if i < 0 {
+				calls = append(calls, call)
 				continue
 			}
-			c.r.KilledMidTurn = true
-			if err := kill(); err != nil {
-				return fmt.Errorf("killing the agent: %w", err)
+			if call.Title != "" {
+				calls[i].Title = call.Title
 			}
-			<-ended
-			running = false
+			if call.Status != "" {
+				calls[i].Status = call.Status
+			}
 		}
 	}
-	events, err := c.bench.Events(context.WithoutCancel(ctx))
-	if err != nil {
-		return err
-	}
-	t := Turn{Prompt: prompt, Took: time.Since(start).Round(100 * time.Millisecond)}
-	t.Reply, t.Tools = summary(events[len(before):])
-	if turnErr != nil {
-		t.Err = turnErr.Error()
-	}
-	c.r.Turns = append(c.r.Turns, t)
-	return turnErr
-}
-
-// calls merges the reports on each tool call, in the order they began.
-func calls(events []core.Event) []acp.ToolCall {
-	var out []acp.ToolCall
-	for _, e := range events {
-		var c acp.ToolCall
-		if e.Type != acp.EventToolCall || json.Unmarshal(e.Data, &c) != nil {
-			continue
-		}
-		i := slices.IndexFunc(out, func(o acp.ToolCall) bool { return o.ID == c.ID })
-		if i < 0 {
-			out = append(out, c)
-			continue
-		}
-		if c.Title != "" {
-			out[i].Title = c.Title
-		}
-		if c.Status != "" {
-			out[i].Status = c.Status
+	t.Reply, t.Tools, t.finished = strings.Join(said, "\n\n"), nil, 0
+	for _, call := range calls {
+		t.Tools = append(t.Tools, fmt.Sprintf("%s (%s)", call.Title, call.Status))
+		if call.Status == "completed" {
+			t.finished++
 		}
 	}
-	return out
-}
-
-func finished(events []core.Event) (n int) {
-	for _, c := range calls(events) {
-		if c.Status == "completed" {
-			n++
-		}
-	}
-	return n
-}
-
-func summary(events []core.Event) (reply string, tools []string) {
-	var said []string
-	for _, e := range events {
-		var t acp.Text
-		if e.Type == acp.EventMessage && json.Unmarshal(e.Data, &t) == nil {
-			said = append(said, t.Text)
-		}
-	}
-	for _, c := range calls(events) {
-		tools = append(tools, fmt.Sprintf("%s (%s)", c.Title, c.Status))
-	}
-	return strings.Join(said, "\n\n"), tools
 }
 
 func list(root string) (files []string) {
@@ -449,6 +550,7 @@ func (r *Report) String() string {
 	line("- Agent: %s %s, started with `%s`", r.Restored.Agent, r.Restored.Version, strings.Join(r.Agent.Command, " "))
 	line("- Killed in the middle of its second turn: %t", r.KilledMidTurn)
 	line("- Restored by: %s", r.Restored.Path)
+	line("  - in %s, with %d bytes of transcript", r.RestoredIn.Round(time.Millisecond), r.Restored.TranscriptBytes)
 	for _, t := range r.Restored.Tried {
 		line("  - tried before: %s", t)
 	}
@@ -459,9 +561,7 @@ func (r *Report) String() string {
 	for i, t := range r.Turns {
 		line("## Turn %d (%s)\n", i+1, t.Took)
 		quoted(t.Prompt)
-		if t.Err != "" {
-			line("Ended with: %s\n", t.Err)
-		}
+		line("Ended as: %s %s\n", t.Status, t.Err)
 		for _, c := range t.Tools {
 			line("- %s", c)
 		}

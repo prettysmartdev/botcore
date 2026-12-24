@@ -27,7 +27,7 @@ import (
 // everything that is still to come.
 type recorder struct {
 	ctx     context.Context // the turn's, or one that ends earlier
-	t       turn
+	t       runtime.Turn
 	in      *inbox
 	session string // stored as RefPrompted at the end, unless it is empty
 	settle  time.Duration
@@ -45,7 +45,7 @@ type recorder struct {
 	askErr error // why a question got no answer
 }
 
-func newRecorder(ctx context.Context, t turn, in *inbox, session string, settle time.Duration) *recorder {
+func newRecorder(ctx context.Context, t runtime.Turn, in *inbox, session string, settle time.Duration) *recorder {
 	r := &recorder{ctx: ctx, t: t, in: in, session: session, settle: settle, tools: make(map[string]ToolCall)}
 	r.asking, r.stop = context.WithCancel(ctx)
 	return r
@@ -58,7 +58,8 @@ func (r *recorder) run() error {
 	defer r.stop()
 	for r.done == nil {
 		r.steps++
-		if err := r.t.step(r.ctx, "acp/"+strconv.Itoa(r.steps), r.fill); err != nil {
+		// Once, because what the agent does can't be repeated.
+		if _, err := r.t.Step(r.ctx, "acp/"+strconv.Itoa(r.steps), runtime.Once, r.fill); err != nil {
 			return err
 		}
 	}
@@ -82,7 +83,7 @@ func (r *recorder) drain() {
 }
 
 // fill does the work of one step.
-func (r *recorder) fill(s step) error {
+func (r *recorder) fill(_ context.Context, s *runtime.Step) (any, error) {
 	var (
 		pending []item // reports that wait to be stored
 		message strings.Builder
@@ -115,7 +116,7 @@ func (r *recorder) fill(s step) error {
 			case <-due:
 			}
 			if r.ctx.Err() == nil {
-				return nil
+				return nil, nil
 			}
 			due = nil
 			continue
@@ -135,7 +136,7 @@ func (r *recorder) fill(s step) error {
 		}
 		if cut {
 			if r.ctx.Err() == nil {
-				return nil
+				return nil, nil
 			}
 			flush()
 		}
@@ -166,7 +167,7 @@ func (r *recorder) fill(s step) error {
 				s.SetRef(RefPrompted, r.session)
 			}
 			r.done = &it
-			return nil
+			return nil, nil
 		}
 	}
 }
@@ -242,7 +243,7 @@ func (r *recorder) ask(p *permission) {
 
 // decide asks until the answer is one of the options. Any failure means that the
 // agent gets no permission.
-func decide(ctx context.Context, t turn, key string, p Permission) (option string, err error) {
+func decide(ctx context.Context, t runtime.Turn, key string, p Permission) (option string, err error) {
 	what := p.ToolCall.Title
 	if what == "" {
 		what = p.ToolCall.Name
@@ -310,7 +311,7 @@ func graceFor(cause error, limit time.Duration) time.Duration {
 		// The thread belongs to someone else.
 		return 0
 	default:
-		// The runner is stopping and can store only for a few seconds more.
+		// The runner is stopping, and its other threads want to be paused too.
 		return min(limit, stopWait)
 	}
 }

@@ -3,7 +3,9 @@
 // agents behave.
 //
 // It keeps each session as a file with every prompt it got, in the directory
-// .testagent of its working directory or the one given with -sessions.
+// .testagent of its working directory or the one given with -sessions. With
+// -trace it also writes down elsewhere what it was sent, so that a test can count
+// prompts when the working directory is gone.
 //
 // Each line of a prompt's last text block is a command. The blocks before are
 // only remembered. Lines that aren't a command are too.
@@ -59,11 +61,13 @@ func main() {
 	auth := flag.Bool("auth", false, "ask for a login until the method \"test\" was used")
 	amnesia := flag.Bool("amnesia", false, "accept a session that isn't there, and start it empty")
 	version := flag.Int("protocol", acp.ProtocolVersionNumber, "the protocol version to answer with")
+	trace := flag.String("trace", "", "a file that gets a line for the start, each prompt and each cancel")
 	stay := flag.Bool("stay", false, "don't end when the input closes")
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version}
+	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version, trace: *trace}
+	a.note("start", strconv.Itoa(os.Getpid()))
 	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin)
 	<-a.conn.Done()
 	if *stay {
@@ -79,6 +83,7 @@ type agent struct {
 	locked  bool
 	amnesia bool
 	version int
+	trace   string
 
 	cwd string // of the one session there is
 }
@@ -189,6 +194,9 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResp
 			blocks = append(blocks, b.Text.Text)
 		}
 	}
+	if len(blocks) > 0 {
+		a.note("prompt", blocks[len(blocks)-1])
+	}
 	prompts = append(prompts, blocks)
 	if err := a.save(p.SessionId, prompts); err != nil {
 		return acp.PromptResponse{}, err
@@ -259,7 +267,8 @@ func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n 
 		a.send(ctx, id, acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: []acp.AvailableCommand{}}})
 	case "ask":
 		a.send(ctx, id, acp.StartToolCall(call, rest, acp.WithStartStatus(acp.ToolCallStatusPending)))
-		r, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+		// A client has to answer this after a cancel too, so wait for it.
+		r, err := a.conn.RequestPermission(context.WithoutCancel(ctx), acp.RequestPermissionRequest{
 			SessionId: id,
 			ToolCall:  acp.ToolCallUpdate{ToolCallId: call},
 			Options: []acp.PermissionOption{
@@ -273,6 +282,7 @@ func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n 
 		case r.Outcome.Selected != nil:
 			say("permission: " + string(r.Outcome.Selected.OptionId))
 		default:
+			a.note("permission cancelled", rest)
 			return acp.StopReasonCancelled, nil
 		}
 	case "fs":
@@ -329,7 +339,24 @@ func sleep(ctx context.Context, ms int) {
 	}
 }
 
-func (a *agent) Cancel(context.Context, acp.CancelNotification) error { return nil }
+func (a *agent) Cancel(context.Context, acp.CancelNotification) error {
+	a.note("cancel", "")
+	return nil
+}
+
+// note adds a line to the trace. It opens the file each time, so that what is
+// written survives a crash.
+func (a *agent) note(what, text string) {
+	if a.trace == "" {
+		return
+	}
+	f, err := os.OpenFile(a.trace, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %q\n", what, text)
+}
 
 func (a *agent) Logout(context.Context, acp.LogoutRequest) (r acp.LogoutResponse, err error) {
 	return r, errUnsupported
