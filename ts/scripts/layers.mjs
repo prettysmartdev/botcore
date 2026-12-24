@@ -18,7 +18,7 @@ const rules = {
   wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
   runtime: { layers: ["core", "wire"], test: ["wiretest"] },
   openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"] },
-  acp: { layers: ["core"], entries: ["runtime"], test: ["runtimetest"] },
+  acp: { layers: ["core"], entries: ["runtime"], packages: ["@agentclientprotocol/sdk"], test: ["runtimetest"] },
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },

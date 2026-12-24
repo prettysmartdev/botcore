@@ -106,6 +106,8 @@ Guidance:
 - To restore, try the agent's own resume, then its load, then a new session seeded with the transcript from the log.
 - Child results arrive as a new turn, because the agent can't park.
 - The protocol library stays inside this package, so a new ACP version touches nothing else.
+- An agent must not outlive its runner, because another runner soon has the thread. After a crash of the runner, Go has the kernel end the agent, on Linux only and without what the agent started. TypeScript starts a small `/bin/sh` next to each agent that ends both, wherever there is a `/bin/sh`.
+- The adapters in every SDK store the same events, refs and results. An update that breaks the schema, such as a tool call without a title, may be stored by one and dropped by the other, because the protocol libraries check differently.
 
 ## Runtime 4:
 Name: Google AX
