@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 )
@@ -31,7 +32,14 @@ func Run(ctx context.Context, e Env) int {
 		}
 		return 0
 	}
-	name := e.Args[0]
+	name, args := e.Args[0], e.Args[1:]
+	if name == "token" && len(args) > 0 {
+		if args[0] == "-h" || args[0] == "--help" {
+			usage(e.Stdout)
+			return 0
+		}
+		name, args = name+" "+args[0], args[1:]
+	}
 	known := false
 	for _, c := range command.Catalogue() {
 		known = known || c.Name == name
@@ -41,7 +49,10 @@ func Run(ctx context.Context, e Env) int {
 		usage(e.Stderr)
 		return 2
 	}
-	cfg, rest, err := command.ResolveConfig(e.Args[1:], e.Getenv)
+	if strings.HasPrefix(name, "token ") {
+		return token(ctx, e, name, args)
+	}
+	cfg, rest, err := command.ResolveConfig(args, e.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
 		usage(e.Stdout)
 		return 0
@@ -61,17 +72,36 @@ func Run(ctx context.Context, e Env) int {
 		err = command.Migrate(ctx, cfg, e.Stdout)
 	}
 	if err != nil {
-		fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
-		return 1
+		return failed(e, name, err)
 	}
 	return 0
+}
+
+// failed reports why a command failed, and what to do if that is known.
+func failed(e Env, name string, err error) int {
+	fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
+	var ce *command.Error
+	if errors.As(err, &ce) && ce.Fix != "" {
+		fmt.Fprintf(e.Stderr, "Fix: %s\n", ce.Fix)
+	}
+	return 1
+}
+
+// synopsis is a command with what it takes.
+func synopsis(name string) string {
+	for _, c := range command.Catalogue() {
+		if c.Name == name && c.Takes != "" {
+			return name + " " + c.Takes
+		}
+	}
+	return name
 }
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: botcore <command> [flags]")
 	fmt.Fprintln(w, "\nCommands:")
 	for _, c := range command.Catalogue() {
-		fmt.Fprintf(w, "  %-9s %s\n", c.Name, c.Help)
+		fmt.Fprintf(w, "  %s\n        %s\n", synopsis(c.Name), c.Help)
 	}
 	fmt.Fprintln(w, "\nSettings (a flag wins over the environment; secrets are read from the environment only):")
 	for _, s := range command.Settings() {

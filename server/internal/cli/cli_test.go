@@ -2,6 +2,10 @@ package cli_test
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,6 +18,95 @@ func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 	var out, errs bytes.Buffer
 	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs})
 	return exit, out.String(), errs.String()
+}
+
+// with is run with a database that has botcore's tables.
+func with(t *testing.T, url string, args ...string) (exit int, stdout, stderr string) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	getenv := func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": url}[k] }
+	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: getenv, Stdout: &out, Stderr: &errs})
+	return exit, out.String(), errs.String()
+}
+
+func TestTokens(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
+	if exit, _, errs := with(t, url, "migrate"); exit != 0 {
+		t.Fatal(errs)
+	}
+	ok := func(args ...string) string {
+		t.Helper()
+		exit, out, errs := with(t, url, append([]string{"token"}, args...)...)
+		if exit != 0 {
+			t.Fatalf("token %q: exit %d, %s", args, exit, errs)
+		}
+		return out
+	}
+	// The token alone is on stdout, so that a script can take it.
+	admin := ok("create", "admin", "--name", "ops")
+	if !regexp.MustCompile(`^bct_[a-z0-9]{12}_[A-Z0-9]{26}\n$`).MatchString(admin) {
+		t.Errorf("create printed %q", admin)
+	}
+	var service, runner map[string]any
+	if err := json.Unmarshal([]byte(ok("create", "--json", "service", "--scope", "acme/eng", "--verbs=read,write")), &service); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(ok("create", "runner", "--runtime=a", "--runtime=b", "--tenant", "acme", "--json")), &runner); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(service["kind"], service["scope"], service["verbs"]) != "service[acme eng] [read write]" ||
+		fmt.Sprint(runner["kind"], runner["runtimes"], runner["tenants"]) != "runner[a b] [acme]" {
+		t.Errorf("created %v and %v", service, runner)
+	}
+
+	id := service["id"].(string)
+	ok("revoke", id)
+	table, asJSON := ok("list"), ok("list", "--json")
+	var all []map[string]any
+	if err := json.Unmarshal([]byte(asJSON), &all); err != nil || len(all) != 3 {
+		t.Fatalf("list --json: %v, %s", err, asJSON)
+	}
+	if all[0]["revoked_at"] != nil || all[1]["revoked_at"] == nil || all[1]["id"] != id {
+		t.Errorf("listed %s", asJSON)
+	}
+	if !strings.Contains(table, "read,write on acme/eng") || !strings.Contains(table, "a,b for acme") || strings.Count(table, "\n") != 4 {
+		t.Errorf("listed\n%s", table)
+	}
+	for _, token := range []string{strings.TrimSpace(admin), service["token"].(string), runner["token"].(string)} {
+		if secret := token[strings.LastIndex(token, "_")+1:]; strings.Contains(table+asJSON, secret) {
+			t.Errorf("list shows the secret of %s", token)
+		}
+	}
+
+	for _, tc := range []struct {
+		exit int
+		want string
+		args []string
+	}{
+		{2, "ID", []string{"revoke"}},
+		{2, "too many", []string{"revoke", "a", "b"}},
+		{2, "missing", []string{"create"}},
+		{2, "nope", []string{"create", "admin", "--nope"}},
+		{2, "unknown command", []string{"dance"}},
+		{2, "unknown command", nil},
+		{1, "scope", []string{"create", "service", "--verbs=read"}},
+		{1, "verb", []string{"create", "service", "--scope=acme"}},
+		{1, "verb", []string{"create", "service", "--scope=acme", "--verbs=admin"}},
+		{1, "tenant", []string{"create", "runner", "--runtime=a"}},
+		{1, "only a service token", []string{"create", "admin", "--scope=acme"}},
+		{1, "kind", []string{"create", "root"}},
+		{1, "Fix:", []string{"revoke", "nope"}},
+	} {
+		exit, out, errs := with(t, url, append([]string{"token"}, tc.args...)...)
+		if exit != tc.exit || out != "" || !strings.Contains(errs, tc.want) {
+			t.Errorf("token %q: exit %d, stdout %q, stderr %q; want %d, nothing and %q", tc.args, exit, out, errs, tc.exit, tc.want)
+		}
+	}
+	// A token by mistake is not repeated into a terminal's log.
+	secret := strings.TrimSpace(admin)
+	if exit, _, errs := with(t, url, "token", "revoke", secret); exit != 1 || strings.Contains(errs, secret) {
+		t.Errorf("revoke with a whole token: exit %d, %s", exit, errs)
+	}
 }
 
 func TestHelp(t *testing.T) {
@@ -58,8 +151,8 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestNoDatabase(t *testing.T) {
-	for _, name := range []string{"migrate", "serve"} {
-		exit, out, errs := run(t, name)
+	for _, name := range [][]string{{"migrate"}, {"serve"}, {"token", "list"}, {"token", "create", "admin"}} {
+		exit, out, errs := run(t, name...)
 		if exit != 1 || out != "" || !strings.Contains(errs, "BOTCORE_DATABASE_URL") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and BOTCORE_DATABASE_URL named", name, exit, out, errs)
 		}

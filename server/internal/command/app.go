@@ -195,7 +195,10 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 // CLICommand is one command of the botcore binary.
 type CLICommand struct {
 	Name string
-	Help string
+	// Takes is the arguments and flags that the command has besides the
+	// settings.
+	Takes string
+	Help  string
 }
 
 // Catalogue is the single source of CLI commands and their help.
@@ -203,6 +206,11 @@ func Catalogue() []CLICommand {
 	return []CLICommand{
 		{Name: "serve", Help: "run an instance"},
 		{Name: "migrate", Help: "bring botcore's own tables to this version"},
+		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +
+			"runner --runtime NAME... --tenant NAME... | admin  [--name TEXT] [--json]",
+			Help: "create a token and print it, once; --runtime and --tenant can be repeated"},
+		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
+		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
 	}
 }
 
