@@ -56,6 +56,7 @@ func (it modelItem) text() string {
 type reply struct {
 	reasoning, text string
 	calls           []modelCall
+	raw             func(http.ResponseWriter) // if set, answers instead
 }
 
 type modelCall struct{ id, name, arguments string }
@@ -112,7 +113,12 @@ func (m *model) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	m.mu.Lock()
 	m.last = p
 	m.mu.Unlock()
-	m.reply(p).write(w, p)
+	r := m.reply(p)
+	if r.raw != nil {
+		r.raw(w)
+		return
+	}
+	r.write(w, p)
 }
 
 func readPrompt(body []byte) (prompt, error) {
@@ -142,7 +148,7 @@ func readPrompt(body []byte) (prompt, error) {
 				return prompt{}, fmt.Errorf("the content of input item %d: %w", i, err)
 			}
 			for _, part := range parts {
-				if (it.Role == "assistant") != (part.Type == "output_text") {
+				if (it.Role == "assistant") != (part.Type == "output_text" || part.Type == "refusal") {
 					return prompt{}, fmt.Errorf("input item %d from the %s has content of type %q", i, it.Role, part.Type)
 				}
 			}
@@ -160,6 +166,7 @@ func readPrompt(body []byte) (prompt, error) {
 			if it.Encrypted != "encrypted/"+it.ID {
 				return prompt{}, fmt.Errorf("input item %d has lost its encrypted content", i)
 			}
+		case "acme:note": // an item of the endpoint's own
 		default:
 			return prompt{}, fmt.Errorf("input item %d has type %q", i, it.Type)
 		}
@@ -173,9 +180,27 @@ func readPrompt(body []byte) (prompt, error) {
 	if err != nil {
 		return prompt{}, err
 	}
-	sum := sha256.Sum256(encode(input))
+	sum := sha256.Sum256(encode(numbers(input)))
 	p.hash = hex.EncodeToString(sum[:6])
 	return p, nil
+}
+
+// numbers writes the numbers in a JSON value as records have them: 1.50 and 1.5
+// are the same.
+func numbers(v any) any {
+	switch v := v.(type) {
+	case json.Number:
+		return json.RawMessage(number(v.String()))
+	case []any:
+		for i := range v {
+			v[i] = numbers(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = numbers(v[k])
+		}
+	}
+	return v
 }
 
 func (r reply) write(w http.ResponseWriter, p prompt) {

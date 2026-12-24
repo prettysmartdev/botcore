@@ -1,0 +1,848 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "agent",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed with status 429 (429): {\"slow\":\"<down>\",\"n\":[1.50,null]}",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed with status 502: <h1>Bad Gateway é</h1>",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed with status 400: no such model",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed with status 503",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed (server_error): it broke",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed (failed)",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed (incomplete): the model stopped early: max_output_tokens",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the model call failed (overloaded): later",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the stream ended before the response was finished",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: the stream ended before the response was finished",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "openresponses: reading a response.output_item.done event: it has no item",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": "I won't.",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": "ours",
+                    "id": "n-1",
+                    "text": {
+                      "n": 100
+                    },
+                    "type": "acme:note"
+                  },
+                  {
+                    "acme": 1.5,
+                    "content": [
+                      {
+                        "refusal": "I won't.",
+                        "type": "refusal"
+                      }
+                    ],
+                    "id": "m-1",
+                    "role": "assistant",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": "one é\n\ntwo",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "text": "one",
+                        "type": "output_text"
+                      },
+                      {
+                        "text": " é",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "m-2",
+                    "role": "assistant",
+                    "type": "message"
+                  },
+                  {
+                    "content": [
+                      {
+                        "text": "two",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "m-3",
+                    "role": "assistant",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_0fef2fffa655",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "busy"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed with status 429 (429): {\"slow\":\"<down>\",\"n\":[1.50,null]}",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "proxy"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed with status 502: <h1>Bad Gateway é</h1>",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "text"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed with status 400: no such model",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "empty"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed with status 503",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "failed"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed (server_error): it broke",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "no reason"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed (failed)",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "incomplete"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed (incomplete): the model stopped early: max_output_tokens",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "error"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the model call failed (overloaded): later",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "cut off"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the stream ended before the response was finished",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "done early"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: the stream ended before the response was finished",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 11,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "no item"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 11,
+          "type": "turn.ended",
+          "data": {
+            "error": "openresponses: reading a response.output_item.done event: it has no item",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 12,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "extended"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 12,
+          "type": "x.acme:trace",
+          "step": "model/0",
+          "data": {
+            "n": [
+              1.5,
+              100,
+              1.2345678901234567890123e22
+            ],
+            "s": "<é & 😀 \u2028>",
+            "type": "acme:trace"
+          }
+        },
+        {
+          "turn": 12,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": "ours",
+                "id": "n-1",
+                "text": {
+                  "n": 100
+                },
+                "type": "acme:note"
+              },
+              {
+                "acme": 1.5,
+                "content": [
+                  {
+                    "refusal": "I won't.",
+                    "type": "refusal"
+                  }
+                ],
+                "id": "m-1",
+                "role": "assistant",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 12,
+          "type": "x.acme:note",
+          "step": "model/0",
+          "id": "n-1",
+          "data": {
+            "content": "ours",
+            "id": "n-1",
+            "text": {
+              "n": 100
+            },
+            "type": "acme:note"
+          }
+        },
+        {
+          "turn": 12,
+          "type": "message",
+          "step": "model/0",
+          "id": "m-1",
+          "data": {
+            "refusal": "I won't.",
+            "role": "assistant",
+            "text": ""
+          }
+        },
+        {
+          "turn": 12,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "r-1",
+            "usage": {
+              "cost": 0.1,
+              "input_tokens": 1
+            }
+          }
+        },
+        {
+          "turn": 12,
+          "type": "turn.ended",
+          "data": {
+            "result": "I won't.",
+            "status": "done"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "whole"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 13,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "text": "one",
+                    "type": "output_text"
+                  },
+                  {
+                    "text": " é",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "m-2",
+                "role": "assistant",
+                "type": "message"
+              },
+              {
+                "content": [
+                  {
+                    "text": "two",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "m-3",
+                "role": "assistant",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 13,
+          "type": "message",
+          "step": "model/0",
+          "id": "m-2",
+          "data": {
+            "role": "assistant",
+            "text": "one é"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "message",
+          "step": "model/0",
+          "id": "m-3",
+          "data": {
+            "role": "assistant",
+            "text": "two"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.ended",
+          "data": {
+            "result": "one é\n\ntwo",
+            "status": "done"
+          }
+        },
+        {
+          "turn": 14,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "and then?"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 14,
+          "type": "step.text",
+          "step": "model/0",
+          "data": {
+            "offset": 0,
+            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
+          }
+        },
+        {
+          "turn": 14,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_0fef2fffa655",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 14,
+          "type": "message",
+          "step": "model/0",
+          "id": "msg_0fef2fffa655",
+          "data": {
+            "role": "assistant",
+            "text": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?"
+          }
+        },
+        {
+          "turn": 14,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_0fef2fffa655",
+            "usage": {
+              "input_tokens": 18,
+              "output_tokens": 1,
+              "total_tokens": 19
+            }
+          }
+        },
+        {
+          "turn": 14,
+          "type": "turn.ended",
+          "data": {
+            "result": "user: busy | user: proxy | user: text | user: empty | user: failed | user: no reason | user: incomplete | user: error | user: cut off | user: done early | user: no item | user: extended | acme:note | assistant:  | user: whole | assistant: one é | assistant: two | user: and then?",
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

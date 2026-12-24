@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,43 @@ func TestConformanceACP(t *testing.T) {
 			t.Errorf("the agent was started %d times, want once", n)
 		}
 		w.check("coder", outcome)
+	})
+}
+
+// Agents don't always keep to the protocol. What such a one does is stored as
+// far as it can be read, and the same in every language. The turn that starts an
+// agent which can't be started says so, and so does one whose agent ends.
+func TestConformanceACPOddAgent(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		m := newMachine(t)
+		o := w.coder(m)
+		missing, locked := o.runtimes[0], o.runtimes[0]
+		missing.Name, missing.Command = "missing", []string{"/no/such/agent"}
+		locked.Name, locked.Command = "locked", append(slices.Clone(o.runtimes[0].Command), "-auth")
+		o.runtimes = append(o.runtimes, missing, locked)
+		w.start(s, "a", o)
+		th := w.thread("root", "coder")
+		th.end(th.submit(lines(
+			`update {"sessionUpdate":"tool_call","toolCallId":"no title","kind":"dance","rawInput":{"b":1.50,"a":[null,"<&>"]}}`,
+			`update {"sessionUpdate":"tool_call_update","toolCallId":"no title","status":"completed","rawOutput":"\ud800 \u0000"}`,
+			`update {"sessionUpdate":"usage_update","used":7}`,
+			`update {"sessionUpdate":"telepathy","text":"from the future"}`,
+			`update {"sessionUpdate":"available_commands_update"}`,
+			"fs", "say done")), "done")
+		turn := th.submit("odd rm")
+		th.answer(turn, th.await(turn, "question", 1).GetStepKey(), `{"option":"maybe"}`)
+		th.answer(turn, th.await(turn, "question", 2).GetStepKey(), `"yes�"`)
+		th.end(turn, "done")
+		th.end(th.submit(lines("say bye", "crash")), "failed")
+		th.end(th.submit("recall"), "done")
+		for _, name := range []string{"missing", "locked"} {
+			none := w.thread(name, name)
+			none.end(none.submit("say hi"), "failed")
+		}
+		w.check("coder-odd", outcome)
 	})
 }
 

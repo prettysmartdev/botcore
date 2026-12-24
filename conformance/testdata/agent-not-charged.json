@@ -6,7 +6,7 @@
       "turns": [
         {
           "status": "done",
-          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry",
           "steps": [
             {
               "key": "approve/0/0/pay-1",
@@ -82,8 +82,8 @@
               "value": {
                 "items": [
                   {
-                    "encrypted_content": "encrypted/rs_046b26443f44",
-                    "id": "rs_046b26443f44",
+                    "encrypted_content": "encrypted/rs_2f75b350da4d",
+                    "id": "rs_2f75b350da4d",
                     "summary": [
                       {
                         "text": "done",
@@ -96,11 +96,11 @@
                     "content": [
                       {
                         "annotations": [],
-                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry",
                         "type": "output_text"
                       }
                     ],
-                    "id": "msg_046b26443f44",
+                    "id": "msg_2f75b350da4d",
                     "role": "assistant",
                     "status": "completed",
                     "type": "message"
@@ -146,7 +146,7 @@
               "effect": "idempotent",
               "state": "done",
               "value": {
-                "output": "{\"page\":\"é <&> 🌍\"}"
+                "output": "{\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"}"
               }
             },
             {
@@ -162,7 +162,7 @@
         },
         {
           "status": "done",
-          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
           "steps": [
             {
               "key": "model/0",
@@ -174,7 +174,7 @@
                   {
                     "arguments": "{\"a\":0.1,\"b\":0.2}",
                     "call_id": "add-2",
-                    "id": "fc_fc333e4d74d7_0",
+                    "id": "fc_340e0e04d2d7_0",
                     "name": "add",
                     "status": "completed",
                     "type": "function_call"
@@ -190,8 +190,8 @@
               "value": {
                 "items": [
                   {
-                    "encrypted_content": "encrypted/rs_7068765ae41f",
-                    "id": "rs_7068765ae41f",
+                    "encrypted_content": "encrypted/rs_cb28d8b68cf0",
+                    "id": "rs_cb28d8b68cf0",
                     "summary": [
                       {
                         "text": "done",
@@ -204,11 +204,11 @@
                     "content": [
                       {
                         "annotations": [],
-                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
                         "type": "output_text"
                       }
                     ],
-                    "id": "msg_7068765ae41f",
+                    "id": "msg_cb28d8b68cf0",
                     "role": "assistant",
                     "status": "completed",
                     "type": "message"
@@ -426,7 +426,7 @@
             "items": [
               {
                 "call_id": "read-1",
-                "output": "{\"page\":\"é <&> 🌍\"}",
+                "output": "{\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"}",
                 "type": "function_call_output"
               }
             ]
@@ -440,7 +440,7 @@
           "data": {
             "call_id": "read-1",
             "name": "read",
-            "output": "{\"page\":\"é <&> 🌍\"}"
+            "output": "{\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"}"
           }
         },
         {
@@ -489,8 +489,8 @@
           "data": {
             "items": [
               {
-                "encrypted_content": "encrypted/rs_046b26443f44",
-                "id": "rs_046b26443f44",
+                "encrypted_content": "encrypted/rs_2f75b350da4d",
+                "id": "rs_2f75b350da4d",
                 "summary": [
                   {
                     "text": "done",
@@ -503,11 +503,11 @@
                 "content": [
                   {
                     "annotations": [],
-                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry",
                     "type": "output_text"
                   }
                 ],
-                "id": "msg_046b26443f44",
+                "id": "msg_2f75b350da4d",
                 "role": "assistant",
                 "status": "completed",
                 "type": "message"
@@ -519,7 +519,7 @@
           "turn": 1,
           "type": "reasoning",
           "step": "model/1",
-          "id": "rs_046b26443f44",
+          "id": "rs_2f75b350da4d",
           "data": {
             "text": "done"
           }
@@ -528,10 +528,10 @@
           "turn": 1,
           "type": "message",
           "step": "model/1",
-          "id": "msg_046b26443f44",
+          "id": "msg_2f75b350da4d",
           "data": {
             "role": "assistant",
-            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry"
+            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry"
           }
         },
         {
@@ -540,7 +540,7 @@
           "step": "model/1",
           "data": {
             "model": "scripted",
-            "response_id": "resp_046b26443f44",
+            "response_id": "resp_2f75b350da4d",
             "usage": {
               "input_tokens": 10,
               "output_tokens": 2,
@@ -552,7 +552,7 @@
           "turn": 1,
           "type": "turn.ended",
           "data": {
-            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry",
             "status": "done"
           }
         },
@@ -565,7 +565,7 @@
               {
                 "arguments": "{\"a\":0.1,\"b\":0.2}",
                 "call_id": "add-2",
-                "id": "fc_fc333e4d74d7_0",
+                "id": "fc_340e0e04d2d7_0",
                 "name": "add",
                 "status": "completed",
                 "type": "function_call"
@@ -590,7 +590,7 @@
           "step": "model/0",
           "data": {
             "model": "scripted",
-            "response_id": "resp_fc333e4d74d7",
+            "response_id": "resp_340e0e04d2d7",
             "usage": {
               "input_tokens": 13,
               "output_tokens": 1,
@@ -630,8 +630,8 @@
           "data": {
             "items": [
               {
-                "encrypted_content": "encrypted/rs_7068765ae41f",
-                "id": "rs_7068765ae41f",
+                "encrypted_content": "encrypted/rs_cb28d8b68cf0",
+                "id": "rs_cb28d8b68cf0",
                 "summary": [
                   {
                     "text": "done",
@@ -644,11 +644,11 @@
                 "content": [
                   {
                     "annotations": [],
-                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
                     "type": "output_text"
                   }
                 ],
-                "id": "msg_7068765ae41f",
+                "id": "msg_cb28d8b68cf0",
                 "role": "assistant",
                 "status": "completed",
                 "type": "message"
@@ -660,7 +660,7 @@
           "turn": 2,
           "type": "reasoning",
           "step": "model/1",
-          "id": "rs_7068765ae41f",
+          "id": "rs_cb28d8b68cf0",
           "data": {
             "text": "done"
           }
@@ -669,10 +669,10 @@
           "turn": 2,
           "type": "message",
           "step": "model/1",
-          "id": "msg_7068765ae41f",
+          "id": "msg_cb28d8b68cf0",
           "data": {
             "role": "assistant",
-            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004"
+            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004"
           }
         },
         {
@@ -681,7 +681,7 @@
           "step": "model/1",
           "data": {
             "model": "scripted",
-            "response_id": "resp_7068765ae41f",
+            "response_id": "resp_cb28d8b68cf0",
             "usage": {
               "input_tokens": 15,
               "output_tokens": 2,
@@ -693,7 +693,7 @@
           "turn": 2,
           "type": "turn.ended",
           "data": {
-            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍 \u2028 \\\\u2028\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
             "status": "done"
           }
         }

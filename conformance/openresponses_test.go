@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -48,7 +49,7 @@ func (w *world) shop() *shop {
 			th := w.threads[0]
 			w.mu.Unlock()
 			th.steer("hurry")
-			return op{"page": "é <&> 🌍"}, nil
+			return op{"page": "é <&> 🌍 \u2028 \\u2028"}, nil
 		case "add":
 			var v struct{ A, B float64 }
 			if err := json.Unmarshal(c.Arguments, &v); err != nil {
@@ -249,5 +250,62 @@ func TestConformanceOpenResponsesCancel(t *testing.T) {
 		if n := fmt.Sprint(len(w.calls)); n != "2" {
 			t.Errorf("%s tools were called, want 2", n)
 		}
+	})
+}
+
+// How a model call fails is told in the same words in every language, and the
+// next turn works. What the endpoint adds to the protocol is kept as it was.
+func TestConformanceOpenResponsesEndpoint(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	answer := func(status int, contentType, body string) reply {
+		return reply{raw: func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", contentType)
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}}
+	}
+	stream := func(events ...string) reply {
+		return answer(200, "text/event-stream", "data: "+strings.Join(events, "\n\ndata: ")+"\n\n")
+	}
+	answers := map[string]reply{
+		"busy":       answer(429, "application/json", `{"error":{"type":"rate_limit","code":429,"message":{"slow":"<down>", "n":[1.50,null]}}}`),
+		"proxy":      answer(502, "text/html", " <h1>Bad Gateway é</h1>\n"),
+		"text":       answer(400, "application/json", `{"error":"no such model"}`),
+		"empty":      answer(503, "text/plain", ""),
+		"failed":     stream(`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"it broke"}}}`),
+		"no reason":  stream(`{"type":"response.failed","response":{"status":"failed"}}`),
+		"incomplete": stream(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`),
+		"error":      stream(`{"type":"error","code":"overloaded","message":"later"}`),
+		"cut off":    stream(`{"type":"response.output_text.delta","delta":"half"}`),
+		"done early": stream(`{"type":"response.created"}`, "[DONE]"),
+		"no item":    stream(`{"type":"response.output_item.done"}`),
+		"extended": stream(
+			`{"type":"acme:trace","n":[1.50,1e2,12345678901234567890123],"s":"<é & 😀 \u2028>"}`,
+			`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"m-1","role":"assistant","content":[{"type":"refusal","refusal":"I won't."}],"acme":1.50}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"acme:note","id":"n-1","content":"ours","text":{"n":1e2}}}`,
+			`{"type":"response.completed","response":{"id":"r-1","model":"scripted","status":"completed","output":[],"usage":{"input_tokens":1.0,"cost":0.10}}}`),
+		"whole": answer(200, "application/json; charset=utf-8", `{"id":"r-2","model":"scripted","status":"completed","usage":null,"output":[
+			{"type":"message","id":"m-2","role":"assistant","content":[{"type":"output_text","text":"one"},{"type":"output_text","text":" é"}]},
+			{"type":"message","id":"m-3","role":"assistant","content":[{"type":"output_text","text":"two"}]}]}`),
+	}
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.shop()
+		w.model.reply = func(p prompt) reply {
+			if r, ok := answers[p.user()]; ok {
+				return r
+			}
+			return reply{text: p.transcript()}
+		}
+		w.start(s, "a", options{runtimes: []runtimeSpec{agent(true)}})
+		th := w.thread("root", "agent")
+		for _, name := range []string{"busy", "proxy", "text", "empty", "failed", "no reason", "incomplete", "error", "cut off", "done early", "no item"} {
+			th.end(th.submit(name), "failed")
+		}
+		for _, name := range []string{"extended", "whole", "and then?"} {
+			th.end(th.submit(name), "done")
+		}
+		w.check("agent-endpoint", whole)
 	})
 }

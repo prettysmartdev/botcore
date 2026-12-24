@@ -1,6 +1,8 @@
 package conformance
 
 import (
+	"fmt"
+	"maps"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -56,6 +58,43 @@ func TestConformanceTurns(t *testing.T) {
 			t.Errorf("%d instances were opened, want one for all the turns", n)
 		}
 		w.check("turns", whole)
+	})
+}
+
+// The errors of botcore and of the SDK itself end a turn with the same text in
+// every language, and have the same code where a runtime catches them.
+func TestConformanceRefused(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	wrong := []op{
+		{"op": "step", "key": "a \"b\" é\t\a\\", "effect": "pure", "events": []op{{"type": "turn.mine"}}},
+		{"op": "step", "key": "once", "effect": "once", "events": []op{{"type": ""}}},
+		{"op": "step", "key": "", "effect": "pure"},
+		{"op": "step", "key": "zero \x00", "effect": "pure"},
+		{"op": "step", "key": "zero", "effect": "once", "value": "a\x00b"},
+		{"op": "step", "key": "zero message", "effect": "once", "fail": "a\x00b"},
+		{"op": "ask", "key": "", "question": "Yes?"},
+		{"op": "ask", "key": "zero question", "question": "a\x00b"},
+		{"op": "spawn", "key": "nothing", "script": "[]"},
+		{"op": "spawn", "key": "no bot", "bot": "no such bot", "script": "[]"},
+		{"op": "spawn", "key": "both", "bot": "bot", "runtime": "script", "script": "[]"},
+	}
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{})
+		th := w.thread("root", "script")
+		var caught []op
+		for i, o := range wrong {
+			th.end(th.run(o), "failed")
+			o = maps.Clone(o)
+			o["catch"], o["as"] = true, fmt.Sprintf("%02d", i)
+			caught = append(caught, o)
+		}
+		th.end(th.run(caught...), "done")
+		th.end(th.run(op{"op": "result", "value": "a\x00b"}), "failed")
+		// An error's text is cleaned, so that it can be stored.
+		th.end(th.run(op{"op": "fail", "fail": "a\x00b"}), "failed")
+		w.check("refused", whole)
 	})
 }
 

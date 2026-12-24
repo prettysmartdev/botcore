@@ -1,0 +1,454 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "coder",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "done"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/3",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/session",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "permission: yes�"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/ask/1",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "option": "maybe"
+              }
+            },
+            {
+              "key": "acp/ask/1/2",
+              "kind": "ask",
+              "state": "done",
+              "value": "yes�"
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "the agent process ended (exit status 3)",
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "session <session>, prompts 1, seeded true, facts []"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/session",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "acp.prompted": {
+          "value": "<session>"
+        },
+        "acp.session": {
+          "value": "<session>"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "acp.session",
+          "step": "acp/session",
+          "data": {
+            "agent": "testagent",
+            "path": "new",
+            "session_id": "<session>",
+            "version": "1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "no title",
+          "data": {
+            "id": "no title",
+            "input": {
+              "a": [
+                null,
+                "<&>"
+              ],
+              "b": 1.5
+            },
+            "kind": "other",
+            "output": "� �",
+            "status": "completed"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "acp/1",
+          "data": {
+            "size": 0,
+            "used": 7
+          }
+        },
+        {
+          "turn": 1,
+          "type": "x.acp.available_commands_update",
+          "step": "acp/1",
+          "data": {
+            "availableCommands": [],
+            "sessionUpdate": "available_commands_update"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-1-5",
+          "data": {
+            "text": "fs: {\"code\":-32601,\"message\":\"Method not found\",\"data\":{\"method\":\"fs/read_text_file\"}}"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "acp/3",
+          "id": "m-1-6",
+          "data": {
+            "text": "done"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "acp.stop",
+          "step": "acp/3",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "done"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-2-0",
+          "data": {
+            "id": "t-2-0",
+            "status": "pending",
+            "title": "rm"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "question",
+          "step": "acp/ask/1",
+          "data": {
+            "key": "acp/ask/1",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes�",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-2-0",
+                  "title": "rm"
+                }
+              },
+              "text": "The agent asks for permission: rm"
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "answer",
+          "step": "acp/ask/1",
+          "data": {
+            "answer": {
+              "option": "maybe"
+            },
+            "key": "acp/ask/1"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "question",
+          "step": "acp/ask/1/2",
+          "data": {
+            "key": "acp/ask/1/2",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes�",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-2-0",
+                  "title": "rm"
+                }
+              },
+              "text": "The answer has to be {\"option\": id}, with the id of one of the options. The agent asks for permission: rm"
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "answer",
+          "step": "acp/ask/1/2",
+          "data": {
+            "answer": "yes�",
+            "key": "acp/ask/1/2"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "message",
+          "step": "acp/2",
+          "id": "m-2-0",
+          "data": {
+            "text": "permission: yes�"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "permission: yes�"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "message",
+          "step": "acp/1",
+          "id": "m-3-0",
+          "data": {
+            "text": "bye"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "error": "the agent process ended (exit status 3)"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "error": "the agent process ended (exit status 3)",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "acp.session",
+          "step": "acp/session",
+          "data": {
+            "agent": "testagent",
+            "path": "seeded",
+            "session_id": "<session>",
+            "transcript_bytes": 1440,
+            "version": "1"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "message",
+          "step": "acp/1",
+          "id": "m-1-0",
+          "data": {
+            "text": "session <session>, prompts 1, seeded true, facts []"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "session <session>, prompts 1, seeded true, facts []"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing",
+      "runtime": "missing",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "opening the instance: starting the agent: /no/such/agent: there is no such program, or no such directory"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "opening the instance: starting the agent: /no/such/agent: there is no such program, or no such directory",
+            "status": "failed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "locked",
+      "runtime": "locked",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "session/new: the agent needs a login or a key: Authentication required (code -32000)"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "session/new: the agent needs a login or a key: Authentication required (code -32000)",
+            "status": "failed"
+          }
+        }
+      ]
+    }
+  ]
+}
