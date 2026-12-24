@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"slices"
 	"strings"
 
@@ -13,44 +12,16 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
-// turn is what the loop uses of runtime.Turn. The one difference is that a step
-// is an interface, so that tests can stand in for botcore.
-type turn interface {
-	ID() core.TurnID
-	Input() []core.Message
-	History(ctx context.Context, after int64) iter.Seq2[core.Event, error]
-	Step(ctx context.Context, key string, e runtime.Effect, fn stepFunc) (json.RawMessage, error)
-	Ask(ctx context.Context, key string, q runtime.Question) (runtime.Answer, error)
-	Steer(ctx context.Context, key string) ([]core.Message, error)
-	SetResult(v any)
-}
-
-type stepFunc func(ctx context.Context, s step) (any, error)
-
-// step is what the loop uses of runtime.Step.
-type step interface {
-	Emit(typ, id string, data any)
-	Text(chunk string)
-}
-
-type sdkTurn struct{ runtime.Turn }
-
-func (t sdkTurn) Step(ctx context.Context, key string, e runtime.Effect, fn stepFunc) (json.RawMessage, error) {
-	return t.Turn.Step(ctx, key, e, func(ctx context.Context, s *runtime.Step) (any, error) { return fn(ctx, s) })
-}
-
 type session struct {
 	r    *Runtime
 	past conversation
 }
 
-func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error { return s.run(ctx, sdkTurn{t}) }
-
 func (s *session) Close() error { return nil }
 
-// run is the loop. Everything it decides follows from the log and from results
-// of steps, so a rerun takes the same way.
-func (s *session) run(ctx context.Context, t turn) error {
+// RunTurn is the loop. Everything it decides follows from the log and from
+// results of steps, so a rerun takes the same way.
+func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	if err := s.past.read(ctx, t); err != nil {
 		return err
 	}
@@ -121,8 +92,8 @@ func readOutput(raw []json.RawMessage) (output, error) {
 	return out, nil
 }
 
-func (r *Runtime) callModel(ctx context.Context, t turn, n int, items []json.RawMessage) (output, error) {
-	stored, err := t.Step(ctx, fmt.Sprintf("model/%d", n), runtime.Pure, func(ctx context.Context, s step) (any, error) {
+func (r *Runtime) callModel(ctx context.Context, t runtime.Turn, n int, items []json.RawMessage) (output, error) {
+	stored, err := t.Step(ctx, fmt.Sprintf("model/%d", n), runtime.Pure, func(ctx context.Context, s *runtime.Step) (any, error) {
 		resp, err := r.request(ctx, items, s.Text)
 		if err != nil {
 			return nil, err
@@ -144,7 +115,7 @@ func (r *Runtime) callModel(ctx context.Context, t turn, n int, items []json.Raw
 
 // emitResponse adds a model call's events to its step. It fails if an item
 // can't be read, before anything is stored.
-func emitResponse(s step, resp *response) error {
+func emitResponse(s *runtime.Step, resp *response) error {
 	for _, x := range resp.extensions {
 		s.Emit(eventExtension+x.typ, "", x.data)
 	}
@@ -184,13 +155,14 @@ func emitResponse(s step, resp *response) error {
 type toolResult struct {
 	Output string `json:"output"`
 	Error  bool   `json:"error,omitempty"`
-	// Unknown: Func said that it can't tell what happened. There is no output.
+	// Unknown: Func said that it can't tell what happened. Output is its error,
+	// and not for the model.
 	Unknown bool `json:"unknown,omitempty"`
 }
 
 // callTool runs a tool, or finds out why it can't be run, and returns what the
 // model is told. place names the call in the turn, the same on every run.
-func (r *Runtime) callTool(ctx context.Context, t turn, place string, it item) (string, error) {
+func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it item) (string, error) {
 	key := "tool/" + place
 	tool, ok := r.tools[it.Name]
 	if !ok {
@@ -231,13 +203,13 @@ func (r *Runtime) callTool(ctx context.Context, t turn, place string, it item) (
 			// that. That is no result.
 			return toolResult{}, err
 		case errors.Is(err, core.ErrOutcomeUnknown):
-			return toolResult{Unknown: true}, nil
+			return toolResult{Output: clean(err.Error()), Unknown: true}, nil
 		default:
 			return toolResult{Output: clean("The tool failed: " + err.Error()), Error: true}, nil
 		}
 	})
 	if err == nil && res.Unknown {
-		err = &core.Error{Code: core.CodeOutcomeUnknown, Message: "the tool could not tell whether it did its work"}
+		err = &core.Error{Code: core.CodeOutcomeUnknown, Message: "the outcome is unknown: " + res.Output}
 	}
 	if !errors.Is(err, core.ErrOutcomeUnknown) {
 		return res.Output, err
@@ -256,7 +228,7 @@ func (r *Runtime) callTool(ctx context.Context, t turn, place string, it item) (
 }
 
 // skip records what the model is told about a call that isn't run.
-func (r *Runtime) skip(ctx context.Context, t turn, key string, it item, text string) (string, error) {
+func (r *Runtime) skip(ctx context.Context, t runtime.Turn, key string, it item, text string) (string, error) {
 	res, err := toolStep(ctx, t, key+"/skipped", runtime.Pure, it, func(context.Context) (toolResult, error) {
 		return toolResult{Output: clean(text), Error: true}, nil
 	})
@@ -264,8 +236,8 @@ func (r *Runtime) skip(ctx context.Context, t turn, key string, it item, text st
 }
 
 // toolStep runs fn as a step and logs the output it gives the call.
-func toolStep(ctx context.Context, t turn, key string, e runtime.Effect, it item, fn func(context.Context) (toolResult, error)) (toolResult, error) {
-	stored, err := t.Step(ctx, key, e, func(ctx context.Context, s step) (any, error) {
+func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect, it item, fn func(context.Context) (toolResult, error)) (toolResult, error) {
+	stored, err := t.Step(ctx, key, e, func(ctx context.Context, s *runtime.Step) (any, error) {
 		res, err := fn(ctx)
 		if err != nil || res.Unknown {
 			return res, err
@@ -289,7 +261,7 @@ func toolStep(ctx context.Context, t turn, key string, e runtime.Effect, it item
 	return res, nil
 }
 
-// encodeOutput turns what a tool returned into text. The tool has done its work
+// encodeOutput runtime.Turns what a tool returned into text. The tool has done its work
 // by then, so a value that can't be encoded is reported to the model and not as
 // a failure of the step.
 func encodeOutput(v any) (toolResult, error) {

@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	ort "github.com/prettysmartdev/botcore/sdk/openresponses/openresponsestest"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
 
 func echo(_ context.Context, c Call) (any, error) { return "echo " + string(c.Arguments), nil }
@@ -29,22 +32,22 @@ func TestTurnWithTools(t *testing.T) {
 			}},
 		}
 	})
-	w := newWorld()
-	if err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil); err != nil {
-		t.Fatal(err)
-	}
+	th := start(t, r)
+	turn, end := run(t, th, "go", runtimetest.Done)
 	noProblems(t, srv)
-	if w.results["T"] != "all done" {
-		t.Errorf("result = %v", w.results["T"])
+	if string(end.Result) != `"all done"` {
+		t.Errorf("result = %s", end.Result)
 	}
 	got := srv.Requests()[1].Transcript()
-	want := []string{"user: go", "reasoning", "function_call", "function_call", `output: echo {"a":1}`, `output: {"key":"T/tool/0/1/c2"}`}
+	want := []string{"user: go", "reasoning", "function_call", "function_call", `output: echo {"a":1}`, `output: {"key":"` + string(turn) + `/tool/0/1/c2"}`}
 	if !slices.Equal(got, want) {
 		t.Errorf("second request = %q, want %q", got, want)
 	}
 	var types []string
-	for _, e := range w.events {
-		types = append(types, e.StepKey+" "+e.Type)
+	for _, e := range th.Events() {
+		if e.Type != "step.text" { // when it is sent depends on time
+			types = append(types, e.StepKey+" "+e.Type)
+		}
 	}
 	if want := []string{
 		" turn.started",
@@ -71,10 +74,7 @@ func TestCallsWithoutAResult(t *testing.T) {
 			{Name: "nul", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return "a\x00b", nil }},
 		}
 	})
-	w := newWorld()
-	if err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil); err != nil {
-		t.Fatal(err)
-	}
+	run(t, start(t, r), "go", runtimetest.Done)
 	noProblems(t, srv)
 	got := srv.Requests()[1].Outputs()
 	want := []string{
@@ -107,16 +107,17 @@ func TestApproval(t *testing.T) {
 					return "paid", nil
 				}}}
 			})
-			w := newWorld()
-			if err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil); err != core.ErrParked {
-				t.Fatalf("the first run returned %v, want ErrParked itself", err)
+			th := start(t, r)
+			turn := th.Submit("go")
+			q := th.Question(turn)
+			if q.Key != "approve/0/0/c" || q.Text != `Run the tool "pay" with {"amount":42}?` ||
+				normal(q.Data) != `{"arguments":{"amount":42},"call_id":"c","tool":"pay"}` {
+				t.Errorf("question = %+v", q)
 			}
-			if q := w.ofType("question"); len(q) != 1 || q[0] != `{"data":{"arguments":{"amount":42},"call_id":"c","tool":"pay"},"text":"Run the tool \"pay\" with {\"amount\":42}?"}` {
-				t.Errorf("questions = %s", q)
-			}
-			w.answers["approve/0/0/c"] = c.answer
-			if err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil); err != nil {
-				t.Fatal(err)
+			th.WaitReleased() // the turn holds no runner while it waits
+			th.Answer(turn, q.Key, json.RawMessage(c.answer))
+			if end := th.Wait(turn); end.Status != runtimetest.Done {
+				t.Fatalf("the turn %s: %s", end.Status, end.Error)
 			}
 			noProblems(t, srv)
 			if runs != c.runs {
@@ -138,9 +139,8 @@ func TestLimitOnModelCalls(t *testing.T) {
 		c.MaxModelCalls = 3
 		c.Tools = []Tool{{Name: "echo", Effect: runtime.Pure, Func: echo}}
 	})
-	err := newWorld().attempt(t.Context(), &session{r: r}, "T", "go", nil)
-	if !errors.Is(err, core.ErrLimitExceeded) {
-		t.Errorf("err = %v", err)
+	if _, end := run(t, start(t, r), "go", runtimetest.Failed); !strings.Contains(end.Error, "made 3 model calls") {
+		t.Errorf("error = %s", end.Error)
 	}
 	if n := len(srv.Requests()); n != 3 {
 		t.Errorf("%d model calls, want 3", n)
@@ -153,61 +153,69 @@ func TestUnknownOutcome(t *testing.T) {
 	for _, how := range []string{"interrupted", "reported"} {
 		for _, resolve := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/resolver=%v", how, resolve), func(t *testing.T) {
+				var mu sync.Mutex
 				var keys []string
-				srv, r := serve(t, ort.Rounds(ort.Reply{Calls: []ort.Call{{Name: "pay"}}}, ort.Reply{Text: "ok"}), func(c *Config) {
-					tool := Tool{Name: "pay", Effect: runtime.Once, Func: func(_ context.Context, c Call) (any, error) {
-						keys = append(keys, c.IdempotencyKey)
+				note := func(c Call) {
+					mu.Lock()
+					defer mu.Unlock()
+					keys = append(keys, c.IdempotencyKey)
+				}
+				started := make(chan struct{}, 1)
+				srv, r := serve(t, func(r ort.Request) ort.Reply {
+					if r.User() == "go" && r.Round() == 0 {
+						return ort.Reply{Calls: []ort.Call{{Name: "pay"}}}
+					}
+					return ort.Reply{Text: "ok"}
+				}, func(c *Config) {
+					tool := Tool{Name: "pay", Effect: runtime.Once, Func: func(ctx context.Context, c Call) (any, error) {
+						note(c)
 						if how == "reported" {
 							return nil, fmt.Errorf("timeout: %w", core.ErrOutcomeUnknown)
 						}
-						return "paid", nil
+						started <- struct{}{}
+						<-ctx.Done()
+						return nil, ctx.Err()
 					}}
 					if resolve {
 						tool.Unknown = func(_ context.Context, c Call) (any, error) {
-							keys = append(keys, c.IdempotencyKey)
+							note(c)
 							return "it was paid", nil
 						}
 					}
 					c.Tools = []Tool{tool}
 				})
-				w := newWorld()
-				s := &session{r: r}
-				err := w.attempt(t.Context(), s, "T", "go", func(p string) {
-					if how == "interrupted" && strings.HasPrefix(p, "ran tool/") {
-						panic(killed{p})
-					}
-				})
+				th := start(t, r)
+				turn := th.Submit("go")
 				if how == "interrupted" {
-					s = &session{r: r}
-					err = w.attempt(t.Context(), s, "T", "go", nil)
+					<-started
+					th.Kill()
+					th.StartRunner(r)
 				}
-				if !resolve {
-					if !errors.Is(err, core.ErrOutcomeUnknown) {
-						t.Fatalf("err = %v, want outcome unknown", err)
+				end := th.Wait(turn)
+				if resolve {
+					if end.Status != runtimetest.Done {
+						t.Fatalf("the turn %s: %s", end.Status, end.Error)
+					}
+					if len(keys) != 2 || keys[0] != keys[1] {
+						t.Errorf("keys = %q, want the same one for the tool and the look-up", keys)
+					}
+					if got := srv.Requests()[1].Outputs(); !slices.Equal(got, []string{"it was paid"}) {
+						t.Errorf("output = %q", got)
+					}
+				} else {
+					if end.Status != runtimetest.Failed || !strings.Contains(end.Error, "outcome") {
+						t.Fatalf("the turn %s: %s", end.Status, end.Error)
+					}
+					// The thread still works, and the model isn't told more than is known.
+					run(t, th, "and now?", runtimetest.Done)
+					if got, want := srv.Requests()[1].Transcript()[2], "output: "+noResult; got != want {
+						t.Errorf("the lost call has %q, want %q", got, want)
 					}
 					if len(keys) != 1 {
 						t.Errorf("the tool ran %d times", len(keys))
 					}
-					// The thread still works, and the model isn't told more than is known.
-					// The script pays again in this turn, and how that ends isn't the point.
-					_ = w.attempt(t.Context(), s, "U", "and now?", nil)
-					last := srv.Requests()[len(srv.Requests())-1]
-					if got, want := last.Transcript()[2], "output: "+noResult; got != want {
-						t.Errorf("the lost call has %q, want %q", got, want)
-					}
-					noProblems(t, srv)
-					return
-				}
-				if err != nil {
-					t.Fatal(err)
 				}
 				noProblems(t, srv)
-				if len(keys) != 2 || keys[0] != keys[1] {
-					t.Errorf("keys = %q, want the same one for the tool and the look-up", keys)
-				}
-				if got := srv.Requests()[1].Outputs(); !slices.Equal(got, []string{"it was paid"}) {
-					t.Errorf("output = %q", got)
-				}
 			})
 		}
 	}
@@ -215,42 +223,109 @@ func TestUnknownOutcome(t *testing.T) {
 
 // A tool that is cut short by the end of the turn has no result to store.
 func TestToolStoppedWithTheTurn(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan struct{}, 1)
 	_, r := serve(t, ort.Rounds(ort.Reply{Calls: []ort.Call{{Name: "slow"}}}), func(c *Config) {
 		c.Tools = []Tool{{Name: "slow", Effect: runtime.Once, Func: func(ctx context.Context, _ Call) (any, error) {
-			cancel()
+			started <- struct{}{}
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}}}
 	})
-	w := newWorld()
-	if err := w.attempt(ctx, &session{r: r}, "T", "go", nil); !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v", err)
+	th := start(t, r)
+	turn := th.Submit("go")
+	<-started
+	th.Cancel(turn)
+	if end := th.Wait(turn); end.Status != runtimetest.Cancelled {
+		t.Errorf("the turn %s: %s", end.Status, end.Error)
 	}
-	if got := w.ofType(eventToolResult); got != nil {
+	if got := ofType(th, eventToolResult); got != nil {
 		t.Errorf("tool results = %s", got)
 	}
 }
 
-// The scenario of the kill test: two turns, the second one with steered input.
-// The first needs an approval, a Once tool and an Idempotent one.
-type scenario struct {
-	srv     *ort.Server
-	r       *Runtime
-	w       *world
-	charges map[string]int
-	reads   int
+// boundary is a runtime that calls at around each call on its turns. at is where
+// a test makes the runner die.
+type boundary struct {
+	runtime.Runtime
+	at func(ctx context.Context, point string) error
 }
 
-func newScenario(t *testing.T) *scenario {
-	sc := &scenario{w: newWorld(), charges: map[string]int{}}
-	sc.w.answers["approve/0/0/pay-1"] = `{"approve":true}`
-	sc.w.steers["T2/steer/1"] = []core.Message{{Role: "user", Text: "hurry"}}
+func (b boundary) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	s, err := b.Runtime.Open(ctx, th)
+	return boundarySession{s, b.at}, err
+}
+
+type boundarySession struct {
+	runtime.Session
+	at func(ctx context.Context, point string) error
+}
+
+func (s boundarySession) RunTurn(ctx context.Context, t runtime.Turn) error {
+	return s.Session.RunTurn(ctx, boundaryTurn{t, s.at})
+}
+
+type boundaryTurn struct {
+	runtime.Turn
+	at func(ctx context.Context, point string) error
+}
+
+func around[T any](ctx context.Context, t boundaryTurn, key string, call func() (T, error)) (T, error) {
+	var none T
+	if err := t.at(ctx, "before "+key); err != nil {
+		return none, err
+	}
+	v, err := call()
+	if err != nil {
+		return v, err
+	}
+	return v, t.at(ctx, "after "+key)
+}
+
+func (t boundaryTurn) Step(ctx context.Context, key string, e runtime.Effect, fn runtime.StepFunc) (json.RawMessage, error) {
+	return around(ctx, t, key, func() (json.RawMessage, error) {
+		return t.Turn.Step(ctx, key, e, func(ctx context.Context, s *runtime.Step) (any, error) {
+			if err := t.at(ctx, "began "+key); err != nil {
+				return nil, err
+			}
+			v, err := fn(ctx, s)
+			if err != nil {
+				return nil, err
+			}
+			return v, t.at(ctx, "ran "+key)
+		})
+	})
+}
+
+func (t boundaryTurn) Ask(ctx context.Context, key string, q runtime.Question) (runtime.Answer, error) {
+	return around(ctx, t, key, func() (runtime.Answer, error) { return t.Turn.Ask(ctx, key, q) })
+}
+
+func (t boundaryTurn) Steer(ctx context.Context, key string) ([]core.Message, error) {
+	return around(ctx, t, key, func() ([]core.Message, error) { return t.Turn.Steer(ctx, key) })
+}
+
+// scenario is what the kill test runs: two turns, the first with an approval, a
+// Once tool, an Idempotent one, and input that is steered in while that runs.
+type scenario struct {
+	srv *ort.Server
+	r   *Runtime
+	th  *runtimetest.Thread
+
+	mu      sync.Mutex
+	points  []string
+	charges map[string]int
+	steered bool
+}
+
+// play runs the scenario to its end. The runner dies at the point with the given
+// number, and another takes over. With -1 none does.
+func play(t *testing.T, killAt int) *scenario {
+	sc := &scenario{charges: map[string]int{}}
 	sc.srv, sc.r = serve(t, func(r ort.Request) ort.Reply {
 		switch {
 		case r.User() == "order" && r.Round() == 0:
 			return ort.Reply{Reasoning: "think", Text: "Let me see.", Calls: []ort.Call{{Name: "pay", Arguments: `{"b":2,"a":1}`, ID: "pay-1"}, {Name: "read"}}}
-		case r.User() == "thanks":
+		case r.User() == "thanks" && r.Round() == 0:
 			return ort.Reply{Calls: []ort.Call{{Name: "read"}}}
 		default:
 			return ort.Reply{Reasoning: "sum up", Text: strings.Join(r.Transcript(), "|")}
@@ -260,10 +335,14 @@ func newScenario(t *testing.T) *scenario {
 			{
 				Name: "pay", Effect: runtime.Once, Approval: true,
 				Func: func(_ context.Context, c Call) (any, error) {
+					sc.mu.Lock()
+					defer sc.mu.Unlock()
 					sc.charges[c.IdempotencyKey]++
 					return "charged", nil
 				},
 				Unknown: func(_ context.Context, c Call) (any, error) {
+					sc.mu.Lock()
+					defer sc.mu.Unlock()
 					if sc.charges[c.IdempotencyKey] == 0 {
 						return "not charged", nil
 					}
@@ -271,103 +350,133 @@ func newScenario(t *testing.T) *scenario {
 				},
 			},
 			{Name: "read", Effect: runtime.Idempotent, Func: func(context.Context, Call) (any, error) {
-				sc.reads++
+				sc.mu.Lock()
+				defer sc.mu.Unlock()
+				if !sc.steered {
+					sc.steered = true
+					if _, ok := sc.th.Steer("hurry"); !ok {
+						return nil, errors.New("the running turn did not take the input")
+					}
+				}
 				return "page", nil
 			}},
 		}
 	})
-	return sc
-}
-
-// play runs both turns to their end, each attempt on a new session, and calls
-// at along the way.
-func (sc *scenario) play(t *testing.T, at func(string)) {
-	t.Helper()
-	for _, turn := range []struct {
-		id   core.TurnID
-		text string
-	}{{"T1", "order"}, {"T2", "thanks"}} {
-		for {
-			err := sc.w.attempt(t.Context(), &session{r: sc.r}, turn.id, turn.text, at)
-			if err == nil {
-				break
+	died := make(chan struct{})
+	rt := boundary{sc.r, func(ctx context.Context, point string) error {
+		sc.mu.Lock()
+		sc.points = append(sc.points, point)
+		kill := len(sc.points) == killAt+1
+		sc.mu.Unlock()
+		if kill {
+			close(died)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}}
+	sc.mu.Lock()
+	sc.th = start(t, rt)
+	sc.mu.Unlock()
+	for _, text := range []string{"order", "thanks"} {
+		turn := sc.th.Submit(text)
+		answered := false
+		for ended := false; !ended; {
+			select {
+			case <-died:
+				died = nil
+				sc.th.Kill()
+				sc.th.StartRunner(rt)
+			case <-time.After(time.Millisecond):
 			}
-			if !strings.HasPrefix(err.Error(), "killed ") {
-				t.Fatal(err)
+			for _, e := range sc.th.Events() {
+				if e.Turn != turn {
+					continue
+				}
+				if e.Type == "question" && !answered {
+					answered = true
+					sc.th.Answer(turn, e.StepKey, map[string]bool{"approve": true})
+				}
+				ended = ended || e.Type == "turn.ended"
 			}
+		}
+		if end := sc.th.Wait(turn); end.Status != runtimetest.Done {
+			t.Fatalf("the turn %s: %s", end.Status, end.Error)
 		}
 	}
 	noProblems(t, sc.srv)
+	return sc
 }
 
 // Killed at every point around every step: the same stored output as a clean
-// run, and no Once tool repeated.
+// run, and no Once tool repeated. example/ has the same test with real
+// processes and a real botcore.
 func TestKilledAtEveryStepBoundary(t *testing.T) {
-	var points []string
-	clean := newScenario(t)
-	clean.play(t, func(p string) { points = append(points, p) })
-	want := clean.w.own()
-	if len(points) < 30 {
-		t.Fatalf("only %d points: %q", len(points), points)
+	clean := play(t, -1)
+	want := own(clean.th)
+	if len(clean.points) < 40 {
+		t.Fatalf("only %d points: %q", len(clean.points), clean.points)
 	}
-	for i, point := range points {
-		sc := newScenario(t)
-		n := 0
-		sc.play(t, func(p string) {
-			if n++; n == i+1 {
-				if p != point {
-					t.Errorf("point %d is %q, and was %q in the clean run", i, p, point)
+	for i, point := range clean.points {
+		t.Run(fmt.Sprintf("%02d %s", i, strings.ReplaceAll(point, "/", ".")), func(t *testing.T) {
+			t.Parallel()
+			sc := play(t, i)
+			if got := sc.points[i]; got != point {
+				t.Errorf("died %s, and the clean run was %s there", got, point)
+			}
+			for key, n := range sc.charges {
+				if n != 1 {
+					t.Errorf("charge %q ran %d times", key, n)
 				}
-				panic(killed{p})
+			}
+			if point == "began tool/0/0/pay-1" {
+				// Nobody can know whether it ran, and here it did not. The model is
+				// told what the look-up found, so the output has to differ.
+				if len(sc.charges) != 0 || !strings.Contains(strings.Join(ofType(sc.th, eventToolResult), ""), "not charged") {
+					t.Errorf("charges = %v", sc.charges)
+				}
+				return
+			}
+			if len(sc.charges) != 1 {
+				t.Errorf("charges = %v", sc.charges)
+			}
+			if got := own(sc.th); !slices.Equal(got, want) {
+				t.Errorf("the log differs\n got %q\nwant %q", got, want)
 			}
 		})
-		for key, n := range sc.charges {
-			if n != 1 {
-				t.Errorf("killed %s: charge %q ran %d times", point, key, n)
-			}
-		}
-		if point == "began tool/0/0/pay-1" {
-			// Nobody can know whether it ran, and here it did not. The model is
-			// told what the look-up found, so the output has to differ.
-			if len(sc.charges) != 0 || !strings.Contains(strings.Join(sc.w.ofType(eventToolResult), ""), "not charged") {
-				t.Errorf("killed %s: charges = %v", point, sc.charges)
-			}
-			continue
-		}
-		if len(sc.charges) != 1 {
-			t.Errorf("killed %s: charges = %v", point, sc.charges)
-		}
-		if got := sc.w.own(); !slices.Equal(got, want) {
-			t.Errorf("killed %s: the log differs\n got %q\nwant %q", point, got, want)
-		}
 	}
 }
 
 // An instance that stays open and a new one per turn send the same requests.
 func TestWarmAndColdSessionsAgree(t *testing.T) {
 	bodies := func(warm bool) []string {
-		sc := newScenario(t)
-		s := &session{r: sc.r}
-		for i, text := range []string{"order", "thanks", "order", "more"} {
-			if !warm {
-				s = &session{r: sc.r}
+		srv, r := serve(t, func(r ort.Request) ort.Reply {
+			switch {
+			case r.User() == "fail":
+				return ort.Reply{Status: 500, Text: "out of order"}
+			case r.Round() == 0:
+				return ort.Reply{Reasoning: "hm", Calls: []ort.Call{{Name: "echo", Arguments: `{"z":1,"a":"<&>"}`}}}
+			default:
+				return ort.Reply{Text: strings.Join(r.Transcript(), "|")}
 			}
-			id := core.TurnID(fmt.Sprintf("T%d", i+1))
-			// The third turn calls pay-1 a second time, which the endpoint refuses
-			// to see. So it fails, and the fourth goes on from there.
-			err := sc.w.attempt(t.Context(), s, id, text, nil)
-			if (err != nil) != (i >= 2) {
-				t.Fatalf("turn %s: %v", id, err)
-			}
+		}, func(c *Config) { c.Tools = []Tool{{Name: "echo", Effect: runtime.Pure, Func: echo}} })
+		cfg := runtimetest.Config{}
+		if !warm {
+			cfg.IdleTimeout = -1
 		}
+		th := runtimetest.Start(t, r, cfg)
+		run(t, th, "one", runtimetest.Done)
+		run(t, th, "fail", runtimetest.Failed)
+		run(t, th, "two", runtimetest.Done)
+		noProblems(t, srv)
 		var out []string
-		for _, r := range sc.srv.Requests() {
-			out = append(out, string(stored(json.RawMessage(r.Body))))
+		for _, r := range srv.Requests() {
+			out = append(out, normal(r.Body))
 		}
-		return append(out, sc.srv.Problems()...)
+		return out
 	}
 	warm, cold := bodies(true), bodies(false)
-	if !slices.Equal(warm, cold) {
+	if len(warm) != 5 || !slices.Equal(warm, cold) {
 		t.Errorf("warm %q\ncold %q", warm, cold)
 	}
 }
