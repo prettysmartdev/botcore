@@ -125,12 +125,12 @@ Presentation and input only. Each holds no business strings, defaults or validat
 Both do assembly and nothing else.
 
 - **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export, and runs the CLI. It gives the CLI's `serve` the RPC frontend to listen with.
-- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration and the drivers as options and returns an `http.Handler` and a `Run(ctx)`. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. Below the transport, an embedded instance and a served one are the same code.
+- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration and the drivers as options and returns an `http.Handler` and a `Run(ctx)`. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
 
 ## SDK layers
-The SDK has the same layers in every language. The implementations share no code. They share the schema, these rules and the conformance suite.
+The SDK has the same layers in every language. The implementations share no code. They share the schema, these rules and the conformance suite. Embedding is for Go programs, so only the Go SDK has an in-memory transport.
 
 | Layer | Go, in `sdk/` | TypeScript, in `@botcore/sdk` | May import |
 |---|---|---|---|
@@ -143,7 +143,7 @@ The SDK has the same layers in every language. The implementations share no code
 The Rust crate has the same parts as modules, under the same rules.
 
 - **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
-- **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat.
+- **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`.
 - **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page and subscribe.
 - **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
@@ -155,6 +155,7 @@ A change to the SDK is finished when it exists in every language and the conform
 - `proto/`: the schema, and the Go code generated from it as a module of its own, so the server and the Go SDK can share it without depending on each other. TypeScript and Rust generate into their own packages.
 - `bridges/<name>`: one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's. It reads the app's schema version at start, refuses one it doesn't know, and never migrates. `server/driver/bridgetest` is the bridge suite they all run.
 - `ax/`: the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
+- `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK and the module root of `server/`, as a user's program would, and nothing else.
 - `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built.
 
 ## Enforcing the structure

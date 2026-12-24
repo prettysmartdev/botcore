@@ -37,6 +37,7 @@ const (
 	l2        = "server/internal/command"
 	rpc       = "server/internal/rpc/..."
 	cli       = "server/internal/cli/..."
+	embedded  = "server"
 	schemas   = "proto/..."
 	core      = "sdk/core"
 	wire      = "sdk/internal/wire"
@@ -68,6 +69,13 @@ var rules = []rule{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
 		may:   []string{driver, l2, rpc, cli},
+	},
+	{
+		// The library that a program embeds. Its tests make calls to it.
+		layer: "L4 entry",
+		pkgs:  []string{embedded},
+		may:   []string{driver, l2, rpc},
+		tests: []string{schemas},
 	},
 
 	{layer: "S0 core", pkgs: []string{core}},
@@ -103,8 +111,9 @@ var rules = []rule{
 	},
 
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
-	// Go itself keeps the example out of sdk/internal.
-	{layer: "example", pkgs: []string{"example/..."}, may: []string{"sdk/...", "example/..."}},
+	// Go itself keeps the example out of sdk/internal. One of its programs
+	// embeds botcore.
+	{layer: "example", pkgs: []string{"example/..."}, may: []string{"sdk/...", "example/...", embedded}},
 	{layer: "tools", pkgs: []string{"tools/layers"}},
 }
 
