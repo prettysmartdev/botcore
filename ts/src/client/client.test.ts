@@ -5,7 +5,7 @@ import { BotcoreError } from "../core/index.js";
 import type { Event } from "../core/index.js";
 import { Server, unreachable } from "../wiretest/index.js";
 import type { Hooks, Method } from "../wiretest/index.js";
-import { Client, Texts } from "./index.js";
+import { Client, isUnreachable, Texts } from "./index.js";
 import type { Grant, Selector, Update } from "./index.js";
 
 const closing: (() => unknown)[] = [];
@@ -185,7 +185,18 @@ test("a refusal and the end of the signal end a subscription", async () => {
   await assert.rejects(drain(c.subscribe({ thread: "th" }, { signal: stop.signal }), () => stop.abort(why)), why);
 
   const nobody = new Client({ url: "http://127.0.0.1:1", token: "" });
-  await assert.rejects(drain(nobody.subscribe({ thread: "th" })), { name: "TransportError" });
+  await assert.rejects(drain(nobody.subscribe({ thread: "th" })), isUnreachable);
+});
+
+test("botcore that can't be reached is told from one that refuses", async () => {
+  const { c, s } = await setup();
+  s.failNext("submit", unreachable, new BotcoreError("busy", "the queue is full"));
+  const error = () => c.submit("th", "hi").then(() => assert.fail(), (err: unknown) => err);
+  const [broken, refused] = [await error(), await error()];
+  assert.ok(isUnreachable(broken));
+  assert.ok(isUnreachable(new Error("ordering", { cause: broken })));
+  assert.ok(!isUnreachable(refused));
+  assert.ok(!isUnreachable(undefined));
 });
 
 test("texts of a subscription", async () => {

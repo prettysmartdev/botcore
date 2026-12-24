@@ -21,7 +21,7 @@ import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, TransportError } from "./errors.js";
 import type * as t from "./types.js";
 
-export { TransportError } from "./errors.js";
+export { isUnreachable, TransportError } from "./errors.js";
 export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 

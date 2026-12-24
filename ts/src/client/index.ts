@@ -20,5 +20,6 @@ export { BotcoreError, hasCode, Texts } from "../core/index.js";
 export type { EarlyText, ErrorCode, Event, Grant, Message, StepText, Update, Verb } from "../core/index.js";
 export { Client } from "./client.js";
 export type { Bot, CallOptions, Config, Input, NewThread, Page, Submitted } from "./client.js";
+export { isUnreachable } from "../wire/index.js";
 export type { Selector } from "../wire/index.js";
 export type { SubscribeOptions, Subscription } from "./subscribe.js";
