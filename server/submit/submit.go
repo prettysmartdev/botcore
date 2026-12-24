@@ -56,10 +56,22 @@
 //	    Without it, one that reads first and then writes fails with
 //	    CodeUnavailable if anyone else wrote in between.
 //	  - busy_timeout is how long, in milliseconds, it waits. The driver's own
-//	    default is not to wait at all.
+//	    default is not to wait at all, and then the first write that meets
+//	    another one fails. This is the longest wait for all the transactions
+//	    ahead, not for one, so don't set it much lower.
 //	  - Add _pragma=synchronous(full) if a commit must survive a power cut, as
 //	    botcore's own do. Add _pragma=foreign_keys(1) if the program's own tables
 //	    count on it: botcore's tables don't need it for a submit.
+//
+// The settings belong to a connection, so every *sql.DB on the file that writes
+// needs them, also one that only touches the program's own tables.
+//
+// SQLite's lock has no queue. A transaction that waits looks again every 100 ms
+// at the latest, and gets the lock if it is free just then. botcore leaves it
+// free for about a fifth of the time even when it writes without a break. A
+// program that writes a lot in many short transactions has to leave such gaps
+// too, or put the writes in fewer transactions. Otherwise botcore and other
+// programs can wait until their time is up, although no transaction is long.
 //
 // While the program's transaction is open, everything botcore writes waits for
 // it, for up to 10 seconds, and then fails as if the database were away. So a

@@ -7,7 +7,10 @@
 //     and skipped rows, which package store asks for, need nothing more.
 //   - Inside the process, writers queue for the one connection that writes.
 //     Other processes on the host are kept out by SQLite's own lock, for
-//     which a transaction waits up to busyTimeout.
+//     which a transaction waits up to busyTimeout. That lock has no queue: who
+//     waits looks again now and then, in the end every 100 ms, and gets it only
+//     if it is free just then. So a store that writes without a break leaves the
+//     lock free for a moment every now and then; see rest.
 //   - A read outside a transaction is one statement on another connection. It
 //     sees the last commit and never waits for a writer.
 //
@@ -37,6 +40,10 @@ const (
 	busyTimeout = 10 * time.Second
 	// readers is how many reads run at once.
 	readers = 8
+	// A store that has held the write lock for restAfter, without a break,
+	// leaves it free for a restShare of the time that it held it.
+	restAfter = 20 * time.Millisecond
+	restShare = 4
 )
 
 // Store implements store.Store on a file. The tables must be there already;
@@ -45,6 +52,10 @@ type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
 	queue driver.Queue
+
+	// Only who has the connection that writes may touch these.
+	held  time.Duration // how long transactions had the lock since the last break
+	freed time.Time     // when the last one ended
 }
 
 var _ store.Store = (*Store)(nil)
@@ -253,17 +264,50 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 }
 
 func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([]driver.Wake, error) {
-	tx, err := s.write.BeginTx(ctx, nil)
+	c, err := s.write.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// Also when fn panics. After a commit it does nothing.
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = c.Close() }() // gives it to the next writer
+	if err := s.rest(ctx); err != nil {
+		return nil, err
+	}
+	tx, err := c.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	began := time.Now()
+	defer func() {
+		_ = tx.Rollback() // also when fn panics; after a commit it does nothing
+		s.freed = time.Now()
+		s.held += s.freed.Sub(began)
+	}()
 	t := &txn{conn: conn{q: tx}}
 	if err := s.run(ctx, t, driverTx{tx}, shared, fn); err != nil {
 		return nil, err
 	}
 	return t.wakes, tx.Commit()
+}
+
+// rest leaves the write lock free for a while if this store had it for long
+// without a break. Without that, writers that queue here take the lock again
+// within microseconds, and another process, or a program that shares the file,
+// can wait for all of its timeout although no transaction is long. The caller
+// has the connection that writes.
+func (s *Store) rest(ctx context.Context) error {
+	wait := s.held/restShare - time.Since(s.freed)
+	if wait > 0 {
+		if s.held < restAfter {
+			return nil // too short to be worth a timer
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.held = 0
+	return nil
 }
 
 // run calls fn, checks that nothing failed in it, and sends the wakes if the
