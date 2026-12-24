@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -198,6 +200,11 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 		// The caller's transaction may not have the write lock yet. This takes
 		// it, before a read could fix what the transaction sees.
 		if _, err := t.exec(ctx, `UPDATE inbox SET seq = seq WHERE seq = 0`); err != nil {
+			if code(err) == sqlite3.SQLITE_BUSY && ctx.Err() == nil {
+				// One that began with the lock can't get this.
+				return &model.FixError{Err: fmt.Errorf("%w: %w", store.ErrNoWriteLock, err), Fix: "open the file with _txlock=immediate " +
+					"and a busy_timeout in every program that writes to it, and run the whole transaction again"}
+			}
 			return err
 		}
 		place, err := t.placeWithin(ctx, thread, in.Within)
@@ -297,7 +304,7 @@ func (s *Store) FindTurn(ctx context.Context, tx driver.Tx, id string) (store.Fo
 	if err != nil {
 		return store.Found{}, err
 	}
-	out, err := (&conn{q: outer}).findTurn(ctx, id)
+	out, err := (&conn{q: outer, clock: &s.clock}).findTurn(ctx, id)
 	return out, dbErr(ctx, err)
 }
 

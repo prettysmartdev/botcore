@@ -8,6 +8,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // Code names a kind of failure. The set is the same in every SDK.
@@ -112,6 +113,13 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
 	case errors.Is(err, model.ErrHasChildren):
 		return &Error{Code: CodeHasChildren, Message: err.Error(), Fix: "delete the whole tree"}
+	case errors.Is(err, store.ErrNoWriteLock):
+		e := &Error{Code: CodeUnavailable, Message: store.ErrNoWriteLock.Error()}
+		var fix *model.FixError
+		if errors.As(err, &fix) {
+			e.Fix = fix.Fix
+		}
+		return e
 	case errors.Is(err, model.ErrUnavailable):
 		log.WarnContext(ctx, "the database is not available", "op", op, "err", err)
 		return &Error{Code: CodeUnavailable, Message: "botcore can't reach its database right now"}

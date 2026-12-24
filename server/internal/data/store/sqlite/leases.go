@@ -33,7 +33,7 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 		return nil, dbErr(ctx, err)
 	}
 	defer func() { _ = tx.Rollback() }() // it only reads
-	c := &conn{q: tx}
+	c := &conn{q: tx, clock: &s.clock}
 	var out []driver.Wake
 	var w driver.Wake
 	if err := c.each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
@@ -44,7 +44,7 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 		), held AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
 			WHERE owner IN (SELECT value FROM json_each($2)) AND (idle OR settle) AND ready_at <= :now
-			  AND lease_until >= :now
+			  AND lease_until >= :lease
 			ORDER BY ready_at LIMIT $1
 		)
 		SELECT id, tenant FROM (
@@ -207,6 +207,7 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	if owner == "" {
 		return nil, fmt.Errorf("%w: a claim needs an owner", model.ErrInvalid)
 	}
+	s.clock.leases(ttl)
 	l := &model.Lease{Thread: thread, Owner: owner}
 	err := s.inTx(ctx, func(t *txn) error {
 		err := t.get(ctx, []any{&l.Epoch}, `UPDATE threads SET owner = $2, epoch = epoch + 1, settle = 0, idle = 0,
@@ -231,6 +232,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	if len(leases) == 0 {
 		return states, nil
 	}
+	s.clock.leases(ttl)
 	err := s.inTx(ctx, func(t *txn) error {
 		for i, l := range leases {
 			st := store.LeaseState{Thread: l.Thread}
@@ -271,7 +273,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 // Held implements store.Store.
 func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
-	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND lease_until > :now`, owner)
+	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND lease_until > :lease`, owner)
 	return n, dbErr(ctx, err)
 }
 
@@ -282,6 +284,6 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 	var n int
 	c := s.reader()
 	err := c.each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
-		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :now GROUP BY owner`, owners)
+		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :lease GROUP BY owner`, owners)
 	return out, dbErr(ctx, err)
 }

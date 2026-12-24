@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -67,6 +68,14 @@ type Store struct {
 	// submitWait is how long a submit or a cancel moves what the thread has in the
 	// inbox.
 	submitWait time.Duration
+
+	clock clock
+
+	// path is where the file is. known is set once the generation is known to
+	// belong to it.
+	path   string
+	fileMu sync.Mutex
+	known  bool
 
 	// lastTenant is where the last look for ready threads ended.
 	lastTenant atomic.Pointer[string]
@@ -118,7 +127,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read, busy: busy, submitWait: 10 * time.Second}
+	s := &Store{write: write, read: read, path: path, busy: busy, submitWait: 10 * time.Second}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -148,13 +157,14 @@ type querier interface {
 // conn runs statements. It checks and converts every argument on the way in;
 // see bind.
 type conn struct {
-	q querier
+	q     querier
+	clock *clock
 	// The first failure of a statement. A transaction that has one can't
 	// commit.
 	failed error
 }
 
-func (s *Store) reader() *conn { return &conn{q: s.read} }
+func (s *Store) reader() *conn { return &conn{q: s.read, clock: &s.clock} }
 
 func (c *conn) fail(err error) error {
 	if err != nil && c.failed == nil {
@@ -165,7 +175,7 @@ func (c *conn) fail(err error) error {
 
 // exec runs a statement and returns how many rows it changed.
 func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, error) {
-	args, err := bind(query, args)
+	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return 0, c.fail(err)
 	}
@@ -179,7 +189,7 @@ func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, erro
 
 // each runs a query and calls fn after it has read a row into dst.
 func (c *conn) each(ctx context.Context, dst []any, fn func(), query string, args ...any) error {
-	args, err := bind(query, args)
+	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -310,7 +320,7 @@ func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake,
 		s.freed = time.Now()
 		s.held += s.freed.Sub(began)
 	}()
-	t := &txn{conn: conn{q: tx}}
+	t := &txn{conn: conn{q: tx, clock: &s.clock}}
 	if err := t.run(fn); err != nil {
 		return nil, err
 	}
@@ -420,7 +430,7 @@ func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) 
 			_, _ = tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO botcore; RELEASE botcore`)
 		}
 	}()
-	if err := (&txn{conn: conn{q: tx}}).run(fn); err != nil {
+	if err := (&txn{conn: conn{q: tx, clock: &s.clock}}).run(fn); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `RELEASE botcore`)
@@ -449,7 +459,7 @@ const openTurn = `status IN ('queued', 'running', 'parked')`
 const makeReady = `ready_at = min(coalesce(ready_at, :now), :now)`
 
 // claimable is true for a thread that has work and no live owner.
-const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :now)`
+const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :lease)`
 
 const threadCols = `id, scope, labels, runtime, coalesce(parent_id, ''), root_id,
 	depth, last_seq, epoch, coalesce(owner, '')`

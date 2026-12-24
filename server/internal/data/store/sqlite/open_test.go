@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -196,7 +195,11 @@ func TestQueryPlans(t *testing.T) {
 		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant"},
 		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open"},
 	} {
-		rows, err := s.read.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.query, sql.Named("now", 1))
+		args, err := bind(&s.clock, tc.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.read.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}

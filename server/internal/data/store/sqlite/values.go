@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -31,12 +30,13 @@ type optional struct{ text key }
 // with model.ErrInvalid. A value of one of Go's composite types is passed
 // as JSON.
 //
-// It also gives the statement :now, if it asks for it. SQLite has no clock
+// It also gives the statement :now, and :lease to compare the end of a lease
+// with, if it asks for them; see clock. SQLite has no clock
 // but the host's, which it reads in milliseconds. This reads the same clock
 // in microseconds, so that threads made ready one after the other are
 // listed in that order. A transaction has its lock by then.
-func bind(query string, args []any) ([]any, error) {
-	out := make([]any, len(args), len(args)+1)
+func bind(c *clock, query string, args []any) ([]any, error) {
+	out := make([]any, len(args), len(args)+2)
 	for i, a := range args {
 		if o, ok := a.(optional); ok {
 			if o.text == "" {
@@ -81,8 +81,14 @@ func bind(query string, args []any) ([]any, error) {
 			out[i] = string(b)
 		}
 	}
-	if strings.Contains(query, ":now") {
-		out = append(out, sql.Named("now", time.Now().UnixMicro()))
+	if now, lease := strings.Contains(query, ":now"), strings.Contains(query, ":lease"); now || lease {
+		at, leaseAt := c.now()
+		if now {
+			out = append(out, sql.Named("now", at))
+		}
+		if lease {
+			out = append(out, sql.Named("lease", leaseAt))
+		}
 	}
 	return out, nil
 }

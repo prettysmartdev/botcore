@@ -111,7 +111,10 @@
 //
 //	  - _txlock=immediate makes a transaction wait for its turn as it begins.
 //	    Without it, one that reads first and then writes fails with
-//	    CodeUnavailable if anyone else wrote in between.
+//	    CodeUnavailable if anyone else wrote in between, and the Fix of the
+//	    error names this setting. Submit can only tell when that happens: a
+//	    transaction that got the lock later looks the same as one that began
+//	    with it.
 //	  - busy_timeout is how long, in milliseconds, it waits. The driver's own
 //	    default is not to wait at all, and then the first write that meets
 //	    another one fails. This is the longest wait for all the transactions

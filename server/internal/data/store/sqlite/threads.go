@@ -221,7 +221,7 @@ func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) 
 		if live {
 			running = append(running, r)
 		}
-	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :now, 0) AND m.status = 'running'
+	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
 		FROM (SELECT id, thread_id, n, status`+marked+`) m JOIN threads w ON w.id = m.thread_id
 		ORDER BY w.id, m.n`, args...)
 	return running, err
@@ -367,7 +367,7 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
 	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
 		`SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
+			owner IS NOT NULL AND coalesce(lease_until < :lease, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
 		FROM threads WHERE id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, notFound("thread", thread)

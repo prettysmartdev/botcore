@@ -16,3 +16,7 @@ CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;
 -- A generation is the time in seconds above 31 random bits now, so that no two
 -- histories of a database give out the same one.
 UPDATE feed SET generation = max(generation, CAST(strftime('%s', 'now') AS INTEGER) << 31) + 1 + (random() & 2147483647);
+
+-- Which file the generation belongs to. In a copy that took its place, it is
+-- raised.
+ALTER TABLE feed ADD COLUMN file TEXT;

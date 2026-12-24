@@ -127,7 +127,8 @@ type Store interface {
 	// id that the turn will have, and locks nothing that another method waits
 	// for. There is a turn exactly if that transaction commits. If SubmitIn
 	// fails, the transaction is as it was before the call and can go on, unless
-	// the database cut it off. What tx holds must be what the implementation
+	// the database cut it off. On SQLite, a transaction that has no write lock and
+	// can't get it is ErrNoWriteLock. What tx holds must be what the implementation
 	// works with, or it is model.ErrInvalid.
 	//
 	// It returns the turn as model.TurnPending. With a key that the transaction
@@ -471,6 +472,10 @@ type NewChild struct {
 	Input   []model.Message
 	Refs    map[string]string
 }
+
+// ErrNoWriteLock is for a transaction of an app on SQLite that began without the
+// write lock and couldn't get it later.
+var ErrNoWriteLock = fmt.Errorf("%w: the transaction began without SQLite's write lock, and somebody else has it or has written since", model.ErrUnavailable)
 
 // callTimeout is longer than a call waits for a lock.
 const callTimeout = 15 * time.Second

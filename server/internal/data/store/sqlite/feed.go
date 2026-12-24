@@ -113,11 +113,58 @@ func (s *Store) CatchUps(n int) int {
 
 // Tail implements store.Feeds.
 func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
-	return s.page(ctx, tailPage, after, limit)
+	raised, err := s.checkFile(ctx)
+	if err != nil {
+		return store.Page{}, err
+	}
+	p, err := s.page(ctx, tailPage, after, limit)
+	p.Raised = raised
+	return p, err
+}
+
+// checkFile raises the generation if it belongs to another file, which this one
+// is a copy of. It says what changed if it did. Commits can be missing from a
+// copy, and readers have cursors behind them. Of several processes that notice
+// it, the first raises it. Once is enough: the file doesn't change while it is
+// open.
+func (s *Store) checkFile(ctx context.Context) (raised string, err error) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if s.known {
+		return "", nil
+	}
+	is := fileID(s.path)
+	if is == "" {
+		s.known = true
+		return "", nil
+	}
+	var was string
+	if err := s.reader().get(ctx, []any{&was}, `SELECT coalesce(file, '') FROM feed`); err != nil {
+		return "", dbErr(ctx, err)
+	}
+	if was != is {
+		if err := s.inTx(ctx, func(t *txn) error {
+			// No cursor was given out before the first file was written down.
+			n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = CASE WHEN file IS NULL THEN generation ELSE `+nextGeneration+` END
+				WHERE file IS NOT $1`, is)
+			if n > 0 && was != "" {
+				raised = fmt.Sprintf("from (%s) to (%s)", was, is)
+			}
+			return err
+		}); err != nil {
+			return "", err
+		}
+	}
+	s.known = true
+	return raised, nil
 }
 
 // Feed implements store.Feeds.
 func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
+	raised, err := s.checkFile(ctx)
+	if err != nil {
+		return store.Page{}, err
+	}
 	threads, trees, scopes := store.SplitSelector(sel)
 	var pages []store.Page
 	if len(threads)+len(trees) > 0 || len(scopes) == 0 {
@@ -144,7 +191,9 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		}
 		pages = append(pages, p)
 	}
-	return store.MergePages(pages), nil
+	p := store.MergePages(pages)
+	p.Raised = raised
+	return p, nil
 }
 
 // known leaves out what is no id.
@@ -168,7 +217,7 @@ const nextGeneration = `max(generation, :now / 1000000 << 31) + 1 + (random() & 
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 	var generation int64
 	err := s.inTx(ctx, func(t *txn) error {
-		return t.get(ctx, []any{&generation}, `UPDATE feed SET generation = `+nextGeneration+` RETURNING generation`)
+		return t.get(ctx, []any{&generation}, `UPDATE feed SET file = coalesce($1, file), generation = `+nextGeneration+` RETURNING generation`, optional{key(fileID(s.path))})
 	})
 	return generation, err
 }

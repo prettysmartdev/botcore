@@ -1,0 +1,156 @@
+package sqlite
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+func newThread(t *testing.T, s *Store) string {
+	t.Helper()
+	th, err := s.CreateThread(t.Context(), store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(t.Context(), th.ID, store.Submission{}); err != nil {
+		t.Fatal(err)
+	}
+	return th.ID
+}
+
+// When the host's clock is set forward, owners that are alive keep their
+// threads, and a lease of one that is gone still runs out.
+func TestClockIsSet(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "x.db"), busyTimeout)
+	ctx := t.Context()
+	var ran, set time.Duration
+	began := time.Now()
+	s.clock.read = func() (time.Time, time.Duration) { return began.Add(ran + set), ran }
+	alive, gone := newThread(t, s), newThread(t, s)
+	leases := map[string]*model.Lease{}
+	for _, thread := range []string{alive, gone} {
+		l, err := s.Claim(ctx, thread, "w", time.Minute)
+		if err != nil || l == nil {
+			t.Fatal(l, err)
+		}
+		leases[thread] = l
+	}
+	expired := func(thread string) bool {
+		t.Helper()
+		p, err := s.Peek(ctx, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Claim(ctx, thread, "thief", time.Minute)
+		if err != nil || p.LeaseExpired != (l != nil) {
+			t.Fatalf("expired %v, claimed %v, %v", p.LeaseExpired, l, err)
+		}
+		return p.LeaseExpired
+	}
+	renew := func() {
+		t.Helper()
+		if _, err := s.Renew(ctx, []model.Lease{*leases[alive]}, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran += 10 * time.Second
+	set += time.Hour
+	if expired(alive) || expired(gone) {
+		t.Fatal("a lease ran out because the clock was set")
+	}
+	if n, err := s.Held(ctx, "w"); err != nil || n != 2 {
+		t.Errorf("the owner has %d threads, %v; want 2", n, err)
+	}
+	if n, err := s.HeldBy(ctx, []string{"w"}); err != nil || n["w"] != 2 {
+		t.Errorf("the owner has %v threads, %v; want 2", n, err)
+	}
+	renew()
+	ran += 40 * time.Second // 50 s after the claims
+	if expired(alive) || expired(gone) {
+		t.Fatal("a lease ran out too soon")
+	}
+	renew()
+	ran += 30 * time.Second // past the lease of the one that is gone
+	if expired(alive) || !expired(gone) {
+		t.Fatal("only the lease that nobody renewed must run out")
+	}
+	ran += 2 * time.Minute
+	if !expired(alive) {
+		t.Error("a lease lasts for good after the clock was set")
+	}
+}
+
+// An older copy that takes the place of the file raises the generation once.
+func TestOlderCopyIsNoticed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	if fileID(t.TempDir()) == "" {
+		t.Skip("files have no identity here")
+	}
+	ctx := t.Context()
+	tail := func(s *Store) store.Page {
+		t.Helper()
+		p, err := s.Tail(ctx, model.Position{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	s := openTest(t, path, busyTimeout)
+	before := tail(s)
+	if before.Raised != "" {
+		t.Errorf("a new file: raised %s", before.Raised)
+	}
+	reopen := func(change func()) *Store {
+		t.Helper()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		change()
+		s = openTest(t, path, busyTimeout)
+		return s
+	}
+	if p := tail(reopen(func() {})); p.Generation != before.Generation || p.Raised != "" {
+		t.Errorf("the same file: generation %d after %d, %q", p.Generation, before.Generation, p.Raised)
+	}
+	backup := path + ".backup"
+	reopen(func() {
+		copyFile(t, path, backup)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		copyFile(t, backup, path)
+	})
+	other := openTest(t, path, busyTimeout) // a second process
+	first, second := tail(s), tail(other)
+	if first.Generation <= before.Generation || first.Raised == "" || second.Generation != first.Generation || second.Raised != "" {
+		t.Errorf("a copy: generations %d, %q and %d, %q after %d; want it raised once",
+			first.Generation, first.Raised, second.Generation, second.Raised, before.Generation)
+	}
+	if p := tail(s); p.Generation != first.Generation || p.Raised != "" {
+		t.Errorf("the next read: generation %d, %q", p.Generation, p.Raised)
+	}
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	in, err := os.Open(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

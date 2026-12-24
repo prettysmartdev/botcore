@@ -21,7 +21,9 @@ Environment variables:
 
 The SDKs read no environment variables. A runner or an app gives them the URL and the token in the configuration, from wherever it keeps its secrets. The programs in `example/` read `BOTCORE_URL` and `BOTCORE_TOKEN` for that, and a program of your own can do the same.
 
-A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs.
+A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs. Stop botcore before you replace the file, and remove all three first.
+
+SQLite has no clock of its own, so leases use the host's. If it is set forward by more than a second, instances that run notice and no lease runs out for that. One that starts right after can still take threads from runners that are alive. Their turns are then lost and count as an attempt. If the clock is set back, the threads of a runner that is gone wait that much longer. Jobs in the outbox and deletions that are being delivered can be sent once more. Let the host's time service slew the clock and not step it.
 
 Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. These are the limits, and what matters for runtimes, bridges and live readers:
 
@@ -106,7 +108,7 @@ Database migrations:
 
 Backup and restore:
 - The database is the only thing to back up.
-- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. On Postgres botcore does it by itself where it sees that something was restored.
+- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. botcore does it by itself where it sees that something was restored.
 
 | What happened | Raise? |
 |---|---|
@@ -123,7 +125,9 @@ Backup and restore:
 | A disk snapshot of a Postgres that was shut down was restored | Yes |
 | Postgres was restarted | No |
 | Postgres crashed and came back on the same disk | By itself |
-| A SQLite file was replaced by an older copy | Yes |
+| A SQLite file was removed, and an older copy or one from Litestream took its place | By itself on Linux, else yes |
+| An older copy was written over a SQLite file, as `cp` does, or its disk was put back | Yes |
+| A SQLite file was moved to another host or disk | By itself on Linux. Nothing was lost, so it isn't needed. |
 
 - When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. In the other cases with a "yes" botcore may notice nothing: without a raise, readers can miss events silently.
 - When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with what changed. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
