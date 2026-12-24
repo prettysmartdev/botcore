@@ -71,11 +71,14 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | L2 command | `internal/command` | `driver`, L0, L1 |
 | L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
 | L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, L3 |
+| Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, L0, L1; `bridgetest` also L2 |
 
 `internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
 
 ### The driver contract (`server/driver`)
 The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob`, `Job` and `BridgeInfo`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.
+
+Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetest` for a `Bridge`. They are public packages beside the contract, so that a driver's own module can run them, and they need nothing from it but the driver and, for a bridge, the app's side of its queue. Inside they stand on the server's own layers and a real database, and no internal type is in their signatures. `driver` itself knows nothing of them. Each has a stand-in: a queue driver that repeats, delays and loses wakes, and a bridge to a plain table.
 
 ### Layer 0: data (`server/internal/data`)
 Values, storage and configuration. No network besides the database, no goroutines of its own, no policy.
@@ -97,11 +100,11 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 
 - `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
 - `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
-- `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. The engine puts the sweep behind any other driver itself. `queuetest` is the queue suite.
+- `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. The engine puts the sweep behind any other driver itself.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the merge of stored and early text. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll`, `nats` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
-- `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work.
+- `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work. Each queue is delivered on its own, so one that hangs holds up no other.
 - `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.
 
 ### Layer 2: command (`server/internal/command`)
@@ -112,7 +115,7 @@ What botcore does, independent of how it was asked.
 - `Error`: the error taxonomy. Each has a code, a message and a fix. The mapping from lower-layer errors is an exhaustive `switch`; what it doesn't know becomes an internal error, which is logged in full and shown without detail.
 - Limits: a thread's queue length and a tenant's running and waiting turns, checked in the transaction that would exceed them.
 - `Catalogue`: the single source of CLI commands, their flags (from `config`) and their help. The CLI projects from it.
-- `Bridges`: connects each configured `driver.Bridge` to the submit operation on the way in, and to the end of a step or a turn on the way out.
+- `Bridges`: connects each configured `driver.Bridge` to the submit operation on the way in, and to the engine's outbox on the way out. Every job leaves through the outbox, also where the bridge shares the store's transaction.
 
 ### Layer 3: frontends
 Presentation and input only. Each holds no business strings, defaults or validation.
@@ -125,7 +128,7 @@ Presentation and input only. Each holds no business strings, defaults or validat
 Both do assembly and nothing else.
 
 - **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export, and runs the CLI. It gives the CLI's `serve` the RPC frontend to listen with.
-- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration and the drivers as options and returns an `http.Handler` and a `Run(ctx)`. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
+- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns an `http.Handler` and a `Run(ctx)`. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
 
@@ -153,16 +156,16 @@ A change to the SDK is finished when it exists in every language and the conform
 
 ## Beside the two sides
 - `proto/`: the schema, and the Go code generated from it as a module of its own, so the server and the Go SDK can share it without depending on each other. TypeScript and Rust generate into their own packages.
-- `bridges/<name>`: one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's. It reads the app's schema version at start, refuses one it doesn't know, and never migrates. `server/driver/bridgetest` is the bridge suite they all run.
+- `bridges/<name>`: one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's but `server/driver/bridgetest`, the bridge suite they all run, in its tests. It reads the app's schema version at start, refuses one it doesn't know, and never migrates.
 - `ax/`: the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
-- `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK and the module root of `server/`, as a user's program would, and nothing else.
+- `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers, as another module would.
 - `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built.
 
 ## Enforcing the structure
 - `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. CI runs it with the linters.
 - Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`), which only tests may import.
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
-- A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite. It keeps the contract honest while there is one built-in driver.
+- A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite, and a plain table through the bridge suite. They keep the contract honest while there is one built-in queue and no bridge.
 
 ## Where things go
 
@@ -195,7 +198,7 @@ botcore/
 │   ├── cmd/botcore/            # L4: the binary
 │   ├── submit/                 # L3: submit in the app's own transaction
 │   ├── driver/                 # the contract for queue drivers and bridges
-│   │   └── bridgetest/
+│   │   └── queuetest/  bridgetest/
 │   └── internal/
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
