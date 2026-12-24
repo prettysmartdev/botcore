@@ -3,8 +3,8 @@
 ## User installation
 
 Download:
-- Server: the `botcore` binary or container image
-- SDK: the Go modules, `@botcore/sdk` from npm, or the Rust crate
+- Server: the `botcore` binary or container image (planned, #15). Today, `make build` in a clone makes the binary.
+- SDK: the Go modules and `@botcore/sdk` from npm (planned, #15), or the Rust crate (planned). Today, use them from a clone, as the README says.
 
 Initial configuration:
 - Point `BOTCORE_DATABASE_URL` at a Postgres database or a SQLite file.

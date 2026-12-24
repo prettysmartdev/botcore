@@ -6,8 +6,10 @@ Purpose: run persistent agents whose threads survive crashes, restarts and moves
 
 botcore queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. It does not contain agents, call models or manage sandboxes. Those belong to the runners that connect to it.
 
+The spec describes the finished system. What isn't built yet is marked "(planned)", with its issue where there is one, such as "(planned, #16)".
+
 What sets it apart:
-- Custom, ACP, Open Responses and Google AX agents behind one contract, each with stated guarantees.
+- Custom, ACP, Open Responses and Google AX (planned) agents behind one contract, each with stated guarantees.
 - Subscriptions that follow a whole tenant tier or a tree of threads as one resumable stream.
 - Opaque refs that commit with the event log, so any sandbox or snapshot system can plug in.
 - Runners in different languages on the same botcore, kept equal by a shared conformance suite.
@@ -48,14 +50,14 @@ The order is strict. In any trade-off of design or implementation, the item that
 
 ### Server
 Language: Go
-Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, OpenTelemetry
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, OpenTelemetry (planned, #16)
 Guidance:
 - The server is its own Go module, so SDK users don't inherit its database drivers.
 - It keeps no state of its own between calls. Any instance can answer any call.
 - A Go program can embed it as a library. The runtime then talks to it in memory with the same messages, which gives a single binary with SQLite.
 
 ### SDK
-Languages: Go, TypeScript, Rust
+Languages: Go, TypeScript, Rust (planned)
 Frameworks: Connect in each language
 Guidance:
 - One SDK with three parts: runtime, client and BFF. Each part is a separate package.
@@ -71,9 +73,9 @@ Guidance:
 | `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
 | `sdk/` | Go module: `core`, `runtime`, `runtime/runtimetest`, `acp`, `openresponses`, `client`, `bff` |
 | `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
-| `rust/` | The Rust SDK |
-| `bridges/` | One Go module each for `pgboss`, `dbos` and `river` |
-| `ax/` | The Google AX runtime and its in-sandbox server |
+| `rust/` | The Rust SDK (planned) |
+| `bridges/` | One Go module each for `pgboss`, `dbos` and `river` (planned) |
+| `ax/` | The Google AX runtime and its in-sandbox server (planned) |
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `tools/layers/` | The check of the import rules |
@@ -110,7 +112,7 @@ Use-cases:
 - Submit turns from any service, inside the app's own transaction where the database is shared
 - Follow a thread, a tree or a tier, and resume from a cursor
 - Turn the app's login into a grant and stream events to a browser
-- Connect an app that already uses pg-boss, DBOS or River
+- Connect an app that already uses pg-boss, DBOS or River (planned)
 RBAC:
 - allowed: what the service token and grant permit
 - disallowed: reading refs, or widening a grant
@@ -121,7 +123,7 @@ Purpose: runs botcore and its database
 Use-cases:
 - Deploy, upgrade, migrate and back up
 - Issue tokens and set limits
-- Watch queue age, takeovers and unknown outcomes
+- Watch queue age, takeovers and unknown outcomes (planned, #16)
 RBAC:
 - allowed: administration, including reading refs
 - disallowed: nothing within the deployment

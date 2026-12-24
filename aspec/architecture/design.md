@@ -44,11 +44,11 @@ graph TD
         Apps[Apps and services] --> Client[SDK client]
         Browser --> BFF[Your BFF with the SDK's bff part]
         BFF --> Client
-        Jobs[Apps on pg-boss, DBOS or River] <--> Bridges
+        Jobs["Apps on pg-boss, DBOS or River (planned)"] <--> Bridges
         Bus[Message bus]
     end
     subgraph RT["Agent runtime corner"]
-        Runners["Your runners: custom, ACP, Open Responses, AX"] --> Tools[Tools, sandboxes, files]
+        Runners["Your runners: custom, ACP, Open Responses, AX (planned)"] --> Tools[Tools, sandboxes, files]
     end
     Client <-->|turns, events| Core["botcore instances, stateless"]
     Bridges <--> Core
@@ -142,7 +142,7 @@ Description and Scope:
 | `idempotent` | Repeated with the same key | APIs that take an idempotency key |
 | `once` | Not repeated. Returns "outcome unknown". | Payments, emails |
 
-- **Input during a turn** is queued (the default), steers the running turn before its next model call, or interrupts it.
+- **Input during a turn** is queued (the default), steers the running turn before its next model call, or interrupts it (planned).
 - **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
 - **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
@@ -157,8 +157,8 @@ Name: Runtimes
 Purpose: run agents inside runners
 Description and Scope:
 - Runners dial in over one server stream and make unary calls for everything else, so any instance can answer. Cancel arrives on the stream, or with the next heartbeat.
-- Runners that can't hold a connection use an HTTP callback or stdio transport with the same messages.
-- Custom, ACP, Open Responses and Google AX runtimes all implement the interface in [`genai/agents.md`](../genai/agents.md).
+- Runners that can't hold a connection use an HTTP callback or stdio transport with the same messages (planned).
+- Custom, ACP, Open Responses and Google AX (planned) runtimes all implement the interface in [`genai/agents.md`](../genai/agents.md).
 - **Open** creates an instance or restores it from refs. **Pause** runs before a runner gives a thread back, and returns refs to commit. A crash skips Pause, and so does a turn that parks, because parking releases the lease. The refs from the last commit stand then.
 - A crashed or parked turn resumes only on the runtime version that started it.
 
@@ -180,7 +180,7 @@ Description and Scope:
 - `Spawn` takes a key, so a replayed parent finds the same children. `Join` parks the parent, which frees its slot until the children end.
 - A parent that can't park gets each child's result as a new turn, and can't join. Its children outlive the turn that spawned them when that turn ends well. A child that was cancelled along with its parent doesn't report. When such a parent's turn later fails or is cancelled, only its direct children are cancelled: a grandchild under a child that has already ended runs on, unless the tree is cancelled.
 - A failed child gives the parent a result with an error. The parent decides what to do.
-- When a parent ends early, its children are cancelled unless they are detached.
+- When a parent ends early, its children are cancelled, unless they are detached (planned).
 - Cancelling a tree stops running work and keeps the logs. Deleting a parent is refused while children exist, unless the whole tree is deleted.
 - A child's scope is the parent's or deeper, never outside it. It gets only the refs its parent passes, plus the bot's.
 - Default limits: 4 levels, 64 children per parent, 256 threads per tree. All are configurable.
@@ -240,6 +240,7 @@ Description and Scope:
 Name: Bridges
 Purpose: connect apps that already use pg-boss, DBOS or River
 Description and Scope:
+- The interface, the outbox and what an embedded botcore does with a bridge are built. The three bridges are not (planned).
 - Bridges sit at the I/O corner because an app's job carries a payload. The turn queue only carries wakes.
 
 ```go
@@ -272,6 +273,8 @@ type Bridge interface {
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 
+Planned:
+
 | | pg-boss | DBOS | River |
 |---|---|---|---|
 | Go side | botcore's own SQL adapter | DBOS Go library | River Go library |
@@ -287,7 +290,7 @@ Purpose: serve front ends safely
 Description and Scope:
 - Turns the app's login into a grant, takes input, and sends events over server-sent events. The cursor is the SSE event id, so a browser that reconnects carries on where it stopped.
 - Ends a stream when the login it was opened with ends or changes: it asks the app again at a short interval, and the app can close a login's streams at once.
-- Encodes events in the native format, which keeps everything including thread trees, or as AG-UI for existing chat components.
+- Encodes events in the native format, which keeps everything including thread trees, or as AG-UI for existing chat components (planned).
 
 ## What each failure costs
 

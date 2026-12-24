@@ -58,7 +58,7 @@ type Turn interface {
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
 - A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
-- The TypeScript and Rust SDKs offer the same contract in their own style.
+- The TypeScript SDK, and the Rust one (planned), offer the same contract in their own style.
 
 In TypeScript:
 - Methods return promises, and `pause`, `close` and `deleted` are optional. An `AbortSignal` takes the place of the context, and `turn.signal` ends with the turn.
@@ -69,7 +69,7 @@ In TypeScript:
 - An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
 - The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
 
-| Capability | If false | Custom | Open Responses | ACP | AX |
+| Capability | If false | Custom | Open Responses | ACP | AX (planned) |
 |---|---|---|---|---|---|
 | Replay | A turn that loses its runner fails | Declared | Yes | No | No |
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
@@ -118,7 +118,7 @@ Guidance:
 - The adapters in every SDK store the same events, refs and results. An update that breaks the schema, such as a tool call without a title, may be stored by one and dropped by the other, because the protocol libraries check differently.
 
 ## Runtime 4:
-Name: Google AX
+Name: Google AX (planned)
 Purpose: run each agent in a sandbox on Kubernetes through Google's Agent Executor
 Description:
 - One thread is one AX task. The runner stays outside the sandbox, holds the lease and talks to a small server inside it.

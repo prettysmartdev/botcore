@@ -2,7 +2,8 @@
 
 ## Installing and running
 Installation:
-- The `botcore` binary, the container image, or the Go server module embedded in a program.
+- The `botcore` binary, which `make build` makes, or the Go server module embedded in a program.
+- Released binaries and a container image (planned, #15).
 
 Setup and run:
 - Run `botcore migrate`, then `botcore serve`.
@@ -120,7 +121,7 @@ ORDER BY age DESC;
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
 - `1651471459` is the class of botcore's advisory lock, in the form with two keys. The second key is the id of its `events` table. An app must not take locks of that class.
 
-Monitoring:
+Monitoring (planned, #16; today botcore has its log, and the query above):
 - One OpenTelemetry trace per turn, with a span per step and links to child turns.
 - Numbers that show trouble first:
   - Age of the oldest ready turn, per tenant

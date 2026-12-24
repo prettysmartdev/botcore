@@ -1,7 +1,7 @@
 # Local Development
 
 Development: local, with Postgres in a container
-Build tools: make, go, npm, cargo, buf
+Build tools: make, go, npm, buf, and cargo for Rust (planned)
 
 ## Workflows:
 
@@ -10,7 +10,7 @@ Developer Loop:
 - `go.work` joins the Go modules, so each is built with the others as they are in your copy. It is committed. With `GOWORK=off`, `sdk` and `server` take the version of `proto` that their `go.mod` names.
 - `make outside` checks that the published Go modules work without the rest of the repository. It fetches what `go.mod` names, so it can need the network.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
-- `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
+- `botcore dev` will be one command for an app's own project (planned, #15). In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
 
 Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
@@ -92,4 +92,4 @@ Version control:
 
 Documentation:
 - `aspec/` is the specification. A change in behaviour updates it in the same pull request.
-- Public Go, TypeScript and Rust APIs have doc comments.
+- Public Go and TypeScript APIs have doc comments.

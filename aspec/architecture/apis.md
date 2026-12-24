@@ -6,7 +6,7 @@ Protocol: Connect with Protobuf, over HTTP/1.1 or HTTP/2
 ## Design:
 
 Versioning:
-- From version 3 on, the server accepts the current and the previous protocol version. Upgrade botcore first, then the runners.
+- From version 3 on, the server accepts the current and the previous protocol version (planned). Upgrade botcore first, then the runners.
 - The current version is 2, and today it is the only one the server accepts. Version 1 is refused: its runners expect the end of a turn to release the thread, which a version 2 server can't offer them.
 - `buf breaking` in CI fails a schema change that an older SDK couldn't read.
 - Readers get unknown event types passed through, never dropped.
@@ -78,14 +78,14 @@ message Lease {
 | Create a thread, with scope, labels and a bot or runtime | unary | `write` |
 | Put a bot: a new version, or nothing if the newest is the same | unary | admin token, without a grant |
 | Get a bot, at one version or the newest | unary | `read` |
-| Submit input, as queue, steer or interrupt | unary | `write` |
+| Submit input, as queue, steer or interrupt (planned) | unary | `write` |
 | Cancel a turn, a thread or a tree | unary | `write` |
 | Answer a question | unary | `decide` |
 | Delete a thread or a tree | unary | `write` |
 | Read a page of a thread's events | unary | `read` |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
-- Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
+- Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.

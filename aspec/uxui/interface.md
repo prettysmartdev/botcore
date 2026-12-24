@@ -5,7 +5,7 @@ botcore has no graphical interface. It is used through the SDK and the CLI in [`
 Front ends are built by its users. The SDK supports them with:
 - The BFF part. It takes input and serves events to browsers over server-sent events, on the app's own origin and under a grant that the app makes from its login. It has no framework: in Go it is an `http.Handler`, and in TypeScript a function from a standard `Request` to a `Response`, with an adapter for Node's `http`. Creating and deleting threads stays with the app.
 - `/browser` of the npm package, with event types and a reader that connects again and resumes by itself. It drops what comes twice, puts a step's early and stored text together, and says when a page has to load its threads again. It works with the BFF of every language.
-- Two formats: native, which keeps everything including thread trees, and AG-UI, which existing chat components can read. The native one, with its requests, is in [`apis.md`](../architecture/apis.md).
+- Two formats: native, which keeps everything including thread trees, and AG-UI (planned), which existing chat components can read. The native one, with its requests, is in [`apis.md`](../architecture/apis.md).
 
 The reader uses `fetch` and not the browser's `EventSource`. That one gives up for good on any answer but 200, doesn't say which one it was, can't send a saved cursor as a header, and doesn't notice a dead connection. The format works with it all the same.
 
