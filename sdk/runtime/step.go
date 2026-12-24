@@ -1,0 +1,179 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
+)
+
+// flushEvery is how often a step's text is sent while the step runs.
+const flushEvery = time.Second
+
+// Step is what a StepFunc can add to its step. Its methods are safe for
+// concurrent use until the function returns.
+type Step struct {
+	turn    *turn
+	key     string
+	attempt int
+
+	mu       sync.Mutex
+	stopped  bool
+	events   []wire.NewEvent
+	refs     map[string]string
+	err      error // the first event that couldn't be encoded
+	text     []byte
+	stopText context.CancelFunc
+	textDone chan struct{}
+
+	// sending is held while text is on its way, and guards the two below.
+	sending sync.Mutex
+	piece   string // taken from text, and not known to be stored
+	offset  int64  // where piece starts
+}
+
+// Attempt is 1 the first time the step runs, and higher on a rerun.
+func (s *Step) Attempt() int { return s.attempt }
+
+// IdempotencyKey is unique to the step and the same on every rerun. Send it with
+// a request that must not take effect twice.
+func (s *Step) IdempotencyKey() string { return string(s.turn.info.ID) + "/" + s.key }
+
+// Emit adds an event to the thread's log. It is stored together with the step's
+// result, or not at all. id is the runtime's own id for the event and may be
+// empty. If data can't be encoded as JSON, the step fails.
+func (s *Step) Emit(typ, id string, data any) {
+	raw, err := json.Marshal(data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	if err != nil {
+		if s.err == nil {
+			s.err = fmt.Errorf("encoding event %q: %w", typ, err)
+		}
+		return
+	}
+	s.events = append(s.events, wire.NewEvent{Type: typ, ID: id, Data: raw})
+}
+
+// SetRef saves an opaque value that Open gets back in Thread.Refs, such as the
+// name of a sandbox. It is stored together with the step's result, or not at
+// all.
+func (s *Step) SetRef(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	if s.refs == nil {
+		s.refs = make(map[string]string)
+	}
+	s.refs[key] = value
+}
+
+// Text adds to the text the step produces. It returns at once; the text is sent
+// about once a second, so that readers can follow a step while it runs.
+func (s *Step) Text(chunk string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || chunk == "" {
+		return
+	}
+	s.text = append(s.text, chunk...)
+	if s.textDone == nil {
+		ctx, stop := context.WithCancel(s.turn.ctx)
+		s.stopText, s.textDone = stop, make(chan struct{})
+		go s.sendText(ctx, s.textDone)
+	}
+}
+
+func (s *Step) sendText(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	for wire.Sleep(ctx, flushEvery) == nil {
+		if err := s.flush(ctx, false); err != nil && ctx.Err() == nil {
+			// It is sent again next time, or before the commit.
+			s.turn.log.Warn("sending text failed", "step", s.key, "error", err)
+		}
+	}
+}
+
+// stop ends the sending of text in the background and closes the step to
+// further additions. It can be called more than once.
+func (s *Step) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	stop, done := s.stopText, s.textDone
+	s.mu.Unlock()
+	if done != nil {
+		stop()
+		<-done
+	}
+}
+
+// flush sends the text collected so far. After an error it sends the same piece
+// again, because botcore may have stored it already.
+func (s *Step) flush(ctx context.Context, all bool) error {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	for {
+		if s.piece == "" {
+			s.piece = s.takeText(all)
+		}
+		if s.piece == "" {
+			return nil
+		}
+		if err := s.turn.check(s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)); err != nil {
+			return err
+		}
+		s.offset += int64(len(s.piece))
+		s.piece = ""
+		if !all {
+			return nil
+		}
+	}
+}
+
+// takeText removes and returns the collected text. Unless all is set, it leaves
+// a character that hasn't arrived completely, because a piece has to be valid
+// text by itself.
+func (s *Step) takeText(all bool) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.text)
+	if !all {
+		for i := n - 1; i >= 0 && i > n-utf8.UTFMax; i-- {
+			if utf8.RuneStart(s.text[i]) {
+				if !utf8.FullRune(s.text[i:]) {
+					n = i
+				}
+				break
+			}
+		}
+	}
+	piece := strings.ToValidUTF8(string(s.text[:n]), "\uFFFD")
+	s.text = append(s.text[:0], s.text[n:]...)
+	return piece
+}
+
+// encode turns the step's result into JSON, and reports an event that couldn't
+// be.
+func (s *Step) encode(v any) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return nil, s.err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("encoding the result of step %q: %v", s.key, err)}
+	}
+	return raw, nil
+}

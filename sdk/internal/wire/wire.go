@@ -1,0 +1,155 @@
+// Package wire is the one place in the SDK that talks to botcore. It connects,
+// attaches the token, protocol version and lease, repeats calls where that is
+// safe, and turns generated messages and error codes into plain types.
+package wire
+
+import (
+	"context"
+	"math/rand/v2"
+	"net/http"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+)
+
+const (
+	// ProtocolVersion is the version of the schema this SDK speaks.
+	ProtocolVersion = "1"
+	// VersionHeader carries ProtocolVersion on every request.
+	VersionHeader = "Botcore-Protocol-Version"
+
+	// clientRetryFor bounds how long an app's call is repeated. Calls under a
+	// lease are bounded by the lease's length instead.
+	clientRetryFor = 5 * time.Second
+	// attemptTimeout ends one attempt of a call that may be repeated, so that
+	// a dead connection doesn't use up all the time there is.
+	attemptTimeout = 10 * time.Second
+	minBackoff     = 50 * time.Millisecond
+	maxBackoff     = time.Second
+)
+
+// Options say which botcore to talk to, and as whom.
+type Options struct {
+	URL, Token string
+	// HTTPClient is optional. It must not have a Timeout if Work is used,
+	// because that would also end the stream.
+	HTTPClient *http.Client
+}
+
+// Conn makes calls to one botcore. It is safe for concurrent use.
+type Conn struct {
+	runtime botcorev1connect.RuntimeServiceClient
+	client  botcorev1connect.ClientServiceClient
+}
+
+// New returns a Conn. It doesn't connect until the first call.
+func New(o Options) *Conn {
+	hc := o.HTTPClient
+	if hc == nil {
+		hc = defaultHTTPClient()
+	}
+	auth := connect.WithInterceptors(headers{token: o.Token})
+	return &Conn{
+		runtime: botcorev1connect.NewRuntimeServiceClient(hc, o.URL, auth),
+		client:  botcorev1connect.NewClientServiceClient(hc, o.URL, auth),
+	}
+}
+
+func defaultHTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{}
+	}
+	t := base.Clone()
+	// A runner makes many small calls at once, all to the same host.
+	t.MaxIdleConnsPerHost = 64
+	return &http.Client{Transport: t}
+}
+
+// headers puts the token and the protocol version on every request.
+type headers struct{ token string }
+
+func (h headers) set(to http.Header) {
+	to.Set("Authorization", "Bearer "+h.token)
+	to.Set(VersionHeader, ProtocolVersion)
+}
+
+func (h headers) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		h.set(req.Header())
+		return next(ctx, req)
+	}
+}
+
+func (h headers) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		h.set(conn.RequestHeader())
+		return conn
+	}
+}
+
+func (h headers) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
+}
+
+// unary is the shape of every generated unary call.
+type unary[Req, Res any] func(context.Context, *connect.Request[Req]) (*connect.Response[Res], error)
+
+// once makes a call that isn't safe to repeat.
+func once[Req, Res any](ctx context.Context, call unary[Req, Res], req *Req) (*Res, error) {
+	res, err := call(ctx, connect.NewRequest(req))
+	if err != nil {
+		return nil, fromConnect(ctx, err)
+	}
+	return res.Msg, nil
+}
+
+// repeat makes a call that is safe to repeat. It tries again after transport
+// errors, for about as long as limit, and gives up early when ctx ends.
+func repeat[Req, Res any](ctx context.Context, limit time.Duration, call unary[Req, Res], req *Req) (*Res, error) {
+	deadline := time.Now().Add(limit)
+	for try := 0; ; try++ {
+		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(limit/2, minBackoff)))
+		res, err := call(attempt, connect.NewRequest(req))
+		cancel()
+		if err == nil {
+			return res.Msg, nil
+		}
+		// Judged by the caller's ctx: the end of one attempt is a reason to
+		// try again, and the end of ctx isn't.
+		err = fromConnect(ctx, err)
+		wait := Backoff(try, minBackoff, maxBackoff)
+		if !IsTransport(err) || time.Now().Add(wait).After(deadline) {
+			return nil, err
+		}
+		if err := Sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// Backoff returns how long to wait after failed attempt number try, counted
+// from 0. It doubles from lowest up to highest, and is spread at random so that
+// many callers don't come back at the same moment.
+func Backoff(try int, lowest, highest time.Duration) time.Duration {
+	d := highest
+	if try < 16 {
+		d = min(lowest<<try, highest)
+	}
+	return d/2 + rand.N(d/2+1)
+}
+
+// Sleep waits for d. If ctx ends first, it returns the cause.
+func Sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}

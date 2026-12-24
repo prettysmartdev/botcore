@@ -1,0 +1,360 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
+)
+
+// historyPage is how many events History asks for at a time. 0 leaves it to
+// botcore.
+const historyPage = 0
+
+// errTurnOver ends the context of a turn that has returned.
+var errTurnOver = errors.New("the turn is over")
+
+// turn implements Turn. Every call it makes carries the thread's lease.
+type turn struct {
+	conn *wire.Conn
+	hold *hold
+	info wire.TurnInfo
+	log  *slog.Logger
+	// ctx ends when the turn has to stop. Its cause says why.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+
+	mu        sync.Mutex
+	onceBegun map[string]bool
+	result    any
+	hasResult bool
+}
+
+func newTurn(conn *wire.Conn, h *hold, info wire.TurnInfo) *turn {
+	t := &turn{conn: conn, hold: h, info: info, log: h.log.With("turn", info.ID), onceBegun: make(map[string]bool)}
+	t.ctx, t.cancel = context.WithCancelCause(h.work)
+	h.setTurn(info.ID, t.cancel)
+	return t
+}
+
+// conclude decides how to end a turn whose RunTurn returned err. It returns nil
+// if botcore should hear nothing.
+func (t *turn) conclude(err error) *wire.End {
+	stopped := t.ctx.Err() != nil
+	cause := context.Cause(t.ctx)
+	// Whatever the turn left running has to stop too.
+	defer t.cancel(errTurnOver)
+
+	end := &wire.End{Turn: t.info.ID}
+	switch {
+	case errors.Is(cause, core.ErrParked), errors.Is(err, core.ErrParked):
+		t.log.Debug("turn parked")
+		return nil
+	case t.hold.owned.Err() != nil, errors.Is(err, core.ErrLeaseLost):
+		t.log.Warn("lease lost, dropping the turn")
+		return nil
+	case err == nil:
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		end.Status = wire.TurnDone
+		if t.hasResult {
+			end.Result, err = json.Marshal(t.result)
+		}
+		if err != nil {
+			end.Status, end.Result, end.Error = wire.TurnFailed, nil, "encoding the turn's result: "+err.Error()
+		}
+	case errors.Is(cause, core.ErrCancelled):
+		end.Status = wire.TurnCancelled
+	case stopped:
+		t.log.Info("runner is stopping, leaving the turn to another one")
+		return nil
+	default:
+		t.log.Warn("turn failed", "error", err)
+		end.Status, end.Error = wire.TurnFailed, err.Error()
+	}
+	return end
+}
+
+func (t *turn) ID() core.TurnID { return t.info.ID }
+
+func (t *turn) Input() []core.Message { return append([]core.Message(nil), t.info.Input...) }
+
+func (t *turn) SetResult(v any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.result, t.hasResult = v, true
+}
+
+func (t *turn) History(ctx context.Context, after int64) iter.Seq2[core.Event, error] {
+	return func(yield func(core.Event, error) bool) {
+		ctx, done := t.bind(ctx)
+		defer done()
+		for after := after; ; {
+			events, last, err := t.conn.ListEvents(ctx, t.hold.lease.Thread, after, historyPage)
+			if err != nil {
+				yield(core.Event{}, err)
+				return
+			}
+			for _, e := range events {
+				if !yield(e, nil) {
+					return
+				}
+				after = e.Seq
+			}
+			if len(events) == 0 || after >= last {
+				return
+			}
+		}
+	}
+}
+
+// bind returns a context that ends with ctx, or when the turn has to stop. ctx
+// is usually the turn's own, but it doesn't have to be.
+func (t *turn) bind(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	undo := context.AfterFunc(t.ctx, func() { cancel(context.Cause(t.ctx)) })
+	if t.ctx.Err() != nil {
+		// AfterFunc runs on its own goroutine, which may be too late.
+		cancel(context.Cause(t.ctx))
+	}
+	return ctx, func() {
+		undo()
+		cancel(nil)
+	}
+}
+
+// check passes on the error of a call and acts on those that end the turn.
+func (t *turn) check(err error) error {
+	switch {
+	case errors.Is(err, core.ErrLeaseLost):
+		t.hold.lose(core.ErrLeaseLost)
+	case errors.Is(err, core.ErrParked):
+		t.hold.park()
+	}
+	return err
+}
+
+func (t *turn) begin(ctx context.Context, b wire.Begin) (wire.Outcome, error) {
+	if ctx.Err() != nil {
+		return wire.Outcome{}, context.Cause(ctx)
+	}
+	b.Turn = t.info.ID
+	o, err := t.hold.calls.BeginStep(ctx, b)
+	return o, t.check(err)
+}
+
+// settle turns an outcome that needs no work by the runner into a result.
+func (t *turn) settle(key string, o wire.Outcome) (json.RawMessage, error) {
+	switch o.Decision {
+	case wire.Done:
+		if o.Result.Failed {
+			return nil, &StepError{Key: key, Message: o.Result.Error}
+		}
+		return o.Result.Value, nil
+	case wire.Unknown:
+		return nil, outcomeUnknown(key)
+	case wire.Parked:
+		return nil, t.check(core.ErrParked)
+	default:
+		return nil, &core.Error{
+			Code:    core.CodeInternal,
+			Message: fmt.Sprintf("botcore gave an answer for step %q that this SDK can't handle", key),
+			Fix:     "update the SDK",
+		}
+	}
+}
+
+func outcomeUnknown(key string) error {
+	return &core.Error{
+		Code:    core.CodeOutcomeUnknown,
+		Message: fmt.Sprintf("step %q began earlier and never reported back, so its outcome is unknown", key),
+	}
+}
+
+// await begins a step whose work botcore does, and asks again for as long as
+// botcore says to wait.
+func (t *turn) await(ctx context.Context, b wire.Begin) (json.RawMessage, error) {
+	ctx, done := t.bind(ctx)
+	defer done()
+	for {
+		o, err := t.begin(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+		if o.Decision != wire.Wait {
+			return t.settle(b.Key, o)
+		}
+		wait := o.RetryAfter
+		if wait <= 0 {
+			wait = time.Second
+		}
+		if err := wire.Sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (t *turn) Ask(ctx context.Context, key string, q Question) (Answer, error) {
+	question, err := json.Marshal(q)
+	if err != nil {
+		return Answer{}, fmt.Errorf("encoding question %q: %w", key, err)
+	}
+	data, err := t.await(ctx, wire.Begin{Key: key, Ask: question})
+	return Answer{Data: data}, err
+}
+
+func (t *turn) Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error) {
+	data, err := t.await(ctx, wire.Begin{Key: key, Spawn: &wire.Spawn{
+		Runtime: c.Runtime,
+		Input:   []core.Message{{Role: "user", Text: c.Input}},
+		Refs:    c.Refs,
+	}})
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		ThreadID core.ThreadID `json:"thread_id"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return "", fmt.Errorf("reading the result of spawn %q: %w", key, err)
+	}
+	return v.ThreadID, nil
+}
+
+func (t *turn) Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	data, err := t.await(ctx, wire.Begin{Key: joinKey(ids), Join: ids})
+	if err != nil {
+		return nil, err
+	}
+	var children []struct {
+		ThreadID core.ThreadID   `json:"thread_id"`
+		Status   string          `json:"status"`
+		Result   json.RawMessage `json:"result"`
+		Error    string          `json:"error"`
+	}
+	if err := json.Unmarshal(data, &children); err != nil {
+		return nil, fmt.Errorf("reading the result of a join: %w", err)
+	}
+	out := make([]ChildResult, 0, len(children))
+	for _, c := range children {
+		r := ChildResult{Thread: c.ThreadID, Result: c.Result}
+		switch c.Status {
+		case "done":
+		case "cancelled":
+			r.Err = fmt.Errorf("child thread %s: %w", c.ThreadID, core.ErrCancelled)
+		default:
+			r.Err = fmt.Errorf("child thread %s %s: %s", c.ThreadID, c.Status, c.Error)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// joinKey gives the same threads in the same order the same key on every run.
+func joinKey(ids []core.ThreadID) string {
+	var b strings.Builder
+	for _, id := range ids {
+		b.WriteString(string(id))
+		b.WriteByte('\n')
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return "join/" + hex.EncodeToString(sum[:8])
+}
+
+func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error) {
+	ctx, done := t.bind(ctx)
+	defer done()
+	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e)})
+	if err != nil {
+		return nil, err
+	}
+	if o.Decision != wire.Run {
+		return t.settle(key, o)
+	}
+	if e == Once && !t.beginOnce(key) {
+		return nil, outcomeUnknown(key)
+	}
+
+	s := &Step{turn: t, key: key, attempt: o.Attempt}
+	defer s.stop() // also when fn panics
+	v, err := fn(ctx, s)
+	s.stop()
+	var value json.RawMessage
+	if err == nil {
+		value, err = s.encode(v)
+	}
+	if err != nil {
+		return nil, t.stepFailed(s, e, err)
+	}
+
+	// From here on the work is done, so it is stored even if the turn was
+	// cancelled or the runner began to stop meanwhile.
+	flushed := s.flush(t.hold.owned, true)
+	if flushed != nil && (e != Once || errors.Is(flushed, core.ErrLeaseLost)) {
+		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
+	}
+	if err := t.commit(s, wire.Result{Value: value}); err != nil {
+		return nil, fmt.Errorf("storing the result of step %q: %w", key, err)
+	}
+	if flushed != nil {
+		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
+	}
+	return value, nil
+}
+
+// beginOnce reports whether this run may start the work of a Once step. botcore
+// allows a repeated BeginStep under the same lease, because it can't tell a
+// lost answer from a second call. Here the difference is known.
+func (t *turn) beginOnce(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.onceBegun[key] {
+		return false
+	}
+	t.onceBegun[key] = true
+	return true
+}
+
+func (t *turn) stepFailed(s *Step, e Effect, err error) error {
+	if t.ctx.Err() != nil {
+		// The work was probably cut short. Whether it took effect isn't known,
+		// so nothing is stored that says it failed.
+		if errors.Is(err, context.Canceled) {
+			return context.Cause(t.ctx)
+		}
+		return err
+	}
+	if e != Once {
+		return err
+	}
+	if ferr := s.flush(t.hold.owned, true); ferr != nil {
+		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
+	}
+	if cerr := t.commit(s, wire.Result{Failed: true, Error: err.Error()}); cerr != nil {
+		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
+	}
+	return &StepError{Key: s.key, Message: err.Error()}
+}
+
+// commit stores a finished step. The events and refs of a failed one are left
+// out: they describe work that did not come to its end.
+func (t *turn) commit(s *Step, r wire.Result) error {
+	c := wire.Commit{Turn: t.info.ID, Key: s.key, Result: r}
+	if !r.Failed {
+		c.Events, c.Refs = s.events, s.refs
+	}
+	return t.check(t.hold.calls.CommitStep(t.hold.owned, c))
+}
