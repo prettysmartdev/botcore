@@ -410,12 +410,15 @@ type Fenced interface {
 	// report to the parent with a new turn. It needs FencedTree.
 	CancelChildren(ctx context.Context, turn string) error
 	// NotifyParent, on a child, tells the parent that the child's turn has
-	// ended. If the parent's turn that spawned the child can park, it
-	// stores a "child finished" signal and makes the parent ready. If not,
-	// it queues a turn on the parent with the child's result as input and
-	// the key "child/" and the child's id. That happens only for the turn
-	// the spawn gave the child, and not if the child was cancelled along
-	// with its parent's turn or tree. On a root it does nothing.
+	// ended. A parked turn of the parent gets that as a reason to go on and
+	// makes the parent ready, whatever turn spawned the child, because it may
+	// join a child that an earlier one spawned. If the parent's turn that
+	// spawned the child can park, it also stores a "child finished" signal and
+	// makes the parent ready. If not, it queues a turn on the parent with the
+	// child's result as input and the key "child/" and the child's id. That
+	// turn is queued only for the turn the spawn gave the child, and not if
+	// the child was cancelled along with its parent's turn or tree. On a root
+	// it does nothing.
 	NotifyParent(ctx context.Context, turn string) error
 
 	// Settled clears the thread's mark for settling, unless a turn that has not ended is still

@@ -130,6 +130,21 @@ func (t *txn) parentOf(ctx context.Context, child string) (parent, error) {
 	return p, err
 }
 
+// resumeParent is for the end or the delete of a child. The parent's parked
+// turn may join it whatever turn spawned it, and even if the child is orphaned.
+func (t *txn) resumeParent(ctx context.Context, p parent) error {
+	if !p.canPark {
+		// The child reports with a turn of its own, so only a parked turn needs
+		// this.
+		var parked bool
+		if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`,
+			p.thread); err != nil || !parked {
+			return err
+		}
+	}
+	return t.resume(ctx, p.thread)
+}
+
 // reportChild queues a turn that brings a child's result to its parent.
 func (t *txn) reportChild(ctx context.Context, parent string, r model.ChildResult) error {
 	submitKey := model.ChildKeyPrefix + r.ThreadID
@@ -155,6 +170,9 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
+	if err := f.resumeParent(ctx, p); err != nil {
+		return err
+	}
 	if !p.canPark {
 		// The spawn gave the child its first turn. Others are not its result.
 		if ended.N != 1 || p.orphaned {
@@ -162,9 +180,6 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 		}
 		return f.reportChild(ctx, p.thread, model.ChildResult{
 			ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
-	}
-	if err := f.resume(ctx, p.thread); err != nil {
-		return err
 	}
 	_, err = f.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
 		SELECT parent_id, parent_turn_id, 'child_done', spawn_key, json_object('thread_id', id, 'turn_id', $2), :now

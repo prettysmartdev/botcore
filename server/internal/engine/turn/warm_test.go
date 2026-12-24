@@ -595,3 +595,47 @@ func TestChildrenOfAStoppedTurn(t *testing.T) {
 		})
 	}
 }
+
+// A turn can join a child that an earlier turn spawned on a runtime that can't
+// park. The end or the delete of that child wakes it, also if the earlier turn
+// failed, which cancelled the child.
+func TestJoinOfAnOlderChild(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status model.TurnStatus // of the turn that spawned it
+		remove bool
+	}{
+		{"end", model.TurnDone, false},
+		{"delete", model.TurnDone, true},
+		{"end after a cancel", model.TurnFailed, false},
+		{"delete after a cancel", model.TurnFailed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			l, first := r.running(bare)
+			c := r.spawn(l, first, "c")
+			r.end(l, first, tc.status)
+			r.release(l, nil)
+			second := r.submit(l.Thread)
+			l = r.claim(l.Thread, "r2")
+			able := &turn.Runtime{Version: "v2", Caps: full.Caps}
+			r.run(l, able, second)
+			join := turn.Spec{Join: &turn.Join{Threads: []string{c}}}
+			r.equal(r.begin(l, second, "j", join).Parked, true)
+			r.free(l.Thread, false)
+			if tc.remove {
+				r.ok(r.st.Delete(r.ctx, c, false))
+			} else {
+				cl := r.claim(c, "r3")
+				if a := r.advance(cl, full); a != nil { // a cancelled one has ended
+					r.end(cl, a.Turn.ID, model.TurnDone)
+				}
+			}
+			l = r.claim(l.Thread, "r2")
+			r.run(l, able, second)
+			if out := r.begin(l, second, "j", join); out.Done == nil {
+				r.Fatalf("the join is %+v; want it done", out)
+			}
+		})
+	}
+}

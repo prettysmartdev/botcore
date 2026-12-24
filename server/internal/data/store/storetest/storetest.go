@@ -105,6 +105,8 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"Resume", testResume},
+		{"ParkedTurnWakes", testParkedTurnWakes},
+		{"ParkedTurnWakesInATree", testParkedTurnWakesInATree},
 		{"Settled", testSettled},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},

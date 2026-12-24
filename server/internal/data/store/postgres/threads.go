@@ -323,10 +323,10 @@ func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 	if parent.thread == "" {
 		return nil
 	}
-	if parent.canPark {
-		return t.resume(ctx, parent.thread)
+	if err := t.resumeParent(ctx, parent); err != nil {
+		return err
 	}
-	if !unfinished || parent.orphaned {
+	if parent.canPark || !unfinished || parent.orphaned {
 		return nil
 	}
 	return reportChild(ctx, t, parent.thread, deletedChild(top))

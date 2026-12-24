@@ -3,6 +3,7 @@ package storetest
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -825,4 +826,147 @@ func testSettled(t *suite) {
 	cancel(queued)
 	cancel(turn)
 	settled(true)
+}
+
+// Everything that a parked turn has to wake for makes its thread ready by
+// itself and gives the turn its reason. No wake is used here, only what is
+// stored, so all of it also holds after a restart of every instance.
+func testParkedTurnWakes(t *suite) {
+	// parked is a thread with a parked turn and a child, which that turn or an
+	// earlier one spawned. An earlier one failed or ended before.
+	type parked struct{ thread, turn, child string }
+	end := func(status model.TurnStatus) func(parked) {
+		return func(p parked) { t.endChild(p.child, status, "", "") }
+	}
+	remove := func(tree bool) func(parked) {
+		return func(p parked) { t.ok(t.s.Delete(t.ctx, p.child, tree)) }
+	}
+	cancel := func(target func(parked) store.CancelTarget) func(parked) {
+		return func(p parked) {
+			_, err := t.s.Cancel(t.ctx, target(p))
+			t.ok(err)
+		}
+	}
+	reasons := []struct {
+		name   string
+		cancel bool // the turn goes on only to end
+		do     func(parked)
+	}{
+		{"answer", false, func(p parked) {
+			refused, err := t.s.Answer(t.ctx, p.thread, p.turn, "q", json.RawMessage(`1`))
+			t.ok(err)
+			t.equal(refused, model.AnswerRefusal(""))
+		}},
+		{"child done", false, end(model.TurnDone)},
+		{"child failed", false, end(model.TurnFailed)},
+		{"child cancelled", false, func(p parked) {
+			_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: p.child})
+			t.ok(err)
+			end(model.TurnCancelled)(p)
+		}},
+		{"child deleted", false, remove(false)},
+		{"child's tree deleted", false, remove(true)},
+		{"turn cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Turn: p.turn} })},
+		{"thread cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Thread: p.thread} })},
+		{"tree cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Tree: p.thread} })},
+	}
+	spawners := []struct {
+		name     string
+		caps     model.Capabilities
+		same     bool // the turn that parks is the spawner
+		orphaned bool
+	}{
+		{"the same turn", full, true, false},
+		{"an earlier turn", full, false, false},
+		{"an earlier turn that can't park", bare, false, false},
+		{"an earlier turn that can't park and failed", bare, false, true},
+	}
+	park := func(caps model.Capabilities, same, orphaned bool) parked {
+		t.Helper()
+		thread := t.thread("acme")
+		turn := t.submit(thread)
+		l := t.claim(thread, "w1", long)
+		start := func(caps model.Capabilities) {
+			t.Helper()
+			t.fenced(l, func(f store.Fenced) {
+				_, err := f.StartTurn(t.ctx, turn, "v1", caps)
+				t.ok(err)
+			})
+		}
+		start(caps)
+		child := t.spawn(l, turn, "a").ID
+		if orphaned {
+			t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+		}
+		if !same {
+			t.end(l, turn, model.TurnDone)
+			turn = t.submit(thread)
+			start(full)
+		}
+		t.fenced(l, func(f store.Fenced) {
+			t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}))
+			t.ok(f.ParkTurn(t.ctx, turn))
+			t.ok(f.Release(t.ctx, false))
+		})
+		return parked{thread, turn, child}
+	}
+	for _, s := range spawners {
+		for _, r := range reasons {
+			p := park(s.caps, s.same, s.orphaned)
+			if t.isReady(p.thread, "r1") {
+				t.Fatalf("child of %s: ready before anything happened", s.name)
+			}
+			r.do(p)
+			// Twice, because whoever took it first is lost before it starts the turn.
+			for range 2 {
+				if !t.isReady(p.thread, "r1") {
+					t.Fatalf("%s, child of %s: the thread is not ready", r.name, s.name)
+				}
+				head := t.head(t.claim(p.thread, "w2", long))
+				got := []any{head.ID, head.Status, head.Resume, head.CancelRequested}
+				if want := []any{p.turn, model.TurnParked, !r.cancel, r.cancel}; !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s, child of %s: the head turn is %v; want %v", r.name, s.name, got, want)
+				}
+				t.db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, p.thread, t.db.Time(time.Now().Add(-time.Hour)))
+			}
+		}
+	}
+}
+
+// Two reasons that need more than one parked turn and its child: the end of a
+// child's later turn, and the cancel of the children of a turn that ended.
+func testParkedTurnWakesInATree(t *suite) {
+	l, turn, ids := t.bareParent("a", "b")
+	t.end(l, turn, model.TurnDone)
+	t.endChild(ids[0], model.TurnDone, "", "")
+	t.submit(ids[0])
+	t.fenced(l, func(f store.Fenced) {
+		head, err := f.HeadTurn(t.ctx) // brings the first result
+		t.ok(err)
+		_, err = f.StartTurn(t.ctx, head.ID, "v1", full)
+		t.ok(err)
+		t.ok(f.ParkTurn(t.ctx, head.ID))
+		t.ok(f.Release(t.ctx, false))
+		turn = head.ID
+	})
+	t.equal(t.isReady(l.Thread, "r1"), false)
+	t.endChild(ids[0], model.TurnDone, "", "")
+	t.equal(t.isReady(l.Thread, "r1"), true)
+	head := t.head(t.claim(l.Thread, "w1", long))
+	t.equal([]any{head.ID, head.Resume}, []any{turn, true})
+
+	l, turn = t.running("acme", "w1")
+	child := t.spawn(l, turn, "a").ID
+	cl := t.claim(child, "w2", long)
+	parked := t.head(cl).ID
+	t.start(cl, parked)
+	t.fenced(cl, func(f store.Fenced) {
+		t.ok(f.ParkTurn(t.ctx, parked))
+		t.ok(f.Release(t.ctx, false))
+	})
+	t.equal(t.isReady(child, "r1"), false)
+	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+	t.equal(t.isReady(child, "r1"), true)
+	head = t.head(t.claim(child, "w2", long))
+	t.equal([]any{head.ID, head.CancelRequested}, []any{parked, true})
 }

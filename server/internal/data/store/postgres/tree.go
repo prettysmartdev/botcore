@@ -188,6 +188,25 @@ func parentOf(ctx context.Context, t *txn, child string) (parent, error) {
 	return p, err
 }
 
+// resumeParent is for the end or the delete of a child. The parent's parked
+// turn may join it whatever turn spawned it, and even if the child is orphaned.
+// It locks the parent, so the caller must hold only deeper threads.
+func (t *txn) resumeParent(ctx context.Context, p parent) error {
+	if !p.canPark {
+		// The child reports with a turn of its own, so only a parked turn needs
+		// this. One that is about to park holds the lock, and we see it after.
+		if _, err := lockThread(ctx, t, p.thread); err != nil {
+			return err
+		}
+		var parked bool
+		if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked')`,
+			p.thread).Scan(&parked); err != nil || !parked {
+			return err
+		}
+	}
+	return t.resume(ctx, p.thread)
+}
+
 // reportChild queues a turn that brings a child's result to its parent. It
 // locks the parent, so the caller must hold only deeper threads.
 func reportChild(ctx context.Context, t *txn, parent string, r model.ChildResult) error {
@@ -218,6 +237,9 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
+	if err := f.resumeParent(ctx, p); err != nil {
+		return err
+	}
 	if !p.canPark {
 		// The spawn gave the child its first turn. Others are not its result.
 		if ended.N != 1 || p.orphaned {
@@ -225,9 +247,6 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 		}
 		return reportChild(ctx, f.txn, p.thread, model.ChildResult{
 			ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
-	}
-	if err := f.resume(ctx, p.thread); err != nil {
-		return err
 	}
 	_, err = f.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
 		SELECT parent_id, parent_turn_id, 'child_done', spawn_key,
