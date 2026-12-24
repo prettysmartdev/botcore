@@ -1,0 +1,183 @@
+{
+  "threads": [
+    {
+      "name": "early",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": "without it",
+          "steps": [
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<early/kid>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<early/kid>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": "without it",
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "early/kid",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "never",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tree",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "error": "cancelled",
+          "steps": [
+            {
+              "key": "join <unfinished>",
+              "kind": "join",
+              "state": "begun"
+            },
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<tree/kid>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<tree/kid>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "cancelled",
+            "status": "cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tree/kid",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "error": "cancelled",
+          "steps": [
+            {
+              "key": "grandchild",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<tree/kid/grandchild>"
+              }
+            },
+            {
+              "key": "join <unfinished>",
+              "kind": "join",
+              "state": "begun"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "grandchild",
+          "data": {
+            "key": "grandchild",
+            "thread_id": "<tree/kid/grandchild>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "cancelled",
+            "status": "cancelled"
+          }
+        }
+      ]
+    },
+    {
+      "name": "tree/kid/grandchild",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "never",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        }
+      ]
+    }
+  ]
+}

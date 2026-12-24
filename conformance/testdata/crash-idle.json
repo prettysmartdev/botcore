@@ -1,0 +1,96 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "box",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "attempts": 1,
+              "value": "b-1"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "restored": "restored"
+          },
+          "steps": [
+            {
+              "key": "restored",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "restored"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "b-1",
+          "seq": 1
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"idempotent\",\"key\":\"box\",\"op\":\"step\",\"refs\":{\"box\":\"b-1\"},\"value\":\"b-1\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"restored\",\"effect\":\"pure\",\"events\":[{\"data\":\"restored\",\"type\":\"worked\"}],\"key\":\"restored\",\"op\":\"step\",\"value\":\"restored\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "worked",
+          "step": "restored",
+          "data": "restored"
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "restored": "restored"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

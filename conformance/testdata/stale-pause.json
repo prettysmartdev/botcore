@@ -1,0 +1,88 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "box",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "attempts": 1,
+              "value": "old"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "box",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "attempts": 1,
+              "value": "new"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "new",
+          "seq": 3
+        },
+        "snap": {
+          "value": "b after 1",
+          "seq": 4
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"idempotent\",\"key\":\"box\",\"op\":\"step\",\"refs\":{\"box\":\"old\"},\"value\":\"old\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"idempotent\",\"key\":\"box\",\"op\":\"step\",\"refs\":{\"box\":\"new\"},\"value\":\"new\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

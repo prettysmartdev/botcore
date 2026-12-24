@@ -1,0 +1,82 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "work",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 2,
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "b-1",
+          "seq": 4
+        },
+        "snap": {
+          "value": "b after 1",
+          "seq": 5
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"deaf\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"worked\"}],\"gate\":\"late\",\"key\":\"work\",\"op\":\"step\",\"refs\":{\"box\":\"b-1\"},\"value\":1}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 2,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"deaf\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"worked\"}],\"gate\":\"late\",\"key\":\"work\",\"op\":\"step\",\"refs\":{\"box\":\"b-1\"},\"value\":1}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.retried",
+          "step": "work",
+          "data": {
+            "attempt": 2
+          }
+        },
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "work",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}
