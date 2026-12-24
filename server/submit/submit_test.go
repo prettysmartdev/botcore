@@ -295,3 +295,50 @@ func TestSQLiteDefaults(t *testing.T) {
 	a.code("a schema on SQLite", err, submit.CodeInvalid)
 	a.ok(rollback())
 }
+
+func TestGrant(t *testing.T) {
+	db := dbtest.Open(t)
+	for name, g := range map[string]submit.Grant{"no scope": {Verbs: []submit.Verb{submit.Write}}, "no verb": {Scope: []string{"acme"}}} {
+		if _, err := submit.New(submit.Options{Grant: &g}); err == nil {
+			t.Errorf("New accepted a grant with %s", name)
+		}
+	}
+	for _, tc := range []struct {
+		g    submit.Grant
+		want submit.Code
+		ok   bool
+	}{
+		{submit.Grant{Scope: []string{"acme"}, Verbs: []submit.Verb{submit.Write}}, 0, true},
+		{submit.Grant{Scope: []string{"acme"}, Verbs: []submit.Verb{"read", "decide"}}, submit.CodeDenied, false},
+		{submit.Grant{Scope: []string{"acme", "eng"}, Verbs: []submit.Verb{submit.Write}}, submit.CodeNotFound, false},
+		{submit.Grant{Scope: []string{"acm"}, Verbs: []submit.Verb{submit.Write}}, submit.CodeNotFound, false},
+	} {
+		a := newApp(t, db, submit.Options{Grant: &tc.g})
+		thread := a.thread()
+		tx, commit, _ := a.begin()
+		_, err := a.s.Submit(t.Context(), tx, hello(thread, ""))
+		a.ok(commit())
+		if tc.ok {
+			a.ok(err)
+		} else {
+			a.code(tc.g.String(), err, tc.want)
+		}
+		if n := a.turns(thread); (n == 1) != tc.ok {
+			t.Errorf("%s left %d turns", tc.g, n)
+		}
+	}
+}
+
+func TestTenantLimit(t *testing.T) {
+	a := newApp(t, dbtest.Open(t), submit.Options{MaxTenant: 1})
+	first, second := a.thread(), a.thread()
+	tx, commit, _ := a.begin()
+	_, err := a.s.Submit(t.Context(), tx, hello(first, ""))
+	a.ok(err)
+	_, err = a.s.Submit(t.Context(), tx, hello(second, ""))
+	a.code("over the tenant's limit", err, submit.CodeBusy)
+	a.ok(commit())
+	if _, err := submit.New(submit.Options{MaxTenant: -1}); err == nil {
+		t.Error("New accepted a negative limit")
+	}
+}

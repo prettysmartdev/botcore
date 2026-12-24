@@ -15,15 +15,18 @@ import (
 
 // Config is the resolved configuration of one botcore instance.
 type Config struct {
-	DatabaseURL   string
-	Listen        string
+	DatabaseURL string
+	Listen      string
+	// Token is an admin token besides those in the database. Empty means none.
 	Token         string
 	LeaseTTL      time.Duration
 	SweepInterval time.Duration
 	Workers       int
 	MaxAttempts   int
 	MaxQueued     int
-	Tree          model.TreeLimits
+	// MaxTenantTurns is how many unfinished turns one tenant may have.
+	MaxTenantTurns int
+	Tree           model.TreeLimits
 	// AskHoldLimit is how long a question may hold a runtime that can't
 	// park.
 	AskHoldLimit time.Duration
@@ -33,9 +36,12 @@ type Config struct {
 	OutboxRedelivery time.Duration
 }
 
-// DefaultMaxQueued is the default of MaxQueued. A program that submits in its
-// own transaction uses it without the other settings.
-const DefaultMaxQueued = 100
+// The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
+// own transaction uses them without the other settings.
+const (
+	DefaultMaxQueued      = 100
+	DefaultMaxTenantTurns = 10000
+)
 
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
@@ -58,7 +64,7 @@ func Settings() []Setting {
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
 		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true,
-			Help: "the service token every call must carry",
+			Help: "an admin token besides those of \"botcore token\"",
 			set:  func(c *Config, v string) error { c.Token = v; return nil }},
 		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",
 			Help: "how long a runner's lease lasts without a heartbeat",
@@ -75,6 +81,9 @@ func Settings() []Setting {
 		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: strconv.Itoa(DefaultMaxQueued),
 			Help: "how many unfinished turns one thread may hold",
 			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
+		{Name: "max-tenant-turns", Env: "BOTCORE_MAX_TENANT_TURNS", Default: strconv.Itoa(DefaultMaxTenantTurns),
+			Help: "how many unfinished turns one tenant may have before a submit is refused",
+			set:  positive(func(c *Config) *int { return &c.MaxTenantTurns })},
 		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),
 			Help: "levels in a tree of threads, the root included",
 			set:  positive(func(c *Config) *int { return &c.Tree.Depth })},

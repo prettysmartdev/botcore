@@ -113,7 +113,7 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 }
 
 func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1.WorkRequest], stream *connect.ServerStream[botcorev1.WorkResponse]) error {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, unsen
 }
 
 func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botc
 }
 
 func (s *runtimeServer) CommitStep(ctx context.Context, req *connect.Request[botcorev1.CommitStepRequest]) (*connect.Response[botcorev1.CommitStepResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func jobsIn(in []*botcorev1.OutboxJob) []model.OutboxJob {
 }
 
 func (s *runtimeServer) StreamText(ctx context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (s *runtimeServer) StreamText(ctx context.Context, req *connect.Request[bot
 }
 
 func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcorev1.EndTurnRequest]) (*connect.Response[botcorev1.EndTurnResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +292,7 @@ func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcor
 }
 
 func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botco
 }
 
 func (s *runtimeServer) DeletionDone(ctx context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +316,7 @@ func (s *runtimeServer) DeletionDone(ctx context.Context, req *connect.Request[b
 }
 
 func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botcorev1.HeartbeatRequest]) (*connect.Response[botcorev1.HeartbeatResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +337,7 @@ func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botc
 }
 
 func (s *runtimeServer) SaveRefs(ctx context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}

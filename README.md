@@ -55,6 +55,8 @@ bin/botcore migrate
 bin/botcore serve
 ```
 
+`BOTCORE_TOKEN` is an admin token for trying it out. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
+
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).

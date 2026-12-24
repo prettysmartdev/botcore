@@ -43,7 +43,10 @@ type AppOptions struct {
 	Queue driver.Queue
 	// Bridges connect the job queues of apps.
 	Bridges []BridgeOptions
-	Logger  *slog.Logger
+	// TokenTTL is how long what was read about a token is used. 0 means the
+	// default.
+	TokenTTL time.Duration
+	Logger   *slog.Logger
 }
 
 // NewApp checks the configuration and connects the parts on a store.
@@ -51,11 +54,12 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	access, err := NewAccess(cfg.Token)
-	if err != nil {
-		return nil, err
+	access := NewAccess(st, cfg.Token, o.Logger)
+	if o.TokenTTL > 0 {
+		access.ttl = o.TokenTTL
 	}
-	if err := checkBridges(o.Bridges); err != nil {
+	ids, err := identities(o.Bridges)
+	if err != nil {
 		return nil, err
 	}
 	eng, err := engine.New(st, engine.Options{
@@ -67,25 +71,18 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, Logger: o.Logger})
+	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	in := &bridges{cmds: cmds, all: o.Bridges, retry: cfg.SweepInterval, log: o.Logger}
+	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
 	return &App{Commands: cmds, Access: access, eng: eng, bridges: in}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
 // refuses a schema version it doesn't know. The caller closes the App.
 func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
-	if err := checkDatabase(cfg); err != nil {
-		return nil, err
-	}
-	db, err := database.Open(ctx, cfg.DatabaseURL)
-	var version *schema.VersionError
-	if errors.As(err, &version) {
-		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
-	}
+	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +93,18 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 	}
 	app.db = db
 	return app, nil
+}
+
+func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
+	if err := checkDatabase(cfg); err != nil {
+		return nil, err
+	}
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	var version *schema.VersionError
+	if errors.As(err, &version) {
+		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
+	}
+	return db, err
 }
 
 // Close closes the database that OpenApp opened. No operation may be

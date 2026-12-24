@@ -7,12 +7,13 @@ package command
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -20,46 +21,13 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// Identity is a caller that Access has let in. In this version there is
-// one shared service token, which may do everything; scopes and grants
-// narrow it later, and every operation already takes the identity they
-// will check.
-type Identity struct {
-	ok bool
-}
-
-// Access turns a token into an Identity.
-type Access struct {
-	tokenHash [sha256.Size]byte
-}
-
-// NewAccess takes the one service token. It keeps only a hash.
-func NewAccess(token string) (*Access, error) {
-	if token == "" {
-		return nil, fmt.Errorf("a service token is required: set BOTCORE_TOKEN")
-	}
-	return &Access{tokenHash: sha256.Sum256([]byte(token))}, nil
-}
-
-// Identify checks a token and a protocol version. An empty version means
-// the current one. The rule is to accept the previous version too, but
-// version 1 can't be served: its EndTurn gave the thread up, and a runner
-// that counts on that would hold every thread it ever ran until the lease
-// runs out.
-func (a *Access) Identify(token, version string) (Identity, *Error) {
-	if version != "" && version != ProtocolVersion {
-		return Identity{}, UnsupportedVersion(version)
-	}
-	h := sha256.Sum256([]byte(token))
-	if token == "" || subtle.ConstantTimeCompare(h[:], a.tokenHash[:]) != 1 {
-		return Identity{}, Denied("the service token is missing or wrong")
-	}
-	return Identity{ok: true}, nil
-}
-
 // Options are the command layer's limits and defaults.
 type Options struct {
+	// MaxQueued is the limit on a thread's unfinished turns.
 	MaxQueued int
+	// MaxTenant is the limit on a tenant's unfinished turns. 0 means the
+	// default of the setting max-tenant-turns.
+	MaxTenant int
 	// PageSize is how many events a page holds when the caller names no
 	// limit, and the most it may ask for.
 	PageSize int
@@ -79,6 +47,12 @@ func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.MaxQueued < 1 {
 		return nil, fmt.Errorf("command: the queue limit must be at least 1")
 	}
+	if o.MaxTenant < 0 {
+		return nil, fmt.Errorf("command: the limit on a tenant's turns must be at least 1")
+	}
+	if o.MaxTenant == 0 {
+		o.MaxTenant = config.DefaultMaxTenantTurns
+	}
 	if o.PageSize < 1 {
 		o.PageSize = 500
 	}
@@ -88,11 +62,29 @@ func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	return &Commands{st: st, eng: eng, o: o, log: o.Logger}, nil
 }
 
-func (c *Commands) check(id Identity) *Error {
-	if !id.ok {
-		return Denied("the call carries no identity")
+// reach refuses a thread, or the thread of a turn, that is outside of what the
+// caller may use the verb on. That is "not found" with the same words as for
+// one that isn't there, so nobody learns which ids other tenants have. The
+// caller has the verb.
+//
+// A thread's scope and runtime never change and its id is never used again, so
+// what is checked here still holds when the operation runs.
+func (c *Commands) reach(ctx context.Context, id Identity, op string, v Verb, thread, turn string) *Error {
+	if id.kind == model.TokenAdmin {
+		return nil // the operation itself says if there is none
 	}
-	return nil
+	p, err := c.st.Locate(ctx, thread, turn)
+	if err != nil {
+		return c.fail(ctx, op, err)
+	}
+	if id.Allows(v, p.Scope) || id.kind == model.TokenRunner && id.serves.Allows(p.Runtime, p.Scope.Tenant()) {
+		return nil
+	}
+	what, name := "thread", thread
+	if thread == "" {
+		what, name = "turn", turn
+	}
+	return c.fail(ctx, op, fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, name))
 }
 
 func (c *Commands) fail(ctx context.Context, op string, err error) *Error {
@@ -107,12 +99,16 @@ func invalid(format string, args ...any) *Error {
 
 // CreateThread stores a new root thread for a runtime or a bot.
 func (c *Commands) CreateThread(ctx context.Context, id Identity, scope []string, labels map[string]string, runtime, bot string) (string, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbWrite); e != nil {
 		return "", e
 	}
 	sc, err := model.NewScope(scope)
 	if err != nil {
 		return "", c.fail(ctx, "create thread", err)
+	}
+	if !id.Allows(model.VerbWrite, sc) {
+		return "", &Error{Code: CodeDenied, Message: fmt.Sprintf("the scope %q is outside of the grant, which is for %q", sc, id.grant.Scope),
+			Fix: "create the thread in the grant's scope or below it"}
 	}
 	if (runtime == "") == (bot == "") {
 		return "", invalid("a thread needs a runtime or a bot, and not both")
@@ -124,10 +120,11 @@ func (c *Commands) CreateThread(ctx context.Context, id Identity, scope []string
 	return th.ID, nil
 }
 
-// PutBot stores a new version of a bot. If the newest version is the same,
-// it stores nothing and returns that one and false.
+// PutBot stores a new version of a bot. A bot belongs to no tenant, so only an
+// administrator can. If the newest version is the same, it stores nothing and
+// returns that one and false.
 func (c *Commands) PutBot(ctx context.Context, id Identity, name, runtime string, refs map[string]string) (model.Bot, bool, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.admin("putting a bot"); e != nil {
 		return model.Bot{}, false, e
 	}
 	if name == "" || runtime == "" {
@@ -137,21 +134,25 @@ func (c *Commands) PutBot(ctx context.Context, id Identity, name, runtime string
 	return b, created, c.fail(ctx, "put bot", err)
 }
 
-// GetBot reads a version of a bot. 0 is the newest.
+// GetBot reads a version of a bot. 0 is the newest. Refs are for runners and
+// administrators, so for anyone else they are left out.
 func (c *Commands) GetBot(ctx context.Context, id Identity, name string, version int) (model.Bot, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbRead); e != nil {
 		return model.Bot{}, e
 	}
 	if name == "" || version < 0 {
 		return model.Bot{}, invalid("reading a bot needs its name and a version, or 0 for the newest")
 	}
 	b, err := c.st.GetBot(ctx, name, version)
+	if id.kind != model.TokenAdmin {
+		b.Refs = nil
+	}
 	return b, c.fail(ctx, "get bot", err)
 }
 
 // Answer stores the answer to a question. Only the first answer stands.
 func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key string, answer json.RawMessage) (bool, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbDecide); e != nil {
 		return false, e
 	}
 	if thread == "" || turnID == "" || key == "" {
@@ -159,6 +160,9 @@ func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key 
 	}
 	if !json.Valid(answer) {
 		return false, invalid("the answer is not JSON")
+	}
+	if e := c.reach(ctx, id, "answer", model.VerbDecide, thread, ""); e != nil {
+		return false, e
 	}
 	ok, err := c.st.Answer(ctx, thread, turnID, key, answer)
 	if err != nil {
@@ -169,7 +173,7 @@ func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key 
 
 // Cancel stops a turn, a thread's turns or a tree's turns. Logs are kept.
 func (c *Commands) Cancel(ctx context.Context, id Identity, target store.CancelTarget) *Error {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbWrite); e != nil {
 		return e
 	}
 	set := 0
@@ -181,23 +185,29 @@ func (c *Commands) Cancel(ctx context.Context, id Identity, target store.CancelT
 	if set != 1 {
 		return invalid("cancel names one turn, one thread or one tree")
 	}
+	if e := c.reach(ctx, id, "cancel", model.VerbWrite, target.Thread+target.Tree, target.Turn); e != nil {
+		return e
+	}
 	return c.fail(ctx, "cancel", c.eng.Cancel(ctx, target))
 }
 
 // Delete removes a thread, or with tree, the thread and all below it.
 func (c *Commands) Delete(ctx context.Context, id Identity, thread string, tree bool) *Error {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbWrite); e != nil {
 		return e
 	}
 	if thread == "" {
 		return invalid("delete needs a thread")
+	}
+	if e := c.reach(ctx, id, "delete", model.VerbWrite, thread, ""); e != nil {
+		return e
 	}
 	return c.fail(ctx, "delete", c.eng.Delete(ctx, thread, tree))
 }
 
 // ListEvents reads a page of a thread's log, and where the log ends.
 func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, after int64, limit int) ([]model.Event, int64, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbRead); e != nil && id.kind != model.TokenRunner {
 		return nil, 0, e
 	}
 	if thread == "" {
@@ -208,6 +218,9 @@ func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, a
 	}
 	if limit == 0 || limit > c.o.PageSize {
 		limit = c.o.PageSize
+	}
+	if e := c.reach(ctx, id, "list events", model.VerbRead, thread, ""); e != nil {
+		return nil, 0, e
 	}
 	evs, last, err := c.st.Events(ctx, thread, after, limit)
 	if err != nil {
@@ -225,10 +238,11 @@ type RunnerHello struct {
 	MaxTurns int
 }
 
-// Work registers a connected runner until ctx ends. Turns, cancels, wakes
-// and deletions go to conn.
+// Work registers a connected runner until ctx ends or its token is revoked.
+// Turns, cancels, wakes and deletions go to conn. A runner token gets only
+// those of the tenants it names, and may offer only the runtimes it names.
 func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn dispatch.RunnerConn) *Error {
-	if e := c.check(id); e != nil {
+	if e := id.runs(); e != nil {
 		return e
 	}
 	if h.RunnerID == "" || len(h.RunnerID) > 200 {
@@ -244,16 +258,27 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 		if e := checkCaps(fmt.Sprintf("runtime %q", name), rt.Caps); e != nil {
 			return e
 		}
+		if id.kind == model.TokenRunner && !slices.Contains(id.serves.Runtimes, name) {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("the runner token doesn't name the runtime %q", name),
+				Fix: "offer only runtimes that the token names, or create a token that names this one"}
+		}
 	}
 	if h.MaxTurns < 1 {
 		return invalid("max_turns must be at least 1")
 	}
-	ctx, drop := context.WithCancel(ctx)
+	var tenants []string
+	if id.kind == model.TokenRunner {
+		tenants = id.serves.Tenants
+	}
+	ctx, drop := id.Watch(ctx)
 	defer drop()
-	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: h.RunnerID, Runtimes: h.Runtimes, MaxTurns: h.MaxTurns, Conn: conn, Drop: drop})
+	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
+		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Drop: drop})
 	defer remove()
 	<-ctx.Done()
-	return nil
+	var why *Error
+	errors.As(context.Cause(ctx), &why) // the token was revoked, or nothing is wrong
+	return why
 }
 
 func checkCaps(who string, caps model.Capabilities) *Error {
@@ -263,20 +288,10 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 	return nil
 }
 
-func checkLease(l model.Lease) *Error {
-	if l.Thread == "" || l.Owner == "" || l.Epoch < 1 {
-		return invalid("the call carries no lease")
-	}
-	return nil
-}
-
 // BeginStep records the intent to run a step, or returns its stored
 // outcome.
 func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, *Error) {
-	if e := c.check(id); e != nil {
-		return turn.Outcome{}, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return turn.Outcome{}, e
 	}
 	out, err := c.eng.Turns.Begin(ctx, l, turnID, key, spec)
@@ -302,10 +317,7 @@ type StepCommit struct {
 // CommitStep stores a step's outcome, events, refs and outbox jobs
 // together.
 func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, sc StepCommit) (int64, *Error) {
-	if e := c.check(id); e != nil {
-		return 0, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return 0, e
 	}
 	last, err := c.eng.Turns.Commit(ctx, l, turnID, key, sc.Value, sc.Failure, sc.Events, sc.Refs, sc.Outbox)
@@ -318,10 +330,7 @@ func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, t
 
 // StreamText stores a piece of a step's text.
 func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, turnID, key string, offset int64, text string) (int64, *Error) {
-	if e := c.check(id); e != nil {
-		return 0, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return 0, e
 	}
 	if offset < 0 {
@@ -342,10 +351,7 @@ type TurnEnd struct {
 // EndTurn ends a turn and returns the thread's next one. Without one, the
 // runner goes on holding the thread.
 func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Assignment, *Error) {
-	if e := c.check(id); e != nil {
-		return nil, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
 	next, err := c.eng.Turns.End(ctx, l, turnID, te.Status, te.Result, te.Error, te.Outbox)
@@ -353,53 +359,57 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 		return nil, c.fail(ctx, "end turn", err)
 	}
 	c.eng.JobsStored(te.Outbox)
-	return next, nil
+	return id.own(next), nil
 }
 
 // NextTurn returns the next turn of a thread the runner holds between
 // turns, after last, the last turn it ran. Without one, the runner goes on
 // holding the thread.
 func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, last string, rt RuntimeInfo) (*turn.Assignment, *Error) {
-	if e := c.check(id); e != nil {
-		return nil, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, e
 	}
 	next, err := c.eng.Turns.Next(ctx, l, last, rt)
-	return next, c.fail(ctx, "next turn", err)
+	return id.own(next), c.fail(ctx, "next turn", err)
 }
 
 // DeletionDone confirms that a deleted thread's runtime has cleaned up. A
-// repeat changes nothing.
+// repeat changes nothing, and neither does one for a deletion that the runner's
+// token doesn't name.
 func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64) *Error {
-	if e := c.check(id); e != nil {
+	if e := id.runs(); e != nil {
 		return e
 	}
 	if runner == "" || deletion < 1 {
 		return invalid("a confirmation names the runner and the deletion")
 	}
-	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, nil))
+	var by *model.Serves
+	if id.kind == model.TokenRunner {
+		by = &id.serves
+	}
+	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, by))
 }
 
 // Heartbeat renews a runner's leases and reports lost ones, cancelled
 // turns, and idle threads that have a turn waiting.
 func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, leases []model.Lease) ([]store.LeaseState, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.runs(); e != nil {
 		return nil, e
 	}
-	for _, l := range leases {
-		if e := checkLease(l); e != nil {
-			return nil, e
-		}
-		if l.Owner != runner {
+	own := make([]model.Lease, len(leases))
+	for i, l := range leases {
+		if l.Owner != "" && l.Owner != runner {
 			return nil, invalid("a heartbeat renews only its own runner's leases")
 		}
+		if e := id.lease(&l); e != nil {
+			return nil, e
+		}
+		own[i] = l
 	}
-	states, err := c.eng.Turns.Renew(ctx, leases)
+	states, err := c.eng.Turns.Renew(ctx, own)
 	return states, c.fail(ctx, "heartbeat", err)
 }
 
@@ -407,10 +417,7 @@ func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, le
 // gives the thread up in the same transaction, and hands back unstarted, a
 // turn the runner never began to run.
 func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, *Error) {
-	if e := c.check(id); e != nil {
-		return 0, e
-	}
-	if e := checkLease(l); e != nil {
+	if e := id.lease(&l); e != nil {
 		return 0, e
 	}
 	if unstarted != "" && !release {

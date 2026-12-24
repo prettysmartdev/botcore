@@ -55,6 +55,23 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	url := serveApp(t, app)
+	auth := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			req.Header().Set("Authorization", "Bearer "+token)
+			return next(ctx, req)
+		}
+	}))
+	return &server{
+		url:     url,
+		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, url, auth),
+		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, url, auth),
+	}
+}
+
+// serveApp runs the instance and returns its URL.
+func serveApp(t *testing.T, app *command.App) string {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
@@ -67,17 +84,7 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 		hs.Close()
 		<-done
 	})
-	auth := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			req.Header().Set("Authorization", "Bearer "+token)
-			return next(ctx, req)
-		}
-	}))
-	return &server{
-		url:     hs.URL,
-		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, hs.URL, auth),
-		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, hs.URL, auth),
-	}
+	return hs.URL
 }
 
 // runner is the smallest runner: each turn is one pure step and an end.

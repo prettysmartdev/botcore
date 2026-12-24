@@ -29,7 +29,10 @@
 // botcore can't store anything for it or extend the lease of the runner that
 // has it. A transaction that lasts for half of a lease (BOTCORE_LEASE_TTL)
 // can cost that runner the turn it is running. On Postgres this is about the
-// one thread, and the runner's others go on. So submit last, then commit. A program that submits to several threads in one
+// one thread, and the runner's others go on. Other submits for the same tenant
+// wait too, because they count its turns. So submit last, then commit.
+//
+// A program that submits for several tenants, or to several threads, in one
 // transaction should do so in one order everywhere, or two of them can
 // deadlock. The database then ends one with CodeUnavailable.
 //
@@ -38,7 +41,8 @@
 // The transaction is a pgx.Tx. Another library has to give access to one, and
 // a *sql.Tx on Postgres will not do. Any isolation level works. Above read
 // committed, a submit that meets another write to the thread fails with
-// CodeUnavailable.
+// CodeUnavailable, and the limit on a tenant's turns is only roughly kept,
+// because the transaction doesn't see what others committed since it began.
 //
 // botcore's tables are found with the transaction's search_path. If they are
 // in a schema that isn't on it, or if a schema before theirs has tables of the
@@ -86,6 +90,15 @@ type Options struct {
 	// submit fails with CodeBusy. It should be what botcore's instances have
 	// as BOTCORE_MAX_QUEUED. 0 means their default.
 	MaxQueued int
+	// MaxTenant is how many unfinished turns a tenant may have, over all its
+	// threads. Past it, a submit fails with CodeBusy. It should be what
+	// botcore's instances have as BOTCORE_MAX_TENANT_TURNS. 0 means their
+	// default.
+	MaxTenant int
+	// Grant is what the program may do. A submit needs the verb Write and a
+	// thread in the grant's scope. Nil means that it may submit to every
+	// thread.
+	Grant *Grant
 	// Schema is the Postgres schema that botcore's tables are in. Empty means
 	// that the transaction's search_path finds them.
 	Schema string
@@ -105,6 +118,16 @@ func New(o Options) (*Submitter, error) {
 	}
 	return &Submitter{op: op}, nil
 }
+
+// Grant is what a caller may do: a Scope to stay within, whose first tier is
+// the tenant, and Verbs.
+type Grant = command.Grant
+
+// Verb is something a grant allows.
+type Verb = command.Verb
+
+// Write is the verb that a submit needs.
+const Write = command.VerbWrite
 
 // Message is one piece of input to a turn, with a Role, such as "user", and
 // a Text.
@@ -154,8 +177,7 @@ func (s *Submitter) Submit(ctx context.Context, tx driver.Tx, in Input) (Result,
 	if in.Steer {
 		mode = model.SubmitSteer
 	}
-	// Once there are grants, Options takes one, and it narrows this identity.
-	out, e := s.op.Submit(ctx, command.Local(), tx, in.Thread, in.Messages, in.Key, mode)
+	out, e := s.op.Submit(ctx, tx, in.Thread, in.Messages, in.Key, mode)
 	if e != nil {
 		return Result{}, e
 	}
@@ -172,9 +194,12 @@ type Code = command.Code
 const (
 	// CodeInternal: botcore failed. The detail is in the log.
 	CodeInternal = command.CodeInternal
-	// CodeBusy: the thread has as many unfinished turns as it may.
+	// CodeBusy: the thread or its tenant has as many unfinished turns as it
+	// may.
 	CodeBusy = command.CodeBusy
-	// CodeNotFound: there is no such thread.
+	// CodeDenied: the grant doesn't have the verb Write.
+	CodeDenied = command.CodeDenied
+	// CodeNotFound: there is no such thread in the grant's scope.
 	CodeNotFound = command.CodeNotFound
 	// CodeInvalid: the input is wrong and a retry won't help.
 	CodeInvalid = command.CodeInvalid

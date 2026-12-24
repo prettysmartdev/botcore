@@ -18,6 +18,9 @@ import (
 // VersionHeader carries the protocol version of the caller.
 const VersionHeader = "Botcore-Protocol-Version"
 
+// GrantHeader carries a grant that narrows what the token allows.
+const GrantHeader = "Botcore-Grant"
+
 // Options configure the frontend.
 type Options struct {
 	// Ping is how often an idle Work stream sends a ping.
@@ -35,14 +38,27 @@ func NewHandler(cmds *command.Commands, access *command.Access, o Options) http.
 	return mux
 }
 
-// identify reads the token and the protocol version from a request's
-// headers.
-func identify(access *command.Access, h http.Header) (command.Identity, error) {
-	token := ""
+type localKey struct{}
+
+// Local marks a call as one from the program that holds the database, which
+// needs no token. Only the program itself can: nothing that a caller sends
+// becomes a value of the context.
+func Local(ctx context.Context) context.Context { return context.WithValue(ctx, localKey{}, true) }
+
+// identify reads the token, the grant and the protocol version from a
+// request's headers.
+func identify(ctx context.Context, access *command.Access, h http.Header) (command.Identity, error) {
+	c := command.Credentials{Grants: h.Values(GrantHeader), Version: h.Get(VersionHeader)}
 	if auth := h.Get("Authorization"); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-		token = auth[7:]
+		c.Token = auth[7:]
 	}
-	id, cerr := access.Identify(token, h.Get(VersionHeader))
+	var id command.Identity
+	var cerr *command.Error
+	if ctx.Value(localKey{}) != nil {
+		id, cerr = access.Local(c)
+	} else {
+		id, cerr = access.Identify(ctx, c)
+	}
 	if cerr != nil {
 		return id, toConnect(cerr)
 	}

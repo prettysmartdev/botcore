@@ -16,13 +16,21 @@ Objects:
 - The Protobuf schema in `proto/` is the only definition. Each SDK maps it to its language's own style.
 
 Authentication:
-- Every call carries a service token. Client calls also carry a grant. See [`security.md`](security.md).
+- Every call carries a token, in the header `Authorization: Bearer <token>`. [`security.md`](security.md) says which kinds there are and what each may do.
+- A client call can carry a grant that narrows what the token allows, in the header `Botcore-Grant: read,write;acme/eng`:
+  - First the verbs, joined by commas. Then a semicolon. Then the tiers of the scope, joined by slashes. At least one of each, and no spaces.
+  - Each tier is UTF-8 and percent-encoded on its own: `url.PathEscape` in Go, `encodeURIComponent` in TypeScript. Everything but visible ASCII must be encoded, and so must `%`, `/`, `;` and `,`.
+  - The header comes at most once. An empty one is an error and not the same as none.
+  - What can't be read is `invalid`. A grant that isn't within the token's is `denied`. So is any grant with a runner token.
+  - Without the header, the token's own grant applies. An admin token with the header is held to it, like a service token.
+- What a refusal looks like: a verb that is missing is `denied`. A thread outside of the scope is `not found`, like one that doesn't exist. Only a create outside of the scope is `denied`.
+- An error in the token is `denied`, and so is a revoked one. A runner whose stream ends with `denied` stops instead of dialling in again.
 
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.
 - Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` or `job/` are botcore's own, and a submit with one is refused: a child's result and a job from an app's queue arrive under them.
 - Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal. The code travels as an `ErrorDetail` in the details of the Connect error.
-- `invalid` is input that a retry can't fix. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
+- `invalid` is input that a retry can't fix. `busy` means that the thread's queue is full or that the tenant has as many running and waiting turns as it may. It can work later. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
 - A selector outside the grant is refused with an error, never quietly trimmed.
 
 ## Runtime service
@@ -66,7 +74,7 @@ message Lease {
 | Operation | Shape | Verb |
 |---|---|---|
 | Create a thread, with scope, labels and a bot or runtime | unary | `write` |
-| Put a bot: a new version, or nothing if the newest is the same | unary | `write` |
+| Put a bot: a new version, or nothing if the newest is the same | unary | admin token, without a grant |
 | Get a bot, at one version or the newest | unary | `read` |
 | Submit input, as queue, steer or interrupt | unary | `write` |
 | Cancel a turn, a thread or a tree | unary | `write` |
@@ -76,6 +84,7 @@ message Lease {
 | Subscribe to a selector from a cursor | server stream | `read` |
 
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
-- Bots have no scope yet: every caller with a service token can put and get them. They need a scope or an admin verb once grants exist.
+- Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
+- `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
 - A Go app that shares the store's database can also submit inside its own transaction.
 - The BFF part exposes input as HTTP requests and events as server-sent events on the app's own origin.

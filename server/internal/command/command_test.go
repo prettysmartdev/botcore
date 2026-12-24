@@ -22,11 +22,7 @@ const testToken = "right"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()
-	a, err := NewAccess(testToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, e := a.Identify(testToken, "")
+	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -39,35 +35,6 @@ func code(t *testing.T, what string, e *Error, want Code) {
 		t.Errorf("%s was accepted; want code %d", what, want)
 	} else if e.Code != want || e.Message == "" {
 		t.Errorf("%s: code %d, message %q; want code %d", what, e.Code, e.Message, want)
-	}
-}
-
-func TestIdentify(t *testing.T) {
-	if _, err := NewAccess(""); err == nil || !strings.Contains(err.Error(), "BOTCORE_TOKEN") {
-		t.Errorf("NewAccess without a token: %v; want an error that names BOTCORE_TOKEN", err)
-	}
-	a, err := NewAccess(testToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, version := range []string{"", ProtocolVersion} {
-		if id, e := a.Identify(testToken, version); e != nil || !id.ok {
-			t.Errorf("the right token with version %q: %v", version, e)
-		}
-	}
-	for _, token := range []string{"", "wrong", testToken + " ", "righ"} {
-		id, e := a.Identify(token, ProtocolVersion)
-		code(t, fmt.Sprintf("token %q", token), e, CodeDenied)
-		if id.ok {
-			t.Errorf("token %q gave an identity", token)
-		}
-	}
-	for _, version := range []string{"0", "1", "3", "2.0"} {
-		id, e := a.Identify(testToken, version)
-		code(t, "version "+version, e, CodeUnsupportedVersion)
-		if id.ok || e != nil && !strings.Contains(e.Message, version) {
-			t.Errorf("version %s: identity %v, error %v; want none and the version named", version, id.ok, e)
-		}
 	}
 }
 
