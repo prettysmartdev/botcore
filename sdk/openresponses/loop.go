@@ -53,7 +53,7 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	return &core.Error{
 		Code:    core.CodeLimitExceeded,
 		Message: fmt.Sprintf("openresponses: the turn made %d model calls and is not finished", s.r.cfg.MaxModelCalls),
-		Fix:     "raise MaxModelCalls if the task needs more",
+		Fix:     "raise the runtime's limit on model calls if the task needs more",
 	}
 }
 
@@ -261,7 +261,7 @@ func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect,
 	return res, nil
 }
 
-// encodeOutput runtime.Turns what a tool returned into text. The tool has done its work
+// encodeOutput turns what a tool returned into text. The tool has done its work
 // by then, so a value that can't be encoded is reported to the model and not as
 // a failure of the step.
 func encodeOutput(v any) (toolResult, error) {

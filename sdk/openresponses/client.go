@@ -189,6 +189,9 @@ func parseError(raw json.RawMessage) *Error {
 	if e.Message == "" {
 		_ = json.Unmarshal(v.Error, &e.Message) // {"error":"text"}
 	}
+	if e.Message == "" {
+		_ = json.Unmarshal(raw, &e.Message) // "text"
+	}
 	return e
 }
 
