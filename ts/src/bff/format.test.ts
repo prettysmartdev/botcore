@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Event } from "../core/index.js";
-import { compactJSON, endFrame, frame } from "./format.js";
+import type { EarlyText, Event } from "../core/index.js";
+import { compactJSON, endFrame, frame, type Problem } from "./format.js";
 
 // The right side is what Go's json.Marshal makes of a json.RawMessage.
 test("JSON from botcore keeps everything but white space", () => {
@@ -39,4 +40,21 @@ test("every update is one server-sent event", () => {
   assert.equal(frame({ type: "checkpoint", cursor: "7.14", live: true }), `id: 7.14\nevent: checkpoint\ndata: {"live":true}\n\n`);
   assert.equal(frame({ type: "reload", cursor: "8.1" }), `id: 8.1\nevent: reload\ndata: {}\n\n`);
   assert.equal(endFrame({ message: "gone", code: "not_found" }), `event: end\ndata: {"code":"not_found","message":"gone"}\n\n`);
+});
+
+// Every language's BFF reads this file and has to write the other one.
+test("the stream that all languages share", () => {
+  const read = (name: string) => readFileSync(new URL(`../../../conformance/testdata/sse/${name}`, import.meta.url), "utf8");
+  type Line = Record<string, unknown> & { cursor: string; event?: Record<string, unknown>; text?: Record<string, unknown>; checkpoint?: { live: boolean }; end?: Problem };
+  const frames = read("updates.jsonl").trim().split("\n").map((line) => {
+    const { cursor, event, text, checkpoint, end } = JSON.parse(line) as Line;
+    if (end) return endFrame(end);
+    if (text) return frame({ type: "text", text: { ...text, stepKey: text.step_key } as unknown as EarlyText });
+    if (checkpoint) return frame({ type: "checkpoint", cursor, live: checkpoint.live });
+    if (!event) return frame({ type: "reload", cursor });
+    const { step_key: stepKey = "", data: json = "", time, ...rest } = event;
+    return frame({ type: "event", cursor, event: { turn: "", id: "", ...rest, stepKey, json, data: undefined, time: new Date(time as string) } as Event });
+  });
+  const want = read("stream.txt").split(/(?<=\n\n)/);
+  assert.deepEqual(frames, want);
 });
