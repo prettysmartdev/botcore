@@ -19,6 +19,8 @@
 //	mode ID           a change of mode
 //	commands          an update that botcore has no event of its own for
 //	ask TITLE         asks for permission, and says what the answer was
+//	odd TITLE         does the same, and an option's id has a zero character
+//	update JSON       sends an update as it is written here
 //	fs                asks the client for a file, and says what it answered
 //	write FILE TEXT   writes a file in the working directory
 //	cat FILE          says what is in a file, or that it is missing
@@ -265,14 +267,21 @@ func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n 
 		a.send(ctx, id, acp.SessionUpdate{CurrentModeUpdate: &acp.SessionCurrentModeUpdate{CurrentModeId: acp.SessionModeId(rest)}})
 	case "commands":
 		a.send(ctx, id, acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: []acp.AvailableCommand{}}})
-	case "ask":
+	case "update":
+		// Past the library, which would refuse to send what is wrong.
+		fmt.Printf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":%s}}`+"\n", id, rest)
+	case "ask", "odd":
+		yes := acp.PermissionOptionId("yes")
+		if command == "odd" {
+			yes += "\x00"
+		}
 		a.send(ctx, id, acp.StartToolCall(call, rest, acp.WithStartStatus(acp.ToolCallStatusPending)))
 		// A client has to answer this after a cancel too, so wait for it.
 		r, err := a.conn.RequestPermission(context.WithoutCancel(ctx), acp.RequestPermissionRequest{
 			SessionId: id,
 			ToolCall:  acp.ToolCallUpdate{ToolCallId: call},
 			Options: []acp.PermissionOption{
-				{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: yes, Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
 				{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 			},
 		})

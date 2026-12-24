@@ -41,3 +41,17 @@
 {"name":"plan with an id removed","in":{"sessionUpdate":"plan_removed","planId":"p"},"out":{"type":"x.acp.plan_removed","data":{"planId":"p","sessionUpdate":"plan_removed"}}}
 {"name":"prompt suggestions","in":{"sessionUpdate":"prompt_suggestions_update","suggestions":[]},"out":{"type":"x.acp.prompt_suggestions_update","data":{"sessionUpdate":"prompt_suggestions_update","suggestions":[]}}}
 {"name":"notice","in":{"sessionUpdate":"notice","severity":"info","title":"t","description":null},"out":{"type":"x.acp.notice","data":{"sessionUpdate":"notice","severity":"info","title":"t"}}}
+{"name":"tool call without a title","in":{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"read","status":"pending"},"out":{"type":"tool_call","id":"c1","data":{"id":"c1","kind":"read","status":"pending"}}}
+{"name":"tool call with a wrong title","in":{"sessionUpdate":"tool_call","toolCallId":"c1","title":3}}
+{"name":"tool call with a null title","in":{"sessionUpdate":"tool_call","toolCallId":"c1","title":null,"status":"pending"},"out":{"type":"tool_call","id":"c1","data":{"id":"c1","status":"pending"}}}
+{"name":"tool call without an id","in":{"sessionUpdate":"tool_call","title":"ls"},"out":{"type":"tool_call","data":{"id":"","title":"ls"}}}
+{"name":"a change without an id","in":{"sessionUpdate":"tool_call_update","status":"completed"},"out":{"type":"tool_call","data":{"id":"","status":"completed"}}}
+{"name":"text without content","in":{"sessionUpdate":"agent_message_chunk"}}
+{"name":"content without its text","in":{"sessionUpdate":"agent_message_chunk","content":{"type":"text"}},"out":{"type":"text","data":""}}
+{"name":"usage without a size","in":{"sessionUpdate":"usage_update","used":7},"out":{"type":"usage","data":{"used":7,"size":0}}}
+{"name":"usage that is null","in":{"sessionUpdate":"usage_update","used":null,"size":1000},"out":{"type":"usage","data":{"used":0,"size":1000}}}
+{"name":"mode without an id","in":{"sessionUpdate":"current_mode_update"},"out":{"type":"mode","data":{"id":""}}}
+{"name":"mode with a zero","in":{"sessionUpdate":"current_mode_update","currentModeId":"a\u0000"},"out":{"type":"mode","data":{"id":"a�"}}}
+{"name":"plan without entries","in":{"sessionUpdate":"plan"},"out":{"type":"plan","data":{"entries":[]}}}
+{"name":"commands without a list","in":{"sessionUpdate":"available_commands_update"},"out":{"type":"x.acp.available_commands_update","data":{"availableCommands":[],"sessionUpdate":"available_commands_update"}}}
+{"name":"config options without a list","in":{"sessionUpdate":"config_option_update"},"out":{"type":"x.acp.config_option_update","data":{"configOptions":[],"sessionUpdate":"config_option_update"}}}

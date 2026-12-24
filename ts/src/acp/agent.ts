@@ -70,7 +70,7 @@ export class Agent {
     try {
       started = await AgentProcess.start(options.command, env, place.dir, log);
     } catch (err) {
-      throw new Error(`starting the agent: ${errorText(toError(err))}`, { cause: err });
+      throw new Error(`starting the agent: ${startError(options.command[0]!, toError(err))}`, { cause: err });
     }
     const agent = new Agent(started, log);
     try {
@@ -238,8 +238,25 @@ export class Agent {
       if (signal.aborted) reply("");
       inbox.push({ kind: "permission", permission: { question, signal, reply } });
     });
-    return option ? { outcome: { outcome: "selected", optionId: option } } : cancelled;
+    // The agent gets the id as it wrote it.
+    const chosen = option && p.options.find((o) => cleanText(o.optionId) === option);
+    return chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : cancelled;
   }
+}
+
+/**
+ * Words the common reasons why a program can't be started the same in every SDK, because a turn that
+ * fails with one stores it.
+ */
+function startError(program: string, err: Error): string {
+  switch ((err as NodeJS.ErrnoException).code) {
+    case "ENOENT":
+      return `${program}: there is no such program, or no such directory`;
+    case "EACCES":
+    case "EPERM":
+      return `${program}: it may not be run`;
+  }
+  return errorText(err);
 }
 
 /** Reads the messages of an agent, one a line, until its output ends. */
@@ -289,10 +306,30 @@ export function decodeMessage(line: string): acp.AnyMessage {
   }
   if (isObject(message.params)) {
     // The library drops a kind it doesn't know, and ACP says that it means "other".
+    if (isObject(message.params.update)) fillIn(message.params.update);
     const call = message.params.update ?? message.params.toolCall;
-    if (isObject(call) && call.kind && call.toolCallId && !toolKinds.has(call.kind as string)) call.kind = "other";
+    if (isObject(call) && call.kind && call.toolCallId !== undefined && !toolKinds.has(call.kind as string)) call.kind = "other";
   }
   return { ...message, jsonrpc: "2.0" } as acp.AnyMessage;
+}
+
+// What the protocol requires of an update, and an agent may forget. The library would drop the update,
+// and with it a tool call that did happen.
+const required: Record<string, Record<string, unknown>> = {
+  tool_call: { toolCallId: "", title: "" },
+  tool_call_update: { toolCallId: "" },
+  plan: { entries: [] },
+  usage_update: { used: 0, size: 0 },
+  current_mode_update: { currentModeId: "" },
+  available_commands_update: { availableCommands: [] },
+  config_option_update: { configOptions: [] },
+};
+
+/** Makes what is missing in an update empty, as the Go SDK's library reads it. */
+function fillIn(update: Record<string, unknown>): void {
+  const kind = String(update.sessionUpdate);
+  for (const [k, empty] of Object.entries(Object.hasOwn(required, kind) ? required[kind]! : {})) update[k] ??= empty;
+  if (isObject(update.content) && update.content.type === "text") update.content.text ??= "";
 }
 
 function keepExact(value: Record<string, unknown> | unknown[], exact: Record<string, unknown> | unknown[]): void {

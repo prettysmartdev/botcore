@@ -344,7 +344,9 @@ test("a failed prompt keeps the transcript for the next", async (t) => {
 
 describe("an agent that can't start", () => {
   for (const [name, want, config, ...flags] of [
-    ["no such command", "starting the agent: ", { command: ["/does/not/exist"] }],
+    ["no such command", "starting the agent: /does/not/exist: there is no such program, or no such directory", { command: ["/does/not/exist"] }],
+    ["no such command on the path", "starting the agent: does-not-exist: there is no such program, or no such directory", { command: ["does-not-exist"] }],
+    ["not a program", "starting the agent: /etc/passwd: it may not be run", { command: ["/etc/passwd"] }],
     ["wrong version", "the agent speaks version 7 of ACP, and this runtime only version 1", {}, "-protocol", "7"],
     ["needs a login", "session/new: the agent needs a login or a key: Authentication required (code -32000)", {}, "-auth"],
     ["ends at once", "initialize: the agent process ended (exit status 1)", { command: ["sh", "-c", "exit 1"] }],

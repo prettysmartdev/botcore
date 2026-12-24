@@ -489,7 +489,9 @@ func TestAgentThatCannotStart(t *testing.T) {
 		cfg        func(*Config)
 		flags      []string
 	}{
-		{"no such command", "starting the agent", func(c *Config) { c.Command = []string{"/does/not/exist"} }, nil},
+		{"no such command", "starting the agent: /does/not/exist: there is no such program, or no such directory", func(c *Config) { c.Command = []string{"/does/not/exist"} }, nil},
+		{"no such command on the path", "starting the agent: does-not-exist: there is no such program", func(c *Config) { c.Command = []string{"does-not-exist"} }, nil},
+		{"not a program", "starting the agent: /etc/passwd: it may not be run", func(c *Config) { c.Command = []string{"/etc/passwd"} }, nil},
 		{"wrong version", "version 7 of ACP", nil, []string{"-protocol", "7"}},
 		{"needs a login", "needs a login or a key", nil, []string{"-auth"}},
 		{"ends at once", "the agent process ended (exit status 1)", func(c *Config) { c.Command = []string{"sh", "-c", "exit 1"} }, nil},
