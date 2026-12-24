@@ -32,7 +32,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
 | `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing |
 
-Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, plus up to 3 for live readers and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool.
+Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to 3 for live readers and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, so calls that wait for a lock leave one for heartbeats and token lookups.
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
 

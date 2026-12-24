@@ -142,7 +142,7 @@ Description and Scope:
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
   - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. On Postgres, submits for one tenant take a lock first and hold it until they commit, so each counts what the ones before it stored and no two take the last place. Ending a turn takes no such lock.
   - The turns that botcore stores by itself count, but are never refused: a spawned child, a child's result, and steer input that no step took. A spawn is part of a turn that was let in, and failing it would fail work that is half done. The tree limits bound it.
-  - A program that submits in its own transaction holds up other submits for the tenant until it commits.
+  - A program that submits in its own transaction holds up other submits for the tenant until it commits. Those wait in line without a connection, and one of each tenant asks the database now and then. After 10 seconds they fail as unavailable.
 
 ### Component 4:
 Name: Runtimes

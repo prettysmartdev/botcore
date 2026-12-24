@@ -1,16 +1,19 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -233,4 +236,110 @@ func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
 			t.Errorf("%s: CheckJSON says %v, and Postgres %v", number, ours, err)
 		}
 	}
+}
+
+// An app that keeps its transaction open after a submit holds up its tenant's
+// other submits, and work on that thread. Whatever waits there, heartbeats and
+// lookups go on, and so does the work of other tenants' threads.
+func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	db := dbtest.Postgres(t)
+	ok := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok(db.Migrate(ctx))
+	cfg := db.Pool().Config()
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	ok(err)
+	t.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	t.Cleanup(s.Close)
+	thread := func(tenant string) string {
+		th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: "r"})
+		ok(err)
+		return th.ID
+	}
+	limited := store.Submission{MaxTenant: 100}
+	busy, other := thread("acme"), thread("other")
+	_, err = s.Submit(ctx, other, limited)
+	ok(err)
+	lease, err := s.Claim(ctx, other, "w", time.Minute)
+	ok(err)
+	_, err = s.CreateToken(ctx, model.Token{ID: "t", Kind: model.TokenAdmin, Hash: "h"})
+	ok(err)
+
+	hold := func() (release func()) {
+		held, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- db.InTx(ctx, func(tx driver.Tx) error {
+				_, err := s.SubmitIn(ctx, tx, busy, limited)
+				close(held)
+				select {
+				case <-end:
+				case <-ctx.Done():
+				}
+				return err
+			})
+		}()
+		<-held
+		return func() { close(end); ok(<-done) }
+	}
+	release := hold()
+	var wg sync.WaitGroup
+	for range 8 {
+		id := thread("acme")
+		wg.Go(func() {
+			if _, err := s.Submit(ctx, id, limited); err != nil {
+				t.Errorf("a submit that waited: %v", err)
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond) // they all wait
+	quick := func(what string, fn func(context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			t.Fatalf("%s while submits of another tenant wait: %v", what, err)
+		}
+	}
+	renew := func(ctx context.Context) error {
+		_, err := s.Renew(ctx, []model.Lease{*lease}, time.Minute)
+		return err
+	}
+	find := func(ctx context.Context) error { _, err := s.Token(ctx, "t"); return err }
+	for range 5 {
+		quick("a heartbeat", renew)
+		quick("a token's lookup", find)
+		quick("a submit", func(ctx context.Context) error { _, err := s.Submit(ctx, other, limited); return err })
+	}
+
+	// More calls that wait for the thread than there are connections.
+	for range 8 {
+		wg.Go(func() {
+			if _, err := s.Cancel(ctx, store.CancelTarget{Thread: busy}); err != nil {
+				t.Errorf("a cancel that waited: %v", err)
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond)
+	quick("a heartbeat", renew)
+	quick("a token's lookup", find)
+	release()
+	wg.Wait()
+
+	// The wait has an end.
+	release = hold()
+	s.SetSubmitWait(300 * time.Millisecond)
+	for _, id := range []string{busy, thread("acme")} {
+		if _, err := s.Submit(ctx, id, limited); !errors.Is(err, model.ErrUnavailable) {
+			t.Errorf("a submit that waited for too long: %v; want unavailable", err)
+		}
+	}
+	release()
 }

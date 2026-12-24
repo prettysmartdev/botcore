@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,6 +28,15 @@ type Store struct {
 	// feeds is a small pool for reading feeds, opened when it is first needed.
 	// Live readers shouldn't wait behind everything that is being stored.
 	feeds func() (*pgxpool.Pool, error)
+	// txs has a place for each transaction of inTx: one less than the pool has
+	// connections. A transaction can wait for a lock, and one that belongs to an
+	// app can hold it for long. Heartbeats and lookups are single statements that
+	// don't wait for locks, and there is always a connection for them.
+	txs chan struct{}
+	// submits lets one submit per tenant at a time wait for the database.
+	submits queues
+	// submitWait is how long a submit waits for others.
+	submitWait time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
@@ -34,7 +44,7 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool}
+	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
 		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0
@@ -123,7 +133,7 @@ func (t driverTx) Driver() any { return t.tx }
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 	t := &txn{}
 	shared := s.queue != nil && s.queue.Info().SharesTx
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err := s.begin(ctx, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
@@ -146,6 +156,17 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		}
 	}
 	return nil
+}
+
+// begin runs fn in a transaction when there is a place for one.
+func (s *Store) begin(ctx context.Context, fn func(pgx.Tx) error) error {
+	select {
+	case s.txs <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.txs }()
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
 // sendWakes wakes a queue that shares the transaction.

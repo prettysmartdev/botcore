@@ -30,7 +30,8 @@
 // has it. A transaction that lasts for half of a lease (BOTCORE_LEASE_TTL)
 // can cost that runner the turn it is running. On Postgres this is about the
 // one thread, and the runner's others go on. Other submits for the same tenant
-// wait too, because they count its turns. So submit last, then commit.
+// wait too, because they count its turns, and botcore gives them up as unavailable
+// after 10 seconds. So submit last, then commit.
 //
 // A program that submits for several tenants, or to several threads, in one
 // transaction should do so in one order everywhere, or two of them can

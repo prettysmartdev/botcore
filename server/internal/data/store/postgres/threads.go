@@ -64,19 +64,6 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 	return tenant, err
 }
 
-// Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
-	var out store.Submitted
-	err := s.inTx(ctx, func(t *txn) (err error) {
-		out, err = submit(ctx, t, thread, in)
-		return err
-	})
-	if err != nil {
-		return store.Submitted{}, err
-	}
-	return out, nil
-}
-
 // SubmitIn implements store.Store.
 func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
 	outer, ok := tx.Driver().(pgx.Tx)
@@ -87,7 +74,11 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	// A savepoint, so that a failure leaves the caller's transaction usable.
 	err := pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) (err error) {
 		t := &txn{Tx: sp}
-		if out, err = submit(ctx, t, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
+		place, err := locate(ctx, t, thread, "")
+		if err != nil {
+			return err
+		}
+		if out, err = submit(ctx, t, place, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
 			return err
 		}
 		return s.sendWakes(ctx, t)
@@ -132,11 +123,7 @@ func checkTenant(ctx context.Context, t *txn, tenant string, most int) error {
 	return nil
 }
 
-func submit(ctx context.Context, t *txn, thread string, in store.Submission) (out store.Submitted, err error) {
-	place, err := locate(ctx, t, thread, "")
-	if err != nil {
-		return out, err
-	}
+func submit(ctx context.Context, t *txn, place store.Place, thread string, in store.Submission) (out store.Submitted, err error) {
 	if in.Within != nil && !in.Within.Contains(place.Scope) {
 		return out, notFound("thread", thread)
 	}
