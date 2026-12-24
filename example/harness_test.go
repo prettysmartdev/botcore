@@ -143,8 +143,7 @@ func (p *proc) stop() {
 	<-p.done
 }
 
-// env is a botcore deployment for one test: a fresh Postgres schema,
-// botcore instances as processes, and the fake model and payment service.
+// env is a botcore deployment for one test: a fresh database, botcore instances as processes, and the fake model and payment service.
 type env struct {
 	t        *testing.T
 	dir      string
@@ -163,16 +162,18 @@ type envOptions struct {
 	env       []string // more settings for botcore
 }
 
-func newEnv(t *testing.T, o envOptions) *env {
+// newDatabase returns the URL of an empty database that is gone after the
+// test: a schema in the Postgres that BOTCORE_TEST_DATABASE_URL names, or a
+// SQLite file if that is not set.
+func newDatabase(t *testing.T) string {
 	t.Helper()
 	base := os.Getenv("BOTCORE_TEST_DATABASE_URL")
 	if base == "" {
 		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
 			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
 		}
-		t.Skip("BOTCORE_TEST_DATABASE_URL is not set")
+		return "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
 	}
-	botcore, _ := binaries(t)
 	ctx := context.Background()
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -184,11 +185,21 @@ func newEnv(t *testing.T, o envOptions) *env {
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		_ = admin.Close(ctx)
+	})
 	sep := "?"
 	if strings.Contains(base, "?") {
 		sep = "&"
 	}
-	e := &env{t: t, dir: t.TempDir(), dsn: base + sep + "search_path=" + schema, svc: fakes.NewServer()}
+	return base + sep + "search_path=" + schema
+}
+
+func newEnv(t *testing.T, o envOptions) *env {
+	t.Helper()
+	botcore, _ := binaries(t)
+	e := &env{t: t, dir: t.TempDir(), dsn: newDatabase(t), svc: fakes.NewServer()}
 	hs := httptest.NewServer(e.svc)
 	e.svcURL = hs.URL
 
@@ -227,8 +238,6 @@ func newEnv(t *testing.T, o envOptions) *env {
 		if t.Failed() {
 			e.dumpLogs()
 		}
-		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
-		_ = admin.Close(context.Background())
 	})
 	for _, u := range e.urls {
 		waitListening(t, strings.TrimPrefix(u, "http://"))

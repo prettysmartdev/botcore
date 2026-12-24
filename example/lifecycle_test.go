@@ -101,8 +101,8 @@ func TestChildResultsAsTurns(t *testing.T) {
 		wantEnd(ctx, t, c, th, call.Turn, "done")
 	}
 	var one, two, key string
-	e.scan(ctx, `SELECT (SELECT id::text FROM threads WHERE parent_id = $1 AND spawn_key = 'one'),
-		(SELECT id::text FROM threads WHERE parent_id = $1 AND spawn_key = 'two')`, []any{string(th)}, &one, &two)
+	e.scan(ctx, `SELECT (SELECT CAST(id AS text) FROM threads WHERE parent_id = $1 AND spawn_key = 'one'),
+		(SELECT CAST(id AS text) FROM threads WHERE parent_id = $1 AND spawn_key = 'two')`, []any{string(th)}, &one, &two)
 	if len(got) != 2 || got[one] != "done" || got[two] != "failed" {
 		t.Errorf("results %v, want %s done and %s failed", got, one, two)
 	}

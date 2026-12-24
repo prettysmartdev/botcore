@@ -3,7 +3,7 @@ package example_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,11 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	_ "github.com/jackc/pgx/v5/stdlib" // the database/sql driver "pgx"
 	"github.com/prettysmartdev/botcore/example/probe"
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	_ "modernc.org/sqlite" // and "sqlite"
 )
 
 // The helpers here are for the tests of what a runner does with a thread
@@ -131,29 +132,52 @@ func wantValues(t *testing.T, what string, refs map[string]runtime.Ref, want map
 	}
 }
 
-// scan reads one row of the database.
-func (e *env) scan(ctx context.Context, sql string, args []any, into ...any) {
+// rows runs a query that both databases know and calls fn after reading each
+// row into dst. It returns how many there were.
+func (e *env) rows(ctx context.Context, query string, args, into []any, fn func()) (n int) {
 	e.t.Helper()
-	conn, err := pgx.Connect(ctx, e.dsn)
+	driver, dsn := "pgx", e.dsn
+	if path, ok := strings.CutPrefix(e.dsn, "sqlite:"); ok {
+		driver, dsn = "sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(10000)"
+	}
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
-	if err := conn.QueryRow(ctx, sql, args...).Scan(into...); err != nil {
-		e.t.Fatalf("%s: %v", sql, err)
+	defer db.Close()
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		e.t.Fatalf("%s: %v", query, err)
+	}
+	defer rows.Close()
+	for ; rows.Next(); n++ {
+		if err := rows.Scan(into...); err != nil {
+			e.t.Fatalf("%s: %v", query, err)
+		}
+		fn()
+	}
+	if err := rows.Err(); err != nil {
+		e.t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+// scan reads the one row of a query.
+func (e *env) scan(ctx context.Context, query string, args []any, into ...any) {
+	e.t.Helper()
+	if n := e.rows(ctx, query, args, into, func() {}); n != 1 {
+		e.t.Fatalf("%s: %d rows; want 1", query, n)
 	}
 }
 
 // storedRefs reads a thread's own refs.
 func (e *env) storedRefs(ctx context.Context, th core.ThreadID) map[string]runtime.Ref {
 	e.t.Helper()
-	var raw []byte
-	e.scan(ctx, `SELECT coalesce(jsonb_object_agg(key, jsonb_build_object('Value', value, 'Seq', seq)), '{}') FROM refs WHERE thread_id = $1`,
-		[]any{string(th)}, &raw)
-	var refs map[string]runtime.Ref
-	if err := json.Unmarshal(raw, &refs); err != nil {
-		e.t.Fatal(err)
-	}
+	refs := map[string]runtime.Ref{}
+	var key string
+	var r runtime.Ref
+	e.rows(ctx, `SELECT key, value, seq FROM refs WHERE thread_id = $1`, []any{string(th)},
+		[]any{&key, &r.Value, &r.Seq}, func() { refs[key] = r })
 	return refs
 }
 
