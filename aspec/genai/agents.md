@@ -17,9 +17,17 @@ type Session interface {
   Close() error
 }
 
-// Optional. Called on idle and on shutdown; the refs commit under the lease.
+// Optional, on a Session. Called before the runner gives up a thread with no
+// turn running: on idle, when the runner is full, and on shutdown. The refs
+// commit under the lease.
 type Pauser interface {
   Pause(ctx context.Context) (refs map[string]string, err error)
+}
+
+// Optional, on a Runtime. Called after a thread was deleted, with its last
+// refs, on any runner that offers the runtime. It can be called twice.
+type Deleter interface {
+  Deleted(ctx context.Context, th Thread) error
 }
 
 type Thread struct {
@@ -41,15 +49,21 @@ type Turn interface {
 }
 ```
 
-- An optional `Deleter` is told when a thread is deleted, so the runtime can clean up what it owns.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
+- A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
+- `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
+- The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
 - The TypeScript and Rust SDKs offer the same contract in their own style.
 
 | Capability | If false | Custom | Open Responses | ACP | AX |
 |---|---|---|---|---|---|
 | Replay | A turn that loses its runner fails | Declared | Yes | No | No |
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
-| Park | A question holds the runner, up to a limit | Declared | Yes | No | No |
+| Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No |
+
+- At the limit, a held question fails, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
+- A child's result arrives as input with the role `child` and the result as JSON. The children of a turn that can't park outlive it when it ends well.
+- Steer input that no step took before the turn ended runs as the thread's next turn.
 
 ## Runtime 1:
 Name: Custom

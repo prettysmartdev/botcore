@@ -7,6 +7,7 @@ Protocol: Connect with Protobuf, over HTTP/1.1 or HTTP/2
 
 Versioning:
 - The server accepts the current and the previous protocol version. Upgrade botcore first, then the runners.
+- The current version is 2, and version 1 is refused: its runners expect the end of a turn to release the thread, which a version 2 server can't offer them.
 - `buf breaking` in CI fails a schema change that an older SDK couldn't read.
 - Readers get unknown event types passed through, never dropped.
 
@@ -37,6 +38,10 @@ service RuntimeService {
   rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
+  // For a thread the runner holds between turns.
+  rpc NextTurn(NextTurnRequest) returns (NextTurnResponse);
+  // A deleted thread's runtime has cleaned up.
+  rpc DeletionDone(DeletionDoneRequest) returns (DeletionDoneResponse);
 }
 
 // Sent with every runtime write. botcore refuses a stale one.
@@ -47,15 +52,21 @@ message Lease {
 }
 ```
 
-- `Work` announces the runner's runtimes, their versions, capabilities and free slots. Turns, cancels and thread deletions arrive on its stream.
+- `Work` announces the runner's runtimes, their versions, capabilities and free slots. Its stream carries a thread's first turn after a claim, cancels, wakes for threads the runner holds, and thread deletions.
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
+- `EndTurn` returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
+- `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. So a turn can't be started for a runner that never hears of it.
+- `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds.
+- A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice.
 
 ## Client service
 
 | Operation | Shape | Verb |
 |---|---|---|
 | Create a thread, with scope, labels and a bot or runtime | unary | `write` |
+| Put a bot: a new version, or nothing if the newest is the same | unary | `write` |
+| Get a bot, at one version or the newest | unary | `read` |
 | Submit input, as queue, steer or interrupt | unary | `write` |
 | Cancel a turn, a thread or a tree | unary | `write` |
 | Answer a question | unary | `decide` |
@@ -63,5 +74,7 @@ message Lease {
 | Read a page of a thread's events | unary | `read` |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
+- Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
+- Bots have no scope yet: every caller with a service token can put and get them. They need a scope or an admin verb once grants exist.
 - A Go app that shares the store's database can also submit inside its own transaction.
 - The BFF part exposes input as HTTP requests and events as server-sent events on the app's own origin.
