@@ -29,8 +29,14 @@ func databases(t *testing.T, test func(t *testing.T, url string)) {
 // of the test if it wasn't before.
 func embed(t *testing.T, url string, cfg runtime.Config) (c *client.Client, stop func()) {
 	t.Helper()
+	return embedWith(t, server.Options{DatabaseURL: url}, cfg)
+}
+
+// embedWith is embed with options for botcore.
+func embedWith(t *testing.T, opts server.Options, cfg runtime.Config) (c *client.Client, stop func()) {
+	t.Helper()
 	log := slog.New(slog.DiscardHandler)
-	opts := server.Options{DatabaseURL: url, Logger: log}
+	opts.Logger = log
 	if err := server.Migrate(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}

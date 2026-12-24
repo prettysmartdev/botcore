@@ -62,6 +62,10 @@ func binaries(t *testing.T) (botcore, runner string) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("EXAMPLE_JOBS_DIR") != "" { // started by a test, as its botcore
+		fmt.Fprintln(os.Stderr, jobsProcess())
+		os.Exit(1)
+	}
 	code := m.Run()
 	if buildDir != "" {
 		_ = os.RemoveAll(buildDir)
@@ -164,6 +168,8 @@ type envOptions struct {
 	// embedded starts cmd/embedded, which is botcore and the example runner in
 	// one process, instead of botcore.
 	embedded bool
+	// jobs starts jobsProcess instead of botcore.
+	jobs bool
 }
 
 // newDatabase returns the URL of an empty database that is gone after the
@@ -212,9 +218,12 @@ func newEnv(t *testing.T, o envOptions) *env {
 	e.svcURL = hs.URL
 
 	path, args := botcore, []string{"serve"}
-	if o.embedded {
+	switch {
+	case o.embedded:
 		path, args = filepath.Join(buildDir, "embedded"), nil // it migrates by itself
-	} else {
+	case o.jobs:
+		path, args = must(os.Executable())(t), nil // so does it
+	default:
 		migrate := exec.Command(botcore, "migrate")
 		migrate.Env = append(os.Environ(), "BOTCORE_DATABASE_URL="+e.dsn)
 		if out, err := migrate.CombinedOutput(); err != nil {
