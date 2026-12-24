@@ -254,6 +254,42 @@ func TestFailureBus(t *testing.T) {
 	t.Logf("%d connections killed in %v; early pieces: %d and %d", killed, took.Round(time.Millisecond), readers[0].early, readers[1].early)
 }
 
+// TestPollBus has a runner at one instance and a reader at another, with nothing
+// between them but the database. The reader gets every stored event, looked up
+// once a second, and the text as it is stored and never early. The other tests
+// have the default bus: postgres on Postgres, and memory on SQLite.
+func TestPollBus(t *testing.T) {
+	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
+		t.Skip("two instances need Postgres")
+	}
+	const chunks = 40
+	ctx := testContext(t)
+	e := newEnv(t, envOptions{instances: 2, env: []string{"BOTCORE_BUS=poll", "BOTCORE_POLL_INTERVAL=1s"}})
+	e.local(0, "r", nil, 1, writer(1, chunks, 50*time.Millisecond))
+	c := e.client(0)
+	th := threadUnder(ctx, t, c, "writer", "acme")
+	var most atomic.Int64 // the longest that an event took from its commit
+	r := e.read(e.client(1), "other instance", client.Thread(th), client.Now(), func(ev core.Event) {
+		most.Store(max(most.Load(), int64(time.Since(ev.Time))))
+	})
+	until(ctx, t, "the reader", r.isLive)
+	turn := must(c.Submit(ctx, th, client.Input{Text: "go"}))(t).Turn
+	until(ctx, t, "the end of the turn", func() bool { return r.ended() == 1 })
+	r.check(ctx, t, c, []core.ThreadID{th}, 0)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if got := r.text[string(turn)+"/s0"]; got != written(0, chunks) {
+		t.Errorf("the text is %q", got)
+	}
+	if n := len(ofType(r.events[th], "step.text")); n < 2 || r.early != 0 {
+		t.Errorf("the text came in %d stored and %d early pieces; want several and none", n, r.early)
+	}
+	if took := time.Duration(most.Load()); took > 10*time.Second {
+		t.Errorf("an event took %v; it is looked for every second", took)
+	}
+	t.Logf("an event took at most %v", time.Duration(most.Load()).Round(time.Millisecond))
+}
+
 // TestFailureReaders kills the botcore instances while turns run and readers
 // follow them. Each reader connects again and goes on without a gap or a
 // repeat, and so does one that starts from an old cursor.
