@@ -108,7 +108,7 @@
               "kind": "step",
               "effect": "pure",
               "state": "done",
-              "attempts": 1,
+              "attempts": 2,
               "value": 2
             }
           ]
@@ -275,6 +275,14 @@
                 "text": "[{\"as\":\"once\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"lost\"}],\"fail\":\"out of luck\",\"key\":\"once\",\"op\":\"step\"},{\"as\":\"once again\",\"catch\":true,\"effect\":\"once\",\"key\":\"once\",\"op\":\"step\",\"value\":1},{\"as\":\"pure\",\"catch\":true,\"effect\":\"pure\",\"fail\":\"try later\",\"key\":\"pure\",\"op\":\"step\"},{\"as\":\"pure again\",\"catch\":true,\"effect\":\"pure\",\"key\":\"pure\",\"op\":\"step\",\"value\":2},{\"as\":\"idempotent\",\"catch\":true,\"effect\":\"idempotent\",\"fail\":\"try later\",\"key\":\"idempotent\",\"op\":\"step\"}]"
               }
             ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "step.retried",
+          "step": "pure",
+          "data": {
+            "attempt": 2
           }
         },
         {

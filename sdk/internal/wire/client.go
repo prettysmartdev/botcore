@@ -153,18 +153,22 @@ func (c *Conn) ListEvents(ctx context.Context, th core.ThreadID, after int64, li
 	}
 	events = make([]core.Event, 0, len(res.GetEvents()))
 	for _, e := range res.GetEvents() {
-		events = append(events, core.Event{
-			Thread:  core.ThreadID(e.GetThreadId()),
-			Seq:     e.GetSeq(),
-			Turn:    core.TurnID(e.GetTurnId()),
-			StepKey: e.GetStepKey(),
-			Type:    e.GetType(),
-			ID:      e.GetId(),
-			Data:    rawJSON(e.GetData()),
-			Time:    e.GetTime().AsTime(),
-		})
+		events = append(events, fromEvent(e))
 	}
 	return events, res.GetLastSeq(), nil
+}
+
+func fromEvent(e *botcorev1.Event) core.Event {
+	return core.Event{
+		Thread:  core.ThreadID(e.GetThreadId()),
+		Seq:     e.GetSeq(),
+		Turn:    core.TurnID(e.GetTurnId()),
+		StepKey: e.GetStepKey(),
+		Type:    e.GetType(),
+		ID:      e.GetId(),
+		Data:    rawJSON(e.GetData()),
+		Time:    e.GetTime().AsTime(),
+	}
 }
 
 func toMessages(in []core.Message) []*botcorev1.Message {

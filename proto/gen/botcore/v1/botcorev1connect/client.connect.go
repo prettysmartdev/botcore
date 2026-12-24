@@ -51,6 +51,8 @@ const (
 	ClientServicePutBotProcedure = "/botcore.v1.ClientService/PutBot"
 	// ClientServiceGetBotProcedure is the fully-qualified name of the ClientService's GetBot RPC.
 	ClientServiceGetBotProcedure = "/botcore.v1.ClientService/GetBot"
+	// ClientServiceSubscribeProcedure is the fully-qualified name of the ClientService's Subscribe RPC.
+	ClientServiceSubscribeProcedure = "/botcore.v1.ClientService/Subscribe"
 )
 
 // ClientServiceClient is a client for the botcore.v1.ClientService service.
@@ -63,6 +65,10 @@ type ClientServiceClient interface {
 	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
 	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
 	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
+	// Follows the threads that a selector covers, live. All of the selector must
+	// be within the grant. A scope that is wider, or outside, is
+	// ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
+	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error)
 }
 
 // NewClientServiceClient constructs a client for the botcore.v1.ClientService service. By default,
@@ -124,6 +130,12 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("GetBot")),
 			connect.WithClientOptions(opts...),
 		),
+		subscribe: connect.NewClient[v1.SubscribeRequest, v1.SubscribeResponse](
+			httpClient,
+			baseURL+ClientServiceSubscribeProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("Subscribe")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -137,6 +149,7 @@ type clientServiceClient struct {
 	listEvents   *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
 	putBot       *connect.Client[v1.PutBotRequest, v1.PutBotResponse]
 	getBot       *connect.Client[v1.GetBotRequest, v1.GetBotResponse]
+	subscribe    *connect.Client[v1.SubscribeRequest, v1.SubscribeResponse]
 }
 
 // CreateThread calls botcore.v1.ClientService.CreateThread.
@@ -179,6 +192,11 @@ func (c *clientServiceClient) GetBot(ctx context.Context, req *connect.Request[v
 	return c.getBot.CallUnary(ctx, req)
 }
 
+// Subscribe calls botcore.v1.ClientService.Subscribe.
+func (c *clientServiceClient) Subscribe(ctx context.Context, req *connect.Request[v1.SubscribeRequest]) (*connect.ServerStreamForClient[v1.SubscribeResponse], error) {
+	return c.subscribe.CallServerStream(ctx, req)
+}
+
 // ClientServiceHandler is an implementation of the botcore.v1.ClientService service.
 type ClientServiceHandler interface {
 	CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error)
@@ -189,6 +207,10 @@ type ClientServiceHandler interface {
 	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
 	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
 	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
+	// Follows the threads that a selector covers, live. All of the selector must
+	// be within the grant. A scope that is wider, or outside, is
+	// ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
+	Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error
 }
 
 // NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -246,6 +268,12 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("GetBot")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceSubscribeHandler := connect.NewServerStreamHandler(
+		ClientServiceSubscribeProcedure,
+		svc.Subscribe,
+		connect.WithSchema(clientServiceMethods.ByName("Subscribe")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/botcore.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ClientServiceCreateThreadProcedure:
@@ -264,6 +292,8 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServicePutBotHandler.ServeHTTP(w, r)
 		case ClientServiceGetBotProcedure:
 			clientServiceGetBotHandler.ServeHTTP(w, r)
+		case ClientServiceSubscribeProcedure:
+			clientServiceSubscribeHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -303,4 +333,8 @@ func (UnimplementedClientServiceHandler) PutBot(context.Context, *connect.Reques
 
 func (UnimplementedClientServiceHandler) GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.GetBot is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) Subscribe(context.Context, *connect.Request[v1.SubscribeRequest], *connect.ServerStream[v1.SubscribeResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.Subscribe is not implemented"))
 }

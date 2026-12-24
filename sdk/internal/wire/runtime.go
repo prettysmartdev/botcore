@@ -286,6 +286,8 @@ type Begin struct {
 	Spawn  *Spawn
 	Join   []core.ThreadID
 	Steer  bool
+	// Rerun says that this runner ran the step before in this turn.
+	Rerun bool
 }
 
 // Spawn describes the child thread to start. Either Runtime or Bot is set.
@@ -329,7 +331,7 @@ type Result struct {
 
 // BeginStep records the intent to run a step, or returns its stored result.
 func (h *Held) BeginStep(ctx context.Context, b Begin) (Outcome, error) {
-	req := &botcorev1.BeginStepRequest{Lease: h.lease.proto(), TurnId: string(b.Turn), Key: b.Key}
+	req := &botcorev1.BeginStepRequest{Lease: h.lease.proto(), TurnId: string(b.Turn), Key: b.Key, Rerun: b.Rerun}
 	switch {
 	case b.Ask != nil:
 		req.Step = &botcorev1.BeginStepRequest_Ask{Ask: &botcorev1.AskSpec{Question: b.Ask}}
@@ -425,6 +427,15 @@ func (h *Held) CommitStep(ctx context.Context, c Commit) error {
 func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
 	_, err := repeat(ctx, h.limit, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
 		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text,
+	})
+	return err
+}
+
+// EarlyText sends a piece of a step's text to live readers without storing it.
+// It is tried once.
+func (h *Held) EarlyText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
+	_, err := once(ctx, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
+		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text, Early: true,
 	})
 	return err
 }

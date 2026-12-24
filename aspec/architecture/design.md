@@ -73,7 +73,8 @@ Description and Scope:
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
-| `events` | The log, numbered per thread. On SQLite also with a row id in commit order, which is never used again. |
+| `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
+| `feed` | One row: the store generation |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
@@ -81,6 +82,8 @@ Description and Scope:
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
 - **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+  - A transaction can get its id before it gets the thread's lock. So an event takes the id of its transaction or the position of the event before it in its thread, whichever is higher. Without that, a feed would show a thread's events out of order.
+  - Postgres counts every open transaction in the cluster that has written or locked something, those of other databases too. While one stays open, no feed gets past it: stored events arrive late, and none are lost. botcore logs it. A transaction that only reads doesn't count.
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
@@ -187,12 +190,19 @@ Description and Scope:
 | `Label("project", "p7")` | Threads with that label |
 | `AnyOf(...)` | A mix, as one stream |
 
-- Selectors are rules, not lists. A thread created later is included at once.
+- Selectors are rules, not lists. A thread created later is included at once. `Label` is not built yet.
+- A selector must lie within the caller's grant. [`security.md`](security.md) says how that is checked.
+- A tree is named by its root. Another thread of the tree is refused. The error doesn't say which root it has, because that can be outside of the caller's grant.
 - Order within a thread always holds. Across threads it is roughly by time.
-- Nothing stored is lost. After a restart an event can repeat, and its id makes it easy to drop.
+- Nothing stored is lost. After a restart from an older cursor an event can repeat. Its thread and number make it easy to drop.
 - A slow reader loses only its early text, and catches up from the log.
+- **Deleted threads.** Their events are gone from every feed, read or not. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
+- **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
 - **Text takes two paths.** Small batches go to live readers over the bus at once, and the text so far is committed at least once a second. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
-- Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events.
+  - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.
+  - Only the store decides what is stored: it refuses a gap, and leaves out what it has.
+- Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. A number is never used twice, also after a restore, because it is at least the time in seconds at which it was raised.
+  - Restoring a dump into another Postgres cluster starts transaction ids over. Raising the generation also shifts the positions that follow, so new events come after old ones. Until then botcore refuses to read feeds and says why.
 
 ### Component 8:
 Name: Message bus
@@ -205,8 +215,11 @@ Description and Scope:
 | Polling, no bus | Any number of instances. Text arrives in chunks of about a second. |
 | Postgres `NOTIFY` | Low delay across instances, with nothing extra to run. Notifications are sent in small batches, outside the transaction that commits the events. |
 
+- `BOTCORE_BUS` picks one. The default is `postgres` on Postgres and `memory` on SQLite.
+- A message says that something was stored, that a thread is ready, that a thread was deleted or that a runner's turn was cancelled, or carries early text. Any of them may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call.
 - A bus outside the database, such as NATS, is deferred indefinitely.
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
+- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload stays under 7,900 bytes, and longer text is cut. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
 - Reconnecting readers are spread out in time, and catch-up reads are limited, so an outage doesn't flood the database.
 
 ### Component 9:

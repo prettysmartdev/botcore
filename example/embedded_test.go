@@ -2,6 +2,7 @@ package example_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/prettysmartdev/botcore/example/fakes"
 	"github.com/prettysmartdev/botcore/example/probe"
 	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/server"
 )
@@ -77,6 +79,68 @@ func TestEmbeddedTurn(t *testing.T) {
 		c, _ := embed(t, url, runtime.Config{Runtimes: []runtime.Runtime{agent.Order(svc, agent.Hooks{}), agent.Check(svc, agent.Hooks{})}})
 		if status, _, err := driveOrder(testContext(t), c, "order-1"); err != nil || status != "done" {
 			t.Errorf("the turn ended as %q, %v", status, err)
+		}
+	})
+}
+
+// A client in this process follows threads under a grant, and gets no more than
+// that, while turns run and the limit on a tenant's turns holds.
+func TestEmbeddedSubscribeWithGrant(t *testing.T) {
+	databases(t, func(t *testing.T, url string) {
+		ctx := testContext(t)
+		dir := t.TempDir()
+		c, _ := embedWith(t, server.Options{DatabaseURL: url, Getenv: func(k string) string {
+			return map[string]string{"BOTCORE_MAX_TENANT_TURNS": "1"}[k]
+		}}, runtime.Config{Runtimes: []runtime.Runtime{&probe.Runtime{ID: "probe", Dir: dir, Runner: "r", Caps: runtime.Capabilities{Replay: true, Park: true}}}})
+		thread := func(tiers ...string) core.ThreadID {
+			return must(c.Create(ctx, client.NewThread{Scope: tiers, Runtime: "probe"}))(t)
+		}
+		mine, other := thread("acme", "eng"), thread("acme2", "eng")
+		reader := c.WithGrant(core.Grant{Scope: core.Scope{"acme"}, Verbs: []core.Verb{core.Read}})
+		for _, tc := range []struct {
+			sel  client.Selector
+			want error
+		}{
+			{client.Under("acme2"), core.ErrDenied},
+			{client.AnyOf(client.Under("acme"), client.Under("acme2")), core.ErrDenied},
+			{client.Thread(other), core.ErrNotFound},
+		} {
+			for u, err := range reader.Subscribe(tc.sel, client.Now()).Updates(ctx) {
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("%+v: %+v, %v; want %v", tc.sel, u, err, tc.want)
+				}
+			}
+		}
+		following, stop := context.WithCancel(ctx)
+		defer stop()
+		var seen []string
+		for u, err := range reader.Subscribe(client.Under("acme"), client.Now()).Updates(following) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Live && seen == nil {
+				seen = []string{}
+				must(c.Submit(ctx, other, client.Input{Text: "say other"}))(t)
+				must(c.Submit(ctx, mine, client.Input{Text: "hold gate; say hi"}))(t)
+				if _, err := c.Submit(ctx, mine, client.Input{Text: "say more"}); !errors.Is(err, core.ErrBusy) {
+					t.Errorf("a turn over the tenant's limit: %v", err)
+				}
+				if err := probe.Open(dir, "gate"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if u.Event == nil {
+				continue
+			}
+			if u.Event.Thread != mine {
+				t.Fatalf("an event of another tenant: %+v", u.Event)
+			}
+			if seen = append(seen, u.Event.Type); u.Event.Type == "turn.ended" {
+				break
+			}
+		}
+		if len(seen) < 3 {
+			t.Errorf("saw %v", seen)
 		}
 	})
 }

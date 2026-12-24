@@ -242,9 +242,9 @@ func (f *fenced) Step(ctx context.Context, turn, key string) (*model.Step, error
 		return nil, err
 	}
 	s := model.Step{TurnID: turn, Key: key}
-	err := f.QueryRow(ctx, `SELECT kind, effect, state, attempts, epoch, value, error
+	err := f.QueryRow(ctx, `SELECT kind, effect, state, attempts, epoch, text_end, value, error
 		FROM steps WHERE turn_id = $1 AND key = $2`, turn, key).
-		Scan(&s.Kind, &s.Effect, &s.State, &s.Attempts, &s.Epoch, (*[]byte)(&s.Value), &s.Error)
+		Scan(&s.Kind, &s.Effect, &s.State, &s.Attempts, &s.Epoch, &s.TextEnd, (*[]byte)(&s.Value), &s.Error)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -262,12 +262,12 @@ func (f *fenced) PutStep(ctx context.Context, s model.Step) error {
 	if err := f.checkJSON(s.Value); err != nil {
 		return err
 	}
-	_, err := f.Exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, value, error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	_, err := f.Exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, text_end, value, error)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (turn_id, key) DO UPDATE SET kind = excluded.kind, effect = excluded.effect,
 			state = excluded.state, attempts = excluded.attempts, epoch = excluded.epoch,
-			value = excluded.value, error = excluded.error`,
-		s.TurnID, s.Key, string(s.Kind), int16(s.Effect), string(s.State), s.Attempts, s.Epoch, jsonArg(s.Value), s.Error)
+			text_end = excluded.text_end, value = excluded.value, error = excluded.error`,
+		s.TurnID, s.Key, string(s.Kind), int16(s.Effect), string(s.State), s.Attempts, s.Epoch, s.TextEnd, jsonArg(s.Value), s.Error)
 	return err
 }
 
@@ -301,14 +301,20 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 		types[i], ids[i], data[i] = e.Type, e.ID, jsonArg(e.Data)
 	}
 	// The numbers come from the locked row and go back to it in the same
-	// statement, so they have no gaps and nobody else can take them.
+	// statement, so they have no gaps and nobody else can take them. The place
+	// in the feed is this transaction's id, and never before that of the event
+	// before: this transaction may have got its id while it waited for the
+	// thread. A reader who sees that a later transaction has ended sees this
+	// one's events too, so the higher place is as safe.
 	var last int64
 	err := f.QueryRow(ctx, `
 		WITH t AS (
-			UPDATE threads SET last_seq = last_seq + $4::bigint WHERE id = $1 RETURNING id, last_seq
+			UPDATE threads SET last_seq = last_seq + $4::bigint,
+				log_pos = greatest(log_pos, pg_current_xact_id()::text::bigint + (SELECT pos_offset FROM feed))
+			WHERE id = $1 RETURNING id, last_seq, log_pos, tenant
 		), added AS (
-			INSERT INTO events (thread_id, seq, turn_id, step_key, type, id, data)
-			SELECT t.id, t.last_seq - $4::bigint + e.n, $2::uuid, $3, e.type, e.id, e.data::jsonb
+			INSERT INTO events (thread_id, seq, pos, tenant, turn_id, step_key, type, id, data)
+			SELECT t.id, t.last_seq - $4::bigint + e.n, t.log_pos, t.tenant, $2::uuid, $3, e.type, e.id, e.data::jsonb
 			FROM t, unnest($5::text[], $6::text[], $7::text[]) WITH ORDINALITY AS e (type, id, data, n)
 		)
 		SELECT last_seq FROM t`,

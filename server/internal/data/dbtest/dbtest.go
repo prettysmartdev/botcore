@@ -114,7 +114,9 @@ func Postgres(t testing.TB) *DB {
 			t.Error(err)
 		}
 	})
-	return &DB{Store: postgres.New(pool), URL: url, pool: pool, app: &Conn{pool: pool}}
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+	return &DB{Store: st, URL: url, pool: pool, app: &Conn{pool: pool}}
 }
 
 // Pool is the pool under a Postgres database, for the tests of that store.

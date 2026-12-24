@@ -91,6 +91,14 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
+		{"FeedSelectors", testFeedSelectors},
+		{"FeedLateCommit", testFeedLateCommit},
+		{"FeedOrderInThread", testFeedOrderInThread},
+		{"FeedGeneration", testFeedGeneration},
+		{"FeedDelete", testFeedDelete},
+		{"ThreadsAndTextStep", testThreadsAndTextStep},
+		{"Notifier", testNotifier},
+		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
@@ -110,6 +118,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	t.Run("Migrate", func(t *testing.T) {
 		t.Parallel()
 		testMigrate(t, open(t))
+	})
+	t.Run("Upgrade", func(t *testing.T) {
+		t.Parallel()
+		testUpgrade(t, open(t))
 	})
 }
 
@@ -622,14 +634,14 @@ func testGivingUp(t *suite) {
 func testClaim(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
-	first := t.claim(thread, "w1", 200*time.Millisecond)
+	first := t.claim(thread, "w1", time.Second)
 	t.equal(first.Epoch, int64(1))
 	t.notClaimable(thread)
 	held, err := t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 1)
 
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	held, err = t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 0)

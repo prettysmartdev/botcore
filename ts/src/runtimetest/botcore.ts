@@ -395,7 +395,7 @@ export class Botcore implements Backend {
     }
   }
 
-  async beginStep(l: t.Lease, { turn: id, key, step: spec }: t.Begin): Promise<t.Outcome> {
+  async beginStep(l: t.Lease, { turn: id, key, step: spec, rerun = false }: t.Begin): Promise<t.Outcome> {
     return this.#fenced(l, () => {
       const turn = this.turn(id);
       if (turn?.status !== "running") throw invalid(`turn ${id} is not running`);
@@ -411,19 +411,19 @@ export class Botcore implements Backend {
       }
       if (old && old.state !== "begun") return outcome(old);
       const s: StepState = old ?? { key, kind: spec.kind, state: "begun", attempts: 1, epoch: this.#epoch, asked: Date.now(), join: [] };
-      const o = this.#begin(turn, s, !old, spec);
+      const o = this.#begin(turn, s, !old, spec, rerun);
       if (!old) turn.steps.push(s);
       return o;
     });
   }
 
-  #begin(turn: TurnState, s: StepState, fresh: boolean, spec: t.Begin["step"]): t.Outcome {
+  #begin(turn: TurnState, s: StepState, fresh: boolean, spec: t.Begin["step"], rerun: boolean): t.Outcome {
     const { key } = s;
     switch (spec.kind) {
       case "step":
         if (fresh) s.effect = spec.effect;
         if (s.effect !== spec.effect) throw invalid(`step "${key}" changed its effect between runs`);
-        if (s.epoch === this.#epoch) return { decision: "run", attempt: s.attempts };
+        if (s.epoch === this.#epoch && (fresh || !rerun)) return { decision: "run", attempt: s.attempts };
         if (s.effect === "once") {
           s.state = "unknown";
           this.#append(turn, key, "step.unknown", "", {});

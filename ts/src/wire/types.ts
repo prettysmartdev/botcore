@@ -100,6 +100,8 @@ export interface Begin {
     | ({ kind: "spawn" } & Spawn)
     | { kind: "join"; threads: string[] }
     | { kind: "steer" };
+  /** This runner ran the step before, in this turn. */
+  rerun?: boolean;
 }
 
 /** The child thread to start. Either runtime or bot is set. */

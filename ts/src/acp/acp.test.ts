@@ -35,6 +35,12 @@ interface Change {
   config?: Partial<Config>;
   bench?: TestConfig;
   wrap?: (rt: Runtime) => Runtime;
+  /**
+   * How long the runtime collects reports before it stores them, in ms. It is 10 unless it is set.
+   * A test that expects reports to be stored as one needs more: between two of them, a busy
+   * machine can keep the agent waiting for longer than that.
+   */
+  settle?: number;
 }
 
 /** A thread on the stand-in for botcore, and a runner with a runtime that runs the test agent. */
@@ -42,14 +48,16 @@ class Fixture {
   th!: TestThread;
   config: Config;
   readonly #wrap: (rt: Runtime) => Runtime;
+  readonly #settle: number;
 
-  constructor({ config, wrap = (rt) => rt }: Change, flags: string[]) {
+  constructor({ config, wrap = (rt) => rt, settle = 10 }: Change, flags: string[]) {
+    this.#settle = settle;
     this.config = { name: "tester", command: [agent, ...flags], workspace: new Dir(directory()), logger: silent, ...config };
     this.#wrap = wrap;
   }
 
   runtime(): Runtime {
-    return this.#wrap(makeRuntime(this.config, 10));
+    return this.#wrap(makeRuntime(this.config, this.#settle));
   }
 
   startRunner(): void {
@@ -126,7 +134,7 @@ test("the configuration is checked", () => {
 });
 
 test("a turn is stored", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { settle: 3_600_000 });
   const turn = f.submit("think hmm", "tool build", "plan ship", "usage 7", "mode fast", "commands", "commands", "say hello", "say bye");
   const end = await f.end(turn, "done");
   assert.deepEqual(f.types(), [

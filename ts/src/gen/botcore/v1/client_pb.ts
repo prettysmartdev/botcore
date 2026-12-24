@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file botcore/v1/client.proto.
  */
 export const file_botcore_v1_client: GenFile = /*@__PURE__*/
-  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCIiCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCCJUCg1DYW5jZWxSZXF1ZXN0EhEKB3R1cm5faWQYASABKAlIABITCgl0aHJlYWRfaWQYAiABKAlIABIRCgd0cmVlX2lkGAMgASgJSABCCAoGdGFyZ2V0IhAKDkNhbmNlbFJlc3BvbnNlIjAKDURlbGV0ZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBHRyZWUYAiABKAgiEAoORGVsZXRlUmVzcG9uc2UiSAoRTGlzdEV2ZW50c1JlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoAxINCgVsaW1pdBgDIAEoBSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QqVwoKU3VibWl0TW9kZRIbChdTVUJNSVRfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNVQk1JVF9NT0RFX1FVRVVFEAESFQoRU1VCTUlUX01PREVfU1RFRVIQAjK1BAoNQ2xpZW50U2VydmljZRJRCgxDcmVhdGVUaHJlYWQSHy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QaIC5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlc3BvbnNlEj8KBlN1Ym1pdBIZLmJvdGNvcmUudjEuU3VibWl0UmVxdWVzdBoaLmJvdGNvcmUudjEuU3VibWl0UmVzcG9uc2USPwoGQW5zd2VyEhkuYm90Y29yZS52MS5BbnN3ZXJSZXF1ZXN0GhouYm90Y29yZS52MS5BbnN3ZXJSZXNwb25zZRI/CgZDYW5jZWwSGS5ib3Rjb3JlLnYxLkNhbmNlbFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkNhbmNlbFJlc3BvbnNlEj8KBkRlbGV0ZRIZLmJvdGNvcmUudjEuRGVsZXRlUmVxdWVzdBoaLmJvdGNvcmUudjEuRGVsZXRlUmVzcG9uc2USSwoKTGlzdEV2ZW50cxIdLmJvdGNvcmUudjEuTGlzdEV2ZW50c1JlcXVlc3QaHi5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXNwb25zZRI/CgZQdXRCb3QSGS5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlB1dEJvdFJlc3BvbnNlEj8KBkdldEJvdBIZLmJvdGNvcmUudjEuR2V0Qm90UmVxdWVzdBoaLmJvdGNvcmUudjEuR2V0Qm90UmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9wcmV0dHlzbWFydGRldi9ib3Rjb3JlL3Byb3RvL2dlbi9ib3Rjb3JlL3YxO2JvdGNvcmV2MWIGcHJvdG8z", [file_botcore_v1_common]);
+  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCIiCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCCJUCg1DYW5jZWxSZXF1ZXN0EhEKB3R1cm5faWQYASABKAlIABITCgl0aHJlYWRfaWQYAiABKAlIABIRCgd0cmVlX2lkGAMgASgJSABCCAoGdGFyZ2V0IhAKDkNhbmNlbFJlc3BvbnNlIjAKDURlbGV0ZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBHRyZWUYAiABKAgiEAoORGVsZXRlUmVzcG9uc2UiSAoRTGlzdEV2ZW50c1JlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoAxINCgVsaW1pdBgDIAEoBSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCpXCgpTdWJtaXRNb2RlEhsKF1NVQk1JVF9NT0RFX1VOU1BFQ0lGSUVEEAASFQoRU1VCTUlUX01PREVfUVVFVUUQARIVChFTVUJNSVRfTU9ERV9TVEVFUhACKmkKDlN1YnNjcmliZVN0YXJ0Eh8KG1NVQlNDUklCRV9TVEFSVF9VTlNQRUNJRklFRBAAEhcKE1NVQlNDUklCRV9TVEFSVF9OT1cQARIdChlTVUJTQ1JJQkVfU1RBUlRfQkVHSU5OSU5HEAIygQUKDUNsaWVudFNlcnZpY2USUQoMQ3JlYXRlVGhyZWFkEh8uYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXF1ZXN0GiAuYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXNwb25zZRI/CgZTdWJtaXQSGS5ib3Rjb3JlLnYxLlN1Ym1pdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlN1Ym1pdFJlc3BvbnNlEj8KBkFuc3dlchIZLmJvdGNvcmUudjEuQW5zd2VyUmVxdWVzdBoaLmJvdGNvcmUudjEuQW5zd2VyUmVzcG9uc2USPwoGQ2FuY2VsEhkuYm90Y29yZS52MS5DYW5jZWxSZXF1ZXN0GhouYm90Y29yZS52MS5DYW5jZWxSZXNwb25zZRI/CgZEZWxldGUSGS5ib3Rjb3JlLnYxLkRlbGV0ZVJlcXVlc3QaGi5ib3Rjb3JlLnYxLkRlbGV0ZVJlc3BvbnNlEksKCkxpc3RFdmVudHMSHS5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXF1ZXN0Gh4uYm90Y29yZS52MS5MaXN0RXZlbnRzUmVzcG9uc2USPwoGUHV0Qm90EhkuYm90Y29yZS52MS5QdXRCb3RSZXF1ZXN0GhouYm90Y29yZS52MS5QdXRCb3RSZXNwb25zZRI/CgZHZXRCb3QSGS5ib3Rjb3JlLnYxLkdldEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkdldEJvdFJlc3BvbnNlEkoKCVN1YnNjcmliZRIcLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVxdWVzdBodLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVzcG9uc2UwAUJCWkBnaXRodWIuY29tL3ByZXR0eXNtYXJ0ZGV2L2JvdGNvcmUvcHJvdG8vZ2VuL2JvdGNvcmUvdjE7Ym90Y29yZXYxYgZwcm90bzM", [file_botcore_v1_common]);
 
 /**
  * @generated from message botcore.v1.CreateThreadRequest
@@ -363,7 +363,8 @@ export type Bot = Message<"botcore.v1.Bot"> & {
   runtime: string;
 
   /**
-   * Opaque, at most 4 KB per value. A thread's own refs win over these.
+   * Opaque, at most 4 KB per value. A thread's own refs win over these. Only an
+   * administrator is told them.
    *
    * @generated from field: map<string, string> refs = 4;
    */
@@ -379,7 +380,8 @@ export const BotSchema: GenMessage<Bot> = /*@__PURE__*/
 
 /**
  * PutBotRequest stores a new version of a bot. If the newest version has the
- * same runtime and refs, nothing is stored and that version is returned.
+ * same runtime and refs, nothing is stored and that version is returned. Only an
+ * administrator can.
  *
  * @generated from message botcore.v1.PutBotRequest
  */
@@ -473,6 +475,283 @@ export const GetBotResponseSchema: GenMessage<GetBotResponse> = /*@__PURE__*/
   messageDesc(file_botcore_v1_client, 16);
 
 /**
+ * Selector says which threads a subscription covers. It is a rule and not a
+ * list: a thread that is created later is covered at once.
+ *
+ * @generated from message botcore.v1.Selector
+ */
+export type Selector = Message<"botcore.v1.Selector"> & {
+  /**
+   * @generated from oneof botcore.v1.Selector.rule
+   */
+  rule: {
+    /**
+     * One thread.
+     *
+     * @generated from field: string thread_id = 1;
+     */
+    value: string;
+    case: "threadId";
+  } | {
+    /**
+     * The root of a tree: that thread and everything spawned below it.
+     *
+     * @generated from field: string tree_id = 2;
+     */
+    value: string;
+    case: "treeId";
+  } | {
+    /**
+     * Every thread at or below a path of tiers.
+     *
+     * @generated from field: botcore.v1.ScopePath under = 3;
+     */
+    value: ScopePath;
+    case: "under";
+  } | {
+    /**
+     * Every thread that one of several selectors covers, as one stream.
+     *
+     * @generated from field: botcore.v1.AnyOf any_of = 4;
+     */
+    value: AnyOf;
+    case: "anyOf";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message botcore.v1.Selector.
+ * Use `create(SelectorSchema)` to create a new message.
+ */
+export const SelectorSchema: GenMessage<Selector> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 17);
+
+/**
+ * @generated from message botcore.v1.ScopePath
+ */
+export type ScopePath = Message<"botcore.v1.ScopePath"> & {
+  /**
+   * At least the first tier, which is the tenant.
+   *
+   * @generated from field: repeated string tiers = 1;
+   */
+  tiers: string[];
+};
+
+/**
+ * Describes the message botcore.v1.ScopePath.
+ * Use `create(ScopePathSchema)` to create a new message.
+ */
+export const ScopePathSchema: GenMessage<ScopePath> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 18);
+
+/**
+ * @generated from message botcore.v1.AnyOf
+ */
+export type AnyOf = Message<"botcore.v1.AnyOf"> & {
+  /**
+   * @generated from field: repeated botcore.v1.Selector selectors = 1;
+   */
+  selectors: Selector[];
+};
+
+/**
+ * Describes the message botcore.v1.AnyOf.
+ * Use `create(AnyOfSchema)` to create a new message.
+ */
+export const AnyOfSchema: GenMessage<AnyOf> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 19);
+
+/**
+ * @generated from message botcore.v1.SubscribeRequest
+ */
+export type SubscribeRequest = Message<"botcore.v1.SubscribeRequest"> & {
+  /**
+   * @generated from field: botcore.v1.Selector selector = 1;
+   */
+  selector?: Selector | undefined;
+
+  /**
+   * The last cursor that the reader has. The stream goes on right after it.
+   * It is opaque, and works with any selector.
+   *
+   * @generated from field: string cursor = 2;
+   */
+  cursor: string;
+
+  /**
+   * Where to start without a cursor.
+   *
+   * @generated from field: botcore.v1.SubscribeStart start = 3;
+   */
+  start: SubscribeStart;
+};
+
+/**
+ * Describes the message botcore.v1.SubscribeRequest.
+ * Use `create(SubscribeRequestSchema)` to create a new message.
+ */
+export const SubscribeRequestSchema: GenMessage<SubscribeRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 20);
+
+/**
+ * SubscribeResponse is one message of the stream. The events of a thread come
+ * in the order of their seq. Across threads the order is roughly by time. If
+ * a thread that the selector names is deleted, the stream ends with "not
+ * found". Under a scope, a deleted thread's events just stop.
+ *
+ * @generated from message botcore.v1.SubscribeResponse
+ */
+export type SubscribeResponse = Message<"botcore.v1.SubscribeResponse"> & {
+  /**
+   * The reader's place after this message. Saving the last one is enough to
+   * resume. Empty on early text, which moves nothing.
+   *
+   * @generated from field: string cursor = 1;
+   */
+  cursor: string;
+
+  /**
+   * @generated from oneof botcore.v1.SubscribeResponse.message
+   */
+  message: {
+    /**
+     * A stored event. After a restart from an older cursor the same one can
+     * come again. Its thread_id and seq tell.
+     *
+     * @generated from field: botcore.v1.Event event = 2;
+     */
+    value: Event;
+    case: "event";
+  } | {
+    /**
+     * Text that isn't stored yet.
+     *
+     * @generated from field: botcore.v1.EarlyText early_text = 3;
+     */
+    value: EarlyText;
+    case: "earlyText";
+  } | {
+    /**
+     * @generated from field: botcore.v1.Checkpoint checkpoint = 4;
+     */
+    value: Checkpoint;
+    case: "checkpoint";
+  } | {
+    /**
+     * @generated from field: botcore.v1.Reload reload = 5;
+     */
+    value: Reload;
+    case: "reload";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message botcore.v1.SubscribeResponse.
+ * Use `create(SubscribeResponseSchema)` to create a new message.
+ */
+export const SubscribeResponseSchema: GenMessage<SubscribeResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 21);
+
+/**
+ * EarlyText is a piece of a step's text on its way to the log. It can be
+ * missing, and the same text comes later in a "step.text" event.
+ *
+ * A reader keeps for each step (thread_id, turn_id, step_key) the attempt and
+ * the text it has. A piece, early or stored, of an older attempt is void. One of
+ * a newer attempt, or a "step.retried" event with it, voids the text so far.
+ * Within an attempt, the piece starts at offset: the reader skips the bytes
+ * that it has, and adds the rest. It ignores an early piece that starts after
+ * the end of what it has, also if it has nothing. A stored one only does that
+ * if the reader joined in the middle and didn't read what came before. Then its
+ * text starts there. So nothing is missing or there twice.
+ *
+ * @generated from message botcore.v1.EarlyText
+ */
+export type EarlyText = Message<"botcore.v1.EarlyText"> & {
+  /**
+   * @generated from field: string thread_id = 1;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string turn_id = 2;
+   */
+  turnId: string;
+
+  /**
+   * @generated from field: string step_key = 3;
+   */
+  stepKey: string;
+
+  /**
+   * @generated from field: int32 attempt = 4;
+   */
+  attempt: number;
+
+  /**
+   * Where the piece starts in the text of the step, in bytes of UTF-8.
+   *
+   * @generated from field: int64 offset = 5;
+   */
+  offset: bigint;
+
+  /**
+   * @generated from field: string text = 6;
+   */
+  text: string;
+};
+
+/**
+ * Describes the message botcore.v1.EarlyText.
+ * Use `create(EarlyTextSchema)` to create a new message.
+ */
+export const EarlyTextSchema: GenMessage<EarlyText> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 22);
+
+/**
+ * Checkpoint carries only the cursor. The first message of a stream is one,
+ * unless it is a Reload. More come when the reader has caught up, and every few seconds while nothing
+ * else does, so both ends notice a dead connection and the place of a reader
+ * whose threads are quiet doesn't fall behind.
+ *
+ * @generated from message botcore.v1.Checkpoint
+ */
+export type Checkpoint = Message<"botcore.v1.Checkpoint"> & {
+  /**
+   * Everything that was stored so far has been sent.
+   *
+   * @generated from field: bool live = 1;
+   */
+  live: boolean;
+};
+
+/**
+ * Describes the message botcore.v1.Checkpoint.
+ * Use `create(CheckpointSchema)` to create a new message.
+ */
+export const CheckpointSchema: GenMessage<Checkpoint> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 23);
+
+/**
+ * Reload says that the reader's cursor is from before the store lost commits
+ * or was moved. The reader drops what it has, and reads the threads it shows
+ * again with ListEvents. The stream goes on with what is stored from now on, so
+ * events that come in meanwhile are not missed. They can be in both.
+ *
+ * @generated from message botcore.v1.Reload
+ */
+export type Reload = Message<"botcore.v1.Reload"> & {
+};
+
+/**
+ * Describes the message botcore.v1.Reload.
+ * Use `create(ReloadSchema)` to create a new message.
+ */
+export const ReloadSchema: GenMessage<Reload> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 24);
+
+/**
  * SubmitMode says what happens to input that arrives while a turn runs.
  *
  * @generated from enum botcore.v1.SubmitMode
@@ -508,8 +787,46 @@ export const SubmitModeSchema: GenEnum<SubmitMode> = /*@__PURE__*/
   enumDesc(file_botcore_v1_client, 0);
 
 /**
+ * @generated from enum botcore.v1.SubscribeStart
+ */
+export enum SubscribeStart {
+  /**
+   * The same as NOW.
+   *
+   * @generated from enum value: SUBSCRIBE_START_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * With what is stored from now on.
+   *
+   * @generated from enum value: SUBSCRIBE_START_NOW = 1;
+   */
+  NOW = 1,
+
+  /**
+   * With the first event of every thread.
+   *
+   * @generated from enum value: SUBSCRIBE_START_BEGINNING = 2;
+   */
+  BEGINNING = 2,
+}
+
+/**
+ * Describes the enum botcore.v1.SubscribeStart.
+ */
+export const SubscribeStartSchema: GenEnum<SubscribeStart> = /*@__PURE__*/
+  enumDesc(file_botcore_v1_client, 1);
+
+/**
  * ClientService is what apps and services talk to. None of its calls
  * appends to a thread's events. Only the lease holder does that.
+ *
+ * A call can carry a grant in the header Botcore-Grant, such as
+ * "read,write;acme/eng": verbs, a semicolon, and the tiers of a scope, each of
+ * them percent-encoded. It narrows what the token allows. One that asks for more
+ * is refused with ERROR_CODE_DENIED, and so is a call without its verb. A thread
+ * outside of the grant is ERROR_CODE_NOT_FOUND.
  *
  * @generated from service botcore.v1.ClientService
  */
@@ -577,6 +894,18 @@ export const ClientService: GenService<{
     methodKind: "unary";
     input: typeof GetBotRequestSchema;
     output: typeof GetBotResponseSchema;
+  },
+  /**
+   * Follows the threads that a selector covers, live. All of the selector must
+   * be within the grant. A scope that is wider, or outside, is
+   * ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
+   *
+   * @generated from rpc botcore.v1.ClientService.Subscribe
+   */
+  subscribe: {
+    methodKind: "server_streaming";
+    input: typeof SubscribeRequestSchema;
+    output: typeof SubscribeResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_botcore_v1_client, 0);
