@@ -24,6 +24,9 @@ type Options struct {
 	// WaitRetry is how long a runtime that can't park waits before it asks
 	// again.
 	WaitRetry time.Duration
+	// HoldLimit is how long a question may hold a runtime that can't park.
+	// Then the ask fails.
+	HoldLimit time.Duration
 }
 
 // Turns runs turns on a store.
@@ -39,6 +42,9 @@ func New(st store.Store, o Options) (*Turns, error) {
 	}
 	if o.WaitRetry <= 0 {
 		o.WaitRetry = time.Second
+	}
+	if o.HoldLimit <= 0 {
+		o.HoldLimit = 15 * time.Minute
 	}
 	return &Turns{st: st, o: o}, nil
 }
@@ -105,7 +111,7 @@ func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				"the turn lost its runner and its runtime can't replay")
 		default:
-			return t.start(ctx, f, l, *head, rt.Version, rt.Caps.Park)
+			return t.start(ctx, f, l, *head, *rt)
 		}
 		if err != nil {
 			return nil, err
@@ -113,12 +119,12 @@ func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *
 	}
 }
 
-func (t *Turns) start(ctx context.Context, f store.Fenced, l model.Lease, head model.Turn, version string, canPark bool) (*Assignment, error) {
-	n, err := f.StartTurn(ctx, head.ID, version, canPark)
+func (t *Turns) start(ctx context.Context, f store.Fenced, l model.Lease, head model.Turn, rt Runtime) (*Assignment, error) {
+	n, err := f.StartTurn(ctx, head.ID, rt.Version, rt.Caps)
 	if err != nil {
 		return nil, err
 	}
-	last, err := f.Append(ctx, head.ID, "", event(model.EventTurnStarted, map[string]any{"attempt": n}))
+	last, err := f.Append(ctx, head.ID, "", event(model.EventTurnStarted, map[string]any{"attempt": n, "input": list(head.Input)}))
 	if err != nil {
 		return nil, err
 	}
@@ -151,9 +157,9 @@ func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 	return nil
 }
 
-// end stores a turn's end, its event, the cancel of the children it
-// spawned and the news for its parent. It needs a transaction that locked
-// the children first.
+// end stores a turn's end, its event, new turns for the steer input nobody
+// took, the cancel of the children it spawned and the news for its parent.
+// It needs a transaction that locked the children first.
 func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status model.TurnStatus, result json.RawMessage, errMsg string) error {
 	if err := f.EndTurn(ctx, turn.ID, status, result, errMsg); err != nil {
 		return err
@@ -168,15 +174,23 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 	if _, err := f.Append(ctx, turn.ID, "", event(model.EventTurnEnded, data)); err != nil {
 		return err
 	}
-	if err := f.CancelChildren(ctx, turn.ID); err != nil {
+	if err := f.RequeueSteer(ctx, turn.ID); err != nil {
 		return err
+	}
+	// A turn that can't park can't wait for its children, so its regular
+	// end is no reason to stop them. They report with a new turn.
+	if status != model.TurnDone || turn.CanPark {
+		if err := f.CancelChildren(ctx, turn.ID); err != nil {
+			return err
+		}
 	}
 	return f.NotifyParent(ctx, turn.ID)
 }
 
 // End ends a running turn for its runner and hands over the thread's next
-// turn under the same lease, or releases the thread. A repeat for a turn
-// that already ended changes nothing and returns the same next turn.
+// turn under the same lease. Without one, the runner goes on holding the
+// thread, idle. A repeat for a turn that already ended starts nothing: it
+// returns the next turn if the first call started one.
 func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string) (*Assignment, error) {
 	if !status.Ended() {
 		return nil, fmt.Errorf("%w: a turn ends as done, failed or cancelled, not %q", model.ErrInvalid, status)
@@ -191,47 +205,65 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 		if err != nil {
 			return err
 		}
-		switch {
-		case cur.Status == model.TurnRunning:
+		ends := cur.Status == model.TurnRunning
+		if !ends && !cur.Status.Ended() {
+			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
+		}
+		if ends {
 			if err := t.end(ctx, f, cur, status, result, errMsg); err != nil {
 				return err
 			}
-		case !cur.Status.Ended():
-			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
 		}
-		if err := t.endCancelled(ctx, f); err != nil {
-			return err
-		}
-		for {
-			head, err := f.HeadTurn(ctx)
-			if err != nil {
-				return err
-			}
-			switch {
-			case head == nil:
-				return f.Release(ctx, false)
-			case head.CancelRequested:
-				if err := t.end(ctx, f, *head, model.TurnCancelled, nil, "cancelled"); err != nil {
-					return err
-				}
-			case head.Status == model.TurnQueued:
-				// The same runner and runtime carry on, so the version and
-				// capability of the turn that just ended hold.
-				out, err = t.start(ctx, f, l, *head, cur.RuntimeVersion, cur.CanPark)
-				return err
-			case head.Status == model.TurnRunning:
-				// A repeat of this call: the next turn was already started.
-				out, err = t.assignment(ctx, f, l, *head, head.Attempts, f.Thread().LastSeq)
-				return err
-			default:
-				return f.Release(ctx, true)
-			}
-		}
+		// The same runner and runtime carry on, so what the turn that just
+		// ended ran on holds. A repeat can arrive after the runner has
+		// given up on it, and then nobody would run what it starts.
+		rt := Runtime{Version: cur.RuntimeVersion, Caps: model.Capabilities{Park: cur.CanPark, Steer: cur.CanSteer}}
+		out, err = t.next(ctx, f, l, rt, ends)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Next starts the next turn of a thread that its runner holds between
+// turns, and returns it. Without one, the runner goes on holding the
+// thread. A repeat while the turn already runs under this lease returns it
+// again.
+func (t *Turns) Next(ctx context.Context, l model.Lease, rt Runtime) (*Assignment, error) {
+	var out *Assignment
+	err := t.st.FencedTree(ctx, l, func(f store.Fenced) (err error) {
+		out, err = t.next(ctx, f, l, rt, true)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// next ends queued turns that were cancelled and finds the turn the owner
+// should run now. It starts a queued one if start is set. Nil means the
+// owner has nothing to run.
+func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt Runtime, start bool) (*Assignment, error) {
+	if err := t.endCancelled(ctx, f); err != nil {
+		return nil, err
+	}
+	head, err := f.HeadTurn(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case head == nil:
+		return nil, f.Hold(ctx)
+	case head.Status == model.TurnRunning && head.Epoch == l.Epoch && head.RuntimeVersion == rt.Version:
+		// A repeat: the turn was started, and the answer was lost.
+		return t.assignment(ctx, f, l, *head, head.Attempts, f.Thread().LastSeq)
+	case head.Status != model.TurnQueued || !start:
+		// Not this owner's to run, or not with this call.
+		return nil, nil
+	}
+	return t.start(ctx, f, l, *head, rt)
 }
 
 // Outcome is the answer to BeginStep. Exactly one field is set.
@@ -250,20 +282,26 @@ type Spec struct {
 	Ask    *Ask
 	Spawn  *Spawn
 	Join   *Join
+	Steer  *Steer
 }
 
 // Ask is a question to store.
 type Ask struct{ Question json.RawMessage }
 
-// Spawn is a child to create.
+// Spawn is a child to create, for a runtime or a bot.
 type Spawn struct {
 	Runtime string
+	Bot     string
 	Input   []model.Message
 	Refs    map[string]string
 }
 
 // Join is a wait for children.
 type Join struct{ Threads []string }
+
+// Steer takes the input that was sent to the running turn and that no
+// earlier steer step took.
+type Steer struct{}
 
 func (s Spec) kind() model.StepKind {
 	switch {
@@ -273,6 +311,8 @@ func (s Spec) kind() model.StepKind {
 		return model.KindSpawn
 	case s.Join != nil:
 		return model.KindJoin
+	case s.Steer != nil:
+		return model.KindSteer
 	}
 	return model.KindStep
 }
@@ -324,6 +364,8 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
+		case model.KindSteer:
+			out, err = t.beginSteer(ctx, f, l, cur, key)
 		default:
 			out, err = t.beginStep(ctx, f, l, cur, key, st, spec.Effect)
 		}
@@ -379,14 +421,20 @@ func (t *Turns) beginAsk(ctx context.Context, f store.Fenced, l model.Lease, cur
 		if _, err := f.Append(ctx, cur.ID, key, q); err != nil {
 			return Outcome{}, err
 		}
+		if !cur.CanPark {
+			return t.holdAsk(ctx, f, cur, &s)
+		}
 		return t.park(ctx, f, cur, "ask", key)
 	}
 	answer, ok, err := f.TakeAnswer(ctx, cur.ID, key)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if !ok {
+	if !ok && cur.CanPark {
 		return t.park(ctx, f, cur, "ask", key)
+	}
+	if !ok {
+		return t.holdAsk(ctx, f, cur, st)
 	}
 	st.State, st.Value = model.StepDone, answer
 	if err := f.PutStep(ctx, *st); err != nil {
@@ -399,9 +447,46 @@ func (t *Turns) beginAsk(ctx context.Context, f store.Fenced, l model.Lease, cur
 	return Outcome{Done: st}, nil
 }
 
+// holdAsk keeps the runner of a turn that can't park waiting for an answer,
+// up to a limit that counts from when the question was first asked.
+func (t *Turns) holdAsk(ctx context.Context, f store.Fenced, cur model.Turn, st *model.Step) (Outcome, error) {
+	waited, err := f.StepAge(ctx, cur.ID, st.Key)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if waited < t.o.HoldLimit {
+		return Outcome{Wait: t.o.WaitRetry}, nil
+	}
+	st.State, st.Error = model.StepFailed, fmt.Sprintf("nobody answered within the limit of %s", t.o.HoldLimit)
+	return Outcome{Done: st}, f.PutStep(ctx, *st)
+}
+
+// beginSteer takes the steer input that is there now. A rerun gets the same
+// messages from the journal.
+func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string) (Outcome, error) {
+	input, err := f.TakeSteer(ctx, cur.ID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSteer, State: model.StepDone, Attempts: 1, Epoch: l.Epoch}
+	if s.Value, err = json.Marshal(list(input)); err != nil {
+		return Outcome{}, err
+	}
+	if err := f.PutStep(ctx, s); err != nil {
+		return Outcome{}, err
+	}
+	if len(input) > 0 {
+		ev := event(model.EventTurnSteered, map[string]any{"key": key, "input": input})
+		if _, err := f.Append(ctx, cur.ID, key, ev); err != nil {
+			return Outcome{}, err
+		}
+	}
+	return Outcome{Done: &s}, nil
+}
+
 func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn) (Outcome, error) {
-	if sp.Runtime == "" {
-		return Outcome{}, fmt.Errorf("%w: spawn %q names no runtime", model.ErrInvalid, key)
+	if (sp.Runtime == "") == (sp.Bot == "") {
+		return Outcome{}, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
 	for k, v := range sp.Refs {
 		if len(v) > model.MaxRefBytes {
@@ -415,7 +500,7 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	if err := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, children, threads); err != nil {
 		return Outcome{}, err
 	}
-	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Input: sp.Input, Refs: sp.Refs})
+	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs})
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -432,6 +517,11 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 }
 
 func (t *Turns) beginJoin(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, j *Join) (Outcome, error) {
+	if !cur.CanPark {
+		return Outcome{}, &model.FixError{
+			Err: fmt.Errorf("%w: join %q needs a runtime that can park", model.ErrInvalid, key),
+			Fix: "this runtime can't park; child results arrive as a new turn"}
+	}
 	if len(j.Threads) == 0 {
 		return Outcome{}, fmt.Errorf("%w: join %q names no threads", model.ErrInvalid, key)
 	}
@@ -463,13 +553,9 @@ func (t *Turns) beginJoin(ctx context.Context, f store.Fenced, l model.Lease, cu
 	return Outcome{Done: st}, nil
 }
 
-// park stops a turn at a question or a join. If the runtime can park, the
-// turn is parked and the thread released, so nothing is held while it
-// waits. If it can't, the runner keeps the lease and asks again.
+// park stops a turn at a question or a join. The turn is parked and the
+// thread released, so nothing is held while it waits.
 func (t *Turns) park(ctx context.Context, f store.Fenced, cur model.Turn, on, key string) (Outcome, error) {
-	if !cur.CanPark {
-		return Outcome{Wait: t.o.WaitRetry}, nil
-	}
 	if err := f.ParkTurn(ctx, cur.ID); err != nil {
 		return Outcome{}, err
 	}
@@ -564,12 +650,21 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 	return last, err
 }
 
-// SaveRefs stores refs outside a step.
-func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string) (int64, error) {
+// SaveRefs stores refs outside a step. With release, it gives the thread up
+// in the same transaction. The thread stays ready if it has a turn to run,
+// and one that is still running is then a turn that lost its runner.
+func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool) (int64, error) {
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		last = f.Thread().LastSeq
-		return f.SaveRefs(ctx, refs)
+		if err := f.SaveRefs(ctx, refs); err != nil || !release {
+			return err
+		}
+		head, err := f.HeadTurn(ctx)
+		if err != nil {
+			return err
+		}
+		return f.Release(ctx, head != nil)
 	})
 	return last, err
 }
@@ -582,6 +677,14 @@ func (t *Turns) Renew(ctx context.Context, leases []model.Lease) ([]store.LeaseS
 func event(typ string, data any) model.NewEvent {
 	b, _ := json.Marshal(data)
 	return model.NewEvent{Type: typ, Data: b}
+}
+
+// list is input as a JSON array, never null.
+func list(input []model.Message) []model.Message {
+	if input == nil {
+		return []model.Message{}
+	}
+	return input
 }
 
 // reserved reports whether an event type is one botcore writes itself.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -65,22 +66,9 @@ func migratedDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// fixture adds what the suite needs and the Store interface doesn't have.
-type fixture struct {
-	*postgres.Store
-	pool *pgxpool.Pool
-}
-
-func (f fixture) PutBot(ctx context.Context, name string, version int, runtime string, refs map[string]string) error {
-	_, err := f.pool.Exec(ctx, `INSERT INTO bots (name, version, runtime, refs) VALUES ($1, $2, $3, $4)`,
-		name, version, runtime, refs)
-	return err
-}
-
 func TestStore(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) store.Store {
-		pool := migratedDB(t)
-		return fixture{postgres.New(pool), pool}
+		return postgres.New(migratedDB(t))
 	})
 }
 
@@ -89,7 +77,7 @@ func TestMigrate(t *testing.T) {
 	pool := emptyDB(t)
 
 	err := schema.Check(ctx, pool)
-	if err == nil || !strings.Contains(err.Error(), "version 0") || !strings.Contains(err.Error(), "version 1") {
+	if err == nil || !strings.Contains(err.Error(), "version 0") || !strings.Contains(err.Error(), fmt.Sprintf("version %d", schema.Version)) {
 		t.Fatalf("Check on an empty database: %v; want both versions named", err)
 	}
 
@@ -131,6 +119,47 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+// An upgrade keeps what is there, including a turn that runs.
+func TestMigrateFromVersion1(t *testing.T) {
+	ctx := t.Context()
+	pool := emptyDB(t)
+	first, err := os.ReadFile("../../schema/migrations/0001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const thread, turn = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	if _, err := pool.Exec(ctx, string(first)+`;
+		CREATE TABLE botcore_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT clock_timestamp());
+		INSERT INTO botcore_schema (version) VALUES (1);
+		INSERT INTO threads (id, tenant, scope, runtime, root_id, epoch, owner, lease_until, ready_at, next_turn)
+			VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', 3, 'w1', clock_timestamp() + interval '1 minute', clock_timestamp(), 2);
+		INSERT INTO turns (id, thread_id, n, input, status, attempts) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 'running', 1);
+		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Check(ctx, pool); err == nil {
+		t.Fatal("Check accepted version 1")
+	}
+	if err := schema.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Check(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	s := postgres.New(pool)
+	if err := s.Fenced(ctx, model.Lease{Thread: thread, Epoch: 3, Owner: "w1"}, func(f store.Fenced) error {
+		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
+			return err
+		}
+		return f.Hold(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Held(ctx, "w1"); err != nil || n != 1 {
+		t.Fatalf("w1 holds %d threads, %v; want 1", n, err)
+	}
+}
+
 // countingQueue writes to the database through the transaction it is given.
 type countingQueue struct{ fail bool }
 
@@ -159,11 +188,11 @@ func TestSharedTransactionWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Submit(ctx, th.ID, nil, "a", 0); err != nil {
+	if _, err := s.Submit(ctx, th.ID, store.Submission{Key: "a"}); err != nil {
 		t.Fatal(err)
 	}
 	q.fail = true
-	if _, _, err := s.Submit(ctx, th.ID, nil, "b", 0); err == nil {
+	if _, err := s.Submit(ctx, th.ID, store.Submission{Key: "b"}); err == nil {
 		t.Fatal("a failed wake in the transaction must fail the submit")
 	}
 	var wakes, turns int
@@ -192,7 +221,7 @@ func TestTerminatedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, err := s.Submit(ctx, th.ID, nil, "", 0)
+	sent, err := s.Submit(ctx, th.ID, store.Submission{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,9 +249,9 @@ func TestTerminatedConnections(t *testing.T) {
 	}
 
 	for name, call := range map[string]func() error{
-		"Submit": func() error { _, _, err := s.Submit(ctx, th.ID, nil, "", 0); return err },
+		"Submit": func() error { _, err := s.Submit(ctx, th.ID, store.Submission{}); return err },
 		"Events": func() error { _, _, err := s.Events(ctx, th.ID, 0, 1); return err },
-		"Ready":  func() error { _, err := s.Ready(ctx, nil, 1, 1); return err },
+		"Ready":  func() error { _, err := s.Ready(ctx, nil, nil, 1, 1); return err },
 		"Peek":   func() error { _, err := s.Peek(ctx, th.ID); return err },
 		"Claim":  func() error { _, err := s.Claim(ctx, th.ID, "w2", time.Minute); return err },
 		"Renew":  func() error { _, err := s.Renew(ctx, []model.Lease{*l}, time.Minute); return err },
@@ -240,11 +269,11 @@ func TestTerminatedConnections(t *testing.T) {
 	// In the middle of a transaction it can't succeed.
 	pid := backend()
 	err = s.Fenced(ctx, *l, func(f store.Fenced) error {
-		if _, err := f.Append(ctx, turn.ID, "", model.NewEvent{Type: "x"}); err != nil {
+		if _, err := f.Append(ctx, sent.Turn.ID, "", model.NewEvent{Type: "x"}); err != nil {
 			return err
 		}
 		cut(pid)
-		_, err := f.Append(ctx, turn.ID, "", model.NewEvent{Type: "y"})
+		_, err := f.Append(ctx, sent.Turn.ID, "", model.NewEvent{Type: "y"})
 		return err
 	})
 	if !errors.Is(err, model.ErrUnavailable) {
@@ -269,7 +298,7 @@ func TestTerminatedConnections(t *testing.T) {
 	// A caller that gives up is told so.
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := s.Submit(gone, th.ID, nil, "", 0); !errors.Is(err, context.Canceled) || errors.Is(err, model.ErrUnavailable) {
+	if _, err := s.Submit(gone, th.ID, store.Submission{}); !errors.Is(err, context.Canceled) || errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("a cancelled context: %v; want context.Canceled alone", err)
 	}
 }

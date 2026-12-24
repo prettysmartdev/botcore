@@ -164,10 +164,26 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		create("with a bad scope", []string{"a/b"}, "agent", "")
 		create("without a runtime", []string{"a"}, "", "")
 		create("with runtime and bot", []string{"a"}, "agent", "bot")
-		_, _, e := c.Submit(ctx, id, "t", nil, "")
+		_, e := c.Submit(ctx, id, "t", nil, "", model.SubmitQueue)
 		add("submit without messages", e)
-		_, _, e = c.Submit(ctx, id, "", msg, "")
+		_, e = c.Submit(ctx, id, "", msg, "", model.SubmitQueue)
 		add("submit without a thread", e)
+		for _, mode := range []model.SubmitMode{"", "interrupt"} {
+			_, e = c.Submit(ctx, id, "t", msg, "", mode)
+			add("submit with mode "+string(mode), e)
+		}
+		_, _, e = c.PutBot(ctx, id, "", "agent", nil)
+		add("a bot without a name", e)
+		_, _, e = c.PutBot(ctx, id, "b", "", nil)
+		add("a bot without a runtime", e)
+		_, e = c.GetBot(ctx, id, "", 0)
+		add("reading a bot without a name", e)
+		_, e = c.GetBot(ctx, id, "b", -1)
+		add("version -1 of a bot", e)
+		add("deletion done without a runner", c.DeletionDone(ctx, id, "", 1))
+		add("deletion done without an id", c.DeletionDone(ctx, id, "r", 0))
+		_, e = c.NextTurn(ctx, id, lease, RuntimeInfo{Caps: model.Capabilities{Park: true}})
+		add("next turn: park without replay", e)
 		_, e = c.Answer(ctx, id, "t", "u", "k", json.RawMessage(`{`))
 		add("answer that is not JSON", e)
 		_, e = c.Answer(ctx, id, "t", "u", "", json.RawMessage(`1`))
@@ -193,8 +209,10 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("text with "+name, e)
 			_, e = c.EndTurn(ctx, id, l, "u", model.TurnDone, nil, "")
 			add("end with "+name, e)
-			_, e = c.SaveRefs(ctx, id, l, nil)
+			_, e = c.SaveRefs(ctx, id, l, nil, true)
 			add("refs with "+name, e)
+			_, e = c.NextTurn(ctx, id, l, RuntimeInfo{})
+			add("next turn with "+name, e)
 			_, e = c.Heartbeat(ctx, id, l.Owner, []model.Lease{l})
 			add("heartbeat with "+name, e)
 		}
@@ -262,24 +280,26 @@ func TestClientOperations(t *testing.T) {
 		t.Fatal(e)
 	}
 	msg := []model.Message{{Role: "user", Text: "hi"}}
-	first, created, e := c.Submit(ctx, id, thread, msg, "k")
-	if e != nil || !created {
-		t.Fatalf("submit: created %v, %v", created, e)
+	first, e := c.Submit(ctx, id, thread, msg, "k", model.SubmitQueue)
+	if e != nil || !first.Created || first.Steered {
+		t.Fatalf("submit: %+v, %v", first, e)
 	}
-	again, created, e := c.Submit(ctx, id, thread, msg, "k")
-	if e != nil || created || again != first {
-		t.Fatalf("a repeated submit gave turn %s, created %v, %v; want %s and false", again, created, e, first)
+	again, e := c.Submit(ctx, id, thread, msg, "k", model.SubmitSteer)
+	if e != nil || again != (Submitted{Turn: first.Turn}) {
+		t.Fatalf("a repeated submit gave %+v, %v; want turn %s and nothing created", again, e, first.Turn)
 	}
-	if _, _, e := c.Submit(ctx, id, thread, msg, ""); e != nil {
-		t.Fatal(e)
+	// Nothing runs, so there is nothing to steer.
+	second, e := c.Submit(ctx, id, thread, msg, "", model.SubmitSteer)
+	if e != nil || !second.Created || second.Steered || second.Turn == first.Turn {
+		t.Fatalf("a steer with no running turn gave %+v, %v; want a new turn", second, e)
 	}
-	_, _, e = c.Submit(ctx, id, thread, msg, "")
+	_, e = c.Submit(ctx, id, thread, msg, "", model.SubmitQueue)
 	code(t, "a submit over the queue limit", e, CodeBusy)
 
 	_, e = c.CreateThread(ctx, id, []string{"acme"}, nil, "", "nobody")
 	code(t, "a thread for an unknown bot", e, CodeNotFound)
 	for _, unknown := range []string{"nope", "00000000-0000-0000-0000-000000000000"} {
-		_, _, e = c.Submit(ctx, id, unknown, msg, "")
+		_, e = c.Submit(ctx, id, unknown, msg, "", model.SubmitSteer)
 		code(t, "a submit to an unknown thread", e, CodeNotFound)
 		_, _, e = c.ListEvents(ctx, id, unknown, 0, 0)
 		code(t, "events of an unknown thread", e, CodeNotFound)
@@ -291,6 +311,40 @@ func TestClientOperations(t *testing.T) {
 	}
 	_, _, e = c.ListEvents(ctx, id, thread, 0, 0)
 	code(t, "events of a deleted thread", e, CodeNotFound)
+}
+
+func TestBots(t *testing.T) {
+	ctx, id := t.Context(), testIdentity(t)
+	c := testApp(t).Commands
+	refs := map[string]string{"model": "m"}
+	for n := range 2 { // the second changes nothing
+		b, created, e := c.PutBot(ctx, id, "helper", "agent", refs)
+		if e != nil || b.Version != 1 || created != (n == 0) {
+			t.Fatalf("put bot gave %+v, created %v, %v", b, created, e)
+		}
+	}
+	if b, created, e := c.PutBot(ctx, id, "helper", "agent", nil); e != nil || b.Version != 2 || !created {
+		t.Fatalf("a changed bot gave %+v, created %v, %v; want version 2", b, created, e)
+	}
+	b, e := c.GetBot(ctx, id, "helper", 1)
+	if e != nil || b.Runtime != "agent" || b.Refs["model"] != "m" {
+		t.Fatalf("version 1 is %+v, %v", b, e)
+	}
+	_, e = c.GetBot(ctx, id, "helper", 3)
+	code(t, "an unknown version", e, CodeNotFound)
+	_, _, e = c.PutBot(ctx, id, "helper", "agent", map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)})
+	code(t, "a ref over the limit", e, CodeInvalid)
+	if _, e := c.CreateThread(ctx, id, []string{"acme"}, nil, "", "helper"); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// An error that has a fix keeps it on the way up.
+func TestFix(t *testing.T) {
+	err := fmt.Errorf("begin: %w", &model.FixError{Err: fmt.Errorf("%w: no", model.ErrInvalid), Fix: "do that"})
+	if e := errorFrom(t.Context(), slog.New(slog.DiscardHandler), "op", err); e.Code != CodeInvalid || e.Fix != "do that" {
+		t.Fatalf("got %+v; want an invalid error with its fix", e)
+	}
 }
 
 type sink struct{}

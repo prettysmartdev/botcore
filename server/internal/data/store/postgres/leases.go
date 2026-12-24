@@ -15,8 +15,10 @@ import (
 
 // Ready implements store.Store. The row locks last for the statement: they
 // keep two instances that sweep together from listing the same threads. The
-// two groups exclude each other, so no thread is listed twice.
-func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
+// groups exclude each other, so no thread is listed twice, unless its lease
+// runs out in the middle, and looking at it twice does no harm. The held
+// group takes no locks: nobody is going to claim those.
+func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
 	names, versions := make([]string, len(runtimes)), make([]string, len(runtimes))
 	for i, r := range runtimes {
 		names[i], versions[i] = r.Name, r.Version
@@ -48,13 +50,20 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, limi
 				FOR UPDATE SKIP LOCKED
 			) r
 			LIMIT $3
+		), held AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM threads
+			WHERE owner = ANY ($5::text[]) AND idle AND ready_at <= clock_timestamp()
+			  AND lease_until >= clock_timestamp()
+			ORDER BY ready_at LIMIT $3
 		)
 		SELECT id::text, tenant FROM (
 			SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
 			UNION ALL
-			SELECT 1, place, ready_at, id, tenant FROM runnable
+			SELECT 1, 0, ready_at, id, tenant FROM held
+			UNION ALL
+			SELECT 2, place, ready_at, id, tenant FROM runnable
 		) listed
-		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0))
+		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0), runners)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
@@ -76,7 +85,7 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	}
 	l := model.Lease{Thread: thread, Owner: owner}
 	err := s.pool.QueryRow(ctx, `
-		UPDATE threads SET owner = $2, epoch = epoch + 1, settle = false,
+		UPDATE threads SET owner = $2, epoch = epoch + 1, settle = false, idle = false,
 			lease_until = clock_timestamp() + $3::bigint * interval '1 microsecond'
 		WHERE id IN (SELECT id FROM threads WHERE id = $1 AND `+claimable+` FOR UPDATE SKIP LOCKED)
 		RETURNING epoch`, thread, owner, ttl.Microseconds()).Scan(&l.Epoch)
@@ -113,14 +122,16 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		)
 		UPDATE threads SET lease_until = clock_timestamp() + $4::bigint * interval '1 microsecond'
 		WHERE id = ANY ((SELECT ids FROM locked)::uuid[])
-		RETURNING id::text, epoch, owner`, ids, epochs, owners, ttl.Microseconds())
+		RETURNING id::text, epoch, owner, idle AND coalesce(ready_at <= clock_timestamp(), false)`, ids, epochs, owners, ttl.Microseconds())
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
 	renewed := map[model.Lease]bool{}
+	waits := map[string]bool{}
 	var l model.Lease
-	if _, err := pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner}, func() error {
-		renewed[l] = true
+	var waiting bool
+	if _, err := pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner, &waiting}, func() error {
+		renewed[l], waits[l.Thread] = true, waiting
 		return nil
 	}); err != nil {
 		return nil, dbErr(ctx, err)
@@ -145,7 +156,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	for i, l := range leases {
 		states[i] = store.LeaseState{Thread: l.Thread, Lost: !renewed[l]}
 		if renewed[l] {
-			states[i].CancelledTurn = cancelled[l.Thread]
+			states[i].CancelledTurn, states[i].Waiting = cancelled[l.Thread], waits[l.Thread]
 		}
 	}
 	return states, nil

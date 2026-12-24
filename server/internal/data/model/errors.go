@@ -23,3 +23,14 @@ var (
 	// ErrHasChildren: a thread with children can only be deleted as a tree.
 	ErrHasChildren = errors.New("thread has children")
 )
+
+// FixError adds what the caller can do about an error.
+type FixError struct {
+	Err error
+	Fix string
+}
+
+func (e *FixError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the error the fix is for.
+func (e *FixError) Unwrap() error { return e.Err }

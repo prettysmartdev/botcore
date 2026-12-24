@@ -72,7 +72,12 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 	case errors.Is(err, model.ErrBusy):
 		return &Error{Code: CodeBusy, Message: err.Error(), Fix: "try again when earlier turns have finished"}
 	case errors.Is(err, model.ErrInvalid):
-		return &Error{Code: CodeInvalid, Message: err.Error()}
+		e := &Error{Code: CodeInvalid, Message: err.Error()}
+		var fix *model.FixError
+		if errors.As(err, &fix) {
+			e.Fix = fix.Fix
+		}
+		return e
 	case errors.Is(err, model.ErrLimit):
 		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
 	case errors.Is(err, model.ErrHasChildren):

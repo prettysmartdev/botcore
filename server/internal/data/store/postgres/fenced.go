@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -152,14 +153,16 @@ func (f *fenced) refused(ctx context.Context, turn, what string) error {
 }
 
 // StartTurn implements store.Fenced.
-func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, canPark bool) (int, error) {
+func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, caps model.Capabilities) (int, error) {
 	if err := f.check(ctx, turn); err != nil {
 		return 0, err
 	}
 	var attempts int
 	err := f.QueryRow(ctx, `UPDATE turns SET status = 'running', attempts = attempts + 1,
-			runtime_version = $2, can_park = $3, started_at = coalesce(started_at, clock_timestamp())
-		WHERE id = $1 AND `+openTurn+` RETURNING attempts`, turn, runtimeVersion, canPark).Scan(&attempts)
+			runtime_version = $2, can_park = $3, can_steer = $4, epoch = $5,
+			started_at = coalesce(started_at, clock_timestamp())
+		WHERE id = $1 AND `+openTurn+` RETURNING attempts`,
+		turn, runtimeVersion, caps.Park, caps.Steer, f.thread.Epoch).Scan(&attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, f.refused(ctx, turn, "started")
 	}
@@ -167,6 +170,12 @@ func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, can
 		return 0, fmt.Errorf("%w: turn %s can't start while another turn of thread %s is running or parked",
 			model.ErrInvalid, turn, f.thread.ID)
 	}
+	if err != nil {
+		return 0, err
+	}
+	// Ready, so that the thread is claimable if this runner dies.
+	_, err = f.Exec(ctx, `UPDATE threads SET idle = false, ready_at = coalesce(ready_at, clock_timestamp())
+		WHERE id = $1`, f.thread.ID)
 	return attempts, err
 }
 
@@ -229,6 +238,20 @@ func (f *fenced) PutStep(ctx context.Context, s model.Step) error {
 			value = excluded.value, error = excluded.error`,
 		s.TurnID, s.Key, string(s.Kind), int16(s.Effect), string(s.State), s.Attempts, s.Epoch, jsonArg(s.Value), s.Error)
 	return err
+}
+
+// StepAge implements store.Fenced.
+func (f *fenced) StepAge(ctx context.Context, turn, key string) (time.Duration, error) {
+	if err := f.check(ctx, turn); err != nil {
+		return 0, err
+	}
+	var us int64
+	err := f.QueryRow(ctx, `SELECT (extract(epoch FROM clock_timestamp() - created_at) * 1000000)::bigint
+		FROM steps WHERE turn_id = $1 AND key = $2`, turn, key).Scan(&us)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: turn %s has no step %q", model.ErrNotFound, turn, key)
+	}
+	return time.Duration(us) * time.Microsecond, err
 }
 
 // Append implements store.Fenced. An empty turn is allowed, for an event
@@ -324,9 +347,73 @@ func (f *fenced) TakeAnswer(ctx context.Context, turn, key string) (json.RawMess
 	return answer, true, nil
 }
 
+// steers marks the turn's steer signals that nobody took as used, and
+// returns them, oldest first. Their ids are in the order of their submits,
+// because a submit holds the thread's lock.
+func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
+	if err := f.check(ctx, turn); err != nil {
+		return nil, err
+	}
+	rows, err := f.Query(ctx, `WITH taken AS (
+			UPDATE signals SET used_at = clock_timestamp()
+			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
+			RETURNING id, key, payload, cancelled
+		) SELECT key, payload, cancelled FROM taken ORDER BY id`, turn)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (steer, error) {
+		var s steer
+		err := row.Scan(&s.key, &s.input, &s.cancelled)
+		return s, err
+	})
+}
+
+type steer struct {
+	key       string
+	input     []model.Message
+	cancelled bool
+}
+
+// TakeSteer implements store.Fenced.
+func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, error) {
+	taken, err := f.steers(ctx, turn)
+	var out []model.Message
+	for _, s := range taken {
+		out = append(out, s.input...)
+	}
+	return out, err
+}
+
+// RequeueSteer implements store.Fenced.
+func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
+	left, err := f.steers(ctx, turn)
+	if err != nil {
+		return err
+	}
+	for _, s := range left {
+		t, err := f.queueTurn(ctx, f.thread.ID, s.input, s.key)
+		if err != nil {
+			return err
+		}
+		if s.cancelled {
+			if _, err := f.Exec(ctx, `UPDATE turns SET cancel_requested = true WHERE id = $1`, t.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Hold implements store.Fenced.
+func (f *fenced) Hold(ctx context.Context) error {
+	_, err := f.Exec(ctx, `UPDATE threads SET idle = true, ready_at = NULL, settle = false WHERE id = $1`, f.thread.ID)
+	return err
+}
+
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL,
+	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
 		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())

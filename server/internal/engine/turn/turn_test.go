@@ -132,12 +132,12 @@ func TestText(t *testing.T) {
 func TestSaveRefs(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
-	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "1", "b": "2"})
+	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "1", "b": "2"}, false)
 	r.ok(err)
 	r.equal(last, int64(1))
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "3"})
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "3"}, false)
 	r.ok(err)
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"c": "ok", "big": strings.Repeat("x", model.MaxRefBytes+1)})
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"c": "ok", "big": strings.Repeat("x", model.MaxRefBytes+1)}, false)
 	r.is(err, model.ErrInvalid)
 
 	l = r.lose(l.Thread, "r2")
@@ -157,7 +157,7 @@ func TestAdvanceStartsTheOldestTurn(t *testing.T) {
 	r.equal(a.Thread.LastSeq, int64(1))
 	r.equal(a.Turn.Input, []model.Message{{Role: "user", Text: "hi"}})
 	evs := r.log(th, model.EventTurnStarted)
-	r.sameJSON(evs[0].Data, `{"attempt":1}`)
+	r.sameJSON(evs[0].Data, `{"attempt":1,"input":[{"role":"user","text":"hi"}]}`)
 	r.equal(evs[0].TurnID, first)
 	r.equal(r.turnState(first).Status, model.TurnRunning)
 }
@@ -321,7 +321,7 @@ func TestEndCancelsChildrenAndWakesParent(t *testing.T) {
 	r.ok(err)
 	r.free(root.Thread, true) // its child ended
 	r.equal(r.state(queued), threadState{Ready: true, Settle: true})
-	r.equal(r.state(ended), threadState{})
+	r.equal(r.state(ended), threadState{Owned: true, Idle: true}) // its runner keeps it
 	r.equal(r.turnState(leafTurn), turnState{Status: model.TurnRunning, Attempts: 1, Cancel: true})
 	states, err := r.turns.Renew(r.ctx, []model.Lease{leaf}) // how the leaf's runner hears it
 	r.ok(err)
@@ -378,19 +378,14 @@ func TestEndHandsOverTheNextTurn(t *testing.T) {
 	r.equal(r.begin(l, third, "q", ask(`"?"`)), turn.Outcome{Parked: true})
 }
 
-func TestEndReleasesTheThread(t *testing.T) {
+func TestEndHoldsTheThread(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
-	a, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "")
-	r.ok(err)
-	if a != nil {
-		t.Fatalf("got %+v; want no next turn", a)
+	for range 2 { // the answer to the first call was lost
+		r.end(l, id, model.TurnDone)
+		r.held(l)
 	}
-	r.free(l.Thread, false)
 	r.equal(r.turnState(id).Status, model.TurnDone)
-	// The lease went with the turn.
-	_, err = r.turns.End(r.ctx, l, id, model.TurnDone, nil, "")
-	r.is(err, model.ErrLeaseLost)
 	r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded)
 }
 

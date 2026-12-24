@@ -25,10 +25,14 @@ const (
 	runtimeName = "agent"
 	waitRetry   = 123 * time.Millisecond
 	maxAttempts = 3
+	holdLimit   = time.Hour
 )
 
 // full is a runtime with every capability the engine asks about.
-var full = &turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+var full = &turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+
+// bare is one with none.
+var bare = &turn.Runtime{Version: "v1"}
 
 // rig is a turn engine on a Postgres schema of its own.
 type rig struct {
@@ -80,7 +84,8 @@ func newRigWith(t *testing.T, limits model.TreeLimits) *rig {
 		t.Fatal(err)
 	}
 	st := postgres.New(pool)
-	turns, err := turn.New(st, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: limits, WaitRetry: waitRetry})
+	turns, err := turn.New(st, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: limits, WaitRetry: waitRetry,
+		HoldLimit: holdLimit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,9 +132,9 @@ func (r *rig) thread() string {
 
 func (r *rig) submit(thread string) string {
 	r.Helper()
-	t, _, err := r.st.Submit(r.ctx, thread, []model.Message{{Role: "user", Text: "hi"}}, "", 0)
+	sent, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	r.ok(err)
-	return t.ID
+	return sent.Turn.ID
 }
 
 func (r *rig) cancel(turnID string) {
@@ -159,10 +164,7 @@ func (r *rig) claim(thread, owner string) model.Lease {
 // lose lets a thread's lease run out and claims it for another owner.
 func (r *rig) lose(thread, next string) model.Lease {
 	r.Helper()
-	tag, err := r.pool.Exec(r.ctx, `UPDATE threads SET lease_until = clock_timestamp() - interval '1 second'
-		WHERE id = $1 AND owner IS NOT NULL`, thread)
-	r.ok(err)
-	r.equal(tag.RowsAffected(), int64(1))
+	r.expire(thread)
 	return r.claim(thread, next)
 }
 
@@ -280,22 +282,65 @@ func (r *rig) log(thread string, want ...string) []model.Event {
 	return evs
 }
 
-type threadState struct{ Owned, Ready, Settle bool }
+type threadState struct{ Owned, Idle, Ready, Settle bool }
 
 func (r *rig) state(thread string) threadState {
 	r.Helper()
 	var s threadState
-	r.ok(r.pool.QueryRow(r.ctx, `SELECT owner IS NOT NULL, coalesce(ready_at <= clock_timestamp(), false), settle
-		FROM threads WHERE id = $1`, thread).Scan(&s.Owned, &s.Ready, &s.Settle))
+	r.ok(r.pool.QueryRow(r.ctx, `SELECT owner IS NOT NULL, idle, coalesce(ready_at <= clock_timestamp(), false), settle
+		FROM threads WHERE id = $1`, thread).Scan(&s.Owned, &s.Idle, &s.Ready, &s.Settle))
 	return s
 }
 
 // free fails unless the thread has no owner and is ready or not, as given.
 func (r *rig) free(thread string, ready bool) {
 	r.Helper()
-	if s := r.state(thread); s.Owned || s.Ready != ready {
+	if s := r.state(thread); s.Owned || s.Idle || s.Ready != ready {
 		r.Fatalf("thread is %+v; want no owner and ready=%v", s, ready)
 	}
+}
+
+// held fails unless the lease holds the thread idle, with nothing to do.
+func (r *rig) held(l model.Lease) {
+	r.Helper()
+	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
+	r.ok(err)
+	r.equal(states, []store.LeaseState{{Thread: l.Thread}})
+	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true})
+}
+
+// end ends a turn, after which the thread must have nothing else to run.
+func (r *rig) end(l model.Lease, turnID string, status model.TurnStatus) {
+	r.Helper()
+	next, err := r.turns.End(r.ctx, l, turnID, status, nil, "")
+	r.ok(err)
+	if next != nil {
+		r.Fatalf("the thread has another turn: %+v", next)
+	}
+}
+
+// idle is a new thread that r1 holds with nothing to run.
+func (r *rig) idle(rt *turn.Runtime) model.Lease {
+	r.Helper()
+	l, id := r.running(rt)
+	r.end(l, id, model.TurnDone)
+	return l
+}
+
+// expire lets a thread's lease run out.
+func (r *rig) expire(thread string) {
+	r.Helper()
+	tag, err := r.pool.Exec(r.ctx, `UPDATE threads SET lease_until = clock_timestamp() - interval '1 second'
+		WHERE id = $1 AND owner IS NOT NULL`, thread)
+	r.ok(err)
+	r.equal(tag.RowsAffected(), int64(1))
+}
+
+func (r *rig) next(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+	r.Helper()
+	a, err := r.turns.Next(r.ctx, l, *rt)
+	r.ok(err)
+	return a
 }
 
 type turnState struct {

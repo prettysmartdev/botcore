@@ -133,6 +133,7 @@ func TestBeginRefusesBadInput(t *testing.T) {
 		"a broken question":     {"k", ask(`{`)},
 		"an empty question":     {"k", ask(``)},
 		"a spawn of no runtime": {"k", turn.Spec{Spawn: &turn.Spawn{}}},
+		"a spawn of both":       {"k", turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName, Bot: "b"}}},
 		"a join of nothing":     {"k", join()},
 		"a spawn with a ref over the limit": {"k", turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName,
 			Refs: map[string]string{"r": string(make([]byte, model.MaxRefBytes+1))}}}},
@@ -183,7 +184,7 @@ func TestStaleLeaseStoresNothing(t *testing.T) {
 	for _, stale := range []model.Lease{old, wrongOwner} {
 		for key, spec := range map[string]turn.Spec{
 			"k": effect(model.EffectPure), "new": effect(model.EffectOnce), "ask": ask(`"?"`),
-			"spawn": {Spawn: &turn.Spawn{Runtime: runtimeName}},
+			"spawn": {Spawn: &turn.Spawn{Runtime: runtimeName}}, "steer": {Steer: &turn.Steer{}},
 		} {
 			_, err := r.turns.Begin(r.ctx, stale, id, key, spec)
 			r.is(err, model.ErrLeaseLost)
@@ -193,9 +194,13 @@ func TestStaleLeaseStoresNothing(t *testing.T) {
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.Text(r.ctx, stale, id, "k", 0, "late")
 		r.is(err, model.ErrLeaseLost)
-		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"})
+		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, false)
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.End(r.ctx, stale, id, model.TurnDone, nil, "")
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, true)
+		r.is(err, model.ErrLeaseLost)
+		_, err = r.turns.Next(r.ctx, stale, *full)
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.Advance(r.ctx, stale, full)
 		r.is(err, model.ErrLeaseLost)
@@ -392,18 +397,19 @@ func TestJoinOfEndedChildrenDoesNotPark(t *testing.T) {
 	r.equal(r.state(l.Thread).Owned, true)
 }
 
-func TestJoinWaitsWhenTheRuntimeCannotPark(t *testing.T) {
+func TestJoinIsRefusedWhenTheRuntimeCannotPark(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
 	child := r.spawn(l, id, "a")
-	for range 2 {
-		r.equal(r.begin(l, id, "j", join(child)), turn.Outcome{Wait: waitRetry})
-	}
-	r.equal(r.state(l.Thread).Owned, true)
 	r.finish(child, model.TurnDone, `1`, "")
-	if out := r.begin(l, id, "j", join(child)); out.Done == nil {
-		t.Fatalf("got %+v; want the results", out)
+	_, err := r.turns.Begin(r.ctx, l, id, "j", join(child)) // even with nothing to wait for
+	r.is(err, model.ErrInvalid)
+	var fix *model.FixError
+	if !errors.As(err, &fix) || fix.Fix == "" {
+		t.Fatalf("got %v; want a fix with it", err)
 	}
+	r.equal(r.count(`SELECT count(*) FROM steps WHERE kind = 'join'`), 0)
+	r.equal(r.turnState(id).Status, model.TurnRunning)
 }
 
 func TestJoinRefusesOtherThreads(t *testing.T) {

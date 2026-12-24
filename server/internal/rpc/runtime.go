@@ -7,15 +7,12 @@ import (
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 type runtimeServer struct {
-	botcorev1connect.UnimplementedRuntimeServiceHandler
-
 	cmds   *command.Commands
 	access *command.Access
 	ping   time.Duration
@@ -25,18 +22,26 @@ func leaseIn(l *botcorev1.Lease) model.Lease {
 	return model.Lease{Thread: l.GetThreadId(), Epoch: l.GetEpoch(), Owner: l.GetRunnerId()}
 }
 
+func capsIn(c *botcorev1.Capabilities) model.Capabilities {
+	return model.Capabilities{Replay: c.GetReplay(), Steer: c.GetSteer(), Park: c.GetPark()}
+}
+
+func refsOut(in map[string]model.Ref) map[string]*botcorev1.Ref {
+	out := make(map[string]*botcorev1.Ref, len(in))
+	for k, r := range in {
+		out[k] = &botcorev1.Ref{Value: r.Value, Seq: r.Seq}
+	}
+	return out
+}
+
 func assignmentOut(a *command.Assignment) *botcorev1.Assignment {
 	if a == nil {
 		return nil
 	}
-	refs := make(map[string]*botcorev1.Ref, len(a.Refs))
-	for k, r := range a.Refs {
-		refs[k] = &botcorev1.Ref{Value: r.Value, Seq: r.Seq}
-	}
 	return &botcorev1.Assignment{
 		Lease: &botcorev1.Lease{ThreadId: a.Lease.Thread, Epoch: a.Lease.Epoch, RunnerId: a.Lease.Owner},
 		Thread: &botcorev1.ThreadInfo{
-			Id: a.Thread.ID, Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refs,
+			Id: a.Thread.ID, Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refsOut(a.Refs),
 			LastSeq: a.Thread.LastSeq, ParentId: a.Thread.ParentID, RootId: a.Thread.RootID, Labels: a.Thread.Labels,
 		},
 		Turn:     &botcorev1.TurnInfo{Id: a.Turn.ID, Input: messagesOut(a.Turn.Input), Attempt: int32(a.Attempt)},
@@ -58,8 +63,19 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 	case w.Cancel != nil:
 		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Cancel{
 			Cancel: &botcorev1.CancelNotice{ThreadId: w.Cancel.Thread, TurnId: w.Cancel.Turn}}}
+	case w.Wake != nil:
+		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Wake{Wake: &botcorev1.WakeNotice{ThreadId: w.Wake.Thread}}}
+	case w.Deleted != nil:
+		d := w.Deleted
+		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Deleted{Deleted: &botcorev1.DeletedNotice{
+			Id: d.ID, ThreadId: d.Thread, Runtime: d.Runtime, Scope: d.Scope, Refs: refsOut(d.Refs)}}}
 	default:
 		return nil
+	}
+	// Wakes and deletions come again by themselves, so they leave room for
+	// what doesn't. A runner that can't be sent a turn loses its stream.
+	if again := w.Wake != nil || w.Deleted != nil; again && len(c.out) >= cap(c.out)/2 {
+		return errors.New("the runner's stream is busy")
 	}
 	select {
 	case c.out <- msg:
@@ -76,13 +92,11 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 	hello := command.RunnerHello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns()), Runtimes: map[string]command.RuntimeInfo{}}
 	for _, rt := range req.Msg.GetRuntimes() {
-		c := rt.GetCapabilities()
-		hello.Runtimes[rt.GetName()] = command.RuntimeInfo{Version: rt.GetVersion(),
-			Caps: model.Capabilities{Replay: c.GetReplay(), Steer: c.GetSteer(), Park: c.GetPark()}}
+		hello.Runtimes[rt.GetName()] = command.RuntimeInfo{Version: rt.GetVersion(), Caps: capsIn(rt.GetCapabilities())}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c := &conn{out: make(chan *botcorev1.WorkResponse, 16)}
+	c := &conn{out: make(chan *botcorev1.WorkResponse, 64)}
 	done := make(chan *command.Error, 1)
 	go func() { done <- s.cmds.Work(ctx, id, hello, c) }()
 
@@ -134,9 +148,12 @@ func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botc
 	case *botcorev1.BeginStepRequest_Ask:
 		spec.Ask = &command.AskSpec{Question: st.Ask.GetQuestion()}
 	case *botcorev1.BeginStepRequest_Spawn:
-		spec.Spawn = &command.SpawnSpec{Runtime: st.Spawn.GetRuntime(), Input: messagesIn(st.Spawn.GetInput()), Refs: st.Spawn.GetRefs()}
+		spec.Spawn = &command.SpawnSpec{Runtime: st.Spawn.GetRuntime(), Bot: st.Spawn.GetBot(),
+			Input: messagesIn(st.Spawn.GetInput()), Refs: st.Spawn.GetRefs()}
 	case *botcorev1.BeginStepRequest_Join:
 		spec.Join = &command.JoinSpec{Threads: st.Join.GetThreadIds()}
+	case *botcorev1.BeginStepRequest_Steer:
+		spec.Steer = &command.SteerSpec{}
 	}
 	out, cerr := s.cmds.BeginStep(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetKey(), spec)
 	if cerr != nil {
@@ -226,6 +243,30 @@ func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcor
 	return connect.NewResponse(&botcorev1.EndTurnResponse{Next: assignmentOut(next)}), nil
 }
 
+func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
+	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), rt)
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.NextTurnResponse{Next: assignmentOut(next)}), nil
+}
+
+func (s *runtimeServer) DeletionDone(ctx context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	if cerr := s.cmds.DeletionDone(ctx, id, req.Msg.GetRunnerId(), req.Msg.GetId()); cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.DeletionDoneResponse{}), nil
+}
+
 func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botcorev1.HeartbeatRequest]) (*connect.Response[botcorev1.HeartbeatResponse], error) {
 	id, err := identify(s.access, req.Header())
 	if err != nil {
@@ -241,7 +282,8 @@ func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botc
 	}
 	out := &botcorev1.HeartbeatResponse{}
 	for _, st := range states {
-		out.Leases = append(out.Leases, &botcorev1.LeaseState{ThreadId: st.Thread, Lost: st.Lost, CancelledTurnId: st.CancelledTurn})
+		out.Leases = append(out.Leases, &botcorev1.LeaseState{ThreadId: st.Thread, Lost: st.Lost, CancelledTurnId: st.CancelledTurn,
+			Waiting: st.Waiting})
 	}
 	return connect.NewResponse(out), nil
 }
@@ -251,7 +293,7 @@ func (s *runtimeServer) SaveRefs(ctx context.Context, req *connect.Request[botco
 	if err != nil {
 		return nil, err
 	}
-	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs())
+	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), req.Msg.GetRelease())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

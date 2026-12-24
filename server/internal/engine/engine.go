@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -28,6 +29,12 @@ type Options struct {
 	Workers       int
 	MaxAttempts   int
 	Tree          model.TreeLimits
+	// AskHoldLimit is how long a question may hold a runner whose runtime
+	// can't park. 0 means the default.
+	AskHoldLimit time.Duration
+	// DeletionRedelivery is how long a runner has to confirm a deletion
+	// before it is sent again. 0 means a minute.
+	DeletionRedelivery time.Duration
 	// Queue replaces the built-in queue. It is for drivers and tests.
 	Queue  func(builtin driver.Queue) driver.Queue
 	Logger *slog.Logger
@@ -43,6 +50,8 @@ type Engine struct {
 	o     Options
 	log   *slog.Logger
 	owner string // this instance, as the owner of threads it settles itself
+
+	deletions chan struct{} // says to look for deletions now
 }
 
 // New checks the options and connects the parts. Nothing runs until Run.
@@ -53,7 +62,14 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree})
+	if o.SweepInterval <= 0 {
+		o.SweepInterval = time.Second
+	}
+	if o.DeletionRedelivery <= 0 {
+		o.DeletionRedelivery = time.Minute
+	}
+	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
+		HoldLimit: o.AskHoldLimit})
 	if err != nil {
 		return nil, err
 	}
@@ -62,8 +78,9 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
-		owner: "botcore/" + hex.EncodeToString(id)}
-	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available, Logger: o.Logger})
+		owner: "botcore/" + hex.EncodeToString(id), deletions: make(chan struct{}, 1)}
+	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
+		Runners: e.Runners.IDs, Logger: o.Logger})
 	if o.Queue != nil {
 		q = o.Queue(q)
 	}
@@ -72,9 +89,89 @@ func New(st store.Store, o Options) (*Engine, error) {
 	return e, nil
 }
 
-// Run looks at ready threads until ctx ends.
+// Run looks at ready threads and delivers deletions until ctx ends.
 func (e *Engine) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { e.deliver(ctx) })
+	defer wg.Wait()
+	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)
+}
+
+// Connect registers a runner until the returned function is called, and
+// looks for what waits for it.
+func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func()) {
+	remove = e.Runners.Add(rn)
+	e.Nudge(ctx)
+	e.nudgeDeletions()
+	return remove
+}
+
+// Delete removes a thread, or with tree, the thread and all below it, and
+// tells the runtimes.
+func (e *Engine) Delete(ctx context.Context, thread string, tree bool) error {
+	if err := e.st.Delete(ctx, thread, tree); err != nil {
+		return err
+	}
+	e.nudgeDeletions()
+	return nil
+}
+
+func (e *Engine) nudgeDeletions() {
+	select {
+	case e.deletions <- struct{}{}:
+	default:
+	}
+}
+
+// deliver sends deletions to runners when nudged and at every sweep
+// interval.
+func (e *Engine) deliver(ctx context.Context) {
+	t := time.NewTicker(e.o.SweepInterval)
+	defer t.Stop()
+	for {
+		if err := e.sendDeletions(ctx); err != nil && ctx.Err() == nil {
+			e.log.Error("engine: delivering deletions", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.deletions:
+		case <-t.C:
+		}
+	}
+}
+
+// deletionBatch is few enough for a runner's stream to take at once.
+const deletionBatch = 16
+
+// sendDeletions sends each deletion that is due to one runner here that
+// offers its runtime. One that can't be sent, or that nobody confirms, is
+// due again after the redelivery time.
+func (e *Engine) sendDeletions(ctx context.Context) error {
+	runtimes := e.Runners.Runtimes()
+	if len(runtimes) == 0 {
+		return nil
+	}
+	for {
+		due, err := e.st.TakeDeletions(ctx, runtimes, e.o.DeletionRedelivery, deletionBatch)
+		if err != nil {
+			return err
+		}
+		sent := 0
+		for _, d := range due {
+			for _, rn := range e.Runners.For(d.Runtime, "") {
+				if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
+					sent++
+					break
+				}
+			}
+		}
+		if sent < deletionBatch {
+			return nil // that was all, or the streams are full
+		}
+	}
 }
 
 // available lists the runtimes of the connected runners that have a free
@@ -126,6 +223,15 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// each of which would wait a whole lease and cost an attempt. A
 		// runner that is alive dials in again.
 		e.Runners.DropID(p.Owner)
+	}
+	if p.Idle && !p.LeaseExpired {
+		// Its owner holds the thread between turns, and asks for the turn
+		// itself. If it is connected elsewhere, or this fails, it hears of
+		// the turn with its next heartbeat.
+		if rn := e.Runners.ByID(p.Owner); rn != nil {
+			_ = rn.Conn.Send(ctx, dispatch.Work{Wake: &dispatch.Wake{Thread: w.Thread}})
+		}
+		return nil
 	}
 	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion) {
 		lease, err := e.claimFor(ctx, rn, w.Thread)

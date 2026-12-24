@@ -5,15 +5,12 @@ import (
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type clientServer struct {
-	botcorev1connect.UnimplementedClientServiceHandler
-
 	cmds   *command.Commands
 	access *command.Access
 }
@@ -53,11 +50,20 @@ func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev
 		return nil, err
 	}
 	m := req.Msg
-	turn, created, cerr := s.cmds.Submit(ctx, id, m.GetThreadId(), messagesIn(m.GetInput()), m.GetKey())
+	var mode model.SubmitMode
+	switch m.GetMode() {
+	case botcorev1.SubmitMode_SUBMIT_MODE_UNSPECIFIED, botcorev1.SubmitMode_SUBMIT_MODE_QUEUE:
+		mode = model.SubmitQueue
+	case botcorev1.SubmitMode_SUBMIT_MODE_STEER:
+		mode = model.SubmitSteer
+	default:
+		mode = model.SubmitMode(m.GetMode().String()) // which the command refuses
+	}
+	sent, cerr := s.cmds.Submit(ctx, id, m.GetThreadId(), messagesIn(m.GetInput()), m.GetKey(), mode)
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: turn, Created: created}), nil
+	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: sent.Turn, Created: sent.Created, Steered: sent.Steered}), nil
 }
 
 func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
@@ -115,4 +121,32 @@ func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botc
 		})
 	}
 	return connect.NewResponse(out), nil
+}
+
+func botOut(b model.Bot) *botcorev1.Bot {
+	return &botcorev1.Bot{Name: b.Name, Version: int32(b.Version), Runtime: b.Runtime, Refs: b.Refs}
+}
+
+func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	bot, created, cerr := s.cmds.PutBot(ctx, id, req.Msg.GetName(), req.Msg.GetRuntime(), req.Msg.GetRefs())
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.PutBotResponse{Bot: botOut(bot), Created: created}), nil
+}
+
+func (s *clientServer) GetBot(ctx context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	bot, cerr := s.cmds.GetBot(ctx, id, req.Msg.GetName(), int(req.Msg.GetVersion()))
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.GetBotResponse{Bot: botOut(bot)}), nil
 }

@@ -139,6 +139,7 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 		if a == nil {
 			continue
 		}
+		lease := a.GetLease()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -151,6 +152,11 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 					return
 				}
 				a = next
+			}
+			// It keeps nothing warm.
+			if _, err := s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
+				Lease: lease, Release: true})); err != nil && ctx.Err() == nil {
+				t.Errorf("release: %v", err)
 			}
 		}()
 	}
