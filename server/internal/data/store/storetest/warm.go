@@ -639,3 +639,59 @@ func testDeletionWaitsForTheLease(t *suite) {
 		time.Sleep(short)
 	}
 }
+
+// The id of steer input cancels that input and never the turn it went to.
+func testCancelSteer(t *suite) {
+	l, turn := t.running("acme", "w1")
+	in := store.Submission{Input: []model.Message{{Role: "user", Text: "a"}}, Key: "a", Steer: true}
+	a := t.submitIn(l.Thread, in, nil).Turn.ID
+	repeat := "00000000-0000-4000-8000-00000000000b" // see testRepeatedSteer
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
+		SELECT $1, thread_id, tenant, scope, key, input, steer, created_at FROM inbox WHERE id = $2`, repeat, a)
+	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Steer: true}, nil).Turn.ID
+	cancel := func(id string) error {
+		t.Helper()
+		running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		t.equal(len(running), 0)
+		t.equal(t.turn(l, turn).CancelRequested, false)
+		return err
+	}
+	take := func(want ...string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			got, err := f.TakeSteer(t.ctx, turn)
+			t.ok(err)
+			var texts []string
+			for _, m := range got {
+				texts = append(texts, m.Text)
+			}
+			t.equal(texts, want)
+		})
+	}
+	full := func(most int) {
+		t.Helper()
+		_, err := t.s.Submit(t.ctx, l.Thread, store.Submission{MaxQueued: most})
+		t.is(err, model.ErrBusy)
+	}
+
+	// The cancel is the first to look at the inbox, and finds the input there.
+	t.ok(cancel(a))
+	t.ok(cancel(a))
+	t.ok(cancel(repeat))
+	full(2) // the running turn and b
+	take("b")
+	t.is(cancel(b), model.ErrInvalid) // too late
+	full(1)
+
+	// It ends as the turn that it would have become.
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
+		t.ok(f.RequeueSteer(t.ctx, turn))
+		left, err := f.CancelledTurns(t.ctx)
+		t.ok(err)
+		t.equal(len(left), 1)
+		t.equal(left[0].ID, a)
+	})
+	t.is(cancel(b), model.ErrInvalid)
+	t.ok(cancel(a)) // now its own turn
+}

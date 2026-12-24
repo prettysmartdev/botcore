@@ -185,7 +185,11 @@ type Store interface {
 	// them ready. It ends nothing itself. It returns the marked turns that
 	// are running under a live lease, so their runners can be told. The
 	// cancel of a thread or a tree also covers its steer signals that
-	// nobody took. In a tree, a child is cancelled along with its parent,
+	// nobody took.
+	//
+	// If the turn is one whose input went to a running turn as steer, it
+	// cancels that input and leaves the running turn alone. If a step has
+	// taken it, it is model.ErrInvalid. In a tree, a child is cancelled along with its parent,
 	// so it doesn't report to it with a new turn.
 	Cancel(ctx context.Context, target CancelTarget) ([]RunningTurn, error)
 
@@ -359,11 +363,12 @@ type Fenced interface {
 	TakeAnswer(ctx context.Context, turn, key string) (json.RawMessage, bool, error)
 
 	// TakeSteer returns the messages of the turn's steer signals that nobody
-	// took yet, oldest first, and marks the signals used.
+	// took yet and that are not cancelled, oldest first, and marks the signals
+	// used.
 	TakeSteer(ctx context.Context, turn string) ([]model.Message, error)
 	// RequeueSteer turns each steer signal of the turn that nobody took
 	// into a queued turn at the end of the queue, in order and with its
-	// key. One that was cancelled with the thread becomes a turn that is
+	// key. One that was cancelled becomes a turn that is
 	// cancel-requested. Rows of the inbox that repeated the input lead to its
 	// new turn.
 	RequeueSteer(ctx context.Context, turn string) error
@@ -456,6 +461,19 @@ type CancelTarget struct {
 	Turn   string
 	Thread string // every turn of the thread that has not ended
 	Tree   string // the same, for the thread and every thread below it
+}
+
+// SteerSignal selects the signal that has the input of the turn $1, if that
+// went to a running turn as steer: its own, or if it was a repeat, the first.
+const SteerSignal = `SELECT coalesce((SELECT id FROM signals WHERE submit_id = $1),
+	(SELECT s.id FROM inbox i JOIN signals s ON s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.turn_id = i.turn_id
+		WHERE i.id = $1))`
+
+// SteerTaken is the error of a cancel that comes too late for steer input.
+func SteerTaken(turn, to string) error {
+	return &model.FixError{
+		Err: fmt.Errorf("%w: the input of turn %s went to turn %s, which has already taken it", model.ErrInvalid, turn, to),
+		Fix: "cancel turn " + to + " to stop the work"}
 }
 
 // RunningTurn is a turn running under a live lease.

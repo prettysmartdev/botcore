@@ -82,6 +82,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"Steer", testSteer},
 		{"SteerQueues", testSteerQueues},
 		{"SteerCancelled", testSteerCancelled},
+		{"CancelSteer", testCancelSteer},
 		{"ChildResultAsTurn", testChildTurn},
 		{"Orphans", testOrphans},
 		{"Bots", testBots},

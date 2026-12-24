@@ -125,10 +125,12 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	cancel := func(t *txn) (err error) {
 		turn := ""
 		if target.Turn != "" {
-			// The turn that has the input: itself, or if it was a repeat or went to
-			// a running turn as steer, that one.
+			if steer, err := t.cancelSteer(ctx, target.Turn); err != nil || steer {
+				return err
+			}
+			// The turn that has the input: itself, or if it was a repeat, that one.
 			if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-				(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)`,
+				(SELECT turn_id FROM inbox WHERE id = $1), $1)`,
 				ident(target.Turn)); err != nil {
 				return err
 			}
@@ -161,6 +163,27 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 // in the inbox, or one whose input went to another turn.
 const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
+
+// cancelSteer cancels the input of the turn, if that went to a running turn as
+// steer. It is false if it did not, or has its own turn since.
+func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
+	var signal int64
+	var to string
+	var taken bool
+	err := t.get(ctx, []any{&signal, &to, &taken}, `SELECT s.id, s.turn_id, s.used_at IS NOT NULL FROM signals s
+		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, ident(turn))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && taken {
+		err = store.SteerTaken(turn, to)
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = t.exec(ctx, `UPDATE signals SET cancelled = 1 WHERE id = $1`, signal)
+	return true, err
+}
 
 // markCancelled asks for the cancel of every open turn of the threads, or
 // of just the one turn if it is set. A turn that was marked before gets no

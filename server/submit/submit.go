@@ -51,7 +51,9 @@
 //     for input that the running turn ends without taking.
 //
 // Submitter.Turn reads what became of a submit, by its id. API calls that take a
-// turn, such as cancel, know the id as soon as the transaction is committed.
+// turn, such as cancel, know the id as soon as the transaction is committed. A
+// cancel of input that went to a running turn takes back that input, or is
+// refused if the turn has read it. It leaves the running turn alone.
 //
 // # Limits
 //

@@ -306,26 +306,27 @@ type steer struct {
 	id        string // of the turn that it becomes, if its submit has named one
 }
 
-// steers marks the turn's steer signals that nobody took as used, and
+// steers marks the turn's steer signals that nobody took as used, those that
+// were cancelled only with all, and
 // returns them, oldest first.
-func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
+func (f *fenced) steers(ctx context.Context, turn string, all bool) ([]steer, error) {
 	if err := f.check(ctx, turn); err != nil {
 		return nil, err
 	}
-	const waiting = ` turn_id = $1 AND kind = 'steer' AND used_at IS NULL`
+	const waiting = ` turn_id = $1 AND kind = 'steer' AND used_at IS NULL AND (NOT cancelled OR $2)`
 	var out []steer
 	var s steer
 	if err := f.each(ctx, []any{&s.key, fromJSON{&s.input}, &s.cancelled, &s.id}, func() { out = append(out, s) },
-		`SELECT key, payload, cancelled, coalesce(submit_id, '') FROM signals WHERE`+waiting+` ORDER BY id`, turn); err != nil {
+		`SELECT key, payload, cancelled, coalesce(submit_id, '') FROM signals WHERE`+waiting+` ORDER BY id`, turn, all); err != nil {
 		return nil, err
 	}
-	_, err := f.exec(ctx, `UPDATE signals SET used_at = :now WHERE`+waiting, turn)
+	_, err := f.exec(ctx, `UPDATE signals SET used_at = :now WHERE`+waiting, turn, all)
 	return out, err
 }
 
 // TakeSteer implements store.Fenced.
 func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, error) {
-	taken, err := f.steers(ctx, turn)
+	taken, err := f.steers(ctx, turn, false)
 	var out []model.Message
 	for _, s := range taken {
 		out = append(out, s.input...)
@@ -335,7 +336,7 @@ func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, e
 
 // RequeueSteer implements store.Fenced.
 func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
-	left, err := f.steers(ctx, turn)
+	left, err := f.steers(ctx, turn, true)
 	if err != nil {
 		return err
 	}

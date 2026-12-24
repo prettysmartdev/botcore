@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -464,6 +465,39 @@ func TestCancelAndSteer(t *testing.T) {
 	a, err := r.turns.End(r.ctx, l, id, model.TurnCancelled, nil, "", nil)
 	r.ok(err)
 	r.equal(a.Turn.Key, "k")
+}
+
+// The id of a submit whose input went to a running turn cancels the input and
+// not the turn.
+func TestCancelASteerSubmit(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	submit := func(text string) (steer string) {
+		t.Helper()
+		r.ok(r.db.InTx(r.ctx, func(tx driver.Tx) error {
+			sent, err := r.st.SubmitIn(r.ctx, tx, l.Thread, store.Submission{Steer: true,
+				Input: []model.Message{{Role: "user", Text: text}}})
+			steer = sent.Turn.ID
+			return err
+		}))
+		_, err := r.st.MoveInbox(r.ctx, l.Thread, 10)
+		r.ok(err)
+		return steer
+	}
+	taken := submit("one")
+	r.sameJSON(r.begin(l, id, "s1", steerStep).Done.Value, `[{"role":"user","text":"one"}]`)
+	waiting := submit("two")
+	r.cancel(waiting)
+	r.sameJSON(r.begin(l, id, "s2", steerStep).Done.Value, `[]`)
+	_, err := r.st.Cancel(r.ctx, store.CancelTarget{Turn: taken})
+	r.is(err, model.ErrInvalid)
+
+	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
+	r.ok(err)
+	r.equal(states, []store.LeaseState{{Thread: l.Thread, RunningTurn: id}})
+	r.end(l, id, model.TurnDone)
+	r.equal(r.turnState(id).Status, model.TurnDone)
+	r.equal(r.turnState(waiting), cancelled)
 }
 
 func TestChildResultsArriveAsATurn(t *testing.T) {

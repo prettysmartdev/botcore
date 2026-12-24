@@ -139,6 +139,9 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 				return err
 			}
 			if target.Turn != "" {
+				if steer, err := cancelSteer(ctx, t, target.Turn); err != nil || steer {
+					return err
+				}
 				if turn, err = turnOf(ctx, t, target.Turn); err != nil {
 					return err
 				}
@@ -171,11 +174,33 @@ const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
 
 // turnOf returns the turn that has the input of the turn: itself, or if it was
-// a repeat or went to a running turn as steer, that one.
+// a repeat, that one.
 func turnOf(ctx context.Context, t *txn, turn string) (id string, err error) {
 	err = t.QueryRow(ctx, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-		(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
+		(SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
 	return id, err
+}
+
+// cancelSteer cancels the input of the turn, if that went to a running turn as
+// steer. It is false if it did not, or has its own turn since. The caller has
+// the thread locked.
+func cancelSteer(ctx context.Context, t *txn, turn string) (bool, error) {
+	var signal int64
+	var to string
+	var taken bool
+	err := t.QueryRow(ctx, `SELECT s.id, s.turn_id::text, s.used_at IS NOT NULL FROM signals s
+		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT FROM turns WHERE id = $1)`, turn).Scan(&signal, &to, &taken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && taken {
+		err = store.SteerTaken(turn, to)
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = t.Exec(ctx, `UPDATE signals SET cancelled = true WHERE id = $1`, signal)
+	return true, err
 }
 
 // markCancelled asks for the cancel of every open turn of the threads, or

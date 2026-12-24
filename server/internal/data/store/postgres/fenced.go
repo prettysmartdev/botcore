@@ -392,18 +392,19 @@ func (f *fenced) TakeAnswer(ctx context.Context, turn, key string) (json.RawMess
 	return answer, true, nil
 }
 
-// steers marks the turn's steer signals that nobody took as used, and
+// steers marks the turn's steer signals that nobody took as used, those that
+// were cancelled only with all, and
 // returns them, oldest first. Their ids are in the order of their submits,
 // because a submit holds the thread's lock.
-func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
+func (f *fenced) steers(ctx context.Context, turn string, all bool) ([]steer, error) {
 	if err := f.check(ctx, turn); err != nil {
 		return nil, err
 	}
 	rows, err := f.Query(ctx, `WITH taken AS (
 			UPDATE signals SET used_at = clock_timestamp()
-			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
+			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL AND (NOT cancelled OR $2)
 			RETURNING id, key, payload, cancelled, submit_id
-		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn)
+		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn, all)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +424,7 @@ type steer struct {
 
 // TakeSteer implements store.Fenced.
 func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, error) {
-	taken, err := f.steers(ctx, turn)
+	taken, err := f.steers(ctx, turn, false)
 	var out []model.Message
 	for _, s := range taken {
 		out = append(out, s.input...)
@@ -433,7 +434,7 @@ func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, e
 
 // RequeueSteer implements store.Fenced.
 func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
-	left, err := f.steers(ctx, turn)
+	left, err := f.steers(ctx, turn, true)
 	if err != nil {
 		return err
 	}
