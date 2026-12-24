@@ -69,12 +69,12 @@ Description and Scope:
 | Table | Holds |
 |---|---|
 | `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease, whether the owner holds it idle |
-| `turns` | The queue: tenant, input, status, attempts, key against double submits |
+| `turns` | The queue: tenant, input, status, attempts, key against double submits, and why a turn was refused after its commit |
+| `inbox` | Submits from apps' own transactions that are not in the queue yet, with the id that the turn will have |
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
-| `tenant_submits` | Postgres only: a row per tenant that its submits lock |
 | `feed` | One row: the store generation, the cluster it was raised in and the number of deletes |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
@@ -141,9 +141,10 @@ Description and Scope:
 - **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
 - **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
-  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. On Postgres, submits for one tenant change a row of the tenant's first and so wait for each other's commits. Each counts what the ones before it stored, and no two take the last place. One in an app's transaction with an older snapshot (repeatable read) fails as unavailable. Ending a turn takes no such lock.
+  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. However many submits run at once, the tenant never gets past the limit that way, if all instances have the same one.
+  - On Postgres, submits for one tenant run side by side as long as the tenant is far from its limit. Each shares a lock of the tenant's, takes one of 32 slots, or of a tenth of the limit if that is less, and gets in if the count is below the limit less the number of slots. So all that have a slot at once still fit. Past that count, a submit takes the tenant's lock alone and counts again, so the last places are given out one at a time. A limit below 10 has no slots. These are advisory locks that end with the transaction. Ending a turn takes none.
   - The turns that botcore stores by itself count, but are never refused: a spawned child, a child's result, and steer input that no step took. A spawn is part of a turn that was let in, and failing it would fail work that is half done. The tree limits bound it.
-  - A program that submits in its own transaction holds up other submits for the tenant until it commits. Those wait in line without a connection, and one of each tenant asks the database now and then. After 10 seconds they fail as unavailable.
+  - Submits that have to wait for the tenant's locks do so in line without a connection, and one of each tenant asks the database now and then. After 10 seconds they fail as unavailable.
 
 ### Component 4:
 Name: Runtimes
@@ -250,7 +251,13 @@ type Bridge interface {
 - **botcore to app:** a step or a finished turn stores a job in the same commit as its events. Every job goes through the outbox, also where the bridge can join the transaction: otherwise an app's queue that is broken would fail the turn's own commit. A turn that botcore ends by itself, such as a cancelled one that no runner holds, sends no job.
 - **Delivery:** a job is sent right after the commit, or with the next sweep, and again with the same ID until the queue accepts it. The wait between attempts doubles up to a minute, without a limit on their number. Where the bridge shares the transaction, the job arrives exactly once. Elsewhere it can arrive twice, after a crash or a send that took over 15 seconds, and the ID tells. Jobs mostly arrive in order, but one that failed doesn't hold up the others. Queues never wait for each other: one whose sends hang holds up only itself.
 - A job for a queue that no bridge sends to waits in the outbox, and is logged.
-- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. Everything botcore writes waits for such a transaction, and a program that writes without a break must leave gaps as botcore does.
+- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. That only inserts a row into the inbox, with the id that the turn will have. There is a turn exactly if the app commits.
+  - After the commit, an instance moves the row to the queue in a transaction of botcore's own, which does what any submit does. Every instance looks for such rows, every 100 ms at the latest. It looks sooner after a submit in its own process, such as a bridge's job. The app's transaction sends no notification: on Postgres that would make all commits of the database wait for each other.
+  - On Postgres the app's transaction locks neither the thread nor the tenant, however long it is open. Runners go on writing, and cancels, answers and other submits go through. Only a submit to the same thread with the same key, in another app's transaction, waits for it.
+  - The submit checks the key and the limits with what its transaction can see. The move decides. If the key was used meanwhile, the row adds nothing, and its id leads to the first turn. If the thread or the tenant is full, the turn is refused: it is stored as failed, with the code, it never runs, and it leaves its key free. The next owner of the thread, or the engine if it has none, appends `turn.ended` with `"code":"busy"`. If the thread was deleted, there is no log to write to, and the row itself says `not_found` for seven days.
+  - `server/submit` reads what became of a submit by its id. Cancel knows the id from the commit on.
+  - Rows are moved once each, whatever the number of instances. Those of one transaction keep their order, and a transaction that was committed before another one submitted comes first. A submit or cancel over the API first moves what the thread has in the inbox. Transactions that overlap have no order.
+  - On Postgres the transaction is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. The inbox works the same there, but SQLite has one writer: everything botcore writes waits for such a transaction, so it must be short, and a program that writes without a break must leave gaps as botcore does.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 

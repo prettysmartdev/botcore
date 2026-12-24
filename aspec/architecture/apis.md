@@ -67,7 +67,7 @@ message Lease {
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
-- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because an app's own transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
+- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
 - `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds.
 - A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice.
 
@@ -88,7 +88,7 @@ message Lease {
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
-- A Go app that shares the store's database can also submit inside its own transaction.
+- A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. A turn that is refused after such a commit has a `turn.ended` with the status `failed` and the error's code in `code`.
 
 ### Subscribe
 

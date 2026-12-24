@@ -26,7 +26,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOTCORE_MAX_QUEUED` | 100 | How many unfinished turns one thread may have before a submit is refused as busy |
-| `BOTCORE_MAX_TENANT_TURNS` | 10000 | How many unfinished turns one tenant may have, queued, running and parked, over all its threads, before a submit is refused as busy |
+| `BOTCORE_MAX_TENANT_TURNS` | 10000 | How many unfinished turns one tenant may have, queued, running and parked, over all its threads, before a submit is refused as busy. All instances, and programs that use `server/submit`, need the same value |
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
@@ -78,7 +78,7 @@ Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
 
 Long transactions on Postgres:
-- While a transaction that has written or locked rows is open, no subscription gets the events that were stored after it began. This counts for the whole Postgres cluster: other databases and other programs too, and transactions that were prepared and never finished. The events arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. A transaction that only reads doesn't matter. SQLite doesn't have this limit.
+- While a transaction that has written or locked rows is open, no subscription gets the events that were stored after it began. This counts for the whole Postgres cluster: other databases and other programs too, and transactions that were prepared and never finished. The events arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back, also not by a transaction in which an app has submitted. A transaction that only reads doesn't matter. SQLite doesn't have this limit.
 - Set `idle_in_transaction_session_timeout` for every role in the cluster, for example to `10s`. It ends sessions that began a transaction and forgot it.
 - Limit how long a transaction may take: `transaction_timeout` from Postgres 17 on. Postgres 16 has only `statement_timeout`, which limits each statement. Run migrations, index builds and bulk writes that need longer in small parts or at a quiet time.
 - Alert when the oldest such transaction is older than a few seconds. This gives its age, and `pid`, `datname` and `usename` of the first row say whose it is:
