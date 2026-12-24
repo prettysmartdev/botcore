@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, toError } from "../core/index.js";
 import type { Logger } from "../core/index.js";
-import { backoff, Bell, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
+import { backoff, Bell, checkURL, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
 import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
 
-const defaultMaxTurns = 10;
+const defaultMaxThreads = 10;
 const defaultIdleTimeout = 5 * 60_000;
 const defaultPauseTimeout = 30_000;
 const minReconnect = 100;
@@ -27,19 +27,19 @@ export interface Config {
    */
   signal?: AbortSignal;
   /**
-   * How many threads the runner holds at once, those between turns included. The default is
-   * 10. When it holds that many, it gives back the one that has been idle the longest, so
+   * How many threads the runner holds at once, those between turns included. So it is also the
+   * most turns that run at a time. The default, also for 0, is 10. When it holds that many, it gives back the one that has been idle the longest, so
    * with 1 no instance stays open between turns.
    */
-  maxTurns?: number;
+  maxThreads?: number;
   /**
    * How long the runner holds a thread after its last turn, with the instance open, before
-   * it pauses the instance and gives the thread up. The default is 5 minutes. With 0 it
-   * gives a thread up as soon as it has no turn to run.
+   * it pauses the instance and gives the thread up. The default, also for 0, is 5
+   * minutes. Below 0, it gives a thread up as soon as it has no turn to run.
    */
   idleTimeout?: number;
   /**
-   * Bounds one pause and the storing of its refs. The default is 30 seconds. When the
+   * Bounds one pause and the storing of its refs. The default, also for 0, is 30 seconds. When the
    * runner stops, it waits this long at most for its running turns to stop and all its
    * instances to pause, together. If your platform kills a process some time after asking
    * it to stop, use less than that.
@@ -103,15 +103,20 @@ class Runner {
   readonly #deleting = new Set<bigint>();
 
   constructor(config: Config) {
-    const { url, token, runtimes, maxTurns = defaultMaxTurns, runnerId, logger = defaultLogger } = config;
+    const { url, token, runtimes, runnerId, logger = defaultLogger } = config;
     if (!url) throw invalid("the runner needs botcore's URL");
-    if (!URL.canParse(url)) throw invalid(`${JSON.stringify(url)} is not a URL`);
+    checkURL(url);
     if (!runtimes?.length) throw invalid("the runner has no runtimes");
-    if (!Number.isInteger(maxTurns) || maxTurns < 1) throw invalid("maxTurns is not a whole number above 0");
-    this.#idleTimeout = config.idleTimeout ?? defaultIdleTimeout;
-    this.#pauseTimeout = config.pauseTimeout ?? defaultPauseTimeout;
-    if (!(this.#idleTimeout >= 0)) throw invalid("idleTimeout is negative");
-    if (!(this.#pauseTimeout >= 0)) throw invalid("pauseTimeout is negative");
+    // 0 is the default, as it is in the SDK for Go.
+    for (const name of ["maxThreads", "idleTimeout", "pauseTimeout"] as const) {
+      if (Number.isNaN(Number(config[name] ?? 0))) throw invalid(`${name} is not a number`);
+    }
+    const maxTurns = config.maxThreads || defaultMaxThreads;
+    this.#idleTimeout = config.idleTimeout || defaultIdleTimeout;
+    this.#pauseTimeout = config.pauseTimeout || defaultPauseTimeout;
+    if (maxTurns < 0) throw invalid("maxThreads is negative");
+    if (!Number.isInteger(maxTurns)) throw invalid("maxThreads is not a whole number");
+    if (this.#pauseTimeout < 0) throw invalid("pauseTimeout is negative");
 
     this.#hello = { runnerId: runnerId || randomUUID(), maxTurns, runtimes: [] };
     this.#log = new Log(logger, { runner: this.#hello.runnerId });
@@ -276,7 +281,7 @@ class Runner {
    * undefined if the thread should be given up instead, or is lost.
    */
   async #idle(h: Hold, last: string): Promise<Assignment | undefined> {
-    if (this.#idleTimeout === 0) return undefined;
+    if (this.#idleTimeout < 0) return undefined;
     const since = now();
     const until = since + this.#idleTimeout;
     let again = Infinity;

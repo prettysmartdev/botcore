@@ -67,7 +67,7 @@ test("instances and refs", async () => {
 });
 
 test("the idle timeout", async () => {
-  const th = await start(new Counter(), { idleTimeout: 0 });
+  const th = await start(new Counter(), { idleTimeout: -1 });
   for (let i = 0; i < 2; i++) {
     wantDone(await th.wait(th.submit("go")));
     await th.waitReleased();
@@ -82,7 +82,7 @@ test("another runner takes over", async () => {
   const errors: unknown[] = [];
   const rt = custom("agent", all, async (turn) => {
     const got = await turn.step("stored", "pure", (step) => {
-      step.emit("note", 1);
+      step.emit("note", "", 1);
       step.setRef("r", "v");
       return "x";
     });
@@ -137,7 +137,7 @@ test("a ref can have any name", async () => {
       };
     },
   };
-  const th = await start(rt, { refs: given, idleTimeout: 0 });
+  const th = await start(rt, { refs: given, idleTimeout: -1 });
   wantDone(await th.wait(th.submit("go")));
   await th.waitReleased();
   wantDone(await th.wait(th.submit("again")));
@@ -297,7 +297,7 @@ test("children", async (t) => {
 
 test("history and refusals", async () => {
   const rt = custom("agent", all, async (turn) => {
-    await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake")), (err) => hasCode(err, "invalid"));
+    await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake", "")), (err) => hasCode(err, "invalid"));
     await assert.rejects(turn.step("bad", "pure", (step) => step.setRef("big", "x".repeat(4097))), (err) => hasCode(err, "invalid"));
     let n = 0;
     for await (const _ of turn.history()) n++;

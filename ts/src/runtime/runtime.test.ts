@@ -44,8 +44,8 @@ test("a step runs and is stored", async () => {
         calls++;
         assert.equal(step.attempt, 1);
         assert.equal(step.idempotencyKey, "turn/s1");
-        step.emit("note", { a: "b" }, { id: "m1" });
-        step.emit("empty");
+        step.emit("note", "m1", { a: "b" });
+        step.emit("empty", "");
         step.setRef("box", "b2");
         const job = { n: 7 };
         step.send("mail", "welcome", job);
@@ -208,7 +208,7 @@ test("the failure of a once step is stored and replayed", async () => {
       await assert.rejects(
         turn.step("pay", "once", (step) => {
           calls++;
-          step.emit("paid");
+          step.emit("paid", "");
           step.setRef("a", "b");
           throw new Error("card refused");
         }),
@@ -245,7 +245,7 @@ test("other failures are not stored", async () => {
     for (const effect of ["pure", "idempotent"] as const) {
       await assert.rejects(turn.step("s", effect, () => Promise.reject(boom)), boom);
     }
-    await assert.rejects(turn.step("bad event", "pure", (step) => step.emit("x", () => 1)), /encoding event "x"/);
+    await assert.rejects(turn.step("bad event", "pure", (step) => step.emit("x", "", () => 1)), /encoding event "x"/);
     await assert.rejects(turn.step("bad result", "pure", () => NaN), code("invalid"));
   });
   assert.deepEqual(s.commits, []);
@@ -622,14 +622,16 @@ test("run refuses a wrong configuration, and reports a refusal", async () => {
   const rt = custom("fn", {}, () => {});
   const good: Config = { url: s.url, token: "", runtimes: [rt] };
   for (const bad of [
-    { url: "" }, { url: "nowhere" }, { runtimes: [] }, { runtimes: [rt, rt] }, { maxTurns: -1 }, { maxTurns: 0 },
-    { idleTimeout: -1 }, { pauseTimeout: -1 },
+    { url: "" }, { url: "nowhere" }, { url: "localhost:8080" }, { runtimes: [] }, { runtimes: [rt, rt] }, { maxThreads: -1 }, { maxThreads: 1.5 }, { maxThreads: NaN },
+    { idleTimeout: NaN }, { pauseTimeout: -1 },
   ]) {
     await assert.rejects(run({ ...good, ...bad }), code("invalid"));
   }
   s.failNext("work", new BotcoreError("denied"));
   await assert.rejects(run(good), code("denied"));
   await run({ ...good, signal: AbortSignal.abort() });
+  // The defaults are those for 0.
+  await run({ ...good, maxThreads: 0, idleTimeout: 0, pauseTimeout: 0, signal: AbortSignal.abort() });
   await s.close();
 });
 

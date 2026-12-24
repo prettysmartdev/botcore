@@ -80,10 +80,10 @@ export class Recorder {
     let id = ""; // the message's
     let due = Infinity;
     const flush = () => {
-      for (const r of pending) step.emit(r.type, r.data, { id: r.id });
+      for (const r of pending) step.emit(r.type, r.id, r.data);
       if (message) {
         this.#last = message;
-        step.emit(eventTypes.message, { text: message } satisfies Text, { id });
+        step.emit(eventTypes.message, id, { text: message } satisfies Text);
       }
       pending = [];
       message = "";
@@ -130,7 +130,7 @@ export class Recorder {
           break;
         case "done":
           flush();
-          step.emit(eventTypes.stop, item.stop);
+          step.emit(eventTypes.stop, "", item.stop);
           if (!item.error && this.#session) step.setRef(refNames.prompted, this.#session);
           this.done = item;
           return;

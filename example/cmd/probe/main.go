@@ -35,7 +35,7 @@ func main() {
 			},
 			Dir: os.Getenv("PROBE_DIR"), Runner: os.Getenv("PROBE_RUNNER"),
 		}},
-		MaxTurns:    maxTurns,
+		MaxThreads:  maxTurns,
 		IdleTimeout: idle,
 		RunnerID:    os.Getenv("PROBE_RUNNER"),
 		Logger:      log,

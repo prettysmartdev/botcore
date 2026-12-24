@@ -113,7 +113,7 @@ func (e *env) local(instance int, id string, hc *http.Client, maxTurns int, rts 
 		defer f.Close()
 		if err := runtime.Run(ctx, runtime.Config{
 			URL: e.urls[instance%len(e.urls)], Token: token, RunnerID: id, Runtimes: rts,
-			MaxTurns: maxTurns, HTTPClient: &http.Client{Transport: net}, Logger: slog.New(slog.NewTextHandler(f, nil)),
+			MaxThreads: maxTurns, HTTPClient: &http.Client{Transport: net}, Logger: slog.New(slog.NewTextHandler(f, nil)),
 		}); err != nil {
 			e.t.Errorf("runner %s: %v", id, err)
 		}

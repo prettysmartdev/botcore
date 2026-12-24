@@ -157,8 +157,8 @@ class Loop {
       const result = await fn(step.signal);
       if (result.unknown) return result;
       const { output, error } = result;
-      step.emit(eventType.items, { items: [outputItem(item.callId, output)] });
-      step.emit(eventType.toolResult, { call_id: item.callId, name: item.name, output, error }, { id: item.callId });
+      step.emit(eventType.items, "", { items: [outputItem(item.callId, output)] });
+      step.emit(eventType.toolResult, item.callId, { call_id: item.callId, name: item.name, output, error });
       return result;
     });
   }
@@ -173,25 +173,25 @@ function resultOf(items: Item[]): string {
 
 /** Adds a model call's events to its step. It throws if an item can't be read, so nothing is stored. */
 function emitResponse(step: Step, { id, model, output, usage, extensions }: Response): void {
-  for (const { type, data } of extensions) step.emit(eventType.extension + type, data);
-  if (output.length > 0) step.emit(eventType.items, { items: output });
+  for (const { type, data } of extensions) step.emit(eventType.extension + type, "", data);
+  if (output.length > 0) step.emit(eventType.items, "", { items: output });
   for (const raw of output) {
     const item = parseItem(raw);
     switch (item.type) {
       case "message":
-        step.emit(eventType.message, { role: "assistant", text: item.text, refusal: item.refusal || undefined }, { id: item.id });
+        step.emit(eventType.message, item.id, { role: "assistant", text: item.text, refusal: item.refusal || undefined });
         break;
       case "reasoning":
-        if (item.summary) step.emit(eventType.reasoning, { text: item.summary }, { id: item.id });
+        if (item.summary) step.emit(eventType.reasoning, item.id, { text: item.summary });
         break;
       case "function_call":
-        step.emit(eventType.toolCall, { arguments: item.arguments, call_id: item.callId, name: item.name }, { id: item.callId });
+        step.emit(eventType.toolCall, item.callId, { arguments: item.arguments, call_id: item.callId, name: item.name });
         break;
       default:
-        step.emit(eventType.extension + item.type, raw, { id: item.id });
+        step.emit(eventType.extension + item.type, item.id, raw);
     }
   }
-  if (usage !== undefined) step.emit(eventType.usage, { model, response_id: id, usage });
+  if (usage !== undefined) step.emit(eventType.usage, "", { model, response_id: id, usage });
 }
 
 async function runTool(tool: Tool, call: ToolCall, signal: AbortSignal): Promise<ToolResult> {

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultMaxTurns     = 10
+	defaultMaxThreads   = 10
 	defaultIdleTimeout  = 5 * time.Minute
 	defaultPauseTimeout = 30 * time.Second
 	minReconnect        = 100 * time.Millisecond
@@ -38,14 +38,14 @@ type Config struct {
 	// Token is a runner token.
 	Token    string
 	Runtimes []Runtime
-	// MaxTurns is how many threads the runner holds at once, those between
-	// turns included. The default is 10. When it holds that many, it gives back
-	// the one that has been idle the longest, so with 1 no instance stays open
-	// between turns.
-	MaxTurns int
+	// MaxThreads is how many threads the runner holds at once, those between
+	// turns included. So it is also the most turns that run at a time. The
+	// default is 10. When it holds that many, it gives back the one that has been
+	// idle the longest, so with 1 no instance stays open between turns.
+	MaxThreads int
 	// IdleTimeout is how long the runner holds a thread after its last turn,
 	// with the instance open, before it pauses the instance and gives the
-	// thread up. The default is 5 minutes. A negative value gives a thread
+	// thread up. The default, for 0, is 5 minutes. Below 0, it gives a thread
 	// up as soon as it has no turn to run.
 	IdleTimeout time.Duration
 	// PauseTimeout bounds one Pause and the storing of its refs. The default
@@ -115,11 +115,16 @@ func newRunner(cfg Config) (*runner, error) {
 	if cfg.Handler != nil && (cfg.URL != "" || cfg.HTTPClient != nil) {
 		return nil, invalid("the runner takes a URL or a Handler, not both")
 	}
+	if cfg.Handler == nil {
+		if err := wire.CheckURL(cfg.URL); err != nil {
+			return nil, err
+		}
+	}
 	if len(cfg.Runtimes) == 0 {
 		return nil, invalid("the runner has no runtimes")
 	}
-	if cfg.MaxTurns < 0 {
-		return nil, invalid("MaxTurns is negative")
+	if cfg.MaxThreads < 0 {
+		return nil, invalid("MaxThreads is negative")
 	}
 	if cfg.PauseTimeout < 0 {
 		return nil, invalid("PauseTimeout is negative")
@@ -127,7 +132,7 @@ func newRunner(cfg Config) (*runner, error) {
 	r := &runner{
 		conn:     wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler}),
 		log:      cfg.Logger,
-		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxTurns},
+		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxThreads},
 		runtimes: make(map[string]Runtime, len(cfg.Runtimes)),
 		taken:    make(chan struct{}, 1),
 		held:     make(map[core.ThreadID]*hold),
@@ -137,7 +142,7 @@ func newRunner(cfg Config) (*runner, error) {
 		pauseTimeout: cmp.Or(cfg.PauseTimeout, defaultPauseTimeout),
 	}
 	if r.hello.MaxTurns == 0 {
-		r.hello.MaxTurns = defaultMaxTurns
+		r.hello.MaxTurns = defaultMaxThreads
 	}
 	if r.hello.RunnerID == "" {
 		r.hello.RunnerID = rand.Text()

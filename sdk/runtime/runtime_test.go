@@ -68,7 +68,7 @@ const longTTL = time.Minute
 // It keeps no thread between turns, unless change says otherwise.
 func start(t *testing.T, s *wiretest.Server, a runtime.Runtime, change ...func(*runtime.Config)) (stop func()) {
 	cfg := runtime.Config{
-		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxTurns: 3,
+		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxThreads: 3,
 		IdleTimeout: -1, Logger: slog.New(slog.DiscardHandler),
 	}
 	for _, fn := range change {
@@ -861,15 +861,22 @@ func TestRunRefusals(t *testing.T) {
 	rt := runtime.Custom("fn", runtime.Capabilities{}, func(context.Context, runtime.Turn) error { return nil })
 	for _, cfg := range []runtime.Config{
 		{Runtimes: []runtime.Runtime{rt}},
+		{URL: "localhost:8080", Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL},
 		{URL: s.URL, Handler: s.Handler, Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
-		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxTurns: -1},
+		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxThreads: -1},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},
 	} {
 		if err := runtime.Run(t.Context(), cfg); !errors.Is(err, core.ErrInvalid) {
 			t.Errorf("got %v", err)
 		}
+	}
+	// The defaults are those for 0.
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := runtime.Run(stopped, runtime.Config{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxThreads: 0, IdleTimeout: 0, PauseTimeout: 0}); err != nil {
+		t.Errorf("with the defaults: %v", err)
 	}
 	s.FailNext("Work", core.ErrDenied)
 	err := runtime.Run(t.Context(), runtime.Config{URL: s.URL, Runtimes: []runtime.Runtime{rt}})

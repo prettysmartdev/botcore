@@ -43,8 +43,8 @@ export interface Config<C = undefined> {
   /**
    * How often the login of an open stream is asked for again, in milliseconds. A stream whose login
    * is gone or has another grant or key then ends. So it does after three checks in a row that
-   * failed. The default is 30 seconds. With 0 nothing is asked before the stream is `maxStreamAge`
-   * old.
+   * failed. The default, also for 0, is 30 seconds. Below 0 nothing is asked before the stream is
+   * `maxStreamAge` old.
    */
   loginRecheck?: number | undefined;
   /**
@@ -248,8 +248,8 @@ export class Bff<C = undefined> {
       cursor: request.headers.get("Last-Event-ID") || query.get("cursor") || "",
       start: start(query.get("start")),
       signal: request.signal,
-      maxAge: this.#config.maxStreamAge ?? 10 * 60_000,
-      heartbeat: this.#config.heartbeat ?? 15_000,
+      maxAge: positive(this.#config.maxStreamAge, 10 * 60_000),
+      heartbeat: positive(this.#config.heartbeat, 15_000),
       problem: (err) => this.#refusal(err).problem,
       opened: (signal) => {
         onAbort(signal, () => this.#streams.forget(stream));
@@ -257,7 +257,7 @@ export class Bff<C = undefined> {
           ask: async (signal) => (await this.#login(new Request(request, { signal }), context))?.grant,
           was: grant,
           whole: !["thread", "tree", "under"].some((name) => query.has(name)),
-          every: this.#config.loginRecheck ?? 30_000,
+          every: this.#config.loginRecheck || 30_000,
           log: this.#log,
         });
       },
@@ -277,6 +277,9 @@ export class Bff<C = undefined> {
 }
 
 const verbs: readonly unknown[] = ["read", "write", "decide"] satisfies Grant["verbs"];
+
+/** A setting, or its default for 0 and below, as in the BFF for Go. */
+const positive = (set: number | undefined, normal: number) => (set && set > 0 ? set : normal);
 
 /** Refuses what can't be a grant. botcore would too, but its refusal would blame the browser. */
 function check({ scope, verbs: may }: Grant): void {

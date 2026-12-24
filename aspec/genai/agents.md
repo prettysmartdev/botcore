@@ -49,10 +49,25 @@ type Turn interface {
   SetResult(v any)                    // for a parent's Join; stored if the turn ends well
   Send(queue, kind string, data any) // a job for the app; stored if the turn ends well
 }
+
+// Step is what a step's function gets. All of it is stored with the step's
+// result, or not at all.
+type Step struct{ … }
+
+func (s *Step) Emit(typ, id string, data any)       // an event; id is the runtime's own and may be empty
+func (s *Step) SetRef(key, value string)
+func (s *Step) Send(queue, kind string, data any)   // a job for the app
+func (s *Step) Text(chunk string)                   // shown early, before the step is stored
 ```
 
+- The order of the parameters is the same in every SDK, with the data last: `step.emit(type, id, data)` in TypeScript.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
+- The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:
+  - `MaxThreads` (`maxThreads`) is how many threads the runner holds at once, 10 by default. Threads that are idle count too, so it is a limit on slots, and with it on running turns. In the protocol it is the field `max_turns`.
+  - `IdleTimeout` (`idleTimeout`) is how long an idle thread is held, 5 minutes by default. Below 0, it is given up as soon as it has no turn.
+  - `PauseTimeout` (`pauseTimeout`) bounds a pause, and all of them together when the runner stops, 30 seconds by default. Below 0 it is an error.
+- A URL of botcore that can't be one, for example `localhost:8080` without `http://`, is an error with the code `invalid` before anything is sent, and never one to try again. In Go, `client.New` has no error: `Client.Err` has it, `bff.New` returns it, and so does every call.
 - `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.

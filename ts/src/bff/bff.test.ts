@@ -631,7 +631,7 @@ test("a login function that hangs is not called again beside itself", async (t) 
 });
 
 test("without checks a stream lasts as long as its age", async (t) => {
-  const { logins, open, pass } = withLogins(t, { loginRecheck: 0 });
+  const { logins, open, pass } = withLogins(t, { loginRecheck: -1 });
   const stream = await open();
   await pass(599);
   assert.ok(!stream.ended);

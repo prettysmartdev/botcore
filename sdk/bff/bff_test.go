@@ -612,9 +612,10 @@ func TestClientOfTheAppsOwnEndpoints(t *testing.T) {
 }
 
 func TestNewRefuses(t *testing.T) {
-	c := client.New(client.Config{})
+	c := client.New(client.Config{URL: "http://localhost:8080"})
 	login := func(*http.Request) (*core.Grant, error) { return nil, nil }
 	for _, cfg := range []bff.Config{{Login: login}, {Client: c}, {Client: c, Login: login, Path: "bc"},
+		{Client: client.New(client.Config{URL: "localhost:8080"}), Login: login},
 		{Client: c, Login: login, LoginWithKey: func(*http.Request) (*core.Grant, string, error) { return nil, "", nil }}} {
 		if _, err := bff.New(cfg); err == nil {
 			t.Errorf("%+v is accepted", cfg)

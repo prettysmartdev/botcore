@@ -125,7 +125,7 @@ test("a thread that is claimed again waits for its old instance", async () => {
 });
 
 test("the idle timeout", async (t) => {
-  for (const idleTimeout of [10, 0]) {
+  for (const idleTimeout of [10, -1]) {
     await t.test(`${idleTimeout} ms`, async () => {
       const box = new Box();
       const { s } = await start(box, { saveRefs: box.saves }, { idleTimeout });
@@ -133,6 +133,17 @@ test("the idle timeout", async (t) => {
       await box.expect("open th", "run t1", "pause th", `save th {"snap":"th"} release=true`, "close th");
     });
   }
+});
+
+test("an idle timeout of 0 is the default", async () => {
+  const box = new Box();
+  const { s } = await start(box, { saveRefs: box.saves, next: () => on("th", 4, "t2") }, { idleTimeout: 0 });
+  s.assign(on("th", 4, "t1"));
+  await until("the first turn to end", () => s.ends.length === 1);
+  s.send({ wake: "th" });
+  await until("the second turn to end", () => s.ends.length >= 2);
+  // It was still there, and nothing was saved in between.
+  assert.deepEqual(box.calls.slice(0, 3), ["open th", "run t1", "run t2"]);
 });
 
 // That state is too short to set up from outside.
@@ -163,7 +174,7 @@ test("a full runner gives back the thread that is idle the longest", async () =>
       if (thread === "c") await finish.passed();
     },
   });
-  const { s } = await start(box, {}, { ...warm, maxTurns: 2 });
+  const { s } = await start(box, {}, { ...warm, maxThreads: 2 });
   const closed = async (...want: string[]) => {
     const got = () => box.calls.filter((c) => c.startsWith("close"));
     await until("an instance to close", () => got().length >= want.length);
@@ -205,7 +216,7 @@ test("a parent and its child on one slot", async () => {
     parked = true;
     return { decision: "parked" };
   };
-  const { s } = await start(box, { saveRefs: box.saves, begin }, { ...warm, maxTurns: 1 });
+  const { s } = await start(box, { saveRefs: box.saves, begin }, { ...warm, maxThreads: 1 });
   s.assign(on("parent", 1, "p1"));
   await until("the parent to park", () => s.begins.length === 1);
   s.assign(on("child", 1, "c1"));

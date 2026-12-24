@@ -80,7 +80,7 @@ func run(log *slog.Logger) error {
 	defer stop()
 	return runtime.Run(ctx, runtime.Config{
 		URL: cfg.BotcoreURL, Token: cfg.Token, RunnerID: cfg.RunnerID, Runtimes: runtimes,
-		MaxTurns: cfg.MaxTurns, IdleTimeout: time.Duration(cfg.IdleMS) * time.Millisecond, Logger: log,
+		MaxThreads: cfg.MaxTurns, IdleTimeout: time.Duration(cfg.IdleMS) * time.Millisecond, Logger: log,
 	})
 }
 

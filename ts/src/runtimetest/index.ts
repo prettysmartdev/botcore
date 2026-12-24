@@ -55,7 +55,7 @@ export interface TestConfig {
   scope?: string[];
   /** What the thread starts with, as it would from a bot. */
   refs?: Record<string, string>;
-  /** As in the runner's config. With 0, the instance is paused and closed after every turn. */
+  /** As in the runner's config. Below 0, the instance is paused and closed after every turn. */
   idleTimeout?: number;
   /** As in the runner's config. */
   pauseTimeout?: number;
@@ -142,7 +142,7 @@ export class TestThread {
    * and closed, and the thread is given up with its refs.
    */
   stop(): Promise<void> {
-    return this.#end(false, patience + (this.#config.pauseTimeout ?? 30_000));
+    return this.#end(false, patience + (this.#config.pauseTimeout || 30_000));
   }
 
   /**

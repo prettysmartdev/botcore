@@ -22,6 +22,20 @@ async function dial(hooks?: Hooks): Promise<{ s: Server; c: Conn }> {
   return { s, c };
 }
 
+// The same lists are in the test of the SDK for Go.
+test("URLs", async () => {
+  for (const url of [
+    "http://localhost:8080", "https://botcore.example.com", "https://botcore.example.com/", "http://proxy/under/a/path", "HTTP://LOCALHOST:8080", "http://[::1]:8080", "http://user:pass@botcore", "http://a:65535",
+  ]) {
+    new Conn({ url, token: "" }).close();
+  }
+  for (const url of [
+    "", "localhost", "localhost:8080", "127.0.0.1:8080", "//localhost:8080", "/botcore", "http:localhost:8080", "http://", "http:///botcore", "http://:8080", "http://a:port", "http://a:65536", "ftp://a", "unix:///tmp/botcore.sock", "tcp://localhost:8080", "postgres://localhost/botcore", "http://a?x=1", "http://a#x", "http://a b", "http://a\\b", "http://a\n", " http://a",
+  ]) {
+    assert.throws(() => new Conn({ url, token: "" }), { code: "invalid" }, url);
+  }
+});
+
 test("errors are mapped", async () => {
   const { s, c } = await dial();
   const codes: ErrorCode[] = [

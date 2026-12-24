@@ -178,7 +178,7 @@ class Run {
       step.text(piece);
     }
     if (op.gate) await this.suite.pass(op.gate, signal);
-    for (const { type, id, data } of op.events ?? []) step.emit(type, data, id ? { id } : {});
+    for (const { type, id, data } of op.events ?? []) step.emit(type, id ?? "", data);
     for (const [name, value] of Object.entries(op.refs ?? {})) step.setRef(name, value);
     for (const { queue, kind = "", data } of op.jobs ?? []) step.send(queue, kind, data);
     if (op.fail) throw new Error(op.fail);

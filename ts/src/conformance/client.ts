@@ -183,7 +183,7 @@ const bff = new Bff({
   },
   heartbeat: config.heartbeat_ms,
   maxStreamAge: config.max_stream_age_ms,
-  loginRecheck: config.login_recheck_ms,
+  loginRecheck: config.login_recheck_ms || -1,
   maxStreamsPerLogin: config.max_streams_per_login,
 });
 const server = http.createServer(nodeHandler(bff));

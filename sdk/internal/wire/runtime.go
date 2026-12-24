@@ -133,6 +133,9 @@ type Notices struct {
 // Work dials in and passes on what botcore sends until the stream breaks or
 // ctx ends. It never returns nil.
 func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
+	if c.err != nil {
+		return c.err
+	}
 	req := &botcorev1.WorkRequest{RunnerId: h.RunnerID, MaxTurns: int32(h.MaxTurns)}
 	for _, r := range h.Runtimes {
 		req.Runtimes = append(req.Runtimes, &botcorev1.RuntimeInfo{
@@ -213,7 +216,7 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 	for _, l := range leases {
 		req.Leases = append(req.Leases, l.proto())
 	}
-	res, err := repeat(ctx, limit, c.runtime.Heartbeat, req)
+	res, err := repeat(ctx, c, limit, c.runtime.Heartbeat, req)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +237,7 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 // DeletionDone confirms a Deletion. It is repeated: a second call finds the
 // notice gone, which is what it asks for.
 func (c *Conn) DeletionDone(ctx context.Context, runnerID string, id int64) error {
-	_, err := repeat(ctx, clientRetryFor, c.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: runnerID, Id: id})
+	_, err := repeat(ctx, c, clientRetryFor, c.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: runnerID, Id: id})
 	return err
 }
 
@@ -350,7 +353,7 @@ func (h *Held) BeginStep(ctx context.Context, b Begin) (Outcome, error) {
 	default:
 		req.Step = &botcorev1.BeginStepRequest_Effect{Effect: b.Effect.proto()}
 	}
-	res, err := repeat(ctx, h.limit, h.conn.runtime.BeginStep, req)
+	res, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.BeginStep, req)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -418,14 +421,14 @@ func (h *Held) CommitStep(ctx context.Context, c Commit) error {
 	for _, e := range c.Events {
 		req.Events = append(req.Events, &botcorev1.NewEvent{Type: e.Type, Id: e.ID, Data: e.Data})
 	}
-	_, err := repeat(ctx, h.limit, h.conn.runtime.CommitStep, req)
+	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.CommitStep, req)
 	return err
 }
 
 // StreamText stores a piece of a step's text. offset is where the piece starts
 // in the step's text, in bytes.
 func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
-	_, err := repeat(ctx, h.limit, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
+	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
 		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text,
 	})
 	return err
@@ -434,7 +437,7 @@ func (h *Held) StreamText(ctx context.Context, turn core.TurnID, key string, off
 // EarlyText sends a piece of a step's text to live readers without storing it.
 // It is tried once.
 func (h *Held) EarlyText(ctx context.Context, turn core.TurnID, key string, offset int64, text string) error {
-	_, err := once(ctx, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
+	_, err := once(ctx, h.conn, h.conn.runtime.StreamText, &botcorev1.StreamTextRequest{
 		Lease: h.lease.proto(), TurnId: string(turn), StepKey: key, Offset: offset, Text: text, Early: true,
 	})
 	return err
@@ -475,7 +478,7 @@ type End struct {
 // EndTurn ends a turn. It returns the thread's next turn, which runs under the
 // same lease, or nil if there is none. The lease goes on either way.
 func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
-	res, err := repeat(ctx, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
+	res, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
 		Result: e.Result, Error: ErrorText(e.Error), Outbox: outbox(e.Outbox),
 	})
@@ -491,7 +494,7 @@ func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 // was started, a second call returns the same one. A call that arrives late, when
 // a turn after last has started and ended, starts nothing.
 func (h *Held) NextTurn(ctx context.Context, last core.TurnID, rt RuntimeInfo) (*Assignment, error) {
-	res, err := repeat(ctx, h.limit, h.conn.runtime.NextTurn, &botcorev1.NextTurnRequest{
+	res, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.NextTurn, &botcorev1.NextTurnRequest{
 		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(), LastTurnId: string(last),
 	})
 	if err != nil {
@@ -516,7 +519,7 @@ type Save struct {
 // the next owner. After a release, that error therefore means that the thread is
 // given up, one way or the other.
 func (h *Held) SaveRefs(ctx context.Context, s Save) error {
-	_, err := repeat(ctx, h.limit, h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
+	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
 		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted),
 	})
 	return err

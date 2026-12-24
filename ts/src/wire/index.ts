@@ -20,7 +20,9 @@ import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, isPassing, TransportError } from "./errors.js";
 import type * as t from "./types.js";
+import { checkURL } from "./url.js";
 
+export { checkURL };
 export { isRetryable, isUnreachable, TransportError } from "./errors.js";
 export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
@@ -82,9 +84,10 @@ export class Conn {
       this.#client = share.#client;
       return;
     }
+    checkURL(options.url);
     // A runner makes many small calls at once, all to the same host.
     const pool = { keepAlive: true, maxFreeSockets: 64 };
-    this.#agent = options.url.startsWith("https:") ? new https.Agent(pool) : new http.Agent(pool);
+    this.#agent = /^https:/i.test(options.url) ? new https.Agent(pool) : new http.Agent(pool);
     const headers: Interceptor = (next) => (req) => {
       req.header.set("Authorization", `Bearer ${options.token}`);
       req.header.set(versionHeader, protocolVersion);

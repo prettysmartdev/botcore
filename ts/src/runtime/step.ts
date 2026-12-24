@@ -24,10 +24,10 @@ export interface Step {
   readonly idempotencyKey: string;
   /**
    * Adds an event to the thread's log. It is stored together with the step's result, or
-   * not at all. If data can't be encoded as JSON, the step fails. `id` is the runtime's own
-   * id for the event.
+   * not at all. `id` is the runtime's own id for the event and may be empty. If data can't be
+   * encoded as JSON, the step fails.
    */
-  emit(type: string, data?: unknown, options?: { id?: string }): void;
+  emit(type: string, id: string, data?: unknown): void;
   /**
    * Saves an opaque value that `open` gets back in `thread.refs`, such as the name of a
    * sandbox. It is stored together with the step's result, or not at all.
@@ -85,11 +85,13 @@ export class StepRun implements Step {
     this.idempotencyKey = `${turn.id}/${key}`;
   }
 
-  emit(type: string, data?: unknown, options: { id?: string } = {}): void {
+  emit(type: string, id: string, data?: unknown): void {
+    // Without types, it is easy to give the data here.
+    if (typeof id !== "string") throw new BotcoreError("invalid", `the id of event ${quote(type)} is not a string`);
     if (this.#stopped) return;
     try {
       // Encoded now, so that a later change to data doesn't count.
-      this.events.push({ type, id: options.id ?? "", data: encodeJSON(data) });
+      this.events.push({ type, id, data: encodeJSON(data) });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#failure ??= new Error(`encoding event ${quote(type)}: ${message}`, { cause: err });

@@ -21,7 +21,7 @@ const scripts: Record<string, (turn: Turn) => Promise<unknown>> = {
       await tell("first", step.signal);
       step.text("some ");
       step.text("text");
-      step.emit("note", { n: 1n }, { id: "n1" });
+      step.emit("note", "n1", { n: 1n });
       step.setRef("first", "done");
       return { big: 9007199254740993n, float: 1e21, small: 0.1, text: "<é>", bytes: new Uint8Array([1, 2]), none: undefined };
     });

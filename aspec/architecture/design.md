@@ -131,7 +131,7 @@ Purpose: run a turn exactly as far as its runtime allows, through any crash
 Description and Scope:
 - **Claim:** raises the epoch and counts the attempt. Past the attempt limit the turn is marked failed and the thread moves on.
 - **Run:** the runner gets the turn, its journal and the refs. Each step commits its result, events and refs in one checked transaction.
-- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots.
+- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots, of which `MaxThreads` says how many there are.
 - **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn it was handed and never began goes back to the queue uncounted.
 - **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result.
 - **Self-stop:** a runner that can't renew in time stops its own work. The epoch check covers the case where it doesn't.

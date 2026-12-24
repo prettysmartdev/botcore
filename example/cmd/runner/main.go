@@ -28,11 +28,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := runtime.Run(ctx, runtime.Config{
-		URL:      os.Getenv("BOTCORE_URL"),
-		Token:    os.Getenv("BOTCORE_TOKEN"),
-		Runtimes: []runtime.Runtime{agent.Order(svc, hooks), agent.Check(svc, hooks)},
-		MaxTurns: maxTurns,
-		Logger:   log,
+		URL:        os.Getenv("BOTCORE_URL"),
+		Token:      os.Getenv("BOTCORE_TOKEN"),
+		Runtimes:   []runtime.Runtime{agent.Order(svc, hooks), agent.Check(svc, hooks)},
+		MaxThreads: maxTurns,
+		Logger:     log,
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Error("runner stopped", "err", err)

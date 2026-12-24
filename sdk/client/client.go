@@ -18,7 +18,9 @@ import (
 
 // Config says which botcore to talk to, and as whom.
 type Config struct {
-	// URL is botcore's base URL, such as "http://localhost:8080".
+	// URL is botcore's base URL, such as "http://localhost:8080". One that can't
+	// be used, for example without "http://", fails every call at once with
+	// core.ErrInvalid. See Client.Err.
 	URL string
 	// Handler, instead of URL, is a botcore that runs in this process: what
 	// Handler of package github.com/prettysmartdev/botcore/server returns. The
@@ -37,8 +39,8 @@ type Config struct {
 // Client makes calls to botcore. It is safe for concurrent use.
 //
 // After a connection error, and while botcore is unavailable, a call is tried
-// again for a few seconds if repeating it does no harm. Create, Submit without a key, Answer and Delete are
-// tried once: if one of them returns a connection error or core.ErrUnavailable,
+// again for a few seconds if repeating it does no harm. Create, Submit without a
+// key, Answer and Delete are tried once: if one of them returns a connection error or core.ErrUnavailable,
 // botcore may or may not have handled it.
 type Client struct{ conn *wire.Conn }
 
@@ -46,6 +48,11 @@ type Client struct{ conn *wire.Conn }
 func New(cfg Config) *Client {
 	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler, Grant: cfg.Grant})}
 }
+
+// Err says what is wrong with the Config that c was made with, or nil. It doesn't
+// connect. An app can stop at once with it, and doesn't find out at its first
+// call.
+func (c *Client) Err() error { return c.conn.Err() }
 
 // WithGrant returns a Client that makes its calls under a grant, such as the
 // one that an app builds from a user's login. It is cheap enough to make one for

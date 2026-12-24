@@ -123,6 +123,8 @@ func New(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Client == nil:
 		return nil, errors.New("bff: Config.Client is missing")
+	case cfg.Client.Err() != nil:
+		return nil, fmt.Errorf("bff: Config.Client can't be used: %w", cfg.Client.Err())
 	case cfg.Login == nil && cfg.LoginWithKey == nil:
 		return nil, errors.New("bff: Config.Login is missing")
 	case cfg.Login != nil && cfg.LoginWithKey != nil:
