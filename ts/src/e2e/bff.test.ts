@@ -61,12 +61,14 @@ for (const database of ["postgres", "sqlite"] as const) {
       res.end(req.url === "/sdk.js" ? script : page);
     });
     let handler: http.RequestListener;
+    let bff: Bff;
 
     before(async () => {
       await world.start();
       app = new Client({ url: world.url, token: await serviceToken(world) });
       const login = (request: Request) => users[/user=(\w+)/.exec(request.headers.get("Cookie") ?? "")?.[1] ?? ""];
-      handler = nodeHandler(new Bff({ client: app, login, path: "/botcore" }));
+      bff = new Bff({ client: app, login, path: "/botcore" });
+      handler = nodeHandler(bff);
       base = await listen(server);
       world.script("runner.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: token, RUNTIME: runtime, TEST_URL: await listen(control) });
     });
@@ -221,6 +223,17 @@ for (const database of ["postgres", "sqlite"] as const) {
       const { status, result } = await world.end(thread, turn);
       assert.deepEqual([status, result], ["done", { answer: "yes" }]);
       assert.equal(await outcome(await requests["cancel the thread"]("writer")), "200");
+    });
+
+    test("only the administrator is told the refs of a bot", async () => {
+      const admin = new Client({ url: world.url, token });
+      const name = `bot-${world.id}`;
+      await admin.putBot({ name, runtime, refs: { box: "hidden" } });
+      const alice = await bff.client(new Request("http://app/", { headers: { Cookie: "user=alice" } }));
+      assert.deepEqual(await alice!.getBot(name), { name, version: 1, runtime, refs: {} });
+      assert.deepEqual((await app.getBot(name)).refs, {});
+      assert.deepEqual((await admin.getBot(name)).refs, { box: "hidden" });
+      admin.close();
     });
 
     test("a feed has only what the user may read, and ends when its thread is deleted", async () => {

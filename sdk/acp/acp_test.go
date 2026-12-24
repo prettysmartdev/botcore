@@ -164,6 +164,21 @@ func (f *fixture) wantTypes(want ...string) {
 	}
 }
 
+// wantNoRefs checks that no event has the value of a ref, or one of the others.
+func (f *fixture) wantNoRefs(others ...string) {
+	f.t.Helper()
+	for _, r := range f.Refs() {
+		others = append(others, r.Value)
+	}
+	for _, e := range f.Events() {
+		for _, v := range others {
+			if v != "" && strings.Contains(string(e.Data), v) {
+				f.t.Errorf("an event has the value of the ref %q: %s %s", v, e.Type, e.Data)
+			}
+		}
+	}
+}
+
 func (f *fixture) wantPath(want string) SessionInfo {
 	f.t.Helper()
 	info := find[SessionInfo](f, EventSession)
@@ -221,16 +236,18 @@ func TestTurnIsStored(t *testing.T) {
 	}
 	info := find[SessionInfo](f, EventSession)
 	refs := f.Refs()
-	if refs[RefSession].Value != info.SessionID || refs[RefPrompted].Value != info.SessionID || info.Agent != "testagent" {
+	session := refs[RefSession].Value
+	if session == "" || refs[RefPrompted].Value != session || info.Agent != "testagent" {
 		t.Errorf("refs are %v, session is %+v", refs, info)
 	}
 
 	// The instance is warm, so the next turn has the same session.
 	f.must("recall")
-	if want := "session " + info.SessionID + ", prompts 2, seeded false, facts []"; f.said() != want {
+	if want := "prompts 2, seeded false, facts []"; f.said() != want {
 		t.Errorf("agent said %q, want %q", f.said(), want)
 	}
 	f.wantTypes("turn.started", EventMessage, EventStop, "turn.ended")
+	f.wantNoRefs()
 }
 
 func TestMessageIsOneStep(t *testing.T) {
@@ -403,7 +420,7 @@ func TestRestoreOrder(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, change{}, c.flags...)
 			f.must("remember blue", "say noted")
-			first := find[SessionInfo](f, EventSession).SessionID
+			first := f.Refs()[RefSession].Value
 			f.Kill()
 			if c.wipe {
 				if err := os.RemoveAll(f.cfg.Workspace.(Dir).Root); err != nil {
@@ -423,9 +440,11 @@ func TestRestoreOrder(t *testing.T) {
 			if seeded := strings.Contains(f.said(), "seeded true"); seeded != (c.want == PathSeeded) || seeded != (info.TranscriptBytes > 0) {
 				t.Errorf("agent said %q after %+v", f.said(), info)
 			}
-			if same := info.SessionID == first; same == (c.want == PathSeeded && c.name != "loads an empty session") {
-				t.Errorf("session was %s and is %s", first, info.SessionID)
+			now := f.Refs()[RefSession].Value
+			if same := now == first; same == (c.want == PathSeeded && c.name != "loads an empty session") {
+				t.Errorf("session was %s and is %s", first, now)
 			}
+			f.wantNoRefs(first)
 			// What the agent replayed is not stored again.
 			for _, e := range f.Events()[before:] {
 				if strings.Contains(string(e.Data), "replayed answer") {

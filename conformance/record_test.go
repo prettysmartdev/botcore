@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -231,13 +232,41 @@ func (w *world) row(th *thread, n normaliser) threadRow {
 		slices.SortFunc(row.Steps, func(a, b stepRow) int { return strings.Compare(a.Key, b.Key) })
 		out.Turns = append(out.Turns, row)
 	}
-	for _, r := range w.d.query(w.ctx, "key, value, CAST(seq AS text) FROM refs", "thread_id", th.id, "") {
-		seq, _ := strconv.ParseInt(r[2], 10, 64)
-		out.Refs[r[0]] = refRow{Value: n.text(r[1]), Seq: seq}
+	for key, r := range th.refs() {
+		out.Refs[key] = refRow{Value: n.text(r.Value), Seq: r.Seq}
 	}
+	// The refs of the scripted runtime can be in its events, because the script
+	// says both. The ACP runtime has to keep its own out.
+	refs := th.refs()
+	maps.DeleteFunc(refs, func(key string, _ refRow) bool { return !strings.HasPrefix(key, "acp.") })
+	w.noRefs(th.name, refs, th.events())
 	out.Jobs = w.jobs(th, n, place)
 	out.Events = n.events(th, place)
 	return out
+}
+
+// refs reads what the thread's refs are now.
+func (th *thread) refs() map[string]refRow {
+	th.w.t.Helper()
+	refs := map[string]refRow{}
+	for _, r := range th.w.d.query(th.w.ctx, "key, value, CAST(seq AS text) FROM refs", "thread_id", th.id, "") {
+		seq, _ := strconv.ParseInt(r[2], 10, 64)
+		refs[r[0]] = refRow{Value: r[1], Seq: seq}
+	}
+	return refs
+}
+
+// noRefs checks that no event has the value of a ref, because everyone who may
+// read a thread gets its events, and only runners and administrators its refs.
+func (w *world) noRefs(what string, refs map[string]refRow, events []*botcorev1.Event) {
+	w.t.Helper()
+	for key, r := range refs {
+		for _, e := range events {
+			if r.Value != "" && strings.Contains(e.GetId()+"\n"+string(e.GetData()), r.Value) {
+				w.t.Errorf("event %d of %s, %s, has the value of the ref %q: %s", e.GetSeq(), what, e.GetType(), key, e.GetData())
+			}
+		}
+	}
 }
 
 // jobs reads the jobs of a thread's turns from the outbox, in the order they

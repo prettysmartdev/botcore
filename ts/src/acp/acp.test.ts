@@ -107,6 +107,12 @@ class Fixture {
     return info;
   }
 
+  /** Checks that no event has the value of a ref, or one of the others. */
+  noRefs(...others: string[]): void {
+    const values = [...others, ...Object.values(this.th.refs()).map((r) => r.value)];
+    for (const e of this.th.events()) assert.ok(!values.some((v) => v && e.json.includes(v)), `${e.type} ${e.json}`);
+  }
+
   ref(name: string): string {
     return this.th.refs()[name]?.value ?? "";
   }
@@ -149,12 +155,15 @@ test("a turn is stored", async (t) => {
   assert.deepEqual(f.find("acp.stop"), { reason: "end_turn", usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } });
   assert.deepEqual(end.result, { text: "bye", stop_reason: "end_turn" });
   for (const s of f.th.steps(turn)) assert.deepEqual([s.effect, s.state, s.attempts], ["once", "done", 1], s.key);
-  assert.deepEqual([f.ref(refNames.session), f.ref(refNames.prompted), info.agent], [info.session_id, info.session_id, "testagent"]);
+  const session = f.ref(refNames.session);
+  assert.ok(session);
+  assert.deepEqual([f.ref(refNames.prompted), info.agent], [session, "testagent"]);
 
   // The instance is warm, so the next turn has the same session.
   await f.must("recall");
-  assert.equal(f.said, `session ${info.session_id}, prompts 2, seeded false, facts []`);
+  assert.equal(f.said, "prompts 2, seeded false, facts []");
   assert.deepEqual(f.types(), ["turn.started", "message", "acp.stop", "turn.ended"]);
+  f.noRefs();
 });
 
 test("a message is one step", async (t) => {
@@ -282,7 +291,7 @@ describe("restoring", () => {
     test(name, async (t) => {
       const f = await fixture(t, {}, ...flags);
       await f.must("remember blue", "say noted");
-      const first = f.find<SessionInfo>("acp.session").session_id;
+      const first = f.ref(refNames.session);
       await f.th.kill();
       if (wipe) rmSync((f.config.workspace as Dir).root, { recursive: true });
       f.startRunner();
@@ -293,9 +302,10 @@ describe("restoring", () => {
       assert.equal(info.tried?.length ?? 0, tried, String(info.tried));
       has(f.said, "facts [blue]", `seeded ${seeded}`);
       assert.equal((info.transcript_bytes ?? 0) > 0, seeded);
-      assert.equal(info.session_id === first, !seeded || flags.includes("-amnesia" as never));
+      assert.equal(f.ref(refNames.session) === first, !seeded || flags.includes("-amnesia" as never));
       // What the agent replayed is not stored again.
       for (const e of f.th.events().slice(before)) assert.ok(!e.json.includes("replayed answer"), e.json);
+      f.noRefs(first);
     });
   }
 });

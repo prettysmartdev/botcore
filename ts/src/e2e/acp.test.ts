@@ -126,8 +126,10 @@ class Stage {
   async stored() {
     const rows = async (query: string) => (await this.world.db.query<Record<string, string | null>>(query, [this.th])).rows;
     const events = await rows("SELECT turn_id, step_key, type, id, data::text FROM events WHERE thread_id = $1 ORDER BY seq");
-    const sessions = events.filter((e) => e.type === "acp.session").map((e) => (JSON.parse(e.data!) as { session_id: string }).session_id);
-    const ids = [...this.turns.map((id, i) => [id, `turn-${i + 1}`]), ...[...new Set(sessions)].map((id, i) => [id, `session-${i + 1}`]), [this.th, "thread"]];
+    const refs = await rows("SELECT key, value FROM refs WHERE thread_id = $1 ORDER BY key");
+    const session = refs.find((r) => r.key === "acp.session")!.value!;
+    assert.ok(!events.some((e) => e.data?.includes(session)), "an event has the value of a ref");
+    const ids = [...this.turns.map((id, i) => [id, `turn-${i + 1}`]), [session, "session"], [this.th, "thread"]];
     const plain = (list: Record<string, string | null>[]) =>
       list.map((row) => {
         let line = Object.values(row).join(" ");
@@ -143,7 +145,7 @@ class Stage {
           FROM steps s JOIN turns t ON t.id = s.turn_id WHERE t.thread_id = $1 ORDER BY t.n, s.created_at`),
       ),
       ends: plain(await rows("SELECT id, status, attempts, result::text, error FROM turns WHERE thread_id = $1 ORDER BY n")),
-      refs: plain(await rows("SELECT key, value FROM refs WHERE thread_id = $1 ORDER BY key")),
+      refs: plain(refs),
       prompts: this.sent("prompt"),
     };
   }

@@ -175,6 +175,7 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - Open Responses: `steer/N` and `model/N` for round N of the turn, and `approve/N/I/<call id>`, `tool/N/I/<call id>`, `tool/N/I/<call id>/unknown` and `tool/N/I/<call id>/skipped` for call I of that round.
 - ACP: `acp/session`, `acp/N` and `acp/ask/N`.
 - The transcript that a new ACP session starts with, whose length is in `acp.session`, shows a tool's input and output as the text of their JSON, written as the result of an Open Responses tool is, with the fields of objects in the order of their names' bytes.
+- No event of the ACP runtime has the value of one of its refs. `acp.session` says how the session was restored and not its id, and in an error of the agent the id becomes `<session>`.
 - Jobs are in the outbox in the order they were sent, a step's with its result and a turn's with its end. A step or a turn that fails, is cancelled or can't be stored sends none.
 - If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
@@ -243,6 +244,7 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 - Checks come in this order: the path (404), the method (405), the login (401), and only then the type and the body of the request, or its parameters.
 - A cursor is passed on as it is. `Last-Event-ID` counts more than `cursor` in the URL, which isn't even looked at then.
 - The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.
+- Neither part shows a ref, in any type of event. A bot's refs are empty for everyone but an administrator.
 - Codes are botcore's. The message of a BFF's error is the one that botcore gave.
 
 ## Not covered

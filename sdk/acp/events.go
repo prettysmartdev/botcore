@@ -11,7 +11,8 @@ import (
 // they are enough to rebuild the conversation.
 const (
 	// EventSession says that the turn runs in a new agent process, and how the
-	// agent got its memory. Its data is a SessionInfo.
+	// agent got its memory. Its data is a SessionInfo, without the session's
+	// id: that is in the ref RefSession, which subscribers don't get.
 	EventSession = "acp.session"
 	// EventMessage is a finished message of the agent. Its data is a Text, and
 	// its id is the agent's id for the message, if it gave one. While the
@@ -50,8 +51,7 @@ const (
 
 // SessionInfo is the data of an EventSession.
 type SessionInfo struct {
-	Path      string `json:"path"`
-	SessionID string `json:"session_id"`
+	Path string `json:"path"`
 	// Agent and Version are what the agent calls itself.
 	Agent   string `json:"agent,omitempty"`
 	Version string `json:"version,omitempty"`

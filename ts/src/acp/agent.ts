@@ -202,13 +202,17 @@ export class Agent {
       .catch((err: unknown) => this.#log.debug("sending the cancel failed", { error: err }));
   }
 
-  /** Turns an error of the library into a text for the reader of the log. */
+  /**
+   * Turns an error of the library into a text for the reader of the log. The id of the session is
+   * taken out of what the agent says, because it is a ref and subscribers read the log.
+   */
   async #explain(err: unknown): Promise<string> {
     if (this.dead) return `the agent process ended (${await this.process.state()})`;
     if (!(err instanceof acp.RequestError)) return errorText(toError(err));
-    let text = cleanText(err.message);
+    const hide = (said: string) => (this.#session ? said.replaceAll(this.#session, "<session>") : said);
+    let text = hide(cleanText(err.message));
     if (err.code === authRequired) text = `the agent needs a login or a key: ${text}`;
-    const data = err.data === undefined ? "" : cleanJSONText(typeof err.data === "string" ? err.data : encodeJSON(err.data));
+    const data = err.data === undefined ? "" : hide(cleanJSONText(typeof err.data === "string" ? err.data : encodeJSON(err.data)));
     if (data && data !== "{}") {
       const cut = firstBytes(data, maxErrorData);
       text += ` ${cut}${cut.length < data.length ? "..." : ""}`;

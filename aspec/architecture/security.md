@@ -41,5 +41,5 @@ RBAC:
 ## Data
 
 - Only botcore holds database credentials. Agent code and its sandbox don't need them.
-- Refs go to the runners that can run the thread and to administrators, not to subscribers. They must not contain secrets.
+- Refs go to the runners that can run the thread and to administrators, not to subscribers. They must not contain secrets. botcore puts none into an event, and a runtime must not either.
 - The epoch check protects the database, not a sandbox. A runtime that controls a sandbox passes it the epoch, so the sandbox can refuse a stale runner.

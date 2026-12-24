@@ -340,3 +340,23 @@ func TestBFFHoldsUsersToTheirGrant(t *testing.T) {
 	}
 	wantEnd(ctx, t, c, th, q.Turn, "done")
 }
+
+// TestBFFHidesTheRefsOfBots has the client of a logged-in user read a bot. The
+// app's own token is an administrator's here, and the grant still counts.
+func TestBFFHidesTheRefsOfBots(t *testing.T) {
+	ctx := testContext(t)
+	c := newEnv(t, envOptions{}).client(0)
+	if _, _, err := c.PutBot(ctx, client.NewBot{Name: "bot", Runtime: "any", Refs: map[string]string{"box": "hidden"}}); err != nil {
+		t.Fatal(err)
+	}
+	h := must(bff.New(bff.Config{Client: c, Login: func(*http.Request) (*core.Grant, error) {
+		return &core.Grant{Scope: core.Scope{"acme"}, Verbs: []core.Verb{core.Read, core.Write, core.Decide}}, nil
+	}}))(t)
+	user := must(h.Client(httptest.NewRequest("GET", "/", nil)))(t)
+	if b := must(user.GetBot(ctx, "bot", 0))(t); b.Version != 1 || len(b.Refs) != 0 {
+		t.Errorf("a user gets %+v, want no refs", b)
+	}
+	if b := must(c.GetBot(ctx, "bot", 0))(t); b.Refs["box"] != "hidden" {
+		t.Errorf("the administrator gets %+v", b)
+	}
+}
