@@ -207,9 +207,14 @@ test("questions", async (t) => {
   });
   await t.test("waits too long", async () => {
     const th = await start(asker({}), { askLimit: 20 });
-    const end = await th.wait(th.submit("go"));
+    const turn = th.submit("go");
+    const end = await th.wait(turn);
+    const error = "nobody answered within the limit of 20ms";
     assert.equal(end.status, "failed");
-    assert.match(end.error!, /nobody answered/);
+    assert.ok(end.error!.includes(error), end.error);
+    // Whoever shows the question learns from the log that it is closed.
+    const { stepKey, data } = await th.waitEvent(turn, "question.expired");
+    assert.deepEqual({ stepKey, data }, { stepKey: "ok?", data: { key: "ok?", error } });
   });
   await t.test("cancelled", async () => {
     for (const capabilities of [{}, all]) {

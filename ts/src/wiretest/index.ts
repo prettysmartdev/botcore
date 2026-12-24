@@ -214,7 +214,7 @@ export class Server implements Backend, ClientBackend {
   async answer(a: Answer): Promise<t.Answered> {
     this.#enter("answer");
     this.answers.push(a);
-    return this.answers.length === 1 ? { accepted: true } : { accepted: false, refusal: "expired" };
+    return this.answers.length === 1 ? { accepted: true } : { accepted: false, refusal: "answered" };
   }
 
   async cancelWork(target: string, id: string): Promise<void> {

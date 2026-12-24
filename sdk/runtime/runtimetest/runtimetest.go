@@ -19,7 +19,8 @@
 // differs in these ways:
 //
 //   - Nothing is stored, and there is one thread and one runner at a time. There
-//     are no bots, limits on queues or trees, or tokens.
+//     are no bots, limits on queues or trees, or tokens. Only a ref has a limit of its
+//     size, so a result or an event that botcore refuses as too large passes here.
 //   - Jobs go nowhere. Jobs returns what was stored.
 //   - A spawned child doesn't run. The test says how it ended, with EndChild.
 //   - A killed runner loses its lease at once instead of when it runs out, and
@@ -290,7 +291,7 @@ func (th *Thread) Wait(turn core.TurnID) End {
 
 // WaitEvent waits until the turn has an event of a type in the log, and returns
 // the first. Botcore's own types include "turn.started", "turn.requeued",
-// "turn.parked", "question" and "step.text".
+// "turn.parked", "question", "question.expired" and "step.text".
 func (th *Thread) WaitEvent(turn core.TurnID, typ string) core.Event {
 	th.t.Helper()
 	var found core.Event

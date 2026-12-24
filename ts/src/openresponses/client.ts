@@ -1,4 +1,4 @@
-import { decodeExactJSON, encodeJSON, encodePlainJSON, errorText, toError } from "../core/index.js";
+import { decodeExactJSON, duration, encodeJSON, encodePlainJSON, errorText, toError } from "../core/index.js";
 import type { Endpoint } from "./config.js";
 import { failure, fields, listField, stringField } from "./items.js";
 import type { Raw } from "./items.js";
@@ -88,13 +88,6 @@ export async function request(to: Endpoint, items: Raw[], signal: AbortSignal, t
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Writes a time as Go does: 50ms, 5m0s. */
-function duration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const [h, m, s] = [Math.floor(ms / 3_600_000), Math.floor(ms / 60_000) % 60, (ms % 60_000) / 1000];
-  return `${h ? `${h}h` : ""}${h || m ? `${m}m` : ""}${s}s`;
 }
 
 async function exchange(to: Endpoint, body: string, signal: AbortSignal, alive: () => void, text: (chunk: string) => void): Promise<Response> {

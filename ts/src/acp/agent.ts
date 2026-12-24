@@ -8,7 +8,7 @@
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { Readable } from "node:stream";
 
-import { decodeExactJSON, encodeJSON, errorText, toError } from "../core/index.js";
+import { decodeExactJSON, duration, encodeJSON, errorText, toError } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import type { Place } from "./config.js";
 import { eventTypes, extensionPrefix } from "./events.js";
@@ -417,12 +417,4 @@ function toolCall(t: acp.ToolCallUpdate): ToolCall {
   const free = { input: cleanJSON(t.rawInput), output: cleanJSON(t.rawOutput), content: encodeACP(t.content), locations: encodeACP(t.locations) };
   for (const [k, v] of Object.entries(free)) if (v !== undefined) call[k as keyof typeof free] = v;
   return call;
-}
-
-/** Writes milliseconds as the Go SDK does. */
-export function duration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const m = Math.floor(ms / 60_000);
-  const h = Math.floor(m / 60);
-  return `${h ? `${h}h` : ""}${m ? `${m % 60}m` : ""}${(ms % 60_000) / 1000}s`;
 }

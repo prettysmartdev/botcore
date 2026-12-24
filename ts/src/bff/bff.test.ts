@@ -58,7 +58,7 @@ test("input goes to botcore under the grant of the login", async () => {
   });
   await answered(send("POST", "/threads/t/submit", { text: "ho" }));
   assert.deepEqual(await answered(send("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer":{"b":1.50,"a":null}}`)), { accepted: true });
-  assert.deepEqual(await answered(send("POST", "/threads/t/answer", { turn: "u", key: "q", answer: 1 })), { accepted: false, refusal: "expired" });
+  assert.deepEqual(await answered(send("POST", "/threads/t/answer", { turn: "u", key: "q", answer: 1 })), { accepted: false, refusal: "answered" });
   assert.deepEqual(await answered(send("POST", "/threads/t/cancel", {})), {});
   await answered(send("POST", "/threads/t/cancel", { tree: true }));
   await answered(send("POST", "/turns/u/cancel", {}));

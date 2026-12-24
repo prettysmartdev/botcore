@@ -47,7 +47,7 @@ test("submit", async () => {
 test("answer, cancel and delete", async () => {
   const { c, s } = await setup();
   assert.deepEqual(await c.answer("th", "turn", "k", { ok: true }), { accepted: true });
-  assert.deepEqual(await c.answer("th", "turn", "k", undefined), { accepted: false, refusal: "expired" });
+  assert.deepEqual(await c.answer("th", "turn", "k", undefined), { accepted: false, refusal: "answered" });
   await assert.rejects(c.answer("th", "turn", "k", NaN), { code: "invalid" });
   await c.cancelTurn("a");
   await c.cancelThread("b");

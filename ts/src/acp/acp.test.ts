@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 
 import { client } from "@agentclientprotocol/sdk/unstable";
 
-import { decodeExactJSON, encodeJSON, hasCode } from "../core/index.js";
+import { decodeExactJSON, duration, encodeJSON, hasCode } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import type { Runtime, Thread } from "../runtime/index.js";
 import { start } from "../runtimetest/index.js";
 import type { End, TestConfig, TestThread } from "../runtimetest/index.js";
-import { decodeMessage, duration, translate } from "./agent.js";
+import { decodeMessage, translate } from "./agent.js";
 import { acp, Dir, eventTypes, refNames, transcript } from "./index.js";
 import type { Config, Permission, Place, SessionInfo, Stop, Text, ToolCall, Workspace } from "./index.js";
 import { makeRuntime } from "./runtime.js";

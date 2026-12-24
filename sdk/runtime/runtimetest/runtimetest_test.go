@@ -253,8 +253,14 @@ func TestQuestions(t *testing.T) {
 	})
 	t.Run("waits too long", func(t *testing.T) {
 		th := runtimetest.Start(t, asker(runtime.Capabilities{}), runtimetest.Config{AskLimit: 20 * time.Millisecond})
-		if end := th.Wait(th.Submit("go")); end.Status != runtimetest.Failed || !strings.Contains(end.Error, "nobody answered") {
+		turn := th.Submit("go")
+		const why = "nobody answered within the limit of 20ms"
+		if end := th.Wait(turn); end.Status != runtimetest.Failed || !strings.Contains(end.Error, why) {
 			t.Errorf("got %+v", end)
+		}
+		// Whoever shows the question learns from the log that it is closed.
+		if e := th.WaitEvent(turn, "question.expired"); e.StepKey != "ok?" || string(e.Data) != `{"error":"`+why+`","key":"ok?"}` {
+			t.Errorf("event %+v", e)
 		}
 	})
 	t.Run("cancelled", func(t *testing.T) {

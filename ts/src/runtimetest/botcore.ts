@@ -1,4 +1,4 @@
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON } from "../core/index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, duration, encodeJSON } from "../core/index.js";
 import type { ErrorCode, Event, Message } from "../core/index.js";
 import type { Child, Effect, Question } from "../runtime/index.js";
 import type * as t from "../wire/index.js";
@@ -449,7 +449,8 @@ export class Botcore implements Backend {
         }
         if (!turn.runtime.park && Date.now() - s.asked >= this.#settings.askLimit) {
           s.state = "failed";
-          s.error = "nobody answered within the limit";
+          s.error = `nobody answered within the limit of ${duration(this.#settings.askLimit)}`;
+          this.#append(turn, key, "question.expired", "", { key, error: s.error });
           return outcome(s);
         }
         return this.#park(turn, s);

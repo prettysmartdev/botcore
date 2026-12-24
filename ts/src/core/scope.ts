@@ -135,3 +135,11 @@ export function backoff(attempt: number, lowest: number, highest: number): numbe
   const d = Math.min(lowest * 2 ** Math.min(attempt, 16), highest);
   return d / 2 + (Math.random() * d) / 2;
 }
+
+/** Writes milliseconds as the Go SDK does. */
+export function duration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const m = Math.floor(ms / 60_000);
+  const h = Math.floor(m / 60);
+  return `${h ? `${h}h` : ""}${m ? `${m % 60}m` : ""}${(ms % 60_000) / 1000}s`;
+}

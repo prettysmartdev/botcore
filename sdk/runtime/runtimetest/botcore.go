@@ -639,7 +639,8 @@ func (b *botcore) ask(t *turn, s *step, fresh bool, question json.RawMessage) wi
 		b.write(t, s.Key, "answer", map[string]any{"key": s.Key, "answer": s.answer})
 		return s.finish(s.answer)
 	case !t.rt.Park && time.Since(s.asked) >= b.cfg.AskLimit:
-		s.State, s.Error = failed, "nobody answered within the limit"
+		s.State, s.Error = failed, "nobody answered within the limit of "+b.cfg.AskLimit.String()
+		b.write(t, s.Key, "question.expired", map[string]any{"key": s.Key, "error": s.Error})
 		return s.outcome()
 	}
 	return b.park(t, s)
