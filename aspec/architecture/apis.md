@@ -7,6 +7,7 @@ Protocol: Connect with Protobuf, over HTTP/1.1 or HTTP/2
 
 Versioning:
 - From version 3 on, the server accepts the current and the previous protocol version (planned). Upgrade botcore first, then the runners.
+- Every call names its version in the header `Botcore-Protocol-Version`, which the SDKs send. One without it is refused as `unsupported version`, like one with a version that the server doesn't accept.
 - The current version is 2, and today it is the only one the server accepts. Version 1 is refused: its runners expect the end of a turn to release the thread, which a version 2 server can't offer them.
 - `buf breaking` in CI fails a schema change that an older SDK couldn't read.
 - Readers get unknown event types passed through, never dropped.

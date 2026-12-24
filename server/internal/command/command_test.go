@@ -22,7 +22,7 @@ const testToken = "right"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()
-	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken})
+	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken, Version: ProtocolVersion})
 	if e != nil {
 		t.Fatal(e)
 	}

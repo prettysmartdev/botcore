@@ -24,7 +24,7 @@ func TestEveryProcedureNeedsAToken(t *testing.T) {
 				name := "/" + string(service.FullName()) + "/" + string(method.Name())
 				n++
 				// An empty message is a message of every type.
-				c := connect.NewClient[emptypb.Empty, emptypb.Empty](http.DefaultClient, s.url+name)
+				c := connect.NewClient[emptypb.Empty, emptypb.Empty](http.DefaultClient, s.url+name, connect.WithInterceptors(versioned{}))
 				req := connect.NewRequest(&emptypb.Empty{})
 				var err error
 				if method.IsStreamingServer() {

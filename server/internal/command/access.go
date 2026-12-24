@@ -234,7 +234,8 @@ type Credentials struct {
 	// Grants are the values of the grant header: none, or one that narrows the
 	// call.
 	Grants []string
-	// Version is the caller's protocol version. Empty means the current one.
+	// Version is the caller's protocol version. A call that names none is
+	// refused: nobody knows what it would make of the answer.
 	Version string
 }
 
@@ -263,7 +264,7 @@ func (a *Access) Local(c Credentials) (Identity, *Error) {
 }
 
 func checkVersion(version string) *Error {
-	if version != "" && version != ProtocolVersion {
+	if version != ProtocolVersion {
 		return UnsupportedVersion(version)
 	}
 	return nil

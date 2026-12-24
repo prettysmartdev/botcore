@@ -44,8 +44,13 @@ func Denied(msg string) *Error {
 }
 
 // UnsupportedVersion builds the error for a protocol version botcore
-// doesn't speak.
+// doesn't speak, or for a call that names none.
 func UnsupportedVersion(got string) *Error {
+	if got == "" {
+		return &Error{Code: CodeUnsupportedVersion,
+			Message: "the call names no protocol version; this botcore speaks version " + ProtocolVersion,
+			Fix:     "use one of botcore's SDKs, or send the header \"Botcore-Protocol-Version: " + ProtocolVersion + "\""}
+	}
 	return &Error{Code: CodeUnsupportedVersion,
 		Message: "protocol version " + got + " is not supported; this botcore speaks version " + ProtocolVersion,
 		Fix:     "upgrade botcore first, then the runners and clients"}

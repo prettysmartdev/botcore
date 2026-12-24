@@ -57,7 +57,7 @@ func (r *accessRig) create(n NewToken) (id, token string) {
 
 func (r *accessRig) identify(token string, grants ...string) Identity {
 	r.Helper()
-	id, e := r.app.Access.Identify(r.Context(), Credentials{Token: token, Grants: grants})
+	id, e := r.app.Access.Identify(r.Context(), Credentials{Token: token, Grants: grants, Version: ProtocolVersion})
 	if e != nil {
 		r.Fatal(e)
 	}
@@ -93,11 +93,9 @@ func TestIdentify(t *testing.T) {
 	_, other := r.create(NewToken{Kind: "admin"})
 	for token, want := range map[string]model.TokenKind{testToken: model.TokenAdmin, admin: model.TokenAdmin,
 		service: model.TokenService, runner: model.TokenRunner} {
-		for _, version := range []string{"", ProtocolVersion} {
-			got, e := a.Identify(t.Context(), Credentials{Token: token, Version: version})
-			if e != nil || got.kind != want {
-				t.Errorf("a %s token with version %q: kind %q, %v", want, version, got.kind, e)
-			}
+		got, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
+		if e != nil || got.kind != want {
+			t.Errorf("a %s token: kind %q, %v", want, got.kind, e)
 		}
 	}
 	wrong := []string{"", "wrong", testToken + " ", "righ", service + "x", service[:len(service)-1], strings.ToUpper(service),
@@ -114,7 +112,7 @@ func TestIdentify(t *testing.T) {
 			t.Errorf("the error shows the token: %v", e)
 		}
 	}
-	for _, version := range []string{"0", "1", "3", "2.0"} {
+	for _, version := range []string{"", "0", "1", "3", "2.0"} {
 		for name, identify := range map[string]func(Credentials) (Identity, *Error){
 			"network": func(c Credentials) (Identity, *Error) { return a.Identify(t.Context(), c) }, "local": a.Local} {
 			got, e := identify(Credentials{Token: testToken, Version: version})
@@ -128,10 +126,10 @@ func TestIdentify(t *testing.T) {
 	// Without BOTCORE_TOKEN, nothing but a stored token gets in.
 	bare := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
 	for _, token := range []string{"", testToken} {
-		_, e := bare.Identify(t.Context(), Credentials{Token: token})
+		_, e := bare.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "no bootstrap token", e, CodeDenied)
 	}
-	if _, e := bare.Identify(t.Context(), Credentials{Token: admin}); e != nil {
+	if _, e := bare.Identify(t.Context(), Credentials{Token: admin, Version: ProtocolVersion}); e != nil {
 		t.Error(e)
 	}
 }
@@ -173,7 +171,7 @@ func TestNarrow(t *testing.T) {
 		{testToken, "read;", CodeInvalid},
 		{runner, "read;acme", CodeDenied},
 	} {
-		id, e := a.Identify(t.Context(), Credentials{Token: tc.token, Grants: []string{tc.grant}})
+		id, e := a.Identify(t.Context(), Credentials{Token: tc.token, Grants: []string{tc.grant}, Version: ProtocolVersion})
 		if tc.want == 0 {
 			if e != nil || id.grant.String() != tc.grant || id.kind != model.TokenService {
 				t.Errorf("%q: %+v, %v", tc.grant, id, e)
@@ -185,10 +183,10 @@ func TestNarrow(t *testing.T) {
 			t.Errorf("%q was refused and gave an identity", tc.grant)
 		}
 	}
-	_, e := a.Identify(t.Context(), Credentials{Token: token, Grants: []string{"read;acme/eng", "read;acme/eng"}})
+	_, e := a.Identify(t.Context(), Credentials{Token: token, Grants: []string{"read;acme/eng", "read;acme/eng"}, Version: ProtocolVersion})
 	code(t, "two grants", e, CodeInvalid)
 	// A grant that was narrowed can't be widened again, whoever had it first.
-	id, e := a.Local(Credentials{Grants: []string{"read;acme/eng"}})
+	id, e := a.Local(Credentials{Grants: []string{"read;acme/eng"}, Version: ProtocolVersion})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -659,7 +657,7 @@ func TestRevokedToken(t *testing.T) {
 	}
 	time.Sleep(2 * r.app.Access.ttl)
 	for _, token := range []string{service, runner, admin} {
-		_, e := r.app.Access.Identify(ctx, Credentials{Token: token})
+		_, e := r.app.Access.Identify(ctx, Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "a revoked token", e, CodeDenied)
 	}
 	select {
@@ -697,7 +695,7 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Errorf("the call ended: %v", context.Cause(ctx))
 	}
-	_, e := a.Identify(t.Context(), Credentials{Token: token})
+	_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 	code(t, "a stored token", e, CodeUnavailable)
 	r.identify(testToken) // which isn't in the database
 
@@ -735,7 +733,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
 	a.ttl = 200 * time.Millisecond
 	watch := func(token string, n int) (calls []context.Context) {
-		id, e := a.Identify(t.Context(), Credentials{Token: token})
+		id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		if e != nil {
 			t.Fatal(e)
 		}

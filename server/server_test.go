@@ -85,6 +85,7 @@ func create(ctx context.Context, hc *http.Client, url string, header ...string) 
 	for i := 0; i < len(header); i += 2 {
 		req.Header().Set(header[i], header[i+1])
 	}
+	req.Header().Set("Botcore-Protocol-Version", "2")
 	_, err := botcorev1connect.NewClientServiceClient(hc, url).CreateThread(ctx, req)
 	return err
 }
@@ -132,6 +133,7 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("POST", botcorev1connect.ClientServiceCreateThreadProcedure, strings.NewReader("{}"))
 			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Botcore-Protocol-Version", "2")
 			s.Handler().ServeHTTP(w, r)
 			if w.Code != http.StatusForbidden {
 				t.Errorf("from nowhere: status %d", w.Code)
@@ -144,8 +146,9 @@ func TestRunEndsOpenCalls(t *testing.T) {
 	s := open(t, nil)
 	stop := run(t, s)
 	hc := piped(t, s.Handler())
-	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(),
-		connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}}))
+	hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
+	hello.Header().Set("Botcore-Protocol-Version", "2")
+	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(), hello)
 	if err != nil {
 		t.Fatal(err)
 	}

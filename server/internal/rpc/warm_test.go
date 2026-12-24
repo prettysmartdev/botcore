@@ -307,7 +307,7 @@ func TestUnsentTurnsGoElsewhere(t *testing.T) {
 	}}
 	defer small.CloseIdleConnections()
 	stream, err := botcorev1connect.NewRuntimeServiceClient(&http.Client{Transport: small}, s.url,
-		connect.WithAcceptCompression("gzip", nil, nil)).Work(ctx, req)
+		connect.WithAcceptCompression("gzip", nil, nil), connect.WithInterceptors(versioned{})).Work(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
