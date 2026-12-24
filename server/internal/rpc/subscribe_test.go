@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -258,8 +261,20 @@ func TestInstancesTellEachOther(t *testing.T) {
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 	}
+	// The runner has a token of its own, which is a part of its name on the bus.
+	log := slog.New(slog.DiscardHandler)
+	tokens, err := command.OpenTokens(ctx, command.Config{DatabaseURL: db.URL}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokens.Close()
+	_, runner, cerr := tokens.Create(ctx, command.Local(), command.NewToken{Kind: "runner", Runtimes: []string{"echo"}, Tenants: []string{"acme"}})
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	b.runtime = botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, b.url, with(http.Header{"Authorization": {"Bearer " + runner}}))
 	work := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo"}}})
-	work.Header().Set("Authorization", "Bearer "+token)
+	work.Header().Set("Authorization", "Bearer "+runner)
 	stream, err := b.runtime.Work(ctx, work)
 	if err != nil {
 		t.Fatal(err)

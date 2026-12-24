@@ -321,7 +321,7 @@ func TestFailureReaders(t *testing.T) {
 // TestJoinInTheMiddle subscribes while a step is writing. The reader has the
 // text from the start and gets the rest as it comes.
 func TestJoinInTheMiddle(t *testing.T) {
-	const chunks = 60
+	const chunks = 100
 	ctx := testContext(t)
 	e := newEnv(t, envOptions{})
 	e.local(0, "r", nil, 1, writer(1, chunks, 50*time.Millisecond))
