@@ -171,7 +171,7 @@ export class Bff<C = undefined> {
       return { client: this.#config.client.withGrant(grant), grant };
     } catch (err) {
       // The app is wrong here, and not the browser.
-      throw new Error("login returned something that is no grant", { cause: err });
+      throw new Error("bff: login returned something that is no grant", { cause: err });
     }
   }
 
@@ -232,7 +232,7 @@ export class Bff<C = undefined> {
       if (err instanceof BotcoreError && err.code !== "internal") {
         throw new Refusal(statuses[err.code] ?? 409, { code: err.code, message: err.detail || err.code });
       }
-      throw new Error("the login failed", { cause: err }); // also if it could not reach botcore
+      throw new Error("bff: the login failed", { cause: err }); // also if it could not reach botcore
     }
     if (!login) throw new Refusal(401, { code: "denied", message: "there is no login" });
     return login;

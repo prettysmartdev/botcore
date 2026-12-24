@@ -203,7 +203,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 	select {
 	case busy <- struct{}{}:
 	default:
-		return session{}, errors.New("the login function is still busy with an earlier check")
+		return session{}, errors.New("bff: the login function is still busy with an earlier check")
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(loginTimeout, h.cfg.LoginRecheck))
 	defer cancel()
@@ -218,7 +218,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 		// net/http isn't there to recover, and a panic would end the process.
 		defer func() {
 			if p := recover(); p != nil {
-				a.err = fmt.Errorf("the login function panicked: %v", p)
+				a.err = fmt.Errorf("bff: the login function panicked: %v", p)
 			}
 			<-busy
 			answers <- a
@@ -229,7 +229,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 	case a := <-answers:
 		return a.session, a.err
 	case <-ctx.Done():
-		return session{}, fmt.Errorf("the login function took too long: %w", ctx.Err())
+		return session{}, fmt.Errorf("bff: the login function took too long: %w", ctx.Err())
 	}
 }
 

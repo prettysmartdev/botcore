@@ -9,9 +9,9 @@ Download:
 Initial configuration:
 - Point `BOTCORE_DATABASE_URL` at a Postgres database or a SQLite file.
 - Run `botcore migrate`, then `botcore serve`.
-- Create a runner token that names its runtimes and tenants, `botcore token create runner --runtime agent --tenant acme`, and start a runner with `BOTCORE_URL` and `BOTCORE_TOKEN`.
+- Create a runner token that names its runtimes and tenants, `botcore token create runner --runtime agent --tenant acme`, and give it to the runner together with botcore's URL, as `URL` and `Token` in the configuration of the SDK (`url` and `token` in TypeScript). The SDK reads no environment variables itself.
 - Create a service token for each app: `botcore token create service --scope acme --verbs read,write,decide`.
-- To try botcore on one machine, set the same `BOTCORE_TOKEN` for `botcore serve`, the runner and the client instead. For the server it is an admin token.
+- To try botcore on one machine, give the value of `BOTCORE_TOKEN` for `botcore serve` to the runner and the client too. For the server it is an admin token.
 - For a single binary, embed the server module in a Go program instead. No tokens or ports are needed:
   - Call `server.Migrate`, then `server.New`, and keep `Run` going for as long as the program works.
   - If one of the two fails, `errors.Is` tells why: `server.ErrNotMigrated`, `ErrSchemaTooNew`, `ErrUnreachable`, which may pass, or `ErrConfig`.

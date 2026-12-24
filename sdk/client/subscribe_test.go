@@ -3,11 +3,19 @@ package client_test
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
+
+// The documentation of an alias of an internal type doesn't say what is in it.
+func TestEarlyTextIsPublic(t *testing.T) {
+	if got := reflect.TypeFor[client.EarlyText]().PkgPath(); got != "github.com/prettysmartdev/botcore/sdk/client" {
+		t.Errorf("client.EarlyText is from %s", got)
+	}
+}
 
 func TestTexts(t *testing.T) {
 	early := func(attempt int, offset int64, text string) client.Update {

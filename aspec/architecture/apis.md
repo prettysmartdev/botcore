@@ -36,6 +36,11 @@ Conventions:
 - **Trying again.** `client.IsRetryable` in Go and `isRetryable` in TypeScript say whether the same call can work later without a change. They are true for `busy`, for `unavailable` and for a botcore that can't be reached, and false for every other error. They don't say that a retry does no harm: only after `busy` is it sure that nothing happened, so a submit is repeated with its key. While botcore is unavailable or can't be reached, the SDKs repeat what is safe to repeat by themselves for a few seconds, and a subscription goes on from its cursor.
 - A selector that isn't all within the grant is refused with an error, never quietly trimmed. [`security.md`](security.md) has the rules.
 
+Error messages of the SDKs, the same in Go and TypeScript:
+- The optional packages begin the errors about their setup and about the functions the app gave them with their name, such as `bff: ` or `acp: `. So a line in a log says which part to look at.
+- The runtime and the client have no such prefix. Their messages name what is wrong, such as "the runner has no runtimes".
+- What makes a turn fail is stored and shown to users. Both SDKs store the same words.
+
 ## Runtime service
 
 ```protobuf

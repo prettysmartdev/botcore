@@ -581,7 +581,7 @@ func TestLoginThatFails(t *testing.T) {
 			c.Logger = slog.New(slog.NewTextHandler(&log, nil))
 		})
 		want(t, send(h, request("GET", "/events", "")), 500, internal)
-		if !strings.Contains(log.String(), "no grant") {
+		if !strings.Contains(log.String(), "bff: Config.Login returned something that is no grant") {
 			t.Errorf("%v: the log says %q", wrong, &log)
 		}
 		if _, err := h.Client(request("GET", "/", "")); err == nil || errors.Is(err, core.ErrDenied) {

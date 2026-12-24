@@ -348,7 +348,7 @@ test("a login that fails or gives something odd lets nobody in", async () => {
     const { s, bff, send } = await setup({}, { login: () => wrong as never, logger });
     assert.equal(await refused(send("GET", "/events"), 500, "internal"), "internal error");
     assert.equal(logged.length, 1);
-    await assert.rejects(bff.client(new Request("http://app/")), /no grant/);
+    await assert.rejects(bff.client(new Request("http://app/")), /^Error: bff: login returned something that is no grant$/);
     assert.equal(s.headers.length, 0);
   }
 });

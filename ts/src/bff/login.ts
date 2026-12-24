@@ -118,9 +118,9 @@ export async function watch(stream: OpenStream, signal: AbortSignal, { ask, was,
   let busy = false;
   const again = async (): Promise<Login | undefined> => {
     // A function that takes no notice of its signal goes on, and there is no second one beside it.
-    if (busy) throw new Error("the login function is still busy with an earlier check");
+    if (busy) throw new Error("bff: the login function is still busy with an earlier check");
     const scope = new Scope(signal);
-    const limit = timer(() => scope.end(new Error("the login function took too long")), Math.min(loginTimeout, every));
+    const limit = timer(() => scope.end(new Error("bff: the login function took too long")), Math.min(loginTimeout, every));
     try {
       return await new Promise((resolve, reject) => {
         onAbort(scope.signal, () => reject(scope.signal.reason));
