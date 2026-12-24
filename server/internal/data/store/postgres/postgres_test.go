@@ -473,3 +473,29 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 		})
 	}
 }
+
+// There is room for more reads at once in a larger pool, and for as many as were
+// asked for.
+func TestCatchUpsFollowThePool(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		conns     int32
+		ask, want int
+	}{{1, 0, 2}, {5, 0, 2}, {16, 0, 8}, {5, 7, 7}} {
+		cfg := db.Pool().Config()
+		cfg.MaxConns = tc.conns
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := postgres.New(pool)
+		if got := s.CatchUps(tc.ask); got != tc.want {
+			t.Errorf("with %d connections and %d asked for: %d; want %d", tc.conns, tc.ask, got, tc.want)
+		}
+		s.Close()
+		pool.Close()
+	}
+}

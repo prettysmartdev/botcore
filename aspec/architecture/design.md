@@ -236,6 +236,8 @@ Description and Scope:
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
 - **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload stays under 7,900 bytes, and longer text is cut. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
 - Reconnecting readers are spread out in time, over a second from their first attempt on, and catch-up reads are limited, so an outage doesn't flood the database.
+- How many catch-up reads run at once follows the size of the instance's connection pool. One tenant gets at most half of them by default, and tenants that wait are served in turn, one read each. So a tenant with many readers slows down its own and not those of others.
+- A catch-up in a scope below a tenant reads only the threads in that scope. If they are too many for that, it goes through the events of the tenant.
 
 ### Component 9:
 Name: Bridges

@@ -105,6 +105,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
 		{"FeedSelectors", testFeedSelectors},
+		{"FeedNarrowScope", testFeedNarrowScope},
 		{"FeedLateCommit", testFeedLateCommit},
 		{"FeedOrderInThread", testFeedOrderInThread},
 		{"FeedGeneration", testFeedGeneration},

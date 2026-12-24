@@ -103,7 +103,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. With another driver, it hands that one the wakes and goes on sweeping.
 - `inbox`: moves what apps submitted in their own transactions to the queue, once it is committed.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
-- `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
+- `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit that is shared fairly between tenants, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
 - `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work. Each queue is delivered on its own, so one that hangs holds up no other.
 - `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.

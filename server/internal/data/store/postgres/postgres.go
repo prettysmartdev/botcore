@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +30,8 @@ type Store struct {
 	// feeds is a small pool for reading feeds, opened when it is first needed.
 	// Live readers shouldn't wait behind everything that is being stored.
 	feeds func() (*pgxpool.Pool, error)
+	// catchUps is how many reads for single readers that pool has room for.
+	catchUps atomic.Int32
 	// txs has a place for each transaction of inTx: one less than the pool has
 	// connections. A transaction can wait for a lock. Heartbeats and lookups are
 	// single statements that don't, and there is always a connection for them.
@@ -52,10 +56,12 @@ var _ store.Store = (*Store)(nil)
 // pool.
 func New(pool *pgxpool.Pool) *Store {
 	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s.catchUps.Store(int32(catchUps(pool)))
 	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
-		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0
+		// One more for the read that serves all live readers.
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = s.catchUps.Load()+1, 0, 0
 		return pgxpool.NewWithConfig(context.Background(), cfg)
 	})
 	return s
@@ -69,9 +75,19 @@ func (s *Store) Close() {
 	}
 }
 
-// feedConns is enough for the read that serves all live readers and those for
-// single ones, which the feed engine limits.
-const feedConns = 3
+// CatchUps implements store.Feeds.
+func (s *Store) CatchUps(n int) int {
+	if n <= 0 {
+		n = catchUps(s.pool)
+	}
+	s.catchUps.Store(int32(min(n, math.MaxInt32-1)))
+	return n
+}
+
+// catchUps is how many reads for single live readers run at once by default.
+// They have connections of their own, but it is the same database that works for
+// them, and the size of the pool says how much of it is for this instance.
+func catchUps(pool *pgxpool.Pool) int { return max(int(pool.Config().MaxConns)/2, 2) }
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }

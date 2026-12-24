@@ -18,7 +18,7 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 8
+const Version = 9
 
 // What a VersionError is, for errors.Is.
 var (

@@ -101,7 +101,8 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
-		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval, Logger: o.Logger,
+		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
+		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err

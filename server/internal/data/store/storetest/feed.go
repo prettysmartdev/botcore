@@ -161,6 +161,40 @@ func testFeedSelectors(t *suite) {
 	t.equal(types(got), []string{"new thread", "new child"})
 }
 
+// A scope with little in a tenant with much is read without going through the
+// tenant's events, and one with too many threads for that is read as well.
+func testFeedNarrowScope(t *suite) {
+	many := func(typ string, n int) []string { return slices.Repeat([]string{typ}, n) }
+	one, two, loud := t.under("acme", "eng", "u1"), t.under("acme", "eng", "u2"), t.under("acme", "sales")
+	t.write(one, "first")
+	t.write(loud, many("loud", 300)...)
+	t.write(two, "second")
+	t.write(loud, many("loud", 300)...)
+	t.write(one, "third")
+	eng := model.Selector{Under: model.Scope{"acme", "eng"}}
+	t.follow(t.tail(1000), model.Position{}, 603) // until nothing holds the feed up
+
+	p, err := t.s.Feed(t.ctx, eng, model.Position{}, 10)
+	t.ok(err)
+	t.equal(types(p.Events), []string{"first", "second", "third"})
+	t.equal(p.More, false)
+	p, err = t.s.Feed(t.ctx, eng, p.Events[0].At, 1)
+	t.ok(err)
+	t.equal(types(p.Events), []string{"second"})
+	t.equal(p.More, true)
+
+	want := []string{"first", "second", "third"}
+	for i := range 300 {
+		typ := fmt.Sprint("n", i)
+		t.write(t.under("acme", "eng", "many"), typ)
+		want = append(want, typ)
+	}
+	for _, limit := range []int{7, 1000} {
+		got, _ := t.follow(t.feed(eng, limit), model.Position{}, len(want))
+		t.equal(types(got), want)
+	}
+}
+
 // A transaction that commits late isn't skipped. While it is open, a reader
 // waits at the place where its events go, and then sees both.
 func testFeedLateCommit(t *suite) {

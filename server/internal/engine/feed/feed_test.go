@@ -26,6 +26,8 @@ type spy struct {
 	broken               atomic.Bool
 	failed               atomic.Int64 // reads for all readers
 	threads              atomic.Bool  // only looking for threads fails
+	held                 atomic.Bool  // reads wait in hold, which is set before
+	hold                 func(model.Selector)
 }
 
 func (s *spy) Threads(ctx context.Context, ids []string) ([]model.Thread, error) {
@@ -51,6 +53,9 @@ func (s *spy) Feed(ctx context.Context, sel model.Selector, after model.Position
 	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
 	}
 	time.Sleep(time.Millisecond)
+	if s.held.Load() {
+		s.hold(sel)
+	}
 	if s.broken.Load() {
 		return store.Page{}, model.ErrUnavailable
 	}
@@ -562,7 +567,7 @@ func TestSlowReader(t *testing.T) {
 // Many readers whose connections broke come back at once. Those that were
 // not gone for long don't ask the database, and the others take turns.
 func TestManyReadersComeBack(t *testing.T) {
-	r := newRig(t, feed.Options{Recent: 50, CatchUps: 3, Page: 20})
+	r := newRig(t, feed.Options{Recent: 50, CatchUps: 3, TenantCatchUps: 3, Page: 20})
 	a := r.thread("acme")
 	keep := r.follow(acme, feed.Start{Beginning: true})
 	r.live(keep)
@@ -597,6 +602,34 @@ func TestManyReadersComeBack(t *testing.T) {
 	comeBack(start, 100, 100)
 	if most := r.st.most.Load(); most > 3 {
 		t.Errorf("%d reads at once; want at most 3", most)
+	}
+}
+
+// However many readers of one tenant read the database, however slowly, those of
+// another don't wait for them.
+func TestTenantsTakeTurns(t *testing.T) {
+	r := newRig(t, feed.Options{CatchUps: 2})
+	r.add(r.thread("acme"), ev("a"))
+	r.add(r.thread("other"), ev("b"))
+	release := make(chan struct{})
+	r.st.hold = func(sel model.Selector) {
+		if sel.Under.Tenant() == "acme" {
+			<-release
+		}
+	}
+	r.st.held.Store(true)
+	var many []*sink
+	for range 50 {
+		many = append(many, r.follow(acme, feed.Start{Beginning: true}))
+	}
+	r.until(many[0], "nobody reads", func() bool { return r.st.running.Load() > 0 })
+	b := r.follow(model.Selector{Under: model.Scope{"other"}}, feed.Start{Beginning: true})
+	r.live(b)
+	r.until(b, "events are missing", func() bool { return len(b.got) == 1 })
+	close(release)
+	for _, s := range many {
+		r.live(s)
+		s.stop()
 	}
 }
 

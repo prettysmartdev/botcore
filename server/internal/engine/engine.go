@@ -54,7 +54,11 @@ type Options struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told. 0 means a second.
 	PollInterval time.Duration
-	Logger       *slog.Logger
+	// CatchUps is how many reads of the database for single live readers may run
+	// at once, and TenantCatchUps how many of them for one tenant. 0 means the
+	// defaults of the feed.
+	CatchUps, TenantCatchUps int
+	Logger                   *slog.Logger
 }
 
 // Engine is one instance's mechanics.
@@ -98,7 +102,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), waits: newWaiting(),
-		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, Logger: o.Logger})}
+		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}

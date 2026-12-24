@@ -70,10 +70,20 @@ func (r *reader) leave(why error) {
 // Follow sends a reader what its selector covers, from start on, until ctx
 // ends or something fails.
 func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink Sink) error {
-	if err := f.checkThreads(ctx, sel); err != nil {
+	tenant := start.Tenant
+	for _, p := range sel.Parts() {
+		if tenant == "" && len(p.Under) > 0 {
+			tenant = p.Under.Tenant()
+		}
+	}
+	found, err := f.checkThreads(ctx, tenant, sel)
+	if err != nil {
 		return err
 	}
-	at, known, err := f.begin(ctx, start)
+	if tenant == "" {
+		tenant = found
+	}
+	at, known, err := f.begin(ctx, tenant, start)
 	if err != nil {
 		return err
 	}
@@ -87,14 +97,14 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 		return err
 	}
 	for {
-		r, err := f.catchUp(ctx, sel, &at, sink)
+		r, err := f.catchUp(ctx, tenant, sel, &at, sink)
 		if err == nil {
 			err = f.live(ctx, r, &at, sink)
 		}
 		switch {
 		case errors.Is(err, errBehind):
 		case errors.Is(err, errReload):
-			p, err := f.head(ctx)
+			p, err := f.head(ctx, tenant)
 			if err != nil {
 				return err
 			}
@@ -134,15 +144,16 @@ func (d *discreet) Checkpoint(c model.Cursor, live bool) error {
 
 // checkThreads makes sure that the threads a selector names are there, and
 // that its trees are named by their roots. It doesn't say which root a thread
-// has, because that one can be outside of the caller's grant.
-func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
+// has, because that one can be outside of the caller's grant. It returns the
+// tenant of the first one.
+func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Selector) (string, error) {
 	ids := sel.Threads()
 	if len(ids) == 0 {
-		return nil
+		return "", nil
 	}
 	var threads []model.Thread
-	if err := f.read(ctx, func() (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
-		return err
+	if err := f.read(ctx, tenant, func() (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
+		return "", err
 	}
 	roots := map[string]string{}
 	for _, th := range threads {
@@ -155,35 +166,33 @@ func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
 		}
 		root, ok := roots[id]
 		if !ok {
-			return model.NoThread(id)
+			return "", model.NoThread(id)
 		}
 		if p.Tree != "" && root != p.Tree {
-			return &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
+			return "", &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
 				Fix: "follow the tree of its root, or the thread alone"}
 		}
 	}
-	return nil
+	return threads[0].Scope.Tenant(), nil
 }
 
 // read runs a read of the database for one reader when it is its turn.
-func (f *Feed) read(ctx context.Context, fn func() error) error {
-	select {
-	case f.slots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+func (f *Feed) read(ctx context.Context, tenant string, fn func() error) error {
+	if err := f.turns.take(ctx, tenant); err != nil {
+		return err
 	}
-	defer func() { <-f.slots }()
+	defer f.turns.give(tenant)
 	return fn()
 }
 
-func (f *Feed) head(ctx context.Context) (p store.Page, err error) {
-	err = f.read(ctx, func() error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
+func (f *Feed) head(ctx context.Context, tenant string) (p store.Page, err error) {
+	err = f.read(ctx, tenant, func() error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
 	return p, err
 }
 
 // begin finds the reader's first cursor, and says whether the one it came with
 // still counts.
-func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known bool, err error) {
+func (f *Feed) begin(ctx context.Context, tenant string, start Start) (at model.Cursor, known bool, err error) {
 	if c := start.Cursor; c != nil {
 		f.mu.Lock()
 		ok := f.active && f.fresh() && f.generation == c.Generation && !f.to.Before(c.At)
@@ -192,7 +201,7 @@ func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known b
 			return *c, true, nil
 		}
 	}
-	p, err := f.head(ctx)
+	p, err := f.head(ctx, tenant)
 	if err != nil {
 		return model.Cursor{}, false, err
 	}
@@ -213,7 +222,7 @@ func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known b
 
 // catchUp sends what the database has after at, until the reader can join the
 // live feed.
-func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor, sink Sink) (*reader, error) {
+func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, at *model.Cursor, sink Sink) (*reader, error) {
 	caughtUp := false
 	last := time.Now()
 	for {
@@ -221,7 +230,7 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 			return r, err
 		}
 		var p store.Page
-		if err := f.read(ctx, func() (err error) { p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page)); return err }); err != nil {
+		if err := f.read(ctx, tenant, func() (err error) { p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page)); return err }); err != nil {
 			return nil, err
 		}
 		if p.Generation != at.Generation {

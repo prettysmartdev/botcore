@@ -133,23 +133,55 @@ var (
 			SELECT * FROM events e WHERE ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
-	// The limit is on the tenant's events, so a scope with few of them in a
-	// tenant with many costs no more per page than any other.
+	// The limit is on the tenant's events, so a page costs the same however few
+	// of them are in the scope.
 	// $6 and $7 are a model.Scope's PathRange, compared byte by byte.
 	scopePage = feedPage(`SELECT ` + eventCols(`t.scope ~>=~ $6::text AND t.scope ~<~ $7::text`) + ` FROM (
 			SELECT * FROM events e WHERE e.tenant = $5::text AND ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
-	// Each thread is read on its own along its log. Where the reader stopped
-	// in that thread, that is known without looking.
-	threadsPage = feedPage(`SELECT ` + eventCols(`true`) + ` FROM threads t CROSS JOIN LATERAL (
-			SELECT * FROM events e WHERE e.thread_id = t.id AND ` + afterPosition + `
-				AND e.seq > CASE WHEN t.id = $2::uuid THEN $3::bigint ELSE 0 END
-			ORDER BY e.seq LIMIT :limit
-		) e
-		WHERE (t.id = ANY ($5::text[]::uuid[]) OR t.root_id = ANY ($6::text[]::uuid[])) AND t.log_pos >= $1::bigint
-		` + feedOrder)
+	// Each thread is read on its own from the place on, in events_thread_feed.
+	// That has all that the order needs, so only the events of the page itself
+	// are read from the table.
+	threadsPage = feedPage(`SELECT ` + eventCols(`true`) + ` FROM (
+			SELECT e.pos, e.thread_id, e.seq, t.scope, t.root_id FROM threads t CROSS JOIN LATERAL (
+				SELECT e.pos, e.thread_id, e.seq FROM events e WHERE e.thread_id = t.id AND ` + afterPosition + `
+				ORDER BY e.pos, e.seq LIMIT :limit
+			) e
+			WHERE (t.id = ANY ($5::text[]::uuid[]) OR t.root_id = ANY ($6::text[]::uuid[])) AND t.log_pos >= $1::bigint
+			` + feedOrder + `
+		) t JOIN events e ON e.thread_id = t.thread_id AND e.seq = t.seq`)
+
+	// The threads in a scope with events after a place, and how many threads were
+	// looked at. $1 and $2 are a PathRange.
+	scopeThreads = fmt.Sprintf(`SELECT count(*), coalesce(array_agg(id::text) FILTER (WHERE log_pos >= $3), '{}')
+		FROM (SELECT id, log_pos FROM threads WHERE scope ~>=~ $1::text AND scope ~<~ $2::text LIMIT %d) t`, scopeLooks+1)
 )
+
+// A scope below a tenant is read by its threads, if no more than scopeLooks are
+// in it and no more than scopeReads have something new. Otherwise it is read
+// from all events of the tenant: a page takes up to its limit from each thread.
+const (
+	scopeLooks = 5000
+	scopeReads = 256
+)
+
+// inScope returns the threads to read for a scope, or false if there are too
+// many. It must run after the horizon was found. Then it sees every thread that
+// has an event below it, because the event's transaction or an earlier one made
+// the thread.
+func inScope(ctx context.Context, pool *pgxpool.Pool, scope model.Scope, after model.Position) ([]string, bool, error) {
+	if len(scope) < 2 {
+		return nil, false, nil
+	}
+	from, to := scope.PathRange()
+	var n int
+	var threads []string
+	if err := pool.QueryRow(ctx, scopeThreads, from, to, after.N).Scan(&n, &threads); err != nil {
+		return nil, false, dbErr(ctx, err)
+	}
+	return threads, n <= scopeLooks && len(threads) <= scopeReads, nil
+}
 
 // noThread is the thread of a position between two transactions. It comes
 // before every other id.
@@ -284,8 +316,17 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 			pages = append(pages, p)
 		}
 		for _, scope := range scopes {
-			from, to := scope.PathRange()
-			p, err := page(ctx, pool, h, scopePage, after, limit, scope.Tenant(), from, to)
+			some, few, err := inScope(ctx, pool, scope, after)
+			if err != nil {
+				return store.Page{}, err
+			}
+			var p store.Page
+			if few {
+				p, err = page(ctx, pool, h, threadsPage, after, limit, some, []string{})
+			} else {
+				from, to := scope.PathRange()
+				p, err = page(ctx, pool, h, scopePage, after, limit, scope.Tenant(), from, to)
+			}
 			if err != nil {
 				return store.Page{}, err
 			}

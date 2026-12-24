@@ -43,6 +43,11 @@ type Config struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
+	// CatchUps is how many reads of the database for single live readers may run
+	// at once, and TenantCatchUps how many of them for one tenant. 0 is a share
+	// of what there is.
+	CatchUps       int
+	TenantCatchUps int
 	// Limits are what one call may carry and how many streams a token may have.
 	Limits Limits
 }
@@ -146,6 +151,12 @@ func Settings() []Setting {
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
+		{Name: "catch-ups", Env: "BOTCORE_CATCH_UPS",
+			Help: "how many live readers that are behind may read the database at once; by default half of the size of the connection pool, or 4 on SQLite",
+			set:  positive(func(c *Config) *int { return &c.CatchUps })},
+		{Name: "tenant-catch-ups", Env: "BOTCORE_TENANT_CATCH_UPS",
+			Help: "how many of these may be for one tenant; by default half",
+			set:  positive(func(c *Config) *int { return &c.TenantCatchUps })},
 	}, limitSettings()...)
 }
 

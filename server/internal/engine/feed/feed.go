@@ -47,6 +47,9 @@ type Sink interface {
 type Start struct {
 	Cursor    *model.Cursor
 	Beginning bool
+	// Tenant is whom the reader counts for when it has to read the database.
+	// Empty is the tenant of what it follows.
+	Tenant string
 }
 
 // Options configure a Feed. Zero values are the defaults.
@@ -62,9 +65,12 @@ type Options struct {
 	// Queue is how many events may wait for one reader.
 	Queue int
 	// CatchUps is how many reads of the database for single readers may run at
-	// once.
+	// once. By default the store says how many it has room for.
 	CatchUps int
-	Logger   *slog.Logger
+	// TenantCatchUps is how many of them may be for one tenant. The default is
+	// half, rounded up.
+	TenantCatchUps int
+	Logger         *slog.Logger
 }
 
 const (
@@ -100,7 +106,7 @@ type Feed struct {
 	news    chan struct{} // something was stored
 	deleted chan struct{} // a thread was deleted
 	started chan struct{} // the first reader is here
-	slots   chan struct{} // for reads of single readers
+	turns   *turns        // for reads of single readers
 
 	mu sync.Mutex
 	// active says that the fields below follow the log. from is the place
@@ -169,7 +175,8 @@ func New(st store.Store, o Options) *Feed {
 	def(&o.Page, 500)
 	def(&o.Recent, 4096)
 	def(&o.Queue, 1024)
-	def(&o.CatchUps, 2)
+	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
+	def(&o.TenantCatchUps, (o.CatchUps+1)/2)
 	if o.Poll <= 0 {
 		o.Poll = time.Second
 	}
@@ -180,7 +187,7 @@ func New(st store.Store, o Options) *Feed {
 		o.Logger = slog.Default()
 	}
 	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), slots: make(chan struct{}, o.CatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
+		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
 }
 
 func poke(c chan struct{}) {
