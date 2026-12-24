@@ -142,6 +142,17 @@ func (f *fenced) CancelledTurns(ctx context.Context) ([]model.Turn, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
 }
 
+// TakeRefused implements store.Fenced.
+func (f *fenced) TakeRefused(ctx context.Context) ([]model.Turn, error) {
+	rows, err := f.Query(ctx, `WITH taken AS (
+			UPDATE turns SET unannounced = false WHERE thread_id = $1 AND unannounced RETURNING *
+		) SELECT `+turnCols+` FROM taken ORDER BY n`, f.thread.ID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
+}
+
 func (f *fenced) noTurn(id string) error {
 	return fmt.Errorf("%w: thread %s has no turn %q", model.ErrNotFound, f.thread.ID, id)
 }
@@ -400,14 +411,14 @@ func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
 	rows, err := f.Query(ctx, `WITH taken AS (
 			UPDATE signals SET used_at = clock_timestamp()
 			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
-			RETURNING id, key, payload, cancelled
-		) SELECT key, payload, cancelled FROM taken ORDER BY id`, turn)
+			RETURNING id, key, payload, cancelled, submit_id
+		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (steer, error) {
 		var s steer
-		err := row.Scan(&s.key, &s.input, &s.cancelled)
+		err := row.Scan(&s.key, &s.input, &s.cancelled, &s.id)
 		return s, err
 	})
 }
@@ -416,6 +427,7 @@ type steer struct {
 	key       string
 	input     []model.Message
 	cancelled bool
+	id        string // of the turn that it becomes, if its submit has named one
 }
 
 // TakeSteer implements store.Fenced.
@@ -435,7 +447,7 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		return err
 	}
 	for _, s := range left {
-		t, err := f.queueTurn(ctx, f.thread.ID, s.input, s.key)
+		t, err := f.queueTurn(ctx, f.thread.ID, s.id, s.input, s.key)
 		if err != nil {
 			return err
 		}
@@ -456,8 +468,10 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
-		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
+	err := f.QueryRow(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
+			ready_at = CASE WHEN $2::boolean OR `+unannounced+` THEN clock_timestamp() END,
+			settle = settle OR `+unannounced+`
+		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready).Scan(&ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

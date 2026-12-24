@@ -70,7 +70,7 @@ type Assignment struct {
 
 // Advance works on a thread that was just claimed, under that lease. It
 // ends turns that must end without a runner: cancelled ones, and ones that
-// lost too many runners. Then it starts the thread's next turn for rt and
+// lost too many runners. It writes the end of refused ones to the log. Then it starts the thread's next turn for rt and
 // returns it, or releases the thread and returns nil. With rt nil it only
 // settles and releases.
 func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assignment, error) {
@@ -87,7 +87,7 @@ func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assig
 }
 
 func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (*Assignment, error) {
-	if err := t.endCancelled(ctx, f); err != nil {
+	if err := t.settle(ctx, f); err != nil {
 		return nil, err
 	}
 	for {
@@ -141,6 +141,25 @@ func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, h
 	th := f.Thread()
 	th.LastSeq = lastSeq
 	return &Assignment{Lease: l, Thread: th, Refs: refs, Turn: head, Attempt: attempt, TTL: t.o.LeaseTTL}, nil
+}
+
+// settle does what the thread's owner does before it looks for a turn to run.
+func (t *Turns) settle(ctx context.Context, f store.Fenced) error {
+	if err := t.endCancelled(ctx, f); err != nil {
+		return err
+	}
+	refused, err := f.TakeRefused(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range refused {
+		// It never ran and has no children, steer or parent that waits for it.
+		ended := event(model.EventTurnEnded, map[string]any{"status": r.Status, "error": r.Error, "code": r.Refused})
+		if _, err := f.Append(ctx, r.ID, "", ended); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endCancelled ends the queued turns that were cancelled, wherever they
@@ -261,11 +280,11 @@ func (t *Turns) Next(ctx context.Context, l model.Lease, last string, rt Runtime
 	return out, nil
 }
 
-// next ends queued turns that were cancelled and finds the turn the owner
+// next settles the thread and finds the turn the owner
 // should run now, after last. It starts a queued one if start is set. Nil
 // means the owner has nothing to run, or nothing to start with this call.
 func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, last string, rt Runtime, start bool) (*Assignment, error) {
-	if err := t.endCancelled(ctx, f); err != nil {
+	if err := t.settle(ctx, f); err != nil {
 		return nil, err
 	}
 	head, err := f.HeadTurn(ctx)

@@ -226,7 +226,11 @@ func (t *suite) count(query string, args ...any) (n int) {
 
 func (t *suite) key(queue, id string) string { return model.JobKey(t.b.Info().Name, queue, id) }
 
-func (t *suite) turns() int { t.Helper(); return t.count(`SELECT count(*) FROM turns`) }
+// turns counts the turns and what is about to be one.
+func (t *suite) turns() int {
+	t.Helper()
+	return t.count(`SELECT (SELECT count(*) FROM turns) + (SELECT count(*) FROM inbox WHERE decided_at IS NULL)`)
+}
 
 // waiting counts the jobs in the outbox.
 func (t *suite) waiting() int { t.Helper(); return t.count(`SELECT count(*) FROM outbox`) }
@@ -436,9 +440,9 @@ func testSameID(t *suite) {
 	t.run(t.instance())
 	t.eventually("the jobs have left their queues", func() bool { return len(t.jobs("in"))+len(t.jobs("other")) == 0 })
 	for _, q := range Queues[:2] {
-		if t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) != 1 {
-			t.Errorf("the job from the queue %q is no turn", q)
-		}
+		t.eventually("the job from the queue "+q+" is a turn", func() bool {
+			return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) == 1
+		})
 	}
 	if n := t.turns(); n != 3 {
 		t.Errorf("%d turns; want the client's and one for each queue", n)

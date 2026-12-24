@@ -1,0 +1,2 @@
+-- Version 6 belongs to a change that is made beside version 7. It takes the
+-- place of this file.

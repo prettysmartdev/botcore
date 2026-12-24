@@ -51,6 +51,9 @@ const (
 type TurnStatus string
 
 const (
+	// TurnPending is a turn that an app has submitted in a transaction of its
+	// own and that botcore has not put in the queue yet. No row of turns has it.
+	TurnPending   TurnStatus = "pending"
 	TurnQueued    TurnStatus = "queued"
 	TurnRunning   TurnStatus = "running"
 	TurnParked    TurnStatus = "parked"
@@ -137,7 +140,17 @@ type Turn struct {
 	CancelRequested bool
 	Result          json.RawMessage
 	Error           string
+	// Refused is why a turn that was submitted in an app's own transaction was
+	// refused after the commit. It is one of the Refused constants, and empty
+	// for every other turn. A refused turn has failed.
+	Refused string
 }
+
+// Why a turn was refused. They are the names of the API's error codes.
+const (
+	RefusedBusy     = "busy"
+	RefusedNotFound = "not_found"
+)
 
 // Step is one row of a turn's journal.
 type Step struct {
@@ -183,7 +196,7 @@ const (
 	EventTurnStarted    = "turn.started"  // {"attempt":n,"input":[Message]}
 	EventTurnSteered    = "turn.steered"  // {"key":k,"input":[Message]}
 	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
-	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}
+	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg,"code":c}; the code is Turn.Refused
 	EventStepRetried    = "step.retried"  // {"attempt":n}; text of the step from earlier attempts is void
 	EventStepUnknown    = "step.unknown"  // {}
 	EventStepText       = "step.text"     // {"attempt":n,"offset":n,"text":s}; the offset is in bytes

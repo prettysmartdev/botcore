@@ -64,6 +64,11 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SubmitInFails", testSubmitInFails},
 		{"SubmitInRace", testSubmitInRace},
 		{"SubmitInWakes", testSubmitInWakes},
+		{"SubmitInHoldsNothing", testSubmitInHoldsNothing},
+		{"InboxComesFirst", testInboxComesFirst},
+		{"InboxRefusals", testRefused},
+		{"InboxRepeat", testRepeatInInbox},
+		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},
 		{"OutboxOutlivesTheThread", testOutboxOutlives},
 		{"OutboxInTheTransaction", testOutboxInTx},
@@ -88,6 +93,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"PathRange", testPathRange},
 		{"TenantLimit", testTenantLimit},
 		{"TenantLimitUnderLoad", testTenantLimitRace},
+		{"TenantLimitIsExact", testTenantLimitExact},
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
@@ -896,7 +902,7 @@ func testRenew(t *suite) {
 	t.equal(len(states), 0)
 }
 
-// An app's transaction has one of a runner's threads locked. The runner's other
+// A transaction has one of a runner's threads locked. The runner's other
 // leases are extended, during it where the database can do that and else after
 // it, and none is reported as lost.
 func testRenewBesideALock(t *suite) {
@@ -911,7 +917,7 @@ func testRenewBesideALock(t *suite) {
 	var got answer
 	during := false
 	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
-		if _, err := t.s.SubmitIn(t.ctx, tx, locked.Thread, store.Submission{}); err != nil {
+		if err := dbtest.ExecTx(t.ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, locked.Thread); err != nil {
 			return err
 		}
 		go func() {

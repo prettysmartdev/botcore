@@ -214,15 +214,16 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it.
-func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Message, submitKey string) (model.Turn, error) {
+// queueTurn stores a queued turn, makes its thread ready and wakes it. An
+// empty id is a new one.
+func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
 	var n int64
 	var tenant string
 	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := t.insertTurn(ctx, thread, tenant, n, input, submitKey)
+	turn, err := t.insertTurn(ctx, thread, tenant, id, n, input, submitKey)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -403,14 +404,14 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 }
 
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error, refused`
 
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
 	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error},
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error, &t.Refused},
 		func() { out = append(out, t) }, query, args...)
 	return out, err
 }
@@ -427,6 +428,10 @@ func (c *conn) getTurn(ctx context.Context, query string, args ...any) (model.Tu
 	return turns[0], nil
 }
 
+// unannounced is true for a row of threads with a turn that was refused and
+// whose end isn't in the log yet.
+const unannounced = `EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND unannounced)`
+
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.
@@ -437,14 +442,17 @@ const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
-// insertTurn stores a queued turn. The caller has taken n from the thread's
-// next_turn.
-func (t *txn) insertTurn(ctx context.Context, thread, tenant string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
+// insertTurn stores a queued turn. An empty id is a new one. The caller has
+// taken n from the thread's next_turn.
+func (t *txn) insertTurn(ctx context.Context, thread, tenant, id string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
+	if id == "" {
+		id = newID()
+	}
 	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, newID(), thread, tenant, n, optional{key(submitKey)}, input)
+		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, id, thread, tenant, n, optional{key(submitKey)}, input)
 }
 
 // checkRefs refuses values over the limit.

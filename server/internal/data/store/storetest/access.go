@@ -193,6 +193,7 @@ func testSubmitWithin(t *suite) {
 		_, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Within: model.Scope{"acme"}})
 		return err
 	}))
+	t.move(thread)
 	t.equal(t.turns(thread), n+1)
 }
 
@@ -286,21 +287,25 @@ func testTenantLimit(t *suite) {
 }
 
 // A transaction that doesn't see the turns of later submits doesn't get past the
-// limit because of that.
+// limit because of that: the turn is refused after the commit.
 func testTenantLimitSnapshot(t *suite) {
 	if !t.concurrent() {
 		t.Skip("nothing is stored while a transaction is open")
 	}
 	in := store.Submission{MaxTenant: 1}
-	try := func(tenant string, meanwhile func()) error {
+	try := func(tenant string, meanwhile func()) (moved store.Submitted, err error) {
 		thread := t.thread(tenant)
-		return t.db.InSnapshot(t.ctx, func(tx driver.Tx) error {
+		err = t.db.InSnapshot(t.ctx, func(tx driver.Tx) error {
 			var n int
 			t.ok(dbtest.RowTx(t.ctx, tx, []any{&n}, `SELECT count(*) FROM turns`)) // takes the snapshot
 			meanwhile()
 			_, err := t.s.SubmitIn(t.ctx, tx, thread, in)
 			return err
 		})
+		if err == nil {
+			moved = t.move(thread)[0]
+		}
+		return moved, err
 	}
 	open := func(tenant string) (n int) {
 		t.db.Row(t, []any{&n}, `SELECT count(*) FROM turns WHERE tenant = $1 AND status = 'queued'`, tenant)
@@ -309,13 +314,49 @@ func testTenantLimitSnapshot(t *suite) {
 	// The tenant's first submit, and one after another.
 	for range 2 {
 		var other string
-		t.is(try("acme", func() { other = t.thread("acme"); t.send(other, in) }), model.ErrUnavailable)
+		moved, err := try("acme", func() { other = t.thread("acme"); t.send(other, in) })
+		t.ok(err)
+		t.equal([]any{moved.Turn.Status, moved.Turn.Refused}, []any{model.TurnFailed, model.RefusedBusy})
 		t.equal(open("acme"), 1)
-		t.is(try("acme", func() {}), model.ErrBusy)
+		_, err = try("acme", func() {})
+		t.is(err, model.ErrBusy)
 		t.ok(t.s.Delete(t.ctx, other, false))
 	}
-	t.ok(try("acme", func() { t.send(t.thread("other"), in) }))
+	moved, err := try("acme", func() { t.send(t.thread("other"), in) })
+	t.ok(err)
+	t.equal(moved.Turn.Status, model.TurnQueued)
 	t.equal(open("acme"), 1)
+}
+
+// With a limit that is high enough for submits to run side by side, the last
+// places go to exactly as many as there are.
+func testTenantLimitExact(t *suite) {
+	const most, callers, each = 60, 16, 6 // 96 for 60 places
+	threads := make([]string, callers)
+	for i := range threads {
+		threads[i] = t.thread("acme")
+	}
+	for round := range 3 {
+		var in, busy atomic.Int64
+		t.parallel(callers, func(i int) error {
+			for range each {
+				_, err := t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
+				switch {
+				case err == nil:
+					in.Add(1)
+				case errors.Is(err, model.ErrBusy):
+					busy.Add(1)
+				default:
+					return err
+				}
+			}
+			return nil
+		})
+		if in.Load() != most || busy.Load() != callers*each-most {
+			t.Fatalf("round %d: %d got in and %d were busy; want %d in", round, in.Load(), busy.Load(), most)
+		}
+		t.db.Exec(t, `UPDATE turns SET status = 'done' WHERE tenant = 'acme'`)
+	}
 }
 
 // However many submits there are at once, no more than the limit get in, while
@@ -338,7 +379,7 @@ func testTenantLimitRace(t *suite) {
 					_, err = t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
 					return err
 				}
-				return t.db.InTx(t.ctx, func(tx driver.Tx) error {
+				if err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
 					if _, err := t.s.SubmitIn(t.ctx, tx, threads[i], store.Submission{MaxTenant: most}); err != nil {
 						return err
 					}
@@ -347,7 +388,14 @@ func testTenantLimitRace(t *suite) {
 						return errRollback
 					}
 					return nil
-				})
+				}); err != nil {
+					return err
+				}
+				moved, err := t.s.MoveInbox(t.ctx, threads[i], 10)
+				if err == nil && moved[0].Turn.Refused != "" {
+					err = model.ErrBusy
+				}
+				return err
 			}
 			err := submit()
 			switch {

@@ -10,7 +10,10 @@
 //     epoch and owner match. No row is model.ErrLeaseLost and the whole
 //     transaction rolls back.
 //   - One writer per log. Submit, Answer, Cancel and Delete never append
-//     to events.
+//     to events. Neither does MoveInbox: the end of a turn that it refuses is
+//     written by the thread's next owner.
+//   - Callers' transactions. A method that joins a transaction of the caller's
+//     locks no thread and no tenant, and writes nothing that a feed delivers.
 //   - Lock order. A transaction that touches several threads locks the
 //     deepest first, and threads of one depth in id order. Where only one
 //     transaction writes at a time, there is no order to keep.
@@ -91,8 +94,9 @@ type Store interface {
 	GoodTokens(ctx context.Context, ids []string) ([]string, error)
 
 	// Locate reads what access to a thread depends on. It names the thread by
-	// its id, or if thread is empty, by one of its turns. Neither value ever
-	// changes and ids are never used again, so what it returns stays true.
+	// its id, or if thread is empty, by one of its turns. The turn may still be
+	// in the inbox. Neither value ever changes and ids are never used again, so
+	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
 	// Submit queues a turn and makes the thread ready. With Steer set and a
@@ -104,27 +108,58 @@ type Store interface {
 	//
 	// It is model.ErrBusy too if it would store a turn while the thread's
 	// tenant has MaxTenant turns that have not ended. However many submits run
-	// at once, no two of them take the last place: each sees the turns of all
-	// that were let in before it. Turns that botcore stores itself count, and
+	// at once, they never go past that, if all of them have the same MaxTenant. Turns that botcore stores itself count, and
 	// are never refused.
 	//
 	// A thread that is not in Within is model.ErrNotFound, as if it weren't
 	// there.
 	Submit(ctx context.Context, thread string, s Submission) (Submitted, error)
 
-	// SubmitIn is Submit in a transaction on the same database that the
-	// caller began and ends itself. If it fails, the transaction is as it was
-	// before the call and can go on, unless the database cut it off. What tx
-	// holds must be what the implementation works with, or it is
-	// model.ErrInvalid.
+	// SubmitIn takes input in a transaction on the same database that the
+	// caller began and ends itself. It only puts a row into the inbox, with the
+	// id that the turn will have, and locks nothing that another method waits
+	// for. There is a turn exactly if that transaction commits. If SubmitIn
+	// fails, the transaction is as it was before the call and can go on, unless
+	// the database cut it off. What tx holds must be what the implementation
+	// works with, or it is model.ErrInvalid.
 	//
-	// The thread stays locked until the caller's transaction ends, and with
-	// MaxTenant set, other submits for the tenant that have it set wait too. If
-	// one of those was committed after the snapshot of a transaction with an
-	// isolation level above read committed, it is model.ErrUnavailable, because
-	// that transaction can't count its turn. The queue is woken only if it shares transactions: nobody here learns of the
-	// commit, so without that the sweep finds the turn.
+	// It returns the turn as model.TurnPending. With a key that is used, by a
+	// turn, a steer signal or another row of the inbox, it adds nothing and
+	// returns that. If another transaction that is still open has put the same
+	// key in the inbox, it waits for that one. It refuses what is past a limit as
+	// far as the transaction can see, with model.ErrBusy.
+	//
+	// What it can't see is decided by MoveInbox. Then a key may turn out to have
+	// been used, and the thread or the tenant to be full. FindTurn tells.
 	SubmitIn(ctx context.Context, tx driver.Tx, thread string, s Submission) (Submitted, error)
+
+	// InboxThreads lists threads with committed rows in the inbox. If there are
+	// more than limit, each has a chance to be among them.
+	InboxThreads(ctx context.Context, limit int) ([]string, error)
+	// MoveInbox does what Submit does with up to limit of the thread's rows in
+	// the inbox, and removes them. It returns what became of each. Every row is
+	// moved once, whoever calls this at the same time. Rows of one transaction
+	// are moved in the order of their submits, and those of a transaction that
+	// had committed before another one submitted come before its rows. For
+	// transactions that overlap there is no order.
+	//
+	// A row that would be model.ErrBusy becomes a turn that has failed, with
+	// Refused set. It doesn't count for any limit and leaves its key free, and
+	// the thread is marked for settling, so that TakeRefused gets it. If the
+	// thread is gone, the row stays, as a turn that was refused with
+	// model.RefusedNotFound, until PurgeInbox.
+	//
+	// Submit and Cancel first move what was committed before them.
+	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)
+	// PurgeInbox forgets the refused turns of deleted threads that are older
+	// than age.
+	PurgeInbox(ctx context.Context, age time.Duration) error
+	// FindTurn reads, in a transaction as SubmitIn has it, what became of a
+	// submit that returned this id. It is the turn of that id, pending ones
+	// included, or the one that its input went to: with Steered the turn that
+	// was running, and without Created the first one with the same key. It is
+	// model.ErrNotFound if the transaction of the submit has not committed.
+	FindTurn(ctx context.Context, tx driver.Tx, id string) (Found, error)
 
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
@@ -234,8 +269,8 @@ type Store interface {
 	// Renew extends each lease that still matches, and reports for each
 	// whether it is lost, whether its running turn is cancel-requested, and
 	// whether the thread is held idle and has work. A thread that another
-	// transaction has locked, such as one of SubmitIn, doesn't keep the other
-	// leases from being extended for long: its own is left as it is and
+	// transaction has locked doesn't keep the other leases from being extended
+	// for long: its own is left as it is and
 	// reported as NotRenewed. Where only one transaction writes at a time,
 	// all of them wait for that one.
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
@@ -269,6 +304,11 @@ type Fenced interface {
 	// CancelledTurns lists the thread's queued turns that are
 	// cancel-requested, oldest first.
 	CancelledTurns(ctx context.Context) ([]model.Turn, error)
+
+	// TakeRefused lists the turns that MoveInbox refused and whose end is not in
+	// the log yet, oldest first, and marks them as being there. The caller
+	// appends it.
+	TakeRefused(ctx context.Context) ([]model.Turn, error)
 
 	// StartTurn sets the turn running, counts the attempt, and stores the
 	// runtime version, whether it can park and steer, and the epoch. The
@@ -350,7 +390,8 @@ type Fenced interface {
 	Hold(ctx context.Context) error
 	// Release gives the thread up: no owner, no lease, not idle. With
 	// ready, the thread stays claimable now; without, it has nothing to do
-	// until something makes it ready.
+	// until something makes it ready. If there is something for TakeRefused, it
+	// stays claimable in any case, and is marked for settling.
 	Release(ctx context.Context, ready bool) error
 }
 
@@ -383,6 +424,13 @@ type Submitted struct {
 	// False when the key had been used and nothing was stored.
 	Created bool
 	Steered bool
+}
+
+// Found is what became of a submit.
+type Found struct {
+	Submitted
+	// Scope is the thread's.
+	Scope model.Scope
 }
 
 // NewChild is a child thread to spawn. It has a runtime or a bot.
