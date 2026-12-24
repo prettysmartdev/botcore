@@ -44,6 +44,7 @@ What one call may carry has limits too. botcore checks them before it does anyth
 | `BOTCORE_MAX_EVENT_BYTES` | 1048576 (1 MiB) | The data of one event |
 | `BOTCORE_MAX_OUTBOX_BYTES` | 1048576 (1 MiB) | The data of one job for an app's queue |
 | `BOTCORE_MAX_TEXT_BYTES` | 4194304 (4 MiB) | One piece of a step's text. A runner sends what it collected since the last piece that was stored, so after an outage this can be much. A piece that is refused fails its step. |
+| `BOTCORE_MAX_STREAMS` | 10000 | How many streams one token may have open at one instance, of runners and of live readers together. More are refused as `busy`. |
 | | 4096 | The value of a ref |
 | | 64 | Labels of a thread, with keys up to 256 bytes and values up to 1024 |
 | | 16 | Tiers of a scope, with up to 128 bytes each |
@@ -52,6 +53,7 @@ What one call may carry has limits too. botcore checks them before it does anyth
 | | 65536 | Bytes in a request's headers. More is status 431. |
 | | 1m | How long a caller may take to send a request's body, and 10s for its headers |
 
+- Streams are counted at each instance, so with several a token can have that many at each. All readers of a BFF share its one service token: raise the limit if more people than that read at once.
 - The rows without a variable can't be set.
 - botcore looks at the token before it reads a request's body. A caller without a good one can make it read at most 256 KiB.
 - An embedded botcore has the same limits for its calls in memory. They don't hold for jobs that a bridge receives and for `server/submit`, whose input comes from the app's own transactions. The limits on headers and on the time for them are those of the HTTP server that the program itself starts.

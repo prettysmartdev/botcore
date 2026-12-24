@@ -12,6 +12,7 @@ Authentication:
   - A service token has a grant, the most that its calls may do.
   - A runner token names the runtimes and tenants it may serve, because a runner sees whole conversations. It gets the turns, wakes, cancels and deletion notices of those threads and of no other, also when another runner died. Besides running them, it may only read their events.
   - An admin token may do everything, in every tenant, including reading refs and putting bots.
+- One token can have a limited number of streams open at an instance (`BOTCORE_MAX_STREAMS`), so a caller that opens them without end shuts out only itself.
 - The token is checked by the headers alone, before the body of the request is read. The size of everything that a caller sends is limited: [`operations.md`](../devops/operations.md) has the table.
 - A token is `bct_<id>_<secret>`. The id finds the row and is no secret: it is what `botcore token list` shows and `revoke` takes. The secret has 130 random bits, so a plain hash is enough. The hashes are compared in constant time.
 - `BOTCORE_TOKEN` in the server's environment is one more admin token, for local use and the first start. It is in no list, and goes away only with the variable. With none set and none in the database, every call over a network is refused.

@@ -825,3 +825,63 @@ func TestBridgeGrant(t *testing.T) {
 		t.Errorf("outside of the grant: %v; want not found", err)
 	}
 }
+
+// Runners and readers of one token share a limit, and nobody else's count.
+func TestStreamsPerToken(t *testing.T) {
+	r := newAccessRig(t)
+	a := r.app.Access
+	a.limits.Streams = 2
+	_, one := r.create(NewToken{Kind: "admin"})
+	_, two := r.create(NewToken{Kind: "admin"})
+	all := model.Selector{Under: []string{"acme"}}
+	open := func(name string) int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.streams[name]
+	}
+	until := func(name string, want int) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); open(name) != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d streams of %q are open; want %d", open(name), name, want)
+			}
+		}
+	}
+	for _, token := range []string{one, testToken} {
+		id := r.identify(token)
+		_, done := r.work(id, "r", 1, "agent")
+		ctx, leave := context.WithCancel(t.Context())
+		read := make(chan *Error, 1)
+		go func() {
+			read <- r.app.Commands.Subscribe(ctx, id, all, SubscribeFrom{}, noSink{make(chan struct{}, 1), false})
+		}()
+		until(id.token, 2)
+		// Both kinds are refused, also with a narrower grant.
+		e := begins(t.Context(), r.app.Commands, r.identify(token, "read;acme"), all)
+		code(t, "a reader too many", e, CodeBusy)
+		if e != nil && (!strings.Contains(e.Message, "2") || !strings.Contains(e.Fix, "BOTCORE_MAX_STREAMS")) {
+			t.Errorf("the error is %v, and its fix %q", e, e.Fix)
+		}
+		_, refused := r.work(id, "s", 1, "agent")
+		code(t, "a runner too many", <-refused, CodeBusy)
+		// Others are let in, and so is the program itself.
+		if e := begins(t.Context(), r.app.Commands, r.identify(two), all); e != nil {
+			t.Errorf("another token: %v", e)
+		}
+		for range 3 {
+			r.work(Local(), "local", 1, "agent")
+		}
+		// One that ends makes room.
+		leave()
+		<-read
+		until(id.token, 1)
+		if e := begins(t.Context(), r.app.Commands, id, all); e != nil {
+			t.Errorf("after one had ended: %v", e)
+		}
+		select {
+		case e := <-done:
+			t.Errorf("the first runner was ended: %v", e)
+		default:
+		}
+	}
+}

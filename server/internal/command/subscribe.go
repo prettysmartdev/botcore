@@ -41,6 +41,11 @@ func (c *Commands) Subscribe(ctx context.Context, id Identity, sel model.Selecto
 		}
 		start.Cursor = &cur
 	}
+	leave, e := id.stream()
+	if e != nil {
+		return e
+	}
+	defer leave()
 	if e := c.checkSelector(ctx, id, sel); e != nil {
 		return e
 	}

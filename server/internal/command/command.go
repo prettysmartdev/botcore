@@ -271,6 +271,11 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	if id.kind == model.TokenRunner {
 		tenants = id.serves.Tenants
 	}
+	leave, e := id.stream()
+	if e != nil {
+		return e
+	}
+	defer leave()
 	ctx, drop := id.Watch(ctx)
 	defer drop()
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,

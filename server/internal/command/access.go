@@ -45,7 +45,8 @@ type Identity struct {
 	serves model.Serves
 	// token is the id of the stored token that the caller showed. Empty for a
 	// caller without one.
-	token  string
+	token string
+	// access is what let the caller in. Nil for Local.
 	access *Access
 }
 
@@ -94,6 +95,31 @@ func (id Identity) Watch(ctx context.Context) (context.Context, context.CancelFu
 	leave := id.access.watch(id.token, func() { cancel(revoked()) })
 	context.AfterFunc(ctx, leave)
 	return ctx, func() { cancel(context.Canceled) }
+}
+
+// stream counts a call that lasts against the most that the caller's token may
+// have open here, until leave. The program that holds the database has no limit:
+// it could only shut out itself.
+func (id Identity) stream() (leave func(), e *Error) {
+	a := id.access
+	if a == nil {
+		return func() {}, nil
+	}
+	most := a.limits.Streams
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.streams[id.token] >= most {
+		return nil, &Error{Code: CodeBusy, Message: fmt.Sprintf("the token has %d streams open at this instance, which is the most", most),
+			Fix: "close some, use more tokens, or raise " + config.EnvMaxStreams + " at botcore"}
+	}
+	a.streams[id.token]++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.streams[id.token]--; a.streams[id.token] == 0 {
+			delete(a.streams, id.token)
+		}
+	}, nil
 }
 
 // can refuses a caller that doesn't have the verb for anything. It says so
@@ -212,6 +238,9 @@ type Access struct {
 	watched map[string]map[*func()]struct{}
 	stop    context.CancelFunc
 	added   chan struct{}
+	// streams counts the calls that last, by their token's id. That of the
+	// bootstrap token is empty.
+	streams map[string]int
 }
 
 type cached struct {
@@ -223,7 +252,7 @@ type cached struct {
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, ttl: tokenTTL, tokens: map[string]cached{},
-		watched: map[string]map[*func()]struct{}{}}
+		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{}}
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
 		a.bootstrap = h[:]
@@ -298,7 +327,7 @@ func (a *Access) identify(ctx context.Context, token string) (Identity, *Error) 
 	}
 	sum := sha256.Sum256([]byte(token))
 	if a.bootstrap != nil && subtle.ConstantTimeCompare(sum[:], a.bootstrap) == 1 {
-		return Identity{kind: model.TokenAdmin}, nil
+		return Identity{kind: model.TokenAdmin, access: a}, nil
 	}
 	name, ok := tokenID(token)
 	if !ok {
