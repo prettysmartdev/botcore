@@ -1,0 +1,358 @@
+// Command testagent is a small ACP agent for tests. It calls no model: the
+// prompt tells it what to do. It is a stand-in, and says nothing about how real
+// agents behave.
+//
+// It keeps each session as a file with every prompt it got, in the directory
+// .testagent of its working directory or the one given with -sessions.
+//
+// Each line of a prompt's last text block is a command. The blocks before are
+// only remembered. Lines that aren't a command are too.
+//
+//	say TEXT          a message
+//	stream N MS TEXT  a message in N pieces, MS milliseconds apart
+//	think TEXT        a thought
+//	tool TITLE        a tool call that starts and completes
+//	plan TEXT         a plan with one entry
+//	usage N           N tokens of context used
+//	mode ID           a change of mode
+//	commands          an update that botcore has no event of its own for
+//	ask TITLE         asks for permission, and says what the answer was
+//	fs                asks the client for a file, and says what it answered
+//	write FILE TEXT   writes a file in the working directory
+//	cat FILE          says what is in a file, or that it is missing
+//	remember TEXT     nothing now; see recall
+//	recall            says how many prompts the session has had, whether it was
+//	                  seeded, and everything after "remember" in any of them
+//	sleep MS          waits
+//	hang              says "hanging", waits until the prompt is cancelled, and
+//	                  says "stopping"
+//	stubborn          says "ignoring you", waits, and ignores a cancel
+//	stop REASON       ends the prompt with this stop reason
+//	fail TEXT         answers the prompt with an error
+//	crash             ends the process at once
+//	stderr TEXT       writes to stderr
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+func main() {
+	load := flag.Bool("load", false, "offer session/load")
+	resume := flag.Bool("resume", false, "offer session/resume")
+	sessions := flag.String("sessions", "", "where to keep sessions")
+	auth := flag.Bool("auth", false, "ask for a login until the method \"test\" was used")
+	amnesia := flag.Bool("amnesia", false, "accept a session that isn't there, and start it empty")
+	version := flag.Int("protocol", acp.ProtocolVersionNumber, "the protocol version to answer with")
+	stay := flag.Bool("stay", false, "don't end when the input closes")
+	flag.Parse()
+
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a := &agent{load: *load, resume: *resume, dir: *sessions, locked: *auth, amnesia: *amnesia, version: *version}
+	a.conn = acp.NewAgentSideConnection(a, os.Stdout, os.Stdin)
+	<-a.conn.Done()
+	if *stay {
+		select {}
+	}
+}
+
+type agent struct {
+	conn    *acp.AgentSideConnection
+	load    bool
+	resume  bool
+	dir     string
+	locked  bool
+	amnesia bool
+	version int
+
+	cwd string // of the one session there is
+}
+
+var _ acp.Agent = (*agent)(nil)
+var _ acp.AgentLoader = (*agent)(nil)
+
+func (a *agent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+	r := acp.InitializeResponse{
+		ProtocolVersion:   acp.ProtocolVersion(a.version),
+		AgentInfo:         &acp.Implementation{Name: "testagent", Version: "1"},
+		AgentCapabilities: acp.AgentCapabilities{LoadSession: a.load},
+		AuthMethods:       []acp.AuthMethod{},
+	}
+	if a.resume {
+		r.AgentCapabilities.SessionCapabilities.Resume = &acp.SessionResumeCapabilities{}
+	}
+	return r, nil
+}
+
+func (a *agent) Authenticate(_ context.Context, p acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
+	if p.MethodId != "test" {
+		return acp.AuthenticateResponse{}, acp.NewInvalidParams("no such method")
+	}
+	a.locked = false
+	return acp.AuthenticateResponse{}, nil
+}
+
+func (a *agent) file(id acp.SessionId) string {
+	dir := a.dir
+	if dir == "" {
+		dir = filepath.Join(a.cwd, ".testagent")
+	}
+	return filepath.Join(dir, filepath.Base(string(id))+".json")
+}
+
+func (a *agent) read(id acp.SessionId) (prompts [][]string, err error) {
+	raw, err := os.ReadFile(a.file(id))
+	if err != nil {
+		return nil, err
+	}
+	return prompts, json.Unmarshal(raw, &prompts)
+}
+
+func (a *agent) save(id acp.SessionId, prompts [][]string) error {
+	raw, err := json.Marshal(prompts)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(a.file(id)), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(a.file(id), raw, 0o600)
+}
+
+func (a *agent) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	if a.locked {
+		return acp.NewSessionResponse{}, acp.NewAuthRequired(nil)
+	}
+	a.cwd = p.Cwd
+	id := acp.SessionId("s-" + rand.Text()[:8])
+	return acp.NewSessionResponse{SessionId: id}, a.save(id, [][]string{})
+}
+
+func (a *agent) open(id acp.SessionId, cwd string) ([][]string, error) {
+	a.cwd = cwd
+	prompts, err := a.read(id)
+	if err != nil && a.amnesia {
+		return nil, a.save(id, [][]string{})
+	}
+	if err != nil {
+		return nil, acp.NewInvalidParams("no such session")
+	}
+	return prompts, nil
+}
+
+func (a *agent) ResumeSession(_ context.Context, p acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	_, err := a.open(p.SessionId, p.Cwd)
+	return acp.ResumeSessionResponse{}, err
+}
+
+func (a *agent) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+	prompts, err := a.open(p.SessionId, p.Cwd)
+	if err != nil {
+		return acp.LoadSessionResponse{}, err
+	}
+	for _, blocks := range prompts {
+		for _, b := range blocks {
+			a.send(ctx, p.SessionId, acp.UpdateUserMessageText(b))
+		}
+		a.send(ctx, p.SessionId, acp.UpdateAgentMessageText("replayed answer"))
+	}
+	return acp.LoadSessionResponse{}, nil
+}
+
+func (a *agent) send(ctx context.Context, id acp.SessionId, u acp.SessionUpdate) {
+	_ = a.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: id, Update: u})
+}
+
+func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
+	prompts, err := a.read(p.SessionId)
+	if err != nil {
+		return acp.PromptResponse{}, err
+	}
+	var blocks []string
+	for _, b := range p.Prompt {
+		if b.Text != nil {
+			blocks = append(blocks, b.Text.Text)
+		}
+	}
+	prompts = append(prompts, blocks)
+	if err := a.save(p.SessionId, prompts); err != nil {
+		return acp.PromptResponse{}, err
+	}
+	if len(blocks) == 0 {
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	for i, line := range strings.Split(blocks[len(blocks)-1], "\n") {
+		stop, err := a.do(ctx, p.SessionId, prompts, i, line)
+		if ctx.Err() != nil {
+			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+		}
+		if err != nil {
+			return acp.PromptResponse{}, err
+		}
+		if stop != "" {
+			return acp.PromptResponse{StopReason: stop}, nil
+		}
+	}
+	return acp.PromptResponse{
+		StopReason: acp.StopReasonEndTurn,
+		Usage:      &acp.Usage{InputTokens: 1, OutputTokens: 2, TotalTokens: 3},
+	}, nil
+}
+
+var fact = regexp.MustCompile(`(?m)^remember (.*)$`)
+
+func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n int, line string) (acp.StopReason, error) {
+	command, rest, _ := strings.Cut(line, " ")
+	// Every message gets an id of its own, so that two in a row stay two.
+	message := acp.MessageId(fmt.Sprintf("m-%d-%d", len(prompts), n))
+	say := func(text string) {
+		u := acp.UpdateAgentMessageText(text)
+		u.AgentMessageChunk.MessageId = &message
+		a.send(ctx, id, u)
+	}
+	call := acp.ToolCallId(fmt.Sprintf("t-%d-%d", len(prompts), n))
+
+	switch command {
+	case "say":
+		say(rest)
+	case "stream":
+		f := strings.SplitN(rest, " ", 3)
+		if len(f) < 3 {
+			return "", acp.NewInvalidParams("stream N MS TEXT")
+		}
+		count, _ := strconv.Atoi(f[0])
+		ms, _ := strconv.Atoi(f[1])
+		for i := range count {
+			say(fmt.Sprintf("%s%d ", f[2], i+1))
+			sleep(ctx, ms)
+		}
+	case "think":
+		a.send(ctx, id, acp.UpdateAgentThoughtText(rest))
+	case "tool":
+		a.send(ctx, id, acp.StartToolCall(call, rest, acp.WithStartKind(acp.ToolKindExecute),
+			acp.WithStartStatus(acp.ToolCallStatusInProgress), acp.WithStartRawInput(map[string]string{"arg": rest})))
+		a.send(ctx, id, acp.UpdateToolCall(call, acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+			acp.WithUpdateRawOutput("did "+rest+" \x00")))
+	case "plan":
+		a.send(ctx, id, acp.UpdatePlan(acp.PlanEntry{Content: rest, Priority: acp.PlanEntryPriorityHigh, Status: acp.PlanEntryStatusPending}))
+	case "usage":
+		used, _ := strconv.ParseInt(rest, 10, 64)
+		a.send(ctx, id, acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Used: used, Size: 1000}})
+	case "mode":
+		a.send(ctx, id, acp.SessionUpdate{CurrentModeUpdate: &acp.SessionCurrentModeUpdate{CurrentModeId: acp.SessionModeId(rest)}})
+	case "commands":
+		a.send(ctx, id, acp.SessionUpdate{AvailableCommandsUpdate: &acp.SessionAvailableCommandsUpdate{AvailableCommands: []acp.AvailableCommand{}}})
+	case "ask":
+		a.send(ctx, id, acp.StartToolCall(call, rest, acp.WithStartStatus(acp.ToolCallStatusPending)))
+		r, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: id,
+			ToolCall:  acp.ToolCallUpdate{ToolCallId: call},
+			Options: []acp.PermissionOption{
+				{OptionId: "yes", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "no", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+			},
+		})
+		switch {
+		case err != nil:
+			say("permission failed: " + err.Error())
+		case r.Outcome.Selected != nil:
+			say("permission: " + string(r.Outcome.Selected.OptionId))
+		default:
+			return acp.StopReasonCancelled, nil
+		}
+	case "fs":
+		_, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{SessionId: id, Path: "/etc/hostname"})
+		say(fmt.Sprint("fs: ", err))
+	case "write":
+		name, text, _ := strings.Cut(rest, " ")
+		return "", os.WriteFile(filepath.Join(a.cwd, filepath.Base(name)), []byte(text), 0o600)
+	case "cat":
+		raw, err := os.ReadFile(filepath.Join(a.cwd, filepath.Base(rest)))
+		if err != nil {
+			say(rest + " is missing")
+		} else {
+			say(rest + ": " + string(raw))
+		}
+	case "recall":
+		seeded, facts := false, []string{}
+		for _, blocks := range prompts {
+			for _, b := range blocks {
+				seeded = seeded || strings.Contains(b, "<transcript>")
+				for _, m := range fact.FindAllStringSubmatch(b, -1) {
+					facts = append(facts, m[1])
+				}
+			}
+		}
+		say(fmt.Sprintf("session %s, prompts %d, seeded %t, facts [%s]", id, len(prompts), seeded, strings.Join(facts, "; ")))
+	case "sleep":
+		ms, _ := strconv.Atoi(rest)
+		sleep(ctx, ms)
+	case "hang":
+		say("hanging")
+		<-ctx.Done()
+		// The protocol lets an agent finish its reports after a cancel.
+		a.send(context.WithoutCancel(ctx), id, acp.UpdateAgentMessageText("stopping"))
+	case "stubborn":
+		say("ignoring you")
+		select {}
+	case "stop":
+		return acp.StopReason(rest), nil
+	case "fail":
+		return "", acp.NewInternalError(map[string]string{"details": rest})
+	case "crash":
+		os.Exit(3)
+	case "stderr":
+		fmt.Fprintln(os.Stderr, rest)
+	}
+	return "", nil
+}
+
+func sleep(ctx context.Context, ms int) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Duration(ms) * time.Millisecond):
+	}
+}
+
+func (a *agent) Cancel(context.Context, acp.CancelNotification) error { return nil }
+
+func (a *agent) Logout(context.Context, acp.LogoutRequest) (r acp.LogoutResponse, err error) {
+	return r, errUnsupported
+}
+
+func (a *agent) CloseSession(context.Context, acp.CloseSessionRequest) (r acp.CloseSessionResponse, err error) {
+	return r, errUnsupported
+}
+
+func (a *agent) DeleteSession(context.Context, acp.DeleteSessionRequest) (r acp.DeleteSessionResponse, err error) {
+	return r, errUnsupported
+}
+
+func (a *agent) ListSessions(context.Context, acp.ListSessionsRequest) (r acp.ListSessionsResponse, err error) {
+	return r, errUnsupported
+}
+
+func (a *agent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (r acp.SetSessionConfigOptionResponse, err error) {
+	return r, errUnsupported
+}
+
+func (a *agent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (r acp.SetSessionModeResponse, err error) {
+	return r, errUnsupported
+}
+
+var errUnsupported = errors.New("not supported by the test agent")
