@@ -12,9 +12,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// offered is true for a runtime o, of a JSON array, that can have a row of
-// threads or deletions.
-const offered = `o.value ->> 'Name' = runtime AND o.value ->> 'Tenant' IN ('', tenant)`
+// offered is true for a row of threads or deletions that one of the runtimes in
+// the JSON array $1 can have, at some version. The sets don't depend on the row,
+// so SQLite builds each once. A runner token can name thousands of pairs, and
+// going through those for each row would take seconds.
+const offered = `((runtime, '') IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1))
+	OR (runtime, tenant) IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1)))`
 
 // Ready implements store.Store. It is a plain read: a thread that somebody
 // is claiming may be listed, and then the claim finds nothing. One statement
@@ -23,10 +26,8 @@ const offered = `o.value ->> 'Name' = runtime AND o.value ->> 'Tenant' IN ('', t
 func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
 	// What every runnable thread has. A tenant that has such threads, but
 	// none whose head turn can run here, adds no rows below.
-	const candidate = `ready_at <= :now AND owner IS NULL AND NOT settle
-		AND runtime IN (SELECT value ->> 'Name' FROM json_each($1))`
-	// And one that a tenant needs for its threads to be worth a look.
-	const served = `EXISTS (SELECT 1 FROM json_each($1) o WHERE ` + offered + `)`
+	const candidate = `ready_at <= :now AND owner IS NULL AND NOT settle AND ` + offered
+	const versions = `(SELECT value ->> 'Name', value ->> 'Tenant', value ->> 'Version' FROM json_each($1))`
 	var out []driver.Wake
 	var w driver.Wake
 	err := s.reader().each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
@@ -36,14 +37,15 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			ORDER BY ready_at LIMIT $2
 		), tenants AS MATERIALIZED ( -- so that each tenant gets one number
 			SELECT tenant, random() AS place
-			FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+` AND `+served+`)
+			FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+`)
 		), ranked AS MATERIALIZED (
 			SELECT id, tenant, ready_at, row_number() OVER (PARTITION BY tenant ORDER BY ready_at, id) AS rank
 			FROM threads
 			WHERE `+candidate+` AND EXISTS (
-				SELECT 1 FROM json_each($1) o, (SELECT `+headVersion+` AS version) head
-				WHERE `+offered+`
-				  AND (o.value ->> 'Version' IN ('', head.version) OR head.version = ''))
+				SELECT 1 FROM (SELECT `+headVersion+` AS version) head
+				WHERE head.version = ''
+				   OR (runtime, '', '') IN `+versions+` OR (runtime, '', head.version) IN `+versions+`
+				   OR (runtime, tenant, '') IN `+versions+` OR (runtime, tenant, head.version) IN `+versions+`)
 		), runnable AS MATERIALIZED (
 			SELECT id, tenant, ready_at, place FROM ranked JOIN tenants USING (tenant)
 			WHERE rank <= $3

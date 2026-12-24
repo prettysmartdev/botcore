@@ -21,7 +21,7 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersi
 			out = append(out, d)
 		}, `UPDATE deletions SET sent_until = :now + $2
 			WHERE id IN (SELECT id FROM deletions
-				WHERE EXISTS (SELECT 1 FROM json_each($1) o WHERE `+offered+`) AND (sent_until IS NULL OR sent_until < :now)
+				WHERE `+offered+` AND (sent_until IS NULL OR sent_until < :now)
 				ORDER BY id LIMIT $3)
 			RETURNING id, thread_id, runtime, scope, refs`,
 			list(runtimes), redelivery.Microseconds(), max(limit, 0))
