@@ -80,6 +80,120 @@ test("a page of the log", async () => {
   await refused(send("GET", "/threads/t/events?after=-1"), 400, "invalid");
 });
 
+/** A request whose path nobody has resolved, as the Request of a server's own can be. */
+const rawRequest = (target: string) => Object.defineProperty(new Request("http://app/"), "url", { value: `http://app${target}` });
+
+// The same table is in the test of the BFF for Go. No thread is a 404.
+test("paths are taken as they are", async () => {
+  const asked: string[] = [];
+  const client = {
+    withGrant: () => client,
+    events: async (thread: string) => (asked.push(thread), { events: [], lastSeq: 0 }),
+  } as unknown as Client;
+  const bff = new Bff({ client, login: () => grant, path: "/bc", logger: silent });
+  const server = http.createServer(nodeHandler(bff));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closing.push(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address() as AddressInfo;
+  const overHTTP = (path: string) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      http.get({ port, host: "127.0.0.1", path }, (res) => { res.resume(); resolve(res.statusCode); }).once("error", reject);
+    });
+  const ways = { nodeHandler: overHTTP, handle: async (path: string) => (await bff.handle(rawRequest(path))).status };
+  for (const [path, thread] of [
+    ["/bc/threads/t/events", "t"],
+    ["/bc/threads/t/events?x=/../y", "t"],
+    ["/bc/threads/x/../t/events", ""],
+    ["/bc/threads/./t/events", ""],
+    ["/bc/threads/x/%2e%2e/t/events", ""],
+    ["/bc/threads/x/%2E./t/events", ""],
+    ["/bc/threads/x/.%2E/t/events", ""],
+    ["/bc/threads/%2e/events", ""],
+    ["/bc/threads/../events", ""],
+    ["/bc/./events", ""],
+    ["/bc/x/../threads/t/events", ""],
+    ["/x/../bc/threads/t/events", ""],
+    ["/bc/threads/t/events/..", ""],
+    ["/bc/threads/t/events/.", ""],
+    // Decoded once, these are ids that look odd.
+    ["/bc/threads/%252e%252e/events", "%2e%2e"],
+    ["/bc/threads/%252E/events", "%2E"],
+    ["/bc/threads/...%2F../events", ".../.."],
+    ["/bc/threads/..%2Ft/events", "../t"],
+    // A backslash is no slash.
+    ["/bc/threads\\t/events", ""],
+    ["/bc\\threads/t/events", ""],
+    ["/bc/threads/x\\..\\t/events", "x\\..\\t"],
+    ["/bc/threads/..\\t/events", "..\\t"],
+    ["/bc/threads/%5C..%5Ct/events", "\\..\\t"],
+    ["/bc/threads//events", ""],
+    ["/bc//threads/t/events", ""],
+    ["//bc/threads/t/events", ""],
+    ["/bc/threads/t//events", ""],
+    ["/bc/threads/t/events/", ""],
+  ]) {
+    for (const [name, get] of Object.entries(ways)) {
+      asked.length = 0;
+      assert.equal(await get(path!), thread === "" ? 404 : 200, `${name}: ${path}`);
+      assert.deepEqual(asked, thread === "" ? [] : [thread], `${name}: ${path}`);
+    }
+  }
+});
+
+// The same table is in the test of the BFF for Go, with the same words.
+test("numbers and nulls", async () => {
+  const { s, send } = await setup();
+  const after = "after is not a whole number from 0 to 9007199254740991";
+  const limit = "limit is not a whole number from 0 to 2147483647";
+  for (const [request, message] of [
+    ["after=0&limit=0", ""],
+    ["after=&limit=", ""],
+    ["after=007", ""],
+    ["after=9007199254740991", ""],
+    ["after=9007199254740992", after],
+    ["after=9007199254740993", after],
+    ["after=9223372036854775808", after],
+    ["after=99999999999999999999999", after],
+    ["after=-1", after],
+    ["after=%2B1", after],
+    ["after=1.0", after],
+    ["after=1e3", after],
+    ["after=0x10", after],
+    ["after=1_000", after],
+    ["after=+1", after], // a space
+    ["after=%D9%A1", after], // a digit, but not one of ours
+    ["limit=2147483647", ""],
+    ["limit=2147483648", limit],
+    ["limit=99999999999999999999999", limit],
+    ["limit=-1", limit],
+    ["limit=x", limit],
+
+    [`{"text":"x"}`, ""],
+    [`{"text":"x","key":"","mode":""}`, ""],
+    [`{"text":"x","key":null}`, "key is not a string"],
+    [`{"text":"x","key":1}`, "key is not a string"],
+    [`{"text":"x","key":["k"]}`, "key is not a string"],
+    [`{"text":"x","key":{"k":1}}`, "key is not a string"],
+    [`{"text":"x","key":false}`, "key is not a string"],
+    [`{"text":"x","mode":null}`, "mode is not a string"],
+    [`{"text":"x","mode":0}`, "mode is not a string"],
+    [`{"text":null}`, "text is not a string"],
+    [`{"text":["x"]}`, "text is not a string"],
+    [`{}`, "text is missing or empty"],
+    [`{"answer":null,"turn":"u","key":"q"}`, ""],
+    [`{"answer":1,"turn":null,"key":"q"}`, "turn is not a string"],
+    [`{"answer":1,"turn":"u","key":null}`, "key is not a string"],
+    [`{"tree":null}`, "tree is true or false"],
+  ] as [string, string][]) {
+    const path = request.startsWith(`{"answer"`) ? "answer" : request.startsWith(`{"tree"`) ? "cancel" : "submit";
+    const response = request.startsWith("{") ? send("POST", `/threads/t/${path}`, request) : send("GET", `/threads/t/events?${request}`);
+    const calls = s.headers.length;
+    if (message === "") await answered(response);
+    else assert.equal(await refused(response, 400, "invalid"), message, request);
+    assert.equal(s.headers.length - calls, message === "" ? 1 : 0, request);
+  }
+});
+
 test("what is wrong with a request", async () => {
   const { s, send } = await setup();
   for (const [status, code, method, path, body, headers] of [

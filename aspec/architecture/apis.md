@@ -172,13 +172,14 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 | `POST /threads/{thread}/cancel` | `{}`, or `{"tree":true}` for all threads below it too | `{}` | `write` |
 | `POST /turns/{turn}/cancel` | `{}` | `{}` | `write` |
 
-- `after`, `limit`, `key` and `mode` are optional. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
+- `after`, `limit`, `key` and `mode` are optional. `after` is a whole number from 0 to 9007199254740991, the largest one that JavaScript has exactly, and `limit` one from 0 to 2147483647. An empty one is 0, and 0 as a limit is botcore's default. Anything else is `invalid`. botcore gives at most its own largest page, whatever the limit. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
 - The events of a page are written as the data of server-sent events is. There is more to read while the last event's `seq` is below `last_seq`.
-- Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`.
+- Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`, and so is null in place of a string: a key that got lost on the way would leave the submit without protection against repeats. Only `answer` can be null.
 - Text is refused as `invalid`, and never repaired, if it isn't Unicode: bytes that are not UTF-8, or an escape such as `\ud83d` that is only half of a surrogate pair, anywhere in the body.
 - A query with a wrong percent-escape, with a percent-escape that isn't UTF-8 or with a `;` that isn't escaped is `invalid`, also in a parameter that the BFF doesn't know. Leaving a parameter out could make a stream cover more.
 - A wrong percent-escape in the path, such as `%zz`, is a 400 before everything else. Only the status is promised there, because some HTTP servers answer it by themselves, without JSON.
-- A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404.
+- A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404. Escapes are decoded once: `%252e%252e` is an id like any other, and a backslash is part of one and no slash. An empty segment is no id, so that path isn't in the table.
+- In TypeScript, a server other than Node's has to refuse `.` and `..` before it makes a `Request` for `Bff.handle`: a `Request` has them resolved, and nobody can tell afterwards. `nodeHandler` takes care of it.
 - A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
 - Creating and deleting threads is up to the app's own backend, with the client part.
 - An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:

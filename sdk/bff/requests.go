@@ -1,6 +1,7 @@
 package bff
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,7 +17,12 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-const maxBody = 1 << 20
+const (
+	maxBody = 1 << 20
+	// maxAfter is the largest number that every language has exactly.
+	maxAfter = 1<<53 - 1
+	maxLimit = 1<<31 - 1
+)
 
 // call makes a call to botcore, and returns what is sent as JSON. id is the
 // thread or the turn in the path.
@@ -65,23 +71,23 @@ func page(_ http.ResponseWriter, r *http.Request, c *client.Client, thread strin
 	if err != nil {
 		return nil, err
 	}
-	number := func(name string) (int64, error) {
-		value := q.Get(name)
-		if strings.Trim(value, "0123456789") != "" {
-			return 0, invalid("%s is a whole number", name)
+	number := func(name string, most int64) (int64, error) {
+		value := cmp.Or(q.Get(name), "0")
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n > most || strings.Trim(value, "0123456789") != "" { // no sign
+			return 0, invalid("%s is not a whole number from 0 to %d", name, most)
 		}
-		n, _ := strconv.ParseInt(value, 10, 64) // the largest one if it is too large
 		return n, nil
 	}
-	after, err := number("after")
+	after, err := number("after", maxAfter)
 	if err != nil {
 		return nil, err
 	}
-	limit, err := number("limit")
+	limit, err := number("limit", maxLimit)
 	if err != nil {
 		return nil, err
 	}
-	got, err := c.Events(r.Context(), core.ThreadID(thread), after, int(min(limit, 1<<31-1)))
+	got, err := c.Events(r.Context(), core.ThreadID(thread), after, int(limit))
 	if err != nil {
 		return nil, err
 	}
@@ -216,9 +222,11 @@ func read(w http.ResponseWriter, r *http.Request) (body, error) {
 	return b, nil
 }
 
-// text reads a field that is a string, or empty if it is missing or null.
+// text reads a field that is a string, or empty if it is missing. One that is
+// null is refused: a submit whose key got lost on the way would be stored again
+// with each repeat.
 func (b body) text(name string) (s string, err error) {
-	if raw := b[name]; raw != nil && json.Unmarshal(raw, &s) != nil {
+	if raw := b[name]; raw != nil && (string(raw) == "null" || json.Unmarshal(raw, &s) != nil) {
 		return "", invalid("%s is not a string", name)
 	}
 	return s, nil

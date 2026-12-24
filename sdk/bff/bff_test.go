@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -194,7 +195,7 @@ func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
 	h := newHandler(t, b, nil)
 	want(t, send(h, request("POST", "/threads/t%2F%201/submit", `{"text":"hi","key":"k","mode":"steer","scope":["other"],"role":"system"}`)),
 		200, `{"turn":"u","created":true,"steered":true}`)
-	want(t, send(h, request("POST", "/threads/t/submit", `{"text":"hé","key":null}`, "Content-Type", "Application/JSON; charset=utf-8")),
+	want(t, send(h, request("POST", "/threads/t/submit", `{"text":"hé"}`, "Content-Type", "Application/JSON; charset=utf-8")),
 		200, `{"turn":"u","created":true,"steered":false}`)
 	// An answer goes on as it is.
 	want(t, send(h, request("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer": {"b": 1.50, "a": null} }`)), 200, `{"accepted":true}`)
@@ -203,7 +204,7 @@ func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
 	want(t, send(h, request("POST", "/threads/t/cancel", `{}`)), 200, `{}`)
 	want(t, send(h, request("POST", "/threads/t/cancel", ` {"tree": true} `)), 200, `{}`)
 	want(t, send(h, request("POST", "/turns/u/cancel", `{}`)), 200, `{}`)
-	want(t, send(h, request("GET", "/threads/t/events?after=1&limit=99999999999999999999", "")), 200,
+	want(t, send(h, request("GET", "/threads/t/events?after=1&limit=2147483647", "")), 200,
 		`{"events":[{"thread":"t","seq":2,"turn":"u","type":"x","data":1,"time":"1970-01-01T00:00:00.000Z"}],"last_seq":3}`)
 	equal(t, "calls", b.noted(), []string{
 		`submit "t/ 1" ["user: hi"] key="k" steer=true`,
@@ -291,6 +292,136 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 		}
 	}
 	equal(t, "botcore was asked", b.noted(), []string(nil))
+}
+
+// The same table is in the test of the BFF for TypeScript.
+func TestPathsAreTakenAsTheyAre(t *testing.T) {
+	for _, tc := range []struct {
+		path, thread string // no thread is a 404
+	}{
+		{"/bc/threads/t/events", "t"},
+		{"/bc/threads/t/events?x=/../y", "t"},
+		{"/bc/threads/x/../t/events", ""},
+		{"/bc/threads/./t/events", ""},
+		{"/bc/threads/x/%2e%2e/t/events", ""},
+		{"/bc/threads/x/%2E./t/events", ""},
+		{"/bc/threads/x/.%2E/t/events", ""},
+		{"/bc/threads/%2e/events", ""},
+		{"/bc/threads/../events", ""},
+		{"/bc/./events", ""},
+		{"/bc/x/../threads/t/events", ""},
+		{"/x/../bc/threads/t/events", ""},
+		{"/bc/threads/t/events/..", ""},
+		{"/bc/threads/t/events/.", ""},
+		// Decoded once, these are ids that look odd.
+		{"/bc/threads/%252e%252e/events", "%2e%2e"},
+		{"/bc/threads/%252E/events", "%2E"},
+		{"/bc/threads/...%2F../events", ".../.."},
+		{"/bc/threads/..%2Ft/events", "../t"},
+		// A backslash is no slash.
+		{"/bc/threads\\t/events", ""},
+		{"/bc\\threads/t/events", ""},
+		{"/bc/threads/x\\..\\t/events", "x\\..\\t"},
+		{"/bc/threads/..\\t/events", "..\\t"},
+		{"/bc/threads/%5C..%5Ct/events", "\\..\\t"},
+		{"/bc/threads//events", ""},
+		{"/bc//threads/t/events", ""},
+		{"//bc/threads/t/events", ""},
+		{"/bc/threads/t//events", ""},
+		{"/bc/threads/t/events/", ""},
+	} {
+		b := &botcore{}
+		w := send(newHandler(t, b, nil), func() *http.Request {
+			r := request("GET", "", "")
+			u, err := url.ParseRequestURI(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.URL = u
+			return r
+		}())
+		if tc.thread == "" {
+			if w.Code != 404 || len(b.noted()) != 0 {
+				t.Errorf("GET %s: %d %s after the calls %q, want 404", tc.path, w.Code, w.Body, b.noted())
+			}
+			continue
+		}
+		if w.Code != 200 {
+			t.Errorf("GET %s: %d %s", tc.path, w.Code, w.Body)
+		}
+		equal(t, tc.path, b.noted(), []string{fmt.Sprintf("events %q after=0 limit=0", tc.thread)})
+	}
+}
+
+// The same table is in the test of the BFF for TypeScript, with the same words.
+func TestNumbersAndNulls(t *testing.T) {
+	const (
+		after = "after is not a whole number from 0 to 9007199254740991"
+		limit = "limit is not a whole number from 0 to 2147483647"
+	)
+	for _, tc := range []struct{ request, message string }{
+		{"after=0&limit=0", ""},
+		{"after=&limit=", ""},
+		{"after=007", ""},
+		{"after=9007199254740991", ""},
+		{"after=9007199254740992", after},
+		{"after=9007199254740993", after},
+		{"after=9223372036854775808", after},
+		{"after=99999999999999999999999", after},
+		{"after=-1", after},
+		{"after=%2B1", after},
+		{"after=1.0", after},
+		{"after=1e3", after},
+		{"after=0x10", after},
+		{"after=1_000", after},
+		{"after=+1", after},     // a space
+		{"after=%D9%A1", after}, // a digit, but not one of ours
+		{"limit=2147483647", ""},
+		{"limit=2147483648", limit},
+		{"limit=99999999999999999999999", limit},
+		{"limit=-1", limit},
+		{"limit=x", limit},
+
+		{`{"text":"x"}`, ""},
+		{`{"text":"x","key":"","mode":""}`, ""},
+		{`{"text":"x","key":null}`, "key is not a string"},
+		{`{"text":"x","key":1}`, "key is not a string"},
+		{`{"text":"x","key":["k"]}`, "key is not a string"},
+		{`{"text":"x","key":{"k":1}}`, "key is not a string"},
+		{`{"text":"x","key":false}`, "key is not a string"},
+		{`{"text":"x","mode":null}`, "mode is not a string"},
+		{`{"text":"x","mode":0}`, "mode is not a string"},
+		{`{"text":null}`, "text is not a string"},
+		{`{"text":["x"]}`, "text is not a string"},
+		{`{}`, "text is missing or empty"},
+		{`{"answer":null,"turn":"u","key":"q"}`, ""},
+		{`{"answer":1,"turn":null,"key":"q"}`, "turn is not a string"},
+		{`{"answer":1,"turn":"u","key":null}`, "key is not a string"},
+		{`{"tree":null}`, "tree is true or false"},
+	} {
+		b := &botcore{}
+		r := request("GET", "/threads/t/events?"+tc.request, "")
+		if strings.HasPrefix(tc.request, "{") {
+			path := "/threads/t/submit"
+			for field, to := range map[string]string{`{"answer"`: "/threads/t/answer", `{"tree"`: "/threads/t/cancel"} {
+				if strings.HasPrefix(tc.request, field) {
+					path = to
+				}
+			}
+			r = request("POST", path, tc.request)
+		}
+		w := send(newHandler(t, b, nil), r)
+		if tc.message == "" {
+			if w.Code != 200 || len(b.noted()) != 1 {
+				t.Errorf("%s: %d %s", tc.request, w.Code, w.Body)
+			}
+			continue
+		}
+		want(t, w, 400, `{"error":{"code":"invalid","message":"`+tc.message+`"}}`)
+		if calls := b.noted(); len(calls) != 0 {
+			t.Errorf("%s: botcore got %q", tc.request, calls)
+		}
+	}
 }
 
 // botcore holds a call to the grant, and what it says has a status. So a user

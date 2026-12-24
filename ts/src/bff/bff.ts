@@ -8,6 +8,9 @@ import type { Login, OpenStream } from "./login.js";
 import { eventStream } from "./stream.js";
 
 const maxBody = 1 << 20;
+/** The largest number that every language has exactly. */
+const maxAfter = Number.MAX_SAFE_INTEGER;
+const maxLimit = 2 ** 31 - 1;
 
 /** What a BFF needs from its app. C is what the app gives along with a request, if anything. */
 export interface Config<C = undefined> {
@@ -69,7 +72,7 @@ const invalid = (message: string, status = 400) => new Refusal(status, { code: "
 
 const statuses: Record<string, number> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500, unavailable: 503 };
 
-type Call = (client: Client, id: string, request: Request, url: URL) => Promise<Response>;
+type Call = (client: Client, id: string, request: Request, search: string) => Promise<Response>;
 
 /** Every path of a BFF. A group in the pattern is the id of a thread or a turn. */
 const routes: [method: string, path: RegExp, call: Call | "events"][] = [
@@ -139,9 +142,11 @@ export class Bff<C = undefined> {
   /**
    * Answers a request. It never throws.
    *
-   * A Request has its path with segments like ".." resolved already, and says nothing of a
-   * connection. So with a server other than {@link nodeHandler}, it is up to that server to refuse
-   * such paths, and to close the connection of a browser that takes nothing.
+   * A path with a segment "." or "..", also written as "%2e", is a 404. But `new Request()` resolves
+   * such segments, also the encoded ones, and takes a backslash for a slash, and nobody can tell
+   * afterwards. A Request also says nothing of a connection. {@link nodeHandler} takes care of both.
+   * With another server, it is up to that server to refuse such paths before it makes a Request,
+   * and to close the connection of a browser that takes nothing.
    */
   async handle(request: Request, ...[context]: C extends undefined ? [context?: C] : [context: C]): Promise<Response> {
     try {
@@ -153,11 +158,12 @@ export class Bff<C = undefined> {
   }
 
   async #route(request: Request, context: C): Promise<Response> {
-    const url = new URL(request.url);
-    const path = url.pathname.startsWith(`${this.#path}/`) ? url.pathname.slice(this.#path.length) : "";
+    // Not read with a URL, which would resolve segments like "..".
+    const [, whole = "", search = ""] = /^[^:/?#]+:\/\/[^/?#]*([^?#]*)(\?[^#]*)?/.exec(request.url) ?? [];
+    const path = whole.startsWith(`${this.#path}/`) ? whole.slice(this.#path.length) : "";
     // First of all, because Go's net/http does this before any handler is asked.
-    if (/%(?![0-9a-f]{2})/i.test(url.pathname)) throw invalid("the path is not percent-encoded text");
-    const found = routes.find(([, pattern]) => pattern.test(path));
+    if (/%(?![0-9a-f]{2})/i.test(whole)) throw invalid("the path is not percent-encoded text");
+    const found = path.split("/").some(dots) ? undefined : routes.find(([, pattern]) => pattern.test(path));
     if (!found) throw new Refusal(404, { code: "not_found", message: "there is no such path" });
     const [method, pattern, call] = found;
     if (request.method !== method) {
@@ -165,12 +171,12 @@ export class Bff<C = undefined> {
     }
     if (call !== "events") {
       const { client } = await this.#admit(request, context);
-      return call(client, unescape(pattern.exec(path)![1]!), request, url);
+      return call(client, unescape(pattern.exec(path)![1]!), request, search);
     }
     // It is there before the login, so that no call of closeStreams is missed.
     const stream = this.#streams.open();
     try {
-      return await this.#stream(request, context, url, stream);
+      return await this.#stream(request, context, search, stream);
     } catch (err) {
       this.#streams.forget(stream);
       throw err;
@@ -190,10 +196,10 @@ export class Bff<C = undefined> {
     return login;
   }
 
-  async #stream(request: Request, context: C, url: URL, stream: OpenStream): Promise<Response> {
+  async #stream(request: Request, context: C, search: string, stream: OpenStream): Promise<Response> {
     const { client, grant } = await this.#admit(request, context);
     this.#streams.name(stream, grant.key);
-    const query = parameters(url);
+    const query = parameters(search);
     return eventStream(client, selector(query, grant), stream, {
       cursor: request.headers.get("Last-Event-ID") || query.get("cursor") || "",
       start: start(query.get("start")),
@@ -239,6 +245,12 @@ function check({ scope, verbs: may }: Grant): void {
   if (unknown !== undefined) throw new Error(`${JSON.stringify(unknown)} is not a verb`);
 }
 
+/**
+ * Reports whether a segment of a path, still encoded, is "." or "..". Some servers and proxies
+ * resolve those and others don't, so no path has any.
+ */
+const dots = (segment: string) => /^(?:\.|%2e){1,2}$/i.test(segment);
+
 function json(body: string, status = 200, headers: Record<string, string> = {}): Response {
   // In seconds. Many readers wait longer, each a random time.
   const later: Record<string, string> = status === 429 || status === 503 ? { "Retry-After": "1" } : {};
@@ -257,7 +269,7 @@ function unescape(part: string): string {
  * Reads the parameters. One that can't be read is refused, and not left out or guessed: without
  * its selector a stream would cover more.
  */
-function parameters({ search }: URL): URLSearchParams {
+function parameters(search: string): URLSearchParams {
   const text = (part: string) => {
     try {
       return decodeURIComponent(part.replaceAll("+", " "));
@@ -290,14 +302,14 @@ function selector(query: URLSearchParams, grant: Grant): Selector {
   return parts.length === 1 ? parts[0]! : { anyOf: parts };
 }
 
-async function page(client: Client, thread: string, { signal }: Request, url: URL): Promise<Response> {
-  const query = parameters(url);
-  const number = (name: string) => {
+async function page(client: Client, thread: string, { signal }: Request, search: string): Promise<Response> {
+  const query = parameters(search);
+  const number = (name: string, most: number) => {
     const value = query.get(name) || "0";
-    if (!/^\d+$/.test(value)) throw invalid(`${name} is a whole number`);
+    if (!/^\d+$/.test(value) || Number(value) > most) throw invalid(`${name} is not a whole number from 0 to ${most}`);
     return Number(value);
   };
-  const { events, lastSeq } = await client.events(thread, { after: number("after"), limit: number("limit"), signal });
+  const { events, lastSeq } = await client.events(thread, { after: number("after", maxAfter), limit: number("limit", maxLimit), signal });
   return json(`{"events":[${events.map(eventJSON).join(",")}],"last_seq":${lastSeq}}`);
 }
 
@@ -331,8 +343,12 @@ async function cancelTurn(client: Client, turn: string, request: Request): Promi
   return json("{}");
 }
 
+/**
+ * Reads a field that is a string, or empty if it is missing. One that is null is refused: a submit
+ * whose key got lost on the way would be stored again with each repeat.
+ */
 function string(body: Record<string, unknown>, name: string): string {
-  const value = body[name] ?? "";
+  const { [name]: value = "" } = body;
   if (typeof value !== "string") throw invalid(`${name} is not a string`);
   return value;
 }
