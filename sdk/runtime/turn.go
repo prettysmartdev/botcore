@@ -358,10 +358,11 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 	if ferr := s.flush(t.hold.owned, true); ferr != nil {
 		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
 	}
-	if cerr := t.commit(s, wire.Result{Failed: true, Error: err.Error()}); cerr != nil {
+	message := wire.ErrorText(err.Error()) // as every rerun gets it
+	if cerr := t.commit(s, wire.Result{Failed: true, Error: message}); cerr != nil {
 		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
 	}
-	return &StepError{Key: s.key, Message: err.Error()}
+	return &StepError{Key: s.key, Message: message}
 }
 
 // commit stores a finished step. The events and refs of a failed one are left

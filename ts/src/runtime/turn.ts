@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, toError } from "../core/index.js";
+import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, toError } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
 import type { Begin, Conn, End, Held, Outcome, Result, TurnInfo } from "../wire/index.js";
@@ -11,8 +11,6 @@ import { StepRun } from "./step.js";
 
 // How many events history asks for at a time. 0 leaves it to botcore.
 const historyPage = 0;
-
-const quote = (s: string) => JSON.stringify(s);
 
 /** Implements Turn. Every call it makes carries the thread's lease. */
 export class TurnRun implements Turn {

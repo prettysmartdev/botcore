@@ -1,4 +1,4 @@
-import { BotcoreError, encodeJSON, hasCode } from "../core/index.js";
+import { BotcoreError, encodeJSON, hasCode, quote } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
 import type { NewEvent } from "../wire/index.js";
 import type { TurnRun } from "./turn.js";
@@ -67,7 +67,7 @@ export class StepRun implements Step {
       this.events.push({ type, id: options.id ?? "", data: encodeJSON(data) });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.#failure ??= new Error(`encoding event ${JSON.stringify(type)}: ${message}`, { cause: err });
+      this.#failure ??= new Error(`encoding event ${quote(type)}: ${message}`, { cause: err });
     }
   }
 
@@ -146,7 +146,7 @@ export class StepRun implements Step {
     } catch (err) {
       if (!hasCode(err, "invalid")) throw err;
       const message = (err as Error).message;
-      throw new BotcoreError("invalid", `encoding the result of step ${JSON.stringify(this.key)}: ${message}`, "", { cause: err });
+      throw new BotcoreError("invalid", `encoding the result of step ${quote(this.key)}: ${message}`, "", { cause: err });
     }
   }
 }

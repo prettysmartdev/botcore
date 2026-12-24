@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { BotcoreError, defaultLogger, errorText, hasCode, Log, toError } from "../core/index.js";
+import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, toError } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import { backoff, Bell, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
 import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
@@ -391,7 +391,7 @@ class Runner {
 
   async #open(h: Hold, turn: TurnRun, a: Assignment): Promise<Session> {
     const rt = this.#runtimes.get(a.thread.runtime);
-    if (!rt) throw new Error(`this runner has no runtime ${JSON.stringify(a.thread.runtime)}`);
+    if (!rt) throw new Error(`this runner has no runtime ${quote(a.thread.runtime)}`);
     await this.#awaitClosed(turn.signal, h.before, h.log);
 
     // The instance outlives the turn and, for its pause, the runner's own signal. But the
