@@ -103,7 +103,10 @@ Version upgrades/downgrades:
 
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
-- An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
+- An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. Nothing makes it safe to leave an old instance running:
+  - Safe on Postgres: an instance of version 5 or older can't break the feeds. The database refuses its events, so its runners get "unavailable" and try again, and no step is stored through it until it is replaced. SQLite has no such check.
+  - Not safe: an instance of version 7 or older that stores an answer, or the end or delete of a child, doesn't mark the parked turn that waits for it. The answer or the child's end is stored, but the turn can go on sleeping, and a second answer is refused because the question has one. Such a turn goes on if a child of its thread ends or is deleted later. Otherwise only a cancel ends it.
+  - Nothing is promised for the other versions either. No version is tested next to a newer schema.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 
 Backup and restore:
