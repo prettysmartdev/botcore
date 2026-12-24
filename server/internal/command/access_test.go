@@ -885,3 +885,91 @@ func TestStreamsPerToken(t *testing.T) {
 		}
 	}
 }
+
+// flaky is a store whose tokens can't be read while down is set.
+type flaky struct {
+	store.Store
+	down  atomic.Bool
+	looks atomic.Int64
+}
+
+func (s *flaky) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	s.looks.Add(1)
+	if s.down.Load() {
+		return nil, fmt.Errorf("%w: it is down", model.ErrUnavailable)
+	}
+	return s.Store.GoodTokens(ctx, ids)
+}
+
+// Nobody hears of a revocation while tokens can't be read, so the log says when
+// that starts and when it is over.
+func TestLogOfTokensThatCantBeChecked(t *testing.T) {
+	r := newAccessRig(t)
+	st, out := &flaky{Store: r.st}, &output{}
+	a := NewAccess(st, "", out.log())
+	a.ttl = 20 * time.Millisecond
+	_, token := r.create(NewToken{Kind: "admin"})
+	id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := id.Watch(t.Context())
+	defer cancel()
+	looks := func(n int64) {
+		t.Helper()
+		for from, began := st.looks.Load(), time.Now(); st.looks.Load() < from+n; time.Sleep(time.Millisecond) {
+			if time.Since(began) > 30*time.Second {
+				t.Fatal("nobody looks after the token")
+			}
+		}
+	}
+	for n := 1; n <= 2; n++ {
+		st.down.Store(true)
+		out.await(t, "can't be checked")
+		looks(5)
+		st.down.Store(false)
+		looks(5)
+		log := out.String()
+		if a, b := strings.Count(log, "can't be checked"), strings.Count(log, "are checked again"); a != n || b != n {
+			t.Fatalf("after %d outages, the log is\n%s", n, log)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the stream ended: %v", context.Cause(ctx))
+	}
+}
+
+// What looks after the streams ends with the instance, also if a stream of it
+// hangs on.
+func TestWatchEndsWithTheInstance(t *testing.T) {
+	r := newAccessRig(t)
+	st := &flaky{Store: r.st}
+	a := r.app.Access
+	a.st = st
+	_, token := r.create(NewToken{Kind: "admin"})
+	ctx, cancel := r.identify(token).Watch(t.Context())
+	defer cancel()
+	run, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.app.Run(run) }()
+	for began := time.Now(); st.looks.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Since(began) > 30*time.Second {
+			t.Fatal("nobody looks after the token")
+		}
+	}
+	stop()
+	<-done
+	// One look can be on its way. Then there are no more, however long it takes.
+	quiet := 0
+	for began, last := time.Now(), st.looks.Load(); quiet < 20; time.Sleep(a.ttl / 2) {
+		if now := st.looks.Load(); now != last {
+			last, quiet = now, 0
+		}
+		if quiet++; time.Since(began) > 30*time.Second {
+			t.Fatal("it goes on after the instance has ended")
+		}
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the stream was ended with %v", context.Cause(ctx))
+	}
+}

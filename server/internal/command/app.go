@@ -56,6 +56,7 @@ type App struct {
 	eng      *engine.Engine
 	bridges  *bridges
 	log      *slog.Logger
+	end      context.CancelFunc // of what goes on beside the calls
 	db       *database.Database // nil if the caller opened the store
 }
 
@@ -99,7 +100,9 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger}, nil
+	var end context.CancelFunc
+	access.life, end = context.WithCancel(context.Background())
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, end: end}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
@@ -150,13 +153,15 @@ func versionFix(e *schema.VersionError) string {
 // Close closes the database that OpenApp opened. No operation may be
 // running.
 func (a *App) Close() {
+	a.end()
 	if a.db != nil {
 		a.db.Close()
 	}
 }
 
-// Run works until ctx ends.
+// Run works until ctx ends. After that, nothing goes on in the background.
 func (a *App) Run(ctx context.Context) error {
+	defer a.end()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()

@@ -238,6 +238,8 @@ type Access struct {
 	bootstrap []byte
 	limits    config.Limits
 	log       *slog.Logger
+	// life is the instance's. No goroutine of Access outlasts it.
+	life context.Context
 
 	ttl    time.Duration
 	mu     sync.Mutex
@@ -263,7 +265,7 @@ type cached struct {
 // NewAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, ttl: tokenTTL, tokens: map[string]cached{},
+	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries()}
 	if bootstrap != "" {
@@ -433,7 +435,7 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	defer a.mu.Unlock()
 	if len(a.watched) == 0 {
 		var ctx context.Context
-		ctx, a.stop = context.WithCancel(context.Background())
+		ctx, a.stop = context.WithCancel(a.life)
 		a.added = make(chan struct{}, 1)
 		go a.lookAfter(ctx, a.added)
 	}
@@ -466,11 +468,13 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 
 // lookAfter reads all watched tokens at once: every TTL, and when a call is
 // added, because what let that one in can be as old as the TTL already. Without
-// an answer, nobody knows of a revocation. The calls go on, as they do while the
-// database is away.
+// an answer, nobody knows of a revocation. The calls go on for as long as that
+// lasts, because ending them would turn every outage of the database into one of
+// all runners. The log says so, once when it starts and once when it ends.
 func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 	t := time.NewTicker(a.ttl)
 	defer t.Stop()
+	var blind time.Time // since when there is no answer
 	for {
 		select {
 		case <-ctx.Done():
@@ -485,7 +489,15 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 		found, err := a.st.GoodTokens(look, ids)
 		cancel()
 		if err != nil {
+			if blind.IsZero() && ctx.Err() == nil {
+				blind = time.Now()
+				a.log.Warn("the tokens of open streams can't be checked: a revoked one goes on until they can", "tokens", len(ids), "err", err.Error())
+			}
 			continue
+		}
+		if !blind.IsZero() {
+			a.log.Info("the tokens of open streams are checked again", "after", time.Since(blind).Round(time.Millisecond))
+			blind = time.Time{}
 		}
 		good := map[string]bool{}
 		for _, id := range found {
