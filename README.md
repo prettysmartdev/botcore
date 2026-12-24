@@ -61,6 +61,85 @@ For Postgres, use a URL such as `postgres://localhost/botcore`.
 
 To upgrade, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. An upgrade without one is planned ([#17](https://github.com/prettysmartdev/botcore/issues/17)). [Operations](aspec/devops/operations.md) has the details.
 
+### A runner
+
+This is a whole runner, with an agent that repeats what it is told. It is [`example/cmd/minimal`](example/cmd/minimal/main.go):
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+func main() {
+	echo := runtime.Custom("echo", runtime.Capabilities{Replay: true}, func(ctx context.Context, t runtime.Turn) error {
+		_, err := t.Step(ctx, "reply", runtime.Pure, func(ctx context.Context, s *runtime.Step) (any, error) {
+			s.Text("You said: " + t.Input()[0].Text) // call your model here, and pass its text on as it comes
+			return nil, nil
+		})
+		return err
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runtime.Run(ctx, runtime.Config{
+		URL:      os.Getenv("BOTCORE_URL"),
+		Token:    os.Getenv("BOTCORE_TOKEN"),
+		Runtimes: []runtime.Runtime{echo},
+	}); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+And in TypeScript, [`ts/src/e2e/minimal.ts`](ts/src/e2e/minimal.ts):
+
+```ts
+import { custom, run } from "@botcore/sdk/runtime";
+
+const echo = custom("echo", { replay: true }, async (turn) => {
+  await turn.step("reply", "pure", (step) => {
+    step.text(`You said: ${turn.input[0]?.text}`); // call your model here, and pass its text on as it comes
+  });
+});
+
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort());
+await run({
+  url: process.env.BOTCORE_URL ?? "",
+  token: process.env.BOTCORE_TOKEN ?? "",
+  runtimes: [echo],
+  signal: stop.signal,
+});
+```
+
+With `bin/botcore serve` from above in one terminal, start one of the two in another:
+
+```sh
+export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=dev
+(cd example && go run ./cmd/minimal)   # or: node ts/dist/e2e/minimal.js
+```
+
+Then create a thread for it, submit a turn and read what it said. An app does that with the client of the SDK, but every call also works as plain JSON:
+
+```sh
+call() { curl -s -H 'Authorization: Bearer dev' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }
+call CreateThread '{"scope":["demo"],"runtime":"echo"}'                          # {"threadId":"…"}
+call Submit '{"threadId":"…","input":[{"role":"user","text":"hello"}]}'
+call ListEvents '{"threadId":"…"}'                                             # data is in base64
+```
+
+If the runner dies in the middle of a turn, another one takes the turn over once the lease has run out, 30 seconds by default, and every step that finished returns its stored result.
+
+### Embedding, transactions and more
+
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).
 
 A Go program that shares botcore's database can submit a turn in a transaction of its own, with [`server/submit`](server/submit/submit.go): the turn exists exactly if that commits, and the transaction holds up nothing that botcore does on Postgres. The other way, a step or a finished turn can `Send` a job for the app. It is stored in the outbox with the same commit, and sent until the app's queue accepts it. For that queue, an embedded botcore takes a bridge, which implements [`server/driver`](server/driver/driver.go) and passes the suite in [`server/driver/bridgetest`](server/driver/bridgetest).

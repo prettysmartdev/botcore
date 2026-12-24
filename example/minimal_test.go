@@ -1,0 +1,46 @@
+package example_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/sdk/client"
+)
+
+// The runner in the README is the program that this test compiles and runs.
+func TestReadmeRunner(t *testing.T) {
+	readme := must(os.ReadFile("../README.md"))(t)
+	source := must(os.ReadFile("cmd/minimal/main.go"))(t)
+	_, program, _ := strings.Cut(string(source), "\npackage main\n")
+	if !strings.Contains(string(readme), "```go\npackage main\n"+program+"```\n") {
+		t.Error("the README's Go runner is not example/cmd/minimal/main.go")
+	}
+
+	e := newEnv(t, envOptions{})
+	bin := filepath.Join(e.dir, "minimal")
+	if out, err := exec.Command("go", "build", "-o", bin, "./cmd/minimal").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	p := &proc{name: "minimal", path: bin, log: filepath.Join(e.dir, "minimal.log"), env: []string{"BOTCORE_URL=" + e.urls[0], "BOTCORE_TOKEN=" + token}}
+	p.run(t)
+	e.runners = append(e.runners, p)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	c := e.client(0)
+	th := must(c.Create(ctx, client.NewThread{Scope: []string{"demo"}, Runtime: "echo"}))(t)
+	sent := must(c.Submit(ctx, th, client.Input{Text: "hello"}))(t)
+	evs := must(waitEnd(ctx, c, th, sent.Turn, nil))(t)
+	if status, _, _ := turnEnd(evs, sent.Turn); status != "done" {
+		t.Errorf("the turn is %q", status)
+	}
+	texts := ofType(evs, "step.text")
+	if len(texts) != 1 || !strings.Contains(string(texts[0].Data), `"You said: hello"`) {
+		t.Errorf("the reply is %+v", texts)
+	}
+}
