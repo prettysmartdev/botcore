@@ -70,13 +70,16 @@ class Proxy {
     this.#server.closeAllConnections();
   }
 
-  async #at(when: string, method: string, key: string): Promise<void> {
+  /** Kills the runner if this is the point for it, and says whether it did. */
+  async #at(when: string, method: string, key: string): Promise<boolean> {
     const name = [when, method, key].filter(Boolean).join(" ");
     const n = (this.#seen.get(name) ?? 0) + 1;
     this.#seen.set(name, n);
     const point = `${name} #${n}`;
     this.points.push(point);
-    if (point === this.killAt) await world.kill(this.runner!, "SIGKILL");
+    if (point !== this.killAt) return false;
+    await world.kill(this.runner!, "SIGKILL");
+    return true;
   }
 
   async #pass(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -85,7 +88,9 @@ class Proxy {
     const body = Buffer.concat(parts);
     const method = req.url!.split("/").pop()!;
     const key = methods[method]?.(body);
-    if (key !== undefined) await this.#at("before", method, key);
+    // A runner that died before its call never made it. That its connection is closed may not be
+    // known here yet.
+    if (key !== undefined && (await this.#at("before", method, key))) return void res.destroy();
     if (res.destroyed) return;
     const on = http.request(world.url + req.url, { method: req.method, headers: req.headers });
     res.once("close", () => on.destroy());
