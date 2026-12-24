@@ -29,12 +29,13 @@ type Store struct {
 	// Live readers shouldn't wait behind everything that is being stored.
 	feeds func() (*pgxpool.Pool, error)
 	// txs has a place for each transaction of inTx: one less than the pool has
-	// connections. A transaction can wait for a lock, and one that belongs to an
-	// app can hold it for long. Heartbeats and lookups are single statements that
-	// don't wait for locks, and there is always a connection for them.
+	// connections. A transaction can wait for a lock. Heartbeats and lookups are
+	// single statements that don't, and there is always a connection for them.
 	txs chan struct{}
-	// submits lets one submit per tenant at a time wait for the database.
+	// submits lets one submit per tenant at a time wait for the tenant's locks.
 	submits queues
+	// near remembers the tenants that are near their limit.
+	near hints
 	// submitWait is how long a submit waits for others.
 	submitWait time.Duration
 }
@@ -93,16 +94,16 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. It
-// locks the thread, as makeThreadReady does.
-func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Message, key string) (model.Turn, error) {
+// queueTurn stores a queued turn, makes its thread ready and wakes it. An
+// empty id is a new one. It locks the thread, as makeThreadReady does.
+func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
 	var n int64
 	var tenant string
 	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := insertTurn(ctx, t, thread, tenant, n, input, key)
+	turn, err := insertTurn(ctx, t, thread, tenant, id, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -263,14 +264,15 @@ const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
-// insertTurn stores a queued turn. The caller has the thread's row locked
-// and has taken n from its next_turn.
-func insertTurn(ctx context.Context, t *txn, thread, tenant string, n int64, input []model.Message, key string) (model.Turn, error) {
+// insertTurn stores a queued turn. An empty id is a new one. The caller has the
+// thread's row locked and has taken n from its next_turn.
+func insertTurn(ctx context.Context, t *txn, thread, tenant, id string, n int64, input []model.Message, key string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, tenant, n, key, input)
-		VALUES ($1, $2, $3, $4, $5) RETURNING `+turnCols, thread, tenant, n, nullable(key), input))
+	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input)
+		VALUES (coalesce($6::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5) RETURNING `+turnCols,
+		thread, tenant, n, nullable(key), input, nullable(id)))
 }
 
 // checkRefs refuses values over the limit.

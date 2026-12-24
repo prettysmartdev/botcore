@@ -402,14 +402,14 @@ func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
 	rows, err := f.Query(ctx, `WITH taken AS (
 			UPDATE signals SET used_at = clock_timestamp()
 			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
-			RETURNING id, key, payload, cancelled
-		) SELECT key, payload, cancelled FROM taken ORDER BY id`, turn)
+			RETURNING id, key, payload, cancelled, submit_id
+		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (steer, error) {
 		var s steer
-		err := row.Scan(&s.key, &s.input, &s.cancelled)
+		err := row.Scan(&s.key, &s.input, &s.cancelled, &s.id)
 		return s, err
 	})
 }
@@ -418,6 +418,7 @@ type steer struct {
 	key       string
 	input     []model.Message
 	cancelled bool
+	id        string // of the turn that it becomes, if its submit has named one
 }
 
 // TakeSteer implements store.Fenced.
@@ -437,7 +438,7 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		return err
 	}
 	for _, s := range left {
-		t, err := f.queueTurn(ctx, f.thread.ID, s.input, s.key)
+		t, err := f.queueTurn(ctx, f.thread.ID, s.id, s.input, s.key)
 		if err != nil {
 			return err
 		}

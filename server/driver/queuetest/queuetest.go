@@ -321,9 +321,8 @@ func testRedelivery(t *suite) {
 	t.eventually("the turn has ended", func() bool { return t.ended() == 1 })
 }
 
-// Nobody wakes the queue for a submit in a caller's transaction, unless the
-// queue shares it. The turn runs all the same, and one that was rolled back
-// doesn't.
+// A submit in a caller's transaction gets to the queue when botcore moves it
+// there. One that was rolled back doesn't.
 func testSubmitIn(t *suite) {
 	t.start(t.db.Store, 2, func(ctx context.Context, w driver.Wake) error {
 		return t.work(ctx, t.db.Store, "me", w.Thread, func() {})
@@ -340,6 +339,9 @@ func testSubmitIn(t *suite) {
 		if !errors.Is(err, end) {
 			t.Fatal(err)
 		}
+	}
+	if _, err := t.db.Store.MoveInbox(t.ctx, thread, 10); err != nil {
+		t.Fatal(err)
 	}
 	t.eventually("the committed turn has ended", func() bool { return t.ended() == 1 })
 	var turns int

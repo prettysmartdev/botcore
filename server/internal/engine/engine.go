@@ -21,6 +21,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
+	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -66,6 +67,7 @@ type Engine struct {
 	bus   bus.Bus
 	q     driver.Queue
 	out   *outbox.Outbox
+	in    *inbox.Inbox
 	o     Options
 	log   *slog.Logger
 	owner string // this instance, as the owner of threads it settles itself
@@ -120,17 +122,19 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Logger: o.Logger})
 	st.SetQueue(e.q)
 	return e, nil
 }
 
-// Run looks at ready threads, delivers deletions and the outbox, and serves
-// live readers until ctx ends.
+// Run looks at ready threads, moves the inbox to the queue, delivers deletions
+// and the outbox, and serves live readers until ctx ends.
 func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.deliver(ctx) })
 	wg.Go(func() { e.out.Run(ctx) })
+	wg.Go(func() { e.in.Run(ctx) })
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	defer wg.Wait()
@@ -150,6 +154,9 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 // JobsStored says that jobs were committed to the outbox, so that they are
 // sent now.
 func (e *Engine) JobsStored(jobs []model.OutboxJob) { e.out.Stored(jobs) }
+
+// ExpectSubmit says that a transaction with a submit is about to be committed.
+func (e *Engine) ExpectSubmit() { e.in.Expect() }
 
 // Delete removes a thread, or with tree, the thread and all below it, and
 // tells the runtimes.
@@ -352,14 +359,12 @@ func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread strin
 // one that is connected elsewhere, the bus tells the other instances. If that
 // gets lost, it hears of it with its next heartbeat.
 func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
+	// With an error, there can be turns that were cancelled all the same.
 	running, err := e.st.Cancel(ctx, target)
-	if err != nil {
-		return err
-	}
 	for _, r := range running {
 		if !e.tellCancelled(ctx, r) {
 			e.bus.Publish(bus.Message{Cancel: &bus.Cancel{Runner: r.Owner, Thread: r.Thread, Turn: r.Turn}})
 		}
 	}
-	return nil
+	return err
 }

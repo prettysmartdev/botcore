@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -62,113 +61,6 @@ func (t *txn) checkThread(ctx context.Context, id string) error {
 	return err
 }
 
-// Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
-	var out store.Submitted
-	err := s.inTx(ctx, func(t *txn) (err error) {
-		out, err = t.submit(ctx, thread, in)
-		return err
-	})
-	if err != nil {
-		return store.Submitted{}, err
-	}
-	return out, nil
-}
-
-// SubmitIn implements store.Store.
-func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
-	outer, ok := tx.Driver().(*sql.Tx)
-	if !ok {
-		return store.Submitted{}, fmt.Errorf("%w: the transaction is a %T, and on SQLite it must be a *sql.Tx", model.ErrInvalid, tx.Driver())
-	}
-	var out store.Submitted
-	err := s.savepoint(ctx, outer, func(t *txn) (err error) {
-		// The caller's transaction may not have the write lock yet. This takes
-		// it, before a read could fix what the transaction sees.
-		if _, err := t.exec(ctx, `UPDATE threads SET id = id WHERE id = $1`, ident(thread)); err != nil {
-			return err
-		}
-		out, err = t.submit(ctx, thread, in)
-		return err
-	})
-	if err != nil {
-		return store.Submitted{}, dbErr(ctx, err)
-	}
-	return out, nil
-}
-
-func (t *txn) submit(ctx context.Context, thread string, in store.Submission) (out store.Submitted, err error) {
-	place, err := t.locate(ctx, thread, "")
-	if err != nil {
-		return out, err
-	}
-	if in.Within != nil && !in.Within.Contains(place.Scope) {
-		return out, notFound("thread", thread)
-	}
-	if in.Key != "" {
-		first, seen, err := t.submitted(ctx, thread, in.Key)
-		if err != nil || seen {
-			return first, err
-		}
-	}
-	if in.MaxQueued > 0 {
-		var open int
-		if err := t.get(ctx, []any{&open}, `SELECT
-			(SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn+`) +
-			(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`,
-			thread); err != nil {
-			return out, err
-		}
-		if open >= in.MaxQueued {
-			return out, fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
-				model.ErrBusy, thread, open, in.MaxQueued)
-		}
-	}
-	if in.Steer {
-		out.Turn, err = t.getTurn(ctx, `SELECT `+turnCols+` FROM turns
-			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread)
-		if err == nil {
-			out.Created, out.Steered = true, true
-			_, err = t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-				VALUES ($1, $2, 'steer', $3, $4, :now)`, thread, out.Turn.ID, key(in.Key), list(in.Input))
-			return out, err
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return out, err
-		}
-	}
-	if in.MaxTenant > 0 {
-		var full bool
-		if err := t.get(ctx, []any{&full}, `SELECT count(*) >= $2 FROM
-			(SELECT 1 FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2)`, place.Scope.Tenant(), in.MaxTenant); err != nil {
-			return out, err
-		}
-		if full {
-			return out, fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d",
-				model.ErrBusy, in.MaxTenant)
-		}
-	}
-	out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
-	out.Created = true
-	return out, err
-}
-
-// submitted finds what an earlier submit with the key stored. A steer
-// signal that became a turn is found as that turn.
-func (t *txn) submitted(ctx context.Context, thread, submitKey string) (store.Submitted, bool, error) {
-	turn, err := t.getTurn(ctx, `SELECT `+turnCols+` FROM turns
-		WHERE thread_id = $1 AND key = $2`, thread, submitKey)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return store.Submitted{Turn: turn}, err == nil, err
-	}
-	turn, err = t.getTurn(ctx, `SELECT `+turnCols+` FROM turns
-		WHERE id = (SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2)`, thread, submitKey)
-	if errors.Is(err, sql.ErrNoRows) {
-		return store.Submitted{}, false, nil
-	}
-	return store.Submitted{Turn: turn, Steered: true}, err == nil, err
-}
-
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (bool, error) {
 	if len(answer) == 0 {
@@ -218,13 +110,14 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	err := s.inTx(ctx, func(t *txn) error {
 		var threads []string
 		var err error
+		turn := ""
 		switch {
 		case target.Tree != "":
 			threads, err = t.subtree(ctx, target.Tree)
 		case target.Thread != "":
 			threads, err = []string{target.Thread}, t.checkThread(ctx, target.Thread)
 		default:
-			threads, err = t.texts(ctx, `SELECT thread_id FROM turns WHERE id = $1`, ident(target.Turn))
+			threads, err = t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ident(target.Turn))
 			if err == nil && len(threads) == 0 {
 				err = notFound("turn", target.Turn)
 			}
@@ -232,7 +125,23 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 		if err != nil {
 			return err
 		}
-		if running, err = t.markCancelled(ctx, threads, target.Turn); err != nil || target.Tree == "" {
+		// What an app has submitted before this is cancelled too, so it has to be
+		// in the queue.
+		for _, id := range threads {
+			if _, err := t.moveInbox(ctx, id, -1); err != nil {
+				return err
+			}
+		}
+		if target.Turn != "" {
+			// The turn that has the input: itself, or if it was a repeat or went to
+			// a running turn as steer, that one.
+			if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
+				(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)`,
+				ident(target.Turn)); err != nil {
+				return err
+			}
+		}
+		if running, err = t.markCancelled(ctx, threads, turn); err != nil || target.Tree == "" {
 			return err
 		}
 		return t.orphan(ctx, slices.DeleteFunc(threads, func(id string) bool { return id == target.Tree }))
@@ -242,6 +151,11 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	}
 	return running, nil
 }
+
+// threadOfTurn is the thread of the turn $1. The turn can be one that is still
+// in the inbox, or one whose input went to another turn.
+const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
+	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
 
 // markCancelled asks for the cancel of every open turn of the threads, or
 // of just the one turn if it is set. A turn that was marked before gets no
@@ -337,6 +251,9 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 			return err
 		}
 	}
+	if _, err := t.exec(ctx, `DELETE FROM inbox WHERE thread_id IN (SELECT value FROM json_each($1)) AND decided_at IS NOT NULL`, ids); err != nil {
+		return err
+	}
 	// One statement, so parents and children go together.
 	if _, err := t.exec(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
 		return err
@@ -405,7 +322,7 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 	what, id, query := "thread", thread, `SELECT scope, runtime FROM threads WHERE id = $1`
 	if thread == "" && turn != "" {
 		what, id, query = "turn", turn, `SELECT scope, runtime FROM threads
-			WHERE id = (SELECT thread_id FROM turns WHERE id = $1)`
+			WHERE id = `+threadOfTurn
 	}
 	var scope string
 	var p store.Place

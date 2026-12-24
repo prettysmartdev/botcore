@@ -60,7 +60,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err != nil {
 		return model.Thread{}, err
 	}
-	if _, err := insertTurn(ctx, f.txn, child.ID, child.Scope.Tenant(), 1, c.Input, ""); err != nil {
+	if _, err := insertTurn(ctx, f.txn, child.ID, child.Scope.Tenant(), "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
 	if err := saveRefs(ctx, f.txn, child.ID, c.Refs); err != nil {
@@ -203,7 +203,7 @@ func reportChild(ctx context.Context, t *txn, parent string, r model.ChildResult
 	if err != nil {
 		return err
 	}
-	_, err = t.queueTurn(ctx, parent, []model.Message{{Role: model.RoleChild, Text: string(text)}}, key)
+	_, err = t.queueTurn(ctx, parent, "", []model.Message{{Role: model.RoleChild, Text: string(text)}}, key)
 	return err
 }
 

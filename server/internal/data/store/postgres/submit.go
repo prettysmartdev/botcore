@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -18,56 +20,325 @@ import (
 // has no connection.
 const lockWait = 100 * time.Millisecond
 
-// Submit implements store.Store. An app's transaction can hold a tenant's
-// submits up for as long as it likes. So they mustn't sit on connections
-// meanwhile: here they wait in line, and only the first of each tenant asks the
-// database, for a moment at a time.
+// Submit implements store.Store.
 func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
 	place, err := locate(ctx, s.pool, thread, "")
 	if err != nil {
 		return store.Submitted{}, dbErr(ctx, err)
 	}
+	if in.Within != nil && !in.Within.Contains(place.Scope) {
+		return store.Submitted{}, notFound("thread", thread)
+	}
+	if err := s.drain(ctx, []string{thread}); err != nil {
+		return store.Submitted{}, err
+	}
+	var out store.Submitted
+	err = s.submitting(ctx, place.Scope.Tenant(), in.MaxTenant, func(t *txn, r room) (err error) {
+		out, err = submit(ctx, t, r, thread, "", in)
+		return err
+	})
+	if err != nil {
+		return store.Submitted{}, err
+	}
+	return out, nil
+}
+
+// submit stores the input. An id is the one that its turn gets, and empty means
+// a new one. If it is model.ErrBusy, the transaction has changed nothing.
+func submit(ctx context.Context, t *txn, r room, thread, id string, in store.Submission) (out store.Submitted, err error) {
+	if _, err := lockThread(ctx, t, thread); err != nil {
+		return out, err
+	}
+	if in.Key != "" {
+		first, seen, err := submitted(ctx, t, thread, in.Key)
+		if err != nil || seen {
+			return first, err
+		}
+	}
+	if in.MaxQueued > 0 {
+		var open int
+		if err := t.QueryRow(ctx, `SELECT `+openOnThread, thread).Scan(&open); err != nil {
+			return out, err
+		}
+		if open >= in.MaxQueued {
+			return out, threadFull(thread, open, in.MaxQueued)
+		}
+	}
+	if in.Steer {
+		out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
+		if err == nil {
+			out.Created, out.Steered = true, true
+			_, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id)
+				VALUES ($1, $2, 'steer', $3, $4, $5)`, thread, out.Turn.ID, in.Key, in.Input, nullable(id))
+			return out, err
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return out, err
+		}
+	}
+	if err := r.check(ctx, t); err != nil {
+		return store.Submitted{}, err
+	}
+	out.Turn, err = t.queueTurn(ctx, thread, id, in.Input, in.Key)
+	out.Created = true
+	return out, err
+}
+
+// openOnThread counts the input of the thread $1 that is not done with, what is
+// in the inbox included.
+const openOnThread = `(SELECT count(*) FROM turns WHERE thread_id = $1 AND ` + openTurn + `) +
+	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL) +
+	(SELECT count(*) FROM inbox WHERE thread_id = $1 AND ` + waits + `)`
+
+// tenantHas is true if the tenant $1 has at least $2 turns that have not ended
+// or that are in the inbox. A row goes from there to the turns in one commit,
+// and this looks at both in one statement, so it counts each once.
+const tenantHas = `(SELECT count(*) >= $2 FROM (
+	(SELECT FROM turns WHERE tenant = $1 AND ` + openTurn + ` LIMIT $2)
+	UNION ALL (SELECT FROM inbox WHERE tenant = $1 AND ` + waits + ` LIMIT $2)) open)`
+
+func threadFull(thread string, open, most int) error {
+	return fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
+		model.ErrBusy, thread, open, most)
+}
+
+func tenantFull(most int) error {
+	return fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d", model.ErrBusy, most)
+}
+
+// submitted finds what an earlier submit with the key stored. A steer
+// signal that became a turn is found as that turn.
+func submitted(ctx context.Context, q querier, thread, key string) (store.Submitted, bool, error) {
+	turn, err := scanTurn(q.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE thread_id = $1 AND key = $2`, thread, key))
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return store.Submitted{Turn: turn}, err == nil, err
+	}
+	turn, err = scanTurn(q.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE id = (SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2)`, thread, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Submitted{}, false, nil
+	}
+	return store.Submitted{Turn: turn, Steered: true}, err == nil, err
+}
+
+// The limit on a tenant's turns holds however many submits run at once, and
+// they don't wait for each other while the tenant is far from it.
+//
+// Each tenant has a lock and some slots, which are advisory locks that end with
+// the transaction. A submit shares the lock, takes a slot, and counts the
+// tenant's turns. If there are fewer than the limit less the number of slots, it
+// stores its turn. So the last submit that gets in this way counted at most
+// limit - slots - 1 turns, and besides those there are at most the ones of the
+// submits that had a slot then, its own included. That is below the limit.
+//
+// Nearer to the limit, a submit takes the lock alone. That waits for the submits
+// that share it, and keeps others out until it commits. So it counts every turn
+// that was let in, and stores its own if that leaves the limit intact.
+//
+// Every submit counts in a transaction of botcore's own, which is read
+// committed. The count is a statement after the one that takes the locks, so it
+// sees what their last holders committed. Those who end turns, and botcore where
+// it stores turns itself, take no lock. So the count can be too high by turns
+// that have just ended, and too low by turns that botcore has just stored, such
+// as those of children.
+//
+// Submits in apps' transactions take no lock either, because it would be held
+// until the app commits. They count, and are counted once they are committed. So
+// they can take the tenant past its limit. Then every submit here finds it full,
+// after having the lock alone, until enough turns have ended.
+
+// maxSlots is how many submits for one tenant can run at once, and how near to
+// the limit they start to go one at a time.
+const maxSlots = 32
+
+// slots is the number of slots under a limit. A low limit has none: there all
+// submits go one at a time.
+func slots(most int) int { return min(maxSlots, most/10) }
+
+type hold int
+
+const (
+	free   hold = iota // no limit, no lock
+	try                // share the lock and take a slot, if that is possible at once
+	shared             // the same, and wait for it
+	alone              // have the lock alone
+)
+
+var (
+	errCrowded = errors.New("others have the tenant's lock or all of its slots")
+	errNear    = errors.New("the tenant is near its limit")
+)
+
+// room is what a submit may add for its tenant.
+type room struct {
+	tenant string
+	most   int
+	hold   hold
+}
+
+// lock takes the locks. Nobody who has a thread locked waits for them.
+func (r room) lock(ctx context.Context, t *txn) error {
+	// The first number of a lock names the installation and the tenant, and what
+	// is added to it the slot. Were two tenants to have the same, they would only
+	// wait for each other.
+	const base = `hashtextextended('botcore submits ' || current_schema() || ' ' || $1, 0)`
+	const slot = `hashtextextended('botcore submits ' || current_schema() || ' ' || $1, 1 + i)`
+	n := slots(r.most)
+	switch r.hold {
+	case try:
+		var got bool
+		if err := t.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(`+base+`)`, r.tenant).Scan(&got); err != nil {
+			return err
+		}
+		if got {
+			// From a random one on, up to the first that is free.
+			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM (SELECT (n + $2::bigint) % $3::bigint AS i
+				FROM generate_series(0, $3::bigint - 1) n) s WHERE pg_try_advisory_xact_lock(`+slot+`))`,
+				r.tenant, rand.IntN(n), n).Scan(&got); err != nil {
+				return err
+			}
+		}
+		if !got {
+			return errCrowded
+		}
+	case shared:
+		if _, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(`+base+`)`, r.tenant); err != nil {
+			return err
+		}
+		_, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock(`+slot+`) FROM (SELECT $2::bigint AS i) s`, r.tenant, rand.IntN(n))
+		return err
+	case alone:
+		_, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock(`+base+`)`, r.tenant)
+		return err
+	}
+	return nil
+}
+
+// check refuses one more turn. It is model.ErrBusy at the limit, and errNear if
+// that needs the lock alone.
+func (r room) check(ctx context.Context, t *txn) error {
+	if r.hold == free {
+		return nil
+	}
+	most := r.most
+	if r.hold != alone {
+		most -= slots(r.most)
+	}
+	var full bool
+	if err := t.QueryRow(ctx, `SELECT `+tenantHas, r.tenant, most).Scan(&full); err != nil {
+		return err
+	}
+	if full && r.hold != alone {
+		return errNear
+	}
+	if full {
+		return tenantFull(r.most)
+	}
+	return nil
+}
+
+// submitting runs fn in a transaction that may store one turn for the tenant,
+// if room.check lets it. fn can run several times.
+//
+// Submits that wait mustn't sit on the pool's connections. Those that have to
+// wait for a tenant's locks do that in line, and only the first of each tenant
+// asks the database. And nobody waits there for longer than a moment at a time.
+func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func(*txn, room) error) error {
 	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
 	defer cancel()
-	tooLong := func() error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: another transaction that submits for the tenant or to the thread is taking too long", model.ErrUnavailable)
+	r := room{tenant: tenant, most: most, hold: try}
+	if most <= 0 {
+		r.hold = free
+	} else if slots(most) == 0 {
+		r.hold = alone
+	} else if s.near.has(tenant) {
+		r.hold = alone // the quick way would most likely be in vain
 	}
-	if in.MaxTenant > 0 {
-		leave, ok := s.submits.enter(waiting, place.Scope.Tenant())
-		if !ok {
-			return store.Submitted{}, tooLong()
+	inLine := false
+	for pause := lockWait / 10; ; {
+		if r.hold > try && !inLine {
+			leave, ok := s.submits.enter(waiting, tenant)
+			if !ok {
+				return tooLong(ctx)
+			}
+			defer leave()
+			inLine = true
 		}
-		defer leave()
-	}
-	for pause := lockWait / 10; ; pause = min(2*pause, 5*lockWait) {
-		var out store.Submitted
-		err := s.inTx(ctx, func(t *txn) (err error) {
+		err := s.inTx(ctx, func(t *txn) error {
 			if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, lockWait.Milliseconds())); err != nil {
 				return err
 			}
-			out, err = submit(ctx, t, place, thread, in)
-			return err
+			if err := r.lock(ctx, t); err != nil {
+				return err
+			}
+			return fn(t, r)
 		})
-		if err == nil {
-			return out, nil
-		}
-		if !isLockTimeout(err) {
-			return store.Submitted{}, err
+		switch {
+		case errors.Is(err, errCrowded):
+			r.hold = shared
+			continue
+		case errors.Is(err, errNear):
+			s.near.add(tenant)
+			r.hold = alone
+			continue
+		case !isLockTimeout(err):
+			return err
 		}
 		select {
 		case <-waiting.Done():
-			return store.Submitted{}, tooLong()
+			return tooLong(ctx)
 		case <-time.After(pause/2 + rand.N(pause)):
 		}
+		pause = min(2*pause, 5*lockWait)
 	}
+}
+
+func tooLong(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: another transaction on the thread, or one that submits for the tenant, is taking too long", model.ErrUnavailable)
 }
 
 func isLockTimeout(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "55P03"
+}
+
+// hintFor is how long submits skip the quick way after it was in vain. Then one
+// tries it again.
+const hintFor = time.Second
+
+// hints are names that each hold for a while. The zero value is ready.
+type hints struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (h *hints) add(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if h.until == nil {
+		h.until = map[string]time.Time{}
+	}
+	if len(h.until) >= 1000 {
+		maps.DeleteFunc(h.until, func(_ string, end time.Time) bool { return now.After(end) })
+	}
+	h.until[name] = now.Add(hintFor)
+}
+
+func (h *hints) has(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	end, ok := h.until[name]
+	if ok && time.Now().After(end) {
+		delete(h.until, name)
+		return false
+	}
+	return ok
 }
 
 // queues are waiting lines by name. The zero value is ready.

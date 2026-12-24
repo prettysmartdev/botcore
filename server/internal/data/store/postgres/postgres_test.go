@@ -238,7 +238,7 @@ func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
 	}
 }
 
-// An app that keeps its transaction open after a submit holds up its tenant's
+// A transaction that keeps the tenant's lock and a thread's holds up the tenant's
 // other submits, and work on that thread. Whatever waits there, heartbeats and
 // lookups go on, and so does the work of other tenants' threads.
 func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
@@ -277,7 +277,11 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 		held, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
 			done <- db.InTx(ctx, func(tx driver.Tx) error {
-				_, err := s.SubmitIn(ctx, tx, busy, limited)
+				err := dbtest.ExecTx(ctx, tx, `SELECT pg_advisory_xact_lock(
+					hashtextextended('botcore submits ' || current_schema() || ' acme', 0))`)
+				if err == nil {
+					err = dbtest.ExecTx(ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, busy)
+				}
 				close(held)
 				select {
 				case <-end:

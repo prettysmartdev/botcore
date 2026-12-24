@@ -26,7 +26,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOTCORE_MAX_QUEUED` | 100 | How many unfinished turns one thread may have before a submit is refused as busy |
-| `BOTCORE_MAX_TENANT_TURNS` | 10000 | How many unfinished turns one tenant may have, queued, running and parked, over all its threads, before a submit is refused as busy |
+| `BOTCORE_MAX_TENANT_TURNS` | 10000 | How many unfinished turns one tenant may have, queued, running and parked, over all its threads, before a submit is refused as busy. All instances, and programs that use `server/submit`, need the same value |
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
@@ -88,7 +88,7 @@ Long transactions on Postgres:
 - Transactions of other programs and other databases don't hold live events back, however long they are, prepared ones included.
 - While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
   - Its instance vanished or hangs in the middle of it. Set `idle_in_transaction_session_timeout` for botcore's role, for example to `10s`, so that the server ends it.
-  - It waits for a row that somebody else has locked: an app that submits in its own transaction locks the thread until that ends. Keep those short, and limit them with `transaction_timeout` (from Postgres 17 on) or `statement_timeout` for the app's role. The same goes for whatever else locks botcore's tables, such as an index build.
+  - It waits for a row that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. An app that submits in its own transaction locks none of them.
 - Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 
 ```sql

@@ -28,40 +28,60 @@ type Joined struct {
 
 // Submit is store.Store's SubmitIn. If the tables are not at schema.Version,
 // it is a schema.VersionError.
-func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
+func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (out store.Submitted, err error) {
+	err = j.with(ctx, tx, func(s store.Store) (err error) {
+		out, err = s.SubmitIn(ctx, tx, thread, in)
+		return err
+	})
+	return out, err
+}
+
+// FindTurn is store.Store's FindTurn, with the same check.
+func (j *Joined) FindTurn(ctx context.Context, tx driver.Tx, id string) (out store.Found, err error) {
+	err = j.with(ctx, tx, func(s store.Store) (err error) {
+		out, err = s.FindTurn(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// with calls fn with a store for the transaction's database, which has nothing
+// but the transaction to work with.
+func (j *Joined) with(ctx context.Context, tx driver.Tx, fn func(store.Store) error) error {
 	switch t := tx.Driver().(type) {
 	case pgx.Tx:
+		check := func() error { return schema.CheckPostgres(ctx, t) }
 		if j.Schema == "" {
-			return j.submit(ctx, new(postgres.Store), tx, thread, in, func() error { return schema.CheckPostgres(ctx, t) })
+			return j.checkedBy(check, new(postgres.Store), fn)
 		}
 		var before string
 		if err := t.QueryRow(ctx, `SELECT current_setting('search_path')`).Scan(&before); err != nil {
-			return store.Submitted{}, err
+			return err
 		}
 		const set = `SELECT set_config('search_path', $1, true)`
 		if _, err := t.Exec(ctx, set, pgx.Identifier{j.Schema}.Sanitize()); err != nil {
-			return store.Submitted{}, err
+			return err
 		}
-		out, err := j.submit(ctx, new(postgres.Store), tx, thread, in, func() error { return schema.CheckPostgres(ctx, t) })
+		err := j.checkedBy(check, new(postgres.Store), fn)
 		if _, e := t.Exec(ctx, set, before); err == nil {
 			err = e
 		}
-		return out, err
+		return err
 	case *sql.Tx:
 		if j.Schema != "" {
-			return store.Submitted{}, fmt.Errorf("%w: SQLite has no schema %q to look in", model.ErrInvalid, j.Schema)
+			return fmt.Errorf("%w: SQLite has no schema %q to look in", model.ErrInvalid, j.Schema)
 		}
-		return j.submit(ctx, new(sqlite.Store), tx, thread, in, func() error { return schema.CheckSQLite(ctx, t) })
+		return j.checkedBy(func() error { return schema.CheckSQLite(ctx, t) }, new(sqlite.Store), fn)
 	}
-	return store.Submitted{}, fmt.Errorf("%w: the transaction is a %T; want a pgx.Tx or a *sql.Tx", model.ErrInvalid, tx.Driver())
+	return fmt.Errorf("%w: the transaction is a %T; want a pgx.Tx or a *sql.Tx", model.ErrInvalid, tx.Driver())
 }
 
-func (j *Joined) submit(ctx context.Context, s store.Store, tx driver.Tx, thread string, in store.Submission, check func() error) (store.Submitted, error) {
+func (j *Joined) checkedBy(check func() error, s store.Store, fn func(store.Store) error) error {
 	if !j.checked.Load() {
 		if err := check(); err != nil {
-			return store.Submitted{}, err
+			return err
 		}
 		j.checked.Store(true)
 	}
-	return s.SubmitIn(ctx, tx, thread, in)
+	return fn(s)
 }
