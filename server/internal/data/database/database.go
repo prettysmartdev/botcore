@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -54,10 +56,19 @@ type Database struct {
 // Close ends the connections. No call to the store may be running.
 func (d *Database) Close() { d.close() }
 
+// Options adjust how a database is used. The zero value has the defaults.
+type Options struct {
+	// IdleTimeout is how long a transaction may sit idle before Postgres ends it,
+	// and LockTimeout how long one may wait for a lock. SQLite has neither: there
+	// only one transaction runs at a time, and one that is idle belongs to a
+	// process on the same host.
+	IdleTimeout, LockTimeout time.Duration
+}
+
 // Open connects to the database. One that is not at schema.Version is a
 // schema.VersionError, one that can't be reached is ErrUnreachable, and a URL
 // that can't work is config.ErrInvalid.
-func Open(ctx context.Context, url string) (*Database, error) {
+func Open(ctx context.Context, url string, o Options) (*Database, error) {
 	path, isFile, err := sqliteFile(url)
 	if err != nil {
 		return nil, err
@@ -85,6 +96,7 @@ func Open(ctx context.Context, url string) (*Database, error) {
 		return nil, marked(postgres.IsOutage(ctx, err), err)
 	}
 	s := postgres.New(pool)
+	s.SetTimeouts(o.IdleTimeout, o.LockTimeout)
 	return &Database{Store: s, close: func() { s.Close(); pool.Close() }}, nil
 }
 
@@ -140,6 +152,14 @@ func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
 	if !strings.Contains(url, "pool_max_conns") {
 		cfg.MaxConns++ // the store keeps one free of transactions
 	}
+	if !strings.Contains(url, "connect_timeout") && os.Getenv("PGCONNECT_TIMEOUT") == "" {
+		cfg.ConnConfig.ConnectTimeout = connectTimeout
+	}
+	// A connection to a host that vanished must be noticed before the next call
+	// that gets it from the pool has waited for long. The driver's own dialer
+	// asks every five minutes.
+	cfg.ConnConfig.DialFunc = (&net.Dialer{Timeout: cfg.ConnConfig.ConnectTimeout,
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}}).DialContext
 	pool, err := pgxpool.NewWithConfig(caller, cfg)
 	if err != nil {
 		return nil, config.Invalid(fmt.Errorf("the database URL is not usable: %w", err))

@@ -23,7 +23,8 @@ func defaults() config.Config {
 	return config.Config{Listen: "127.0.0.1:8080", LeaseTTL: 30 * time.Second, SweepInterval: time.Second,
 		Workers: 8, MaxAttempts: 5, MaxQueued: 100, MaxTenantTurns: 10000, Tree: model.DefaultTreeLimits,
 		AskHoldLimit: 15 * time.Minute, DeletionRedelivery: time.Minute, OutboxRedelivery: time.Minute, PollInterval: time.Second,
-		Limits: config.Limits{}.OrDefault()}
+		Limits:        config.Limits{}.OrDefault(),
+		DBIdleTimeout: 10 * time.Second, DBLockTimeout: 10 * time.Second}
 }
 
 func TestDefaults(t *testing.T) {
@@ -47,7 +48,8 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		"BOTCORE_TLS_CERT", "c.pem", "BOTCORE_TLS_KEY", "k.pem",
 		"BOTCORE_MAX_REQUEST_BYTES", "12", "BOTCORE_MAX_INPUT_BYTES", "13", "BOTCORE_MAX_RESULT_BYTES", "14", "BOTCORE_MAX_EVENT_BYTES", "15",
 		"BOTCORE_MAX_OUTBOX_BYTES", "16", "BOTCORE_MAX_TEXT_BYTES", "17", "BOTCORE_MAX_STREAMS", "18",
-		"BOTCORE_CATCH_UPS", "19", "BOTCORE_TENANT_CATCH_UPS", "20"))
+		"BOTCORE_CATCH_UPS", "19", "BOTCORE_TENANT_CATCH_UPS", "20",
+		"BOTCORE_DB_IDLE_TIMEOUT", "12s", "BOTCORE_DB_LOCK_TIMEOUT", "13s"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,8 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second,
 		TLSCert: "c.pem", TLSKey: "k.pem", CatchUps: 19, TenantCatchUps: 20,
-		Limits: config.Limits{Request: 12, Input: 13, Result: 14, Event: 15, Outbox: 16, Text: 17, Streams: 18}.OrDefault()}
+		Limits:        config.Limits{Request: 12, Input: 13, Result: 14, Event: 15, Outbox: 16, Text: 17, Streams: 18}.OrDefault(),
+		DBIdleTimeout: 12 * time.Second, DBLockTimeout: 13 * time.Second}
 	if got != want {
 		t.Fatalf("got %+v; want %+v", got, want)
 	}

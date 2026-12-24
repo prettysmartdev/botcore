@@ -152,7 +152,7 @@ func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Select
 		return "", nil
 	}
 	var threads []model.Thread
-	if err := f.read(ctx, tenant, func() (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
+	if err := f.read(ctx, tenant, func(ctx context.Context) (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
 		return "", err
 	}
 	roots := map[string]string{}
@@ -176,17 +176,20 @@ func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Select
 	return threads[0].Scope.Tenant(), nil
 }
 
-// read runs a read of the database for one reader when it is its turn.
-func (f *Feed) read(ctx context.Context, tenant string, fn func() error) error {
+// read runs a read of the database for one reader when it is its turn. One that
+// hangs would keep the turn from others, so it has a deadline.
+func (f *Feed) read(ctx context.Context, tenant string, fn func(context.Context) error) error {
 	if err := f.turns.take(ctx, tenant); err != nil {
 		return err
 	}
 	defer f.turns.give(tenant)
-	return fn()
+	ctx, cancel := store.Within(ctx)
+	defer cancel()
+	return fn(ctx)
 }
 
 func (f *Feed) head(ctx context.Context, tenant string) (p store.Page, err error) {
-	err = f.read(ctx, tenant, func() error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
+	err = f.read(ctx, tenant, func(ctx context.Context) error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
 	return p, err
 }
 
@@ -230,7 +233,10 @@ func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, a
 			return r, err
 		}
 		var p store.Page
-		if err := f.read(ctx, tenant, func() (err error) { p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page)); return err }); err != nil {
+		if err := f.read(ctx, tenant, func(ctx context.Context) (err error) {
+			p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page))
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		if p.Generation != at.Generation {

@@ -94,9 +94,9 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
-	begin := beginFeed
+	begin := s.begins.feed
 	if tree {
-		begin = beginFeedTree
+		begin = s.begins.tree
 	}
 	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: begin}, func(t *txn) error {
 		thread, children, err := lockOwn(ctx, t, l, tree)

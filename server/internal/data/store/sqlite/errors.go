@@ -12,6 +12,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // dbErr gives an error of the driver its meaning for the callers of the
@@ -24,9 +25,9 @@ func dbErr(ctx context.Context, err error) error {
 	}
 	if cause := ctx.Err(); cause != nil {
 		if !errors.Is(err, cause) && isCut(err) {
-			return fmt.Errorf("%w: %w", cause, err)
+			err = fmt.Errorf("%w: %w", cause, err)
 		}
-		return err
+		return store.Outage(ctx, err)
 	}
 	if code(err) == sqlite3.SQLITE_TOOBIG {
 		return fmt.Errorf("%w: a value is too long to store", model.ErrInvalid)

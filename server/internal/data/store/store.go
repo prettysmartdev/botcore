@@ -53,6 +53,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -469,6 +470,28 @@ type NewChild struct {
 	Bot     string
 	Input   []model.Message
 	Refs    map[string]string
+}
+
+// callTimeout is longer than a call waits for a lock.
+const callTimeout = 15 * time.Second
+
+// Within is a context for what a background loop asks the store. Nobody else
+// ends such a call, and one that hangs would stop its loop for good. To the loop
+// it is an outage: the store's error is then model.ErrUnavailable.
+func Within(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, callTimeout, errHangs)
+}
+
+var errHangs = fmt.Errorf("%w: the database did not answer in time", model.ErrUnavailable)
+
+// Outage gives an error of a call under ctx its reason, if the call ended because
+// its time was up and Within had set it.
+func Outage(ctx context.Context, err error) error {
+	why := context.Cause(ctx)
+	if errors.Is(why, model.ErrUnavailable) && !errors.Is(err, model.ErrUnavailable) && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return fmt.Errorf("%w: %w", why, err)
+	}
+	return err
 }
 
 // PurgeBatch is how many rows of the inbox one transaction removes.

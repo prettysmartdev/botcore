@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,21 +34,36 @@ import (
 // does. A lock belongs to one database.
 const lockClass = 0x626f7463 // "botc"
 
-// beginFeed begins a transaction that may store events. It takes the feed's
-// lock, which no other botcore waits for, before anything can give the
-// transaction an id, and the database refuses events from one that didn't do
-// that. It lasts until the transaction ends, so a pooler can sit in between.
-// All of it is one message, and costs no round trip more than BEGIN does.
-var beginFeed = fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
-	SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
-		set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
+// lockFeed takes the feed's lock, which no other botcore waits for, before
+// anything can give the transaction an id. The database refuses events from one
+// that didn't do that. It lasts until the transaction ends, so a pooler can sit
+// in between.
+var lockFeed = fmt.Sprintf(`SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
+	set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
 
-// beginFeedTree is beginFeed for a transaction that locks several threads. Until
-// it has them it waits for a lock only briefly. botcore.lock_timeout keeps what
-// the session had.
-var beginFeedTree = beginFeed + fmt.Sprintf(`;
-	SELECT set_config('botcore.lock_timeout', current_setting('lock_timeout'), true);
+// waitBriefly makes a transaction that locks several threads wait for each only
+// for a moment. botcore.lock_timeout keeps what it had before.
+var waitBriefly = fmt.Sprintf(`SELECT set_config('botcore.lock_timeout', current_setting('lock_timeout'), true);
 	SELECT set_config('lock_timeout', '%d', true)`, briefly.Milliseconds())
+
+// begins are the messages that begin transactions. Each is one message, and
+// costs no round trip more than BEGIN does.
+type begins struct {
+	plain string
+	feed  string // may store events
+	tree  string // may store events, and locks several threads
+}
+
+// newBegins makes them with the limits that the server puts on a transaction.
+// They are set for the transaction and not for the session, because a pooler
+// would refuse them at the start of a session or give them to others.
+func newBegins(idle, lock time.Duration) begins {
+	plain := fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
+	SET LOCAL idle_in_transaction_session_timeout = %d;
+	SET LOCAL lock_timeout = %d`, idle.Milliseconds(), lock.Milliseconds())
+	feed := plain + ";\n	" + lockFeed
+	return begins{plain: plain, feed: feed, tree: feed + ";\n	" + waitBriefly}
+}
 
 // horizonQuery finds the transaction id up to which the feed can be read. A
 // writer is a transaction that has the feed's lock. This statement

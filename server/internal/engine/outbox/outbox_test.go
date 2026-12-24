@@ -350,7 +350,7 @@ func (r *rig) empty() {
 // Every job is sent once, although some fail at first.
 func TestTwoInstances(t *testing.T) {
 	r := newRig(t)
-	other, err := database.Open(t.Context(), r.db.URL)
+	other, err := database.Open(t.Context(), r.db.URL, database.Options{})
 	r.ok(err)
 	t.Cleanup(other.Close)
 	var mu sync.Mutex

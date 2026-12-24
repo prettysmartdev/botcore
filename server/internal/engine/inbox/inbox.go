@@ -55,6 +55,8 @@ const (
 	// long.
 	keep  = 7 * 24 * time.Hour
 	purge = time.Hour
+	// It goes on in the next hour where it stopped.
+	purgeTimeout = time.Minute
 )
 
 // Inbox moves rows from the inbox to the queue.
@@ -103,7 +105,10 @@ func (b *Inbox) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if time.Since(purged) >= purge {
 			purged = time.Now()
-			if err := b.st.PurgeInbox(ctx, keep); err != nil && ctx.Err() == nil {
+			purging, cancel := context.WithTimeout(ctx, purgeTimeout)
+			err := b.st.PurgeInbox(purging, keep)
+			cancel()
+			if err != nil && ctx.Err() == nil {
 				b.o.Logger.Error("inbox: forgetting old submits", "err", err)
 			}
 		}
@@ -137,7 +142,9 @@ func (b *Inbox) Run(ctx context.Context) {
 func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	// Those that are left out can be on the list, and leave as many places.
 	most := threads + len(b.late)
-	listed, err := b.st.InboxThreads(ctx, most)
+	asking, cancel := store.Within(ctx)
+	listed, err := b.st.InboxThreads(asking, most)
+	cancel()
 	if err != nil {
 		return false, err
 	}
@@ -151,7 +158,9 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	for range min(workers, len(waiting)+len(due)) {
 		wg.Go(func() {
 			for thread := range next {
-				moved, e := b.st.MoveInbox(ctx, thread, rows)
+				asking, cancel := store.Within(ctx)
+				moved, e := b.st.MoveInbox(asking, thread, rows)
+				cancel()
 				for _, m := range moved {
 					if m.Turn.Refused {
 						b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",

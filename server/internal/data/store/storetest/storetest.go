@@ -648,6 +648,15 @@ func testGivingUp(t *suite) {
 	givesUp("Peek", err)
 	_, _, err = t.s.Events(gone, l.Thread, 0, 1)
 	givesUp("Events", err)
+
+	// A loop of botcore's own that gave the call a time sees an outage.
+	late, end := context.WithCancelCause(t.ctx)
+	end(fmt.Errorf("%w: too slow", model.ErrUnavailable))
+	_, err = t.s.Peek(late, l.Thread)
+	t.is(err, model.ErrUnavailable)
+	_, err = t.s.HeldBy(late, []string{"w1"})
+	t.is(err, model.ErrUnavailable)
+	t.is(t.s.Fenced(late, l, func(store.Fenced) error { return nil }), model.ErrUnavailable)
 	t.equal(t.logEnd(l.Thread), int64(0))
 }
 

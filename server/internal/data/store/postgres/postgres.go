@@ -4,6 +4,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,7 @@ type Store struct {
 	near hints
 	// submitWait is how long a submit waits for others.
 	submitWait time.Duration
+	begins     begins
 }
 
 var _ store.Store = (*Store)(nil)
@@ -57,6 +59,7 @@ var _ store.Store = (*Store)(nil)
 func New(pool *pgxpool.Pool) *Store {
 	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
 	s.catchUps.Store(int32(catchUps(pool)))
+	s.SetTimeouts(0, 0)
 	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
@@ -65,6 +68,21 @@ func New(pool *pgxpool.Pool) *Store {
 		return pgxpool.NewWithConfig(context.Background(), cfg)
 	})
 	return s
+}
+
+// The limits on a transaction, unless SetTimeouts sets others.
+const (
+	DefaultIdleTimeout = 10 * time.Second
+	DefaultLockTimeout = 10 * time.Second
+)
+
+// SetTimeouts sets how long a transaction of the store's own may sit idle before
+// the server ends it with its session, and how long it may wait for a lock. An
+// instance can hang or vanish in the middle of one, and without the first its
+// locks would last until TCP gives the connection up. 0 means the default. It is
+// for before the first use.
+func (s *Store) SetTimeouts(idle, lock time.Duration) {
+	s.begins = newBegins(cmp.Or(idle, DefaultIdleTimeout), cmp.Or(lock, DefaultLockTimeout))
 }
 
 // Close closes the connections that the store opened itself. The pool that New
@@ -156,7 +174,7 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 
 // inTx runs fn in one transaction and sends its wakes after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	return s.inTxOf(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: s.begins.plain}, fn)
 }
 
 func (s *Store) inTxOf(ctx context.Context, o pgx.TxOptions, fn func(*txn) error) error {

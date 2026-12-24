@@ -460,7 +460,9 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 func (f *Feed) missing(ctx context.Context, ids []string) ([]string, error) {
 	var gone []string
 	for some := range slices.Chunk(ids, 1000) {
-		threads, err := f.st.Threads(ctx, some)
+		asking, cancel := store.Within(ctx)
+		threads, err := f.st.Threads(asking, some)
+		cancel()
 		if err != nil {
 			return gone, err
 		}
@@ -481,7 +483,9 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	f.mu.Lock()
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
-	p, err := f.noted(f.st.Tail(ctx, after, f.o.Page))
+	asking, cancel := store.Within(ctx)
+	p, err := f.noted(f.st.Tail(asking, after, f.o.Page))
+	cancel()
 	if err != nil {
 		f.doubt()
 		return p, err
@@ -528,7 +532,9 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 
 // reload starts over in a new generation, and so do all readers.
 func (f *Feed) reload(ctx context.Context) error {
-	p, err := f.noted(f.st.Tail(ctx, model.Position{}, 0))
+	asking, cancel := store.Within(ctx)
+	p, err := f.noted(f.st.Tail(asking, model.Position{}, 0))
+	cancel()
 	if err != nil {
 		return err
 	}

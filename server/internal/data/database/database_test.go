@@ -22,7 +22,7 @@ func TestMigrateAndOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, url := t.Context(), empty(t).URL
 			var wrong *schema.VersionError
-			if _, err := database.Open(ctx, url); !errors.As(err, &wrong) || wrong.Found != 0 {
+			if _, err := database.Open(ctx, url, database.Options{}); !errors.As(err, &wrong) || wrong.Found != 0 {
 				t.Fatalf("opening an empty database: %v; want a VersionError for version 0", err)
 			}
 			applied, err := database.Migrate(ctx, url)
@@ -34,7 +34,7 @@ func TestMigrateAndOpen(t *testing.T) {
 			}
 			var thread string
 			for range 2 { // what one stored, the next one finds
-				db, err := database.Open(ctx, url)
+				db, err := database.Open(ctx, url, database.Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -59,7 +59,7 @@ func TestSQLiteFile(t *testing.T) {
 	abs := filepath.Join(t.TempDir(), "x.db")
 	for url, file := range map[string]string{"sqlite:rel.db": "rel.db", "sqlite:" + abs: abs, "sqlite://" + abs + "2": abs + "2"} {
 		var wrong *schema.VersionError
-		if _, err := database.Open(ctx, url); !errors.As(err, &wrong) || !strings.Contains(err.Error(), file) {
+		if _, err := database.Open(ctx, url, database.Options{}); !errors.As(err, &wrong) || !strings.Contains(err.Error(), file) {
 			t.Errorf("%s before it exists: %v; want a VersionError that names the file", url, err)
 		}
 		if _, err := os.Stat(file); err == nil {
@@ -77,7 +77,7 @@ func TestSQLiteFile(t *testing.T) {
 func TestBadURLs(t *testing.T) {
 	for _, url := range []string{"", "botcore.db", "mysql://u:hunter2@h/db", "sqlite:", "sqlite://", "sqlite::memory:",
 		"postgres://u:hunter2@h:none/db"} {
-		_, err := database.Open(t.Context(), url)
+		_, err := database.Open(t.Context(), url, database.Options{})
 		if err == nil {
 			t.Errorf("%q was accepted", url)
 			continue
@@ -111,7 +111,7 @@ func TestWhyThereIsNoConnection(t *testing.T) {
 		"user":     {user.String(), config.ErrInvalid},
 		"port":     {port.String(), database.ErrUnreachable},
 	} {
-		_, err := database.Open(t.Context(), tc.url)
+		_, err := database.Open(t.Context(), tc.url, database.Options{})
 		if errors.Is(err, config.ErrInvalid) != (tc.want == config.ErrInvalid) || !errors.Is(err, tc.want) {
 			t.Errorf("another %s: %v; want it to be %q", what, err, tc.want)
 		}

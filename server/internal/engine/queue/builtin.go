@@ -126,7 +126,9 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) error {
 	t := time.NewTicker(q.opts.Sweep)
 	defer t.Stop()
 	for {
-		wakes, err := q.src.Ready(ctx, q.opts.Runtimes(ctx), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
+		asking, cancel := store.Within(ctx)
+		wakes, err := q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
+		cancel()
 		if err != nil && ctx.Err() == nil {
 			q.opts.Logger.Error("queue: listing ready threads", "err", err)
 		}

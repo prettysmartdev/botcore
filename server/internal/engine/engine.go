@@ -210,7 +210,9 @@ func (e *Engine) sendDeletions(ctx context.Context) error {
 		return nil
 	}
 	for {
-		due, err := e.st.TakeDeletions(ctx, offers, e.o.DeletionRedelivery, deletionBatch)
+		asking, cancel := store.Within(ctx)
+		due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, deletionBatch)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -279,6 +281,8 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if w.Thread == "" {
 		return nil
 	}
+	ctx, cancel := store.Within(ctx)
+	defer cancel()
 	p, err := e.st.Peek(ctx, w.Thread)
 	if errors.Is(err, model.ErrNotFound) {
 		return nil

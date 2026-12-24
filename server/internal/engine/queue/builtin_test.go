@@ -247,3 +247,32 @@ func TestOptionsReachTheSource(t *testing.T) {
 		}
 	})
 }
+
+// stuck is a source whose looks hang until their context ends.
+type stuck struct{ looks chan struct{} }
+
+func (s stuck) Ready(ctx context.Context, _ []store.RuntimeVersion, _ []string, _, _ int) ([]driver.Wake, error) {
+	s.looks <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A call to the store that hangs doesn't stop the queue for good.
+func TestLookThatHangsEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := stuck{looks: make(chan struct{}, 10)}
+		q := queue.New(src, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler)})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- q.Run(ctx, 1, nothing) }()
+		time.Sleep(sweep + time.Second)
+		synctest.Wait()
+		if n := len(src.looks); n != 2 {
+			t.Errorf("the queue looked %d times; want 2", n)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}

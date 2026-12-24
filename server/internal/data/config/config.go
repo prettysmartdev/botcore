@@ -50,6 +50,10 @@ type Config struct {
 	TenantCatchUps int
 	// Limits are what one call may carry and how many streams a token may have.
 	Limits Limits
+	// DBIdleTimeout is how long a transaction on Postgres may sit idle before the
+	// server ends it, and DBLockTimeout how long one may wait for a lock.
+	DBIdleTimeout time.Duration
+	DBLockTimeout time.Duration
 }
 
 // The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
@@ -151,6 +155,12 @@ func Settings() []Setting {
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
+		{Name: "db-idle-timeout", Env: "BOTCORE_DB_IDLE_TIMEOUT", Default: "10s",
+			Help: "how long a transaction of botcore's own may sit idle before Postgres ends it",
+			set:  duration(func(c *Config) *time.Duration { return &c.DBIdleTimeout }, time.Second)},
+		{Name: "db-lock-timeout", Env: "BOTCORE_DB_LOCK_TIMEOUT", Default: "10s",
+			Help: "how long a transaction of botcore's own may wait for a lock in Postgres",
+			set:  duration(func(c *Config) *time.Duration { return &c.DBLockTimeout }, time.Second)},
 		{Name: "catch-ups", Env: "BOTCORE_CATCH_UPS",
 			Help: "how many live readers that are behind may read the database at once; by default half of the size of the connection pool, or 4 on SQLite",
 			set:  positive(func(c *Config) *int { return &c.CatchUps })},

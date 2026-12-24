@@ -1,12 +1,17 @@
 package postgres
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // SetSubmitWait is for tests that don't want to wait as long as a program does.
 func (s *Store) SetSubmitWait(d time.Duration) { s.submitWait = d }
 
-// BeginFeed is for a test that does what it does in another order.
-var BeginFeed = beginFeed
+// LockFeed is for a test that does what it does in another order.
+var LockFeed = lockFeed
 
 // Lines returns how many submits are in the lines of threads and of tenants, and
 // how many threads are known to be locked.
@@ -29,3 +34,8 @@ var (
 	ReadyQuery = readyQuery
 	ReadyArgs  = readyArgs
 )
+
+// InTx is for a test that looks at a transaction from the inside.
+func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
+	return s.inTx(ctx, func(t *txn) error { return fn(t.Tx) })
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // dbErr gives an error of the driver its meaning for the callers of the
@@ -28,7 +29,7 @@ func dbErr(ctx context.Context, err error) error {
 	if ctx.Err() == nil && !errors.Is(err, model.ErrUnavailable) && isOutage(err) {
 		return fmt.Errorf("%w: %w", model.ErrUnavailable, err)
 	}
-	return err
+	return store.Outage(ctx, err)
 }
 
 // refusedValue says in plain words why the database can't store a value.

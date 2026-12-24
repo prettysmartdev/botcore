@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // waiting notices threads whose runtime no runner here serves. Such a turn
@@ -116,7 +117,9 @@ func (e *Engine) reportWaiting(ctx context.Context) {
 		case <-t.C:
 		}
 		for _, thread := range e.waits.due() {
-			p, err := e.st.Peek(ctx, thread)
+			asking, cancel := store.Within(ctx)
+			p, err := e.st.Peek(asking, thread)
+			cancel()
 			if err != nil || !p.Ready || p.Owned || len(e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) > 0 {
 				// It runs, or it only waits for a free slot. An error is for
 				// others to tell.

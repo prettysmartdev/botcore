@@ -167,8 +167,7 @@ func TestEventsNeedTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	begin := postgres.BeginFeed[strings.Index(postgres.BeginFeed, "SELECT"):]
-	for _, sql := range []string{`SELECT pg_current_xact_id()`, begin} {
+	for _, sql := range []string{`SELECT pg_current_xact_id()`, postgres.LockFeed} {
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
@@ -427,5 +426,85 @@ func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
 		}
 		stored++
 		m.all(stored)
+	}
+}
+
+// An instance that hangs in the middle of a write holds readers up only until
+// the server ends its transaction.
+func TestHungWriterIsEnded(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	hung := postgres.New(m.db.Pool())
+	t.Cleanup(hung.Close)
+	hung.SetTimeouts(2*time.Second, 0)
+	stored, resume, done := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	wake := sync.OnceFunc(func() { close(resume) })
+	defer wake()
+	go func() {
+		done <- hung.Fenced(ctx, m.threads[0], func(f store.Fenced) error {
+			_, err := f.Append(ctx, "", "", model.NewEvent{Type: "lost"})
+			stored <- err
+			<-resume
+			return err
+		})
+	}()
+	if err := <-stored; err != nil {
+		t.Fatal(err)
+	}
+	m.add(1, "c")
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		p, err := m.db.Store.Tail(ctx, model.Position{}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Events) == 3 && !p.Waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting)
+		}
+	}
+	wake()
+	if err := <-done; !errors.Is(err, model.ErrUnavailable) {
+		t.Fatalf("the writer that hung: %v; want ErrUnavailable", err)
+	}
+	m.add(0, "d")
+	m.all(4)
+}
+
+// The timeouts are the store's own: they last for its transactions, and what
+// else uses the connection keeps what it had.
+func TestTimeoutsStayInTheTransaction(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	cfg := m.db.Pool().Config()
+	cfg.MaxConns = 1
+	one, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(one.Close)
+	st := postgres.New(one)
+	t.Cleanup(st.Close)
+	st.SetTimeouts(7*time.Second, 6*time.Second)
+	show := func(q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}) (s string) {
+		t.Helper()
+		if err := q.QueryRow(ctx, `SELECT current_setting('idle_in_transaction_session_timeout') || ' ' || current_setting('lock_timeout')`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := show(one)
+	var inside string
+	if err := st.InTx(ctx, func(tx pgx.Tx) error {
+		inside = show(tx)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if inside != "7s 6s" || show(one) != before {
+		t.Errorf("inside %q and after %q; want 7s 6s and %q", inside, show(one), before)
 	}
 }

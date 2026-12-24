@@ -139,7 +139,7 @@ func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
 	if err := checkDatabase(cfg); err != nil {
 		return nil, err
 	}
-	db, err := database.Open(ctx, cfg.DatabaseURL)
+	db, err := database.Open(ctx, cfg.DatabaseURL, database.Options{IdleTimeout: cfg.DBIdleTimeout, LockTimeout: cfg.DBLockTimeout})
 	return db, withFix(err)
 }
 
