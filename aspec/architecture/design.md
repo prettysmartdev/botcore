@@ -273,6 +273,7 @@ Name: BFF helpers
 Purpose: serve front ends safely
 Description and Scope:
 - Turns the app's login into a grant, takes input, and sends events over server-sent events. The cursor is the SSE event id, so a browser that reconnects carries on where it stopped.
+- Ends a stream when the login it was opened with ends or changes: it asks the app again at a short interval, and the app can close a login's streams at once.
 - Encodes events in the native format, which keeps everything including thread trees, or as AG-UI for existing chat components.
 
 ## What each failure costs

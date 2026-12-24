@@ -43,6 +43,7 @@ type checkpoint struct {
 type problem struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Status  int    `json:"status,omitempty"`
 }
 
 // heartbeat is a comment, which every reader passes over.
@@ -66,7 +67,9 @@ func frame(u client.Update) ([]byte, error) {
 }
 
 // endFrame is the last one of a subscription that ended with an error.
-func endFrame(why *refusal) ([]byte, error) { return sse("", "end", problem{why.code, why.message}) }
+func endFrame(why *refusal) ([]byte, error) {
+	return sse("", "end", problem{Code: why.code, Message: why.message})
+}
 
 func sse(id, name string, data any) ([]byte, error) {
 	raw, err := json.Marshal(data)

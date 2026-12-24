@@ -4,6 +4,7 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { Writable } from "node:stream";
 import { after, test } from "node:test";
+import type { TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { Client } from "../client/index.js";
@@ -13,7 +14,7 @@ import type { ErrorCode, Event } from "../core/index.js";
 import { plain, Server, unreachable, until } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
 import { Bff, nodeHandler } from "./index.js";
-import type { Config } from "./index.js";
+import type { Config, Login } from "./index.js";
 
 const closing: (() => unknown)[] = [];
 after(() => Promise.all(closing.map((close) => close())));
@@ -263,15 +264,17 @@ test("over HTTP", async () => {
   await until("the subscription to end", () => ended === 1);
 });
 
+/** Lets everything run that waits for no timer, until something is so. */
+const turns = async (what: string, ok: () => boolean) => {
+  for (let i = 0; !ok(); i++) {
+    assert.ok(i < 10_000, what);
+    await setImmediate();
+  }
+};
+
 // On a clock that the test moves, like the test for Go.
 test("a browser that takes nothing can't keep its connection", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const turns = async (what: string, ok: () => boolean) => {
-    for (let i = 0; !ok(); i++) {
-      assert.ok(i < 10_000, what);
-      await setImmediate();
-    }
-  };
   let left = 0;
   const client: Client = {
     withGrant: () => client,
@@ -316,3 +319,189 @@ test("Node's request is the context of the login", async () => {
   await answered(fetch(url, { headers: { Cookie: "x" } }));
 });
 
+
+const checkpoint = `id: 1.1\nevent: checkpoint\ndata: {"live":true}\n\n`;
+const loggedOut = `event: end\ndata: {"code":"denied","message":"there is no login","status":401}\n\n`;
+const reload = `id: 1.1\nevent: reload\ndata: {}\n\n`;
+const own: Login = { scope: ["acme", "eng"], verbs: ["read", "write"], key: "ann" };
+
+/** A BFF whose logins a test changes, on a clock that the test moves. Its streams say where they are and then nothing. */
+function withLogins(t: TestContext, config: Partial<Config> = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const logins = { say: (async () => own) as (signal: AbortSignal) => Promise<Login | undefined>, calls: 0 };
+  const client: Client = {
+    withGrant: () => client,
+    async *subscribe(_: Selector, { signal }: { signal: AbortSignal }): AsyncGenerator<Update> {
+      yield { type: "checkpoint", cursor: "1.1", live: true };
+      await forever(signal);
+    },
+  } as unknown as Client;
+  const login = ({ signal }: Request) => {
+    logins.calls++;
+    return logins.say(signal);
+  };
+  const bff = new Bff({ client, login, logger: silent, heartbeat: 3_600_000, ...config });
+  /** What a stream has said, and whether it is over. */
+  const open = async (path = "/events") => {
+    const stream = { text: "", ended: false };
+    const response = await bff.handle(new Request(`http://app${path}`));
+    assert.equal(response.status, 200);
+    void (async () => {
+      const decoder = new TextDecoder();
+      for await (const chunk of response.body!) stream.text += decoder.decode(chunk);
+      stream.ended = true;
+    })();
+    await settle();
+    return stream;
+  };
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await setImmediate();
+  };
+  /** Moves the clock on, a second at a time. */
+  const pass = async (seconds: number) => {
+    for (let i = 0; i < seconds; i++) {
+      t.mock.timers.tick(1_000);
+      await settle();
+    }
+  };
+  return { bff, logins, open, pass, settle };
+}
+
+test("a stream ends when its login does", async (t) => {
+  const { logins, open, pass } = withLogins(t);
+  const stream = await open("/events?thread=t");
+  await pass(300);
+  assert.ok(!stream.ended && logins.calls >= 10 && logins.calls <= 12, `${logins.calls} calls`);
+  logins.say = async () => undefined;
+  await pass(30);
+  assert.deepEqual(stream, { text: checkpoint + loggedOut, ended: true });
+  const { calls } = logins;
+  await pass(60);
+  assert.equal(logins.calls, calls, "a stream that is over is checked");
+});
+
+for (const [name, path, now, want] of [
+  ["the same in another order", "/events", { ...own, verbs: ["write", "read", "write"] }, undefined],
+  ["fewer verbs", "/events", { ...own, verbs: ["read"] }, ""],
+  ["more verbs", "/events", { ...own, verbs: ["read", "write", "decide"] }, ""],
+  ["another scope", "/events", { ...own, scope: ["acme", "sales"] }, reload],
+  ["a wider scope", "/events", { ...own, scope: ["acme"] }, reload],
+  ["another scope, but its own thread", "/events?thread=t", { ...own, scope: ["acme", "sales"] }, ""],
+  ["another key", "/events", { ...own, key: "bob" }, ""],
+] as [string, string, Login, string | undefined][]) {
+  test(`a stream whose login changes: ${name}`, async (t) => {
+    const { logins, open, pass } = withLogins(t);
+    const stream = await open(path);
+    logins.say = async () => now;
+    await pass(want === undefined ? 300 : 30);
+    assert.deepEqual(stream, { text: checkpoint + (want ?? ""), ended: want !== undefined });
+  });
+}
+
+for (const [name, fails] of Object.entries<(signal: AbortSignal) => Promise<Login | undefined>>({
+  "any error": async () => { throw new Error("the store is down"); },
+  "botcore's kind": async () => { throw new BotcoreError("denied"); },
+  "no real grant": async () => ({}) as Login,
+  "thrown at once": () => { throw new Error("the store is down"); },
+  "too slow": (signal) => forever(signal).then(() => { throw signal.reason; }),
+})) {
+  test(`one login that fails ends no stream, and three in a row do: ${name}`, async (t) => {
+    const { logins, open, pass } = withLogins(t);
+    const stream = await open();
+    await pass(30);
+    // Between two checks.
+    for (const { calls } = logins; logins.calls === calls; ) await pass(1);
+    await pass(1);
+    for (let i = 0; i < 3; i++) {
+      logins.say = fails;
+      await pass(60); // two checks
+      logins.say = async () => own;
+      await pass(30);
+      assert.ok(!stream.ended, "two failures ended the stream");
+    }
+    logins.say = fails;
+    await pass(60);
+    assert.ok(!stream.ended);
+    await pass(40);
+    assert.deepEqual(stream, { text: checkpoint, ended: true });
+  });
+}
+
+test("a login function that hangs is not called again beside itself", async (t) => {
+  const { logins, open, pass } = withLogins(t);
+  const stream = await open();
+  const { calls } = logins;
+  logins.say = () => new Promise(() => {});
+  await pass(100);
+  assert.equal(logins.calls, calls + 1);
+  assert.deepEqual(stream, { text: checkpoint, ended: true });
+});
+
+test("without checks a stream lasts as long as its age", async (t) => {
+  const { logins, open, pass } = withLogins(t, { loginRecheck: 0 });
+  const stream = await open();
+  await pass(599);
+  assert.ok(!stream.ended);
+  await pass(1);
+  assert.ok(stream.ended);
+  assert.equal(logins.calls, 1);
+});
+
+test("the checks of many streams are spread", async (t) => {
+  const { logins, open, pass } = withLogins(t);
+  for (let i = 0; i < 40; i++) await open();
+  let seconds = 0;
+  for (let i = 0; i < 30; i++) {
+    const { calls } = logins;
+    await pass(1);
+    if (logins.calls > calls) seconds++;
+  }
+  assert.ok(seconds >= 10, `the checks came in ${seconds} seconds`);
+});
+
+test("closeStreams closes the streams of a login at once, and no others", async (t) => {
+  const { bff, logins, open, settle } = withLogins(t);
+  const anns = [await open(), await open("/events?thread=t")];
+  logins.say = async () => ({ ...own, key: "bob" });
+  const others = [await open()];
+  logins.say = async () => ({ scope: own.scope, verbs: own.verbs });
+  others.push(await open());
+  bff.closeStreams("");
+  bff.closeStreams("an");
+  await settle();
+  assert.ok([...anns, ...others].every((s) => !s.ended));
+  bff.closeStreams("ann");
+  await settle();
+  for (const stream of anns) assert.deepEqual(stream, { text: checkpoint, ended: true });
+  assert.ok(others.every((s) => !s.ended));
+});
+
+// The login may have been read just before the app ended it.
+test("closeStreams reaches a stream that is only opening", async (t) => {
+  const { bff, logins, open } = withLogins(t);
+  logins.say = async () => {
+    bff.closeStreams("ann");
+    return own;
+  };
+  assert.deepEqual(await open(), { text: "", ended: true });
+});
+
+test("a browser that takes nothing can't keep its connection after a logout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const client: Client = {
+    withGrant: () => client,
+    async *subscribe(_: Selector, { signal }: { signal: AbortSignal }): AsyncGenerator<Update> {
+      while (!signal.aborted) yield { type: "checkpoint", cursor: "1.1", live: true };
+    },
+  } as unknown as Client;
+  const bff = new Bff({ client, login: () => own, logger: silent });
+  const res = new Writable({ autoDestroy: false, highWaterMark: 100, write() {} });
+  const req = { method: "GET", url: "/events", headersDistinct: {} };
+  nodeHandler(bff)(req as unknown as http.IncomingMessage, Object.assign(res, { writeHead() {} }) as unknown as http.ServerResponse);
+  await turns("a full buffer", () => res.writableNeedDrain);
+  bff.closeStreams("ann");
+  t.mock.timers.tick(14_999);
+  assert.ok(!res.destroyed);
+  t.mock.timers.tick(1);
+  assert.ok(res.destroyed);
+});

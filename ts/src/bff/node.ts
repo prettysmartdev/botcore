@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { timer } from "../core/index.js";
+import { onAbort, timer } from "../core/index.js";
 import type { Bff } from "./bff.js";
-import { sendingLimit } from "./stream.js";
+import { endOf, writeLimit } from "./stream.js";
 
 /**
  * Serves a BFF with `node:http`, or as a handler of Express and others like it. Put it before
@@ -35,10 +35,13 @@ async function respond(bff: Bff<IncomingMessage>, req: IncomingMessage, res: Ser
   const response = await bff.handle(new Request(`http://localhost${url}`, { method, headers, body, signal, duplex: "half" }), req);
   // Someone who takes nothing would keep the connection of a stream that is over. What is written
   // waits for the browser, and so does the end of it.
-  const limit = sendingLimit(response);
-  if (limit !== undefined) {
-    const late = timer(() => res.destroy(), limit);
-    for (const event of ["finish", "close"]) res.once(event, () => clearTimeout(late));
+  const end = endOf(response);
+  if (end) {
+    onAbort(end, () => {
+      if (signal.aborted) return; // the browser has gone
+      const late = timer(() => res.destroy(), writeLimit);
+      for (const event of ["finish", "close"]) res.once(event, () => clearTimeout(late));
+    });
   }
   res.writeHead(response.status, Object.fromEntries(response.headers));
   const reader = response.body!.getReader();

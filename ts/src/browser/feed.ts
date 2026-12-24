@@ -13,7 +13,8 @@ export type Event = Omit<LogEvent, "json">;
  * - `text`: the text of a step has changed, before that is stored. It is the whole text so far, and
  *   empty if the step starts over.
  * - `checkpoint`: nothing new. `live` says that everything that was stored so far has come.
- * - `reload`: what the page has may be wrong, because the store lost data or was moved. Drop it,
+ * - `reload`: what the page has may be wrong, because the store lost data or was moved, or because
+ *   the user's login now has another scope, for a feed that covers all of it. Drop it,
  *   and read the threads again with {@link readEvents} and {@link Feed.add}. The feed goes on by
  *   itself.
  *
@@ -48,7 +49,7 @@ export class RequestError extends Error {
     /** The code of botcore's error, such as "not_found" or "denied". It is empty if the answer had none. */
     readonly code: string,
     message: string,
-    /** The HTTP status. 401 says that there is no login. */
+    /** The HTTP status, or 200 if a feed was ended. 401 says that there is no login, also if it ended while the feed was open. */
     readonly status: number,
   ) {
     super(message);
@@ -154,8 +155,8 @@ export class Feed implements AsyncIterable<Update> {
         this.#seen.clear();
         return { type: "reload", cursor: this.#cursor };
       case "end": {
-        const { code, message } = JSON.parse(data) as { code: string; message: string };
-        throw new RequestError(code, message, 200);
+        const { code, message, status = 200 } = JSON.parse(data) as { code: string; message: string; status?: number };
+        throw new RequestError(code, message, status);
       }
       default:
         return undefined; // from a newer BFF

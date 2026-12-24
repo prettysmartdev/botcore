@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
+import type { Login } from "@botcore/sdk/bff";
 import { BotcoreError, Client, Texts } from "@botcore/sdk/client";
 import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
 
@@ -15,6 +16,7 @@ interface Config {
   token: string;
   heartbeat_ms: number;
   max_stream_age_ms: number;
+  login_recheck_ms: number;
 }
 
 interface Command {
@@ -56,8 +58,35 @@ function update(u: Update, step: StepText | undefined) {
   return shown;
 }
 
-/** What a browser says about its login: a grant, an error, or nothing. */
-type Login = Partial<Grant> & { error?: { code?: ErrorCode; message: string } };
+/** What a browser says about its login: a grant, an error, or the name of a session. */
+type Said = Partial<Grant> & { error?: { code?: ErrorCode; message: string }; session?: string };
+
+/** A login that the suite can change. `before` applies again after `times` calls, if that isn't 0. */
+interface Session {
+  login: Said | null | undefined;
+  before: Said | null | undefined;
+  times: number;
+  asked: number;
+}
+
+const sessions = new Map<string, Session>();
+
+function answer(said: Said | null | undefined): Login | undefined {
+  if (!said) return undefined;
+  const { error, ...grant } = said;
+  if (error) throw error.code ? new BotcoreError(error.code, error.message) : new Error(error.message);
+  return grant as Grant; // which may be none, and that is up to the BFF
+}
+
+function answerOf(name: string): Login | undefined {
+  const session = sessions.get(name);
+  if (!session) return undefined;
+  session.asked++;
+  const { login } = session;
+  if (session.times > 0 && --session.times === 0) session.login = session.before;
+  const grant = answer(login);
+  return grant && { ...grant, key: name };
+}
 
 interface Selected {
   thread?: string;
@@ -116,6 +145,16 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
     following.get(sub)?.abort();
     return null;
   },
+  login(_client, { session, login, times = 0 }: { session: string; login: Said | null; times?: number }) {
+    const { login: before, asked = 0 } = sessions.get(session) ?? {};
+    sessions.set(session, { login, before, times, asked });
+    return asked;
+  },
+  asked: (_client, { session }: { session: string }) => sessions.get(session)?.asked ?? 0,
+  close_streams(_client, { session }: { session: string }) {
+    bff.closeStreams(session);
+    return null;
+  },
 };
 
 async function run(command: Command): Promise<void> {
@@ -136,12 +175,12 @@ const bff = new Bff({
   login(request) {
     const said = request.headers.get("Conformance-Login");
     if (!said) return undefined;
-    const { error, ...grant } = JSON.parse(decodeURIComponent(said)) as Login;
-    if (error) throw error.code ? new BotcoreError(error.code, error.message) : new Error(error.message);
-    return grant as Grant; // which may be none, and that is up to the BFF
+    const login = JSON.parse(decodeURIComponent(said)) as Said | null;
+    return login?.session ? answerOf(login.session) : answer(login);
   },
   heartbeat: config.heartbeat_ms,
   maxStreamAge: config.max_stream_age_ms,
+  loginRecheck: config.login_recheck_ms,
 });
 const server = http.createServer(nodeHandler(bff));
 server.listen(0, "127.0.0.1", () => {

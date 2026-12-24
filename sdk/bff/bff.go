@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -35,7 +36,8 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-// Config is what a Handler needs from its app. Client and Login are required.
+// Config is what a Handler needs from its app. Client is required, and so is one
+// of Login and LoginWithKey.
 type Config struct {
 	// Client makes the calls to botcore. Give it a service token whose grant is
 	// the most that any user of the app may do, because botcore holds every
@@ -48,10 +50,27 @@ type Config struct {
 	// trial is over"}. Any other error, also one that wraps a *core.Error, is
 	// logged, and the browser only learns that there was one. So is a grant that
 	// can't be one: without a scope or verbs, or with an empty tier or a verb that
-	// core doesn't have. Login is called for
-	// each request. Don't take the grant, or a part of it, from what a
+	// core doesn't have. Don't take the grant, or a part of it, from what a
 	// browser can choose.
+	//
+	// Login is called for each request, and for an open stream of events again
+	// every LoginRecheck. It then gets a copy of the request that opened the
+	// stream, with the headers and the context's values as they were: it sees that
+	// a session was ended in the app's store, and not that the browser has other
+	// cookies now. So it has to look the login up itself, and not take what
+	// middleware has read for the request. The context of the copy ends after 10
+	// seconds, or after LoginRecheck if that is shorter.
 	Login func(*http.Request) (*core.Grant, error)
+	// LoginWithKey takes the place of Login in an app that calls
+	// Handler.CloseStreams. It also returns whose login it is, for example the id
+	// of the session or of the user. The key is only compared, and has to stay the
+	// same for as long as the login does. An empty one is none.
+	LoginWithKey func(*http.Request) (*core.Grant, string, error)
+	// LoginRecheck is how often the login of an open stream is asked for again. A
+	// stream whose login is gone or has another grant or key then ends. So it does
+	// after three checks in a row that failed. The default is 30 seconds. Below 0
+	// nothing is asked before the stream is MaxStreamAge old.
+	LoginRecheck time.Duration
 	// Path is the prefix of the paths, such as "/botcore". It is empty by
 	// default, which is also right behind http.StripPrefix.
 	Path string
@@ -66,8 +85,9 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// Handler answers the requests of browsers. It keeps nothing between them, so
-// any number of processes can serve the same front end.
+// Handler answers the requests of browsers. It keeps nothing between them but
+// knows its open streams, for CloseStreams. Any number of processes can serve
+// the same front end.
 //
 // A stream of events needs a ResponseWriter that http.ResponseController can
 // flush. Middleware that wraps it has to have an Unwrap method. The read and
@@ -75,6 +95,9 @@ type Config struct {
 type Handler struct {
 	cfg Config
 	log *slog.Logger
+
+	mu      sync.Mutex
+	streams map[*openStream]struct{}
 }
 
 // New returns a Handler. It is an error if something is missing in cfg.
@@ -83,10 +106,21 @@ func New(cfg Config) (*Handler, error) {
 	switch {
 	case cfg.Client == nil:
 		return nil, errors.New("bff: Config.Client is missing")
-	case cfg.Login == nil:
+	case cfg.Login == nil && cfg.LoginWithKey == nil:
 		return nil, errors.New("bff: Config.Login is missing")
+	case cfg.Login != nil && cfg.LoginWithKey != nil:
+		return nil, errors.New("bff: Config.Login and Config.LoginWithKey are both there")
 	case cfg.Path != "" && cfg.Path[0] != '/':
 		return nil, fmt.Errorf("bff: Config.Path is %q; it has to begin with a slash", cfg.Path)
+	}
+	if login := cfg.Login; login != nil {
+		cfg.LoginWithKey = func(r *http.Request) (*core.Grant, string, error) {
+			g, err := login(r)
+			return g, "", err
+		}
+	}
+	if cfg.LoginRecheck == 0 {
+		cfg.LoginRecheck = 30 * time.Second
 	}
 	if cfg.MaxStreamAge <= 0 {
 		cfg.MaxStreamAge = 10 * time.Minute
@@ -97,7 +131,7 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Handler{cfg: cfg, log: cfg.Logger}, nil
+	return &Handler{cfg: cfg, log: cfg.Logger, streams: map[*openStream]struct{}{}}, nil
 }
 
 // Client returns a client that may do what the user who sent the request may. It
@@ -105,25 +139,27 @@ func New(cfg Config) (*Handler, error) {
 // login, the error is core.ErrDenied. The BFF for TypeScript returns undefined
 // then.
 func (h *Handler) Client(r *http.Request) (*client.Client, error) {
-	c, _, err := h.login(r)
-	return c, err
+	s, err := h.login(r)
+	return s.client, err
 }
 
 var errNoLogin = &core.Error{Code: core.CodeDenied, Message: "there is no login"}
 
-func (h *Handler) login(r *http.Request) (*client.Client, core.Grant, error) {
-	g, err := h.cfg.Login(r)
+func (h *Handler) login(r *http.Request) (session, error) {
+	g, key, err := h.cfg.LoginWithKey(r)
 	if err != nil {
-		return nil, core.Grant{}, err
+		return session{}, err
 	}
 	if g == nil {
-		return nil, core.Grant{}, errNoLogin
+		return session{}, errNoLogin
 	}
 	if err := check(*g); err != nil {
 		// The app is wrong here, and not the browser.
-		return nil, core.Grant{}, fmt.Errorf("bff: Config.Login returned something that is no grant: %w", err)
+		return session{}, fmt.Errorf("bff: Config.Login returned something that is no grant: %w", err)
 	}
-	return h.cfg.Client.WithGrant(*g), *g, nil
+	// The app may go on using what it returned.
+	own := core.Grant{Scope: slices.Clone(g.Scope), Verbs: slices.Clone(g.Verbs)}
+	return session{h.cfg.Client.WithGrant(own), own, key}, nil
 }
 
 // check refuses what can't be a grant. botcore would too, but its refusal would
@@ -201,7 +237,7 @@ var internalError = &refusal{http.StatusInternalServerError, "internal", "intern
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := h.serve(w, r); err != nil {
 		no := h.refuse(r, err)
-		body, _ := json.Marshal(map[string]problem{"error": {no.code, no.message}}) // two strings always work
+		body, _ := json.Marshal(map[string]problem{"error": {Code: no.code, Message: no.message}}) // two strings always work
 		reply(w, no.status, body)
 	}
 }
@@ -222,7 +258,13 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Allow", to.method)
 		return &refusal{http.StatusMethodNotAllowed, "not_found", "this path takes " + to.method}
 	}
-	c, grant, err := h.login(r)
+	var s *openStream
+	if to.call == nil {
+		// Before the login, so that no call of CloseStreams is missed.
+		s = h.open()
+		defer h.forget(s)
+	}
+	who, err := h.login(r)
 	switch {
 	case err == errNoLogin:
 		return &refusal{http.StatusUnauthorized, "denied", errNoLogin.Message}
@@ -235,12 +277,13 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 		h.log.Error("a browser's login failed", "err", err)
 		return internalError
 	case to.call == nil:
-		return h.stream(w, r, c, grant)
+		h.name(s, who.key)
+		return h.stream(w, r, who, s)
 	}
 	if id, err = unescape(id); err != nil {
 		return err
 	}
-	answer, err := to.call(w, r, c, id)
+	answer, err := to.call(w, r, who.client, id)
 	if err != nil {
 		return err
 	}
