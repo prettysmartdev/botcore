@@ -1,6 +1,7 @@
 package openresponses
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -261,18 +262,22 @@ func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect,
 	return res, nil
 }
 
-// encodeOutput runtime.Turns what a tool returned into text. The tool has done its work
+// encodeOutput turns what a tool returned into text. The tool has done its work
 // by then, so a value that can't be encoded is reported to the model and not as
 // a failure of the step.
 func encodeOutput(v any) (toolResult, error) {
 	if s, ok := v.(string); ok {
 		return toolResult{Output: clean(s)}, nil
 	}
-	raw, err := json.Marshal(v)
-	if err != nil {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	// The model reads this text, and the SDK of another language writes the same:
+	// <, > and & stay as they are.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + err.Error()), Error: true}, nil
 	}
-	return toolResult{Output: string(raw)}, nil
+	return toolResult{Output: strings.TrimSuffix(b.String(), "\n")}, nil
 }
 
 // clean replaces NUL characters, which botcore's database can't store. A tool

@@ -86,6 +86,21 @@ func TestCallsWithoutAResult(t *testing.T) {
 	}
 }
 
+// The model gets a tool's output as JSON that is written the same in every
+// language, and not with Go's escapes for HTML.
+func TestOutputIsPlainJSON(t *testing.T) {
+	for v, want := range map[any]string{
+		"<a> & b": "<a> & b", 1.5: "1.5", nil: "null",
+		struct {
+			Page string `json:"page"`
+		}{"<a> & é"}: `{"page":"<a> & é"}`,
+	} {
+		if got, err := encodeOutput(v); err != nil || got.Output != want {
+			t.Errorf("%v is written as %q (%v), want %q", v, got.Output, err, want)
+		}
+	}
+}
+
 func TestApproval(t *testing.T) {
 	for _, c := range []struct {
 		answer string
