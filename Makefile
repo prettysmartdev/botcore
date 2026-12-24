@@ -133,7 +133,7 @@ test-failure: $(NEEDS_POSTGRES)
 	cd example && $(WITH_DB) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
 
 # Every SDK's runner against a real botcore. The suite builds what it starts.
-conformance: $(NEEDS_POSTGRES)
+conformance: $(NEEDS_POSTGRES) $(NPM_INSTALLED)
 	cd conformance && $(WITH_DB) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
 
 test-all: test-db test-failure conformance

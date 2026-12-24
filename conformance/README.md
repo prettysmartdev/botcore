@@ -28,16 +28,17 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 2. Add it to `sdks.json`. `dir` is relative to this directory, and `{bin}` stands for a file the suite chooses:
 
    ```json
-   "ts": { "dir": "runners/ts", "run": ["node", "main.js"] }
+   "ts": { "dir": "../ts", "build": ["npm", "run", "--silent", "build"], "run": ["node", "dist/conformance/main.js"] }
    ```
 
-   `build` is an optional command that runs once, before the first test.
+   `build` is an optional command that runs once, before the first test. What it needs, such as installed packages, `make conformance` and the CI job have to provide.
+3. Run it alone with `CONFORMANCE_SDKS=<name>` until it passes with the records as they are, and then with the others. Never use `-update` for this: a record that doesn't fit means that an SDK or this document is wrong.
 
 No scenario changes. With more than one SDK, the `Mixed` scenarios run every ordered pair of languages: a parent in one joins children in the other, and one goes on with a turn the other began.
 
 ## The runner contract
 
-A runner is one program that connects to botcore with its SDK and serves the runtimes it is told to. It uses only the SDK's public API. The Go one is in [`runners/go`](runners/go).
+A runner is one program that connects to botcore with its SDK and serves the runtimes it is told to. It uses only the SDK's public API. The Go one is in [`runners/go`](runners/go). The TypeScript one is in [`ts/src/conformance`](../ts/src/conformance), where it is built and checked with the package. It isn't published with it.
 
 ### Process
 
@@ -150,11 +151,15 @@ The SDK's own runtime with the base URL `suite_url`, the model `scripted` and no
 
 Each tool has its name and effect, and needs an approval if `approval` is true. When it is called, it posts to `/tool` with `unknown` false, and returns the parsed result. If `unknown` is true, the tool can look up an unknown outcome, and does so with the same call and `unknown` true.
 
-A result that isn't a string becomes the text of its JSON, without spaces, with fields in their order and without escapes for `<`, `>`, `&` or anything above ASCII.
+A result that isn't a string becomes the text of its JSON, without spaces and with only the escapes that JSON asks for: none for `<`, `>`, `&` or anything above ASCII, U+2028 and U+2029 included. The order of an object's fields is the language's own, so the suite sends them in alphabetical order.
+
+The items of the conversation go back to the endpoint with every field they had. A number in them may be written in another way, such as 1.5 for 1.50.
 
 ### The ACP runtime
 
 The SDK's own runtime with the agent's `command`, and a workspace that gives each thread the directory `<root>/<thread id>` and removes it with the thread. The suite builds the agent, [`sdk/acp/testagent`](../sdk/acp/testagent), and every language is tested with that one.
+
+Agents leave out what the protocol requires. Text, numbers and lists that are missing in an update count as empty. [`updates.jsonl`](../sdk/acp/testdata/updates.jsonl) has what is stored of each update, and every SDK's unit tests read it.
 
 ### What has to be the same
 
@@ -163,7 +168,8 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - The key of a join is `join/` and the first 16 hex digits of the SHA-256 of the children's thread ids, each followed by a newline.
 - Open Responses: `steer/N` and `model/N` for round N of the turn, and `approve/N/I/<call id>`, `tool/N/I/<call id>`, `tool/N/I/<call id>/unknown` and `tool/N/I/<call id>/skipped` for call I of that round.
 - ACP: `acp/session`, `acp/N` and `acp/ask/N`.
-- The texts of errors that end a turn are part of the record, also those the SDK writes itself.
+- The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
+- If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.
 
 ## Not covered
 

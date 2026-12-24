@@ -16,6 +16,7 @@
   "files": [
     "dist",
     "!dist/**/*.test.*",
+    "!dist/conformance",
     "!dist/e2e",
     "!dist/openresponsestest"
   ],

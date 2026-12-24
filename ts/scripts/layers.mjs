@@ -23,6 +23,7 @@ const rules = {
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },
   openresponsestest: { layers: ["core"] }, // a scripted model endpoint, for tests
+  conformance: { packages: ["@botcore/sdk"] }, // the runner for ../conformance
   // Tests that start programs. They use the package as an app would, and the schema.
   e2e: { layers: ["gen"], entries: ["openresponsestest"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
 };
