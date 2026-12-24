@@ -3,6 +3,7 @@ package turn
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ import (
 // is left out, so a repeat changes nothing.
 func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (int64, error) {
 	var last int64
+	var from source
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		last = f.Thread().LastSeq
 		cur, err := f.Turn(ctx, turnID)
@@ -32,6 +34,7 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 		if cur.Status != model.TurnRunning || st == nil || st.State != model.StepBegun || st.Epoch != l.Epoch {
 			return errNoText
 		}
+		from = source{thread: f.Thread(), attempt: st.Attempts, end: st.TextEnd}
 		if offset < 0 || offset > st.TextEnd {
 			return fmt.Errorf("%w: the text starts at byte %d, and step %q has stored %d", model.ErrInvalid, offset, key, st.TextEnd)
 		}
@@ -47,32 +50,49 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 			map[string]any{"attempt": st.Attempts, "offset": st.TextEnd, "text": rest})); err != nil {
 			return err
 		}
-		st.TextEnd = end
+		st.TextEnd, from.end = end, end
 		return f.PutStep(ctx, *st)
 	})
+	if err == nil {
+		t.early.put(textKey{l, turnID, key}, from)
+	}
 	return last, err
 }
 
 var errNoText = fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
 
 // Early checks a piece of text that isn't stored yet, and returns it with its
-// step's attempt and its thread. It reads the database every few seconds for
-// each step. So a runner that has just lost its thread may get a piece through,
-// which carries the older attempt then.
+// step's attempt and its thread. It reads the database only every few seconds
+// for each step, when its text begins, and when the piece doesn't follow the
+// last one: the step may have run again, and another instance may have been
+// told. The text of a new attempt begins at 0, so its first piece never carries
+// the old one. Two things can still go wrong for a moment, and the log puts both
+// right:
+//   - A runner that has just lost its thread gets a piece through.
+//   - The new attempt's first pieces went to another instance. For up to
+//     gapFor, later ones that come here carry the old attempt.
 func (t *Turns) Early(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (model.EarlyText, model.Thread, error) {
-	from, ok := t.early.get(textKey{l, turnID, key})
-	if !ok {
+	k := textKey{l, turnID, key}
+	from, ok := t.early.get(k)
+	if !ok || offset == 0 || offset < from.end || offset > from.end && time.Since(from.read) > gapFor {
+		from = source{read: time.Now()}
 		var err error
 		if from.thread, from.attempt, err = t.st.TextStep(ctx, l, turnID, key); err != nil {
 			return model.EarlyText{}, model.Thread{}, err
 		}
-		t.early.put(textKey{l, turnID, key}, from)
 	}
+	from.end = offset + int64(len(text))
+	t.early.put(k, from)
 	return model.EarlyText{Thread: l.Thread, Turn: turnID, Step: key, Attempt: from.attempt, Offset: offset, Text: text}, from.thread, nil
 }
 
-// earlyFor is how long a step may send early text without another check.
-const earlyFor = 5 * time.Second
+const (
+	// earlyFor is how long a step may send early text without another check.
+	earlyFor = 5 * time.Second
+	// gapFor is the same after a gap in its text. Gaps are common where a
+	// proxy spreads a runner's calls over instances.
+	gapFor = time.Second
+)
 
 type textKey struct {
 	lease     model.Lease
@@ -82,7 +102,8 @@ type textKey struct {
 type source struct {
 	thread  model.Thread
 	attempt int
-	until   time.Time
+	end     int64     // of the last piece that came here
+	read    time.Time // from the database
 }
 
 // texts is a cache of the steps that send early text.
@@ -96,21 +117,23 @@ func (c *texts) get(k textKey) (source, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s, ok := c.known[k]
-	return s, ok && time.Now().Before(s.until)
+	return s, ok && time.Since(s.read) < earlyFor
 }
 
+// put remembers a source, unless a newer attempt is known. Without a time, it
+// was read just now.
 func (c *texts) put(k textKey, s source) {
 	now := time.Now()
-	s.until = now.Add(earlyFor)
+	if s.read.IsZero() {
+		s.read = now
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now.Sub(c.swept) > earlyFor {
 		c.swept = now
-		for k, s := range c.known {
-			if !now.Before(s.until) {
-				delete(c.known, k)
-			}
-		}
+		maps.DeleteFunc(c.known, func(_ textKey, s source) bool { return now.Sub(s.read) >= earlyFor })
 	}
-	c.known[k] = s
+	if c.known[k].attempt <= s.attempt {
+		c.known[k] = s
+	}
 }

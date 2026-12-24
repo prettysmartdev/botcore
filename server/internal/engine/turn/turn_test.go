@@ -210,6 +210,24 @@ func TestEarlyText(t *testing.T) {
 	text, _, err := r.turns.Early(r.ctx, l, id, "k", 0, "x")
 	r.ok(err)
 	r.equal(text.Attempt, 2)
+
+	// So it has through another instance, which has seen the run before.
+	other, err := turn.New(r.db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	r.ok(err)
+	early := func(offset int64, text string, want int) {
+		t.Helper()
+		got, _, err := other.Early(r.ctx, l, id, "k", offset, text)
+		r.ok(err)
+		r.equal(got.Attempt, want)
+	}
+	early(0, "abc", 2)
+	early(3, "d", 2)
+	r.begin(l, id, "k", again)
+	early(0, "ab", 3)
+	// Its first pieces can go elsewhere, and then it takes a moment.
+	r.begin(l, id, "k", again)
+	time.Sleep(1100 * time.Millisecond)
+	early(20, "x", 4)
 }
 
 func TestSaveRefs(t *testing.T) {
