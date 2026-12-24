@@ -15,6 +15,10 @@
 //	})
 //	mux.Handle("/botcore/", h)
 //
+// Some requests don't come this far. An http.ServeMux answers a path with "..", or
+// with two slashes in a row, with a redirect to the path without them, and
+// http.Server a wrong percent-escape with a 400 in plain text.
+//
 // The requests and the bytes of the events are the same as those of the BFF for
 // TypeScript, so @botcore/sdk/browser reads them. They are specified in
 // aspec/architecture/apis.md of the repository.
@@ -26,6 +30,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,7 +312,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serve returns an error if nothing was written yet.
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
-	path, ours := strings.CutPrefix(r.URL.EscapedPath(), h.cfg.Path)
+	raw, _, err := target(r.URL)
+	if err != nil {
+		return err
+	}
+	path, ours := strings.CutPrefix(raw, h.cfg.Path)
 	parts, id := strings.Split(path, "/"), ""
 	ours = ours && !slices.ContainsFunc(parts, dots)
 	if len(parts) == 4 && parts[2] != "" {
@@ -364,6 +373,26 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	}
 	reply(w, http.StatusOK, body)
 	return nil
+}
+
+// target is the path and the query as they were sent. A fragment has no place in
+// a request, and neither have bytes that aren't ASCII. net/http lets both in, and
+// Node's server neither.
+func target(u *url.URL) (path, search string, err error) {
+	path = u.EscapedPath()
+	// EscapedPath doesn't believe a path with odd characters in it, and takes an
+	// escaped slash for a real one then.
+	if s, err := url.PathUnescape(u.RawPath); err == nil && s == u.Path {
+		path = u.RawPath
+	}
+	if strings.ContainsFunc(path+u.RawQuery, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return "", "", invalid("the path is not percent-encoded text")
+	}
+	path, _, cut := strings.Cut(path, "#")
+	if !cut {
+		search, _, _ = strings.Cut(u.RawQuery, "#")
+	}
+	return path, search, nil
 }
 
 // dots reports whether a segment of a path, still encoded, is "." or "..". Some

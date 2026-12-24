@@ -54,7 +54,11 @@ func unescape(part string) (string, error) {
 // query reads the parameters. One that can't be read is refused and not left
 // out, because without its selector a stream would cover more.
 func query(r *http.Request) (url.Values, error) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
+	_, search, err := target(r.URL)
+	if err != nil {
+		return nil, err
+	}
+	q, err := url.ParseQuery(search)
 	if err != nil {
 		return nil, invalid("the query can't be read: %v", err)
 	}

@@ -127,6 +127,14 @@ test("paths are taken as they are", async () => {
     ["/bc/threads/x\\..\\t/events", "x\\..\\t"],
     ["/bc/threads/..\\t/events", "..\\t"],
     ["/bc/threads/%5C..%5Ct/events", "\\..\\t"],
+    // Characters that a URL shouldn't have change nothing about an escaped slash.
+    ["/bc/threads/a%2Fb\\c/events", "a/b\\c"],
+    ["/bc/threads/a%2Fb^/events", "a/b^"],
+    // A fragment isn't part of a request.
+    ["/bc/threads/a#b/events", ""],
+    ["/bc/threads/t/events#x", "t"],
+    ["/bc/threads/t/events#?after=x", "t"],
+    ["/bc/threads/t/events?limit=0#x?after=x&;", "t"],
     ["/bc/threads//events", ""],
     ["/bc//threads/t/events", ""],
     ["//bc/threads/t/events", ""],

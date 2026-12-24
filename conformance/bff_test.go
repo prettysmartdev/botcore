@@ -466,6 +466,12 @@ func TestConformanceBFFRequests(t *testing.T) {
 			"/bff/threads/%252e%252e/events":              404, // an id that no thread has
 			"/bff/threads/x\\..\\" + th.id + "/events":    404,
 			"/bff/threads//events":                        404,
+			"/bff/threads/a%2Fb^/events":                  404,
+			"/bff" + thread + "/events#x":                 200,
+			"/bff" + thread + "/events?after=0#x":         200,
+			"/bff" + thread + "#/events":                  404,
+			"/bff/threads/é/events":                       400,
+			"/bff" + thread + "/events?later=é":           400,
 			"/bff//threads/" + th.id + "/events":          404,
 			"/bff/threads\\" + th.id + "/events":          404,
 			"/bff" + thread + "/events?after=0&x=/../y":   200,
