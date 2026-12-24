@@ -165,6 +165,12 @@ func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, unsen
 	}
 }
 
+// AcceptTurn is in the schema before botcore offers turns. The edge has checked
+// the token by now, as for every procedure.
+func (s *runtimeServer) AcceptTurn(context.Context, *connect.Request[botcorev1.AcceptTurnRequest]) (*connect.Response[botcorev1.AcceptTurnResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("this botcore doesn't offer turns yet"))
+}
+
 func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
 	id := caller(ctx)
 	m := req.Msg

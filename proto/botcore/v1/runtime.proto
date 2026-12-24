@@ -18,6 +18,9 @@ service RuntimeService {
   rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
+  // Accepts a turn that was offered. Only this starts it. botcore doesn't offer
+  // turns yet, and until it does it answers "unimplemented".
+  rpc AcceptTurn(AcceptTurnRequest) returns (AcceptTurnResponse);
   // Asks for the next turn of a thread the runner holds between turns.
   rpc NextTurn(NextTurnRequest) returns (NextTurnResponse);
   // Confirms that a deleted thread's runtime has cleaned up.
@@ -52,6 +55,8 @@ message WorkRequest {
 
 message WorkResponse {
   oneof message {
+    // Gives way to offer: once botcore offers turns, it is not sent or read any
+    // more.
     Assignment assignment = 1;
     CancelNotice cancel = 2;
     // Sent when there is nothing else to say, so both ends notice a dead
@@ -59,7 +64,41 @@ message WorkResponse {
     Ping ping = 3;
     WakeNotice wake = 4;
     DeletedNotice deleted = 5;
+    TurnOffer offer = 6;
   }
+}
+
+// TurnOffer gives a runner a thread under a lease, and names the turn that
+// waits. The turn has not started and counts no attempt until the runner
+// accepts it with AcceptTurn. Its input and the thread's refs come with the
+// answer to that.
+message TurnOffer {
+  Lease lease = 1;
+  string turn_id = 2;
+  // The thread's runtime.
+  string runtime = 3;
+  // How long the lease lasts without a heartbeat or AcceptTurn.
+  google.protobuf.Duration lease_ttl = 4;
+}
+
+// AcceptTurnRequest says that the runner will run the turn it was offered. A
+// repeat returns the same turn again, because an answer may have been lost.
+message AcceptTurnRequest {
+  // The lease of the offer.
+  Lease lease = 1;
+  string turn_id = 2;
+  // The runtime that will run the turn, as the runner announced it in Work.
+  string runtime_version = 3;
+  Capabilities capabilities = 4;
+}
+
+message AcceptTurnResponse {
+  // The turn to run. Not set if it is not to be run any more, for example
+  // because it was cancelled.
+  Assignment assignment = 1;
+  // Only without an assignment: another turn of the thread waits, under the
+  // same lease.
+  TurnOffer offer = 2;
 }
 
 // Assignment gives a runner a thread, under a lease, and the turn to run.
@@ -293,7 +332,13 @@ message EndTurnResponse {
   // The thread's next turn, under the same lease. Without one, the runner
   // goes on holding the thread: it keeps renewing the lease, and gives the
   // thread up with SaveRefs.
+  //
+  // Gives way to offer: once botcore offers turns, it is not sent or read any
+  // more.
   Assignment next = 1;
+  // The thread's next turn, under the same lease, for the runner to accept.
+  // Without one, the runner goes on holding the thread, as above.
+  TurnOffer offer = 2;
 }
 
 message HeartbeatRequest {
@@ -318,6 +363,9 @@ message LeaseState {
   // one. A runner that holds the thread idle and doesn't know this turn was
   // given it in an answer that never arrived: it asks with NextTurn, which
   // returns the turn again.
+  //
+  // Once botcore offers turns, it is still sent, and the SDKs don't read it: an
+  // offer whose answer was lost has started nothing.
   string running_turn_id = 5;
   // The lease is not lost, and it was not extended either, because something
   // else is writing to the thread. It ends when it would have. Send another
@@ -356,13 +404,22 @@ message NextTurnRequest {
   // that arrives late, after the runner has moved on, starts nothing. If the
   // newest started turn is another one and still running, it is returned: the
   // answer that carried it was lost.
+  //
+  // Once botcore offers turns, it is not sent or read any more: an offer starts
+  // nothing, so a late request does no harm.
   string last_turn_id = 4;
 }
 
 message NextTurnResponse {
   // The turn to run, under the same lease. Without one, the runner goes on
   // holding the thread.
+  //
+  // Gives way to offer: once botcore offers turns, it is not sent or read any
+  // more.
   Assignment next = 1;
+  // The turn that waits, under the same lease, for the runner to accept.
+  // Without one, the runner goes on holding the thread.
+  TurnOffer offer = 2;
 }
 
 message DeletionDoneRequest {

@@ -55,6 +55,8 @@ service RuntimeService {
   rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
+  // Accepts a turn that was offered (planned).
+  rpc AcceptTurn(AcceptTurnRequest) returns (AcceptTurnResponse);
   // For a thread the runner holds between turns.
   rpc NextTurn(NextTurnRequest) returns (NextTurnResponse);
   // A deleted thread's runtime has cleaned up.
@@ -70,6 +72,7 @@ message Lease {
 ```
 
 - `Work` announces the runner's runtimes, their versions, capabilities and free slots. Its stream carries a thread's first turn after a claim, cancels, wakes for threads the runner holds, and thread deletions.
+- `AcceptTurn` is planned, with the messages that offer a turn: only accepting a turn will start it and count the attempt. The schema has them, no botcore sends an offer yet, and the call answers "unimplemented".
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
 - `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece only goes to live readers. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
@@ -98,7 +101,7 @@ message Lease {
 - Labels are stored with the thread and sent to its runner. No operation returns them or selects by them yet: the `Label` selector is planned.
 - An answer that nobody would read is not accepted, which is no error. The reason is in the reply: `answered` if the question had an answer, `expired` if nobody answered in time, or `turn_ended`.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
-- `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
+- `Read a page of a thread's events` also works with a runner token, for the threads that it may run. `ListEventsRequest` has a `lease` for a narrower rule that is planned; botcore doesn't read it yet.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
 
 ### Subscribe
