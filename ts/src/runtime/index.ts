@@ -21,8 +21,7 @@
 import "../guard/runtime.js";
 
 export { BotcoreError, hasCode } from "../core/index.js";
-export type { ErrorCode, Event, Message } from "../core/index.js";
-export type { Logger } from "./log.js";
+export type { ErrorCode, Event, Logger, Message } from "../core/index.js";
 export { run } from "./runner.js";
 export type { Config } from "./runner.js";
 export { custom, StepError } from "./runtime.js";

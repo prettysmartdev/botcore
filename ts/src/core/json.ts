@@ -92,3 +92,15 @@ export function decodeJSON(text: string): unknown {
     return exact < minInt64 || exact > maxUint64 ? value : exact;
   });
 }
+
+/**
+ * Decodes JSON that is passed on and not worked with: a number that would be written
+ * differently afterwards, such as 1.50, is kept as it was. encodeJSON writes it back, and
+ * everything else sees an object without a prototype. For the rest it is JSON.parse.
+ */
+export function decodeExactJSON(text: string): unknown {
+  if (!/\d[.eE]|\d{16}|-0/.test(text)) return JSON.parse(text);
+  return JSONText.parse(text, (_key, value, { source }) =>
+    typeof value === "number" && source !== undefined && String(value) !== source ? JSONText.rawJSON(source) : value,
+  );
+}

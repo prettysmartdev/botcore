@@ -177,16 +177,20 @@ export class Conn {
     });
     return {
       lastSeq: Number(res.lastSeq),
-      events: res.events.map((e) => ({
-        thread: e.threadId,
-        seq: Number(e.seq),
-        turn: e.turnId,
-        stepKey: e.stepKey,
-        type: e.type,
-        id: e.id,
-        data: e.data.length > 0 ? decodeJSON(text(e.data)) : undefined,
-        time: e.time ? timestampDate(e.time) : new Date(0),
-      })),
+      events: res.events.map((e) => {
+        const json = text(e.data);
+        return {
+          thread: e.threadId,
+          seq: Number(e.seq),
+          turn: e.turnId,
+          stepKey: e.stepKey,
+          type: e.type,
+          id: e.id,
+          data: json ? decodeJSON(json) : undefined,
+          json,
+          time: e.time ? timestampDate(e.time) : new Date(0),
+        };
+      }),
     };
   }
 

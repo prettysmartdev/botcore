@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError, decodeJSON, encodeJSON, hasCode } from "./index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, hasCode } from "./index.js";
 
 test("an error matches by its code, also through its causes", () => {
   const err = new Error("begin step", { cause: new BotcoreError("busy", "queue full", "retry later") });
@@ -55,4 +55,12 @@ test("large integers keep their digits", () => {
   }
   // A rerun can't differ from the first run, whichever way the database wrote it.
   assert.deepEqual(decodeJSON("1e+21"), decodeJSON("1000000000000000000000"));
+});
+
+test("JSON that is only passed on keeps its numbers as they were written", () => {
+  const text = `{"n":[1.50,1e2,-0,123456789012345678901234567890,0.1234567890123456789,7,0.5],"s":"1.50"}`;
+  const value = decodeExactJSON(text);
+  assert.equal(encodeJSON(value), text);
+  assert.deepEqual([(value as { n: unknown[] }).n[5], (value as { n: unknown[] }).n[6]], [7, 0.5]);
+  assert.deepEqual(decodeExactJSON(`{"a":[1,"1.5"]}`), { a: [1, "1.5"] });
 });
