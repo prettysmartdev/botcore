@@ -111,6 +111,97 @@ message Lease {
 - **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment and subscribes again. The SDK does all of this.
 - Subscribers never get refs. No event that botcore writes has any.
 
-### BFF
+## BFF
 
-- The BFF part exposes input as HTTP requests and events as server-sent events on the app's own origin.
+The BFF part of each SDK exposes input as HTTP requests and events as server-sent events, on the app's own origin. The paths, the JSON and the bytes of the events are the same in every language, so a browser that uses `/browser` works with any of them.
+
+**Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request and sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
+
+- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
+- With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
+
+### BFF: requests
+
+The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, the login, and then its type and body or its parameters.
+
+| Request | Body | Answer | Verb |
+|---|---|---|---|
+| `GET /events` | | Server-sent events, see below | `read` |
+| `GET /threads/{thread}/events?after=0&limit=100` | | `{"events":[…],"last_seq":12}`, a page of the log | `read` |
+| `POST /threads/{thread}/submit` | `{"text":"…","key":"…","mode":"queue"}` | `{"turn":"…","created":true,"steered":false}` | `write` |
+| `POST /threads/{thread}/answer` | `{"turn":"…","key":"…","answer":…}` | `{"accepted":true}` | `decide` |
+| `POST /threads/{thread}/cancel` | `{}`, or `{"tree":true}` for all threads below it too | `{}` | `write` |
+| `POST /turns/{turn}/cancel` | `{}` | `{}` | `write` |
+
+- `after`, `limit`, `key` and `mode` are optional. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
+- The events of a page are written as the data of server-sent events is. There is more to read while the last event's `seq` is below `last_seq`.
+- Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`.
+- Text is refused as `invalid`, and never repaired, if it isn't Unicode: bytes that are not UTF-8, or an escape such as `\ud83d` that is only half of a surrogate pair, anywhere in the body.
+- A query with a wrong percent-escape, with a percent-escape that isn't UTF-8 or with a `;` that isn't escaped is `invalid`, also in a parameter that the BFF doesn't know. Leaving a parameter out could make a stream cover more.
+- A wrong percent-escape in the path, such as `%zz`, is a 400 before everything else. Only the status is promised there, because some HTTP servers answer it by themselves, without JSON.
+- A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
+- Creating and deleting threads is up to the app's own backend, with the client part.
+- An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `invalid` | |
+| 401 | `denied` | The app's function gave no grant |
+| 403 | `denied` | botcore refused the grant, it lacks the verb, or the app's function said so |
+| 404 | `not_found` | Also a path that isn't in the table, and 405 for a wrong method |
+| 409 | `has_children`, `limit_exceeded` and other codes | |
+| 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
+| 429 | `busy` | |
+| 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails with an error that isn't botcore's. |
+| 503 | `unavailable` | The BFF can't reach botcore. No other part has this code. |
+
+### BFF: server-sent events
+
+`GET /events` takes these parameters in the query:
+
+| Parameter | Meaning |
+|---|---|
+| `thread` | The id of a thread |
+| `tree` | The id of the root of a tree |
+| `under` | The tiers of a scope, joined by slashes, each percent-encoded as in `Botcore-Grant`. The value is then encoded for the query like any other. |
+| `cursor` | Where to go on |
+| `start` | `now`, the default, or `beginning`. It counts only without a cursor. |
+
+- `thread`, `tree` and `under` can come several times and together, and the stream covers all of them. Without any, it covers the scope of the grant. One outside of the grant is refused as botcore does it.
+- The header `Last-Event-ID`, if it is there and not empty, wins over `cursor`: a browser's `EventSource` repeats its first URL when it reconnects.
+- The BFF answers when botcore has sent its first message or an error. An error that comes instead has a status and a body as above. Otherwise the status is 200, with the headers `Content-Type: text/event-stream`, `Cache-Control: no-store` and `X-Accel-Buffering: no`.
+
+Each message of botcore's `Subscribe` becomes one server-sent event, in the same order. An event is these lines in this order, each ended by one line feed, and then an empty line:
+
+```
+id: 1798093606.1152767
+event: event
+data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","id":"m1","data":{"text":"hi"},"time":"2026-12-24T06:53:31.042Z"}
+
+```
+
+| `event:` | `id:` | `data:` |
+|---|---|---|
+| `event` | yes | A stored event of any type, also one that the BFF doesn't know |
+| `void` | yes | A stored event of the type `step.retried`, in the same form. The text of its step from attempts lower than `data.attempt` is void. |
+| `text` | no line | Early text: `{"thread":"…","turn":"…","step_key":"…","attempt":1,"offset":0,"text":"…"}` |
+| `checkpoint` | yes | `{"live":true}`. Nothing new, only a new place. `live` says that all that was stored so far has been sent. |
+| `reload` | yes | `{}`. The cursor was from an older generation of the store. The browser drops what it has and reads its threads again. |
+| `end` | no line | `{"code":"not_found","message":"…"}`. The subscription has ended with an error, for example because its thread was deleted. The BFF closes the connection, and the browser doesn't come back. The codes and messages are those of a request's error. |
+
+- **The id** is botcore's cursor after the message, unchanged. It is all that a browser needs to go on: early text has none, because it isn't stored.
+- **The fields** come in the order shown. In a stored event, `turn`, `step_key` and `id` are left out if they are empty, and `data` if the event has none. `id` in the JSON is the runtime's own id and not the cursor. All other fields are always there. `offset` counts bytes of UTF-8.
+- **`time`** is in UTC with exactly three digits for the milliseconds. Smaller parts are cut off, not rounded.
+- **The JSON** is one line without white space between tokens. In strings, `"` and `\` are escaped with a backslash, U+0008, U+0009, U+000A, U+000C and U+000D as `\b`, `\t`, `\n`, `\f` and `\r`, the other characters below U+0020 as `\u00xx`, and `<`, `>`, `&`, U+2028 and U+2029 as `\u003c`, `\u003e`, `\u0026`, `\u2028` and `\u2029`, with lower-case digits. Everything else is written as it is.
+- **`data` of a stored event** is the text that botcore sent, with only two changes: white space between tokens is taken out, and those last five characters are escaped if they aren't yet. Numbers, the order of fields and other escapes stay as they are. That is what Go's `json.Marshal` makes of a `json.RawMessage`.
+- **Heartbeat.** After 15 seconds in which the BFF has sent nothing, it sends the comment `: ping` and an empty line, so that no proxy closes the connection. A reader that hears nothing for 45 seconds takes the connection for dead.
+- **Ending without `end`.** The connection can close at any time, and the browser comes back with its last id. The BFF itself closes each stream after 10 minutes, so that the app's login is asked again: that is how long someone who has logged out goes on reading at most. The app can set another time.
+- **Coming back.** After a broken connection, a status of 408, 429 or 5xx, the reader waits a random time that doubles from 0.1 up to 5 seconds. Any other status ends it.
+- **Later versions** can add names, fields and types. A reader passes over an `event:` that it doesn't know and keeps its id.
+- Refs are never in the stream: no event that botcore writes has any.
+
+What a reader does with them, which `/browser` does for the app:
+1. It drops a stored event whose `seq` isn't higher than the last one it had from the same thread.
+2. It puts `step.text` events, early text and voids together by attempt and offset, by the rules of `Subscribe`.
+3. A page that loads anew has no text any more. It reads the log of its thread, with `start=beginning` or as pages, and goes on from its cursor. What it gets twice, rule 1 drops.
+4. After `reload` it forgets the numbers and texts, and does the same as a page that loads anew.

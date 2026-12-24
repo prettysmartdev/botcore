@@ -122,13 +122,38 @@ test("text is sent while the step runs", async () => {
   s.failNext("streamText", plain); // sent again from the same place
   s.assign(on("th", 4, "turn"));
   await box.closed();
-  // The step may end before the answer to the first piece arrives. Then it is sent once
-  // more, exactly as it was.
-  if (s.texts.length === 3) assert.deepEqual(s.texts.shift(), s.texts[0]);
-  assert.deepEqual(s.texts, [
-    { key: "s1", offset: 0, text: "café " },
-    { key: "s1", offset: 6, text: "😀 \ufffd\ufffd!" },
-  ]);
+  // The step may end before the answer to the first piece arrives. Then it is sent once more, with
+  // what came since.
+  const whole = Buffer.from("café 😀 \ufffd\ufffd!");
+  const last = s.texts.at(-1)!;
+  assert.deepEqual(s.texts[0], { key: "s1", offset: 0, text: "café " });
+  assert.ok(last.offset === 0 || last.offset === 6, `the last piece starts at ${last.offset}`);
+  assert.equal(last.text, whole.toString("utf8", last.offset));
+  assert.deepEqual(s.ends, [done]);
+});
+
+test("live readers get text at once and without repeats, and it is stored all the same", async () => {
+  const box = new Box({
+    run: async (turn) => {
+      await turn.step("s1", "pure", async (step) => {
+        for (const [i, chunk] of ["caf\u00e9 \ud83d", "\ude00 ", "for two"].entries()) {
+          step.text(chunk);
+          await until("early text", () => s.early.length === i + 1);
+        }
+      });
+    },
+  });
+  const { s } = await start(box);
+  s.assign(on("th", 4, "turn"));
+  await box.closed();
+  for (const pieces of [s.early, s.texts]) {
+    let all = "";
+    for (const p of pieces) {
+      assert.equal(p.offset, Buffer.byteLength(all));
+      all += p.text;
+    }
+    assert.equal(all, "café 😀 for two");
+  }
   assert.deepEqual(s.ends, [done]);
 });
 

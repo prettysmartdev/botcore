@@ -128,7 +128,7 @@ func (w *world) until(what string, ok func() bool) {
 	for !ok() {
 		select {
 		case <-w.ctx.Done():
-			w.t.Fatalf("timed out waiting for %s", what)
+			w.t.Fatalf("timed out waiting for %s%s", what, w.d.held())
 		case <-time.After(15 * time.Millisecond):
 		}
 	}

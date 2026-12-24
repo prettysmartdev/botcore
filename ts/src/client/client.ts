@@ -1,0 +1,235 @@
+import { BotcoreError, encodeJSON } from "../core/index.js";
+import type { Event, Grant, Message } from "../core/index.js";
+import { Conn } from "../wire/index.js";
+import type { Selector } from "../wire/index.js";
+import { never, Subscription } from "./subscribe.js";
+import type { SubscribeOptions } from "./subscribe.js";
+
+/** Which botcore to talk to, and as whom. */
+export interface Config {
+  /** botcore's base URL, such as "http://localhost:8080". */
+  url: string;
+  /** A service token, or an admin token. */
+  token: string;
+  /**
+   * Narrows what the token allows, for every call. Without it, the token's own grant applies.
+   * See {@link Client.withGrant}.
+   */
+  grant?: Grant | undefined;
+}
+
+export interface CallOptions {
+  /** Gives the call up when it ends. The call then throws its reason. */
+  signal?: AbortSignal | undefined;
+}
+
+/** A thread to create, with a runtime or a bot. */
+export type NewThread = {
+  /** The path of tenancy tiers. The first is the tenant. */
+  scope: string[];
+  labels?: Record<string, string> | undefined;
+} & (
+  | {
+      /** The runtime that runs the thread. */
+      runtime: string;
+      bot?: undefined;
+    }
+  | {
+      /**
+       * The bot the thread belongs to, which says what its runtime is. The thread keeps the
+       * bot's newest version, also when the bot changes.
+       */
+      bot: string;
+      runtime?: undefined;
+    }
+);
+
+/** The input for one turn. */
+export interface Input {
+  /** Short for one message from the user. If there are messages too, it comes after them. */
+  text?: string | undefined;
+  messages?: Message[] | undefined;
+  /**
+   * Makes the submit safe to repeat: a second one with the same key adds nothing and returns the
+   * first one's turn.
+   */
+  key?: string | undefined;
+  /**
+   * What happens if a turn is running. "queue", the default, makes the input a new turn, which
+   * runs after the ones before it. "steer" gives it to the running turn, which reads it before
+   * its next model call. If no turn is running, or its runtime can't steer, that is the same as
+   * "queue".
+   */
+  mode?: "queue" | "steer" | undefined;
+}
+
+/** A turn in the queue, or the running turn that was steered. */
+export interface Submitted {
+  turn: string;
+  /**
+   * False if the key had been used, so nothing was added. That can have been this same call, if
+   * its first try got through and the connection broke before the answer.
+   */
+  created: boolean;
+  /**
+   * The input went to the turn while it was running. If that turn ends without reading it, the
+   * input becomes a new turn.
+   */
+  steered: boolean;
+}
+
+/** Part of a thread's log. */
+export interface Page {
+  events: Event[];
+  /** Where the log ended when the page was read. There is more to read if the last event's seq is below it. */
+  lastSeq: number;
+}
+
+/**
+ * One version of a shared definition that threads can start from. Every change is a new
+ * version, and a thread keeps the one it started with.
+ */
+export interface Bot {
+  name: string;
+  version: number;
+  /** The runtime that runs the bot's threads. */
+  runtime: string;
+  /** What its threads start with. A thread's own refs win over them. Only an administrator is told them. */
+  refs: Record<string, string>;
+}
+
+/**
+ * Makes calls to botcore. It doesn't connect until the first one.
+ *
+ * What botcore refuses is a {@link BotcoreError}, which {@link hasCode} tests for. After a
+ * connection error, a call is tried again for a few seconds if repeating it does no harm.
+ * `create`, `submit` without a key, `answer` and `delete` are tried once: if one of them fails
+ * with a connection error, botcore may or may not have handled it.
+ */
+export class Client {
+  readonly #conn: Conn;
+
+  constructor(config: Config);
+  constructor(config: Config | Conn) {
+    this.#conn = config instanceof Conn ? config : new Conn(config);
+  }
+
+  /**
+   * Returns a client that makes its calls under a grant, such as the one that an app builds from
+   * a user's login. It is cheap enough to make one for each request: it shares the connections
+   * of this one.
+   *
+   * The grant must lie within what the token allows. If it asks for more, every call fails with
+   * `denied`. A call without the verb it needs fails the same way, and so does `create` outside
+   * of the grant's scope. For every other call, a thread outside of it is `not_found`, as if it
+   * weren't there.
+   *
+   * The grant replaces one that this client has and isn't compared with it, so don't give a
+   * client to code that you don't trust.
+   */
+  withGrant(grant: Grant): Client {
+    return new Client(this.#conn.withGrant(grant) as unknown as Config);
+  }
+
+  /** Closes the connections, also those of the clients that `withGrant` made. Calls that are still open fail. */
+  close(): void {
+    this.#conn.close();
+  }
+
+  /** Makes a thread and returns its id. */
+  create({ scope, labels = {}, runtime = "", bot = "" }: NewThread, { signal = never }: CallOptions = {}): Promise<string> {
+    return this.#conn.createThread(signal, { scope, labels, runtime, bot });
+  }
+
+  /** Sends input to a thread and doesn't wait for the turn to run. A string is one message from the user. */
+  async submit(thread: string, input: string | Input, { signal = never }: CallOptions = {}): Promise<Submitted> {
+    const { text = "", messages = [], key = "", mode = "queue" } = typeof input === "string" ? { text: input } : input;
+    if (mode !== "queue" && mode !== "steer") throw new BotcoreError("invalid", `there is no submit mode ${JSON.stringify(mode)}`);
+    return this.#conn.submit(signal, {
+      thread,
+      input: text ? [...messages, { role: "user", text }] : messages,
+      key,
+      steer: mode === "steer",
+    });
+  }
+
+  /**
+   * Answers a question that a turn asked. `key` is the one in the "question" event, and the
+   * answer is sent as JSON. It returns false if the question already had an answer. The first
+   * one stands.
+   */
+  async answer(thread: string, turn: string, key: string, answer: unknown, { signal = never }: CallOptions = {}): Promise<boolean> {
+    return this.#conn.answer(signal, thread, turn, key, encodeJSON(answer));
+  }
+
+  /** Cancels one turn. */
+  cancelTurn(turn: string, { signal = never }: CallOptions = {}): Promise<void> {
+    return this.#conn.cancel(signal, "turnId", turn);
+  }
+
+  /** Cancels every unfinished turn of a thread. */
+  cancelThread(thread: string, { signal = never }: CallOptions = {}): Promise<void> {
+    return this.#conn.cancel(signal, "threadId", thread);
+  }
+
+  /** Cancels every unfinished turn of a thread and of all threads below it. */
+  cancelTree(root: string, { signal = never }: CallOptions = {}): Promise<void> {
+    return this.#conn.cancel(signal, "treeId", root);
+  }
+
+  /** Deletes a thread with its log. It fails with `has_children` if the thread has children: use `deleteTree` for those. */
+  delete(thread: string, { signal = never }: CallOptions = {}): Promise<void> {
+    return this.#conn.delete(signal, thread, false);
+  }
+
+  /** Deletes a thread and every thread below it. */
+  deleteTree(root: string, { signal = never }: CallOptions = {}): Promise<void> {
+    return this.#conn.delete(signal, root, true);
+  }
+
+  /**
+   * Reads up to `limit` events that come after the number `after`. Without them, it reads from
+   * the start, and as many as botcore gives by default.
+   */
+  events(thread: string, { after = 0, limit = 0, signal = never }: CallOptions & { after?: number; limit?: number } = {}): Promise<Page> {
+    return this.#conn.listEvents(signal, thread, after, limit);
+  }
+
+  /**
+   * Follows the threads that a selector covers. It doesn't connect until it is iterated.
+   *
+   * ```ts
+   * const texts = new Texts();
+   * const following = client.subscribe({ under: ["acme", "eng"] }, { cursor: await load() });
+   * for await (const update of following) {
+   *   const step = texts.add(update);
+   *   if (step) show(step.text);
+   *   if (update.type === "event") await store(update.event, update.cursor);
+   * }
+   * ```
+   */
+  subscribe(selector: Selector, options: SubscribeOptions = {}): Subscription {
+    return new Subscription(this.#conn, selector, options);
+  }
+
+  /**
+   * Stores a new version of a bot, and makes the bot if there is none by that name. If the newest
+   * version has the same runtime and refs, nothing is stored, `created` is false and that version
+   * is returned. So a service can call it each time it starts. It takes an admin token. Refs are
+   * opaque to botcore, and a value is at most 4 KB.
+   *
+   * `created` can also be false if this same call stored the version, when its first try got
+   * through and the connection broke before the answer.
+   */
+  putBot(
+    { name, runtime, refs = {} }: { name: string; runtime: string; refs?: Record<string, string> },
+    { signal = never }: CallOptions = {},
+  ): Promise<{ bot: Bot; created: boolean }> {
+    return this.#conn.putBot(signal, { name, runtime, refs });
+  }
+
+  /** Reads one version of a bot, or the newest. */
+  getBot(name: string, { version = 0, signal = never }: CallOptions & { version?: number } = {}): Promise<Bot> {
+    return this.#conn.getBot(signal, name, version);
+  }
+}

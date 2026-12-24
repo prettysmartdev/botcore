@@ -4,13 +4,15 @@ import type { AddressInfo } from "node:net";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import type { ConnectRouter } from "@connectrpc/connect";
+import type { ConnectRouter, ServiceImpl } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import { BotcoreError } from "../core/index.js";
-import type { ErrorCode, Event } from "../core/index.js";
-import { ClientService } from "../gen/botcore/v1/client_pb.js";
+import type { ErrorCode, Event, Update } from "../core/index.js";
+import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import type { Selector, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
 import { ErrorCode as Wire, ErrorDetailSchema, TurnStatus } from "../gen/botcore/v1/common_pb.js";
+import type { EventSchema } from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import type * as t from "../wire/index.js";
 
@@ -33,6 +35,27 @@ export interface Backend {
   listEvents(thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
 }
 
+/** What a stand-in does behind the protocol for apps, besides listEvents. */
+export interface ClientBackend {
+  createThread(n: t.NewThread): Promise<string>;
+  submit(s: t.Submit): Promise<t.Submitted>;
+  answer(a: Answer): Promise<boolean>;
+  cancelWork(target: string, id: string): Promise<void>;
+  delete(thread: string, tree: boolean): Promise<void>;
+  putBot(b: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }>;
+  getBot(name: string, version: number): Promise<t.Bot>;
+  /** Serves one reader's stream until it returns, which breaks the connection, or the signal ends. */
+  subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
+}
+
+/** The answer to a question. answer is JSON. */
+export interface Answer {
+  thread: string;
+  turn: string;
+  key: string;
+  answer: string;
+}
+
 /** Something to send on a work stream. Without a field, it is a ping. */
 export interface Notice {
   assign?: t.Assignment;
@@ -46,6 +69,8 @@ export interface Text {
   key: string;
   offset: number;
   text: string;
+  /** It is only for live readers. */
+  early?: true;
 }
 
 /** What nextTurn sends: the last turn the runner ran, and the runtime. */
@@ -65,8 +90,8 @@ export interface Served {
   close(): Promise<void>;
 }
 
-/** Serves a backend on a port of its own. seen is called with the headers of every request. */
-export async function serve(backend: Backend, seen?: (headers: http.IncomingHttpHeaders) => void): Promise<Served> {
+/** Serves a backend on a port of its own, for apps only if it has the calls for them. seen is called with the headers of every request. */
+export async function serve(backend: Backend | (Backend & ClientBackend), seen?: (headers: http.IncomingHttpHeaders) => void): Promise<Served> {
   const handler = connectNodeAdapter({ routes: (router) => routes(router, backend) });
   const server = http.createServer((req, res) => {
     seen?.(req.headers);
@@ -108,7 +133,7 @@ function toConnect(err: unknown): unknown {
 const bytes = (json: string | undefined) => new TextEncoder().encode(json ?? "");
 const text = (json: Uint8Array) => new TextDecoder().decode(json);
 
-function routes(router: ConnectRouter, b: Backend): void {
+function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): void {
   /** Turns the errors of a backend into what botcore sends. */
   const answer = async <T>(call: Promise<T>): Promise<T> => {
     try {
@@ -145,7 +170,7 @@ function routes(router: ConnectRouter, b: Backend): void {
       return {};
     },
     streamText: async (req) => {
-      const piece = { key: req.stepKey, offset: Number(req.offset), text: req.text };
+      const piece: Text = { key: req.stepKey, offset: Number(req.offset), text: req.text, ...(req.early && { early: true }) };
       await answer(b.streamText(fromLease(req.lease), req.turnId, piece));
       return {};
     },
@@ -186,21 +211,86 @@ function routes(router: ConnectRouter, b: Backend): void {
   router.service(ClientService, {
     listEvents: async (req) => {
       const { events, lastSeq } = await answer(b.listEvents(req.threadId, Number(req.afterSeq), req.limit));
-      return {
-        lastSeq: BigInt(lastSeq),
-        events: events.map((e) => ({
-          threadId: e.thread,
-          seq: BigInt(e.seq),
-          turnId: e.turn,
-          stepKey: e.stepKey,
-          type: e.type,
-          id: e.id,
-          data: bytes(e.json),
-          time: timestampFromDate(e.time),
-        })),
-      };
+      return { lastSeq: BigInt(lastSeq), events: events.map(toEvent) };
     },
+    ...("subscribe" in b && {
+      createThread: async ({ scope, labels, agent }) => {
+        const named = (kind: string) => (agent.case === kind ? agent.value! : "");
+        return { threadId: await answer(b.createThread({ scope, labels, runtime: named("runtime"), bot: named("bot") })) };
+      },
+      submit: async ({ threadId, input, key, mode }) => {
+        const messages = input.map(({ role, text }) => ({ role, text }));
+        const got = await answer(b.submit({ thread: threadId, input: messages, key, steer: mode === SubmitMode.STEER }));
+        return { turnId: got.turn, created: got.created, steered: got.steered };
+      },
+      answer: async (req) => ({
+        accepted: await answer(b.answer({ thread: req.threadId, turn: req.turnId, key: req.key, answer: text(req.answer) })),
+      }),
+      cancel: async ({ target }) => {
+        await answer(b.cancelWork(target.case!, target.value!));
+        return {};
+      },
+      delete: async ({ threadId, tree }) => {
+        await answer(b.delete(threadId, tree));
+        return {};
+      },
+      putBot: ({ name, runtime, refs }) => answer(b.putBot({ name, runtime, refs })),
+      getBot: async ({ name, version }) => ({ bot: await answer(b.getBot(name, version)) }),
+      async *subscribe({ selector, cursor, start }, { signal }) {
+        try {
+          const from = { selector: fromSelector(selector!), cursor, beginning: start === SubscribeStart.BEGINNING };
+          for await (const u of b.subscribe(signal, from)) yield toUpdate(u);
+        } catch (err) {
+          throw toConnect(err);
+        }
+        throw toConnect(unreachable);
+      },
+    } satisfies Partial<ServiceImpl<typeof ClientService>>),
   });
+}
+
+function toEvent(e: Event): MessageInitShape<typeof EventSchema> {
+  return {
+    threadId: e.thread,
+    seq: BigInt(e.seq),
+    turnId: e.turn,
+    stepKey: e.stepKey,
+    type: e.type,
+    id: e.id,
+    data: bytes(e.json),
+    time: timestampFromDate(e.time),
+  };
+}
+
+function fromSelector({ rule }: Selector): t.Selector {
+  switch (rule.case) {
+    case "threadId":
+      return { thread: rule.value };
+    case "treeId":
+      return { tree: rule.value };
+    case "under":
+      return { under: rule.value.tiers };
+    default:
+      return { anyOf: (rule.value?.selectors ?? []).map(fromSelector) };
+  }
+}
+
+function toUpdate(u: Update): MessageInitShape<typeof SubscribeResponseSchema> {
+  switch (u.type) {
+    case "event":
+      return { cursor: u.cursor, message: { case: "event", value: toEvent(u.event) } };
+    case "text": {
+      const { thread, turn, stepKey, attempt, offset, text } = u.text;
+      return { message: { case: "earlyText", value: { threadId: thread, turnId: turn, stepKey, attempt, offset: BigInt(offset), text } } };
+    }
+    case "checkpoint":
+      return { cursor: u.cursor, message: { case: "checkpoint", value: { live: u.live } } };
+    case "reload":
+      return { cursor: u.cursor, message: { case: "reload", value: {} } };
+    default:
+      // Any other stands for one from a newer botcore.
+      return { cursor: (u as { cursor: string }).cursor };
+  }
 }
 
 function fromLease(l: pb.BeginStepRequest["lease"]): t.Lease {

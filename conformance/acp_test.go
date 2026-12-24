@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
@@ -171,7 +170,7 @@ func TestConformanceACPNoAnswer(t *testing.T) {
 // what was said, because its files are gone.
 func TestConformanceACPKilled(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	d := deploy(t, settings{lease: shortLease})
 	for _, tc := range []struct {
 		name  string
 		flags []string

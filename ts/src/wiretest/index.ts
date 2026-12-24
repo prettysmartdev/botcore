@@ -4,15 +4,16 @@
 
 import type { IncomingHttpHeaders } from "node:http";
 
-import type { Event } from "../core/index.js";
+import { BotcoreError } from "../core/index.js";
+import type { Event, Update } from "../core/index.js";
 import type * as t from "../wire/index.js";
 import { Queue } from "./queue.js";
 import { serve } from "./serve.js";
-import type { Backend, Next, Notice, Served, Text } from "./serve.js";
+import type { Answer, Backend, ClientBackend, Next, Notice, Served, Text } from "./serve.js";
 
 export { Queue } from "./queue.js";
 export { plain, serve, unreachable } from "./serve.js";
-export type { Backend, Next, Notice, Served, Text } from "./serve.js";
+export type { Answer, Backend, ClientBackend, Next, Notice, Served, Text } from "./serve.js";
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -30,13 +31,15 @@ export interface Hooks {
   next?(n: Next): Awaitable<t.Assignment | undefined>;
   /** By default they are only recorded. */
   saveRefs?(l: t.Lease, s: t.Save): Awaitable<void>;
+  /** By default the stream has one checkpoint and stays open. When it returns, the connection breaks. */
+  subscribe?(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
 }
 
-/** The method names of the runtime service and of listEvents, as in failNext. */
-export type Method = keyof Backend;
+/** The method names of both services, as in failNext. */
+export type Method = keyof (Backend & ClientBackend);
 
 /** The stand-in. What it was sent is in its fields, in order. */
-export class Server implements Backend {
+export class Server implements Backend, ClientBackend {
   readonly headers: IncomingHttpHeaders[] = [];
   readonly hellos: t.Hello[] = [];
   readonly leases: t.Lease[] = [];
@@ -44,10 +47,20 @@ export class Server implements Backend {
   readonly commits: t.Commit[] = [];
   readonly ends: t.End[] = [];
   readonly texts: Text[] = [];
+  /** The text that was only for live readers. */
+  readonly early: Text[] = [];
   readonly nexts: Next[] = [];
   readonly saves: t.Save[] = [];
   /** The ids given to deletionDone. */
   readonly confirmed: bigint[] = [];
+  /** What an app sent, by method. */
+  readonly threads: t.NewThread[] = [];
+  readonly submits: t.Submit[] = [];
+  readonly answers: Answer[] = [];
+  readonly cancels: [target: string, id: string][] = [];
+  readonly deletes: { thread: string; tree: boolean }[] = [];
+  readonly bots: t.Bot[] = [];
+  readonly subscribes: t.Subscribe[] = [];
   /** How many work streams have ended. */
   left = 0;
   /** The log that listEvents reads. */
@@ -145,6 +158,7 @@ export class Server implements Backend {
   }
 
   async streamText(_lease: t.Lease, _turn: string, text: Text): Promise<void> {
+    if (text.early) return void this.early.push(text);
     this.#enter("streamText");
     this.texts.push(text);
   }
@@ -183,6 +197,56 @@ export class Server implements Backend {
     this.#enter("listEvents");
     const events = this.events.filter((e) => e.seq > after).slice(0, limit === 1 ? 1 : 2);
     return { events, lastSeq: this.events.at(-1)?.seq ?? 0 };
+  }
+
+  async createThread(n: t.NewThread): Promise<string> {
+    this.#enter("createThread");
+    this.threads.push(n);
+    return `thread-${this.threads.length}`;
+  }
+
+  async submit(s: t.Submit): Promise<t.Submitted> {
+    this.#enter("submit");
+    this.submits.push(s);
+    return { turn: `turn-${this.submits.length}`, created: true, steered: s.steer };
+  }
+
+  async answer(a: Answer): Promise<boolean> {
+    this.#enter("answer");
+    this.answers.push(a);
+    return this.answers.length === 1;
+  }
+
+  async cancelWork(target: string, id: string): Promise<void> {
+    this.#enter("cancelWork");
+    this.cancels.push([target, id]);
+  }
+
+  async delete(thread: string, tree: boolean): Promise<void> {
+    this.#enter("delete");
+    this.deletes.push({ thread, tree });
+  }
+
+  async putBot(b: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }> {
+    this.#enter("putBot");
+    const bot = { ...b, version: this.bots.length + 1 };
+    this.bots.push(bot);
+    return { bot, created: true };
+  }
+
+  async getBot(name: string, version: number): Promise<t.Bot> {
+    this.#enter("getBot");
+    const bot = this.bots.findLast((b) => b.name === name && (!version || b.version === version));
+    if (!bot) throw new BotcoreError("not_found", `there is no bot ${name}`);
+    return bot;
+  }
+
+  async *subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update> {
+    this.#enter("subscribe");
+    this.subscribes.push(s);
+    if (this.#hooks.subscribe) return yield* this.#hooks.subscribe(signal, s);
+    yield { type: "checkpoint", cursor: s.cursor || "1.1", live: true };
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
   }
 }
 

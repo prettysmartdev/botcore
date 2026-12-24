@@ -86,6 +86,12 @@ class Transcript {
         p.body += str(d.text);
         return;
       }
+      case "step.retried": {
+        // What it said before counts no more, and it starts over.
+        const p = this.#partial.get(e.stepKey);
+        if (p?.note) p.body = "";
+        return;
+      }
       case eventTypes.message: {
         // The first message of a step takes the place of the step's text. If there is a second one,
         // the step's text was both.

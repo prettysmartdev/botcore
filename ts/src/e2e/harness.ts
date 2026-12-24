@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createClient } from "@connectrpc/connect";
@@ -26,7 +28,7 @@ export const skip = !database && !required && "BOTCORE_TEST_DATABASE_URL is not 
 
 /** Where a file of the repository is, for example "bin/botcore". */
 export const inRepository = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
-const bin = process.env.BOTCORE_BIN ?? inRepository("bin/botcore");
+export const bin = process.env.BOTCORE_BIN ?? inRepository("bin/botcore");
 
 export const token = "e2e-token";
 export const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -44,7 +46,7 @@ export async function ended(p: ChildProcess): Promise<number | null> {
   return p.exitCode;
 }
 
-/** One botcore with a schema of its own, and the programs that work with it. */
+/** One botcore with a database of its own, and the programs that work with it. */
 export class World {
   /** Is part of every name that others on the database could also use. */
   readonly id = randomBytes(6).toString("hex");
@@ -57,24 +59,27 @@ export class World {
   readonly #schema = `ts_${this.id}`;
   readonly #programs = new Set<ChildProcess>();
   #connected = false;
+  #dir: string | undefined;
+  #serve!: () => ChildProcess;
+  #botcore!: ChildProcess;
+
+  /** The settings that botcore runs with. */
+  env: Record<string, string> = {};
+
+  /** On sqlite, there is no `db`. */
+  constructor(readonly database: "postgres" | "sqlite" = "postgres") {}
 
   async start(): Promise<void> {
-    assert.ok(database, "BOTCORE_TEST_DATABASE_URL is not set");
     assert.ok(existsSync(bin), `${bin} is not there; run make build`);
-    await this.db.connect();
-    this.#connected = true;
-    await this.db.query(`CREATE SCHEMA ${this.#schema}`);
-    await this.db.query(`SET search_path TO ${this.#schema}`);
-    const own = new URL(database);
-    own.searchParams.set("search_path", this.#schema);
+    this.env = { BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(), BOTCORE_TOKEN: token };
 
     const probe = http.createServer();
     this.url = await listen(probe);
     await new Promise((resolve) => probe.close(resolve));
 
-    const env = { BOTCORE_DATABASE_URL: own.href, BOTCORE_TOKEN: token };
-    assert.equal(await ended(this.program(bin, ["migrate"], env)), 0, this.logs.join(""));
-    this.program(bin, ["serve", "--listen", new URL(this.url).host, "--lease-ttl", "5s", "--sweep-interval", "100ms"], env);
+    assert.equal(await ended(this.program(bin, ["migrate"], this.env)), 0, this.logs.join(""));
+    this.#serve = () => this.program(bin, ["serve", "--listen", new URL(this.url).host, "--lease-ttl", "5s", "--sweep-interval", "100ms"], this.env);
+    this.#botcore = this.#serve();
     const transport = createConnectTransport({
       baseUrl: this.url,
       httpVersion: "1.1",
@@ -90,8 +95,31 @@ export class World {
     await this.until("botcore", () => this.thread("nobody").then(() => true, () => undefined));
   }
 
+  #sqlite(): string {
+    this.#dir = mkdtempSync(join(tmpdir(), "botcore-ts-"));
+    return `sqlite:${this.#dir}/botcore.db`;
+  }
+
+  async #postgres(): Promise<string> {
+    assert.ok(database, "BOTCORE_TEST_DATABASE_URL is not set");
+    await this.db.connect();
+    this.#connected = true;
+    await this.db.query(`CREATE SCHEMA ${this.#schema}`);
+    await this.db.query(`SET search_path TO ${this.#schema}`);
+    const own = new URL(database);
+    own.searchParams.set("search_path", this.#schema);
+    return own.href;
+  }
+
+  /** Kills botcore the way a crash does, and starts it again on the same port. */
+  async restart(): Promise<void> {
+    await this.kill(this.#botcore, "SIGKILL");
+    this.#botcore = this.#serve();
+  }
+
   async stop(): Promise<void> {
     for (const p of [...this.#programs].reverse()) await this.kill(p, "SIGKILL");
+    if (this.#dir) rmSync(this.#dir, { recursive: true, force: true });
     if (!this.#connected) return;
     await this.db.query(`DROP SCHEMA IF EXISTS ${this.#schema} CASCADE`);
     await this.db.end();

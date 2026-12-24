@@ -198,7 +198,7 @@ func TestConformanceCancelRunning(t *testing.T) {
 // replay sees the same input at the same step. What no step took is a turn.
 func TestConformanceSteer(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		deafTo := scripted
@@ -245,7 +245,7 @@ func TestConformanceSteer(t *testing.T) {
 // turn runs.
 func TestConformanceNoReplay(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		rt := scripted
@@ -270,7 +270,7 @@ func TestConformanceNoReplay(t *testing.T) {
 // started it. Others run on any version.
 func TestConformanceVersions(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		on := func(version string) options {

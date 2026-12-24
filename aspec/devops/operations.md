@@ -77,10 +77,24 @@ Backup and restore:
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
 
+Long transactions on Postgres:
+- While a transaction that has written or locked rows is open, no subscription gets the events that were stored after it began. This counts for the whole Postgres cluster: other databases and other programs too, and transactions that were prepared and never finished. The events arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. A transaction that only reads doesn't matter. SQLite doesn't have this limit.
+- Set `idle_in_transaction_session_timeout` for every role in the cluster, for example to `10s`. It ends sessions that began a transaction and forgot it.
+- Limit how long a transaction may take: `transaction_timeout` from Postgres 17 on. Postgres 16 has only `statement_timeout`, which limits each statement. Run migrations, index builds and bulk writes that need longer in small parts or at a quiet time.
+- Alert when the oldest such transaction is older than a few seconds. This gives its age, and `pid`, `datname` and `usename` of the first row say whose it is:
+
+```sql
+SELECT now() - xact_start AS age, pid, datname, usename, state
+FROM pg_stat_activity WHERE backend_xid IS NOT NULL ORDER BY age(backend_xid) DESC;
+```
+
+- `pg_prepared_xacts` has the prepared ones, which `pg_stat_activity` doesn't show.
+- botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
+
 Monitoring:
 - One OpenTelemetry trace per turn, with a span per step and links to child turns.
 - Numbers that show trouble first:
   - Age of the oldest ready turn, per tenant
   - Leases taken over, and writes refused by the epoch check
   - Steps ending in "outcome unknown"
-  - Age of the oldest open Postgres transaction
+  - Age of the oldest open Postgres transaction that has written, in the whole cluster

@@ -1,0 +1,514 @@
+package conformance
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// client is a conformance client of one language: a program that makes the
+// calls the suite asks for with the SDK's client part, and serves its BFF part.
+type client struct {
+	*process
+	w     *world
+	log   string
+	relay *relay
+	// bff is where the BFF part listens.
+	bff string
+	in  io.WriteCloser
+
+	mu      sync.Mutex
+	rest    []byte // of an unfinished line
+	ready   chan struct{}
+	calls   int
+	replies map[int]chan returned
+	follows map[string][]followed
+}
+
+// returned is what became of a call.
+type returned struct {
+	OK    json.RawMessage `json:"ok"`
+	Error *failure        `json:"error"`
+}
+
+type failure struct {
+	Code string `json:"code"`
+}
+
+// followed is one thing that a subscription said.
+type followed struct {
+	Update *updated `json:"update"`
+	End    *struct {
+		Error *failure `json:"error"`
+	} `json:"end"`
+}
+
+type updated struct {
+	Type   string          `json:"type"`
+	Cursor string          `json:"cursor"`
+	Live   bool            `json:"live"`
+	Event  json.RawMessage `json:"event"`
+	Text   *stepText       `json:"text"`
+	Step   *stepText       `json:"step"`
+}
+
+type stepText struct {
+	Thread  string `json:"thread"`
+	Turn    string `json:"turn"`
+	StepKey string `json:"step_key"`
+	Attempt int    `json:"attempt"`
+	Offset  int    `json:"offset"`
+	Text    string `json:"text"`
+}
+
+// grant is what a call is narrowed to, or what a login of the BFF allows.
+type grant struct {
+	Scope []string `json:"scope"`
+	Verbs []string `json:"verbs"`
+	// Error is what the login fails with instead.
+	Error *loginError `json:"error,omitempty"`
+}
+
+// loginError is an error of the SDK's own type, or without a code another one.
+type loginError struct {
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message"`
+}
+
+type clientOptions struct {
+	heartbeat time.Duration // the default is 15 seconds
+	streamAge time.Duration // the default is 10 minutes
+}
+
+// client starts a client. name is new for each in the world.
+func (w *world) client(s sdk, name string, o clientOptions) *client {
+	w.t.Helper()
+	if o.heartbeat == 0 {
+		o.heartbeat = 15 * time.Second
+	}
+	if o.streamAge == 0 {
+		o.streamAge = 10 * time.Minute
+	}
+	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: w.relay(),
+		ready: make(chan struct{}), replies: map[int]chan returned{}, follows: map[string][]followed{}}
+	cmd := exec.Command(s.Client[0], s.Client[1:]...)
+	cmd.Dir = s.Dir
+	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": token,
+		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds()})))
+	cmd.Stdout = c
+	var err error
+	if c.in, err = cmd.StdinPipe(); err != nil {
+		w.t.Fatal(err)
+	}
+	if c.process, err = startProcess(w.t, cmd, c.log); err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() {
+		c.kill()
+		if w.t.Failed() {
+			showLog(w.t, c.log)
+		}
+	})
+	select {
+	case <-c.ready:
+	case <-c.dead:
+		w.t.Fatalf("client %s ended with code %d", name, c.code)
+	case <-w.ctx.Done():
+		w.t.Fatalf("client %s didn't start", name)
+	}
+	return c
+}
+
+// Write takes what the program prints, which is one JSON object on each line.
+func (c *client) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rest = append(c.rest, p...)
+	for {
+		line, rest, found := bytes.Cut(c.rest, []byte("\n"))
+		if !found {
+			return len(p), nil
+		}
+		c.rest = rest
+		var said struct {
+			BFF string `json:"bff_url"`
+			ID  int    `json:"id"`
+			Sub string `json:"sub"`
+			returned
+			followed
+		}
+		if err := json.Unmarshal(line, &said); err != nil {
+			c.w.complain("the client printed %q: %v", line, err)
+			continue
+		}
+		switch waiting := c.replies[said.ID]; {
+		case said.BFF != "" && c.bff == "":
+			c.bff = said.BFF
+			close(c.ready)
+		case said.Sub != "":
+			c.follows[said.Sub] = append(c.follows[said.Sub], said.followed)
+		case waiting != nil:
+			delete(c.replies, said.ID)
+			waiting <- said.returned
+		default:
+			c.w.complain("the client printed %q, which nobody asked for", line)
+		}
+	}
+}
+
+// ask has the client make a call. An empty grant means that of the token.
+func (c *client) ask(g *grant, name string, fields op) returned {
+	c.w.t.Helper()
+	answer := make(chan returned, 1)
+	command := op{"op": name}
+	for k, v := range fields {
+		command[k] = v
+	}
+	if g != nil {
+		command["grant"] = g
+	}
+	c.mu.Lock()
+	c.calls++
+	command["id"] = c.calls
+	c.replies[c.calls] = answer
+	c.mu.Unlock()
+	if _, err := c.in.Write(append(encode(command), '\n')); err != nil {
+		c.w.t.Fatal(err)
+	}
+	select {
+	case r := <-answer:
+		return r
+	case <-c.dead:
+		c.w.t.Fatalf("the client ended with code %d at %s", c.code, encode(command))
+	case <-c.w.ctx.Done():
+		c.w.t.Fatalf("the client didn't answer %s", encode(command))
+	}
+	return returned{}
+}
+
+// do makes a call that has to work, and returns its result.
+func (c *client) do(name string, fields op) json.RawMessage {
+	c.w.t.Helper()
+	r := c.ask(nil, name, fields)
+	if r.Error != nil {
+		c.w.t.Fatalf("%s %s failed with the code %q", name, encode(fields), r.Error.Code)
+	}
+	return r.OK
+}
+
+// outcome is the code of the error of a call, or "ok".
+func (r returned) outcome() string {
+	if r.Error != nil {
+		return r.Error.Code
+	}
+	return "ok"
+}
+
+// follow begins a subscription.
+func (c *client) follow(sub string, g *grant, fields op) {
+	c.w.t.Helper()
+	fields["sub"] = sub
+	if r := c.ask(g, "subscribe", fields); r.Error != nil {
+		c.w.t.Fatalf("subscribe failed with the code %q", r.Error.Code)
+	}
+}
+
+// said is what a subscription said so far.
+func (c *client) said(sub string) []followed {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]followed{}, c.follows[sub]...)
+}
+
+// awaitUpdate waits until a subscription has said something, and returns how
+// much it had said up to that.
+func (c *client) awaitUpdate(sub, what string, is func(u updated) bool) int {
+	c.w.t.Helper()
+	n := 0
+	c.w.until(sub+" to say "+what, func() bool {
+		for i, f := range c.said(sub) {
+			if f.Update != nil && is(*f.Update) {
+				n = i + 1
+				return true
+			}
+			if f.End != nil {
+				c.w.t.Fatalf("%s ended before it said %s: %s", sub, what, encode(f.End))
+			}
+		}
+		return false
+	})
+	return n
+}
+
+// awaitEnd waits until a subscription has ended, and returns the code of its
+// error.
+func (c *client) awaitEnd(sub string) string {
+	c.w.t.Helper()
+	code := ""
+	c.w.until(sub+" to end", func() bool {
+		all := c.said(sub)
+		if len(all) == 0 || all[len(all)-1].End == nil {
+			return false
+		}
+		if e := all[len(all)-1].End.Error; e != nil {
+			code = e.Code
+		}
+		return true
+	})
+	return code
+}
+
+// stop closes the client's input, on which it has to end.
+func (c *client) stop() {
+	c.w.t.Helper()
+	_ = c.in.Close()
+	select {
+	case <-c.dead:
+	case <-time.After(20 * time.Second):
+		c.w.t.Fatal("the client didn't end with its input")
+	}
+	if c.code != 0 {
+		c.w.t.Errorf("the client ended with code %d, want 0", c.code)
+	}
+}
+
+// relay is a client's way to botcore, which the suite can cut.
+type relay struct {
+	url string
+
+	mu    sync.Mutex
+	conns map[net.Conn]bool
+}
+
+func (w *world) relay() *relay {
+	w.t.Helper()
+	target, err := url.Parse(w.d.url)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	r := &relay{url: "http://" + ln.Addr().String(), conns: map[net.Conn]bool{}}
+	proxy := &httputil.ReverseProxy{
+		Rewrite:       func(p *httputil.ProxyRequest) { p.SetURL(target) },
+		Transport:     direct.Transport,
+		FlushInterval: -1,
+		ErrorLog:      log.New(io.Discard, "", 0), // it tells of every cut
+		// To the client, botcore's fault is a broken connection.
+		ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv := &http.Server{Protocols: protocols, ConnState: r.track, Handler: http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if got := req.Header.Get("Authorization"); got != "Bearer "+token {
+			w.complain("the client sent %s with Authorization %q", req.URL.Path, got)
+		}
+		if got := req.Header.Get(versionHeader); got != protocolVersion {
+			w.complain("the client sent %s with protocol version %q", req.URL.Path, got)
+		}
+		// Without this, Go's HTTP/1 server is done with the request's body when the
+		// answer begins, which can cut a stream short.
+		_ = http.NewResponseController(rw).EnableFullDuplex()
+		proxy.ServeHTTP(rw, req)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	w.t.Cleanup(func() { _ = srv.Close() })
+	return r
+}
+
+func (r *relay) track(c net.Conn, state http.ConnState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if state == http.StateNew {
+		r.conns[c] = true
+	} else if state == http.StateClosed {
+		delete(r.conns, c)
+	}
+}
+
+// cut breaks every connection. The client can make new ones at once.
+func (r *relay) cut() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for c := range r.conns {
+		_ = c.Close()
+	}
+}
+
+// browse makes a request of a browser. A nil login is none.
+func (c *client) browse(login *grant, method, path, contentType, body string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(c.w.ctx, method, c.bff+path, strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if login != nil {
+		req.Header.Set("Conformance-Login", url.PathEscape(string(encode(login))))
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	return direct.Do(req)
+}
+
+// request makes a request of a browser, and returns the status with the code of
+// the error, if there is one, and the body.
+func (c *client) request(login *grant, method, path, contentType, body string) (outcome string, answer []byte) {
+	c.w.t.Helper()
+	res, err := c.browse(login, method, path, contentType, body)
+	if err != nil {
+		c.w.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		return fmt.Sprint(res.StatusCode), nil
+	}
+	if answer, err = io.ReadAll(res.Body); err != nil {
+		c.w.t.Fatal(err)
+	}
+	if got := res.Header.Get("Content-Type"); got != "application/json" {
+		c.w.t.Errorf("%s %s has the type %q", method, path, got)
+	}
+	var said struct {
+		Error *struct{ Code, Message string }
+	}
+	if err := json.Unmarshal(answer, &said); err != nil {
+		c.w.t.Fatalf("%s %s: %q: %v", method, path, answer, err)
+	}
+	if said.Error == nil {
+		return fmt.Sprint(res.StatusCode), answer
+	}
+	if said.Error.Message == "" {
+		c.w.t.Errorf("%s %s: the error has no message", method, path)
+	}
+	return fmt.Sprintf("%d %s", res.StatusCode, said.Error.Code), answer
+}
+
+// eventStream is a stream of server-sent events as a browser gets it.
+type eventStream struct {
+	c      *client
+	cancel func()
+
+	mu    sync.Mutex
+	raw   string
+	ended bool
+	err   error
+}
+
+// listen opens a stream. lastID is what an EventSource sends when it comes back.
+func (c *client) listen(login grant, query, lastID string) *eventStream {
+	c.w.t.Helper()
+	req, err := http.NewRequestWithContext(c.w.ctx, http.MethodGet, c.bff+"/events?"+query, nil)
+	if err != nil {
+		c.w.t.Fatal(err)
+	}
+	req.Header.Set("Conformance-Login", url.PathEscape(string(encode(login))))
+	if lastID != "" {
+		req.Header.Set("Last-Event-ID", lastID)
+	}
+	res, err := direct.Do(req)
+	if err != nil {
+		c.w.t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		c.w.t.Fatalf("GET /events?%s: %d %s", query, res.StatusCode, body)
+	}
+	for name, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no"} {
+		if got := res.Header.Get(name); got != want {
+			c.w.t.Errorf("a stream has %s: %q, want %q", name, got, want)
+		}
+	}
+	s := &eventStream{c: c, cancel: func() { _ = res.Body.Close() }}
+	c.w.t.Cleanup(s.cancel)
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := res.Body.Read(buf)
+			s.mu.Lock()
+			s.raw += string(buf[:n])
+			if err != nil {
+				s.ended = true
+				if err != io.EOF {
+					s.err = err
+				}
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+		}
+	}()
+	return s
+}
+
+// sse is one server-sent event.
+type sse struct {
+	raw, id, name, data string
+	hasID               bool
+}
+
+// events returns the whole events so far, without heartbeats, and whether the
+// stream has ended.
+func (s *eventStream) events() (all []sse, ended bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw := s.raw
+	for {
+		block, rest, found := strings.Cut(raw, "\n\n")
+		if !found {
+			return all, s.ended
+		}
+		raw = rest
+		if block == ": ping" {
+			continue
+		}
+		e := sse{raw: block + "\n\n"}
+		for line := range strings.SplitSeq(block, "\n") {
+			name, value, _ := strings.Cut(line, ": ")
+			switch name {
+			case "id":
+				e.id, e.hasID = value, true
+			case "event":
+				e.name = value
+			case "data":
+				e.data = value
+			}
+		}
+		all = append(all, e)
+	}
+}
+
+// await waits for an event, and returns those up to it.
+func (s *eventStream) await(what string, is func(e sse) bool) []sse {
+	s.c.w.t.Helper()
+	var got []sse
+	s.c.w.until("the stream to send "+what, func() bool {
+		all, ended := s.events()
+		for i, e := range all {
+			if is(e) {
+				got = all[:i+1]
+				return true
+			}
+		}
+		if ended {
+			s.c.w.t.Fatalf("the stream ended before it sent %s", what)
+		}
+		return false
+	})
+	return got
+}

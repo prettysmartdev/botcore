@@ -4,10 +4,11 @@ import { BotcoreError } from "./errors.js";
 // same bytes for a value whichever SDK it came from. The Go SDK's encoder,
 // encoding/json, is the reference.
 
-// Node 21 and later have both. TypeScript's library doesn't know them yet.
+// Node 21 and later have both. An older browser gives no source, and a large integer is
+// rounded there. TypeScript's library doesn't know them yet.
 const JSONText = JSON as unknown as {
   rawJSON(text: string): unknown;
-  parse(text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown): unknown;
+  parse(text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown): unknown;
 };
 
 const minInt64 = -(2n ** 63n);
@@ -90,8 +91,8 @@ export function decodeJSON(text: string): unknown {
   // The reviver is slow, and hardly ever needed.
   if (!/\d{16}/.test(text)) return JSON.parse(text);
   return JSONText.parse(text, (_key, value, context) => {
-    if (typeof value !== "number" || Number.isSafeInteger(value) || !/^-?\d+$/.test(context.source ?? "")) return value;
-    const exact = BigInt(context.source!);
+    if (typeof value !== "number" || Number.isSafeInteger(value) || !/^-?\d+$/.test(context?.source ?? "")) return value;
+    const exact = BigInt(context!.source!);
     return exact < minInt64 || exact > maxUint64 ? value : exact;
   });
 }
@@ -103,7 +104,7 @@ export function decodeJSON(text: string): unknown {
  */
 export function decodeExactJSON(text: string): unknown {
   if (!/\d[.eE]|\d{16}|-0/.test(text)) return JSON.parse(text);
-  return JSONText.parse(text, (_key, value, { source }) =>
+  return JSONText.parse(text, (_key, value, { source } = {}) =>
     typeof value === "number" && source !== undefined && String(value) !== source ? JSONText.rawJSON(source) : value,
   );
 }

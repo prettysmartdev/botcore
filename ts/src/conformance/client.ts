@@ -1,0 +1,153 @@
+// The TypeScript conformance client: the client and BFF parts, for conformance/README.md. It uses
+// only the public API of the package.
+
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import { createInterface } from "node:readline";
+
+import { Bff, nodeHandler } from "@botcore/sdk/bff";
+import { BotcoreError, Client, Texts } from "@botcore/sdk/client";
+import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
+
+/** The JSON in CONFORMANCE_CONFIG. */
+interface Config {
+  botcore_url: string;
+  token: string;
+  heartbeat_ms: number;
+  max_stream_age_ms: number;
+}
+
+interface Command {
+  id: number;
+  op: string;
+  grant?: Grant;
+  thread: string;
+  turn?: string;
+  tree?: string;
+}
+
+const config = JSON.parse(process.env.CONFORMANCE_CONFIG ?? "") as Config;
+const root = new Client({ url: config.botcore_url, token: config.token });
+const following = new Map<string, AbortController>();
+
+const print = (line: unknown) => {
+  const json = JSON.stringify(line, (_key, value: unknown) => (typeof value === "bigint" ? rawJSON(String(value)) : value));
+  process.stdout.write(`${json}\n`);
+};
+
+/** An event with the fields that the BFF gives it. */
+const event = (e: Event) => ({
+  thread: e.thread,
+  seq: e.seq,
+  turn: e.turn || undefined,
+  step_key: e.stepKey || undefined,
+  type: e.type,
+  id: e.id || undefined,
+  data: e.data,
+  time: e.time.toISOString(),
+});
+
+const text = ({ thread, turn, stepKey, attempt, offset, text }: StepText) => ({ thread, turn, step_key: stepKey, attempt, offset, text });
+
+function update(u: Update, step: StepText | undefined) {
+  const shown = { ...u, step: step && text(step) };
+  if (u.type === "event") return { ...shown, event: event(u.event) };
+  if (u.type === "text") return { ...shown, text: text(u.text) };
+  return shown;
+}
+
+/** What a browser says about its login: a grant, an error, or nothing. */
+type Login = Partial<Grant> & { error?: { code?: ErrorCode; message: string } };
+
+interface Selected {
+  thread?: string;
+  tree?: string;
+  under?: string[];
+  any_of?: Selected[];
+}
+
+const selector = ({ any_of, ...one }: Selected): Selector => (any_of ? { anyOf: any_of.map(selector) } : (one as Selector));
+
+const problem = (err: unknown) => {
+  console.error(err);
+  return err instanceof BotcoreError ? { code: err.code } : { code: "" };
+};
+
+async function follow(name: string, subscription: Subscription): Promise<void> {
+  const texts = new Texts();
+  try {
+    for await (const u of subscription) print({ sub: name, update: update(u, texts.add(u)) });
+    print({ sub: name, end: {} });
+  } catch (err) {
+    print({ sub: name, end: following.get(name)!.signal.aborted ? {} : { error: problem(err) } });
+  }
+}
+
+const ops: Record<string, (client: Client, command: never) => unknown> = {
+  create: (client, thread: NewThread) => client.create(thread),
+  submit: (client, { thread, ...input }: { thread: string; text?: string; messages?: Message[]; key?: string; mode?: "queue" | "steer" }) =>
+    client.submit(thread, input),
+  answer: (client, { thread, turn, key, answer }: { thread: string; turn: string; key: string; answer: unknown }) =>
+    client.answer(thread, turn, key, answer),
+  async cancel(client, { thread, turn, tree }: Command) {
+    await (turn ? client.cancelTurn(turn) : tree ? client.cancelTree(tree) : client.cancelThread(thread));
+    return null;
+  },
+  async delete(client, { thread, tree }: Command) {
+    await (tree ? client.deleteTree(tree) : client.delete(thread));
+    return null;
+  },
+  async events(client, { thread, after = 0, limit = 0 }: { thread: string; after?: number; limit?: number }) {
+    const page = await client.events(thread, { after, limit });
+    return { events: page.events.map(event), last_seq: page.lastSeq };
+  },
+  async put_bot(client, bot: { name: string; runtime: string; refs?: Record<string, string> }) {
+    const { bot: stored, created } = await client.putBot(bot);
+    return { ...stored, created };
+  },
+  get_bot: (client, { name, version = 0 }: { name: string; version?: number }) => client.getBot(name, { version }),
+  subscribe(client, { sub, selector: s, cursor, start }: { sub: string; selector: Selected; cursor?: string; start?: "now" | "beginning" }) {
+    const stop = new AbortController();
+    following.set(sub, stop);
+    void follow(sub, client.subscribe(selector(s), { cursor, start, signal: stop.signal }));
+    return null;
+  },
+  unsubscribe(_client, { sub }: { sub: string }) {
+    following.get(sub)?.abort();
+    return null;
+  },
+};
+
+async function run(command: Command): Promise<void> {
+  const { id, op, grant } = command;
+  try {
+    const does = ops[op];
+    if (!does) throw new Error(`there is no op ${op}`);
+    print({ id, ok: (await does(grant ? root.withGrant(grant) : root, command as never)) ?? null });
+  } catch (err) {
+    print({ id, error: problem(err) });
+  }
+}
+
+const bff = new Bff({
+  client: root,
+  path: "/bff",
+  // The app's login is the browser's word here. No real app may do that.
+  login(request) {
+    const { error, ...grant } = JSON.parse(decodeURIComponent(request.headers.get("Conformance-Login") ?? "{}")) as Login;
+    if (error) throw error.code ? new BotcoreError(error.code, error.message) : new Error(error.message);
+    return grant.scope && (grant as Grant);
+  },
+  heartbeat: config.heartbeat_ms,
+  maxStreamAge: config.max_stream_age_ms,
+});
+const server = http.createServer(nodeHandler(bff));
+server.listen(0, "127.0.0.1", () => {
+  print({ bff_url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/bff` });
+  createInterface({ input: process.stdin })
+    .on("line", (line) => void run(JSON.parse(line) as Command))
+    .on("close", () => process.exit(0));
+});
+
+// Node 22 has it, and TypeScript's library doesn't know it yet.
+const { rawJSON } = JSON as unknown as { rawJSON(text: string): unknown };

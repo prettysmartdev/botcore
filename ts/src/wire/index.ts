@@ -6,24 +6,23 @@ import * as http from "node:http";
 import * as https from "node:https";
 
 import type { MessageInitShape } from "@bufbuild/protobuf";
-import { timestampDate } from "@bufbuild/protobuf/wkt";
-import type { Duration } from "@bufbuild/protobuf/wkt";
+import type { Duration, Timestamp } from "@bufbuild/protobuf/wkt";
 import { createClient } from "@connectrpc/connect";
 import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 
-import { decodeJSON } from "../core/index.js";
-import type { Event } from "../core/index.js";
-import { ClientService } from "../gen/botcore/v1/client_pb.js";
+import { backoff, BotcoreError, decodeJSON, formatGrant, now, Scope, sleep, timer } from "../core/index.js";
+import type { Event, Grant, Update } from "../core/index.js";
+import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
+import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, TransportError } from "./errors.js";
-import { backoff, now, Scope, sleep, timer } from "./scope.js";
 import type * as t from "./types.js";
 
 export { TransportError } from "./errors.js";
-export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "./scope.js";
+export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 
 /** The version of the schema this SDK speaks. */
@@ -31,6 +30,9 @@ export const protocolVersion = "2";
 
 /** Carries protocolVersion on every request. */
 export const versionHeader = "Botcore-Protocol-Version";
+
+/** Carries the grant of a call, if it has one. */
+export const grantHeader = "Botcore-Grant";
 
 // Bounds how long an app's call is repeated. Calls under a lease are bounded by
 // the lease's length instead.
@@ -40,8 +42,11 @@ const clientRetryFor = 5_000;
 const attemptTimeout = 10_000;
 const minBackoff = 50;
 const maxBackoff = 1_000;
-// How long the work stream may say nothing before the connection counts as dead.
-// botcore pings well within it.
+// How long to wait before a subscription connects again.
+const minReconnect = 100;
+const maxReconnect = 5_000;
+// How long a stream may say nothing before the connection counts as dead. botcore
+// sends something well within it.
 const silenceLimit = 60_000;
 
 /**
@@ -64,8 +69,17 @@ export class Conn {
   readonly #agent: http.Agent;
   readonly #runtime: Client<typeof pb.RuntimeService>;
   readonly #client: Client<typeof ClientService>;
+  readonly #grant: Record<string, string>;
 
-  constructor(options: { url: string; token: string }) {
+  /** With share, it uses the connections of that Conn, and only the grant counts. */
+  constructor(options: { url: string; token: string; grant?: Grant | undefined }, share?: Conn) {
+    this.#grant = options.grant ? { [grantHeader]: formatGrant(options.grant) } : {};
+    if (share) {
+      this.#agent = share.#agent;
+      this.#runtime = share.#runtime;
+      this.#client = share.#client;
+      return;
+    }
     // A runner makes many small calls at once, all to the same host.
     const pool = { keepAlive: true, maxFreeSockets: 64 };
     this.#agent = options.url.startsWith("https:") ? new https.Agent(pool) : new http.Agent(pool);
@@ -83,6 +97,13 @@ export class Conn {
     });
     this.#runtime = createClient(pb.RuntimeService, transport);
     this.#client = createClient(ClientService, transport);
+  }
+
+  /** Returns a Conn whose client calls carry the grant. It shares the connections of this one. */
+  withGrant(grant: Grant): Conn {
+    // Without this, a caller without types could drop the grant by giving none.
+    if (!grant) throw new BotcoreError("invalid", "the grant is missing");
+    return new Conn({ url: "", token: "", grant }, this);
   }
 
   /** Closes the connections. Calls that are still open fail. */
@@ -169,30 +190,129 @@ export class Conn {
     await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id });
   }
 
+  /** Makes a client call that isn't safe to repeat. */
+  async #once<I, O>(signal: AbortSignal, call: Unary<I, O>, request: I): Promise<O> {
+    // Without this, a call under a signal that has ended might still be sent.
+    signal.throwIfAborted();
+    try {
+      return await call(request, { signal, headers: this.#grant });
+    } catch (err) {
+      throw fromConnect(signal, err);
+    }
+  }
+
+  /** Makes a client call that is safe to repeat. */
+  #repeat<I, O>(signal: AbortSignal, call: Unary<I, O>, request: I): Promise<O> {
+    return repeat(signal, clientRetryFor, call, request, this.#grant);
+  }
+
+  /** Makes a thread. It isn't repeated: a second call would make a second thread. */
+  async createThread(signal: AbortSignal, { scope, labels, runtime, bot }: t.NewThread): Promise<string> {
+    if (runtime && bot) throw new BotcoreError("invalid", "a thread takes a runtime or a bot, not both");
+    const agent = bot ? { case: "bot" as const, value: bot } : runtime ? { case: "runtime" as const, value: runtime } : { case: undefined };
+    return (await this.#once(signal, this.#client.createThread, { scope, labels, agent })).threadId;
+  }
+
+  /** Queues a turn, or steers the running one. It is repeated after a transport error only if it has a key. */
+  async submit(signal: AbortSignal, { thread, input, key, steer }: t.Submit): Promise<t.Submitted> {
+    const request = { threadId: thread, input, key, mode: steer ? SubmitMode.STEER : SubmitMode.QUEUE };
+    const res = key ? await this.#repeat(signal, this.#client.submit, request) : await this.#once(signal, this.#client.submit, request);
+    return { turn: res.turnId, created: res.created, steered: res.steered };
+  }
+
+  /**
+   * Answers a question. It isn't repeated: if the first call got through and its response was
+   * lost, the second would report "not accepted" for an answer that was.
+   */
+  async answer(signal: AbortSignal, thread: string, turn: string, key: string, answer: string): Promise<boolean> {
+    return (await this.#once(signal, this.#client.answer, { threadId: thread, turnId: turn, key, answer: bytes(answer) })).accepted;
+  }
+
+  /** Cancels a turn, or every unfinished turn of a thread or of a tree. */
+  async cancel(signal: AbortSignal, target: "turnId" | "threadId" | "treeId", id: string): Promise<void> {
+    await this.#repeat(signal, this.#client.cancel, { target: { case: target, value: id } });
+  }
+
+  /**
+   * Deletes a thread and, with tree, every thread below it. It isn't repeated: a second call
+   * would report "not found" for a delete that worked.
+   */
+  async delete(signal: AbortSignal, thread: string, tree: boolean): Promise<void> {
+    await this.#once(signal, this.#client.delete, { threadId: thread, tree });
+  }
+
+  /**
+   * Stores a new version of a bot, unless the newest is the same. That is why it can be
+   * repeated: a second call finds the version the first one stored, and reports created as false.
+   */
+  async putBot(signal: AbortSignal, bot: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }> {
+    const res = await this.#repeat(signal, this.#client.putBot, bot);
+    return { bot: fromBot(res.bot), created: res.created };
+  }
+
+  /** Reads a version of a bot, or the newest one if version is 0. */
+  async getBot(signal: AbortSignal, name: string, version: number): Promise<t.Bot> {
+    return fromBot((await this.#repeat(signal, this.#client.getBot, { name, version: int32(version, "version") })).bot);
+  }
+
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
-    const res = await repeat(signal, clientRetryFor, this.#client.listEvents, {
-      threadId: thread,
-      afterSeq: BigInt(after),
-      limit,
-    });
-    return {
-      lastSeq: Number(res.lastSeq),
-      events: res.events.map((e) => {
-        const json = text(e.data);
-        return {
-          thread: e.threadId,
-          seq: Number(e.seq),
-          turn: e.turnId,
-          stepKey: e.stepKey,
-          type: e.type,
-          id: e.id,
-          data: json ? decodeJSON(json) : undefined,
-          json,
-          time: e.time ? timestampDate(e.time) : new Date(0),
-        };
-      }),
-    };
+    const request = { threadId: thread, afterSeq: BigInt(whole(after, "after")), limit: int32(limit, "limit") };
+    const res = await this.#repeat(signal, this.#client.listEvents, request);
+    return { events: res.events.map(fromEvent), lastSeq: Number(res.lastSeq) };
+  }
+
+  /**
+   * Gives the updates of a subscription until the signal ends, whose reason it then throws. When
+   * the connection breaks, it goes on from the last cursor, for as long as it takes. Only if the
+   * very first connection can't be made, it gives up after a few seconds. The reader can take
+   * its time.
+   */
+  async *subscribe(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
+    const begun = now();
+    let first = true;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        for await (const u of this.#follow(signal, { selector, cursor, beginning })) {
+          first = false;
+          attempt = -1;
+          if (u.type !== "text") cursor = u.cursor;
+          yield u;
+        }
+      } catch (err) {
+        if (!(err instanceof TransportError) || (first && now() - begun > clientRetryFor)) throw err;
+      }
+      await sleep(backoff(Math.max(attempt, 0), minReconnect, maxReconnect), signal);
+    }
+  }
+
+  /** One connection of a subscription. If it breaks, that is a TransportError. */
+  async *#follow(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
+    signal.throwIfAborted();
+    const stream = new Scope(signal);
+    const quiet = () => timer(() => stream.end(new TransportError("the subscription went silent")), silenceLimit);
+    let silence = quiet();
+    const start = beginning && !cursor ? SubscribeStart.BEGINNING : SubscribeStart.NOW;
+    const request = { selector: toSelector(selector), cursor, start };
+    const messages = this.#client.subscribe(request, { signal: stream.signal, headers: this.#grant })[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        let next;
+        try {
+          next = await messages.next();
+        } catch (err) {
+          throw fromConnect(stream.signal, err);
+        }
+        if (next.done) throw new TransportError("the subscription ended");
+        clearTimeout(silence); // the time that the reader takes doesn't count
+        const update = fromUpdate(next.value);
+        if (update) yield update;
+        silence = quiet();
+      }
+    } finally {
+      clearTimeout(silence);
+      stream.end(new Error("the subscription is over"));
+    }
   }
 
   /** Returns the calls for one lease, which lasts ttl milliseconds. */
@@ -273,6 +393,17 @@ export class Held {
     });
   }
 
+  /** Sends a piece of a step's text to live readers without storing it. It is tried once. */
+  async earlyText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string): Promise<void> {
+    signal.throwIfAborted();
+    try {
+      const request = { lease: this.#lease, turnId: turn, stepKey: key, offset: BigInt(offset), text: piece, early: true };
+      await this.#calls.streamText(request, { signal });
+    } catch (err) {
+      throw fromConnect(signal, err);
+    }
+  }
+
   /**
    * Ends a turn. It returns the thread's next turn, which runs under the same lease,
    * or undefined if there is none. The lease goes on either way.
@@ -326,14 +457,16 @@ export class Held {
  * Makes a call that is safe to repeat. It tries again after transport errors, for
  * about as long as limit, and gives up early when the signal ends.
  */
-async function repeat<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O>, request: I): Promise<O> {
+async function repeat<I, O>(
+  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
+): Promise<O> {
   const deadline = now() + limit;
   for (let attempt = 0; ; attempt++) {
     // Without this, a call under a signal that has ended might still be sent.
     signal.throwIfAborted();
     const timeoutMs = Math.min(attemptTimeout, Math.max(limit / 2, minBackoff));
     try {
-      return await call(request, { signal, timeoutMs: Math.ceil(timeoutMs) });
+      return await call(request, { signal, headers, timeoutMs: Math.ceil(timeoutMs) });
     } catch (thrown) {
       // Judged by the caller's signal: the end of one attempt is a reason to try
       // again, and the end of the signal isn't.
@@ -343,6 +476,16 @@ async function repeat<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O
       await sleep(wait, signal);
     }
   }
+}
+
+function whole(n: number, name: string): number {
+  if (!Number.isSafeInteger(n)) throw new BotcoreError("invalid", `${name} is not a whole number that JavaScript can hold: ${n}`);
+  return n;
+}
+
+/** Keeps a number that is too large for the schema at the largest one there is. */
+function int32(n: number, name: string): number {
+  return Math.max(-(2 ** 31), Math.min(whole(n, name), 2 ** 31 - 1));
 }
 
 function capabilities(r: t.RuntimeInfo) {
@@ -370,6 +513,54 @@ function toStep(step: t.Begin["step"]): NonNullable<MessageInitShape<typeof pb.B
     case "steer":
       return { case: "steer", value: {} };
   }
+}
+
+function fromEvent(e: pbc.Event): Event {
+  const json = text(e.data);
+  return {
+    thread: e.threadId,
+    seq: Number(e.seq),
+    turn: e.turnId,
+    stepKey: e.stepKey,
+    type: e.type,
+    id: e.id,
+    data: json ? decodeJSON(json) : undefined,
+    json,
+    time: fromTimestamp(e.time),
+  };
+}
+
+/** Cuts off what is smaller than a millisecond, as every SDK does. */
+function fromTimestamp(t: Timestamp | undefined): Date {
+  return new Date(t ? Number(t.seconds) * 1000 + Math.floor(t.nanos / 1e6) : 0);
+}
+
+function toSelector(s: t.Selector): MessageInitShape<typeof SelectorSchema> {
+  if ("thread" in s) return { rule: { case: "threadId", value: s.thread } };
+  if ("tree" in s) return { rule: { case: "treeId", value: s.tree } };
+  if ("under" in s) return { rule: { case: "under", value: { tiers: s.under } } };
+  if ("anyOf" in s) return { rule: { case: "anyOf", value: { selectors: s.anyOf.map(toSelector) } } };
+  return {}; // which botcore refuses
+}
+
+/** Reads a message. One of a kind that a newer botcore added still moves the cursor. */
+function fromUpdate({ cursor, message }: SubscribeResponse): Update | undefined {
+  switch (message.case) {
+    case "event":
+      return { type: "event", cursor, event: fromEvent(message.value) };
+    case "earlyText": {
+      const { threadId, turnId, stepKey, attempt, offset, text } = message.value;
+      return { type: "text", text: { thread: threadId, turn: turnId, stepKey, attempt, offset: Number(offset), text } };
+    }
+    case "reload":
+      return { type: "reload", cursor };
+    default:
+      return cursor ? { type: "checkpoint", cursor, live: message.case === "checkpoint" && message.value.live } : undefined;
+  }
+}
+
+function fromBot(b: Bot | undefined): t.Bot {
+  return { name: b?.name ?? "", version: b?.version ?? 0, runtime: b?.runtime ?? "", refs: b?.refs ?? {} };
 }
 
 function fromDuration(d: Duration | undefined): number {

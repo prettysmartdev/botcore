@@ -1,23 +1,16 @@
-// The parts hold a service token, so they must not work in a browser.
+// The parts that hold a service token must not work in a browser, and the one that is for browsers must.
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import vm from "node:vm";
 
 import { build } from "esbuild";
-import type { BuildOptions } from "esbuild";
 
-const root = fileURLToPath(new URL("../..", import.meta.url));
+import { bundle, root } from "./bundle.js";
+
 const refusal = (part: string) => new RegExp(`^(Error: )?@botcore/sdk/${part} holds a service token and runs on a server only`);
-
-async function bundle(contents: string, options: BuildOptions = {}): Promise<string> {
-  const stdin = { contents, resolveDir: root };
-  const out = await build({ stdin, bundle: true, write: false, platform: "browser", logLevel: "silent", ...options });
-  return out.outputFiles![0]!.text;
-}
 
 /** Runs a script where there is no Node, as in a browser. */
 function inBrowser(script: string): void {
@@ -28,7 +21,7 @@ function inBrowser(script: string): void {
   }
 }
 
-for (const [part, name] of [["runtime", "run"], ["runtimetest", "start"], ["openresponses", "openResponses"], ["acp", "acp"]] as const) {
+for (const [part, name] of [["runtime", "run"], ["runtimetest", "start"], ["openresponses", "openResponses"], ["acp", "acp"], ["client", "Client"], ["bff", "Bff"]] as const) {
   test(`/${part} throws on import in a browser build`, async () => {
     const script = await bundle(`import { ${name} } from "@botcore/sdk/${part}"; globalThis.used = ${name};`);
     assert.throws(() => inBrowser(script), { message: refusal(part) });
@@ -58,3 +51,27 @@ for (const [part, name] of [["runtime", "run"], ["runtimetest", "start"], ["open
     assert.match(stdout, refusal(part));
   });
 }
+
+test("/browser works in a browser, and has no token", async () => {
+  const contents = `import * as browser from "@botcore/sdk/browser"; globalThis.browser = browser;`;
+  const { metafile, outputFiles } = await build({
+    stdin: { contents, resolveDir: root }, bundle: true, write: false, metafile: true, platform: "browser", logLevel: "silent",
+  });
+  const script = outputFiles[0]!.text;
+  // It is made of itself and of core. Neither the client nor what the client needs is in it.
+  for (const file of Object.keys(metafile.inputs)) assert.match(file, /^(<stdin>|dist\/(browser|core)\/)/);
+  assert.doesNotMatch(script, /token|Bearer|Authorization/i);
+  assert.ok(script.length < 40_000, `${script.length} bytes`);
+
+  // Only what every browser has.
+  const globals = { TextEncoder, TextDecoder, AbortController, AbortSignal, Headers, Response, setTimeout, clearTimeout, performance };
+  const answer = `id: 1.1\nevent: event\ndata: {"thread":"t","seq":1,"type":"x","data":{"n":1},"time":"2026-12-24T06:53:31.042Z"}\n\n`;
+  const fetch = () => Promise.resolve(new Response(answer, { headers: { "Content-Type": "text/event-stream" } }));
+  const context = vm.createContext({ ...globals, fetch });
+  const read = `(async () => {
+    const feed = new browser.Feed("/events");
+    for await (const update of feed) return JSON.stringify([feed.cursor, update.event.type, update.event.data]);
+  })()`;
+  vm.runInContext(script, context);
+  assert.equal(await vm.runInContext(read, context), `["1.1","x",{"n":1}]`);
+});

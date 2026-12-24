@@ -13,12 +13,14 @@ const wireLibraries = ["@bufbuild/protobuf", "@connectrpc/connect", "@connectrpc
 const rules = {
   core: {},
   guard: { layers: ["core"] },
-  browser: { layers: ["core"] }, // the stand-ins for browsers
+  browser: { layers: ["core"], test: ["bff", "client", "wiretest"] }, // /browser, and what browsers get for the others
   gen: { packages: wireLibraries },
   wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
   runtime: { layers: ["core", "wire"], test: ["wiretest"] },
+  client: { layers: ["core", "wire"], test: ["wiretest"] },
   openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"] },
   acp: { layers: ["core"], entries: ["runtime"], packages: ["@agentclientprotocol/sdk"], test: ["runtimetest"] },
+  bff: { layers: ["core"], entries: ["client"], test: ["wiretest"] },
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },
@@ -28,7 +30,7 @@ const rules = {
   e2e: { layers: ["gen"], entries: ["openresponsestest"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
 };
 
-const guarded = ["runtime", "runtimetest", "openresponses", "acp"];
+const guarded = ["runtime", "runtimetest", "openresponses", "acp", "client", "bff"];
 const importing = /^\s*(?:import|export)\s(?:[^"';]*?\sfrom\s+)?"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gm;
 
 /** Returns what breaks the rules in files, which has the code by path in src/. */
@@ -48,7 +50,11 @@ function checkFile(file, code) {
   const imports = [...code.matchAll(importing)].map((m) => m[1] ?? m[2]);
   for (const spec of imports) {
     const refuse = (why) => problems.push(`${name}: imports ${spec}: ${why}`);
-    if (spec.startsWith("node:")) continue;
+    if (spec.startsWith("node:")) {
+      // Only the tests of /browser run on a server.
+      if (layer === "browser" && !file.endsWith(".test.ts")) refuse("a browser doesn't have it");
+      continue;
+    }
     if (!spec.startsWith(".")) {
       const pkg = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
       if (!rule.packages?.includes(pkg)) refuse(`${layer} may not use this package`);
