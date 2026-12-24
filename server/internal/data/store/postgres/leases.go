@@ -14,57 +14,61 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// Ready implements store.Store. The row locks last for the statement: they
-// keep two instances that sweep together from listing the same threads. The
-// groups exclude each other, so no thread is listed twice, unless its lease
-// runs out in the middle, and looking at it twice does no harm. The held
-// group takes no locks: nobody is going to claim those.
+// What every runnable thread has. A tenant that has such threads, but none whose
+// head turn can run here, adds no rows to the list.
+const candidate = `ready_at <= clock_timestamp() AND owner IS NULL AND NOT settle AND runtime = ANY ($1::text[])`
+
+// And one that a tenant needs for its threads to be worth a look.
+const served = `EXISTS (SELECT FROM unnest($1::text[], $6::text[]) AS o (name, tenant)
+	WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant))`
+
+// readyQuery is what Ready asks.
+const readyQuery = `
+	WITH engine AS MATERIALIZED (
+		SELECT id, tenant, ready_at FROM threads
+		WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL)
+		ORDER BY ready_at LIMIT $3
+	), runnable AS MATERIALIZED (
+		SELECT r.id, r.tenant, r.ready_at, tenants.place
+		FROM (
+			SELECT tenant, random() AS place
+			FROM (SELECT DISTINCT tenant FROM threads WHERE ` + candidate + ` AND ` + served + `) d
+			ORDER BY place
+		) tenants
+		CROSS JOIN LATERAL (
+			SELECT id, tenant, ready_at FROM threads
+			WHERE tenant = tenants.tenant AND ` + candidate + ` AND EXISTS (
+				SELECT FROM unnest($1::text[], $2::text[], $6::text[]) AS o (name, version, tenant),
+					(SELECT ` + headVersion + ` AS version) head
+				WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant)
+				  AND (o.version = '' OR head.version = '' OR o.version = head.version))
+			ORDER BY ready_at LIMIT $4
+		) r
+		LIMIT $3
+	), held AS MATERIALIZED (
+		SELECT id, tenant, ready_at FROM threads
+		WHERE owner = ANY ($5::text[]) AND (idle OR settle) AND ready_at <= clock_timestamp()
+		  AND lease_until >= clock_timestamp()
+		ORDER BY ready_at LIMIT $3
+	)
+	SELECT id::text, tenant FROM (
+		SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
+		UNION ALL
+		SELECT 1, 0, ready_at, id, tenant FROM held
+		UNION ALL
+		SELECT 2, place, ready_at, id, tenant FROM runnable
+	) listed
+	ORDER BY grp, place, ready_at, id`
+
+// Ready implements store.Store. It only reads. A lock on a row, even for the time
+// of the statement, would keep a runner from renewing a lease that has just run
+// out. So two instances that look together may list the same threads, and a
+// thread that somebody has locked is listed too: the claim decides. The groups
+// exclude each other, so no thread is listed twice, unless its lease runs out in
+// the middle, and looking at it twice does no harm.
 func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
 	names, versions, tenants := columns(runtimes)
-	// What every runnable thread has. A tenant that has such threads, but
-	// none whose head turn can run here, adds no rows below.
-	const candidate = `ready_at <= clock_timestamp() AND owner IS NULL AND NOT settle AND runtime = ANY ($1::text[])`
-	// And one that a tenant needs for its threads to be worth a look.
-	const served = `EXISTS (SELECT FROM unnest($1::text[], $6::text[]) AS o (name, tenant)
-		WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant))`
-	rows, err := s.pool.Query(ctx, `
-		WITH engine AS MATERIALIZED (
-			SELECT id, tenant, ready_at FROM threads
-			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
-			ORDER BY ready_at LIMIT $3
-			FOR UPDATE SKIP LOCKED
-		), runnable AS MATERIALIZED (
-			SELECT r.id, r.tenant, r.ready_at, tenants.place
-			FROM (
-				SELECT tenant, random() AS place
-				FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+` AND `+served+`) d
-				ORDER BY place
-			) tenants
-			CROSS JOIN LATERAL (
-				SELECT id, tenant, ready_at FROM threads
-				WHERE tenant = tenants.tenant AND `+candidate+` AND EXISTS (
-					SELECT FROM unnest($1::text[], $2::text[], $6::text[]) AS o (name, version, tenant),
-						(SELECT `+headVersion+` AS version) head
-					WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant)
-					  AND (o.version = '' OR head.version = '' OR o.version = head.version))
-				ORDER BY ready_at LIMIT $4
-				FOR UPDATE SKIP LOCKED
-			) r
-			LIMIT $3
-		), held AS MATERIALIZED (
-			SELECT id, tenant, ready_at FROM threads
-			WHERE owner = ANY ($5::text[]) AND (idle OR settle) AND ready_at <= clock_timestamp()
-			  AND lease_until >= clock_timestamp()
-			ORDER BY ready_at LIMIT $3
-		)
-		SELECT id::text, tenant FROM (
-			SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
-			UNION ALL
-			SELECT 1, 0, ready_at, id, tenant FROM held
-			UNION ALL
-			SELECT 2, place, ready_at, id, tenant FROM runnable
-		) listed
-		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0), runners, tenants)
+	rows, err := s.pool.Query(ctx, readyQuery, names, versions, max(limit, 0), max(perTenant, 0), runners, tenants)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}

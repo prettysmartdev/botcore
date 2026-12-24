@@ -98,7 +98,7 @@ Description and Scope:
 
 | | Postgres | SQLite |
 |---|---|---|
-| Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
+| Claims | `FOR UPDATE SKIP LOCKED`. The look for ready threads before that locks nothing, so it never keeps a lease from being renewed. | One writer at a time, so a plain update |
 | Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. The lock has no queue, so a process that writes without a break leaves it free for about a fifth of the time. |
 | JSON comes back | With its keys sorted, without repeated ones, and with numbers and spaces rewritten | As the text that was stored |
 | Clock | The database server's | The host's |

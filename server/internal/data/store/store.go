@@ -267,8 +267,8 @@ type Store interface {
 	// with work, or marked for settling. They are not claimable: the owner has
 	// to be told, or what was cancelled behind its turn has to end.
 	//
-	// It never waits for another transaction. A thread that one is claiming
-	// may be listed or skipped: the list is a hint, and the claim decides.
+	// It locks nothing and never waits for another transaction. A thread that
+	// one is claiming may be listed: the list is a hint, and the claim decides.
 	Ready(ctx context.Context, runtimes []RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)
 
 	// Peek reads what the dispatcher needs to pick a runner, without a

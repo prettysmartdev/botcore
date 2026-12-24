@@ -96,7 +96,8 @@ func waiters(t *testing.T, db *dbtest.DB, name string) (n int) {
 	return n
 }
 
-// A row that another transaction has locked is skipped, not waited for.
+// A row that another transaction has locked is listed and not claimed, and nobody
+// waits for it.
 func TestLockedRowsAreSkipped(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.Postgres(t)
@@ -132,8 +133,8 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 		return len(wakes), lease
 	}
 	if err := s.Fenced(ctx, *old, func(store.Fenced) error {
-		if listed, lease := look(); listed != 0 || lease != nil {
-			t.Errorf("%d threads listed and lease %v while the row is locked; want neither", listed, lease)
+		if listed, lease := look(); listed != 1 || lease != nil {
+			t.Errorf("%d threads listed and lease %v while the row is locked; want the thread and no lease", listed, lease)
 		}
 		return nil
 	}); err != nil {
@@ -141,6 +142,42 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	}
 	if listed, lease := look(); listed != 1 || lease == nil {
 		t.Errorf("%d threads listed and lease %v afterwards; want the thread", listed, lease)
+	}
+}
+
+// A look for work locks no row, whatever it lists. With a lock on it, a lease
+// that has just run out could not be renewed.
+func TestReadyOnlyReads(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var threads []string
+	for range 2 {
+		th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+			t.Fatal(err)
+		}
+		threads = append(threads, th.ID)
+	}
+	if l, err := db.Store.Claim(ctx, threads[0], "w1", -time.Second); err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	cfg := db.Pool().Config()
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	defer s.Close()
+	if w, err := s.Ready(ctx, []store.RuntimeVersion{{Name: "r"}}, nil, 10, 10); err != nil || len(w) != 2 {
+		t.Errorf("a session that may only read lists %v, %v; want the lease that ran out and the thread without one", w, err)
 	}
 }
 
