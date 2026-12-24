@@ -3,7 +3,6 @@ package conformance
 import (
 	"slices"
 	"testing"
-	"time"
 )
 
 func job(queue, kind string, data any) op { return op{"queue": queue, "kind": kind, "data": data} }
@@ -71,7 +70,7 @@ func (th *thread) jobIDs() (out []string) {
 // stays so: a job never gets a second id, and is never there twice.
 func TestConformanceJobsKilled(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	d := deploy(t, settings{lease: shortLease})
 	points := []struct {
 		at   string
 		jobs int // stored by then

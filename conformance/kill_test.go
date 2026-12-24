@@ -180,7 +180,7 @@ func TestConformanceLostAnswers(t *testing.T) {
 // its work is never done again.
 func TestConformanceOutcomeUnknown(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{})

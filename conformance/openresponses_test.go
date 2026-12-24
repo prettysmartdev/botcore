@@ -166,7 +166,7 @@ func TestConformanceOpenResponses(t *testing.T) {
 // one tells the model.
 func TestConformanceOpenResponsesUnknown(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		shop := w.shop()
