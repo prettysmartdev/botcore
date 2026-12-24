@@ -1,0 +1,171 @@
+# Conformance suite
+
+Every SDK has to behave the same. This suite starts a real botcore on a real database and an SDK's *conformance runner* as a separate process, plays scenarios through the client API, kills the runner or botcore at chosen points, and compares what botcore stored with an expected record. The record is the same for every language.
+
+```sh
+make conformance                                   # every SDK in sdks.json
+make conformance CONFORMANCE_TESTS=Steer           # some scenarios
+CONFORMANCE_SDKS=go,ts make conformance            # some SDKs
+CONFORMANCE_ROUNDS=500 make conformance            # more random kills
+```
+
+| Variable | Meaning |
+|---|---|
+| `BOTCORE_TEST_DATABASE_URL` | The database. Each scenario gets a schema of its own in it. Without it, `make` starts a container and plain `go test` skips. |
+| `CONFORMANCE_SDKS` | Names from `sdks.json`, with commas. The default is all of them. |
+| `CONFORMANCE_ROUNDS` | Turns in the test with random kills. The default is 20, and the nightly run has 500. |
+
+## How it works
+
+- **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs and the lease from the database, because the client API doesn't show them. `openDatabase` in `deployment_test.go` is the one place that knows which database it is.
+- **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, and changes its protocol version.
+- **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.parked`, `step.retried`, `step.unknown` and early text.
+- `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
+
+## Adding an SDK
+
+1. Write a runner that follows the contract below.
+2. Add it to `sdks.json`. `dir` is relative to this directory, and `{bin}` stands for a file the suite chooses:
+
+   ```json
+   "ts": { "dir": "runners/ts", "run": ["node", "main.js"] }
+   ```
+
+   `build` is an optional command that runs once, before the first test.
+
+No scenario changes. With more than one SDK, the `Mixed` scenarios run every ordered pair of languages: a parent in one joins children in the other, and one goes on with a turn the other began.
+
+## The runner contract
+
+A runner is one program that connects to botcore with its SDK and serves the runtimes it is told to. It uses only the SDK's public API. The Go one is in [`runners/go`](runners/go).
+
+### Process
+
+- The environment variable `CONFORMANCE_CONFIG` holds the configuration as JSON. There are no arguments.
+- Logs go to stdout or stderr. They are shown when a test fails.
+- On SIGTERM it shuts down as the SDK does on a deploy, and ends with code 0.
+- If botcore refuses it, or the configuration is wrong, it ends with code 1.
+- It doesn't start itself again, and doesn't handle being killed.
+
+```json
+{
+  "botcore_url": "http://127.0.0.1:4001",
+  "suite_url": "http://127.0.0.1:4001/suite",
+  "token": "conformance-token",
+  "runner_id": "a.w1",
+  "max_turns": 4,
+  "idle_ms": 3600000,
+  "runtimes": [
+    { "kind": "script", "name": "script.w1", "version": "v1", "pause": true,
+      "capabilities": { "replay": true, "steer": true, "park": true } },
+    { "kind": "openresponses", "name": "agent.w1",
+      "tools": [{ "name": "pay", "effect": "once", "approval": true, "unknown": true }] },
+    { "kind": "acp", "name": "coder.w1", "command": ["/tmp/testagent", "-load"], "root": "/tmp/threads" }
+  ]
+}
+```
+
+- `max_turns` is the number of slots.
+- `idle_ms` is how long an idle instance is kept. Below 0, a thread is given up as soon as it has no turn.
+- `version`, `pause`, `tools`, `approval` and `unknown` may be missing: then there is no version, no tool, or the answer is no.
+- Effects are `pure`, `idempotent` and `once`.
+
+### Calls to the suite
+
+Every path is relative to `suite_url`. A call is a POST with a JSON body, and any 2xx status is success. With any other status the operation that made the call fails, and the error's message is the answer's text without white space at its ends. Scenarios use that to make a runtime fail.
+
+| Path | Body | When |
+|---|---|---|
+| `/note` | see below | The SDK called the runtime |
+| `/ran` | `thread`, `turn`, `key`, `attempt`, `idempotency_key` | First thing in the function of a scripted step. The last two are what the SDK gives a step. |
+| `/gate` | `name` | To wait. The answer comes when the gate is open. A turn that is stopped gives the call up. |
+| `/tool` | `tool`, `call_id`, `arguments` (JSON, not a string), `idempotency_key`, `unknown` | A tool of the Open Responses runtime was called. The answer is its result as JSON. |
+
+A note has `what`, `thread` and what the SDK gave the runtime:
+
+| `what` | When | Other fields |
+|---|---|---|
+| `open` | An instance is opened | `scope`, `refs` as `{"<key>": {"value": "", "seq": 0}}`, `last_seq`, `epoch` |
+| `run` | A turn starts to run | `turn` |
+| `stopped` | The turn's function has returned, and the SDK had stopped the turn. Not for a turn that parked. | `turn`, `code`: `cancelled`, `lease_lost`, or `stopping` for a shutdown |
+| `pause` | An instance is paused | |
+| `close` | An instance is closed | |
+| `deleted` | The runtime is told to clean up a deleted thread | `scope`, `refs` |
+
+If `open`, `run`, `pause` or `deleted` can't be noted, that method of the runtime fails with the message.
+
+### The scripted runtime
+
+A custom runtime with the name, version and capabilities of the configuration. Its instance counts the turns it ran. If `pause` is true, a pause returns the ref `snap` with the value `<runner_id> after <turns>`, for example `a.w1 after 2`; otherwise it returns no refs.
+
+A turn's input says what it does. For each message, in order:
+
+- With the role `child`, the text is parsed as JSON and becomes the outcome `child`.
+- With any other role, the text is a script: a JSON array of ops, which run one after the other. If it can't be read as one, the turn fails with the message `the input is not a script`.
+
+When all ops have run and no `result` op has, the turn's result is the object of all outcomes. If there are none, the turn has no result.
+
+Fields of every op:
+
+- `op`: what it does.
+- `as`: the name under which its outcome is kept. Without it, the outcome is dropped.
+- `catch`: if true, a failure becomes the op's outcome and the script goes on. Otherwise the error ends the turn, unchanged. Never caught are the errors for a parked turn, a lost lease and a cancel, or any error once the SDK has stopped the turn.
+
+A caught failure is one of
+
+- `{"error": "step_failed", "message": "..."}` for a step or question that is stored as failed, with the message it was stored with;
+- `{"error": "<code>"}` for a typed error of the SDK, for example `outcome_unknown` or `invalid`;
+- `{"error": "other", "message": "..."}` for anything else.
+
+| `op` | Fields | Does | Outcome |
+|---|---|---|---|
+| `step` | see below | Runs a step | Its stored result |
+| `ask` | `key`, `question`, `data` | Asks the question with that text and data. Data that is null or missing is not sent. | The answer |
+| `spawn` | `key`, `runtime` or `bot`, `script`, `refs` | Spawns a child. `script` is a string and is its input as it is. | The child's thread id |
+| `join` | `keys` | Joins the children spawned under these keys in this run, in this order. Without `keys`, all of them, in the order of the spawns. | A list with, for each, `{"result": ...}`, `{"error": "failed"}` or `{"error": "cancelled"}`. No result is null. |
+| `steer` | `key` | Takes the steered input, with this key | The list of the messages' texts |
+| `history` | `after` | Reads the thread's log after this number, or all of it | A list of `"<seq> <type>"` |
+| `gate` | `gate` | Waits for the gate, outside a step | null |
+| `drain` | | Waits until the SDK stops the turn, and then succeeds | null |
+| `result` | `value` | Sets the turn's result, which may be null | null |
+| `fail` | `fail` | Fails with this message | |
+
+A `step` has a `key` and an `effect`, and its function does the following. Every field but those two may be missing.
+
+1. Report `/ran`.
+2. Stream each string of the list `text`, with `text_pause_ms` between two of them.
+3. Wait for the gate `gate`.
+4. Add each of `events` to the step: `type`, `id` and `data`. A missing `data` is null.
+5. Set each of `refs`.
+6. If `fail` is there and not empty, fail with this message.
+7. Return `value`. A missing one is null.
+
+If `deaf` is true, the function takes no notice when the SDK stops the turn: a call to the suite isn't given up.
+
+**Values.** `value`, `data`, results and answers go through the language's own types and are written again by the SDK. Numbers are IEEE doubles, so `12345678901234567890` is stored as `12345678901234567000` by every language. The order of an object's fields doesn't count.
+
+### The Open Responses runtime
+
+The SDK's own runtime with the base URL `suite_url`, the model `scripted` and no key. The endpoint, `/responses`, makes its ids from the conversation in the request's `input`: SDKs that send another one store other ids.
+
+Each tool has its name and effect, and needs an approval if `approval` is true. When it is called, it posts to `/tool` with `unknown` false, and returns the parsed result. If `unknown` is true, the tool can look up an unknown outcome, and does so with the same call and `unknown` true.
+
+A result that isn't a string becomes the text of its JSON, without spaces, with fields in their order and without escapes for `<`, `>`, `&` or anything above ASCII.
+
+### The ACP runtime
+
+The SDK's own runtime with the agent's `command`, and a workspace that gives each thread the directory `<root>/<thread id>` and removes it with the thread. The suite builds the agent, [`sdk/acp/testagent`](../sdk/acp/testagent), and every language is tested with that one.
+
+### What has to be the same
+
+The files in `testdata/` say which step has which key, kind, effect and result, and which events and refs it stores. In particular:
+
+- The key of a join is `join/` and the first 16 hex digits of the SHA-256 of the children's thread ids, each followed by a newline.
+- Open Responses: `steer/N` and `model/N` for round N of the turn, and `approve/N/I/<call id>`, `tool/N/I/<call id>`, `tool/N/I/<call id>/unknown` and `tool/N/I/<call id>/skipped` for call I of that round.
+- ACP: `acp/session`, `acp/N` and `acp/ask/N`.
+- The texts of errors that end a turn are part of the record, also those the SDK writes itself.
+
+## Not covered
+
+- A runner on the previous protocol version. The current version is 2 and botcore refuses version 1, so there is no such runner. The suite checks the refusal instead.
+- Real model providers and real ACP agents.

@@ -100,6 +100,14 @@ var rules = []rule{
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
 	// Go itself keeps the example out of sdk/internal.
 	{layer: "example", pkgs: []string{"example/..."}, may: []string{"sdk/...", "example/..."}},
+	// A conformance runner is a program on an SDK's public packages.
+	{
+		layer: "conformance runner",
+		pkgs:  []string{"conformance/runners/go/..."},
+		may:   []string{core, runtime, "sdk/openresponses", "sdk/acp", "conformance/runners/go/..."},
+	},
+	// The suite imports neither side of what it tests.
+	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
 	{layer: "tools", pkgs: []string{"tools/layers"}},
 }
 

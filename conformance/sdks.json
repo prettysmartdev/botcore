@@ -1,0 +1,7 @@
+{
+  "go": {
+    "dir": "runners/go",
+    "build": ["go", "build", "-o", "{bin}", "."],
+    "run": ["{bin}"]
+  }
+}

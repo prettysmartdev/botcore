@@ -3,7 +3,7 @@
 # Each module has its own go.mod, so Go commands run once per module. A module
 # whose directory is missing is skipped.
 
-MODULES := proto server sdk example tools/layers
+MODULES := proto server sdk example conformance conformance/runners/go tools/layers
 
 # The branch `make breaking` compares the schema with.
 BASE ?= origin/main
@@ -32,6 +32,11 @@ GOTESTFLAGS ?=
 FAILURE_TESTS   ?= Chaos|Failure
 FAILURE_TIMEOUT ?= 20m
 
+# The conformance suite in conformance/. CONFORMANCE_SDKS limits it to some
+# languages, and CONFORMANCE_ROUNDS sets the turns with random kills.
+CONFORMANCE_TESTS   ?= TestConformance
+CONFORMANCE_TIMEOUT ?= 15m
+
 # `make tools` installs here. The plugins must be on PATH for buf to find them.
 GOTOOLS_BIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 export PATH := $(GOTOOLS_BIN):$(PATH)
@@ -51,7 +56,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: tools generate build lint breaking layers test test-db test-failure test-all postgres postgres-stop
+.PHONY: tools generate build lint breaking layers test test-db test-failure conformance test-all postgres postgres-stop
 
 ## Code generation
 
@@ -105,16 +110,20 @@ layers:
 test:
 	$(call each_module,env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB go test $(GOTESTFLAGS) ./...)
 
-# Everything except the failure tests, with a database.
+# Everything except the failure tests and the conformance suite, with a database.
 test-db: $(NEEDS_POSTGRES)
-	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif [ "$$m" = conformance ]; then skip=TestConformance; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
 
 # The failure tests: botcore and runner processes killed at random.
 test-failure: $(NEEDS_POSTGRES)
 	@if [ ! -f example/go.mod ]; then echo "== example: not there, skipped"; exit 0; fi; \
 	cd example && $(WITH_DB) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
 
-test-all: test-db test-failure
+# Every SDK's runner against a real botcore. The suite builds what it starts.
+conformance: $(NEEDS_POSTGRES)
+	cd conformance && $(WITH_DB) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
+
+test-all: test-db test-failure conformance
 
 # A throwaway Postgres for local tests. It has no volume, so its data goes with
 # it. The check uses TCP because the image's temporary set-up server listens only

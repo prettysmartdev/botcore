@@ -1,0 +1,459 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "again": "paid",
+            "book": null,
+            "look": {
+              "found": [
+                1,
+                2
+              ]
+            },
+            "pay": "paid"
+          },
+          "steps": [
+            {
+              "key": "book",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            },
+            {
+              "key": "look",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "found": [
+                  1,
+                  2
+                ]
+              }
+            },
+            {
+              "key": "pay",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "attempts": 1,
+              "value": "paid"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "all": [
+              "1 turn.started",
+              "2 message",
+              "3 x.bare",
+              "4 turn.ended",
+              "5 turn.started"
+            ],
+            "late": [
+              "4 turn.ended",
+              "5 turn.started"
+            ],
+            "none": []
+          }
+        },
+        {
+          "status": "done",
+          "result": {
+            "idempotent": {
+              "error": "other",
+              "message": "try later"
+            },
+            "once": {
+              "error": "step_failed",
+              "message": "out of luck"
+            },
+            "once again": {
+              "error": "step_failed",
+              "message": "out of luck"
+            },
+            "pure": {
+              "error": "other",
+              "message": "try later"
+            },
+            "pure again": 2
+          },
+          "steps": [
+            {
+              "key": "idempotent",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "out of luck"
+            },
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": 2
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "no reason"
+        },
+        {
+          "status": "failed",
+          "error": "from a pure step",
+          "steps": [
+            {
+              "key": "a",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "step a failed: from a once step",
+          "steps": [
+            {
+              "key": "a",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "from a once step"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "a": {
+              "error": "invalid"
+            }
+          },
+          "steps": [
+            {
+              "key": "a",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "the input is not a script"
+        },
+        {
+          "status": "done"
+        },
+        {
+          "status": "done",
+          "result": null
+        }
+      ],
+      "refs": {
+        "box": {
+          "value": "b-2",
+          "seq": 3
+        },
+        "other": {
+          "value": "o-1",
+          "seq": 3
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"look\",\"effect\":\"pure\",\"events\":[{\"data\":{\"text\":\"héllo wörld 🌍\"},\"id\":\"m-1\",\"type\":\"message\"},{\"type\":\"x.bare\"}],\"key\":\"look\",\"op\":\"step\",\"value\":{\"found\":[1,2]}},{\"as\":\"book\",\"effect\":\"idempotent\",\"key\":\"book\",\"op\":\"step\",\"refs\":{\"box\":\"b-1\",\"other\":\"o-1\"}},{\"as\":\"pay\",\"effect\":\"once\",\"key\":\"pay\",\"op\":\"step\",\"refs\":{\"box\":\"b-2\"},\"value\":\"paid\"},{\"as\":\"again\",\"effect\":\"once\",\"key\":\"pay\",\"op\":\"step\",\"value\":\"paid twice\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "look",
+          "id": "m-1",
+          "data": {
+            "text": "héllo wörld 🌍"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "x.bare",
+          "step": "look",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "again": "paid",
+              "book": null,
+              "look": {
+                "found": [
+                  1,
+                  2
+                ]
+              },
+              "pay": "paid"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"all\",\"op\":\"history\"},{\"after\":3,\"as\":\"late\",\"op\":\"history\"},{\"after\":99,\"as\":\"none\",\"op\":\"history\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "all": [
+                "1 turn.started",
+                "2 message",
+                "3 x.bare",
+                "4 turn.ended",
+                "5 turn.started"
+              ],
+              "late": [
+                "4 turn.ended",
+                "5 turn.started"
+              ],
+              "none": []
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"once\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"lost\"}],\"fail\":\"out of luck\",\"key\":\"once\",\"op\":\"step\"},{\"as\":\"once again\",\"catch\":true,\"effect\":\"once\",\"key\":\"once\",\"op\":\"step\",\"value\":1},{\"as\":\"pure\",\"catch\":true,\"effect\":\"pure\",\"fail\":\"try later\",\"key\":\"pure\",\"op\":\"step\"},{\"as\":\"pure again\",\"catch\":true,\"effect\":\"pure\",\"key\":\"pure\",\"op\":\"step\",\"value\":2},{\"as\":\"idempotent\",\"catch\":true,\"effect\":\"idempotent\",\"fail\":\"try later\",\"key\":\"idempotent\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "idempotent": {
+                "error": "other",
+                "message": "try later"
+              },
+              "once": {
+                "error": "step_failed",
+                "message": "out of luck"
+              },
+              "once again": {
+                "error": "step_failed",
+                "message": "out of luck"
+              },
+              "pure": {
+                "error": "other",
+                "message": "try later"
+              },
+              "pure again": 2
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"fail\":\"no reason\",\"op\":\"fail\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "error": "no reason",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"fail\":\"from a pure step\",\"key\":\"a\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.ended",
+          "data": {
+            "error": "from a pure step",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"once\",\"fail\":\"from a once step\",\"key\":\"a\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.ended",
+          "data": {
+            "error": "step a failed: from a once step",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"a\",\"catch\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"turn.mine\"}],\"key\":\"a\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "a": {
+                "error": "invalid"
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "hello"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.ended",
+          "data": {
+            "error": "the input is not a script",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"op\":\"result\",\"value\":1},{\"op\":\"result\",\"value\":null}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.ended",
+          "data": {
+            "result": null,
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

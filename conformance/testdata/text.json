@@ -1,0 +1,110 @@
+{
+  "threads": [
+    {
+      "name": "slow",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "say",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"key\":\"say\",\"op\":\"step\",\"text\":[\"héllo \",\"wörld \",\"🌍\",\" and\",\" on\"],\"text_pause_ms\":600,\"value\":1}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "say",
+          "data": {
+            "offset": 0,
+            "text": "héllo wörld 🌍 and on"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "fast",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "say",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"events\":[{\"type\":\"said\"}],\"key\":\"say\",\"op\":\"step\",\"text\":[\"héllo \",\"wörld \",\"🌍\",\" and\",\" on\"]}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "say",
+          "data": {
+            "offset": 0,
+            "text": "héllo wörld 🌍 and on"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "said",
+          "step": "say",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}
