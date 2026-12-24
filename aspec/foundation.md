@@ -12,6 +12,17 @@ What sets it apart:
 - Opaque refs that commit with the event log, so any sandbox or snapshot system can plug in.
 - Runners in different languages on the same botcore, kept equal by a shared conformance suite.
 
+# Priorities
+
+In this order:
+
+1. **Correctness:** ordering, tenancy and the like.
+2. **Durability:** never lose data, and keep working when a service fails.
+3. **Scalability:** the system can grow to a reasonable size and take a massive number of concurrent threads with many writers and readers.
+4. **Performance:** raw throughput and speed of processing.
+
+The order is strict. In any trade-off of design or implementation, the item that is higher in the list wins.
+
 # Vocabulary
 
 | Term | Meaning |
