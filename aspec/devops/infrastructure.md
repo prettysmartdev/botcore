@@ -17,7 +17,7 @@ Best practices:
 - The load balancer must allow long-lived server streams.
 - Runners are long-lived processes and scale separately from botcore.
 - The database takes every write, so it is the ceiling. Page reads can use a read replica.
-- One long write transaction on the same Postgres server holds up every wide feed. Set a transaction time limit and alert on the oldest open transaction.
+- Give botcore a Postgres cluster whose other users keep their transactions short, or one of its own. A transaction that has written or locked something, in any database of the cluster, holds back stored events for every subscription while it is open. See [Operations](operations.md) for the settings and the alert.
 - Use a synchronous standby where `once` steps move money.
 - SQLite runs on one host. Litestream keeps a copy about a second behind.
 - The bus needs no persistence and no backup.

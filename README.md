@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, with access by tokens and grants, and the TypeScript package serves browsers. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. The BFF part in Go and the bridges to pg-boss, DBOS and River are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. The bridges to pg-boss, DBOS and River are not there yet.
 
 ## How it works
 
@@ -82,6 +82,8 @@ const bff = new Bff({
 });
 http.createServer(nodeHandler(bff)).listen(3000);
 ```
+
+In Go, [`sdk/bff`](sdk/bff) is the same as an `http.Handler`, with the same requests and the same bytes.
 
 In the browser, [`/browser`](ts/src/browser) reads the events. It reconnects by itself and carries on in the middle of a reply:
 
