@@ -119,6 +119,9 @@ The BFF part of each SDK exposes input as HTTP requests and events as server-sen
 
 - With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
 - With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
+- With a grant that can't be one, it is the same 500: one without a scope or without verbs, with an empty tier, a tier that isn't Unicode or an unknown verb. That is a mistake in the app. The BFF logs it and doesn't ask botcore.
+
+The app's own endpoints can get a client under the same grant. Without a login, `Handler.Client` in Go returns `core.ErrDenied` and `bff.client` in TypeScript `undefined`.
 
 ### BFF: requests
 

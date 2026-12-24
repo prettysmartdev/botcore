@@ -21,7 +21,8 @@ export interface Config<C = undefined> {
    *
    * If it throws a {@link BotcoreError}, the browser gets its code and message, for example of
    * `new BotcoreError("denied", "your trial is over")`. Of any other error, also one that a
-   * BotcoreError caused, it only learns that there was one.
+   * BotcoreError caused, it only learns that there was one. The same goes for a grant that can't
+   * be one: without a scope or verbs, or with an empty tier or an unknown verb.
    */
   login(request: Request, context: C): Grant | null | undefined | Promise<Grant | null | undefined>;
   /** The prefix of the paths, such as "/botcore". It is empty by default. */
@@ -81,7 +82,8 @@ export class Bff<C = undefined> {
 
   /**
    * Returns a client that may do what the user who sent the request may, or undefined if there is
-   * no login. It is for the app's own endpoints, for example to create a thread.
+   * no login. The BFF for Go has the error `core.ErrDenied` then. It is for the app's own
+   * endpoints, for example to create a thread.
    */
   async client(request: Request, ...[context]: C extends undefined ? [context?: C] : [context: C]): Promise<Client | undefined> {
     return (await this.#login(request, context as C))?.client;
@@ -91,6 +93,7 @@ export class Bff<C = undefined> {
     const grant = await this.#config.login(request, context);
     if (!grant) return undefined;
     try {
+      check(grant);
       return { client: this.#config.client.withGrant(grant), grant };
     } catch (err) {
       // The app is wrong here, and not the browser.
@@ -159,6 +162,17 @@ export class Bff<C = undefined> {
     }
     return new Refusal(500, { code: "internal", message: "internal error" });
   }
+}
+
+const verbs: readonly unknown[] = ["read", "write", "decide"] satisfies Grant["verbs"];
+
+/** Refuses what can't be a grant. botcore would too, but its refusal would blame the browser. */
+function check({ scope, verbs: may }: Grant): void {
+  if (!Array.isArray(scope) || scope.length === 0) throw new Error("it has no scope that is a list of tiers");
+  if (scope.includes("")) throw new Error("it has an empty tier");
+  if (!Array.isArray(may) || may.length === 0) throw new Error("it has no list of verbs");
+  const unknown = may.find((verb) => !verbs.includes(verb));
+  if (unknown !== undefined) throw new Error(`${JSON.stringify(unknown)} is not a verb`);
 }
 
 function json(body: string, status = 200, headers: Record<string, string> = {}): Response {

@@ -142,9 +142,16 @@ test("a login that fails or gives something odd lets nobody in", async () => {
     fails = err;
     assert.equal(await refused(thrower.send("GET", "/events"), status, code), message);
   }
-  for (const wrong of [{}, { scope: "acme", verbs: ["read"] }, "read;acme"]) {
-    const { s, send } = await setup({}, { login: () => wrong as never });
-    await refused(send("GET", "/events"), 500, "internal");
+  for (const wrong of [
+    {}, { scope: "acme", verbs: ["read"] }, "read;acme", { scope: [], verbs: ["read"] }, { scope: ["acme"], verbs: [] },
+    { scope: ["acme", ""], verbs: ["read"] }, { scope: ["\ud83d"], verbs: ["read"] }, { scope: [1], verbs: ["read"] }, { scope: ["acme"], verbs: ["read", "admin"] },
+  ]) {
+    const logged: unknown[] = [];
+    const logger = { ...silent, error: (...args: unknown[]) => void logged.push(args) };
+    const { s, bff, send } = await setup({}, { login: () => wrong as never, logger });
+    assert.equal(await refused(send("GET", "/events"), 500, "internal"), "internal error");
+    assert.equal(logged.length, 1);
+    await assert.rejects(bff.client(new Request("http://app/")), /no grant/);
     assert.equal(s.headers.length, 0);
   }
 });

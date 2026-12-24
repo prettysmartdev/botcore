@@ -134,6 +134,15 @@ var failing = map[string]*grant{
 	"down":   {Error: &loginError{Message: "secret"}},
 }
 
+// wrong has logins for which the app's function returns what can't be a grant.
+var wrong = map[string]*grant{
+	"nothing":    {},
+	"no scope":   {Scope: []string{}, Verbs: []string{"read"}},
+	"no verbs":   {Scope: []string{"acme", "eng"}, Verbs: []string{}},
+	"empty tier": {Scope: []string{"acme", ""}, Verbs: []string{"read"}},
+	"odd verb":   {Scope: []string{"acme", "eng"}, Verbs: []string{"read", "admin"}},
+}
+
 // raw makes a GET with the path as it is, and returns the status.
 func (c *client) raw(login *grant, path string) int {
 	c.w.t.Helper()
@@ -188,7 +197,6 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"other", "GET", thread + "/events", "", "", "404 not_found"},
 			{"read", "GET", thread + "/events?after=x", "", "", "400 invalid"},
 			{"read", "GET", thread + "/events?limit=-1", "", "", "400 invalid"},
-			{"empty", "GET", thread + "/events", "", "", "400 invalid"},
 
 			{"read", "GET", "/events", "", "", "200"},
 			{"odd", "GET", "/events", "", "", "200"},
@@ -242,6 +250,16 @@ func TestConformanceBFFRequests(t *testing.T) {
 			got, _ := c.request(login, tc.method, tc.path, tc.contentType, tc.body)
 			if got != tc.want {
 				t.Errorf("%s %s %.80s with the login %q: %s, want %s", tc.method, tc.path, tc.body, tc.login, got, tc.want)
+			}
+		}
+
+		// A grant that can't be one is the app's mistake, and not the browser's.
+		for name, login := range wrong {
+			for _, path := range []string{"/events", thread + "/events"} {
+				got, body := c.request(login, "GET", path, "", "")
+				if want := `{"error":{"code":"internal","message":"internal error"}}`; got != "500 internal" || string(body) != want {
+					t.Errorf("GET %s with the grant %q: %s %s, want 500 %s", path, name, got, body, want)
+				}
 			}
 		}
 

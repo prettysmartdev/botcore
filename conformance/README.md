@@ -235,7 +235,7 @@ A subscription follows on its own and prints a line for each thing it says, unde
 
 The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream.
 
-Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. No real app may let a browser choose its grant.
+Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. A grant that can't be one, such as `{}`, goes to the BFF as it is. No real app may let a browser choose its grant.
 
 ### What has to be the same
 

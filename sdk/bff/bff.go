@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -45,7 +46,9 @@ type Config struct {
 	// refused. If the error is a *core.Error, the browser gets its code and
 	// message, for example of &core.Error{Code: core.CodeDenied, Message: "your
 	// trial is over"}. Any other error, also one that wraps a *core.Error, is
-	// logged, and the browser only learns that there was one. Login is called for
+	// logged, and the browser only learns that there was one. So is a grant that
+	// can't be one: without a scope or verbs, or with an empty tier or a verb that
+	// core doesn't have. Login is called for
 	// each request. Don't take the grant, or a part of it, from what a
 	// browser can choose.
 	Login func(*http.Request) (*core.Grant, error)
@@ -99,7 +102,8 @@ func New(cfg Config) (*Handler, error) {
 
 // Client returns a client that may do what the user who sent the request may. It
 // is for the app's own endpoints, for example to create a thread. Without a
-// login, the error is core.ErrDenied.
+// login, the error is core.ErrDenied. The BFF for TypeScript returns undefined
+// then.
 func (h *Handler) Client(r *http.Request) (*client.Client, error) {
 	c, _, err := h.login(r)
 	return c, err
@@ -115,7 +119,33 @@ func (h *Handler) login(r *http.Request) (*client.Client, core.Grant, error) {
 	if g == nil {
 		return nil, core.Grant{}, errNoLogin
 	}
+	if err := check(*g); err != nil {
+		// The app is wrong here, and not the browser.
+		return nil, core.Grant{}, fmt.Errorf("bff: Config.Login returned something that is no grant: %w", err)
+	}
 	return h.cfg.Client.WithGrant(*g), *g, nil
+}
+
+// check refuses what can't be a grant. botcore would too, but its refusal would
+// blame the browser.
+func check(g core.Grant) error {
+	if len(g.Scope) == 0 {
+		return errors.New("it has no scope")
+	}
+	for _, tier := range g.Scope {
+		if tier == "" || !utf8.ValidString(tier) {
+			return fmt.Errorf("the tier %q is empty or not UTF-8", tier)
+		}
+	}
+	if len(g.Verbs) == 0 {
+		return errors.New("it has no verbs")
+	}
+	for _, v := range g.Verbs {
+		if v != core.Read && v != core.Write && v != core.Decide {
+			return fmt.Errorf("%q is not a verb", v)
+		}
+	}
+	return nil
 }
 
 // refusal is what a browser is told about an error: a status, and the code and

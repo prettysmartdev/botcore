@@ -134,9 +134,11 @@ const bff = new Bff({
   path: "/bff",
   // The app's login is the browser's word here. No real app may do that.
   login(request) {
-    const { error, ...grant } = JSON.parse(decodeURIComponent(request.headers.get("Conformance-Login") ?? "{}")) as Login;
+    const said = request.headers.get("Conformance-Login");
+    if (!said) return undefined;
+    const { error, ...grant } = JSON.parse(decodeURIComponent(said)) as Login;
     if (error) throw error.code ? new BotcoreError(error.code, error.message) : new Error(error.message);
-    return grant.scope && (grant as Grant);
+    return grant as Grant; // which may be none, and that is up to the BFF
   },
   heartbeat: config.heartbeat_ms,
   maxStreamAge: config.max_stream_age_ms,

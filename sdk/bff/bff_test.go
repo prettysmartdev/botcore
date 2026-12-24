@@ -349,6 +349,23 @@ func TestLoginThatFails(t *testing.T) {
 		fails = tc.err
 		want(t, send(h, request("GET", "/events", "")), tc.status, tc.body)
 	}
+	for _, wrong := range []core.Grant{
+		{}, {Verbs: []core.Verb{core.Read}}, {Scope: core.Scope{"acme"}}, {Scope: core.Scope{"acme", ""}, Verbs: []core.Verb{core.Read}},
+		{Scope: core.Scope{"\xff"}, Verbs: []core.Verb{core.Read}}, {Scope: core.Scope{"acme"}, Verbs: []core.Verb{core.Read, "admin"}},
+	} {
+		var log strings.Builder
+		h := newHandler(t, b, func(c *bff.Config) {
+			c.Login = func(*http.Request) (*core.Grant, error) { return &wrong, nil }
+			c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+		})
+		want(t, send(h, request("GET", "/events", "")), 500, internal)
+		if !strings.Contains(log.String(), "no grant") {
+			t.Errorf("%v: the log says %q", wrong, &log)
+		}
+		if _, err := h.Client(request("GET", "/", "")); err == nil || errors.Is(err, core.ErrDenied) {
+			t.Errorf("Client with %v: %v", wrong, err)
+		}
+	}
 	fails = core.ErrNotFound
 	if _, err := h.Client(request("GET", "/", "")); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("Client: %v", err)
