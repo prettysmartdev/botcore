@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { BotcoreError, errorText, hasCode, toError } from "../core/index.js";
+import { BotcoreError, defaultLogger, errorText, hasCode, Log, toError } from "../core/index.js";
+import type { Logger } from "../core/index.js";
 import { backoff, Bell, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
 import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
-import { defaultLogger, Log } from "./log.js";
-import type { Logger } from "./log.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
 

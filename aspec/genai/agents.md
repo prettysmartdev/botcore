@@ -92,6 +92,8 @@ Guidance:
 - A tool can require approval before it runs. The SDK adds the question, because the protocol has none.
 - Tools that the provider runs on its side can't be journaled.
 - Provider extensions pass through as `x.*` events.
+- The adapters in every SDK use the same step keys and store the same events, down to the digits of a number. The error text of a broken connection or of unreadable JSON is the language's own.
+- In TypeScript an endpoint may be silent for 5 minutes, and for 10 in Go, because Node's `fetch` waits no longer. A `fetch` of the app's own can.
 
 ## Runtime 3:
 Name: ACP
@@ -104,6 +106,8 @@ Guidance:
 - To restore, try the agent's own resume, then its load, then a new session seeded with the transcript from the log.
 - Child results arrive as a new turn, because the agent can't park.
 - The protocol library stays inside this package, so a new ACP version touches nothing else.
+- An agent must not outlive its runner, because another runner soon has the thread. After a crash of the runner, Go has the kernel end the agent, on Linux only and without what the agent started. TypeScript starts a small `/bin/sh` next to each agent that ends both, wherever there is a `/bin/sh`.
+- The adapters in every SDK store the same events, refs and results. An update that breaks the schema, such as a tool call without a title, may be stored by one and dropped by the other, because the protocol libraries check differently.
 
 ## Runtime 4:
 Name: Google AX

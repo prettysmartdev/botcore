@@ -3,6 +3,7 @@ package acp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -63,7 +64,9 @@ func startProcess(command, env []string, dir string, log *slog.Logger) (*process
 		if err != nil {
 			return
 		}
-		p.err = cmd.Wait()
+		if p.err = cmd.Wait(); errors.Is(p.err, exec.ErrWaitDelay) {
+			p.err = nil // it ended well, and something it started held stderr open
+		}
 		// What the agent started must not carry on without it.
 		p.kill()
 		close(p.exited)

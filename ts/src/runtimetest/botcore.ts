@@ -1,4 +1,4 @@
-import { BotcoreError, decodeJSON, encodeJSON } from "../core/index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON } from "../core/index.js";
 import type { ErrorCode, Event, Message } from "../core/index.js";
 import type { Child, Effect, Question } from "../runtime/index.js";
 import type * as t from "../wire/index.js";
@@ -158,8 +158,8 @@ export class Botcore implements Backend {
 
   #append(turn: TurnState, stepKey: string, type: string, id: string, data: unknown): void {
     // What a reader gets has been through JSON.
-    const kept = decodeJSON(encodeJSON(data));
-    this.events.push({ thread: threadId, seq: this.events.length + 1, turn: turn.id, stepKey, type, id, data: kept, time: new Date() });
+    const json = encodeJSON(data);
+    this.events.push({ thread: threadId, seq: this.events.length + 1, turn: turn.id, stepKey, type, id, data: decodeJSON(json), json, time: new Date() });
   }
 
   #queue(input: Message[]): string {
@@ -425,7 +425,7 @@ export class Botcore implements Backend {
           this.#append(turn, key, "question", "", { key, question: s.question });
         }
         if (s.answer !== undefined) {
-          this.#append(turn, key, "answer", "", { key, answer: decodeJSON(s.answer) });
+          this.#append(turn, key, "answer", "", { key, answer: decodeExactJSON(s.answer) });
           return finish(s, s.answer);
         }
         if (!turn.runtime.park && Date.now() - s.asked >= this.#settings.askLimit) {
@@ -495,7 +495,7 @@ export class Botcore implements Backend {
       } else {
         finish(s, c.result.value);
       }
-      for (const e of c.events) this.#append(turn, s.key, e.type, e.id, decodeJSON(e.data));
+      for (const e of c.events) this.#append(turn, s.key, e.type, e.id, decodeExactJSON(e.data));
       this.#saveRefs(c.refs);
     });
   }

@@ -7,7 +7,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import type { ConnectRouter } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 
-import { BotcoreError, encodeJSON } from "../core/index.js";
+import { BotcoreError } from "../core/index.js";
 import type { ErrorCode, Event } from "../core/index.js";
 import { ClientService } from "../gen/botcore/v1/client_pb.js";
 import { ErrorCode as Wire, ErrorDetailSchema, TurnStatus } from "../gen/botcore/v1/common_pb.js";
@@ -192,7 +192,7 @@ function routes(router: ConnectRouter, b: Backend): void {
           stepKey: e.stepKey,
           type: e.type,
           id: e.id,
-          data: bytes(e.data === undefined ? "" : encodeJSON(e.data)),
+          data: bytes(e.json),
           time: timestampFromDate(e.time),
         })),
       };

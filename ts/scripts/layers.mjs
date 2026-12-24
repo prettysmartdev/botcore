@@ -17,13 +17,14 @@ const rules = {
   gen: { packages: wireLibraries },
   wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
   runtime: { layers: ["core", "wire"], test: ["wiretest"] },
-  openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest"] },
-  acp: { layers: ["core"], entries: ["runtime"], test: ["runtimetest"] },
+  openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"] },
+  acp: { layers: ["core"], entries: ["runtime"], packages: ["@agentclientprotocol/sdk"], test: ["runtimetest"] },
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },
+  openresponsestest: { layers: ["core"] }, // a scripted model endpoint, for tests
   // Tests that start programs. They use the package as an app would, and the schema.
-  e2e: { layers: ["gen"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
+  e2e: { layers: ["gen"], entries: ["openresponsestest"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
 };
 
 const guarded = ["runtime", "runtimetest", "openresponses", "acp"];

@@ -189,6 +189,17 @@ func TestLiberalReading(t *testing.T) {
 	}
 }
 
+// Providers differ in what an error looks like.
+func TestErrorAsText(t *testing.T) {
+	const want = "openresponses: the model call failed (failed): overloaded"
+	for _, e := range []string{`"overloaded"`, `{"message":"overloaded"}`, `{"error":"overloaded"}`} {
+		body := `data: {"type":"response.failed","response":{"status":"failed","error":` + e + "}}\n\n"
+		if _, end := raw(t, "text/event-stream", body); end.Error != want {
+			t.Errorf("%s: error = %s, want %s", e, end.Error, want)
+		}
+	}
+}
+
 func TestExtensionsAndRefusal(t *testing.T) {
 	_, r := serve(t, ort.Rounds(ort.Reply{
 		Events: []json.RawMessage{json.RawMessage(`{"type":"acme:trace","n":1}`), json.RawMessage(`{"type":"response.in_progress"}`)},

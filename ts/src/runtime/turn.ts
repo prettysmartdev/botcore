@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 
 import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, toError } from "../core/index.js";
-import type { Event, Message } from "../core/index.js";
+import type { Event, Log, Message } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
 import type { Begin, Conn, End, Held, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
-import type { Log } from "./log.js";
 import { StepError } from "./runtime.js";
 import type { CallOptions, Child, ChildResult, Effect, Question, StepFunction, Turn } from "./runtime.js";
 import { StepRun } from "./step.js";

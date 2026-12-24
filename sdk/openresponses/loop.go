@@ -54,7 +54,7 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	return &core.Error{
 		Code:    core.CodeLimitExceeded,
 		Message: fmt.Sprintf("openresponses: the turn made %d model calls and is not finished", s.r.cfg.MaxModelCalls),
-		Fix:     "raise MaxModelCalls if the task needs more",
+		Fix:     "raise the runtime's limit on model calls if the task needs more",
 	}
 }
 

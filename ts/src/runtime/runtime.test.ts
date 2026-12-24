@@ -271,7 +271,7 @@ test("history reads all pages", async () => {
   });
   const { s } = await start(box);
   s.events = [1, 2, 3, 4, 5].map((seq) => ({
-    thread: "th", seq, turn: "t", stepKey: "k", type: "x", id: "i", data: { n: seq }, time: new Date(1e12),
+    thread: "th", seq, turn: "t", stepKey: "k", type: "x", id: "i", data: { n: seq }, json: `{"n": ${seq}}`, time: new Date(1e12),
   }));
   s.assign(on("th", 4, "turn"));
   await box.closed();

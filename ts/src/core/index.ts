@@ -1,6 +1,8 @@
 export { BotcoreError, errorText, findCause, hasCode, toError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
-export { decodeJSON, encodeJSON } from "./json.js";
+export { decodeExactJSON, decodeJSON, encodeJSON } from "./json.js";
+export { defaultLogger, Log } from "./log.js";
+export type { Logger } from "./log.js";
 
 /** One piece of input to a turn. */
 export interface Message {
@@ -28,5 +30,10 @@ export interface Event {
   id: string;
   /** The event's JSON, decoded. It is undefined if the event carries none. */
   data: unknown;
+  /**
+   * The same JSON as the text botcore sent, for passing it on or measuring it without a
+   * change, or empty.
+   */
+  json: string;
   time: Date;
 }
