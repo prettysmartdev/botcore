@@ -6,6 +6,8 @@
 //   EXAMPLE_ACP_ROOT            the directory for the threads' workspaces
 //   EXAMPLE_ACP_SHARED          storage that every runner can reach, for copies of the workspaces,
 //                               or empty
+//   EXAMPLE_ACP_HOST            set by the check of real agents instead of the command and the
+//                               root; see example/acp_real_test.go
 
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -13,11 +15,12 @@ import { join, relative } from "node:path";
 import { acp, Dir } from "@botcore/sdk/acp";
 import type { Workspace } from "@botcore/sdk/acp";
 import { run } from "@botcore/sdk/runtime";
+import type { Runtime } from "@botcore/sdk/runtime";
 
 const { BOTCORE_URL = "", BOTCORE_TOKEN = "", ...rest } = process.env;
-const { EXAMPLE_ACP_COMMAND = "", EXAMPLE_ACP_ROOT = "", EXAMPLE_ACP_SHARED: shared } = rest;
+const { EXAMPLE_ACP_COMMAND = "", EXAMPLE_ACP_ROOT = "", EXAMPLE_ACP_SHARED: shared, EXAMPLE_ACP_HOST: host } = rest;
 
-const local = new Dir(EXAMPLE_ACP_ROOT);
+const local = new Dir(host ? (JSON.parse(host) as Host).Root : EXAMPLE_ACP_ROOT);
 
 /** Lets a thread move between machines with its files. Only the copy counts. */
 const copies = (shared: string): Workspace => ({
@@ -41,7 +44,25 @@ const copies = (shared: string): Workspace => ({
   },
 });
 
-const agent = acp({
+/** A Host of sdk/acp/realagent, as JSON. */
+interface Host {
+  Agent: { Name: string; Command: string[]; AuthMethod: string };
+  Root: string;
+  Home: string;
+  PID: string;
+}
+
+/** Does what Host.Runtime of sdk/acp/realagent does. */
+function real({ Agent: { Name: name, Command, AuthMethod: authMethod }, Home, PID }: Host): Runtime {
+  const env = Object.fromEntries(Object.entries(rest).filter(([name]) => !/^(XDG_|BOTCORE_)/.test(name)));
+  return acp({
+    name, authMethod, workspace: local,
+    command: ["/bin/sh", "-c", `echo $$ > "$0" && exec "$@"`, PID, ...Command],
+    env: { ...env, HOME: Home },
+  });
+}
+
+const agent = host ? real(JSON.parse(host) as Host) : acp({
   name: "acp",
   command: EXAMPLE_ACP_COMMAND.split(" ").filter(Boolean),
   env: rest, // the agent runs commands of its own, so it doesn't get botcore's token

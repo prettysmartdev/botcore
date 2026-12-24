@@ -93,9 +93,9 @@ func (e *env) acpHost(o acpOptions) *acpHost {
 	return h
 }
 
-func (e *env) acpRunner(path string, settings []string) *proc {
+func (e *env) acpRunner(path string, settings []string, args ...string) *proc {
 	n := len(e.runners)
-	p := &proc{name: fmt.Sprintf("acprunner-%d", n), path: path, env: settings,
+	p := &proc{name: fmt.Sprintf("acprunner-%d", n), path: path, args: args, env: settings,
 		log: filepath.Join(e.dir, fmt.Sprintf("acprunner-%d.log", n))}
 	p.run(e.t)
 	e.runners = append(e.runners, p)
