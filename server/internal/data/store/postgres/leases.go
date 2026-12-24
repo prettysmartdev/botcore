@@ -95,7 +95,8 @@ var readyQuery = `
 		LIMIT $3
 	), held AS MATERIALIZED (
 		SELECT id, tenant, ready_at FROM threads
-		WHERE owner = ANY ($5::text[]) AND (idle OR settle) AND ready_at <= clock_timestamp()
+		WHERE owner = ANY ($5::text[]) AND (idle OR settle AND EXISTS (SELECT FROM turns
+				WHERE thread_id = threads.id AND status = 'queued' AND cancel_requested)) AND ready_at <= clock_timestamp()
 		  AND lease_until >= clock_timestamp()
 		ORDER BY ready_at LIMIT $3
 	)

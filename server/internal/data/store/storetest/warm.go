@@ -801,7 +801,8 @@ func testResume(t *suite) {
 	why(true)
 }
 
-// The mark for settling stays while the turn that runs is cancel-requested.
+// The mark for settling stays while the turn that runs is cancel-requested. But
+// only its runner can end that one, so the thread is not listed for it.
 func testSettled(t *suite) {
 	l, turn := t.running("acme", "w1")
 	queued := t.submit(l.Thread)
@@ -819,7 +820,7 @@ func testSettled(t *suite) {
 			t.ok(f.EndTurn(t.ctx, queued, model.TurnCancelled, nil, ""))
 			t.ok(f.Settled(t.ctx))
 		})
-		t.equal([]any{t.peek(l.Thread).Settle, len(t.held("w1")) == 1}, []any{still, still})
+		t.equal([]any{t.peek(l.Thread).Settle, len(t.held("w1"))}, []any{still, 0})
 	}
 	cancel(queued)
 	settled(false)

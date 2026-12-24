@@ -279,8 +279,10 @@ type Store interface {
 	// their runtime and don't count against perTenant.
 	//
 	// Threads held under a live lease by one of the runners, either idle and
-	// with work, or marked for settling. They are not claimable: the owner has
-	// to be told, or what was cancelled behind its turn has to end.
+	// with work, or marked for settling and with a cancelled turn in the
+	// queue. They are not claimable: the owner has to be told, or what was
+	// cancelled behind its turn has to end. A running turn that was cancelled
+	// ends with its runner, so it is no reason to look at the thread.
 	//
 	// It locks nothing and never waits for another transaction. A thread that
 	// one is claiming may be listed: the list is a hint, and the claim decides.
