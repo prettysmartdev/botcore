@@ -56,9 +56,27 @@ func frame(t *testing.T, m *botcorev1.SubscribeResponse) string {
 	return fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", m.GetCursor(), name, data)
 }
 
-// replay reads a thread from its start through botcore's own API, until
-// everything that is stored has come.
+// replay reads a thread from its start through botcore's own API. On Postgres a
+// stream holds an event back while an older transaction is open, of anyone in
+// the whole cluster. So it reads until every event is there, and from then on
+// each stream has them all.
 func (th *thread) replay() (all []*botcorev1.SubscribeResponse) {
+	th.w.t.Helper()
+	want := len(th.events())
+	th.w.until("the streams to have every event", func() bool {
+		all = th.replayed()
+		n := 0
+		for _, m := range all {
+			if m.GetEvent() != nil {
+				n++
+			}
+		}
+		return n == want
+	})
+	return all
+}
+
+func (th *thread) replayed() (all []*botcorev1.SubscribeResponse) {
 	t := th.w.t
 	t.Helper()
 	req := connect.NewRequest(&botcorev1.SubscribeRequest{
