@@ -47,6 +47,10 @@ const (
 	// ClientServiceListEventsProcedure is the fully-qualified name of the ClientService's ListEvents
 	// RPC.
 	ClientServiceListEventsProcedure = "/botcore.v1.ClientService/ListEvents"
+	// ClientServicePutBotProcedure is the fully-qualified name of the ClientService's PutBot RPC.
+	ClientServicePutBotProcedure = "/botcore.v1.ClientService/PutBot"
+	// ClientServiceGetBotProcedure is the fully-qualified name of the ClientService's GetBot RPC.
+	ClientServiceGetBotProcedure = "/botcore.v1.ClientService/GetBot"
 )
 
 // ClientServiceClient is a client for the botcore.v1.ClientService service.
@@ -57,6 +61,8 @@ type ClientServiceClient interface {
 	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
 	Delete(context.Context, *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error)
 	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
+	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
+	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
 }
 
 // NewClientServiceClient constructs a client for the botcore.v1.ClientService service. By default,
@@ -106,6 +112,18 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("ListEvents")),
 			connect.WithClientOptions(opts...),
 		),
+		putBot: connect.NewClient[v1.PutBotRequest, v1.PutBotResponse](
+			httpClient,
+			baseURL+ClientServicePutBotProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("PutBot")),
+			connect.WithClientOptions(opts...),
+		),
+		getBot: connect.NewClient[v1.GetBotRequest, v1.GetBotResponse](
+			httpClient,
+			baseURL+ClientServiceGetBotProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("GetBot")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -117,6 +135,8 @@ type clientServiceClient struct {
 	cancel       *connect.Client[v1.CancelRequest, v1.CancelResponse]
 	delete       *connect.Client[v1.DeleteRequest, v1.DeleteResponse]
 	listEvents   *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
+	putBot       *connect.Client[v1.PutBotRequest, v1.PutBotResponse]
+	getBot       *connect.Client[v1.GetBotRequest, v1.GetBotResponse]
 }
 
 // CreateThread calls botcore.v1.ClientService.CreateThread.
@@ -149,6 +169,16 @@ func (c *clientServiceClient) ListEvents(ctx context.Context, req *connect.Reque
 	return c.listEvents.CallUnary(ctx, req)
 }
 
+// PutBot calls botcore.v1.ClientService.PutBot.
+func (c *clientServiceClient) PutBot(ctx context.Context, req *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error) {
+	return c.putBot.CallUnary(ctx, req)
+}
+
+// GetBot calls botcore.v1.ClientService.GetBot.
+func (c *clientServiceClient) GetBot(ctx context.Context, req *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error) {
+	return c.getBot.CallUnary(ctx, req)
+}
+
 // ClientServiceHandler is an implementation of the botcore.v1.ClientService service.
 type ClientServiceHandler interface {
 	CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error)
@@ -157,6 +187,8 @@ type ClientServiceHandler interface {
 	Cancel(context.Context, *connect.Request[v1.CancelRequest]) (*connect.Response[v1.CancelResponse], error)
 	Delete(context.Context, *connect.Request[v1.DeleteRequest]) (*connect.Response[v1.DeleteResponse], error)
 	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
+	PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error)
+	GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error)
 }
 
 // NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -202,6 +234,18 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("ListEvents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServicePutBotHandler := connect.NewUnaryHandler(
+		ClientServicePutBotProcedure,
+		svc.PutBot,
+		connect.WithSchema(clientServiceMethods.ByName("PutBot")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceGetBotHandler := connect.NewUnaryHandler(
+		ClientServiceGetBotProcedure,
+		svc.GetBot,
+		connect.WithSchema(clientServiceMethods.ByName("GetBot")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/botcore.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ClientServiceCreateThreadProcedure:
@@ -216,6 +260,10 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceDeleteHandler.ServeHTTP(w, r)
 		case ClientServiceListEventsProcedure:
 			clientServiceListEventsHandler.ServeHTTP(w, r)
+		case ClientServicePutBotProcedure:
+			clientServicePutBotHandler.ServeHTTP(w, r)
+		case ClientServiceGetBotProcedure:
+			clientServiceGetBotHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -247,4 +295,12 @@ func (UnimplementedClientServiceHandler) Delete(context.Context, *connect.Reques
 
 func (UnimplementedClientServiceHandler) ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListEvents is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) PutBot(context.Context, *connect.Request[v1.PutBotRequest]) (*connect.Response[v1.PutBotResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.PutBot is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) GetBot(context.Context, *connect.Request[v1.GetBotRequest]) (*connect.Response[v1.GetBotResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.GetBot is not implemented"))
 }

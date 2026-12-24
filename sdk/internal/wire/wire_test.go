@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 	s := wiretest.New(t, wiretest.Hooks{})
 	c := dial(s)
 	ctx, cancel := context.WithCancel(t.Context())
-	err := c.Work(ctx, wire.Hello{RunnerID: "r"}, cancel, nil, nil)
+	err := c.Work(ctx, wire.Hello{RunnerID: "r"}, wire.Notices{Opened: cancel})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Work returned %v", err)
 	}
@@ -75,7 +76,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 		t.Fatalf("got %d requests", len(headers))
 	}
 	for i, h := range headers {
-		if h.Get("Authorization") != "Bearer secret" || h.Get("Botcore-Protocol-Version") != "1" {
+		if h.Get("Authorization") != "Bearer secret" || h.Get("Botcore-Protocol-Version") != "2" {
 			t.Errorf("request %d: headers %v", i, h)
 		}
 	}
@@ -141,5 +142,81 @@ func TestBrokenResponseIsATransportError(t *testing.T) {
 	}
 	if rt.calls != 2 {
 		t.Errorf("tried %d times", rt.calls)
+	}
+}
+
+func TestNotices(t *testing.T) {
+	s := wiretest.New(t, wiretest.Hooks{})
+	refs := map[string]wire.Ref{"box": {Value: "b1", Seq: 5}}
+	assignment := wire.Assignment{
+		Lease: wire.Lease{Thread: "th", Epoch: 2, RunnerID: "r"}, TTL: time.Minute,
+		Thread: wire.ThreadInfo{ID: "th", Scope: core.Scope{"acme"}, Runtime: "rt", Refs: refs, LastSeq: 9},
+		Turn:   wire.TurnInfo{ID: "turn", Input: []core.Message{{Role: "user", Text: "hi"}}},
+	}
+	deletion := wire.Deletion{ID: 7, Thread: "th", Runtime: "rt", Scope: core.Scope{"acme"}, Refs: refs}
+	s.Assign(assignment)
+	s.Cancel("th", "turn")
+	s.Send(wiretest.Notice{Wake: "th"})
+	s.Send(wiretest.Notice{Deleted: &deletion})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var got []any
+	_ = dial(s).Work(ctx, wire.Hello{RunnerID: "r"}, wire.Notices{
+		Opened:  func() { got = append(got, "opened") },
+		Assign:  func(a wire.Assignment) { got = append(got, a) },
+		Cancel:  func(th core.ThreadID, turn core.TurnID) { got = append(got, wiretest.Cancel{Thread: th, Turn: turn}) },
+		Wake:    func(th core.ThreadID) { got = append(got, th) },
+		Deleted: func(d wire.Deletion) { got = append(got, d); cancel() },
+	})
+	want := []any{"opened", assignment, wiretest.Cancel{Thread: "th", Turn: "turn"}, core.ThreadID("th"), deletion}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestCallsBetweenTurns(t *testing.T) {
+	next := wire.Assignment{
+		Lease: wire.Lease{Thread: "th", Epoch: 3, RunnerID: "r"}, TTL: time.Minute,
+		Thread: wire.ThreadInfo{ID: "th", Refs: map[string]wire.Ref{}},
+		Turn:   wire.TurnInfo{ID: "t2", Input: []core.Message{}},
+	}
+	var saved wire.Lease
+	s := wiretest.New(t, wiretest.Hooks{
+		Next:     func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
+		SaveRefs: func(l wire.Lease, _ wire.Save) error { saved = l; return nil },
+		Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
+			return []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}, nil
+		},
+	})
+	c := dial(s)
+	h := c.Held(next.Lease, 5*time.Second)
+
+	// All of these are repeated after a transport error.
+	for _, method := range []string{"NextTurn", "SaveRefs", "DeletionDone"} {
+		s.FailNext(method, wiretest.ErrUnreachable)
+	}
+	a, err := h.NextTurn(t.Context(), "t1", wire.RuntimeInfo{Name: "rt", Version: "v1", Park: true})
+	if err != nil || !reflect.DeepEqual(*a, next) {
+		t.Errorf("NextTurn: got %+v, %v", a, err)
+	}
+	if got := s.Nexts(); len(got) != 1 || got[0] != (wiretest.Next{Last: "t1", Runtime: wire.RuntimeInfo{Version: "v1", Park: true}}) {
+		t.Errorf("NextTurn sent %v", got)
+	}
+	want := wire.Save{Refs: map[string]string{"a": "1"}, Release: true, Unstarted: "t2"}
+	if err := h.SaveRefs(t.Context(), want); err != nil {
+		t.Error(err)
+	}
+	if got := s.Saves(); !reflect.DeepEqual(got, []wire.Save{want}) || saved != next.Lease {
+		t.Errorf("SaveRefs sent %v under %v", got, saved)
+	}
+	if err := c.DeletionDone(t.Context(), "r", 7); err != nil {
+		t.Error(err)
+	}
+	if got := s.Confirmed(); !reflect.DeepEqual(got, []int64{7}) {
+		t.Errorf("DeletionDone sent %v", got)
+	}
+	states, err := c.Heartbeat(t.Context(), time.Second, "r", []wire.Lease{next.Lease})
+	if err != nil || !reflect.DeepEqual(states, []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}) {
+		t.Errorf("Heartbeat: got %v, %v", states, err)
 	}
 }

@@ -1,6 +1,6 @@
 // Package client is what an app or service uses to talk to botcore: create
 // threads, send them input, answer their questions, cancel, delete and read
-// their events.
+// their events, and define the bots that threads can start from.
 //
 // Errors that botcore reports match the values in core, such as
 // core.ErrNotFound.
@@ -47,6 +47,7 @@ type NewThread struct {
 	// Runtime names the runtime that runs the thread. Set this or Bot.
 	Runtime string
 	// Bot names the bot the thread belongs to, which says what its runtime is.
+	// The thread keeps the bot's newest version, also when the bot changes.
 	Bot string
 }
 
@@ -54,6 +55,18 @@ type NewThread struct {
 func (c *Client) Create(ctx context.Context, n NewThread) (core.ThreadID, error) {
 	return c.conn.CreateThread(ctx, wire.NewThread(n))
 }
+
+// Mode says what happens to input that arrives while a turn runs.
+type Mode int
+
+const (
+	// Queue makes the input a new turn, which runs after the ones before it.
+	Queue Mode = iota
+	// Steer gives the input to the running turn, which reads it before its next
+	// model call. If no turn is running, or its runtime can't steer, the input
+	// becomes a new turn as with Queue.
+	Steer
+)
 
 // Input is the input for one turn.
 type Input struct {
@@ -64,25 +77,33 @@ type Input struct {
 	// Key makes the submit safe to repeat: a second one with the same key
 	// adds nothing and returns the first one's turn.
 	Key string
+	// Mode is Queue unless set.
+	Mode Mode
 }
 
-// Submitted is a turn in the queue.
+// Submitted is a turn in the queue, or the running turn that was steered.
 type Submitted struct {
 	Turn core.TurnID
 	// Created is false if the key had been used, so nothing was added. That
 	// can have been this same call, if its first try got through and the
 	// connection broke before the answer.
 	Created bool
+	// Steered says that the input went to Turn while it was running. If that
+	// turn ends without reading it, the input becomes a new turn.
+	Steered bool
 }
 
-// Submit queues a turn for a thread and doesn't wait for it to run.
+// Submit sends input to a thread and doesn't wait for the turn to run.
 func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submitted, error) {
+	if in.Mode != Queue && in.Mode != Steer {
+		return Submitted{}, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("there is no submit mode %d", in.Mode)}
+	}
 	messages := in.Messages
 	if in.Text != "" {
 		messages = append(messages[:len(messages):len(messages)], core.Message{Role: "user", Text: in.Text})
 	}
-	turn, created, err := c.conn.Submit(ctx, th, messages, in.Key)
-	return Submitted{Turn: turn, Created: created}, err
+	got, err := c.conn.Submit(ctx, wire.Submit{Thread: th, Input: messages, Key: in.Key, Steer: in.Mode == Steer})
+	return Submitted(got), err
 }
 
 // Answer answers a question that a turn asked. key is the one in the "question"
@@ -136,4 +157,41 @@ type Page struct {
 func (c *Client) Events(ctx context.Context, th core.ThreadID, after int64, limit int) (Page, error) {
 	events, last, err := c.conn.ListEvents(ctx, th, after, limit)
 	return Page{Events: events, LastSeq: last}, err
+}
+
+// Bot is one version of a shared definition that threads can start from. Every
+// change is a new version, and a thread keeps the one it started with.
+type Bot struct {
+	Name    string
+	Version int
+	// Runtime names the runtime that runs the bot's threads.
+	Runtime string
+	// Refs are what its threads start with. A thread's own refs win over them.
+	Refs map[string]string
+}
+
+// NewBot describes a bot to store.
+type NewBot struct {
+	Name    string
+	Runtime string
+	// Refs are opaque to botcore. A value is at most 4 KB.
+	Refs map[string]string
+}
+
+// PutBot stores a new version of a bot, and makes the bot if there is none by
+// that name. If the newest version has the same runtime and refs, nothing is
+// stored, created is false and that version is returned. So a service can call
+// it each time it starts.
+//
+// created can also be false if this same call stored the version, when its first
+// try got through and the connection broke before the answer.
+func (c *Client) PutBot(ctx context.Context, n NewBot) (b Bot, created bool, err error) {
+	got, created, err := c.conn.PutBot(ctx, n.Name, n.Runtime, n.Refs)
+	return Bot(got), created, err
+}
+
+// GetBot reads one version of a bot. Use 0 for the newest.
+func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, error) {
+	got, err := c.conn.GetBot(ctx, name, version)
+	return Bot(got), err
 }

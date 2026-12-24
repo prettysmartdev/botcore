@@ -19,7 +19,7 @@ type Lease struct {
 type Effect int
 
 const (
-	EffectNone       Effect = iota // ask, spawn and join steps
+	EffectNone       Effect = iota // steps whose work botcore does, such as ask
 	EffectPure                     // repeated
 	EffectIdempotent               // repeated with the same key
 	EffectOnce                     // never repeated: "outcome unknown"
@@ -33,6 +33,7 @@ const (
 	KindAsk   StepKind = "ask"
 	KindSpawn StepKind = "spawn"
 	KindJoin  StepKind = "join"
+	KindSteer StepKind = "steer"
 )
 
 // StepState is where a step is in the journal.
@@ -69,6 +70,25 @@ type Capabilities struct {
 	Park   bool
 }
 
+// SubmitMode says what happens to input that arrives while a turn runs.
+type SubmitMode string
+
+const (
+	// SubmitQueue makes a new turn, which runs after the ones before it.
+	SubmitQueue SubmitMode = "queue"
+	// SubmitSteer gives the input to the running turn if its runtime can
+	// steer, and queues it otherwise.
+	SubmitSteer SubmitMode = "steer"
+)
+
+// RoleChild is the role of a message that brings a child's result to a
+// parent that can't park. The text is a ChildResult as JSON.
+const RoleChild = "child"
+
+// ChildKeyPrefix and the child's thread id are the submit key of such a
+// turn. Clients can't use the prefix.
+const ChildKeyPrefix = "child/"
+
 // Message is one piece of input to a turn.
 type Message struct {
 	Role string `json:"role"`
@@ -100,7 +120,9 @@ type Turn struct {
 	Status          TurnStatus
 	Attempts        int
 	RuntimeVersion  string // set when the turn first starts
-	CanPark         bool   // the capability of the runtime that started it
+	CanPark         bool   // the capabilities of the runtime that started it
+	CanSteer        bool
+	Epoch           int64 // the thread's epoch when the turn last started
 	CancelRequested bool
 	Result          json.RawMessage
 	Error           string
@@ -145,7 +167,8 @@ type Event struct {
 
 // The event types botcore writes itself.
 const (
-	EventTurnStarted    = "turn.started"  // {"attempt":n}
+	EventTurnStarted    = "turn.started"  // {"attempt":n,"input":[Message]}
+	EventTurnSteered    = "turn.steered"  // {"key":k,"input":[Message]}
 	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
 	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}
 	EventStepRetried    = "step.retried"  // {"attempt":n}; earlier text of the step is void
@@ -159,12 +182,30 @@ const (
 
 // Ref is an opaque value a runtime saved, and where the log was then.
 type Ref struct {
-	Value string
-	Seq   int64
+	Value string `json:"value"`
+	Seq   int64  `json:"seq"`
 }
 
 // MaxRefBytes is the largest ref value.
 const MaxRefBytes = 4 << 10
+
+// Bot is one version of a shared definition that threads start from.
+type Bot struct {
+	Name    string
+	Version int
+	Runtime string
+	Refs    map[string]string
+}
+
+// Deletion is a deleted thread whose runtime has not confirmed yet that it
+// cleaned up.
+type Deletion struct {
+	ID      int64
+	Thread  string
+	Runtime string
+	Scope   Scope
+	Refs    map[string]Ref // the bot's overlaid with the thread's, at the end
+}
 
 // OutboxJob is something to send after a commit.
 type OutboxJob struct {
@@ -173,8 +214,8 @@ type OutboxJob struct {
 	Data  json.RawMessage
 }
 
-// ChildResult is what a parent's join stores for one child: the outcome of
-// the turn the spawn gave it.
+// ChildResult is what a parent hears of one child: the outcome of the turn
+// the spawn gave it.
 type ChildResult struct {
 	ThreadID string          `json:"thread_id"`
 	Status   TurnStatus      `json:"status"`

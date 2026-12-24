@@ -28,17 +28,13 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	err := s.inTx(ctx, func(t *txn) error {
 		var version *int
 		if n.Bot != "" {
-			var runtime string
-			err := t.QueryRow(ctx, `SELECT version, runtime FROM bots WHERE name = $1
-				ORDER BY version DESC LIMIT 1`, n.Bot).Scan(&version, &runtime)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return notFound("bot", n.Bot)
-			}
+			bot, err := readBot(ctx, t, n.Bot, 0)
 			if err != nil {
 				return err
 			}
+			version = &bot.Version
 			if n.Runtime == "" {
-				n.Runtime = runtime
+				n.Runtime = bot.Runtime
 			}
 		}
 		var err error
@@ -68,48 +64,71 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 }
 
 // Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, input []model.Message, key string, maxQueued int) (model.Turn, bool, error) {
-	var out model.Turn
-	var created bool
+func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
+	var out store.Submitted
 	err := s.inTx(ctx, func(t *txn) error {
-		tenant, err := lockThread(ctx, t, thread)
-		if err != nil {
+		out = store.Submitted{}
+		if _, err := lockThread(ctx, t, thread); err != nil {
 			return err
 		}
-		if key != "" {
-			out, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
-				WHERE thread_id = $1 AND key = $2`, thread, key))
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err // nil if the key was seen before
+		if in.Key != "" {
+			first, seen, err := submitted(ctx, t, thread, in.Key)
+			if err != nil || seen {
+				out = first
+				return err
 			}
 		}
-		if maxQueued > 0 {
+		if in.MaxQueued > 0 {
 			var open int
-			if err := t.QueryRow(ctx, `SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn,
+			if err := t.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn+`) +
+				(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`,
 				thread).Scan(&open); err != nil {
 				return err
 			}
-			if open >= maxQueued {
+			if open >= in.MaxQueued {
 				return fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
-					model.ErrBusy, thread, open, maxQueued)
+					model.ErrBusy, thread, open, in.MaxQueued)
 			}
 		}
-		var n int64
-		if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
-			WHERE id = $1 RETURNING next_turn - 1`, thread).Scan(&n); err != nil {
-			return err
+		var err error
+		if in.Steer {
+			out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+				WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
+			if err == nil {
+				out.Created, out.Steered = true, true
+				_, err = t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+					VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input)
+				return err
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
-		if out, err = insertTurn(ctx, t, thread, n, input, key); err != nil {
-			return err
-		}
-		created = true
-		t.wake(thread, tenant)
-		return nil
+		out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
+		out.Created = true
+		return err
 	})
 	if err != nil {
-		return model.Turn{}, false, err
+		return store.Submitted{}, err
 	}
-	return out, created, nil
+	return out, nil
+}
+
+// submitted finds what an earlier submit with the key stored. A steer
+// signal that became a turn is found as that turn.
+func submitted(ctx context.Context, t *txn, thread, key string) (store.Submitted, bool, error) {
+	turn, err := scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE thread_id = $1 AND key = $2`, thread, key))
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return store.Submitted{Turn: turn}, err == nil, err
+	}
+	turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE id = (SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2)`, thread, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Submitted{}, false, nil
+	}
+	return store.Submitted{Turn: turn, Steered: true}, err == nil, err
 }
 
 // Answer implements store.Store.
@@ -126,13 +145,14 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			return notFound("turn", turn)
 		}
 		var status model.TurnStatus
-		err := t.QueryRow(ctx, `SELECT t.status FROM steps s JOIN turns t ON t.id = s.turn_id
+		var asked bool
+		err := t.QueryRow(ctx, `SELECT t.status, s.state = $5 FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			turn, key, string(model.KindAsk), thread).Scan(&status)
+			turn, key, string(model.KindAsk), thread, string(model.StepBegun)).Scan(&status, &asked)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 		}
-		if err != nil || status.Ended() { // nobody would read the answer
+		if err != nil || status.Ended() || !asked { // nobody would read the answer
 			return err
 		}
 		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
@@ -164,8 +184,10 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	var err error
 	if target.Tree != "" {
 		err = s.inTree(ctx, target.Tree, func(t *txn, ids []string) (err error) {
-			running, err = markCancelled(ctx, t, ids, "")
-			return err
+			if running, err = markCancelled(ctx, t, ids, ""); err != nil {
+				return err
+			}
+			return orphan(ctx, t, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
 		})
 	} else {
 		err = s.inTx(ctx, func(t *txn) (err error) {
@@ -203,7 +225,8 @@ func threadOf(ctx context.Context, t *txn, turn string) (thread string, err erro
 // markCancelled asks for the cancel of every open turn of the threads, or
 // of just the one turn if it is set. The caller has the threads locked. A
 // turn that was marked before gets no second signal, but its thread is made
-// ready again and a live runner is reported again.
+// ready again and a live runner is reported again. Without a turn, steer
+// signals that nobody took are cancelled too.
 func markCancelled(ctx context.Context, t *txn, threads []string, turn string) ([]store.RunningTurn, error) {
 	rows, err := t.Query(ctx, `
 		WITH marked AS (
@@ -215,6 +238,9 @@ func markCancelled(ctx context.Context, t *txn, threads []string, turn string) (
 			INSERT INTO signals (thread_id, turn_id, kind)
 			SELECT thread_id, id, 'cancel' FROM marked m
 			WHERE NOT EXISTS (SELECT FROM signals s WHERE s.turn_id = m.id AND s.kind = 'cancel')
+		), unsteered AS (
+			UPDATE signals SET cancelled = true
+			WHERE thread_id = ANY ($1::text[]::uuid[]) AND kind = 'steer' AND used_at IS NULL AND $2::text IS NULL
 		), woken AS (
 			UPDATE threads SET settle = true, `+makeReady+`
 			WHERE id IN (SELECT thread_id FROM marked)
@@ -240,6 +266,13 @@ func markCancelled(ctx context.Context, t *txn, threads []string, turn string) (
 	return running, err
 }
 
+// orphan marks children that were cancelled along with their parent's turn
+// or tree. The caller has them locked.
+func orphan(ctx context.Context, t *txn, children []string) error {
+	_, err := t.Exec(ctx, `UPDATE threads SET orphaned = true WHERE id = ANY ($1::text[]::uuid[])`, children)
+	return err
+}
+
 // Delete implements store.Store.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 	if tree {
@@ -263,22 +296,47 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 	})
 }
 
-// remove deletes the threads, which are top and all below it, and makes
-// top's parent ready. The caller has the threads locked. The parent is
-// locked last, which is the common order: deepest first.
+// remove deletes the threads, which are top and all below it, leaves a
+// deletion for each, and tells top's parent. A runner with a live lease
+// hears of the delete with its next heartbeat and may use what the refs name
+// until then, so the deletion waits for the lease's end. The caller has the
+// threads locked. The parent is locked last, which is the common order:
+// deepest first.
 func remove(ctx context.Context, t *txn, top string, ids []string) error {
-	var parent string
-	if err := t.QueryRow(ctx, `SELECT coalesce(parent_id::text, '') FROM threads WHERE id = $1`, top).Scan(&parent); err != nil {
+	parent, err := parentOf(ctx, t, top)
+	if err != nil {
+		return err
+	}
+	var unfinished bool
+	if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND n = 1 AND `+openTurn+`)`,
+		top).Scan(&unfinished); err != nil {
+		return err
+	}
+	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, scope, refs, sent_until)
+		SELECT t.id, t.runtime, t.scope,
+			coalesce((SELECT jsonb_object_agg(d.key, jsonb_build_object('value', d.value, 'seq', 0))
+				FROM bots b, jsonb_each_text(b.refs) d WHERE b.name = t.bot_name AND b.version = t.bot_version), '{}')
+			|| coalesce((SELECT jsonb_object_agg(r.key, jsonb_build_object('value', r.value, 'seq', r.seq))
+				FROM refs r WHERE r.thread_id = t.id), '{}'),
+			t.lease_until -- null without an owner
+		FROM threads t WHERE t.id = ANY ($1::text[]::uuid[])
+		ORDER BY t.depth DESC, t.id`, ids); err != nil {
 		return err
 	}
 	// One statement, so parents and children go together.
 	if _, err := t.Exec(ctx, `DELETE FROM threads WHERE id = ANY ($1::text[]::uuid[])`, ids); err != nil {
 		return err
 	}
-	if parent == "" {
+	if parent.thread == "" {
 		return nil
 	}
-	return t.makeThreadReady(ctx, parent)
+	if parent.canPark {
+		return t.makeThreadReady(ctx, parent.thread)
+	}
+	if !unfinished || parent.orphaned {
+		return nil
+	}
+	return reportChild(ctx, t, parent.thread, deletedChild(top))
 }
 
 // errGrew says that a thread was spawned between listing threads and
@@ -382,9 +440,9 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 		return p, notFound("thread", thread)
 	}
 	err := s.pool.QueryRow(ctx, `SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), `+headVersion+`
+			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle, `+headVersion+`
 		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.RuntimeVersion)
+		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

@@ -37,18 +37,18 @@ func stressOwners(t *suite) {
 		if w >= workers { // submitters, each with a quarter of the threads
 			for n := range turns {
 				for i := w - workers; i < threads; i += 4 {
-					turn, _, err := t.s.Submit(t.ctx, ids[i], nil, fmt.Sprint(n), 0)
+					sent, err := t.s.Submit(t.ctx, ids[i], store.Submission{Key: fmt.Sprint(n)})
 					if err != nil {
 						return err
 					}
-					order[i] = append(order[i], turn.ID)
+					order[i] = append(order[i], sent.Turn.ID)
 				}
 			}
 			return nil
 		}
 		me := fmt.Sprintf("w%d", w)
 		for ended.Load() < threads*turns {
-			wakes, err := t.s.Ready(t.ctx, []store.RuntimeVersion{{Name: "r1", Version: "v1"}}, 8, 2)
+			wakes, err := t.s.Ready(t.ctx, []store.RuntimeVersion{{Name: "r1", Version: "v1"}}, nil, 8, 2)
 			if err != nil {
 				return err
 			}
@@ -127,7 +127,7 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 				return f.Release(t.ctx, false)
 			}
 			turn = head.ID
-			if _, err := f.StartTurn(t.ctx, turn, "v1", true); err != nil {
+			if _, err := f.StartTurn(t.ctx, turn, "v1", full); err != nil {
 				return err
 			}
 			_, err = f.Append(t.ctx, turn, "", model.NewEvent{Type: "start", Data: data})
@@ -167,8 +167,14 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 // leases are renewed. In any order but deepest first, these deadlock.
 func stressLockOrder(t *suite) {
 	const rounds, children = 150, 4
-	for range rounds {
+	for round := range rounds {
 		parent, turn := t.running("acme", "w1")
+		if round%2 == 0 { // it can't park, so the children queue turns on it
+			t.fenced(parent, func(f store.Fenced) {
+				_, err := f.StartTurn(t.ctx, turn, "v1", bare)
+				t.ok(err)
+			})
+		}
 		leases := []model.Lease{parent}
 		turns := make([]string, children)
 		for i := range children {

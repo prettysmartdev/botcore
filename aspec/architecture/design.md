@@ -68,10 +68,11 @@ Description and Scope:
 
 | Table | Holds |
 |---|---|
-| `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease |
+| `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease, whether the owner holds it idle |
 | `turns` | The queue: input, status, attempts, key against double submits |
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
+| `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs to send after the commit, for anything that can't join it |
@@ -116,7 +117,8 @@ Purpose: run a turn exactly as far as its runtime allows, through any crash
 Description and Scope:
 - **Claim:** raises the epoch and counts the attempt. Past the attempt limit the turn is marked failed and the thread moves on.
 - **Run:** the runner gets the turn, its journal and the refs. Each step commits its result, events and refs in one checked transaction.
-- **Stay warm:** the runner keeps the lease between turns, and the next turn goes to it. A full runner gives idle threads back.
+- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots.
+- **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn it was handed and never began goes back to the queue uncounted.
 - **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result.
 - **Self-stop:** a runner that can't renew in time stops its own work. The epoch check covers the case where it doesn't.
 
@@ -127,7 +129,8 @@ Description and Scope:
 | `once` | Not repeated. Returns "outcome unknown". | Payments, emails |
 
 - **Input during a turn** is queued (the default), steers the running turn before its next model call, or interrupts it.
-- **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb.
+- **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
+- **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
 
 ### Component 4:
@@ -137,7 +140,7 @@ Description and Scope:
 - Runners dial in over one server stream and make unary calls for everything else, so any instance can answer. Cancel arrives on the stream, or with the next heartbeat.
 - Runners that can't hold a connection use an HTTP callback or stdio transport with the same messages.
 - Custom, ACP, Open Responses and Google AX runtimes all implement the interface in [`genai/agents.md`](../genai/agents.md).
-- **Open** creates an instance or restores it from refs. **Pause** runs on idle and on shutdown, and returns refs to commit. A crash skips Pause, so the refs from the last commit stand.
+- **Open** creates an instance or restores it from refs. **Pause** runs before a runner gives a thread back, and returns refs to commit. A crash skips Pause, and so does a turn that parks, because parking releases the lease. The refs from the last commit stand then.
 - A crashed or parked turn resumes only on the runtime version that started it.
 
 ### Component 5:
@@ -147,8 +150,8 @@ Description and Scope:
 - A ref is accepted only from the lease holder, with a step or after a pause, and commits with that step's events.
 - A value is at most 4 KB. Each ref carries the log position it was committed at, so a runtime can restore a snapshot and then read the events after it.
 - A runtime writes a new object and then the ref. It never overwrites the object a ref points to.
-- When a thread is deleted, the runtime is told, with the last refs.
-- A bot holds a name, a runtime and default refs, and nothing else. A thread keeps the bot version it started with, and its own refs win over the bot's.
+- When a thread is deleted, the runtime is told, with the last refs. The notice is a row written with the delete. It is sent to a runner that offers the runtime, again and again until one confirms it.
+- A bot holds a name, a runtime and default refs, and nothing else. Putting a bot stores a new version, unless nothing changed. A thread keeps the bot version it started with, and its own refs win over the bot's.
 
 ### Component 6:
 Name: Threads in trees
@@ -156,7 +159,7 @@ Purpose: let agents delegate
 Description and Scope:
 - A child is an ordinary thread with a parent and a root. It has its own queue, log, lease and refs, and can run on any runner.
 - `Spawn` takes a key, so a replayed parent finds the same children. `Join` parks the parent, which frees its slot until the children end.
-- A parent that can't park gets child results as a new turn.
+- A parent that can't park gets each child's result as a new turn, and can't join. Its children outlive the turn that spawned them when that turn ends well. A child that was cancelled along with its parent doesn't report. When such a parent's turn later fails or is cancelled, only its direct children are cancelled: a grandchild under a child that has already ended runs on, unless the tree is cancelled.
 - A failed child gives the parent a result with an error. The parent decides what to do.
 - When a parent ends early, its children are cancelled unless they are detached.
 - Cancelling a tree stops running work and keeps the logs. Deleting a parent is refused while children exist, unless the whole tree is deleted.

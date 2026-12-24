@@ -24,6 +24,11 @@ type Config struct {
 	MaxAttempts   int
 	MaxQueued     int
 	Tree          model.TreeLimits
+	// AskHoldLimit is how long a question may hold a runtime that can't
+	// park.
+	AskHoldLimit time.Duration
+	// DeletionRedelivery is how long a runner has to confirm a deletion.
+	DeletionRedelivery time.Duration
 }
 
 // Setting is one setting. A secret is read from the environment only, so
@@ -73,6 +78,12 @@ func Settings() []Setting {
 		{Name: "tree-threads", Env: "BOTCORE_TREE_THREADS", Default: strconv.Itoa(model.DefaultTreeLimits.Threads),
 			Help: "threads per tree",
 			set:  positive(func(c *Config) *int { return &c.Tree.Threads })},
+		{Name: "ask-hold-limit", Env: "BOTCORE_ASK_HOLD_LIMIT", Default: "15m",
+			Help: "how long a question may hold a runner whose runtime can't park",
+			set:  duration(func(c *Config) *time.Duration { return &c.AskHoldLimit }, time.Second)},
+		{Name: "deletion-redelivery", Env: "BOTCORE_DELETION_REDELIVERY", Default: "1m",
+			Help: "how long a runner has to confirm a deleted thread before another is told",
+			set:  duration(func(c *Config) *time.Duration { return &c.DeletionRedelivery }, time.Second)},
 	}
 }
 

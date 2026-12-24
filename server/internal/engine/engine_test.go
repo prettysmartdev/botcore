@@ -104,9 +104,9 @@ func (r *rig) submit(runtime string) (thread, turnID string) {
 	r.Helper()
 	th, err := r.st.CreateThread(r.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtime})
 	r.ok(err)
-	t, _, err := r.st.Submit(r.ctx, th.ID, []model.Message{{Role: "user", Text: "hi"}}, "", 0)
+	sent, err := r.st.Submit(r.ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	r.ok(err)
-	return th.ID, t.ID
+	return th.ID, sent.Turn.ID
 }
 
 // eventually polls until ok returns true.
@@ -126,6 +126,7 @@ type runner struct {
 	work    chan dispatch.Work
 	dropped atomic.Int32
 	broken  atomic.Bool
+	bare    bool // its runtime can do nothing
 	remove  func()
 }
 
@@ -144,10 +145,13 @@ func (r *rig) connect(id, runtime, version string, maxTurns int) *runner {
 }
 
 func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
-	rn.remove = r.e.Runners.Add(&dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
-		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: model.Capabilities{Replay: true, Park: true}}},
+	caps := model.Capabilities{Replay: true, Park: true}
+	if rn.bare {
+		caps = model.Capabilities{}
+	}
+	rn.remove = r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
+		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: caps}},
 		Drop:     func() { rn.dropped.Add(1) }})
-	r.e.Nudge(r.ctx)
 }
 
 func (rn *runner) next() dispatch.Work {
@@ -179,6 +183,7 @@ func (rn *runner) idle() {
 	}
 }
 
+// end ends the thread's last turn, after which the runner holds it idle.
 func (rn *runner) end(a *turn.Assignment) {
 	rn.Helper()
 	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "")
@@ -186,6 +191,20 @@ func (rn *runner) end(a *turn.Assignment) {
 	if next != nil {
 		rn.Fatalf("thread %s had another turn", a.Thread.ID)
 	}
+}
+
+// finish ends the thread's last turn and gives the thread up.
+func (rn *runner) finish(a *turn.Assignment) {
+	rn.Helper()
+	rn.end(a)
+	rn.release(a)
+}
+
+// release gives a thread up.
+func (rn *runner) release(a *turn.Assignment) {
+	rn.Helper()
+	_, err := rn.e.Turns.SaveRefs(rn.ctx, a.Lease, nil, true, "")
+	rn.ok(err)
 	rn.e.Nudge(rn.ctx)
 }
 
@@ -198,7 +217,7 @@ func (r *rig) barrier() {
 	defer rn.remove()
 	for range 2 {
 		r.submit("barrier")
-		rn.end(rn.assignment())
+		rn.finish(rn.assignment())
 	}
 }
 
@@ -259,6 +278,9 @@ func TestFullRunnerGetsNothing(t *testing.T) {
 		r.barrier()
 		rn.idle() // it is full, or there is nothing left
 		rn.end(held[0])
+		r.barrier()
+		rn.idle() // an idle thread still uses its slot
+		rn.release(held[0])
 		held = held[1:]
 	}
 }
@@ -325,22 +347,26 @@ func TestSilentRunnerIsDropped(t *testing.T) {
 	silent.idle()
 }
 
+// The turn that couldn't be sent never ran. It goes to another runner at
+// once, although its runtime can't replay.
 func TestBrokenStreamIsDropped(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
-	broken := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 1)}
+	r := newRig(t, nil)
+	broken := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 1), bare: true}
 	broken.broken.Store(true)
 	r.attach(broken, "agent", "v1", 5)
 	_, id := r.submit("agent")
 	r.eventually("the broken runner to be dropped", func() bool { return broken.dropped.Load() == 1 })
-	if a := r.connect("r2", "agent", "v1", 5).assignment(); a.Turn.ID != id || a.Attempt != 2 {
-		t.Fatalf("got %+v; want attempt 2 of turn %s", a, id)
+	second := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	r.attach(second, "agent", "v1", 5)
+	if a := second.assignment(); a.Turn.ID != id || a.Attempt != 1 {
+		t.Fatalf("got %+v; want attempt 1 of turn %s", a, id)
 	}
 }
 
 // Turns that wait for a runtime version nobody here has must not keep
 // their tenant's other threads from running, however many there are.
 func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
+	r := newRig(t, nil)
 	old := r.connect("r1", "agent", "v1", 100)
 	const stranded = 10
 	started := map[string]string{} // turn to thread
@@ -348,23 +374,16 @@ func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
 		thread, id := r.submit("agent")
 		started[id] = thread
 	}
+	var held []*turn.Assignment
 	for range stranded {
-		old.assignment()
+		held = append(held, old.assignment())
 	}
 	old.remove()
+	for _, a := range held { // in the middle of their turns
+		old.release(a)
+	}
 
 	upgraded := r.connect("r2", "agent", "v2", 100)
-	// Every lease has run out and been cleared.
-	r.eventually("the old runner's leases to be cleared", func() bool {
-		for _, thread := range started {
-			p, err := r.st.Peek(r.ctx, thread)
-			r.ok(err)
-			if p.Owned {
-				return false
-			}
-		}
-		return true
-	})
 	_, fresh := r.submit("agent")
 	if a := upgraded.assignment(); a.Turn.ID != fresh {
 		t.Fatalf("v2 got turn %s, which started on v1", a.Turn.ID)
@@ -425,4 +444,210 @@ func TestQueueOption(t *testing.T) {
 	if q.wakes < 2 || q.looks < 1 { // the runner's and the submit's
 		t.Fatalf("%d wakes and %d looks went through the given queue; want all of them", q.wakes, q.looks)
 	}
+}
+
+// wake reads until the runner is told that the thread has work. The sweep
+// repeats the news, so there may be several.
+func (rn *runner) wake(thread string) {
+	rn.Helper()
+	if w := rn.next(); w.Wake == nil || w.Wake.Thread != thread {
+		rn.Fatalf("runner %s was sent %+v; want a wake for thread %s", rn.id, w, thread)
+	}
+}
+
+func (r *rig) resubmit(thread string) string {
+	r.Helper()
+	sent, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "again"}}})
+	r.ok(err)
+	return sent.Turn.ID
+}
+
+// The next turn of a thread goes to the runner that holds it, and that
+// runner asks for it.
+func TestHeldThreadWakesItsOwner(t *testing.T) {
+	r := newRig(t, func(o *engine.Options) { o.SweepInterval = time.Hour })
+	rn, other := r.connect("r1", "agent", "v1", 1), r.connect("r2", "something-else", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	rn.end(a)
+	r.attach(other, "agent", "v1", 5) // could run it, and has room
+
+	id := r.resubmit(thread)
+	rn.wake(thread)
+	if p, err := r.st.Peek(r.ctx, thread); err != nil || !p.Idle || p.Owner != "r1" {
+		t.Fatalf("the thread is %+v, %v; want it still idle with r1", p, err)
+	}
+	next, err := r.e.Turns.Next(r.ctx, a.Lease, a.Turn.ID, turn.Runtime{Version: "v1"})
+	r.ok(err)
+	if next == nil || next.Turn.ID != id || next.Lease != a.Lease {
+		t.Fatalf("got %+v; want turn %s under the same lease", next, id)
+	}
+	other.idle()
+}
+
+// A wake that was missed comes again when the runner dials in, and with the
+// sweep.
+func TestHeldThreadWakesAReconnectedOwner(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	rn.end(rn.assignment())
+	rn.remove()
+	r.resubmit(thread)
+	other := r.connect("r2", "agent", "v1", 5)
+	r.barrier()
+	other.idle()
+	r.attach(rn, "agent", "v1", 5)
+	for range 3 {
+		rn.wake(thread)
+	}
+	p, err := r.st.Peek(r.ctx, thread)
+	r.ok(err)
+	if !p.Idle {
+		t.Fatalf("the thread is %+v; want it still held", p)
+	}
+}
+
+// A runner whose stream can't take a wake is not dropped for it.
+func TestFailedWakeIsNoReasonToDrop(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	rn.end(rn.assignment())
+	rn.broken.Store(true)
+	r.resubmit(thread)
+	r.barrier()
+	rn.broken.Store(false)
+	rn.wake(thread)
+	if rn.dropped.Load() != 0 {
+		t.Fatal("the runner was dropped")
+	}
+}
+
+// A thread whose owner died while it was idle goes to another runner, or
+// has its cancel settled by the engine, once there is something to do.
+func TestIdleOwnerDies(t *testing.T) {
+	r := newRig(t, nil)
+	dead := r.connect("r1", "agent", "v1", 5)
+	one, _ := r.submit("agent")
+	rn1 := dead.assignment()
+	two, _ := r.submit("agent")
+	rn2 := dead.assignment()
+	dead.end(rn1)
+	dead.end(rn2)
+	dead.remove()
+	_, err := r.st.Renew(r.ctx, []model.Lease{rn1.Lease, rn2.Lease}, time.Millisecond)
+	r.ok(err)
+
+	cancelled := r.resubmit(two)
+	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: cancelled}))
+	r.eventually("the cancelled turn to end without a runner", func() bool {
+		evs, _, err := r.st.Events(r.ctx, two, 0, 10)
+		r.ok(err)
+		return len(evs) == 3 && evs[2].Type == model.EventTurnEnded && evs[2].TurnID == cancelled
+	})
+	id := r.resubmit(one)
+	a := r.connect("r2", "agent", "v1", 5).assignment()
+	if a.Turn.ID != id || a.Attempt != 1 || a.Lease.Epoch <= rn1.Lease.Epoch {
+		t.Fatalf("got %+v; want the first attempt of turn %s at a later epoch", a, id)
+	}
+}
+
+// A runner that let go of an idle thread is not stuck, so its stream stays.
+func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	rn.end(a)
+	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+	r.ok(err)
+	time.Sleep(5 * time.Millisecond)
+	id := r.resubmit(thread)
+	if again := rn.assignment(); again.Turn.ID != id || again.Lease.Epoch <= a.Lease.Epoch {
+		t.Fatalf("got %+v; want turn %s under a new lease", again, id)
+	}
+	if rn.dropped.Load() != 0 {
+		t.Fatal("the runner was dropped")
+	}
+}
+
+func (rn *runner) deletion() *model.Deletion {
+	rn.Helper()
+	w := rn.next()
+	if w.Deleted == nil {
+		rn.Fatalf("runner %s was sent %+v; want a deletion", rn.id, w)
+	}
+	return w.Deleted
+}
+
+func TestDeletionReachesOneRunner(t *testing.T) {
+	r := newRig(t, nil)
+	rn, other := r.connect("r1", "agent", "v1", 5), r.connect("r2", "something-else", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	_, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, false, "")
+	r.ok(err)
+	const lease = time.Second
+	start := time.Now()
+	_, err = r.st.Renew(r.ctx, []model.Lease{a.Lease}, lease)
+	r.ok(err)
+	r.ok(r.e.Delete(r.ctx, thread, false)) // which its runner holds
+	d := rn.deletion()
+	if waited := time.Since(start); waited < lease {
+		t.Fatalf("the deletion came after %s, while the runner held the thread for %s", waited, lease)
+	}
+	if d.Thread != thread || d.Runtime != "agent" || d.Refs["snap"] != (model.Ref{Value: "s1", Seq: 1}) {
+		t.Fatalf("got %+v; want thread %s with its refs", d, thread)
+	}
+	states, err := r.e.Turns.Renew(r.ctx, []model.Lease{a.Lease})
+	r.ok(err)
+	if !states[0].Lost {
+		t.Fatalf("the lease is %+v; want it lost", states[0])
+	}
+	r.barrier()
+	rn.idle()
+	other.idle()
+	if err := r.e.Delete(r.ctx, thread, false); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("a second delete: %v; want ErrNotFound", err)
+	}
+}
+
+func TestDeletionWaitsForARunner(t *testing.T) {
+	r := newRig(t, func(o *engine.Options) { o.SweepInterval = time.Hour })
+	want := map[string]bool{}
+	for range 40 { // more than one batch
+		thread, _ := r.submit("agent")
+		r.ok(r.e.Delete(r.ctx, thread, false))
+		want[thread] = true
+	}
+	rn := r.connect("r1", "agent", "v1", 5)
+	for len(want) > 0 {
+		d := rn.deletion()
+		if !want[d.Thread] {
+			t.Fatalf("thread %s was sent twice or was never deleted", d.Thread)
+		}
+		delete(want, d.Thread)
+	}
+}
+
+func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
+	r := newRig(t, func(o *engine.Options) { o.DeletionRedelivery = 100 * time.Millisecond })
+	first := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	first.finish(first.assignment())
+	r.ok(r.e.Delete(r.ctx, thread, false))
+	d := first.deletion()
+	first.remove()
+	second := r.connect("r2", "agent", "v2", 5) // any version will do
+	if again := second.deletion(); again.ID != d.ID || again.Thread != thread {
+		t.Fatalf("got %+v; want deletion %d again", again, d.ID)
+	}
+	r.ok(r.st.DeletionDone(r.ctx, d.ID))
+	time.Sleep(150 * time.Millisecond)
+	for len(second.work) > 0 { // sent before it was confirmed
+		<-second.work
+	}
+	time.Sleep(300 * time.Millisecond)
+	second.idle()
 }

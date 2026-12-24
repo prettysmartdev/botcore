@@ -19,10 +19,12 @@ type (
 	AskSpec     = turn.Ask
 	SpawnSpec   = turn.Spawn
 	JoinSpec    = turn.Join
+	SteerSpec   = turn.Steer
 
 	// RunnerConn is implemented by the frontend that holds a runner's
 	// stream.
 	RunnerConn   = dispatch.RunnerConn
 	RunnerWork   = dispatch.Work
 	RunnerCancel = dispatch.Cancel
+	RunnerWake   = dispatch.Wake
 )

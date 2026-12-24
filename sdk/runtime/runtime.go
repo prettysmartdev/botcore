@@ -36,13 +36,22 @@ type Runtime interface {
 	Name() string
 	Capabilities() Capabilities
 	// Open creates the instance for a thread, or restores it from th.Refs. If
-	// it returns an error, the turn fails with it. ctx lasts as long as the
-	// runner may use the instance.
+	// it returns an error, the turn fails with it.
+	//
+	// ctx lasts until Close has returned, so processes and connections of the
+	// instance can depend on it. It ends earlier if the lease is lost, or if the
+	// turn has to stop before Open has returned.
 	Open(ctx context.Context, th Thread) (Session, error)
 }
 
 // Session is the live instance for one thread. botcore runs one turn at a time
 // on it.
+//
+// It stays open between turns for as long as the runner holds the thread, also
+// after a turn that failed or panicked. A Session that can be left broken by a
+// turn, for example because its process died, has to notice and repair that at
+// the start of the next RunTurn. A runner closes one instance of a thread before
+// it opens another, unless Close takes longer than Config.PauseTimeout.
 type Session interface {
 	// RunTurn runs one turn. Returning nil means that the turn is done, and
 	// any other error than those below that it failed.
@@ -58,6 +67,35 @@ type Session interface {
 	// Close frees the instance. It is called once, when the runner lets go of
 	// the thread for whatever reason.
 	Close() error
+}
+
+// Pauser is an optional interface of a Session. The runner calls Pause before
+// it lets go of a thread that has no turn running: when the thread has been
+// idle for Config.IdleTimeout, when the runner is full and gives an idle
+// thread back, and when the runner stops. In the last case a turn that was
+// running has been told to stop, and its RunTurn has returned. The refs Pause
+// returns are stored under the lease, and the next Open, on any runner, gets
+// them in Thread.Refs. If it returns an error, the refs stay as they were.
+// Close follows in every case.
+//
+// ctx ends in time to store the refs before Config.PauseTimeout is over.
+//
+// Pause is not called after a crash, when the lease is lost, or when a turn
+// parks: the refs from the last commit stand then. A runtime that needs
+// fresher ones calls Step.SetRef during the turn.
+type Pauser interface {
+	Pause(ctx context.Context) (refs map[string]string, err error)
+}
+
+// Deleter is an optional interface of a Runtime. Deleted is called after a
+// thread of the runtime was deleted, with the thread's last refs, so the
+// runtime can clean up what it owns. It runs on any runner that offers the
+// runtime, and can run more than once for the same thread: botcore repeats
+// the notice until one call returns nil. If the runner still had an instance of
+// the thread, it was closed first. th.LastSeq and th.Epoch are zero. ctx ends
+// when the runner stops.
+type Deleter interface {
+	Deleted(ctx context.Context, th Thread) error
 }
 
 // Thread is what a runtime needs to open an instance.
@@ -103,9 +141,9 @@ type StepFunc func(ctx context.Context, s *Step) (any, error)
 // Turn is all a runtime can touch while it runs a turn. Its methods are safe
 // for concurrent use.
 //
-// Step, Ask, Spawn and Join are journaled: a rerun of the turn gets the stored
-// result of those that finished. That is why each takes a key, which must be
-// unique in the turn and the same on every run. Keys that start with "join/"
+// Step, Ask, Spawn, Join and Steer are journaled: a rerun of the turn gets the
+// stored result of those that finished. That is why each takes a key, which must
+// be unique in the turn and the same on every run. Keys that start with "join/"
 // are used by Join.
 type Turn interface {
 	ID() core.TurnID
@@ -126,13 +164,22 @@ type Turn interface {
 	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
 	// Ask puts a question to the thread's clients and returns the answer. It
 	// returns core.ErrParked if the turn stops to wait for it: return that from
-	// RunTurn. If the runtime can't park, Ask blocks instead.
+	// RunTurn. If the runtime can't park, Ask blocks instead, and fails with a
+	// *StepError when botcore's limit for that has passed without an answer.
 	Ask(ctx context.Context, key string, q Question) (Answer, error)
 	// Spawn starts a child thread and doesn't wait for it.
 	Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
 	// Join waits until the child threads have finished and returns a result
-	// for each. It parks or blocks as Ask does.
+	// for each. It needs a runtime that can park, and fails with
+	// core.ErrInvalid otherwise: a turn that can't park gets each child's
+	// result as the input of a new turn, with the role "child".
 	Join(ctx context.Context, ids ...core.ThreadID) ([]ChildResult, error)
+	// Steer returns the input that was sent to this turn as steer since the
+	// last call, oldest first. It is journaled, so a rerun gets the same
+	// messages at the same key. It returns nothing if there is none, or if
+	// the runtime didn't declare Steer. Input that no call took before the
+	// turn ended runs as the thread's next turn.
+	Steer(ctx context.Context, key string) ([]core.Message, error)
 	// SetResult sets what a parent's Join receives from this turn. It is
 	// encoded as JSON and stored when the turn ends well.
 	SetResult(v any)
@@ -154,7 +201,11 @@ func (a Answer) Decode(v any) error { return json.Unmarshal(a.Data, v) }
 
 // Child describes a thread to spawn.
 type Child struct {
+	// Runtime names the child's runtime. Leave it empty if Bot is set.
 	Runtime string
+	// Bot names the child's bot, whose newest version gives the runtime and
+	// the default refs.
+	Bot string
 	// Input is the text of the child's first turn, sent as the user.
 	Input string
 	// Refs are the only refs the child gets, besides its bot's.

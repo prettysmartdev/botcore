@@ -34,17 +34,39 @@ func (c *Conn) CreateThread(ctx context.Context, n NewThread) (core.ThreadID, er
 	return core.ThreadID(res.GetThreadId()), err
 }
 
-// Submit queues a turn. It is repeated after a transport error only if it has
-// a key.
-func (c *Conn) Submit(ctx context.Context, th core.ThreadID, input []core.Message, key string) (turn core.TurnID, created bool, err error) {
-	req := &botcorev1.SubmitRequest{ThreadId: string(th), Input: toMessages(input), Key: key}
+// Submit is input for a thread.
+type Submit struct {
+	Thread core.ThreadID
+	Input  []core.Message
+	Key    string
+	// Steer sends the input to the running turn, if there is one that can take
+	// it. Otherwise it is queued like any other.
+	Steer bool
+}
+
+// Submitted is where the input went.
+type Submitted struct {
+	Turn             core.TurnID
+	Created, Steered bool
+}
+
+// Submit queues a turn, or steers the running one. It is repeated after a
+// transport error only if it has a key.
+func (c *Conn) Submit(ctx context.Context, s Submit) (Submitted, error) {
+	req := &botcorev1.SubmitRequest{
+		ThreadId: string(s.Thread), Input: toMessages(s.Input), Key: s.Key, Mode: botcorev1.SubmitMode_SUBMIT_MODE_QUEUE,
+	}
+	if s.Steer {
+		req.Mode = botcorev1.SubmitMode_SUBMIT_MODE_STEER
+	}
 	var res *botcorev1.SubmitResponse
-	if key == "" {
+	var err error
+	if s.Key == "" {
 		res, err = once(ctx, c.client.Submit, req)
 	} else {
 		res, err = repeat(ctx, clientRetryFor, c.client.Submit, req)
 	}
-	return core.TurnID(res.GetTurnId()), res.GetCreated(), err
+	return Submitted{Turn: core.TurnID(res.GetTurnId()), Created: res.GetCreated(), Steered: res.GetSteered()}, err
 }
 
 // Answer answers a question. It isn't repeated: if the first call got through
@@ -85,10 +107,46 @@ func (c *Conn) Delete(ctx context.Context, th core.ThreadID, tree bool) error {
 	return err
 }
 
+// Bot is one version of a shared definition that threads can start from.
+type Bot struct {
+	Name    string
+	Version int
+	Runtime string
+	Refs    map[string]string
+}
+
+func fromBot(b *botcorev1.Bot) Bot {
+	return Bot{Name: b.GetName(), Version: int(b.GetVersion()), Runtime: b.GetRuntime(), Refs: b.GetRefs()}
+}
+
+// PutBot stores a new version of a bot, unless the newest is the same. That is
+// why it can be repeated: a second call finds the version the first one stored.
+// It then reports created as false.
+func (c *Conn) PutBot(ctx context.Context, name, runtime string, refs map[string]string) (b Bot, created bool, err error) {
+	res, err := repeat(ctx, clientRetryFor, c.client.PutBot, &botcorev1.PutBotRequest{Name: name, Runtime: runtime, Refs: refs})
+	if err != nil {
+		return Bot{}, false, err
+	}
+	return fromBot(res.GetBot()), res.GetCreated(), nil
+}
+
+// GetBot reads a version of a bot, or the newest one if version is 0.
+func (c *Conn) GetBot(ctx context.Context, name string, version int) (Bot, error) {
+	res, err := repeat(ctx, clientRetryFor, c.client.GetBot, &botcorev1.GetBotRequest{Name: name, Version: clamp(version)})
+	if err != nil {
+		return Bot{}, err
+	}
+	return fromBot(res.GetBot()), nil
+}
+
+// clamp keeps a number that doesn't fit the schema from turning into another
+// valid one.
+func clamp(n int) int32 { return int32(max(math.MinInt32, min(n, math.MaxInt32))) }
+
 // ListEvents reads one page of a thread's log, and says where the log ends.
 func (c *Conn) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
 	res, err := repeat(ctx, clientRetryFor, c.client.ListEvents, &botcorev1.ListEventsRequest{
-		ThreadId: string(th), AfterSeq: after, Limit: int32(max(math.MinInt32, min(limit, math.MaxInt32))),
+		ThreadId: string(th), AfterSeq: after, Limit: clamp(limit),
 	})
 	if err != nil {
 		return nil, 0, err

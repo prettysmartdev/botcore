@@ -5,9 +5,12 @@ package dispatch
 
 import (
 	"context"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sync"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
@@ -15,6 +18,8 @@ import (
 type Work struct {
 	Assignment *turn.Assignment
 	Cancel     *Cancel
+	Wake       *Wake
+	Deleted    *model.Deletion
 }
 
 // Cancel says a running turn was cancelled.
@@ -23,9 +28,12 @@ type Cancel struct {
 	Turn   string
 }
 
+// Wake says a thread the runner holds between turns has a turn to run.
+type Wake struct{ Thread string }
+
 // RunnerConn sends work to one connected runner. The frontend that holds
 // the runner's stream implements it. Send never blocks: if the runner is
-// not taking messages, it fails.
+// not taking messages, it fails. A Send that failed sent nothing.
 type RunnerConn interface {
 	Send(ctx context.Context, w Work) error
 }
@@ -112,6 +120,37 @@ func (r *Registry) All() []*Runner {
 		out = append(out, rn)
 	}
 	return out
+}
+
+// IDs lists the ids of the connected runners.
+func (r *Registry) IDs() []string {
+	var out []string
+	for _, rn := range r.All() {
+		out = append(out, rn.ID)
+	}
+	return out
+}
+
+// Runtimes lists the names of the runtimes the connected runners offer.
+func (r *Registry) Runtimes() []string {
+	seen := map[string]bool{}
+	for _, rn := range r.All() {
+		for name := range rn.Runtimes {
+			seen[name] = true
+		}
+	}
+	return slices.Collect(maps.Keys(seen))
+}
+
+// Drop forgets one connection of a runner and ends its stream. If the runner
+// has dialed in again since, that connection stays.
+func (r *Registry) Drop(rn *Runner) {
+	r.mu.Lock()
+	if _, ok := r.runners[rn]; ok {
+		delete(r.runners, rn)
+		rn.drop()
+	}
+	r.mu.Unlock()
 }
 
 // DropID forgets a runner id and ends its stream. It is for a runner that

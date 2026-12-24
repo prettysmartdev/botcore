@@ -18,6 +18,13 @@ Environment variables:
 | `BOTCORE_URL` | Runners, clients | Where botcore is |
 | `BOTCORE_TOKEN` | Runners, clients | Service token |
 
+Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. Two matter for runtimes:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
+| `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
+
 Secrets:
 - The database URL and service tokens come from the environment or a secret manager, never from the repository.
 - Model keys belong to runners. botcore never sees them.
@@ -26,6 +33,7 @@ Secrets:
 
 Version upgrades/downgrades:
 - Upgrade botcore first, then the runners.
+- Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
 Database migrations:

@@ -1,0 +1,615 @@
+package storetest
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// held lists what Ready gives when only these runners are connected.
+func (t *suite) held(runners ...string) []driver.Wake {
+	t.Helper()
+	w, err := t.s.Ready(t.ctx, nil, runners, 100, 100)
+	t.ok(err)
+	return w
+}
+
+func (t *suite) peek(thread string) store.Peeked {
+	t.Helper()
+	p, err := t.s.Peek(t.ctx, thread)
+	t.ok(err)
+	return p
+}
+
+func (t *suite) renew(l model.Lease) store.LeaseState {
+	t.Helper()
+	states, err := t.s.Renew(t.ctx, []model.Lease{l}, long)
+	t.ok(err)
+	return states[0]
+}
+
+func (t *suite) end(l model.Lease, turn string, status model.TurnStatus) {
+	t.Helper()
+	t.fenced(l, func(f store.Fenced) { t.ok(f.EndTurn(t.ctx, turn, status, nil, "")) })
+}
+
+func (t *suite) head(l model.Lease) (head *model.Turn) {
+	t.Helper()
+	t.fenced(l, func(f store.Fenced) {
+		var err error
+		head, err = f.HeadTurn(t.ctx)
+		t.ok(err)
+	})
+	return head
+}
+
+// idle is a thread that the owner holds with no turn.
+func (t *suite) idle(owner string) model.Lease {
+	t.Helper()
+	l, turn := t.running("acme", owner)
+	t.end(l, turn, model.TurnDone)
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	return l
+}
+
+func testHold(t *suite) {
+	l := t.idle("w1")
+	count := func(want int) {
+		t.Helper()
+		n, err := t.s.Held(t.ctx, "w1")
+		t.ok(err)
+		t.equal(n, want)
+	}
+	count(1) // an idle thread uses a slot
+	t.equal(t.peek(l.Thread), store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", Idle: true})
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
+	t.equal(len(t.held("w1")), 0)
+
+	// Work makes it ready for its owner and for nobody else.
+	turn := t.submit(l.Thread)
+	t.notClaimable(l.Thread)
+	t.equal(t.isReady(l.Thread, "r1"), false)
+	t.equal(len(t.held("w2")), 0)
+	t.equal(t.held("w2", "w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	last := func() (id string) {
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			id, err = f.LastStarted(t.ctx)
+			t.ok(err)
+		})
+		return id
+	}
+	if last() == turn {
+		t.Fatal("a queued turn counts as started")
+	}
+	t.start(l, turn)
+	t.equal(last(), turn)
+	t.equal(t.peek(l.Thread).Idle, false)
+	t.equal(len(t.held("w1")), 0)
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
+
+	// A cancel is work too, and Hold clears it.
+	t.end(l, turn, model.TurnDone)
+	t.equal(last(), turn)
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	turn = t.submit(l.Thread)
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+	t.ok(err)
+	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
+	t.end(l, turn, model.TurnCancelled)
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	t.equal(t.peek(l.Thread).Settle, false)
+	t.equal(len(t.held("w1")), 0)
+
+	// Release ends the hold.
+	t.release(l, false)
+	count(0)
+	t.equal(t.peek(l.Thread), store.Peeked{Runtime: "r1"})
+	t.notClaimable(l.Thread)
+}
+
+// The owner of an idle thread dies. Nothing happens until there is work, and
+// then anybody can have the thread.
+func testIdleOwnerDies(t *suite) {
+	l := t.idle("w1")
+	_, err := t.s.Renew(t.ctx, []model.Lease{l}, short)
+	t.ok(err)
+	time.Sleep(10 * short)
+	t.notClaimable(l.Thread)
+	t.equal(t.isReady(l.Thread, "r1"), false)
+
+	turn := t.submit(l.Thread)
+	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}}) // for the engine, not the owner
+	t.equal(t.isReady(l.Thread), true)
+	next := t.claim(l.Thread, "w2", long)
+	t.equal(t.peek(l.Thread).Idle, false)
+	t.equal(t.head(next).ID, turn)
+	t.equal(t.renew(l).Lost, true)
+	// Its late refs are refused.
+	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+		return f.SaveRefs(t.ctx, map[string]string{"a": "late"})
+	}), model.ErrLeaseLost)
+}
+
+func testSteer(t *suite) {
+	l, turn := t.running("acme", "w1")
+	say := func(text string) []model.Message { return []model.Message{{Role: "user", Text: text}} }
+	steer := func(text, key string) store.Submission {
+		return store.Submission{Input: say(text), Key: key, Steer: true}
+	}
+	for _, in := range []store.Submission{steer("a", "ka"), steer("b", "")} {
+		sent := t.send(l.Thread, in)
+		t.equal([]any{sent.Turn.ID, sent.Created, sent.Steered}, []any{turn, true, true})
+	}
+	// The key counts for both ways to submit.
+	for _, in := range []store.Submission{steer("x", "ka"), {Key: "ka"}} {
+		sent := t.send(l.Thread, in)
+		t.equal([]any{sent.Turn.ID, sent.Created, sent.Steered}, []any{turn, false, true})
+	}
+	queued := t.send(l.Thread, store.Submission{Key: "kq"}).Turn.ID
+	t.equal(t.send(l.Thread, steer("x", "kq")), store.Submitted{Turn: t.turn(l, queued)})
+	// What waits for the turn counts against the limit.
+	for _, in := range []store.Submission{{MaxQueued: 4}, {MaxQueued: 4, Steer: true}} {
+		_, err := t.s.Submit(t.ctx, l.Thread, in)
+		t.is(err, model.ErrBusy)
+	}
+
+	take := func(want ...model.Message) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			got, err := f.TakeSteer(t.ctx, turn)
+			t.ok(err)
+			if !slices.Equal(got, want) {
+				t.Fatalf("took %v; want %v", got, want)
+			}
+		})
+	}
+	take(say("a")[0], say("b")[0])
+	take()
+	t.equal(t.send(l.Thread, steer("x", "ka")).Created, false) // used, and the key still counts
+
+	// What nobody took becomes turns, behind the queue and in order.
+	t.send(l.Thread, steer("c", "kc"))
+	t.send(l.Thread, steer("d", ""))
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.EndTurn(t.ctx, turn, model.TurnFailed, nil, ""))
+		t.ok(f.RequeueSteer(t.ctx, turn))
+		t.ok(f.RequeueSteer(t.ctx, turn)) // once is enough
+	})
+	var got []string
+	for {
+		head := t.head(l)
+		if head == nil {
+			break
+		}
+		if head.ID != queued {
+			got = append(got, head.Key+":"+head.Input[0].Text)
+		} else if len(got) > 0 {
+			t.Fatal("the queued turn lost its place")
+		}
+		t.end(l, head.ID, model.TurnDone)
+	}
+	t.equal(got, []string{"kc:c", ":d"})
+	sent := t.send(l.Thread, steer("x", "kc")) // found as the turn it became
+	t.equal([]any{sent.Turn.Key, sent.Created, sent.Steered}, []any{"kc", false, false})
+	t.equal(t.logEnd(l.Thread), int64(0))
+}
+
+// Where no running turn can be steered, the input is a turn like any other.
+func testSteerQueues(t *suite) {
+	in := store.Submission{Input: []model.Message{{Text: "x"}}, Steer: true}
+	idle := t.idle("w1").Thread
+	bareThread := t.thread("acme")
+	turn := t.submit(bareThread)
+	l := t.claim(bareThread, "w1", long)
+	t.fenced(l, func(f store.Fenced) {
+		_, err := f.StartTurn(t.ctx, turn, "v1", bare)
+		t.ok(err)
+	})
+	for _, thread := range []string{t.thread("acme"), idle, bareThread, t.park("acme", "v1")} {
+		sent := t.send(thread, in)
+		t.equal([]any{sent.Created, sent.Steered, sent.Turn.Status}, []any{true, false, model.TurnQueued})
+	}
+}
+
+// The cancel of a thread covers the steer input that is on its way.
+func testSteerCancelled(t *suite) {
+	for _, whole := range []bool{true, false} {
+		l, turn := t.running("acme", "w1")
+		t.send(l.Thread, store.Submission{Key: "k", Steer: true})
+		target := store.CancelTarget{Turn: turn}
+		if whole {
+			target = store.CancelTarget{Thread: l.Thread}
+		}
+		_, err := t.s.Cancel(t.ctx, target)
+		t.ok(err)
+		t.fenced(l, func(f store.Fenced) {
+			t.ok(f.EndTurn(t.ctx, turn, model.TurnCancelled, nil, ""))
+			t.ok(f.RequeueSteer(t.ctx, turn))
+		})
+		head := t.head(l)
+		t.equal([]any{head.Key, head.CancelRequested}, []any{"k", whole})
+	}
+}
+
+// bareParent is a thread whose running turn can't park, with children.
+func (t *suite) bareParent(keys ...string) (l model.Lease, turn string, children []string) {
+	t.Helper()
+	thread := t.thread("acme")
+	turn = t.submit(thread)
+	l = t.claim(thread, "w1", long)
+	t.fenced(l, func(f store.Fenced) {
+		_, err := f.StartTurn(t.ctx, turn, "v1", bare)
+		t.ok(err)
+	})
+	for _, k := range keys {
+		children = append(children, t.spawn(l, turn, k).ID)
+	}
+	return l, turn, children
+}
+
+// endChild ends the thread's head turn and tells the parent.
+func (t *suite) endChild(thread string, status model.TurnStatus, result, errMsg string) {
+	t.Helper()
+	l := t.claim(thread, "w2", long)
+	t.fenced(l, func(f store.Fenced) {
+		head, err := f.HeadTurn(t.ctx)
+		t.ok(err)
+		t.ok(f.EndTurn(t.ctx, head.ID, status, json.RawMessage(result), errMsg))
+		t.ok(f.NotifyParent(t.ctx, head.ID))
+		t.ok(f.Release(t.ctx, false))
+	})
+}
+
+func (t *suite) childTurn(turn model.Turn, child string) (r model.ChildResult) {
+	t.Helper()
+	t.equal(turn.Key, "child/"+child)
+	t.equal([]any{len(turn.Input), turn.Input[0].Role}, []any{1, "child"})
+	t.ok(json.Unmarshal([]byte(turn.Input[0].Text), &r))
+	return r
+}
+
+func testChildTurn(t *suite) {
+	q := &lossyQueue{}
+	t.s.SetQueue(q)
+	l, turn, ids := t.bareParent("a", "b")
+	t.end(l, turn, model.TurnDone)
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	q.take()
+
+	t.endChild(ids[0], model.TurnFailed, `{"n":1}`, "it broke")
+	t.equal(q.take(), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
+	t.equal(t.renew(l).Waiting, true)
+	head := t.head(l)
+	r := t.childTurn(*head, ids[0])
+	t.equal([]any{r.ThreadID, r.Status, r.Error}, []any{ids[0], model.TurnFailed, "it broke"})
+	t.sameJSON(r.Result, `{"n":1}`)
+	t.end(l, head.ID, model.TurnDone)
+
+	// Only the turn the spawn gave the child is its result. Another can end
+	// before it, if it was cancelled in the queue.
+	second := t.submit(ids[1])
+	cl := t.claim(ids[1], "w2", long)
+	t.end(cl, second, model.TurnCancelled)
+	t.fenced(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
+	t.release(cl, true)
+	t.equal(t.head(l), (*model.Turn)(nil))
+	t.submit(ids[0])
+	t.endChild(ids[0], model.TurnDone, `2`, "")
+	t.equal(t.head(l), (*model.Turn)(nil))
+
+	// A client that used the key doesn't break the child.
+	t.send(l.Thread, store.Submission{Key: "child/" + ids[1]})
+	t.endChild(ids[1], model.TurnDone, `3`, "")
+	head = t.head(l)
+	t.equal(len(head.Input), 0)
+}
+
+// A child that was cancelled with its parent's turn or tree has nobody to
+// report to. One that was cancelled or deleted by itself does.
+func testOrphans(t *suite) {
+	left := func(l model.Lease, turn string) *model.Turn {
+		t.Helper()
+		t.end(l, turn, model.TurnDone)
+		return t.head(l)
+	}
+	l, turn, ids := t.bareParent("a")
+	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+	t.endChild(ids[0], model.TurnCancelled, "", "cancelled")
+	t.equal(left(l, turn), (*model.Turn)(nil))
+
+	l, turn, ids = t.bareParent("a", "b")
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: l.Thread})
+	t.ok(err)
+	t.endChild(ids[0], model.TurnCancelled, "", "cancelled")
+	t.ok(t.s.Delete(t.ctx, ids[1], false))
+	t.equal(left(l, turn), (*model.Turn)(nil))
+
+	l, turn, ids = t.bareParent("a")
+	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Tree: ids[0]})
+	t.ok(err)
+	t.endChild(ids[0], model.TurnCancelled, "", "cancelled")
+	t.equal(t.childTurn(*left(l, turn), ids[0]).Status, model.TurnCancelled)
+
+	l, turn, ids = t.bareParent("a", "finished")
+	t.endChild(ids[1], model.TurnDone, "1", "")
+	for _, id := range ids {
+		t.ok(t.s.Delete(t.ctx, id, false))
+	}
+	head := left(l, turn)
+	t.equal(t.childTurn(*head, ids[1]).Status, model.TurnDone)
+	t.end(l, head.ID, model.TurnDone)
+	head = t.head(l)
+	r := t.childTurn(*head, ids[0])
+	t.equal([]any{r.Status, r.Error}, []any{model.TurnCancelled, "the thread was deleted"})
+	t.end(l, head.ID, model.TurnDone)
+	t.equal(t.head(l), (*model.Turn)(nil))
+}
+
+func (t *suite) bot(name, runtime string, refs map[string]string) model.Bot {
+	t.Helper()
+	b, created, err := t.s.PutBot(t.ctx, name, runtime, refs)
+	t.ok(err)
+	t.equal(created, true)
+	return b
+}
+
+func testBots(t *suite) {
+	one := t.bot("b", "r1", nil)
+	t.equal([]any{one.Name, one.Version, one.Runtime, len(one.Refs)}, []any{"b", 1, "r1", 0})
+	two := t.bot("b", "r1", map[string]string{"k": "v"})
+	t.equal(two, model.Bot{Name: "b", Version: 2, Runtime: "r1", Refs: map[string]string{"k": "v"}})
+	same, created, err := t.s.PutBot(t.ctx, "b", "r1", map[string]string{"k": "v"})
+	t.ok(err)
+	t.equal([]any{same, created}, []any{two, false})
+	t.equal(t.bot("b", "r2", map[string]string{"k": "v"}).Version, 3)
+	t.equal(t.bot("b", "r1", map[string]string{"k": "v"}).Version, 4) // only the newest counts
+	t.equal(t.bot("other", "r1", nil).Version, 1)
+
+	for version, want := range map[int]int{0: 4, 2: 2, 4: 4} {
+		b, err := t.s.GetBot(t.ctx, "b", version)
+		t.ok(err)
+		t.equal(b.Version, want)
+	}
+	for name, version := range map[string]int{"b": 5, "nobody": 0, "other": -1} {
+		_, err := t.s.GetBot(t.ctx, name, version)
+		t.is(err, model.ErrNotFound)
+	}
+	for _, bad := range []model.Bot{{Runtime: "r1"}, {Name: "b"},
+		{Name: "b", Runtime: "r1", Refs: map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)}}} {
+		_, _, err := t.s.PutBot(t.ctx, bad.Name, bad.Runtime, bad.Refs)
+		t.is(err, model.ErrInvalid)
+	}
+
+	// The same bot from many callers at once is one version.
+	var mu sync.Mutex
+	stored := 0
+	t.parallel(6, func(int) error {
+		b, created, err := t.s.PutBot(t.ctx, "race", "r1", map[string]string{"k": "v"})
+		mu.Lock()
+		defer mu.Unlock()
+		if created {
+			stored++
+		}
+		if err == nil && b.Version != 1 {
+			return errors.New("the same bot got a second version")
+		}
+		return err
+	})
+	t.equal(stored, 1)
+}
+
+func testSpawnBot(t *suite) {
+	t.bot("helper", "r-old", nil)
+	t.bot("helper", "r-new", map[string]string{"model": "m", "skills": "s"})
+	l, turn := t.running("acme", "w1")
+	var child model.Thread
+	t.fenced(l, func(f store.Fenced) {
+		var err error
+		child, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "a", Bot: "helper", Refs: map[string]string{"model": "mine"}})
+		t.ok(err)
+		t.equal(child.Runtime, "r-new")
+		for _, bad := range []store.NewChild{{Bot: "helper", Runtime: "r1"}, {}} {
+			bad.Turn, bad.Key = turn, "b"
+			_, err = f.Spawn(t.ctx, bad)
+			t.is(err, model.ErrInvalid)
+		}
+		_, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "b", Bot: "nobody"})
+		t.is(err, model.ErrNotFound)
+	})
+	t.bot("helper", "r-newest", nil) // the child keeps its version
+	t.fenced(t.claim(child.ID, "w2", long), func(f store.Fenced) {
+		refs, err := f.Refs(t.ctx)
+		t.ok(err)
+		t.equal(refs, map[string]model.Ref{"model": {Value: "mine"}, "skills": {Value: "s"}})
+	})
+}
+
+func testDeletions(t *suite) {
+	take := func(redelivery time.Duration, limit int, runtimes ...string) []model.Deletion {
+		t.Helper()
+		d, err := t.s.TakeDeletions(t.ctx, runtimes, redelivery, limit)
+		t.ok(err)
+		return d
+	}
+	t.bot("helper", "r1", map[string]string{"model": "m", "skills": "s"})
+	th, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme", "eng"}, Bot: "helper"})
+	t.ok(err)
+	turn := t.submit(th.ID)
+	l := t.claim(th.ID, "w1", long)
+	t.start(l, turn)
+	var child model.Thread
+	t.fenced(l, func(f store.Fenced) {
+		_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x"})
+		t.ok(err)
+		t.ok(f.SaveRefs(t.ctx, map[string]string{"model": "mine"}))
+		child, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "a", Runtime: "r2"})
+		t.ok(err)
+	})
+	t.is(t.s.Delete(t.ctx, th.ID, false), model.ErrHasChildren)
+	t.equal(len(take(long, 10, "r1", "r2")), 0) // refused, so nothing is written
+
+	t.release(l, true)
+	t.ok(t.s.Delete(t.ctx, th.ID, true))
+	t.equal(t.renew(l), store.LeaseState{Thread: th.ID, Lost: true})
+	t.equal(len(take(long, 10, "r3")), 0)
+	t.equal(len(take(long, 10)), 0)
+	got := take(50*time.Millisecond, 10, "r1", "r3")
+	t.equal(len(got), 1)
+	t.equal(got[0], model.Deletion{ID: got[0].ID, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
+		Refs: map[string]model.Ref{"model": {Value: "mine", Seq: 1}, "skills": {Value: "s"}}})
+	t.equal(len(take(long, 10, "r1")), 0) // on its way
+
+	// Nobody confirmed it.
+	time.Sleep(60 * time.Millisecond)
+	t.equal(take(short, 10, "r1"), got)
+	for range 2 { // a repeat is no error
+		t.ok(t.s.DeletionDone(t.ctx, got[0].ID))
+	}
+	time.Sleep(10 * short)
+	left := take(short, 10, "r1", "r2")
+	t.equal([]any{len(left), left[0].Thread, len(left[0].Refs)}, []any{1, child.ID, 0})
+	t.ok(t.s.DeletionDone(t.ctx, left[0].ID))
+
+	// Several instances share the work, oldest first.
+	var want []string
+	for range 12 {
+		id := t.thread("acme")
+		t.ok(t.s.Delete(t.ctx, id, false))
+		want = append(want, id)
+	}
+	t.equal(take(long, 1, "r1")[0].Thread, want[0])
+	var mu sync.Mutex
+	taken := []string{want[0]}
+	t.parallel(4, func(int) error {
+		for range 12 {
+			ds, err := t.s.TakeDeletions(t.ctx, []string{"r1"}, long, 1)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			for _, d := range ds {
+				taken = append(taken, d.Thread)
+			}
+			mu.Unlock()
+		}
+		return nil
+	})
+	slices.Sort(taken)
+	slices.Sort(want)
+	t.equal(taken, want)
+}
+
+func testStepAge(t *suite) {
+	l, turn := t.running("acme", "w1")
+	step := model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}
+	t.fenced(l, func(f store.Fenced) {
+		_, err := f.StepAge(t.ctx, turn, "q")
+		t.is(err, model.ErrNotFound)
+		t.ok(f.PutStep(t.ctx, step))
+	})
+	time.Sleep(20 * time.Millisecond)
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, step)) // the age is the first one's
+		age, err := f.StepAge(t.ctx, turn, "q")
+		t.ok(err)
+		if age < 20*time.Millisecond || age > long {
+			t.Fatalf("the step is %s old", age)
+		}
+	})
+
+	// A question that was given up takes no answer.
+	step.State = model.StepFailed
+	t.fenced(l, func(f store.Fenced) { t.ok(f.PutStep(t.ctx, step)) })
+	first, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+	t.ok(err)
+	t.equal(first, false)
+}
+
+func testUnstartTurn(t *suite) {
+	unstart := func(l model.Lease, turn string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) { t.ok(f.UnstartTurn(t.ctx, turn)) })
+	}
+	started := func(l model.Lease) (id string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			id, err = f.LastStarted(t.ctx)
+			t.ok(err)
+		})
+		return id
+	}
+
+	// The only attempt leaves no trace.
+	l, turn := t.running("acme", "w1")
+	unstart(l, turn)
+	got := t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion, got.Epoch}, []any{model.TurnQueued, 0, "", int64(0)})
+	t.equal(started(l), "")
+	unstart(l, turn) // it is queued, so this changes nothing
+	t.equal(t.turn(l, turn), got)
+
+	// A second one leaves the first, which some version ran.
+	t.start(l, turn)
+	version := t.turn(l, turn).RuntimeVersion
+	t.release(l, true)
+	l = t.claim(l.Thread, "w2", long)
+	unstart(l, turn) // it was started under another lease
+	t.equal(t.turn(l, turn).Status, model.TurnRunning)
+	t.start(l, turn)
+	unstart(l, turn)
+	got = t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 1, version})
+	t.equal(started(l), turn)
+
+	// A journal row, a turn of another thread, and ids of nothing.
+	t.start(l, turn)
+	other, _ := t.running("acme", "w1")
+	unstart(other, turn)
+	unstart(l, "")
+	unstart(l, "nonsense")
+	unstart(l, "00000000-0000-0000-0000-000000000000")
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "k", Kind: model.KindStep, State: model.StepBegun}))
+	})
+	unstart(l, turn)
+	got = t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts}, []any{model.TurnRunning, 2})
+}
+
+// A runner that still has the thread's instance hears of the delete with a
+// heartbeat, so nobody cleans up before its lease would have ended.
+func testDeletionWaitsForTheLease(t *suite) {
+	const lease = 300 * time.Millisecond
+	thread := t.thread("acme")
+	t.submit(thread)
+	start := time.Now()
+	t.claim(thread, "w1", lease)
+	free := t.thread("acme")
+	t.ok(t.s.Delete(t.ctx, thread, false))
+	t.ok(t.s.Delete(t.ctx, free, false))
+	seen := []string{}
+	for len(seen) < 2 {
+		ds, err := t.s.TakeDeletions(t.ctx, []string{"r1"}, long, 10)
+		t.ok(err)
+		for _, d := range ds {
+			if d.Thread == thread && time.Since(start) < lease {
+				t.Fatalf("the deletion came %s after a claim for %s", time.Since(start), lease)
+			}
+			seen = append(seen, d.Thread)
+		}
+		if time.Since(start) > 15*time.Second {
+			t.Fatalf("only %v came", seen)
+		}
+		time.Sleep(short)
+	}
+}

@@ -52,9 +52,67 @@ func TestSubmit(t *testing.T) {
 			t.Errorf("submit %d: got %v, %v", i, got, err)
 		}
 	}
-	equal(t, "submits", s.Submits(), []wiretest.Submit{
+	equal(t, "submits", s.Submits(), []wire.Submit{
 		{Thread: "th", Key: "k", Input: []core.Message{system, {Role: "user", Text: "hi"}}},
 	})
+}
+
+func TestSubmitAsSteer(t *testing.T) {
+	c, s := setup(t)
+	in := client.Input{Text: "left", Key: "k", Mode: client.Steer}
+	for i, created := range []bool{true, false} {
+		got, err := c.Submit(t.Context(), "th", in)
+		if err != nil || got != (client.Submitted{Turn: "turn-1", Created: created, Steered: true}) {
+			t.Errorf("submit %d: got %v, %v", i, got, err)
+		}
+	}
+	equal(t, "submits", s.Submits(), []wire.Submit{
+		{Thread: "th", Key: "k", Input: []core.Message{{Role: "user", Text: "left"}}, Steer: true},
+	})
+	if _, err := c.Submit(t.Context(), "th", client.Input{Text: "x", Mode: 7}); !errors.Is(err, core.ErrInvalid) {
+		t.Errorf("unknown mode: got %v", err)
+	}
+}
+
+func TestBots(t *testing.T) {
+	c, s := setup(t)
+	n := client.NewBot{Name: "helper", Runtime: "echo", Refs: map[string]string{"prompt": "p1"}}
+	v1 := client.Bot{Name: "helper", Version: 1, Runtime: "echo", Refs: map[string]string{"prompt": "p1"}}
+
+	s.FailNext("PutBot", wiretest.ErrUnreachable) // repeating it is safe
+	got, created, err := c.PutBot(t.Context(), n)
+	if err != nil || !created {
+		t.Fatalf("first: created %v, %v", created, err)
+	}
+	equal(t, "first", got, v1)
+	if got, created, err = c.PutBot(t.Context(), n); err != nil || created {
+		t.Errorf("same again: created %v, %v", created, err)
+	}
+	equal(t, "same again", got, v1)
+
+	n.Refs = map[string]string{"prompt": "p2"}
+	v2 := client.Bot{Name: "helper", Version: 2, Runtime: "echo", Refs: n.Refs}
+	if got, created, err = c.PutBot(t.Context(), n); err != nil || !created {
+		t.Errorf("changed: created %v, %v", created, err)
+	}
+	equal(t, "changed", got, v2)
+
+	for version, want := range map[int]client.Bot{0: v2, 1: v1, 2: v2} {
+		got, err := c.GetBot(t.Context(), "helper", version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "GetBot", got, want)
+	}
+	for _, version := range []int{3, 1 << 40} {
+		if got, err := c.GetBot(t.Context(), "helper", version); !errors.Is(err, core.ErrNotFound) || got.Name != "" {
+			t.Errorf("version %d: got %v, %v", version, got, err)
+		}
+	}
+	s.FailNext("PutBot", core.ErrInvalid)
+	if _, _, err := c.PutBot(t.Context(), n); !errors.Is(err, core.ErrInvalid) {
+		t.Errorf("got %v", err)
+	}
 }
 
 func TestSubmitIsRepeatedOnlyWithAKey(t *testing.T) {

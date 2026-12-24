@@ -37,6 +37,10 @@ const (
 	schemas = "proto/..."
 	core    = "sdk/core"
 	wire    = "sdk/internal/wire"
+	runtime = "sdk/runtime"
+	// runtimetest is the public helper for testing a runtime. It builds on
+	// wiretest, so that a runtime's author needs neither.
+	runtimetest = "sdk/runtime/runtimetest"
 )
 
 // rules covers every package in the repository. The first rule that matches a
@@ -63,6 +67,7 @@ var rules = []rule{
 
 	{layer: "S0 core", pkgs: []string{core}},
 	{layer: "S1 wire", pkgs: []string{wire + "/..."}, may: []string{core, wire + "/...", schemas}},
+	{layer: "S2 runtimetest", pkgs: []string{runtimetest}, may: []string{core, wire, wire + "/wiretest", runtime}},
 	{
 		layer: "S2 runtime",
 		pkgs:  []string{"sdk/runtime/..."},
@@ -75,6 +80,22 @@ var rules = []rule{
 		may:   []string{core, wire, "sdk/client/..."},
 		tests: []string{wire + "/wiretest"},
 	},
+	// The adapters use only what a user's own runtime can use.
+	// Stand-ins for what an adapter talks to. They speak only the other side's
+	// protocol, so an example can use them as well as the adapter's tests.
+	{layer: "S3 stand-in", pkgs: []string{"sdk/openresponses/openresponsestest", "sdk/acp/testagent"}},
+	{
+		layer: "S3 openresponses",
+		pkgs:  []string{"sdk/openresponses/..."},
+		may:   []string{core, runtime, "sdk/openresponses/..."},
+		tests: []string{runtimetest},
+	},
+	{
+		layer: "S3 acp",
+		pkgs:  []string{"sdk/acp/..."},
+		may:   []string{core, runtime, "sdk/acp/..."},
+		tests: []string{runtimetest},
+	},
 
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
 	// Go itself keeps the example out of sdk/internal.
@@ -82,9 +103,9 @@ var rules = []rule{
 	{layer: "tools", pkgs: []string{"tools/layers"}},
 }
 
-// suites names the shared test suites, by the last element of their path. Only
-// test files may import one, whatever the layer.
-var suites = []string{"storetest", "queuetest", "wiretest"}
+// suites names the shared test suites and helpers, by the last element of their
+// path. Only test files may import one, unless a rule names it in full in may.
+var suites = []string{"storetest", "queuetest", "wiretest", "runtimetest"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.
@@ -114,7 +135,7 @@ func check(p pkg) []string {
 		imp, ok := relative(full)
 		switch {
 		case !ok:
-		case isSuite(imp):
+		case isSuite(imp) && !slices.Contains(r.may, imp):
 			report(imp, "", "only test files may import a shared suite")
 		case !matchAny(r.may, imp):
 			report(imp, "", allowed(r.may))
