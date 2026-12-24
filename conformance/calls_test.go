@@ -266,6 +266,38 @@ func TestConformanceClientGrants(t *testing.T) {
 	})
 }
 
+// A thread takes only so many turns, and then says so until one has ended.
+func TestConformanceClientBusy(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{env: []string{"BOTCORE_MAX_QUEUED=2"}})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script") // which nobody runs
+		submit := op{"thread": th.id, "text": "[]"}
+		first := read[submitted](t, c.do("submit", submit))
+		c.do("submit", op{"thread": th.id, "text": "[]", "key": "k"})
+		if got := c.ask(nil, "submit", submit).outcome(); got != "busy" {
+			t.Errorf("a submit to a full queue: %s, want busy", got)
+		}
+		browser := func() string {
+			got, _ := c.request(logins["write"], "POST", "/threads/"+th.id+"/submit", "application/json", `{"text":"[]"}`)
+			return got
+		}
+		if got := browser(); got != "429 busy" {
+			t.Errorf("a browser's submit to a full queue: %s, want 429 busy", got)
+		}
+		// What was there before is no new turn.
+		same(t, "a repeated submit", c.ask(nil, "submit", op{"thread": th.id, "text": "[]", "key": "k"}).OK,
+			submitted{Turn: w.turns(th)[1][0]})
+		c.do("cancel", op{"turn": first.Turn})
+		th.end(first.Turn, "cancelled")
+		if got := browser(); got != "200" {
+			t.Errorf("a browser's submit after a turn has ended: %s, want 200", got)
+		}
+	})
+}
+
 // A call whose connection breaks is made again if that does no harm.
 func TestConformanceClientBroken(t *testing.T) {
 	t.Parallel()
