@@ -83,6 +83,13 @@ Backup and restore:
 - When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with what changed. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
 - botcore logs once per start if the server doesn't tell its timeline (`doesn't tell its timeline`). Raise by hand after a restore or a promotion there.
 
+Logical replicas on Postgres:
+- The database refuses events that were not stored under the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
+- Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
+- To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
+- Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
+- A physical standby is a copy of everything, and none of this applies to it.
+
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
 
