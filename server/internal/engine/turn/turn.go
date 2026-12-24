@@ -33,6 +33,8 @@ type Options struct {
 type Turns struct {
 	st store.Store
 	o  Options
+	// early remembers which steps may send early text.
+	early texts
 }
 
 // New checks the options.
@@ -46,7 +48,7 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.HoldLimit <= 0 {
 		o.HoldLimit = 15 * time.Minute
 	}
-	return &Turns{st: st, o: o}, nil
+	return &Turns{st: st, o: o, early: texts{known: map[textKey]source{}}}, nil
 }
 
 // Runtime is what a runner declared about the runtime that will run a
@@ -299,6 +301,9 @@ type Spec struct {
 	Spawn  *Spawn
 	Join   *Join
 	Steer  *Steer
+	// Rerun says that the runner ran this step before under the same lease,
+	// and that it failed.
+	Rerun bool
 }
 
 // Ask is a question to store.
@@ -383,17 +388,21 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindSteer:
 			out, err = t.beginSteer(ctx, f, l, cur, key)
 		default:
-			out, err = t.beginStep(ctx, f, l, cur, key, st, spec.Effect)
+			out, err = t.beginStep(ctx, f, l, cur, key, st, spec)
 		}
 		return err
 	})
 	if err != nil {
 		return Outcome{}, err
 	}
+	if out.Run > 0 {
+		t.early.forget(textKey{l, turnID, key})
+	}
 	return out, nil
 }
 
-func (t *Turns) beginStep(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, effect model.Effect) (Outcome, error) {
+func (t *Turns) beginStep(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, spec Spec) (Outcome, error) {
+	effect := spec.Effect
 	if st == nil {
 		s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindStep, Effect: effect,
 			State: model.StepBegun, Attempts: 1, Epoch: l.Epoch}
@@ -402,13 +411,14 @@ func (t *Turns) beginStep(ctx context.Context, f store.Fenced, l model.Lease, cu
 	if st.Effect != effect {
 		return Outcome{}, fmt.Errorf("%w: step %q changed its effect between runs", model.ErrInvalid, key)
 	}
-	if st.Epoch == l.Epoch {
+	if st.Epoch == l.Epoch && !spec.Rerun {
 		// The same runner asks again under the same lease: its first
 		// request or our answer was lost on the way, and the work has not
 		// run. Nothing to record.
 		return Outcome{Run: st.Attempts}, nil
 	}
-	// Another owner began this step and never reported back.
+	// Another owner began this step and never reported back, or this one ran
+	// it and it failed.
 	if effect == model.EffectOnce {
 		st.State = model.StepUnknown
 		if err := f.PutStep(ctx, *st); err != nil {
@@ -418,7 +428,7 @@ func (t *Turns) beginStep(ctx context.Context, f store.Fenced, l model.Lease, cu
 		return Outcome{Unknown: true}, err
 	}
 	st.Attempts++
-	st.Epoch = l.Epoch
+	st.Epoch, st.TextEnd = l.Epoch, 0
 	if err := f.PutStep(ctx, *st); err != nil {
 		return Outcome{}, err
 	}
@@ -658,27 +668,6 @@ func checkJobs(jobs []model.OutboxJob) error {
 		}
 	}
 	return nil
-}
-
-// Text stores a piece of the text a step has produced.
-func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (int64, error) {
-	var last int64
-	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		cur, err := f.Turn(ctx, turnID)
-		if err != nil {
-			return err
-		}
-		st, err := f.Step(ctx, turnID, key)
-		if err != nil {
-			return err
-		}
-		if cur.Status != model.TurnRunning || st == nil || st.State != model.StepBegun {
-			return fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
-		}
-		last, err = f.Append(ctx, turnID, key, event(model.EventStepText, map[string]any{"offset": offset, "text": text}))
-		return err
-	})
-	return last, err
 }
 
 // SaveRefs stores refs outside a step. With release, it gives the thread up

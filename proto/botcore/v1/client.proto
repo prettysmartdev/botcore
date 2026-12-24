@@ -17,6 +17,8 @@ service ClientService {
   rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
   rpc PutBot(PutBotRequest) returns (PutBotResponse);
   rpc GetBot(GetBotRequest) returns (GetBotResponse);
+  // Follows the threads that a selector covers, live.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
 }
 
 message CreateThreadRequest {
@@ -144,3 +146,98 @@ message GetBotRequest {
 message GetBotResponse {
   Bot bot = 1;
 }
+
+// Selector says which threads a subscription covers. It is a rule and not a
+// list: a thread that is created later is covered at once.
+message Selector {
+  oneof rule {
+    // One thread.
+    string thread_id = 1;
+    // The root of a tree: that thread and everything spawned below it.
+    string tree_id = 2;
+    // Every thread at or below a path of tiers.
+    ScopePath under = 3;
+    // Every thread that one of several selectors covers, as one stream.
+    AnyOf any_of = 4;
+  }
+}
+
+message ScopePath {
+  // At least the first tier, which is the tenant.
+  repeated string tiers = 1;
+}
+
+message AnyOf {
+  repeated Selector selectors = 1;
+}
+
+message SubscribeRequest {
+  Selector selector = 1;
+  // The last cursor that the reader has. The stream goes on right after it.
+  // It is opaque, and works with any selector.
+  string cursor = 2;
+  // Where to start without a cursor.
+  SubscribeStart start = 3;
+}
+
+enum SubscribeStart {
+  // The same as NOW.
+  SUBSCRIBE_START_UNSPECIFIED = 0;
+  // With what is stored from now on.
+  SUBSCRIBE_START_NOW = 1;
+  // With the first event of every thread.
+  SUBSCRIBE_START_BEGINNING = 2;
+}
+
+// SubscribeResponse is one message of the stream. The events of a thread come
+// in the order of their seq. Across threads the order is roughly by time. If
+// a thread that the selector names is deleted, the stream ends with "not
+// found". Under a scope, a deleted thread's events just stop.
+message SubscribeResponse {
+  // The reader's place after this message. Saving the last one is enough to
+  // resume. Empty on early text, which moves nothing.
+  string cursor = 1;
+  oneof message {
+    // A stored event. After a restart from an older cursor the same one can
+    // come again. Its thread_id and seq tell.
+    Event event = 2;
+    // Text that isn't stored yet.
+    EarlyText early_text = 3;
+    Checkpoint checkpoint = 4;
+    Reload reload = 5;
+  }
+}
+
+// EarlyText is a piece of a step's text on its way to the log. It can be
+// missing, and the same text comes later in a "step.text" event.
+//
+// A reader keeps for each step (thread_id, turn_id, step_key) the attempt and
+// the text it has. A piece, early or stored, of an older attempt is void. One of
+// a newer attempt, or a "step.retried" event with it, voids the text so far.
+// Within an attempt, the piece starts at offset: the reader skips the bytes
+// that it has, adds the rest, and ignores an early piece that starts after the
+// end of what it has. So nothing is missing or there twice.
+message EarlyText {
+  string thread_id = 1;
+  string turn_id = 2;
+  string step_key = 3;
+  int32 attempt = 4;
+  // Where the piece starts in the text of the step, in bytes of UTF-8.
+  int64 offset = 5;
+  string text = 6;
+}
+
+// Checkpoint carries only the cursor. The first message of a stream is one,
+// unless it is a Reload. More come when the reader has caught up, and every few seconds while nothing
+// else does, so both ends notice a dead connection and the place of a reader
+// whose threads are quiet doesn't fall behind.
+message Checkpoint {
+  // Everything that was stored so far has been sent.
+  bool live = 1;
+}
+
+// Reload says that the reader's cursor is from before the store lost commits
+// or was moved. The reader drops what it has, and reads the threads it shows
+// again with ListEvents. The stream goes on with what is stored from now on, so
+// events that come in meanwhile are not missed. They can be in both.
+message Reload {}

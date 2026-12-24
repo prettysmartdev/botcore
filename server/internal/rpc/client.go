@@ -115,12 +115,14 @@ func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botc
 	}
 	out := &botcorev1.ListEventsResponse{LastSeq: last}
 	for _, e := range evs {
-		out.Events = append(out.Events, &botcorev1.Event{
-			ThreadId: e.ThreadID, Seq: e.Seq, TurnId: e.TurnID, StepKey: e.StepKey,
-			Type: e.Type, Id: e.ID, Data: e.Data, Time: timestamppb.New(e.Time),
-		})
+		out.Events = append(out.Events, eventOut(e))
 	}
 	return connect.NewResponse(out), nil
+}
+
+func eventOut(e model.Event) *botcorev1.Event {
+	return &botcorev1.Event{ThreadId: e.ThreadID, Seq: e.Seq, TurnId: e.TurnID, StepKey: e.StepKey,
+		Type: e.Type, Id: e.ID, Data: e.Data, Time: timestamppb.New(e.Time)}
 }
 
 func botOut(b model.Bot) *botcorev1.Bot {

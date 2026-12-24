@@ -316,8 +316,9 @@ func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, t
 	return last, nil
 }
 
-// StreamText stores a piece of a step's text.
-func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, turnID, key string, offset int64, text string) (int64, *Error) {
+// StreamText stores a piece of a step's text, or with early, only passes it on
+// to live readers.
+func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, turnID, key string, offset int64, text string, early bool) (int64, *Error) {
 	if e := c.check(id); e != nil {
 		return 0, e
 	}
@@ -326,6 +327,9 @@ func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, t
 	}
 	if offset < 0 {
 		return 0, invalid("a text offset can't be negative")
+	}
+	if early {
+		return 0, c.fail(ctx, "stream early text", c.eng.EarlyText(ctx, l, turnID, key, offset, text))
 	}
 	last, err := c.eng.Turns.Text(ctx, l, turnID, key, offset, text)
 	return last, c.fail(ctx, "stream text", err)

@@ -62,7 +62,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
-		OutboxRedelivery: cfg.OutboxRedelivery, Logger: o.Logger,
+		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -81,11 +81,7 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 	if err := checkDatabase(cfg); err != nil {
 		return nil, err
 	}
-	db, err := database.Open(ctx, cfg.DatabaseURL)
-	var version *schema.VersionError
-	if errors.As(err, &version) {
-		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
-	}
+	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +92,15 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 	}
 	app.db = db
 	return app, nil
+}
+
+func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	var version *schema.VersionError
+	if errors.As(err, &version) {
+		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
+	}
+	return db, err
 }
 
 // Close closes the database that OpenApp opened. No operation may be
@@ -137,6 +142,25 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "schema is at version %d\n", schema.Version)
+	return nil
+}
+
+// RaiseGeneration makes every cursor that readers have an old one. It works on
+// the database itself, whether instances run or not.
+func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
+	if err := checkDatabase(cfg); err != nil {
+		return err
+	}
+	db, err := openDatabase(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	generation, err := db.Store.RaiseGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "the store generation is %d\n", generation)
 	return nil
 }
 
@@ -194,6 +218,7 @@ func Catalogue() []CLICommand {
 	return []CLICommand{
 		{Name: "serve", Help: "run an instance"},
 		{Name: "migrate", Help: "bring botcore's own tables to this version"},
+		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}
 }
 

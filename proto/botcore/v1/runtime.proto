@@ -147,6 +147,9 @@ message BeginStepRequest {
     JoinSpec join = 7;
     SteerSpec steer = 8;
   }
+  // The runner ran this step before, under the same lease and in the same
+  // turn, and that failed. The text it sent then is void.
+  bool rerun = 9;
 }
 
 message AskSpec {
@@ -250,7 +253,10 @@ message CommitStepResponse {
   int64 last_seq = 1;
 }
 
-// StreamTextRequest stores the text a step has produced since offset.
+// StreamTextRequest carries text that a step has produced, from offset on. A
+// runner sends small pieces early, as they come, and stores the text so far at
+// least once a second and before it commits the step. What it stores goes on
+// where the last stored piece ended. A repeat of what is stored changes nothing.
 message StreamTextRequest {
   Lease lease = 1;
   string turn_id = 2;
@@ -258,9 +264,13 @@ message StreamTextRequest {
   // Where this piece starts in the step's text, in bytes.
   int64 offset = 4;
   string text = 5;
+  // Pass the piece on to live readers and don't store it. It may get lost, so
+  // the runner stores the same text later and doesn't send this one again.
+  bool early = 6;
 }
 
 message StreamTextResponse {
+  // Not set for early text.
   int64 last_seq = 1;
 }
 

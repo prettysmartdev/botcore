@@ -32,6 +32,12 @@ type server struct {
 
 func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 	t.Helper()
+	return newServerOn(t, dbtest.Open(t), cfg, o)
+}
+
+// newServerOn is another instance on a database.
+func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppOptions) *server {
+	t.Helper()
 	cfg.Token = token
 	if cfg.LeaseTTL == 0 {
 		cfg.LeaseTTL = 5 * time.Second
@@ -51,7 +57,7 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 	if cfg.Tree == (model.TreeLimits{}) {
 		cfg.Tree = model.DefaultTreeLimits
 	}
-	app, err := command.NewApp(dbtest.Open(t).Store, cfg, o)
+	app, err := command.NewApp(db.Store, cfg, o)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -195,7 +195,7 @@ func (s *Store) TextStep(ctx context.Context, l model.Lease, turn, key string) (
 	var attempt int
 	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.scope, t.root_id::text, coalesce((
 			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-			WHERE u.id::text = $4 AND u.thread_id = t.id AND u.status = 'running' AND s.key = $5 AND s.state = 'begun'), 0)
+			WHERE u.id::text = $4 AND u.thread_id = t.id AND u.status = 'running' AND s.key = $5 AND s.state = 'begun' AND s.epoch = $2), 0)
 		FROM threads t WHERE t.id = $1 AND t.epoch = $2 AND t.owner = $3`,
 		l.Thread, l.Epoch, l.Owner, turn, key).Scan(&th.ID, &scope, &th.RootID, &attempt)
 	if errors.Is(err, pgx.ErrNoRows) {

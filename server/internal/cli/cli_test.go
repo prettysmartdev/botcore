@@ -2,6 +2,8 @@ package cli_test
 
 import (
 	"bytes"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,6 +44,9 @@ func TestUsageErrors(t *testing.T) {
 	}{
 		{[]string{"dance"}, `unknown command "dance"`},
 		{[]string{"dance"}, "Usage:"},
+		{[]string{"generation"}, `unknown command "generation"`},
+		{[]string{"generation", "raise", "extra"}, `"extra"`},
+		{[]string{"serve", "--bus=kafka"}, "--bus"},
 		{[]string{"migrate", "--nope"}, "nope"},
 		{[]string{"serve", "--workers=none"}, "--workers"},
 		{[]string{"serve", "--token=x"}, "token"},
@@ -58,8 +63,8 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestNoDatabase(t *testing.T) {
-	for _, name := range []string{"migrate", "serve"} {
-		exit, out, errs := run(t, name)
+	for _, name := range []string{"migrate", "serve", "generation raise"} {
+		exit, out, errs := run(t, strings.Fields(name)...)
 		if exit != 1 || out != "" || !strings.Contains(errs, "BOTCORE_DATABASE_URL") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and BOTCORE_DATABASE_URL named", name, exit, out, errs)
 		}
@@ -69,5 +74,34 @@ func TestNoDatabase(t *testing.T) {
 func TestHelpAfterACommand(t *testing.T) {
 	if exit, out, errs := run(t, "serve", "--help"); exit != 0 || !strings.Contains(out, "Usage:") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and the usage", exit, out, errs)
+	}
+}
+
+func TestGenerationRaise(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "db")
+	with := func(args ...string) (int, string, string) {
+		var out, errs bytes.Buffer
+		exit := cli.Run(t.Context(), cli.Env{Args: args, Stdout: &out, Stderr: &errs, Getenv: func(k string) string {
+			if k == "BOTCORE_DATABASE_URL" {
+				return url
+			}
+			return ""
+		}})
+		return exit, out.String(), errs.String()
+	}
+	if exit, _, errs := with("generation", "raise"); exit != 1 || !strings.Contains(errs, "botcore migrate") {
+		t.Errorf("before migrate: exit %d, stderr %q; want 1 and what to do", exit, errs)
+	}
+	if exit, _, errs := with("migrate"); exit != 0 {
+		t.Fatal(errs)
+	}
+	last := 0
+	for range 2 {
+		exit, out, errs := with("generation", "raise")
+		var now int
+		if _, err := fmt.Sscanf(out, "the store generation is %d", &now); exit != 0 || err != nil || now <= last {
+			t.Fatalf("exit %d, stdout %q, stderr %q; want a number above %d", exit, out, errs, last)
+		}
+		last = now
 	}
 }

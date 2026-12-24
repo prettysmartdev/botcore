@@ -175,7 +175,7 @@ func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botc
 		return nil, err
 	}
 	m := req.Msg
-	var spec command.StepSpec
+	spec := command.StepSpec{Rerun: m.GetRerun()}
 	switch st := m.GetStep().(type) {
 	case *botcorev1.BeginStepRequest_Effect:
 		switch st.Effect {
@@ -261,7 +261,7 @@ func (s *runtimeServer) StreamText(ctx context.Context, req *connect.Request[bot
 		return nil, err
 	}
 	m := req.Msg
-	last, cerr := s.cmds.StreamText(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetStepKey(), m.GetOffset(), m.GetText())
+	last, cerr := s.cmds.StreamText(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetStepKey(), m.GetOffset(), m.GetText(), m.GetEarly())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

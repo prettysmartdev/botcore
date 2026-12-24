@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 )
@@ -31,17 +33,13 @@ func Run(ctx context.Context, e Env) int {
 		}
 		return 0
 	}
-	name := e.Args[0]
-	known := false
-	for _, c := range command.Catalogue() {
-		known = known || c.Name == name
-	}
-	if !known {
-		fmt.Fprintf(e.Stderr, "botcore: unknown command %q\n\n", name)
+	name, args := find(e.Args)
+	if name == "" {
+		fmt.Fprintf(e.Stderr, "botcore: unknown command %q\n\n", e.Args[0])
 		usage(e.Stderr)
 		return 2
 	}
-	cfg, rest, err := command.ResolveConfig(e.Args[1:], e.Getenv)
+	cfg, rest, err := command.ResolveConfig(args, e.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
 		usage(e.Stdout)
 		return 0
@@ -59,6 +57,8 @@ func Run(ctx context.Context, e Env) int {
 		err = command.Serve(ctx, cfg, e.Frontend, log)
 	case "migrate":
 		err = command.Migrate(ctx, cfg, e.Stdout)
+	case "generation raise":
+		err = command.RaiseGeneration(ctx, cfg, e.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
@@ -67,11 +67,23 @@ func Run(ctx context.Context, e Env) int {
 	return 0
 }
 
+// find splits the arguments into a command of the catalogue, whose name can be
+// several words, and the rest.
+func find(args []string) (name string, rest []string) {
+	for _, c := range command.Catalogue() {
+		words := strings.Fields(c.Name)
+		if len(args) >= len(words) && slices.Equal(args[:len(words)], words) {
+			return c.Name, args[len(words):]
+		}
+	}
+	return "", nil
+}
+
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: botcore <command> [flags]")
 	fmt.Fprintln(w, "\nCommands:")
 	for _, c := range command.Catalogue() {
-		fmt.Fprintf(w, "  %-9s %s\n", c.Name, c.Help)
+		fmt.Fprintf(w, "  %-17s %s\n", c.Name, c.Help)
 	}
 	fmt.Fprintln(w, "\nSettings (a flag wins over the environment; secrets are read from the environment only):")
 	for _, s := range command.Settings() {

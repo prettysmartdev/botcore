@@ -75,6 +75,58 @@ func (SubmitMode) EnumDescriptor() ([]byte, []int) {
 	return file_botcore_v1_client_proto_rawDescGZIP(), []int{0}
 }
 
+type SubscribeStart int32
+
+const (
+	// The same as NOW.
+	SubscribeStart_SUBSCRIBE_START_UNSPECIFIED SubscribeStart = 0
+	// With what is stored from now on.
+	SubscribeStart_SUBSCRIBE_START_NOW SubscribeStart = 1
+	// With the first event of every thread.
+	SubscribeStart_SUBSCRIBE_START_BEGINNING SubscribeStart = 2
+)
+
+// Enum value maps for SubscribeStart.
+var (
+	SubscribeStart_name = map[int32]string{
+		0: "SUBSCRIBE_START_UNSPECIFIED",
+		1: "SUBSCRIBE_START_NOW",
+		2: "SUBSCRIBE_START_BEGINNING",
+	}
+	SubscribeStart_value = map[string]int32{
+		"SUBSCRIBE_START_UNSPECIFIED": 0,
+		"SUBSCRIBE_START_NOW":         1,
+		"SUBSCRIBE_START_BEGINNING":   2,
+	}
+)
+
+func (x SubscribeStart) Enum() *SubscribeStart {
+	p := new(SubscribeStart)
+	*p = x
+	return p
+}
+
+func (x SubscribeStart) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SubscribeStart) Descriptor() protoreflect.EnumDescriptor {
+	return file_botcore_v1_client_proto_enumTypes[1].Descriptor()
+}
+
+func (SubscribeStart) Type() protoreflect.EnumType {
+	return &file_botcore_v1_client_proto_enumTypes[1]
+}
+
+func (x SubscribeStart) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SubscribeStart.Descriptor instead.
+func (SubscribeStart) EnumDescriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{1}
+}
+
 type CreateThreadRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The tiers of the scope. The first is the tenant.
@@ -1090,6 +1142,592 @@ func (x *GetBotResponse) GetBot() *Bot {
 	return nil
 }
 
+// Selector says which threads a subscription covers. It is a rule and not a
+// list: a thread that is created later is covered at once.
+type Selector struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Rule:
+	//
+	//	*Selector_ThreadId
+	//	*Selector_TreeId
+	//	*Selector_Under
+	//	*Selector_AnyOf
+	Rule          isSelector_Rule `protobuf_oneof:"rule"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Selector) Reset() {
+	*x = Selector{}
+	mi := &file_botcore_v1_client_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Selector) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Selector) ProtoMessage() {}
+
+func (x *Selector) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Selector.ProtoReflect.Descriptor instead.
+func (*Selector) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *Selector) GetRule() isSelector_Rule {
+	if x != nil {
+		return x.Rule
+	}
+	return nil
+}
+
+func (x *Selector) GetThreadId() string {
+	if x != nil {
+		if x, ok := x.Rule.(*Selector_ThreadId); ok {
+			return x.ThreadId
+		}
+	}
+	return ""
+}
+
+func (x *Selector) GetTreeId() string {
+	if x != nil {
+		if x, ok := x.Rule.(*Selector_TreeId); ok {
+			return x.TreeId
+		}
+	}
+	return ""
+}
+
+func (x *Selector) GetUnder() *ScopePath {
+	if x != nil {
+		if x, ok := x.Rule.(*Selector_Under); ok {
+			return x.Under
+		}
+	}
+	return nil
+}
+
+func (x *Selector) GetAnyOf() *AnyOf {
+	if x != nil {
+		if x, ok := x.Rule.(*Selector_AnyOf); ok {
+			return x.AnyOf
+		}
+	}
+	return nil
+}
+
+type isSelector_Rule interface {
+	isSelector_Rule()
+}
+
+type Selector_ThreadId struct {
+	// One thread.
+	ThreadId string `protobuf:"bytes,1,opt,name=thread_id,json=threadId,proto3,oneof"`
+}
+
+type Selector_TreeId struct {
+	// The root of a tree: that thread and everything spawned below it.
+	TreeId string `protobuf:"bytes,2,opt,name=tree_id,json=treeId,proto3,oneof"`
+}
+
+type Selector_Under struct {
+	// Every thread at or below a path of tiers.
+	Under *ScopePath `protobuf:"bytes,3,opt,name=under,proto3,oneof"`
+}
+
+type Selector_AnyOf struct {
+	// Every thread that one of several selectors covers, as one stream.
+	AnyOf *AnyOf `protobuf:"bytes,4,opt,name=any_of,json=anyOf,proto3,oneof"`
+}
+
+func (*Selector_ThreadId) isSelector_Rule() {}
+
+func (*Selector_TreeId) isSelector_Rule() {}
+
+func (*Selector_Under) isSelector_Rule() {}
+
+func (*Selector_AnyOf) isSelector_Rule() {}
+
+type ScopePath struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// At least the first tier, which is the tenant.
+	Tiers         []string `protobuf:"bytes,1,rep,name=tiers,proto3" json:"tiers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScopePath) Reset() {
+	*x = ScopePath{}
+	mi := &file_botcore_v1_client_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScopePath) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScopePath) ProtoMessage() {}
+
+func (x *ScopePath) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScopePath.ProtoReflect.Descriptor instead.
+func (*ScopePath) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ScopePath) GetTiers() []string {
+	if x != nil {
+		return x.Tiers
+	}
+	return nil
+}
+
+type AnyOf struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Selectors     []*Selector            `protobuf:"bytes,1,rep,name=selectors,proto3" json:"selectors,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AnyOf) Reset() {
+	*x = AnyOf{}
+	mi := &file_botcore_v1_client_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnyOf) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnyOf) ProtoMessage() {}
+
+func (x *AnyOf) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnyOf.ProtoReflect.Descriptor instead.
+func (*AnyOf) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *AnyOf) GetSelectors() []*Selector {
+	if x != nil {
+		return x.Selectors
+	}
+	return nil
+}
+
+type SubscribeRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Selector *Selector              `protobuf:"bytes,1,opt,name=selector,proto3" json:"selector,omitempty"`
+	// The last cursor that the reader has. The stream goes on right after it.
+	// It is opaque, and works with any selector.
+	Cursor string `protobuf:"bytes,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	// Where to start without a cursor.
+	Start         SubscribeStart `protobuf:"varint,3,opt,name=start,proto3,enum=botcore.v1.SubscribeStart" json:"start,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeRequest) Reset() {
+	*x = SubscribeRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeRequest) ProtoMessage() {}
+
+func (x *SubscribeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeRequest.ProtoReflect.Descriptor instead.
+func (*SubscribeRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *SubscribeRequest) GetSelector() *Selector {
+	if x != nil {
+		return x.Selector
+	}
+	return nil
+}
+
+func (x *SubscribeRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *SubscribeRequest) GetStart() SubscribeStart {
+	if x != nil {
+		return x.Start
+	}
+	return SubscribeStart_SUBSCRIBE_START_UNSPECIFIED
+}
+
+// SubscribeResponse is one message of the stream. The events of a thread come
+// in the order of their seq. Across threads the order is roughly by time. If
+// a thread that the selector names is deleted, the stream ends with "not
+// found". Under a scope, a deleted thread's events just stop.
+type SubscribeResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The reader's place after this message. Saving the last one is enough to
+	// resume. Empty on early text, which moves nothing.
+	Cursor string `protobuf:"bytes,1,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	// Types that are valid to be assigned to Message:
+	//
+	//	*SubscribeResponse_Event
+	//	*SubscribeResponse_EarlyText
+	//	*SubscribeResponse_Checkpoint
+	//	*SubscribeResponse_Reload
+	Message       isSubscribeResponse_Message `protobuf_oneof:"message"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeResponse) Reset() {
+	*x = SubscribeResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeResponse) ProtoMessage() {}
+
+func (x *SubscribeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeResponse.ProtoReflect.Descriptor instead.
+func (*SubscribeResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *SubscribeResponse) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *SubscribeResponse) GetMessage() isSubscribeResponse_Message {
+	if x != nil {
+		return x.Message
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) GetEvent() *Event {
+	if x != nil {
+		if x, ok := x.Message.(*SubscribeResponse_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) GetEarlyText() *EarlyText {
+	if x != nil {
+		if x, ok := x.Message.(*SubscribeResponse_EarlyText); ok {
+			return x.EarlyText
+		}
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) GetCheckpoint() *Checkpoint {
+	if x != nil {
+		if x, ok := x.Message.(*SubscribeResponse_Checkpoint); ok {
+			return x.Checkpoint
+		}
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) GetReload() *Reload {
+	if x != nil {
+		if x, ok := x.Message.(*SubscribeResponse_Reload); ok {
+			return x.Reload
+		}
+	}
+	return nil
+}
+
+type isSubscribeResponse_Message interface {
+	isSubscribeResponse_Message()
+}
+
+type SubscribeResponse_Event struct {
+	// A stored event. After a restart from an older cursor the same one can
+	// come again. Its thread_id and seq tell.
+	Event *Event `protobuf:"bytes,2,opt,name=event,proto3,oneof"`
+}
+
+type SubscribeResponse_EarlyText struct {
+	// Text that isn't stored yet.
+	EarlyText *EarlyText `protobuf:"bytes,3,opt,name=early_text,json=earlyText,proto3,oneof"`
+}
+
+type SubscribeResponse_Checkpoint struct {
+	Checkpoint *Checkpoint `protobuf:"bytes,4,opt,name=checkpoint,proto3,oneof"`
+}
+
+type SubscribeResponse_Reload struct {
+	Reload *Reload `protobuf:"bytes,5,opt,name=reload,proto3,oneof"`
+}
+
+func (*SubscribeResponse_Event) isSubscribeResponse_Message() {}
+
+func (*SubscribeResponse_EarlyText) isSubscribeResponse_Message() {}
+
+func (*SubscribeResponse_Checkpoint) isSubscribeResponse_Message() {}
+
+func (*SubscribeResponse_Reload) isSubscribeResponse_Message() {}
+
+// EarlyText is a piece of a step's text on its way to the log. It can be
+// missing, and the same text comes later in a "step.text" event.
+//
+// A reader keeps for each step (thread_id, turn_id, step_key) the attempt and
+// the text it has. A piece, early or stored, of an older attempt is void. One of
+// a newer attempt, or a "step.retried" event with it, voids the text so far.
+// Within an attempt, the piece starts at offset: the reader skips the bytes
+// that it has, adds the rest, and ignores an early piece that starts after the
+// end of what it has. So nothing is missing or there twice.
+type EarlyText struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	ThreadId string                 `protobuf:"bytes,1,opt,name=thread_id,json=threadId,proto3" json:"thread_id,omitempty"`
+	TurnId   string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	StepKey  string                 `protobuf:"bytes,3,opt,name=step_key,json=stepKey,proto3" json:"step_key,omitempty"`
+	Attempt  int32                  `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// Where the piece starts in the text of the step, in bytes of UTF-8.
+	Offset        int64  `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	Text          string `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EarlyText) Reset() {
+	*x = EarlyText{}
+	mi := &file_botcore_v1_client_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EarlyText) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EarlyText) ProtoMessage() {}
+
+func (x *EarlyText) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EarlyText.ProtoReflect.Descriptor instead.
+func (*EarlyText) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *EarlyText) GetThreadId() string {
+	if x != nil {
+		return x.ThreadId
+	}
+	return ""
+}
+
+func (x *EarlyText) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *EarlyText) GetStepKey() string {
+	if x != nil {
+		return x.StepKey
+	}
+	return ""
+}
+
+func (x *EarlyText) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *EarlyText) GetOffset() int64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *EarlyText) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+// Checkpoint carries only the cursor. The first message of a stream is one,
+// unless it is a Reload. More come when the reader has caught up, and every few seconds while nothing
+// else does, so both ends notice a dead connection and the place of a reader
+// whose threads are quiet doesn't fall behind.
+type Checkpoint struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Everything that was stored so far has been sent.
+	Live          bool `protobuf:"varint,1,opt,name=live,proto3" json:"live,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Checkpoint) Reset() {
+	*x = Checkpoint{}
+	mi := &file_botcore_v1_client_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Checkpoint) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Checkpoint) ProtoMessage() {}
+
+func (x *Checkpoint) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Checkpoint.ProtoReflect.Descriptor instead.
+func (*Checkpoint) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *Checkpoint) GetLive() bool {
+	if x != nil {
+		return x.Live
+	}
+	return false
+}
+
+// Reload says that the reader's cursor is from before the store lost commits
+// or was moved. The reader drops what it has, and reads the threads it shows
+// again with ListEvents. The stream goes on with what is stored from now on, so
+// events that come in meanwhile are not missed. They can be in both.
+type Reload struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Reload) Reset() {
+	*x = Reload{}
+	mi := &file_botcore_v1_client_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Reload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Reload) ProtoMessage() {}
+
+func (x *Reload) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Reload.ProtoReflect.Descriptor instead.
+func (*Reload) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{24}
+}
+
 var File_botcore_v1_client_proto protoreflect.FileDescriptor
 
 const file_botcore_v1_client_proto_rawDesc = "" +
@@ -1162,12 +1800,51 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x05R\aversion\"3\n" +
 	"\x0eGetBotResponse\x12!\n" +
-	"\x03bot\x18\x01 \x01(\v2\x0f.botcore.v1.BotR\x03bot*W\n" +
+	"\x03bot\x18\x01 \x01(\v2\x0f.botcore.v1.BotR\x03bot\"\xa7\x01\n" +
+	"\bSelector\x12\x1d\n" +
+	"\tthread_id\x18\x01 \x01(\tH\x00R\bthreadId\x12\x19\n" +
+	"\atree_id\x18\x02 \x01(\tH\x00R\x06treeId\x12-\n" +
+	"\x05under\x18\x03 \x01(\v2\x15.botcore.v1.ScopePathH\x00R\x05under\x12*\n" +
+	"\x06any_of\x18\x04 \x01(\v2\x11.botcore.v1.AnyOfH\x00R\x05anyOfB\x06\n" +
+	"\x04rule\"!\n" +
+	"\tScopePath\x12\x14\n" +
+	"\x05tiers\x18\x01 \x03(\tR\x05tiers\";\n" +
+	"\x05AnyOf\x122\n" +
+	"\tselectors\x18\x01 \x03(\v2\x14.botcore.v1.SelectorR\tselectors\"\x8e\x01\n" +
+	"\x10SubscribeRequest\x120\n" +
+	"\bselector\x18\x01 \x01(\v2\x14.botcore.v1.SelectorR\bselector\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x120\n" +
+	"\x05start\x18\x03 \x01(\x0e2\x1a.botcore.v1.SubscribeStartR\x05start\"\x81\x02\n" +
+	"\x11SubscribeResponse\x12\x16\n" +
+	"\x06cursor\x18\x01 \x01(\tR\x06cursor\x12)\n" +
+	"\x05event\x18\x02 \x01(\v2\x11.botcore.v1.EventH\x00R\x05event\x126\n" +
+	"\n" +
+	"early_text\x18\x03 \x01(\v2\x15.botcore.v1.EarlyTextH\x00R\tearlyText\x128\n" +
+	"\n" +
+	"checkpoint\x18\x04 \x01(\v2\x16.botcore.v1.CheckpointH\x00R\n" +
+	"checkpoint\x12,\n" +
+	"\x06reload\x18\x05 \x01(\v2\x12.botcore.v1.ReloadH\x00R\x06reloadB\t\n" +
+	"\amessage\"\xa2\x01\n" +
+	"\tEarlyText\x12\x1b\n" +
+	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x17\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x19\n" +
+	"\bstep_key\x18\x03 \x01(\tR\astepKey\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x05R\aattempt\x12\x16\n" +
+	"\x06offset\x18\x05 \x01(\x03R\x06offset\x12\x12\n" +
+	"\x04text\x18\x06 \x01(\tR\x04text\" \n" +
+	"\n" +
+	"Checkpoint\x12\x12\n" +
+	"\x04live\x18\x01 \x01(\bR\x04live\"\b\n" +
+	"\x06Reload*W\n" +
 	"\n" +
 	"SubmitMode\x12\x1b\n" +
 	"\x17SUBMIT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11SUBMIT_MODE_QUEUE\x10\x01\x12\x15\n" +
-	"\x11SUBMIT_MODE_STEER\x10\x022\xb5\x04\n" +
+	"\x11SUBMIT_MODE_STEER\x10\x02*i\n" +
+	"\x0eSubscribeStart\x12\x1f\n" +
+	"\x1bSUBSCRIBE_START_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13SUBSCRIBE_START_NOW\x10\x01\x12\x1d\n" +
+	"\x19SUBSCRIBE_START_BEGINNING\x10\x022\x81\x05\n" +
 	"\rClientService\x12Q\n" +
 	"\fCreateThread\x12\x1f.botcore.v1.CreateThreadRequest\x1a .botcore.v1.CreateThreadResponse\x12?\n" +
 	"\x06Submit\x12\x19.botcore.v1.SubmitRequest\x1a\x1a.botcore.v1.SubmitResponse\x12?\n" +
@@ -1177,7 +1854,8 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\n" +
 	"ListEvents\x12\x1d.botcore.v1.ListEventsRequest\x1a\x1e.botcore.v1.ListEventsResponse\x12?\n" +
 	"\x06PutBot\x12\x19.botcore.v1.PutBotRequest\x1a\x1a.botcore.v1.PutBotResponse\x12?\n" +
-	"\x06GetBot\x12\x19.botcore.v1.GetBotRequest\x1a\x1a.botcore.v1.GetBotResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
+	"\x06GetBot\x12\x19.botcore.v1.GetBotRequest\x1a\x1a.botcore.v1.GetBotResponse\x12J\n" +
+	"\tSubscribe\x12\x1c.botcore.v1.SubscribeRequest\x1a\x1d.botcore.v1.SubscribeResponse0\x01BBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
 
 var (
 	file_botcore_v1_client_proto_rawDescOnce sync.Once
@@ -1191,63 +1869,83 @@ func file_botcore_v1_client_proto_rawDescGZIP() []byte {
 	return file_botcore_v1_client_proto_rawDescData
 }
 
-var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_botcore_v1_client_proto_goTypes = []any{
 	(SubmitMode)(0),              // 0: botcore.v1.SubmitMode
-	(*CreateThreadRequest)(nil),  // 1: botcore.v1.CreateThreadRequest
-	(*CreateThreadResponse)(nil), // 2: botcore.v1.CreateThreadResponse
-	(*SubmitRequest)(nil),        // 3: botcore.v1.SubmitRequest
-	(*SubmitResponse)(nil),       // 4: botcore.v1.SubmitResponse
-	(*AnswerRequest)(nil),        // 5: botcore.v1.AnswerRequest
-	(*AnswerResponse)(nil),       // 6: botcore.v1.AnswerResponse
-	(*CancelRequest)(nil),        // 7: botcore.v1.CancelRequest
-	(*CancelResponse)(nil),       // 8: botcore.v1.CancelResponse
-	(*DeleteRequest)(nil),        // 9: botcore.v1.DeleteRequest
-	(*DeleteResponse)(nil),       // 10: botcore.v1.DeleteResponse
-	(*ListEventsRequest)(nil),    // 11: botcore.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),   // 12: botcore.v1.ListEventsResponse
-	(*Bot)(nil),                  // 13: botcore.v1.Bot
-	(*PutBotRequest)(nil),        // 14: botcore.v1.PutBotRequest
-	(*PutBotResponse)(nil),       // 15: botcore.v1.PutBotResponse
-	(*GetBotRequest)(nil),        // 16: botcore.v1.GetBotRequest
-	(*GetBotResponse)(nil),       // 17: botcore.v1.GetBotResponse
-	nil,                          // 18: botcore.v1.CreateThreadRequest.LabelsEntry
-	nil,                          // 19: botcore.v1.Bot.RefsEntry
-	nil,                          // 20: botcore.v1.PutBotRequest.RefsEntry
-	(*Message)(nil),              // 21: botcore.v1.Message
-	(*Event)(nil),                // 22: botcore.v1.Event
+	(SubscribeStart)(0),          // 1: botcore.v1.SubscribeStart
+	(*CreateThreadRequest)(nil),  // 2: botcore.v1.CreateThreadRequest
+	(*CreateThreadResponse)(nil), // 3: botcore.v1.CreateThreadResponse
+	(*SubmitRequest)(nil),        // 4: botcore.v1.SubmitRequest
+	(*SubmitResponse)(nil),       // 5: botcore.v1.SubmitResponse
+	(*AnswerRequest)(nil),        // 6: botcore.v1.AnswerRequest
+	(*AnswerResponse)(nil),       // 7: botcore.v1.AnswerResponse
+	(*CancelRequest)(nil),        // 8: botcore.v1.CancelRequest
+	(*CancelResponse)(nil),       // 9: botcore.v1.CancelResponse
+	(*DeleteRequest)(nil),        // 10: botcore.v1.DeleteRequest
+	(*DeleteResponse)(nil),       // 11: botcore.v1.DeleteResponse
+	(*ListEventsRequest)(nil),    // 12: botcore.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),   // 13: botcore.v1.ListEventsResponse
+	(*Bot)(nil),                  // 14: botcore.v1.Bot
+	(*PutBotRequest)(nil),        // 15: botcore.v1.PutBotRequest
+	(*PutBotResponse)(nil),       // 16: botcore.v1.PutBotResponse
+	(*GetBotRequest)(nil),        // 17: botcore.v1.GetBotRequest
+	(*GetBotResponse)(nil),       // 18: botcore.v1.GetBotResponse
+	(*Selector)(nil),             // 19: botcore.v1.Selector
+	(*ScopePath)(nil),            // 20: botcore.v1.ScopePath
+	(*AnyOf)(nil),                // 21: botcore.v1.AnyOf
+	(*SubscribeRequest)(nil),     // 22: botcore.v1.SubscribeRequest
+	(*SubscribeResponse)(nil),    // 23: botcore.v1.SubscribeResponse
+	(*EarlyText)(nil),            // 24: botcore.v1.EarlyText
+	(*Checkpoint)(nil),           // 25: botcore.v1.Checkpoint
+	(*Reload)(nil),               // 26: botcore.v1.Reload
+	nil,                          // 27: botcore.v1.CreateThreadRequest.LabelsEntry
+	nil,                          // 28: botcore.v1.Bot.RefsEntry
+	nil,                          // 29: botcore.v1.PutBotRequest.RefsEntry
+	(*Message)(nil),              // 30: botcore.v1.Message
+	(*Event)(nil),                // 31: botcore.v1.Event
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
-	18, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
-	21, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
+	27, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
+	30, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
 	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
-	22, // 3: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	19, // 4: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
-	20, // 5: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
-	13, // 6: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
-	13, // 7: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
-	1,  // 8: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	3,  // 9: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	5,  // 10: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	7,  // 11: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	9,  // 12: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	11, // 13: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	14, // 14: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
-	16, // 15: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
-	2,  // 16: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	4,  // 17: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	6,  // 18: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	8,  // 19: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	10, // 20: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	12, // 21: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	15, // 22: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
-	17, // 23: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
-	16, // [16:24] is the sub-list for method output_type
-	8,  // [8:16] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	31, // 3: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	28, // 4: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	29, // 5: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	14, // 6: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
+	14, // 7: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
+	20, // 8: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
+	21, // 9: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
+	19, // 10: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
+	19, // 11: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
+	1,  // 12: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
+	31, // 13: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
+	24, // 14: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
+	25, // 15: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
+	26, // 16: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
+	2,  // 17: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	4,  // 18: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	6,  // 19: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	8,  // 20: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	10, // 21: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	12, // 22: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	15, // 23: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	17, // 24: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	22, // 25: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
+	3,  // 26: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	5,  // 27: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	7,  // 28: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	9,  // 29: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	11, // 30: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	13, // 31: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	16, // 32: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	18, // 33: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	23, // 34: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
+	26, // [26:35] is the sub-list for method output_type
+	17, // [17:26] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }
@@ -1265,13 +1963,25 @@ func file_botcore_v1_client_proto_init() {
 		(*CancelRequest_ThreadId)(nil),
 		(*CancelRequest_TreeId)(nil),
 	}
+	file_botcore_v1_client_proto_msgTypes[17].OneofWrappers = []any{
+		(*Selector_ThreadId)(nil),
+		(*Selector_TreeId)(nil),
+		(*Selector_Under)(nil),
+		(*Selector_AnyOf)(nil),
+	}
+	file_botcore_v1_client_proto_msgTypes[21].OneofWrappers = []any{
+		(*SubscribeResponse_Event)(nil),
+		(*SubscribeResponse_EarlyText)(nil),
+		(*SubscribeResponse_Checkpoint)(nil),
+		(*SubscribeResponse_Reload)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_client_proto_rawDesc), len(file_botcore_v1_client_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   20,
+			NumEnums:      2,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

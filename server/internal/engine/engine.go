@@ -17,7 +17,9 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
 	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -44,15 +46,23 @@ type Options struct {
 	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
 	// means a minute.
 	OutboxRedelivery time.Duration
-	Logger           *slog.Logger
+	// Bus names the bus between instances. Empty is the best one that the
+	// database has.
+	Bus string
+	// PollInterval is how often to look for events for live readers without
+	// being told. 0 means a second.
+	PollInterval time.Duration
+	Logger       *slog.Logger
 }
 
 // Engine is one instance's mechanics.
 type Engine struct {
 	Turns   *turn.Turns
 	Runners *dispatch.Registry
+	Feed    *feed.Feed
 
 	st    store.Store
+	bus   bus.Bus
 	q     driver.Queue
 	out   *outbox.Outbox
 	o     Options
@@ -76,17 +86,28 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if o.DeletionRedelivery <= 0 {
 		o.DeletionRedelivery = time.Minute
 	}
+	told := &announced{Store: st}
+	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
 		HoldLimit: o.AskHoldLimit})
 	if err != nil {
 		return nil, err
 	}
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1),
+		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, Logger: o.Logger})}
+	var n store.Notifier
+	if told.Store != nil { // tests of the options have none
+		n = st.Notifier()
+	}
+	if e.bus, err = bus.New(o.Bus, n, e.heard, o.Logger); err != nil {
+		return nil, err
+	}
+	told.bus = e.bus
 	id := make([]byte, 6)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
-		owner: "botcore/" + hex.EncodeToString(id), deletions: make(chan struct{}, 1)}
+	e.owner = "botcore/" + hex.EncodeToString(id)
 	builtin := queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
 		Runners: e.Runners.IDs, Logger: o.Logger})
 	e.q = builtin
@@ -102,13 +123,15 @@ func New(st store.Store, o Options) (*Engine, error) {
 	return e, nil
 }
 
-// Run looks at ready threads and delivers deletions and the outbox until ctx
-// ends.
+// Run looks at ready threads, delivers deletions and the outbox, and serves
+// live readers until ctx ends.
 func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.deliver(ctx) })
 	wg.Go(func() { e.out.Run(ctx) })
+	wg.Go(func() { e.bus.Run(ctx) })
+	wg.Go(func() { e.Feed.Run(ctx) })
 	defer wg.Wait()
 	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)
@@ -321,18 +344,17 @@ func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread strin
 	return e.st.Claim(ctx, thread, rn.ID, e.o.LeaseTTL)
 }
 
-// Cancel marks turns as cancelled and tells the runners connected here
-// that run them. A runner connected elsewhere hears it with its next
-// heartbeat.
+// Cancel marks turns as cancelled and tells the runners that run them. For
+// one that is connected elsewhere, the bus tells the other instances. If that
+// gets lost, it hears of it with its next heartbeat.
 func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
 	running, err := e.st.Cancel(ctx, target)
 	if err != nil {
 		return err
 	}
 	for _, r := range running {
-		if rn := e.Runners.ByID(r.Owner); rn != nil {
-			// If this fails, the runner hears it with its next heartbeat.
-			_ = rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
+		if !e.tellCancelled(ctx, r) {
+			e.bus.Publish(bus.Message{Cancel: &bus.Cancel{Runner: r.Owner, Thread: r.Thread, Turn: r.Turn}})
 		}
 	}
 	return nil

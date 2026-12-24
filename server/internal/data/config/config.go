@@ -31,6 +31,12 @@ type Config struct {
 	DeletionRedelivery time.Duration
 	// OutboxRedelivery is how long an instance has the jobs it took to send.
 	OutboxRedelivery time.Duration
+	// Bus names the bus between instances. Empty is the best one that the
+	// database has.
+	Bus string
+	// PollInterval is how often to look for events for live readers without
+	// being told.
+	PollInterval time.Duration
 }
 
 // DefaultMaxQueued is the default of MaxQueued. A program that submits in its
@@ -93,6 +99,18 @@ func Settings() []Setting {
 		{Name: "outbox-redelivery", Env: "BOTCORE_OUTBOX_REDELIVERY", Default: "1m",
 			Help: "how long an instance keeps a job for a bridge before another may send it; a send may take a quarter",
 			set:  duration(func(c *Config) *time.Duration { return &c.OutboxRedelivery }, time.Second)},
+		{Name: "bus", Env: "BOTCORE_BUS",
+			Help: "how instances tell each other of news: postgres, memory (only within this one) or poll (not at all); by default postgres on Postgres and memory on SQLite",
+			set: func(c *Config, v string) error {
+				if v != "postgres" && v != "memory" && v != "poll" {
+					return fmt.Errorf("must be postgres, memory or poll")
+				}
+				c.Bus = v
+				return nil
+			}},
+		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
+			Help: "how often to look for events for live readers without being told",
+			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
 	}
 }
 

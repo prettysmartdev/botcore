@@ -158,8 +158,8 @@ type Store interface {
 	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
 
 	// TextStep reads, without a lock, the thread and the attempt of a step that
-	// may produce text: it has begun and not finished, in a running turn, under
-	// this lease. Else it is model.ErrLeaseLost or model.ErrInvalid.
+	// may produce text: it has begun under this lease and not finished, in a
+	// running turn. Else it is model.ErrLeaseLost or model.ErrInvalid.
 	TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error)
 
 	// Notifier is how instances on this database can reach each other through

@@ -182,3 +182,14 @@ func IsID(s string) bool {
 	}
 	return true
 }
+
+// EarlyText is a piece of a step's text that isn't stored yet. The same text
+// follows in the log.
+type EarlyText struct {
+	Thread  string
+	Turn    string
+	Step    string
+	Attempt int
+	Offset  int64 // in bytes
+	Text    string
+}

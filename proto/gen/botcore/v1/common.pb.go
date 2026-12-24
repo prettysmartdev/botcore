@@ -296,6 +296,11 @@ type Event struct {
 	// Types botcore writes itself start with "turn.", "step.", "question",
 	// "answer" or "child.". Any other type is the runtime's own, and readers
 	// pass unknown types through.
+	//
+	// Text of a step is in "step.text" events, with the data
+	// {"attempt":1,"offset":0,"text":"..."}, where offset is in bytes of UTF-8.
+	// "step.retried", with {"attempt":2}, says that the step runs again and that
+	// the text of earlier attempts is void.
 	Type string `protobuf:"bytes,5,opt,name=type,proto3" json:"type,omitempty"`
 	// The runtime's own id for the event, such as a message id. May be empty.
 	Id string `protobuf:"bytes,6,opt,name=id,proto3" json:"id,omitempty"`

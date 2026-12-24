@@ -151,14 +151,65 @@ func TestText(t *testing.T) {
 	last, err = r.turns.Text(r.ctx, l, id, "k", 6, " you")
 	r.ok(err)
 	r.equal(last, int64(3))
-	evs := r.log(l.Thread, model.EventTurnStarted, model.EventStepText, model.EventStepText)
-	r.sameJSON(evs[1].Data, `{"offset":0,"text":"héllo"}`)
-	r.sameJSON(evs[2].Data, `{"offset":6,"text":" you"}`)
+	// A repeat stores nothing, and one that overlaps stores what is new.
+	last, err = r.turns.Text(r.ctx, l, id, "k", 0, "héllo")
+	r.ok(err)
+	r.equal(last, int64(3))
+	last, err = r.turns.Text(r.ctx, l, id, "k", 6, " you there")
+	r.ok(err)
+	r.equal(last, int64(4))
+	for _, offset := range []int64{-1, 17} { // a gap
+		_, err = r.turns.Text(r.ctx, l, id, "k", offset, "x")
+		r.is(err, model.ErrInvalid)
+	}
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventStepText, model.EventStepText, model.EventStepText)
+	r.sameJSON(evs[1].Data, `{"attempt":1,"offset":0,"text":"héllo"}`)
+	r.sameJSON(evs[2].Data, `{"attempt":1,"offset":6,"text":" you"}`)
+	r.sameJSON(evs[3].Data, `{"attempt":1,"offset":10,"text":" there"}`)
 	r.equal(evs[1].StepKey, "k")
+
+	// The runner runs the step again: its text starts over, and says so.
+	again := effect(model.EffectPure)
+	again.Rerun = true
+	r.equal(r.begin(l, id, "k", again), turn.Outcome{Run: 2})
+	_, err = r.turns.Text(r.ctx, l, id, "k", 0, "hi")
+	r.ok(err)
+	evs = r.log(l.Thread, model.EventTurnStarted, model.EventStepText, model.EventStepText, model.EventStepText,
+		model.EventStepRetried, model.EventStepText)
+	r.sameJSON(evs[4].Data, `{"attempt":2}`)
+	r.sameJSON(evs[5].Data, `{"attempt":2,"offset":0,"text":"hi"}`)
 
 	_, other := r.running(full)
 	_, err = r.turns.Text(r.ctx, l, other, "k", 0, "x")
 	r.is(err, model.ErrNotFound)
+}
+
+func TestEarlyText(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	_, _, err := r.turns.Early(r.ctx, l, id, "k", 0, "x") // not begun
+	r.is(err, model.ErrInvalid)
+	r.begin(l, id, "k", effect(model.EffectPure))
+	before := len(r.events(l.Thread))
+	for i := range int64(3) {
+		text, th, err := r.turns.Early(r.ctx, l, id, "k", i, "x")
+		r.ok(err)
+		r.equal(text, model.EarlyText{Thread: l.Thread, Turn: id, Step: "k", Attempt: 1, Offset: i, Text: "x"})
+		r.equal(th.Scope.Path(), "acme/")
+	}
+	r.equal(len(r.events(l.Thread)), before)
+	stale := l
+	stale.Epoch--
+	_, _, err = r.turns.Early(r.ctx, stale, id, "k", 0, "x")
+	r.is(err, model.ErrLeaseLost)
+
+	// A run after a failed one has the new attempt at once.
+	again := effect(model.EffectPure)
+	again.Rerun = true
+	r.begin(l, id, "k", again)
+	text, _, err := r.turns.Early(r.ctx, l, id, "k", 0, "x")
+	r.ok(err)
+	r.equal(text.Attempt, 2)
 }
 
 func TestSaveRefs(t *testing.T) {
