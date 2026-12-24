@@ -12,6 +12,10 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
+// offered is true for a runtime o, of a JSON array, that can have a row of
+// threads or deletions.
+const offered = `o.value ->> 'Name' = runtime AND o.value ->> 'Tenant' IN ('', tenant)`
+
 // Ready implements store.Store. It is a plain read: a thread that somebody
 // is claiming may be listed, and then the claim finds nothing. One statement
 // sees one state, and the groups exclude each other, so no thread is listed
@@ -21,6 +25,8 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 	// none whose head turn can run here, adds no rows below.
 	const candidate = `ready_at <= :now AND owner IS NULL AND NOT settle
 		AND runtime IN (SELECT value ->> 'Name' FROM json_each($1))`
+	// And one that a tenant needs for its threads to be worth a look.
+	const served = `EXISTS (SELECT 1 FROM json_each($1) o WHERE ` + offered + `)`
 	var out []driver.Wake
 	var w driver.Wake
 	err := s.reader().each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
@@ -30,13 +36,13 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			ORDER BY ready_at LIMIT $2
 		), tenants AS MATERIALIZED ( -- so that each tenant gets one number
 			SELECT tenant, random() AS place
-			FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+`)
+			FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+` AND `+served+`)
 		), ranked AS MATERIALIZED (
 			SELECT id, tenant, ready_at, row_number() OVER (PARTITION BY tenant ORDER BY ready_at, id) AS rank
 			FROM threads
 			WHERE `+candidate+` AND EXISTS (
 				SELECT 1 FROM json_each($1) o, (SELECT `+headVersion+` AS version) head
-				WHERE o.value ->> 'Name' = threads.runtime
+				WHERE `+offered+`
 				  AND (o.value ->> 'Version' IN ('', head.version) OR head.version = ''))
 		), runnable AS MATERIALIZED (
 			SELECT id, tenant, ready_at, place FROM ranked JOIN tenants USING (tenant)

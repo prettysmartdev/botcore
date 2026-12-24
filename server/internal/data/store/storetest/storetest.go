@@ -80,6 +80,14 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SpawnBot", testSpawnBot},
 		{"Deletions", testDeletions},
 		{"StepAge", testStepAge},
+		{"ReadyForTenants", testReadyTenants},
+		{"DeletionsForTenants", testDeletionsTenants},
+		{"Tokens", testTokens},
+		{"Locate", testLocate},
+		{"SubmitWithin", testSubmitWithin},
+		{"PathRange", testPathRange},
+		{"TenantLimit", testTenantLimit},
+		{"TenantLimitUnderLoad", testTenantLimitRace},
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
@@ -242,15 +250,24 @@ func (t *suite) turn(l model.Lease, id string) model.Turn {
 	return turn
 }
 
-// ready takes runtimes as "name" or "name@version".
+// offers takes runtimes as "name" or "name@version", for everyone, or with
+// "tenant:" before that, for one tenant.
+func offers(runtimes ...string) (out []store.RuntimeVersion) {
+	for _, r := range runtimes {
+		tenant, rest, ok := strings.Cut(r, ":")
+		if !ok {
+			tenant, rest = "", r
+		}
+		name, version, _ := strings.Cut(rest, "@")
+		out = append(out, store.RuntimeVersion{Name: name, Version: version, Tenant: tenant})
+	}
+	return out
+}
+
+// ready takes runtimes as offers does.
 func (t *suite) ready(limit, perTenant int, runtimes ...string) []driver.Wake {
 	t.Helper()
-	var offered []store.RuntimeVersion
-	for _, r := range runtimes {
-		name, version, _ := strings.Cut(r, "@")
-		offered = append(offered, store.RuntimeVersion{Name: name, Version: version})
-	}
-	w, err := t.s.Ready(t.ctx, offered, nil, limit, perTenant)
+	w, err := t.s.Ready(t.ctx, offers(runtimes...), nil, limit, perTenant)
 	t.ok(err)
 	return w
 }
@@ -692,12 +709,12 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Settle: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true})
 	l := t.claim(thread, "w1", long)
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Ready: true})
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -707,7 +724,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true, Ready: true})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -926,7 +943,7 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Ready: true})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

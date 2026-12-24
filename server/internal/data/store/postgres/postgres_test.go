@@ -53,6 +53,9 @@ func TestMigrateFromVersion1(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := db.Store
+	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
+		t.Errorf("a turn from before doesn't count for its tenant: %v", err)
+	}
 	if err := s.Fenced(ctx, model.Lease{Thread: thread, Epoch: 3, Owner: "w1"}, func(f store.Fenced) error {
 		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
 			return err

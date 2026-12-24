@@ -5,12 +5,12 @@ package dispatch
 
 import (
 	"context"
-	"maps"
 	"math/rand/v2"
 	"slices"
 	"sync"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
@@ -42,6 +42,9 @@ type RunnerConn interface {
 type Runner struct {
 	ID       string
 	Runtimes map[string]turn.Runtime
+	// Tenants are those whose threads the runner may have. Nil means all. The
+	// runner gets nothing about any other: no turn, no wake and no deletion.
+	Tenants  []string
 	MaxTurns int
 	Conn     RunnerConn
 	// Drop ends the runner's stream. A runner that is alive dials in
@@ -84,14 +87,15 @@ func (r *Registry) Add(rn *Runner) (remove func()) {
 	}
 }
 
-// For lists the runners that offer a runtime, at the given version if one
-// is named, in random order.
-func (r *Registry) For(runtime, version string) []*Runner {
+// For lists the runners that offer a runtime to a tenant, at the given version
+// if one is named, in random order.
+func (r *Registry) For(runtime, version, tenant string) []*Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []*Runner
 	for rn := range r.runners {
-		if rt, ok := rn.Runtimes[runtime]; ok && (version == "" || rt.Version == version) {
+		if rt, ok := rn.Runtimes[runtime]; ok && (version == "" || rt.Version == version) &&
+			(rn.Tenants == nil || slices.Contains(rn.Tenants, tenant)) {
 			out = append(out, rn)
 		}
 	}
@@ -131,15 +135,19 @@ func (r *Registry) IDs() []string {
 	return out
 }
 
-// Runtimes lists the names of the runtimes the connected runners offer.
-func (r *Registry) Runtimes() []string {
-	seen := map[string]bool{}
-	for _, rn := range r.All() {
-		for name := range rn.Runtimes {
-			seen[name] = true
+// Offers lists what the runner can run, and for whom.
+func (rn *Runner) Offers() []store.RuntimeVersion {
+	tenants := rn.Tenants
+	if tenants == nil {
+		tenants = []string{""} // everyone's
+	}
+	var out []store.RuntimeVersion
+	for name, rt := range rn.Runtimes {
+		for _, tenant := range tenants {
+			out = append(out, store.RuntimeVersion{Name: name, Version: rt.Version, Tenant: tenant})
 		}
 	}
-	return slices.Collect(maps.Keys(seen))
+	return out
 }
 
 // Drop forgets one connection of a runner and ends its stream. If the runner

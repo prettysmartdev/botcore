@@ -7,14 +7,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // TakeDeletions implements store.Store.
-func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error) {
+func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error) {
+	names, _, tenants := columns(runtimes)
 	rows, err := s.pool.Query(ctx, `
 		WITH due AS MATERIALIZED (
 			SELECT id FROM deletions
-			WHERE runtime = ANY ($1::text[]) AND (sent_until IS NULL OR sent_until < clock_timestamp())
+			WHERE runtime = ANY ($1::text[]) AND EXISTS (SELECT FROM unnest($1::text[], $4::text[]) AS o (name, tenant)
+				WHERE o.name = deletions.runtime AND o.tenant IN ('', deletions.tenant))
+			  AND (sent_until IS NULL OR sent_until < clock_timestamp())
 			ORDER BY id LIMIT $3
 			FOR UPDATE SKIP LOCKED
 		), taken AS (
@@ -23,7 +27,7 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery
 			RETURNING id, thread_id, runtime, scope, refs
 		)
 		SELECT id, thread_id::text, runtime, scope, refs FROM taken ORDER BY id`,
-		runtimes, redelivery.Microseconds(), max(limit, 0))
+		names, redelivery.Microseconds(), max(limit, 0), tenants)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
@@ -38,7 +42,12 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery
 }
 
 // DeletionDone implements store.Store.
-func (s *Store) DeletionDone(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM deletions WHERE id = $1`, id)
+func (s *Store) DeletionDone(ctx context.Context, id int64, by *model.Serves) error {
+	query, args := `DELETE FROM deletions WHERE id = $1`, []any{id}
+	if by != nil {
+		query += ` AND runtime = ANY ($2::text[]) AND tenant = ANY ($3::text[])`
+		args = append(args, by.Runtimes, by.Tenants)
+	}
+	_, err := s.pool.Exec(ctx, query, args...)
 	return dbErr(ctx, err)
 }

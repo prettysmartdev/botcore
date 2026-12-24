@@ -211,7 +211,7 @@ func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Messag
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := t.insertTurn(ctx, thread, n, input, submitKey)
+	turn, err := t.insertTurn(ctx, thread, tenant, n, input, submitKey)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -380,12 +380,12 @@ const headVersion = `coalesce((SELECT runtime_version FROM turns
 
 // insertTurn stores a queued turn. The caller has taken n from the thread's
 // next_turn.
-func (t *txn) insertTurn(ctx context.Context, thread string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
+func (t *txn) insertTurn(ctx context.Context, thread, tenant string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, n, key, input, created_at)
-		VALUES ($1, $2, $3, $4, $5, :now) RETURNING `+turnCols, newID(), thread, n, optional{key(submitKey)}, input)
+	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, newID(), thread, tenant, n, optional{key(submitKey)}, input)
 }
 
 // checkRefs refuses values over the limit.

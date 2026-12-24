@@ -98,8 +98,12 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 }
 
 func (t *txn) submit(ctx context.Context, thread string, in store.Submission) (out store.Submitted, err error) {
-	if err := t.checkThread(ctx, thread); err != nil {
+	place, err := t.locate(ctx, thread, "")
+	if err != nil {
 		return out, err
+	}
+	if in.Within != nil && !in.Within.Contains(place.Scope) {
+		return out, notFound("thread", thread)
 	}
 	if in.Key != "" {
 		first, seen, err := t.submitted(ctx, thread, in.Key)
@@ -131,6 +135,17 @@ func (t *txn) submit(ctx context.Context, thread string, in store.Submission) (o
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return out, err
+		}
+	}
+	if in.MaxTenant > 0 {
+		var full bool
+		if err := t.get(ctx, []any{&full}, `SELECT count(*) >= $2 FROM
+			(SELECT 1 FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2)`, place.Scope.Tenant(), in.MaxTenant); err != nil {
+			return out, err
+		}
+		if full {
+			return out, fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d",
+				model.ErrBusy, in.MaxTenant)
 		}
 	}
 	out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
@@ -314,8 +329,8 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := t.exec(ctx, `INSERT INTO deletions (thread_id, runtime, scope, refs, created_at, sent_until)
-			SELECT id, runtime, scope, $2, :now, lease_until FROM threads WHERE id = $1`, id, refs); err != nil {
+		if _, err := t.exec(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, created_at, sent_until)
+			SELECT id, runtime, tenant, scope, $2, :now, lease_until FROM threads WHERE id = $1`, id, refs); err != nil {
 			return err
 		}
 	}
@@ -377,11 +392,33 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 	return events, last, nil
 }
 
+// Locate implements store.Store.
+func (s *Store) Locate(ctx context.Context, thread, turn string) (store.Place, error) {
+	p, err := s.reader().locate(ctx, thread, turn)
+	return p, dbErr(ctx, err)
+}
+
+func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, error) {
+	what, id, query := "thread", thread, `SELECT scope, runtime FROM threads WHERE id = $1`
+	if thread == "" && turn != "" {
+		what, id, query = "turn", turn, `SELECT scope, runtime FROM threads
+			WHERE id = (SELECT thread_id FROM turns WHERE id = $1)`
+	}
+	var scope string
+	var p store.Place
+	err := c.get(ctx, []any{&scope, &p.Runtime}, query, ident(id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.Place{}, notFound(what, id)
+	}
+	p.Scope = model.ParseScope(scope)
+	return p, err
+}
+
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
-		`SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
+		`SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
 			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
 		FROM threads WHERE id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {

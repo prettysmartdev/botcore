@@ -20,13 +20,13 @@ import (
 // runs out in the middle, and looking at it twice does no harm. The held
 // group takes no locks: nobody is going to claim those.
 func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
-	names, versions := make([]string, len(runtimes)), make([]string, len(runtimes))
-	for i, r := range runtimes {
-		names[i], versions[i] = r.Name, r.Version
-	}
+	names, versions, tenants := columns(runtimes)
 	// What every runnable thread has. A tenant that has such threads, but
 	// none whose head turn can run here, adds no rows below.
 	const candidate = `ready_at <= clock_timestamp() AND owner IS NULL AND NOT settle AND runtime = ANY ($1::text[])`
+	// And one that a tenant needs for its threads to be worth a look.
+	const served = `EXISTS (SELECT FROM unnest($1::text[], $6::text[]) AS o (name, tenant)
+		WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant))`
 	rows, err := s.pool.Query(ctx, `
 		WITH engine AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
@@ -37,15 +37,15 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			SELECT r.id, r.tenant, r.ready_at, tenants.place
 			FROM (
 				SELECT tenant, random() AS place
-				FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+`) d
+				FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+` AND `+served+`) d
 				ORDER BY place
 			) tenants
 			CROSS JOIN LATERAL (
 				SELECT id, tenant, ready_at FROM threads
 				WHERE tenant = tenants.tenant AND `+candidate+` AND EXISTS (
-					SELECT FROM unnest($1::text[], $2::text[]) AS o (name, version),
+					SELECT FROM unnest($1::text[], $2::text[], $6::text[]) AS o (name, version, tenant),
 						(SELECT `+headVersion+` AS version) head
-					WHERE o.name = threads.runtime
+					WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant)
 					  AND (o.version = '' OR head.version = '' OR o.version = head.version))
 				ORDER BY ready_at LIMIT $4
 				FOR UPDATE SKIP LOCKED
@@ -64,7 +64,7 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			UNION ALL
 			SELECT 2, place, ready_at, id, tenant FROM runnable
 		) listed
-		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0), runners)
+		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0), runners, tenants)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
@@ -74,6 +74,16 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 		return w, err
 	})
 	return wakes, dbErr(ctx, err)
+}
+
+// columns are the fields of the runtimes as arrays.
+func columns(runtimes []store.RuntimeVersion) (names, versions, tenants []string) {
+	n := len(runtimes)
+	names, versions, tenants = make([]string, n), make([]string, n), make([]string, n)
+	for i, r := range runtimes {
+		names[i], versions[i], tenants[i] = r.Name, r.Version, r.Tenant
+	}
+	return names, versions, tenants
 }
 
 // Claim implements store.Store.

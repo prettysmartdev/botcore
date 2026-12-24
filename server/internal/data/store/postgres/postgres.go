@@ -33,6 +33,11 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 
+// querier is a pool or a transaction.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // txn is one transaction and the wakes it has to send.
 type txn struct {
 	pgx.Tx
@@ -62,7 +67,7 @@ func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Messag
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := insertTurn(ctx, t, thread, n, input, key)
+	turn, err := insertTurn(ctx, t, thread, tenant, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -228,12 +233,12 @@ const headVersion = `coalesce((SELECT runtime_version FROM turns
 
 // insertTurn stores a queued turn. The caller has the thread's row locked
 // and has taken n from its next_turn.
-func insertTurn(ctx context.Context, t *txn, thread string, n int64, input []model.Message, key string) (model.Turn, error) {
+func insertTurn(ctx context.Context, t *txn, thread, tenant string, n int64, input []model.Message, key string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, n, key, input)
-		VALUES ($1, $2, $3, $4) RETURNING `+turnCols, thread, n, nullable(key), input))
+	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, tenant, n, key, input)
+		VALUES ($1, $2, $3, $4, $5) RETURNING `+turnCols, thread, tenant, n, nullable(key), input))
 }
 
 // checkRefs refuses values over the limit.

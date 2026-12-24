@@ -21,16 +21,39 @@ func TestFor(t *testing.T) {
 		runtime, version string
 		want             int
 	}{{"agent", "", 2}, {"agent", "v1", 1}, {"agent", "v3", 0}, {"other", "", 1}, {"none", "", 0}} {
-		if got := reg.For(tc.runtime, tc.version); len(got) != tc.want {
+		if got := reg.For(tc.runtime, tc.version, "acme"); len(got) != tc.want {
 			t.Errorf("For(%q, %q) gave %d runners; want %d", tc.runtime, tc.version, len(got), tc.want)
 		}
 	}
 	remove()
-	if got := reg.For("agent", ""); len(got) != 1 || got[0].ID != "a" {
+	if got := reg.For("agent", "", "acme"); len(got) != 1 || got[0].ID != "a" {
 		t.Errorf("after b left, agent has %d runners; want a alone", len(got))
 	}
 	if drops != 0 {
 		t.Errorf("a runner that left by itself was dropped")
+	}
+}
+
+// A runner that names tenants is offered nothing of any other.
+func TestForTenants(t *testing.T) {
+	reg := dispatch.NewRegistry()
+	var drops int
+	some := newRunner("some", "agent", "v1", &drops)
+	some.Tenants = []string{"acme"}
+	none := newRunner("none", "agent", "v1", &drops)
+	none.Tenants = []string{}
+	reg.Add(some)
+	reg.Add(none)
+	for tenant, want := range map[string]int{"acme": 1, "acme2": 0, "acm": 0, "": 0} {
+		if got := reg.For("agent", "v1", tenant); len(got) != want {
+			t.Errorf("For the tenant %q gave %d runners; want %d", tenant, len(got), want)
+		}
+	}
+	if got := some.Offers(); len(got) != 1 || got[0].Tenant != "acme" {
+		t.Errorf("offers %+v; want agent for acme alone", got)
+	}
+	if got := none.Offers(); len(got) != 0 {
+		t.Errorf("a runner for no tenant offers %+v", got)
 	}
 }
 

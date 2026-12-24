@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -169,18 +170,18 @@ const deletionBatch = 16
 // offers its runtime. One that can't be sent, or that nobody confirms, is
 // due again after the redelivery time.
 func (e *Engine) sendDeletions(ctx context.Context) error {
-	runtimes := e.Runners.Runtimes()
-	if len(runtimes) == 0 {
+	offers := unique(e.Runners.All())
+	if len(offers) == 0 {
 		return nil
 	}
 	for {
-		due, err := e.st.TakeDeletions(ctx, runtimes, e.o.DeletionRedelivery, deletionBatch)
+		due, err := e.st.TakeDeletions(ctx, offers, e.o.DeletionRedelivery, deletionBatch)
 		if err != nil {
 			return err
 		}
 		sent := 0
 		for _, d := range due {
-			for _, rn := range e.Runners.For(d.Runtime, "") {
+			for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
 				if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
 					sent++
 					break
@@ -193,19 +194,22 @@ func (e *Engine) sendDeletions(ctx context.Context) error {
 	}
 }
 
-// available lists the runtimes of the connected runners that have a free
-// slot. Threads only these can run are worth listing; the rest would be
+// available lists what the connected runners that have a free slot offer.
+// Only threads that these can run are worth listing; the rest would be
 // looked at and dropped on every sweep.
 func (e *Engine) available(ctx context.Context) []store.RuntimeVersion {
+	return unique(slices.DeleteFunc(e.Runners.All(), func(rn *dispatch.Runner) bool {
+		held, err := e.st.Held(ctx, rn.ID)
+		return err != nil || held >= rn.MaxTurns
+	}))
+}
+
+// unique lists what the runners offer, each once.
+func unique(runners []*dispatch.Runner) []store.RuntimeVersion {
 	seen := map[store.RuntimeVersion]bool{}
 	var out []store.RuntimeVersion
-	for _, rn := range e.Runners.All() {
-		held, err := e.st.Held(ctx, rn.ID)
-		if err != nil || held >= rn.MaxTurns {
-			continue
-		}
-		for name, rt := range rn.Runtimes {
-			rv := store.RuntimeVersion{Name: name, Version: rt.Version}
+	for _, rn := range runners {
+		for _, rv := range rn.Offers() {
 			if !seen[rv] {
 				seen[rv] = true
 				out = append(out, rv)
@@ -258,7 +262,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		return nil
 	}
-	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion) {
+	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant) {
 		lease, err := e.claimFor(ctx, rn, w.Thread)
 		if err != nil {
 			return err

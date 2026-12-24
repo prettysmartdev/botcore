@@ -7,10 +7,11 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // TakeDeletions implements store.Store.
-func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error) {
+func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error) {
 	var out []model.Deletion
 	err := s.inTx(ctx, func(t *txn) error {
 		var d model.Deletion
@@ -20,7 +21,7 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery
 			out = append(out, d)
 		}, `UPDATE deletions SET sent_until = :now + $2
 			WHERE id IN (SELECT id FROM deletions
-				WHERE runtime IN (SELECT value FROM json_each($1)) AND (sent_until IS NULL OR sent_until < :now)
+				WHERE EXISTS (SELECT 1 FROM json_each($1) o WHERE `+offered+`) AND (sent_until IS NULL OR sent_until < :now)
 				ORDER BY id LIMIT $3)
 			RETURNING id, thread_id, runtime, scope, refs`,
 			list(runtimes), redelivery.Microseconds(), max(limit, 0))
@@ -34,9 +35,14 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []string, redelivery
 }
 
 // DeletionDone implements store.Store.
-func (s *Store) DeletionDone(ctx context.Context, id int64) error {
+func (s *Store) DeletionDone(ctx context.Context, id int64, by *model.Serves) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM deletions WHERE id = $1`, id)
+		query, args := `DELETE FROM deletions WHERE id = $1`, []any{id}
+		if by != nil {
+			query += ` AND runtime IN (SELECT value FROM json_each($2)) AND tenant IN (SELECT value FROM json_each($3))`
+			args = append(args, list(by.Runtimes), list(by.Tenants))
+		}
+		_, err := t.exec(ctx, query, args...)
 		return err
 	})
 }

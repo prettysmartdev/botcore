@@ -382,7 +382,7 @@ func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string,
 	if runner == "" || deletion < 1 {
 		return invalid("a confirmation names the runner and the deletion")
 	}
-	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion))
+	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, nil))
 }
 
 // Heartbeat renews a runner's leases and reports lost ones, cancelled
