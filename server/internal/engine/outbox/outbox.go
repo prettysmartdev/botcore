@@ -5,8 +5,7 @@
 // Any number of instances may deliver from one store. An instance takes a job
 // for the redelivery time before it sends it, so two of them send the same one
 // only if the first took longer than that, or died after the job was accepted
-// and before that was stored. The id makes such a repeat harmless. A target
-// that shares the store's transaction gets no repeats at all.
+// and before that was stored. The id makes such a repeat harmless.
 //
 // Queues don't wait for each other, also those of one target. Jobs of one queue
 // are sent one after the other, in the order they were stored as far as they
@@ -29,7 +28,7 @@ import (
 // Store is what the outbox needs of the store.
 type Store interface {
 	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
-	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
+	OutboxDone(ctx context.Context, id string) error
 	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
 	OutboxReturn(ctx context.Context, e model.OutboxEntry) error
 }
@@ -38,12 +37,9 @@ type Store interface {
 type Target struct {
 	Name   string // for the log
 	Queues []string
-	// SharesTx makes Send a part of the transaction that removes the job from
-	// the outbox. Without it, Send gets no transaction.
-	SharesTx bool
 	// Send returns nil once the job is accepted. It must end with its context.
 	// Calls for different queues come at the same time.
-	Send func(ctx context.Context, tx driver.Tx, queue string, j driver.Job) error
+	Send func(ctx context.Context, queue string, j driver.Job) error
 }
 
 // Options configure the outbox.
@@ -220,15 +216,12 @@ func (b *Outbox) send(ctx context.Context, limit time.Duration, t Target, e mode
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	job := driver.Job{ID: e.ID, Kind: e.Kind, Data: e.Data}
-	if t.SharesTx {
-		return b.st.OutboxDone(ctx, e.ID, func(tx driver.Tx) error { return t.Send(ctx, tx, e.Queue, job) })
-	}
-	if err := t.Send(ctx, nil, e.Queue, job); err != nil {
+	if err := t.Send(ctx, e.Queue, job); err != nil {
 		return err
 	}
 	ctx, cancel = settling(ctx)
 	defer cancel()
-	if err := b.st.OutboxDone(ctx, e.ID, nil); err != nil {
+	if err := b.st.OutboxDone(ctx, e.ID); err != nil {
 		return errors.Join(errors.New("the job was accepted, and that could not be stored"), err)
 	}
 	return nil

@@ -130,41 +130,27 @@ func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
 	return nil
 }
 
-// driverTx is the transaction as a queue driver sees it.
-type driverTx struct{ tx pgx.Tx }
-
-// Driver implements driver.Tx.
-func (t driverTx) Driver() any { return t.tx }
-
-// inTx runs fn in one transaction and sends its wakes: as the last thing
-// before the commit if the queue shares the transaction, else after it.
+// inTx runs fn in one transaction and sends its wakes after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 	return s.inTxOf(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
 func (s *Store) inTxOf(ctx context.Context, o pgx.TxOptions, fn func(*txn) error) error {
 	t := &txn{}
-	shared := s.queue != nil && s.queue.Info().SharesTx
 	err := s.begin(ctx, o, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
 		}
-		if t.refused != nil {
-			return t.refused
-		}
-		if shared {
-			return s.sendWakes(ctx, t)
-		}
-		return nil
+		return t.refused
 	})
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	if s.queue != nil && !shared {
+	if s.queue != nil {
 		for _, w := range t.wakes {
 			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, nil, w)
+			_ = s.queue.Wake(ctx, w)
 		}
 	}
 	return nil
@@ -179,16 +165,6 @@ func (s *Store) begin(ctx context.Context, o pgx.TxOptions, fn func(pgx.Tx) erro
 	}
 	defer func() { <-s.txs }()
 	return pgx.BeginTxFunc(ctx, s.pool, o, fn)
-}
-
-// sendWakes wakes a queue that shares the transaction.
-func (s *Store) sendWakes(ctx context.Context, t *txn) error {
-	for _, w := range t.wakes {
-		if err := s.queue.Wake(ctx, driverTx{t.Tx}, w); err != nil {
-			return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-		}
-	}
-	return nil
 }
 
 // isUnique reports whether err is a violation of the named unique index.

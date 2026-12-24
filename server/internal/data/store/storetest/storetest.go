@@ -58,7 +58,6 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
-		{"WakeInTheTransaction", testWakeInTx},
 		{"ReadyLater", testReadyLater},
 		{"SubmitIn", testSubmitIn},
 		{"SubmitInFails", testSubmitInFails},
@@ -75,7 +74,6 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},
 		{"OutboxOutlivesTheThread", testOutboxOutlives},
-		{"OutboxInTheTransaction", testOutboxInTx},
 		{"OutboxTakers", testOutboxTakers},
 		{"Values", testValues},
 		{"HoldIdle", testHold},
@@ -1419,16 +1417,14 @@ func testDeletedChild(t *suite) {
 type lossyQueue struct {
 	mu    sync.Mutex
 	wakes []driver.Wake
-	tx    bool
 }
 
 func (q *lossyQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{Name: "lossy"} }
 func (q *lossyQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *lossyQueue) Wake(_ context.Context, tx driver.Tx, w driver.Wake) error {
+func (q *lossyQueue) Wake(_ context.Context, w driver.Wake) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.wakes = append(q.wakes, w)
-	q.tx = q.tx || tx != nil
 	return errors.New("lost")
 }
 
@@ -1497,35 +1493,4 @@ func testWake(t *suite) {
 	woken("a rolled back transaction")
 	t.release(l, false)
 	woken("Release without work")
-	t.equal(q.tx, false)
-}
-
-// sharingQueue writes to the database through the transaction it is given.
-type sharingQueue struct{ fail bool }
-
-func (q *sharingQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{SharesTx: true} }
-func (q *sharingQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *sharingQueue) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
-	if err := dbtest.ExecTx(ctx, tx, `INSERT INTO woken VALUES ($1)`, w.Thread); err != nil {
-		return err
-	}
-	if q.fail {
-		return errors.New("queue is down")
-	}
-	return nil
-}
-
-func testWakeInTx(t *suite) {
-	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
-	q := &sharingQueue{}
-	t.s.SetQueue(q)
-	thread := t.thread("acme")
-	t.send(thread, store.Submission{Key: "a"})
-	q.fail = true
-	if _, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "b"}); err == nil {
-		t.Fatal("a failed wake in the transaction must fail the submit")
-	}
-	var wakes, turns int
-	t.db.Row(t, []any{&wakes, &turns}, `SELECT (SELECT count(*) FROM woken), (SELECT count(*) FROM turns)`)
-	t.equal([]int{wakes, turns}, []int{1, 1}) // nothing from the failed submit
 }

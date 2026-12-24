@@ -1,10 +1,15 @@
 // Package queue is the built-in driver.Queue. It keeps nothing of its own:
 // the threads table says which threads are ready, so a wake is only a
 // nudge to look now, and losing one costs at most a sweep interval.
+//
+// It can carry the wakes over another driver besides. It goes on sweeping then,
+// and finds the threads whose wake that driver lost.
 package queue
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -30,7 +35,9 @@ type Options struct {
 	Runtimes func(context.Context) []store.RuntimeVersion
 	// Runners says which runners are connected to this instance now.
 	Runners func() []string
-	Logger  *slog.Logger
+	// Driver carries the wakes for threads, if it is set.
+	Driver driver.Queue
+	Logger *slog.Logger
 }
 
 // Builtin is the built-in queue.
@@ -63,15 +70,15 @@ func New(src Source, o Options) *Builtin {
 	return &Builtin{src: src, opts: o, nudge: make(chan struct{}, 1)}
 }
 
-// Info describes the driver.
-func (q *Builtin) Info() driver.QueueInfo {
-	// The store's ready_at is the record, so there is nothing to write in
-	// the transaction, and a delay is the store's own.
-	return driver.QueueInfo{Name: "builtin", SharesTx: false, Delays: true}
-}
+// Info implements driver.Queue.
+func (q *Builtin) Info() driver.QueueInfo { return driver.QueueInfo{Name: "builtin"} }
 
-// Wake makes Run look now. It never blocks and never fails.
-func (q *Builtin) Wake(context.Context, driver.Tx, driver.Wake) error {
+// Wake makes Run look now, which never blocks and never fails. With another
+// driver, that one gets the wake. One without a thread stays here.
+func (q *Builtin) Wake(ctx context.Context, w driver.Wake) error {
+	if q.opts.Driver != nil && w.Thread != "" {
+		return q.opts.Driver.Wake(ctx, w)
+	}
 	select {
 	case q.nudge <- struct{}{}:
 	default:
@@ -82,11 +89,40 @@ func (q *Builtin) Wake(context.Context, driver.Tx, driver.Wake) error {
 // Run looks for ready threads when woken and at every sweep interval, and
 // calls next for each on at most n goroutines, until ctx ends. A thread
 // whose next failed is still ready, so the following look delivers it
-// again.
+// again. With another driver, both together make at most n calls at once, and it
+// is an error if that one stops before ctx ends.
 func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
-	if n < 1 {
-		n = 1
+	n = max(n, 1)
+	d := q.opts.Driver
+	if d == nil {
+		return q.sweep(ctx, n, next)
 	}
+	slots := make(chan struct{}, n)
+	limited := func(ctx context.Context, w driver.Wake) error {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		defer func() { <-slots }()
+		return next(ctx, w)
+	}
+	running, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	wg.Go(func() { _ = q.sweep(running, n, limited) })
+	err := d.Run(running, n, limited)
+	if err == nil && ctx.Err() == nil {
+		err = errors.New("it returned before it was told to stop")
+	}
+	if err != nil {
+		return fmt.Errorf("queue driver %q: %w", d.Info().Name, err)
+	}
+	return nil
+}
+
+func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) error {
 	t := time.NewTicker(q.opts.Sweep)
 	defer t.Stop()
 	for {

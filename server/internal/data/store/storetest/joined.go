@@ -625,10 +625,8 @@ func testSubmitInRace(t *suite) {
 	}
 }
 
-// The queue is woken when the turn is moved to it, and never by the submit. One
-// that shares the transaction is woken in the one that moves the turn.
+// The queue is woken when the turn is moved to it, and never by the submit.
 func testSubmitInWakes(t *suite) {
-	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
 	thread := t.thread("acme")
 	lossy := &lossyQueue{}
 	t.s.SetQueue(lossy)
@@ -636,24 +634,6 @@ func testSubmitInWakes(t *suite) {
 	t.equal(len(lossy.take()), 0)
 	t.move(thread)
 	t.equal(len(lossy.take()), 1)
-
-	q := &sharingQueue{}
-	t.s.SetQueue(q)
-	wakes := func() (n int) {
-		t.db.Row(t, []any{&n}, `SELECT count(*) FROM woken WHERE thread = $1`, thread)
-		return n
-	}
-	t.submitIn(thread, store.Submission{}, nil)
-	t.equal(wakes(), 0)
-	q.fail = true
-	if _, err := t.s.MoveInbox(t.ctx, thread, 10); err == nil {
-		t.Fatal("a failed wake in the transaction must fail the move")
-	}
-	t.equal(t.turns(thread), 1) // and the row waits
-	q.fail = false
-	t.equal(len(t.move(thread)), 1)
-	t.equal(wakes(), 1)
-	t.equal(t.turns(thread), 2)
 }
 
 func (t *suite) takeOutbox(redelivery time.Duration, limit int, queues ...string) []model.OutboxEntry {
@@ -716,7 +696,7 @@ func testOutbox(t *suite) {
 
 	// One that was accepted is gone. A repeat is no error, nor is nonsense.
 	for _, id := range []string{e.ID, e.ID, "nonsense", ""} {
-		t.ok(t.s.OutboxDone(t.ctx, id, nil))
+		t.ok(t.s.OutboxDone(t.ctx, id))
 		t.ok(t.s.OutboxRetry(t.ctx, id, 0))
 	}
 	time.Sleep(2 * time.Millisecond)
@@ -733,38 +713,6 @@ func testOutboxOutlives(t *suite) {
 	t.ok(t.s.Delete(t.ctx, l.Thread, false))
 	got := t.takeOutbox(long, 10, "mail")
 	t.equal([]any{len(got), got[0].Thread}, []any{1, l.Thread})
-}
-
-// The removal of an entry and the send are one transaction.
-func testOutboxInTx(t *suite) {
-	t.db.Exec(t, `CREATE TABLE jobs (id text)`)
-	l, turn := t.running("acme", "w1")
-	t.store(l, turn, model.OutboxJob{Queue: "mail"})
-	id := t.takeOutbox(long, 1, "mail")[0].ID
-	calls := 0
-	send := func(end error) func(driver.Tx) error {
-		return func(tx driver.Tx) error {
-			calls++
-			if err := dbtest.ExecTx(t.ctx, tx, `INSERT INTO jobs VALUES ($1)`, id); err != nil {
-				return err
-			}
-			return end
-		}
-	}
-	count := func() (sent, left int) {
-		t.db.Row(t, []any{&sent, &left}, `SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM outbox)`)
-		return sent, left
-	}
-	t.is(t.s.OutboxDone(t.ctx, id, send(errRollback)), errRollback)
-	if sent, left := count(); sent != 0 || left != 1 {
-		t.Fatalf("after a failed send there are %d jobs and %d entries; want 0 and 1", sent, left)
-	}
-	for range 2 { // the second finds it gone
-		t.ok(t.s.OutboxDone(t.ctx, id, send(nil)))
-	}
-	if sent, left := count(); sent != 1 || left != 0 || calls != 2 {
-		t.Fatalf("there are %d jobs and %d entries after %d sends; want 1, 0 and 2", sent, left, calls)
-	}
 }
 
 // Several instances take from one outbox. Each job goes to one of them.

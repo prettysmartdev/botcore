@@ -105,45 +105,42 @@ func TestJobsThroughTheSDK(t *testing.T) {
 // is out or when the queue has it and botcore doesn't know. After the restart
 // the job is there once, with the ID it had, and the turn didn't run again.
 func TestFailureKilledBeforeDelivery(t *testing.T) {
-	for _, shares := range []bool{true, false} {
-		for _, when := range []string{"before", "after"} {
-			t.Run(fmt.Sprintf("SharesTx %v, %s the send", shares, when), func(t *testing.T) {
-				t.Parallel()
-				dir := t.TempDir()
-				e := newEnv(t, envOptions{jobs: true, leaseTTL: time.Second, env: []string{
-					"BOTCORE_OUTBOX_REDELIVERY=2s", "EXAMPLE_JOBS_DIR=" + dir, "EXAMPLE_JOBS_KILL=" + when,
-					fmt.Sprintf("EXAMPLE_JOBS_SHARES_TX=%v", shares)}})
-				ctx, c := testContext(t), e.client(0)
-				table := openTable(t, e.dsn, false)
-				th := must(retry(ctx, func() (core.ThreadID, error) {
-					return c.Create(ctx, client.NewThread{Scope: core.Scope{"acme"}, Runtime: "closer"})
-				}))(t)
-				turn := must(retry(ctx, func() (client.Submitted, error) {
-					return c.Submit(ctx, th, client.Input{Text: "x", Key: "k"})
-				}))(t).Turn
+	for _, when := range []string{"before", "after"} {
+		t.Run(when+" the send", func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			e := newEnv(t, envOptions{jobs: true, leaseTTL: time.Second, env: []string{
+				"BOTCORE_OUTBOX_REDELIVERY=2s", "EXAMPLE_JOBS_DIR=" + dir, "EXAMPLE_JOBS_KILL=" + when}})
+			ctx, c := testContext(t), e.client(0)
+			table := openTable(t, e.dsn, false)
+			th := must(retry(ctx, func() (core.ThreadID, error) {
+				return c.Create(ctx, client.NewThread{Scope: core.Scope{"acme"}, Runtime: "closer"})
+			}))(t)
+			turn := must(retry(ctx, func() (client.Submitted, error) {
+				return c.Submit(ctx, th, client.Input{Text: "x", Key: "k"})
+			}))(t).Turn
 
-				var sends []string
-				eventually(ctx, t, "the job was sent after the restart", func() bool {
-					raw, _ := os.ReadFile(filepath.Join(dir, "sends"))
-					sends = strings.Fields(string(raw))
-					return len(sends) >= 2 && len(must(table.Jobs(ctx, "mail"))(t)) > 0
-				})
-				evs, _ := wantEnd(ctx, t, c, th, turn, "done")
-				if n := countStarts(evs, turn); n != 1 {
-					t.Errorf("the turn started %d times, so its end was not committed before the kill", n)
-				}
-				jobs := must(table.Jobs(ctx, "mail"))(t)
-				if len(jobs) != 1 || jobs[0].Kind != "closed" || string(jobs[0].Data) != "7" {
-					t.Fatalf("the app has the jobs %+v; want one", jobs)
-				}
-				for _, id := range sends {
-					if id != jobs[0].ID {
-						t.Errorf("the job was sent with the IDs %q and arrived as %s", sends, jobs[0].ID)
-						break
-					}
-				}
+			var sends []string
+			eventually(ctx, t, "the job was sent after the restart", func() bool {
+				raw, _ := os.ReadFile(filepath.Join(dir, "sends"))
+				sends = strings.Fields(string(raw))
+				return len(sends) >= 2 && len(must(table.Jobs(ctx, "mail"))(t)) > 0
 			})
-		}
+			evs, _ := wantEnd(ctx, t, c, th, turn, "done")
+			if n := countStarts(evs, turn); n != 1 {
+				t.Errorf("the turn started %d times, so its end was not committed before the kill", n)
+			}
+			jobs := must(table.Jobs(ctx, "mail"))(t)
+			if len(jobs) != 1 || jobs[0].Kind != "closed" || string(jobs[0].Data) != "7" {
+				t.Fatalf("the app has the jobs %+v; want one", jobs)
+			}
+			for _, id := range sends {
+				if id != jobs[0].ID {
+					t.Errorf("the job was sent with the IDs %q and arrived as %s", sends, jobs[0].ID)
+					break
+				}
+			}
+		})
 	}
 }
 
@@ -153,7 +150,7 @@ type killer struct {
 	dir, when string
 }
 
-func (k killer) Send(ctx context.Context, tx driver.Tx, queue string, j driver.Job) error {
+func (k killer) Send(ctx context.Context, queue string, j driver.Job) error {
 	f, err := os.OpenFile(filepath.Join(k.dir, "sends"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -169,7 +166,7 @@ func (k killer) Send(ctx context.Context, tx driver.Tx, queue string, j driver.J
 	if at == 0 && k.when == "before" {
 		die()
 	}
-	if err := k.Bridge.Send(ctx, tx, queue, j); err != nil {
+	if err := k.Bridge.Send(ctx, queue, j); err != nil {
 		return err
 	}
 	if at == 0 {
@@ -192,7 +189,7 @@ func jobsProcess() error {
 	if err := server.Migrate(ctx, opts); err != nil {
 		return err
 	}
-	table, err := bridgetest.OpenTable(ctx, os.Getenv("BOTCORE_DATABASE_URL"), os.Getenv("EXAMPLE_JOBS_SHARES_TX") == "true")
+	table, err := bridgetest.OpenTable(ctx, os.Getenv("BOTCORE_DATABASE_URL"), false)
 	if err != nil {
 		return err
 	}

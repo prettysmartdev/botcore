@@ -3,11 +3,9 @@ package sqlite
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"slices"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -42,13 +40,10 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 }
 
 // OutboxDone implements store.Store.
-func (s *Store) OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error {
+func (s *Store) OutboxDone(ctx context.Context, id string) error {
 	return s.inTx(ctx, func(t *txn) error {
-		n, err := t.exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, ident(id))
-		if err != nil || n == 0 || send == nil {
-			return err
-		}
-		return send(driverTx{t.q.(*sql.Tx)})
+		_, err := t.exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, ident(id))
+		return err
 	})
 }
 

@@ -244,30 +244,22 @@ func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
 	return nil
 }
 
-// driverTx is the transaction as a queue driver sees it.
-type driverTx struct{ tx *sql.Tx }
-
-// Driver implements driver.Tx.
-func (t driverTx) Driver() any { return t.tx }
-
-// inTx runs fn in one transaction and sends its wakes: as the last thing
-// before the commit if the queue shares the transaction, else after it.
+// inTx runs fn in one transaction and sends its wakes after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	shared := s.queue != nil && s.queue.Info().SharesTx
-	wakes, err := s.commit(ctx, shared, fn)
+	wakes, err := s.commit(ctx, fn)
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	if s.queue != nil && !shared {
+	if s.queue != nil {
 		for _, w := range wakes {
 			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, nil, w)
+			_ = s.queue.Wake(ctx, w)
 		}
 	}
 	return nil
 }
 
-func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([]driver.Wake, error) {
+func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake, error) {
 	c, err := s.write.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -287,7 +279,7 @@ func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([
 		s.held += s.freed.Sub(began)
 	}()
 	t := &txn{conn: conn{q: tx}}
-	if err := s.run(ctx, t, driverTx{tx}, shared, fn); err != nil {
+	if err := t.run(fn); err != nil {
 		return nil, err
 	}
 	return t.wakes, tx.Commit()
@@ -314,22 +306,14 @@ func (s *Store) rest(ctx context.Context) error {
 	return nil
 }
 
-// run calls fn, checks that nothing failed in it, and sends the wakes if the
-// queue shares the transaction.
-func (s *Store) run(ctx context.Context, t *txn, tx driverTx, shared bool, fn func(*txn) error) error {
+// run calls fn and checks that nothing failed in it.
+func (t *txn) run(fn func(*txn) error) error {
 	if err := fn(t); err != nil {
 		return err
 	}
 	if t.failed != nil {
 		// SQLite would commit what came before the failure.
 		return fmt.Errorf("a failed statement was ignored: %w", t.failed)
-	}
-	if shared {
-		for _, w := range t.wakes {
-			if err := s.queue.Wake(ctx, tx, w); err != nil {
-				return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-			}
-		}
 	}
 	return nil
 }
@@ -346,8 +330,7 @@ func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) 
 			_, _ = tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO botcore; RELEASE botcore`)
 		}
 	}()
-	shared := s.queue != nil && s.queue.Info().SharesTx
-	if err := s.run(ctx, &txn{conn: conn{q: tx}}, driverTx{tx}, shared, fn); err != nil {
+	if err := (&txn{conn: conn{q: tx}}).run(fn); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `RELEASE botcore`)

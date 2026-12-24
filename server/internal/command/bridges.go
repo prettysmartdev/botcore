@@ -92,8 +92,7 @@ func outboxTargets(all []BridgeOptions) []outbox.Target {
 	var out []outbox.Target
 	for _, b := range all {
 		if len(b.Send) > 0 {
-			info := b.Bridge.Info()
-			out = append(out, outbox.Target{Name: info.Name, Queues: b.Send, SharesTx: info.SharesTx, Send: b.Bridge.Send})
+			out = append(out, outbox.Target{Name: b.Bridge.Info().Name, Queues: b.Send, Send: b.Bridge.Send})
 		}
 	}
 	return out

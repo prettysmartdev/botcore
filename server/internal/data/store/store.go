@@ -35,9 +35,8 @@
 //     text, and Postgres orders keys, keeps the last of two that are the
 //     same, and writes spaces and numbers its own way.
 //   - Waking. An operation that makes a thread ready calls the queue's
-//     Wake, in the transaction if the driver shares it and after the
-//     commit if not. A failed Wake after a commit is ignored: the sweep
-//     finds the thread.
+//     Wake after the commit. If that fails, it is ignored: the sweep finds
+//     the thread.
 //
 // A thread is claimable when ready_at <= now and it has no owner or its
 // lease has run out. ready_at is null when the thread has nothing to do.
@@ -217,11 +216,9 @@ type Store interface {
 	// them meanwhile. One that is still there after that is due again. As
 	// with TakeDeletions, no two calls take the same one.
 	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
-	// OutboxDone removes an entry that was accepted. With send, it calls that
-	// in the same transaction, after the removal, and if send fails the entry
-	// stays. If the entry is gone, send isn't called and there is no error.
-	// send writes through its transaction only; see the rule on nesting.
-	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
+	// OutboxDone removes an entry that was accepted. If it is gone, that is no
+	// error.
+	OutboxDone(ctx context.Context, id string) error
 	// OutboxRetry makes an entry that was not accepted due again after wait.
 	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
 	// OutboxReturn gives back an entry that was taken and then not sent: it is

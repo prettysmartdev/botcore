@@ -50,7 +50,7 @@ type App interface {
 // Open returns the bridge to test, and the app's side of the same queues. The
 // URL names the test's database, in the form that BOTCORE_DATABASE_URL has. It
 // already has botcore's tables. Those of the queue may go beside them, and have
-// to if the bridge shares the store's transaction. Open can skip a test on a
+// to if the bridge passes its transaction to OnJob. Open can skip a test on a
 // database that the bridge doesn't support.
 type Open func(t *testing.T, databaseURL string) (driver.Bridge, App)
 
@@ -77,7 +77,7 @@ func Run(t *testing.T, open Open) {
 			t.Cleanup(cancel)
 			s := &suite{T: t, ctx: ctx, db: dbtest.Open(t)}
 			b, app := open(t, s.db.URL)
-			s.b, s.app = &watched{Bridge: b, t: t}, app
+			s.b, s.app = &watched{Bridge: b}, app
 			th, err := s.db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtimeName})
 			s.ok(err)
 			s.thread = th.ID
@@ -95,7 +95,6 @@ var errStaged = errors.New("bridgetest: staged failure")
 // where a test says so. The functions are set before the bridge is used.
 type watched struct {
 	driver.Bridge
-	t *testing.T
 
 	// job stands in for the botcore's OnJob, which it gets as fn.
 	job func(ctx context.Context, tx driver.Tx, j driver.Job, fn driver.OnJob) error
@@ -118,10 +117,7 @@ func (w *watched) Receive(ctx context.Context, queue string, fn driver.OnJob) er
 	})
 }
 
-func (w *watched) Send(ctx context.Context, tx driver.Tx, queue string, j driver.Job) error {
-	if shares := w.Info().SharesTx; shares != (tx != nil) {
-		w.t.Errorf("Send with the transaction %v, and SharesTx is %v", tx, shares)
-	}
+func (w *watched) Send(ctx context.Context, queue string, j driver.Job) error {
 	w.mu.Lock()
 	if w.sees == nil {
 		w.sees = map[string]int{}
@@ -134,7 +130,7 @@ func (w *watched) Send(ctx context.Context, tx driver.Tx, queue string, j driver
 			return err
 		}
 	}
-	err := w.Bridge.Send(ctx, tx, queue, j)
+	err := w.Bridge.Send(ctx, queue, j)
 	if w.sent != nil {
 		return w.sent(try, err)
 	}
@@ -310,14 +306,14 @@ func (t *suite) endTurn() string {
 	return id
 }
 
-// arrived checks that the app has the one job of endTurn: once where the bridge
-// shares the transaction, and else with one ID however often it is there.
+// arrived checks that the app has the one job of endTurn, with one ID however
+// often it is there.
 func (t *suite) arrived(id string) {
 	t.Helper()
 	t.eventually("the outbox is empty", func() bool { return t.waiting() == 0 })
 	jobs := t.jobs("out")
-	if len(jobs) == 0 || len(jobs) > 1 && t.b.Info().SharesTx {
-		t.Fatalf("the app has %d jobs; want one", len(jobs))
+	if len(jobs) == 0 {
+		t.Fatal("the app has no job")
 	}
 	for _, j := range jobs {
 		if j.ID != id || j.Kind != "done" || !sameJSON(j.Data, json.RawMessage("1")) {
@@ -568,29 +564,13 @@ func testAnotherInstance(t *suite) {
 	}
 }
 
-// Without the bridge's engine: what Send stores goes with its transaction, and
-// where there is none, a repeat is no error. It would be repeated for good.
+// Without the bridge's engine: a repeat is no error, or it would be repeated for
+// good.
 func testSendTwice(t *suite) {
 	b := t.b.Bridge
 	j := driver.Job{ID: "01890a5d-ac96-774b-bcce-b302099a8057", Kind: "done", Data: json.RawMessage("1")}
-	if b.Info().SharesTx {
-		for _, end := range []error{errStaged, nil} {
-			if err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
-				if err := b.Send(t.ctx, tx, "out", j); err != nil {
-					return err
-				}
-				return end
-			}); !errors.Is(err, end) {
-				t.Fatal(err)
-			}
-			if n, want := len(t.jobs("out")), map[bool]int{true: 1, false: 0}[end == nil]; n != want {
-				t.Fatalf("the app has %d jobs after the transaction ended with %v; want %d", n, end, want)
-			}
-		}
-		return
-	}
 	for range 2 {
-		t.ok(b.Send(t.ctx, nil, "out", j))
+		t.ok(b.Send(t.ctx, "out", j))
 	}
 	t.arrived(j.ID)
 }

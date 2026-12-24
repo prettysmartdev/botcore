@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -17,8 +18,8 @@ import (
 // brittle is a bridge whose Receive fails each time.
 type brittle chan string
 
-func (brittle) Info() driver.BridgeInfo                                   { return driver.BridgeInfo{Name: "brittle"} }
-func (brittle) Send(context.Context, driver.Tx, string, driver.Job) error { return nil }
+func (brittle) Info() driver.BridgeInfo                        { return driver.BridgeInfo{Name: "brittle"} }
+func (brittle) Send(context.Context, string, driver.Job) error { return nil }
 func (b brittle) Receive(ctx context.Context, queue string, _ driver.OnJob) error {
 	select {
 	case b <- queue:
@@ -66,7 +67,15 @@ func TestBridgeRefusesJobs(t *testing.T) {
 }
 
 func TestCheckBridges(t *testing.T) {
-	q := make(brittle)
+	q, st := make(brittle), dbtest.Open(t).Store
+	build := func(all ...BridgeOptions) error {
+		_, err := NewApp(st, Config{Token: testToken, LeaseTTL: time.Second, SweepInterval: time.Second, Workers: 1,
+			MaxAttempts: 1, MaxQueued: 1, Tree: model.DefaultTreeLimits}, AppOptions{Bridges: all})
+		return err
+	}
+	if err := build(BridgeOptions{Bridge: q, Receive: []string{"in", "in2"}, Send: []string{"out"}}); err != nil {
+		t.Fatal(err)
+	}
 	for name, all := range map[string][]BridgeOptions{
 		"no driver":                     {{Receive: []string{"in"}}},
 		"no queues":                     {{Bridge: q}},
@@ -75,8 +84,7 @@ func TestCheckBridges(t *testing.T) {
 		"a grant that can't submit":     {{Bridge: q, Receive: []string{"in"}, Grant: &Grant{Scope: model.Scope{"a"}, Verbs: []Verb{VerbRead}}}},
 		"a queue twice":                 {{Bridge: q, Send: []string{"out"}}, {Bridge: q, Send: []string{"out"}}},
 	} {
-		if _, err := NewApp(nil, Config{Token: testToken, LeaseTTL: time.Second, SweepInterval: time.Second, Workers: 1,
-			MaxAttempts: 1, MaxQueued: 1, Tree: model.DefaultTreeLimits}, AppOptions{Bridges: all}); err == nil {
+		if build(all...) == nil {
 			t.Errorf("NewApp accepted a bridge with %s", name)
 		}
 	}

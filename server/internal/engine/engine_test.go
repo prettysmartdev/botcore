@@ -206,8 +206,8 @@ func (r *rig) barrier() {
 // modes holds the tests that run on a throwaway queue, and how it misbehaves.
 var modes sync.Map // from *testing.T to queuetest.Mode
 
-// The engine does the same with a driver that shares no transaction, can't
-// delay, and repeats, delays or loses every wake.
+// The engine does the same with a driver that repeats, delays or loses every
+// wake.
 func TestOnAThrowawayQueue(t *testing.T) {
 	for _, m := range queuetest.Modes {
 		t.Run(m.Name, func(t *testing.T) {
@@ -243,12 +243,16 @@ func TestOnAThrowawayQueue(t *testing.T) {
 }
 
 func TestNewChecksOptions(t *testing.T) {
+	st := dbtest.Open(t).Store
+	if _, err := engine.New(st, engine.Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}); err != nil {
+		t.Fatal(err)
+	}
 	for name, o := range map[string]engine.Options{
 		"no workers":  {LeaseTTL: time.Second, MaxAttempts: 1},
 		"no lease":    {Workers: 1, MaxAttempts: 1},
 		"no attempts": {Workers: 1, LeaseTTL: time.Second},
 	} {
-		if _, err := engine.New(nil, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
+		if _, err := engine.New(st, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
 			t.Errorf("New accepted options with %s", name)
 		}
 	}
@@ -477,11 +481,11 @@ type wrapped struct {
 	looks int
 }
 
-func (q *wrapped) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
+func (q *wrapped) Wake(ctx context.Context, w driver.Wake) error {
 	q.mu.Lock()
 	q.wakes++
 	q.mu.Unlock()
-	return q.Throwaway.Wake(ctx, tx, w)
+	return q.Throwaway.Wake(ctx, w)
 }
 
 func (q *wrapped) Run(ctx context.Context, n int, next driver.Next) error {

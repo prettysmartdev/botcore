@@ -91,7 +91,7 @@ func nothing(context.Context, driver.Wake) error { return nil }
 
 func wake(t *testing.T, q *queue.Builtin) {
 	t.Helper()
-	if err := q.Wake(t.Context(), nil, driver.Wake{}); err != nil {
+	if err := q.Wake(t.Context(), driver.Wake{}); err != nil {
 		t.Fatal(err)
 	}
 }

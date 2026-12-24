@@ -100,9 +100,9 @@ type noting struct {
 	w *waiting
 }
 
-func (q noting) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
+func (q noting) Wake(ctx context.Context, w driver.Wake) error {
 	q.w.woken(w.Thread)
-	return q.Queue.Wake(ctx, tx, w)
+	return q.Queue.Wake(ctx, w)
 }
 
 // reportWaiting logs what waits for a runner that isn't here, until ctx ends.

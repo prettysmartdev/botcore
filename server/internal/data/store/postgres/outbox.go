@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -37,17 +36,12 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 }
 
 // OutboxDone implements store.Store.
-func (s *Store) OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error {
+func (s *Store) OutboxDone(ctx context.Context, id string) error {
 	if !isID(id) {
 		return nil
 	}
-	return s.inTx(ctx, func(t *txn) error {
-		tag, err := t.Exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, id)
-		if err != nil || tag.RowsAffected() == 0 || send == nil {
-			return err
-		}
-		return send(driverTx{t.Tx})
-	})
+	_, err := s.pool.Exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, id)
+	return dbErr(ctx, err)
 }
 
 // OutboxRetry implements store.Store.

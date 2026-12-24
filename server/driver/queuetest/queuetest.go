@@ -91,12 +91,8 @@ func (t *suite) start(st store.Store, n int, next driver.Next) (stop func()) {
 // queue builds the queue of an instance, as the engine does.
 func (t *suite) queue(st store.Store) driver.Queue {
 	t.Helper()
-	builtin := queue.New(st, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler),
+	q := queue.New(st, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler), Driver: t.open(t.T, t.db.URL),
 		Runtimes: func(context.Context) []store.RuntimeVersion { return []store.RuntimeVersion{{Name: runtimeName}} }})
-	var q driver.Queue = builtin
-	if d := t.open(t.T, t.db.URL); d != nil {
-		q = queue.NewSwept(d, builtin)
-	}
 	st.SetQueue(q)
 	return q
 }
@@ -295,10 +291,7 @@ func testDelayed(t *suite) {
 		return t.work(ctx, t.db.Store, "me", thread, func() { ran <- time.Now() })
 	})
 	defer stop()
-	if !q.Info().SharesTx {
-		t.ok(q.Wake(t.ctx, nil, driver.Wake{Thread: thread, Tenant: "acme", At: due}))
-		t.ok(q.Wake(t.ctx, nil, driver.Wake{Thread: thread, Tenant: "acme"})) // a wake for now, which is too early
-	}
+	t.ok(q.Wake(t.ctx, driver.Wake{Thread: thread, Tenant: "acme"})) // which is too early
 	select {
 	case at := <-ran:
 		if at.Before(due) {

@@ -99,11 +99,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), waits: newWaiting(),
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, Logger: o.Logger})}
-	var n store.Notifier
-	if told.Store != nil { // tests of the options have none
-		n = st.Notifier()
-	}
-	if e.bus, err = bus.New(o.Bus, n, e.heard, o.Logger); err != nil {
+	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
 	told.bus = e.bus
@@ -112,19 +108,22 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e.owner = "botcore/" + hex.EncodeToString(id)
-	builtin := queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
-		Runners: e.Runners.IDs, Logger: o.Logger})
-	e.q = builtin
-	if o.Queue != nil {
-		e.q = queue.NewSwept(o.Queue, builtin)
-	}
+	e.q = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
+		Runners: e.Runners.IDs, Driver: o.Queue, Logger: o.Logger})
 	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
 		Retry: o.SweepInterval, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
 	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Logger: o.Logger})
-	st.SetQueue(noting{e.q, e.waits})
+	noted := noting{e.q, e.waits}
+	if o.Queue == nil {
+		// A wake that stays in this process also goes to the other instances,
+		// which may have the runner that is free. A driver reaches them itself.
+		st.SetQueue(tellingQueue{noted, e.bus})
+	} else {
+		st.SetQueue(noted)
+	}
 	return e, nil
 }
 
@@ -265,7 +264,7 @@ func unique(runners []*dispatch.Runner) []store.RuntimeVersion {
 // Nudge makes the queue look now. It is for moments the store can't see,
 // such as a runner connecting.
 func (e *Engine) Nudge(ctx context.Context) {
-	_ = e.q.Wake(ctx, nil, driver.Wake{})
+	_ = e.q.Wake(ctx, driver.Wake{})
 }
 
 // look is what the queue calls for a thread that may have work. It finds
