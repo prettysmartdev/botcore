@@ -87,6 +87,8 @@
  * are stored whole, with every field the package doesn't know. When they are sent back, a number
  * has the precision of a JavaScript number, or of a 64-bit integer.
  *
+ * It was tried with one real endpoint, Ollama's: aspec/devops/localdev.md says with what.
+ *
  * Tools that the provider runs on its side can be offered with {@link Config.hostedTools}.
  * botcore can't journal them: they run inside the model call, so if that call is interrupted and
  * repeated, they run again. Their items pass through. One that waits for an answer, such as a

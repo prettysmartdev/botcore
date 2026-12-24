@@ -62,6 +62,8 @@
 //
 // The package was written from knowledge of the OpenAI Responses API that Open
 // Responses is derived from, without access to the text of the specification.
+// It was tried with one real endpoint, Ollama's: aspec/devops/localdev.md says
+// with what.
 // Covered: streamed and plain JSON responses; message, reasoning,
 // function_call and function_call_output items; text deltas; the terminal
 // events response.completed, response.failed, response.incomplete and error;
