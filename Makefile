@@ -14,6 +14,7 @@ BASE ?= origin/main
 # plugin versions, so changing one here also changes the generated files.
 BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
+GOVULNCHECK_VERSION := v1.11.0
 PROTOC_GEN_CONNECT_VERSION := v1.21.1
 
 # Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
@@ -63,7 +64,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers outside test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers outside vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -132,6 +133,12 @@ layers:
 outside:
 	$(call each_module,GOWORK=off go mod tidy -diff)
 	@cd tools/outside && go run . -root ../..
+
+# Known vulnerabilities in what the modules call, Go's own packages included, so
+# the result also depends on the version of Go. It asks vuln.go.dev.
+vuln:
+	GOTOOLCHAIN=auto go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	$(call each_module,govulncheck ./...)
 
 ## Tests
 
