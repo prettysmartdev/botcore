@@ -74,7 +74,8 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
       - run: make build
-      # Every test but the failure tests, which have their own job.
+      # Every test but the failure tests and the conformance suite, which have
+      # their own jobs.
       - run: make test-db GOTESTFLAGS=-race
 
   failure:
@@ -101,3 +102,28 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
       - run: make test-failure
+
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: botcore_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d botcore_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BOTCORE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/botcore_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make conformance
