@@ -266,15 +266,7 @@ func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func
 			defer leave()
 			inLine = true
 		}
-		err := s.inTx(ctx, func(t *txn) error {
-			if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, lockWait.Milliseconds())); err != nil {
-				return err
-			}
-			if err := r.lock(ctx, t); err != nil {
-				return err
-			}
-			return fn(t, r)
-		})
+		err := s.attempt(ctx, r, lockWait, fn)
 		switch {
 		case errors.Is(err, errCrowded):
 			r.hold = shared
@@ -293,6 +285,20 @@ func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func
 		}
 		pause = min(2*pause, 5*lockWait)
 	}
+}
+
+// attempt runs fn in a transaction that has the tenant's locks, and waits for no
+// lock longer than wait.
+func (s *Store) attempt(ctx context.Context, r room, wait time.Duration, fn func(*txn, room) error) error {
+	return s.inTx(ctx, func(t *txn) error {
+		if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = %d`, wait.Milliseconds())); err != nil {
+			return err
+		}
+		if err := r.lock(ctx, t); err != nil {
+			return err
+		}
+		return fn(t, r)
+	})
 }
 
 func tooLong(ctx context.Context) error {

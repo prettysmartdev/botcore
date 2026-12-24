@@ -1,10 +1,13 @@
 package inbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,10 +15,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// fake has rows by thread. Moving those of the thread "bad" fails.
+// fake has rows by thread. Moving those of a bad one fails.
 type fake struct {
-	mu   sync.Mutex
-	rows map[string]int
+	mu    sync.Mutex
+	rows  map[string]int
+	bad   map[string]error
+	tries int
 }
 
 var errBad = errors.New("bad")
@@ -32,11 +37,12 @@ func (f *fake) InboxThreads(_ context.Context, limit int) (out []string, _ error
 }
 
 func (f *fake) MoveInbox(_ context.Context, thread string, limit int) ([]store.Submitted, error) {
-	if thread == "bad" {
-		return nil, errBad
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.tries++
+	if err := f.bad[thread]; err != nil {
+		return nil, err
+	}
 	n := min(limit, f.rows[thread])
 	f.rows[thread] -= n
 	return make([]store.Submitted, n), nil
@@ -44,22 +50,84 @@ func (f *fake) MoveInbox(_ context.Context, thread string, limit int) ([]store.S
 
 func (f *fake) PurgeInbox(context.Context, time.Duration) error { return nil }
 
-// A thread that can't be moved doesn't keep the others back.
+// A thread that can't be moved doesn't keep the others back. It is left out for
+// longer each time, and moved once that works.
 func TestLook(t *testing.T) {
-	f := &fake{rows: map[string]int{"bad": 1, "a": 1, "b": 2*rows + 1, "c": 3}}
+	f := &fake{rows: map[string]int{"bad": 1, "a": 1, "b": 2*rows + 1, "c": 3}, bad: map[string]error{"bad": errBad}}
 	b := New(f, Options{Logger: slog.New(slog.DiscardHandler)})
 	var more []bool
-	for range 4 {
+	look := func() {
+		t.Helper()
 		m, err := b.Look(t.Context())
-		if !errors.Is(err, errBad) {
-			t.Fatalf("got the error %v; want %v", err, errBad)
+		if err != nil {
+			t.Fatal(err)
 		}
 		more = append(more, m)
+	}
+	for range 4 {
+		look()
+		b.late["bad"].due = time.Now().Add(time.Hour) // however slow this is
 	}
 	if want := []bool{true, true, false, false}; !slices.Equal(more, want) {
 		t.Errorf("more is %v; want %v", more, want)
 	}
 	if f.rows["a"]+f.rows["b"]+f.rows["c"] != 0 || f.rows["bad"] != 1 {
 		t.Errorf("left are %v; want only the bad one", f.rows)
+	}
+	for wait := backoff; ; wait = min(2*wait, maxBackoff) {
+		l := b.late["bad"]
+		if l == nil || l.wait != wait {
+			t.Fatalf("the bad thread is left out as %+v; want for %v", l, wait)
+		}
+		if wait == maxBackoff {
+			break
+		}
+		l.due = time.Now()
+		look()
+	}
+	f.bad = nil
+	b.late["bad"].due = time.Now()
+	look()
+	if f.rows["bad"] != 0 || len(b.late) != 0 {
+		t.Errorf("%d rows of the thread are left, and %d threads are left out; want none", f.rows["bad"], len(b.late))
+	}
+}
+
+// However many threads are locked, a look has room for others and tries only a
+// few of them again. One that stays locked is logged now and then.
+func TestLookWithManyLocked(t *testing.T) {
+	const locked = 3 * threads
+	f := &fake{rows: map[string]int{}, bad: map[string]error{}}
+	for i := range locked {
+		name := fmt.Sprint("locked", i)
+		f.rows[name], f.bad[name] = 1, store.ErrLocked
+	}
+	var log bytes.Buffer
+	b := New(f, Options{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	look := func() {
+		t.Helper()
+		if _, err := b.Look(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := 0; len(b.late) < locked; n++ {
+		if n == locked {
+			t.Fatalf("%d of %d locked threads were tried", len(b.late), locked)
+		}
+		look()
+	}
+	if log.Len() != 0 {
+		t.Errorf("logged at once: %s", &log)
+	}
+	for _, l := range b.late {
+		l.due, l.since = time.Now(), time.Now().Add(-stuckAfter)
+	}
+	f.rows["free"], f.tries = 1, 0
+	look()
+	if f.rows["free"] != 0 || f.tries != again+1 {
+		t.Errorf("%d rows of the free thread are left after %d tries; want none after %d", f.rows["free"], f.tries, again+1)
+	}
+	if n := strings.Count(log.String(), "locked"); n < again {
+		t.Errorf("logged %q; want a line for each of %d threads", &log, again)
 	}
 }

@@ -190,11 +190,21 @@ func (s *Store) InboxThreads(ctx context.Context, limit int) ([]string, error) {
 // errTaken says that another transaction moves the row, or has just done so.
 var errTaken = errors.New("the row of the inbox is being moved")
 
+// briefly is how long the mover waits for a lock. It is enough to get one that
+// changes hands all the time, because Postgres keeps a line for it.
+const briefly = 25 * time.Millisecond
+
 // MoveInbox implements store.Store.
 func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error) {
 	var out []store.Submitted
 	for len(out) < limit {
-		moved, err := s.moveNext(ctx, thread)
+		moved, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
+			err := s.attempt(ctx, room{}, briefly, fn)
+			if isLockTimeout(err) {
+				return store.ErrLocked
+			}
+			return err
+		})
 		if errors.Is(err, errTaken) {
 			break // whoever has it goes on with the thread
 		}
@@ -206,13 +216,13 @@ func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) ([]stor
 	return out, nil
 }
 
-// moveNext moves the thread's first row, in a transaction of its own. Nil means
-// that there is none.
+// moveNext moves the thread's first row, in a transaction of its own that run
+// makes. Nil means that there is none.
 //
 // Whoever moves a row has it locked, and it is always the first of those that
 // are committed. So each is moved once, and before every row that was inserted
 // after its commit.
-func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, error) {
+func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn, room) error) error) (*store.Submitted, error) {
 	if !isID(thread) {
 		return nil, nil
 	}
@@ -229,7 +239,7 @@ func (s *Store) moveNext(ctx context.Context, thread string) (*store.Submitted, 
 	// Without a limit: that was checked before the commit, and the app counts on
 	// the turn now. The tenant's turns and rows are as many after this as before,
 	// so it needs none of the tenant's locks.
-	err = s.submitting(ctx, "", 0, func(t *txn, r room) error {
+	err = run(func(t *txn, r room) error {
 		var id string
 		var in store.Submission
 		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, steer FROM inbox
@@ -294,7 +304,9 @@ func (s *Store) drain(ctx context.Context, threads []string) error {
 			if !left {
 				break
 			}
-			_, err := s.moveNext(ctx, thread)
+			_, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
+				return s.submitting(ctx, "", 0, fn)
+			})
 			if err == nil {
 				continue
 			}

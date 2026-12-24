@@ -53,11 +53,16 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
+
+// ErrLocked is what MoveInbox returns when another transaction has the thread
+// locked. It is a model.ErrUnavailable.
+var ErrLocked = fmt.Errorf("%w: another transaction has the thread locked", model.ErrUnavailable)
 
 // Store holds all state and enforces ownership.
 type Store interface {
@@ -150,6 +155,10 @@ type Store interface {
 	// row that was moved before, it adds nothing, and the row leads to that turn.
 	// If the thread is gone, the row stays, as a turn that has failed with
 	// Refused set, until PurgeInbox.
+	//
+	// It doesn't wait for a thread that another transaction has locked for
+	// longer than a moment. Then it is ErrLocked, together with what it has moved
+	// before, and the rest is still in its order.
 	//
 	// Submit and Cancel first move what was committed before them.
 	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)

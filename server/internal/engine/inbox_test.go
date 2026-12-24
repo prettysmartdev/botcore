@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -41,5 +42,48 @@ func TestAppsSubmitRuns(t *testing.T) {
 			t.Fatalf("turn %s runs; want %s", a.Turn.ID, id)
 		}
 		rn.finish(a)
+	}
+}
+
+// A transaction that hangs with one thread locked keeps only that thread's rows
+// in the inbox.
+func TestLockedThreadHoldsUpNoOther(t *testing.T) {
+	r := newRig(t, nil)
+	if r.db.Pool() == nil {
+		t.Skip("SQLite locks no threads")
+	}
+	moved := func(turn string) func() bool {
+		return func() (yes bool) {
+			r.db.Row(t, []any{&yes}, `SELECT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, turn)
+			return yes
+		}
+	}
+	locked, other := r.thread("agent"), r.thread("agent")
+	var stuck []string
+	r.ok(r.db.InTx(r.ctx, func(tx driver.Tx) error {
+		if err := dbtest.ExecTx(r.ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, locked); err != nil {
+			return err
+		}
+		stuck = []string{r.submitIn(locked, store.Submission{}), r.submitIn(locked, store.Submission{})}
+		time.Sleep(500 * time.Millisecond) // it is being tried
+		began := time.Now()
+		for range 3 {
+			r.eventually("the other thread's row to be moved", moved(r.submitIn(other, store.Submission{})))
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("three rows of another thread took %v", took)
+		}
+		if moved(stuck[0])() {
+			t.Error("a row of the locked thread was moved")
+		}
+		return nil
+	}))
+	for i, turn := range stuck {
+		r.eventually("the locked thread's row to be moved", moved(turn))
+		var n int
+		r.db.Row(t, []any{&n}, `SELECT n FROM turns WHERE id = $1`, turn)
+		if n != i+1 {
+			t.Errorf("row %d of the locked thread is turn %d", i+1, n)
+		}
 	}
 }

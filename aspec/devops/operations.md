@@ -89,6 +89,7 @@ Long transactions on Postgres:
 - While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
   - Its instance vanished or hangs in the middle of it. Set `idle_in_transaction_session_timeout` for botcore's role, for example to `10s`, so that the server ends it.
   - It waits for a row that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. An app that submits in its own transaction locks none of them.
+- A transaction that keeps a thread locked also keeps that thread's submits from apps' transactions in the inbox. Other threads go on. botcore logs a warning that contains `another transaction has their thread locked`, with the thread, after 2 seconds and then at growing intervals.
 - Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 
 ```sql
