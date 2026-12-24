@@ -11,8 +11,9 @@ Developer Loop:
 - `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
 
 Local testing:
-- `make test` runs unit tests and the store suite on SQLite.
-- `make test-all` starts Postgres and NATS, then adds the Postgres store suite, the conformance suite and the failure tests.
+- `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
+- `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases. NATS joins it with the bus.
+- `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
 - Tests use scripted model endpoints and a small test agent for ACP. They need no API keys.
 - Test storage behaviour against real databases, not mocks.
 
