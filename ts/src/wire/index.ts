@@ -19,11 +19,11 @@ import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, TransportError } from "./errors.js";
-import { backoff, now, Scope, sleep, timer } from "./scope.js";
+import { backoff, now, Scope, sleep, timer } from "../core/index.js";
 import type * as t from "./types.js";
 
 export { TransportError } from "./errors.js";
-export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "./scope.js";
+export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 
 /** The version of the schema this SDK speaks. */
