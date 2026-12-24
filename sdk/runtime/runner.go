@@ -258,7 +258,7 @@ func (r *runner) serve(h *hold, a wire.Assignment) {
 		var stay bool
 		s, next, stay = r.turn(h, s, a)
 		if stay && next == nil && s != nil {
-			next = r.idle(h)
+			next = r.idle(h, a.Turn.ID)
 		}
 		if next != nil && h.work.Err() != nil {
 			h.log.Info("giving the thread up with a turn still to run", "next", next.Turn.ID)
@@ -298,9 +298,9 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	return s, next, true
 }
 
-// idle waits until the thread has a turn to run, and returns it. It returns nil
-// if the thread should be given up instead, or is lost.
-func (r *runner) idle(h *hold) *wire.Assignment {
+// idle waits until the thread has a turn to run after last, and returns it. It
+// returns nil if the thread should be given up instead, or is lost.
+func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 	if r.idleTimeout < 0 {
 		return nil
 	}
@@ -323,7 +323,7 @@ func (r *runner) idle(h *hold) *wire.Assignment {
 		if !h.resume() {
 			return nil
 		}
-		next, err := h.calls.NextTurn(h.work, h.runtime)
+		next, err := h.calls.NextTurn(h.work, last, h.runtime)
 		switch {
 		case next != nil:
 			return next

@@ -17,7 +17,7 @@ import (
 
 const (
 	// ProtocolVersion is the version of the schema this SDK speaks.
-	ProtocolVersion = "1"
+	ProtocolVersion = "2"
 	// VersionHeader carries ProtocolVersion on every request.
 	VersionHeader = "Botcore-Protocol-Version"
 

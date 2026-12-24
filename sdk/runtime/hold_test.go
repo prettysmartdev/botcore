@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,7 +121,7 @@ func TestWarmThread(t *testing.T) {
 	b := &box{}
 	// What the calls of NextTurn return, one after the other.
 	answers := make(chan func() (*wire.Assignment, error), 1)
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func(wire.RuntimeInfo) (*wire.Assignment, error) {
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func(wiretest.Next) (*wire.Assignment, error) {
 		return (<-answers)()
 	}})
 	stop := start(t, s, b, warm)
@@ -140,7 +141,11 @@ func TestWarmThread(t *testing.T) {
 	wake(&next, nil)
 	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 2 })
 	b.await(t, "open th", "run t1", "run t2")
-	equal(t, "runtime", s.Nexts()[0], wire.RuntimeInfo{Version: "v7", Replay: true, Steer: true})
+	wake(nil, nil)
+	rt := wire.RuntimeInfo{Version: "v7", Replay: true, Steer: true}
+	equal(t, "calls of NextTurn", s.Nexts(), []wiretest.Next{
+		{Last: "t1", Runtime: rt}, {Last: "t1", Runtime: rt}, {Last: "t1", Runtime: rt}, {Last: "t2", Runtime: rt},
+	})
 
 	stop()
 	b.await(t, "open th", "run t1", "run t2", "pause th", "save th map[snap:th] release=true", "close th")
@@ -152,7 +157,7 @@ func TestWakeByHeartbeat(t *testing.T) {
 		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
 			return []wire.LeaseState{{Thread: l[0].Thread, Waiting: true}}, nil
 		},
-		Next: func(wire.RuntimeInfo) (*wire.Assignment, error) {
+		Next: func(wiretest.Next) (*wire.Assignment, error) {
 			next := on("th", 4, "t2", longTTL)
 			return &next, nil
 		},
@@ -228,13 +233,12 @@ func TestOneSlotParentAndChild(t *testing.T) {
 		}
 		return err
 	}
-	resumed := false
+	var parked atomic.Bool
 	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Begin: func(wire.Begin) (wire.Outcome, error) {
-		if resumed {
-			return wire.Outcome{Decision: wire.Done, Result: wire.Result{Value: json.RawMessage(`[]`)}}, nil
+		if !parked.Swap(true) {
+			return wire.Outcome{Decision: wire.Parked}, nil
 		}
-		resumed = true
-		return wire.Outcome{Decision: wire.Parked}, nil
+		return wire.Outcome{Decision: wire.Done, Result: wire.Result{Value: json.RawMessage(`[]`)}}, nil
 	}})
 	start(t, s, b, warm, func(c *runtime.Config) { c.MaxTurns = 1 })
 	s.Assign(on("parent", 1, "p1", longTTL))
@@ -353,7 +357,7 @@ func TestNoPauseWithoutTheLease(t *testing.T) {
 	})
 	t.Run("lost, says NextTurn", func(t *testing.T) {
 		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{Next: func(wire.RuntimeInfo) (*wire.Assignment, error) { return nil, core.ErrLeaseLost }})
+		s := wiretest.New(t, wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) { return nil, core.ErrLeaseLost }})
 		start(t, s, b, warm)
 		s.Assign(on("th", 1, "t1", longTTL))
 		s.Send(wiretest.Notice{Wake: "th"})

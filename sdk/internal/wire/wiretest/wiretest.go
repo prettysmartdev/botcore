@@ -41,7 +41,7 @@ type Hooks struct {
 	// Heartbeat: by default every lease is renewed.
 	Heartbeat func([]wire.Lease) ([]wire.LeaseState, error)
 	// Next: by default there is no turn.
-	Next func(wire.RuntimeInfo) (*wire.Assignment, error)
+	Next func(Next) (*wire.Assignment, error)
 	// SaveRefs: by default they are only recorded.
 	SaveRefs func(wire.Lease, Save) error
 }
@@ -67,7 +67,7 @@ type Server struct {
 	threads []wire.NewThread
 	submits []wire.Submit
 	bots    []wire.Bot
-	nexts   []wire.RuntimeInfo
+	nexts   []Next
 	saves   []Save
 	deleted []int64
 	targets []string
@@ -148,7 +148,7 @@ func (s *Server) Ends() []wire.End          { return recorded(s, &s.ends) }
 func (s *Server) Texts() []Text             { return recorded(s, &s.texts) }
 func (s *Server) Threads() []wire.NewThread { return recorded(s, &s.threads) }
 func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
-func (s *Server) Nexts() []wire.RuntimeInfo { return recorded(s, &s.nexts) }
+func (s *Server) Nexts() []Next             { return recorded(s, &s.nexts) }
 func (s *Server) Saves() []Save             { return recorded(s, &s.saves) }
 
 // Confirmed returns the ids given to DeletionDone.
@@ -255,13 +255,13 @@ func (s scripted) EndTurn(_ wire.Lease, e wire.End) (*wire.Assignment, error) {
 	return nil, nil
 }
 
-func (s scripted) NextTurn(_ wire.Lease, rt wire.RuntimeInfo) (*wire.Assignment, error) {
+func (s scripted) NextTurn(_ wire.Lease, n Next) (*wire.Assignment, error) {
 	if err := s.enter("NextTurn"); err != nil {
 		return nil, err
 	}
-	s.record(func() { s.nexts = append(s.nexts, rt) })
+	s.record(func() { s.nexts = append(s.nexts, n) })
 	if s.hooks.Next != nil {
-		return s.hooks.Next(rt)
+		return s.hooks.Next(n)
 	}
 	return nil, nil
 }

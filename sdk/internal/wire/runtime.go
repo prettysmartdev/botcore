@@ -453,11 +453,13 @@ func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 }
 
 // NextTurn asks for the next turn of a thread that is held with no turn running.
-// It returns nil if there is none. rt is the runtime that would run it. It is
-// repeated: once a turn was started, a second call returns the same one.
-func (h *Held) NextTurn(ctx context.Context, rt RuntimeInfo) (*Assignment, error) {
+// It returns nil if there is none. last is the last turn that ran under the
+// lease, and rt the runtime that would run the next. It is repeated: once a turn
+// was started, a second call returns the same one. A call that arrives late, when
+// a turn after last has started and ended, starts nothing.
+func (h *Held) NextTurn(ctx context.Context, last core.TurnID, rt RuntimeInfo) (*Assignment, error) {
 	res, err := repeat(ctx, h.limit, h.conn.runtime.NextTurn, &botcorev1.NextTurnRequest{
-		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(),
+		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(), LastTurnId: string(last),
 	})
 	if err != nil {
 		return nil, err

@@ -26,7 +26,7 @@ type Backend interface {
 	CommitStep(l wire.Lease, c wire.Commit) error
 	StreamText(l wire.Lease, turn core.TurnID, t Text) error
 	EndTurn(l wire.Lease, e wire.End) (*wire.Assignment, error)
-	NextTurn(l wire.Lease, rt wire.RuntimeInfo) (*wire.Assignment, error)
+	NextTurn(l wire.Lease, n Next) (*wire.Assignment, error)
 	SaveRefs(l wire.Lease, s Save) error
 	Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error)
 	DeletionDone(runner string, id int64) error
@@ -54,6 +54,12 @@ type Text struct {
 	Key    string
 	Offset int64
 	Text   string
+}
+
+// Next is a NextTurn: the last turn the runner ran, and the runtime.
+type Next struct {
+	Last    core.TurnID
+	Runtime wire.RuntimeInfo
 }
 
 // Save is a SaveRefs.
@@ -240,7 +246,11 @@ func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev
 }
 
 func (s runtimeService) NextTurn(_ context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
-	next, err := s.b.NextTurn(fromLease(req.Msg.GetLease()), fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities()))
+	n := Next{
+		Last:    core.TurnID(req.Msg.GetLastTurnId()),
+		Runtime: fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities()),
+	}
+	next, err := s.b.NextTurn(fromLease(req.Msg.GetLease()), n)
 	return answer(&botcorev1.NextTurnResponse{Next: toAssignment(next)}, err)
 }
 

@@ -81,6 +81,9 @@ var rules = []rule{
 		tests: []string{wire + "/wiretest"},
 	},
 	// The adapters use only what a user's own runtime can use.
+	// Stand-ins for what an adapter talks to. They speak only the other side's
+	// protocol, so an example can use them as well as the adapter's tests.
+	{layer: "S3 stand-in", pkgs: []string{"sdk/openresponses/openresponsestest", "sdk/acp/acptest"}},
 	{
 		layer: "S3 openresponses",
 		pkgs:  []string{"sdk/openresponses/..."},

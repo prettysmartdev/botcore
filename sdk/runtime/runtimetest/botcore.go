@@ -58,6 +58,7 @@ type botcore struct {
 	refs     map[string]wire.Ref
 	events   []core.Event
 	turns    []*turn
+	newest   core.TurnID // the turn that started last
 	children []*child
 	deleted  bool
 	cleaned  bool // the deletion was confirmed
@@ -264,6 +265,7 @@ func (r *runner) send(n wiretest.Notice) {
 func (b *botcore) start(t *turn, rt wire.RuntimeInfo) *wire.Assignment {
 	t.status, t.rt, t.woken = isRunning, rt, false
 	t.attempts++
+	b.newest = t.id
 	b.write(t, "", "turn.started", map[string]any{"attempt": t.attempts, "input": t.input})
 	return b.assignment(t)
 }
@@ -283,16 +285,17 @@ func (b *botcore) assignment(t *turn) *wire.Assignment {
 	}
 }
 
-// next starts the next turn under the lease that is held, or returns the one
-// that was started already, for a caller that didn't get the first answer.
-func (b *botcore) next(rt wire.RuntimeInfo) *wire.Assignment {
+// next starts the turn after last under the lease that is held, or returns the
+// one that was started already, for a caller that didn't get the first answer. A
+// request that comes too late, when a later turn has started, starts nothing.
+func (b *botcore) next(last core.TurnID, rt wire.RuntimeInfo) *wire.Assignment {
 	t := b.head()
 	switch {
 	case t == nil:
 		return nil
-	case t.status == queued:
+	case t.status == queued && last == b.newest:
 		return b.start(t, rt)
-	case t.status == isRunning:
+	case t.status == isRunning && t.id != last:
 		return b.assignment(t)
 	}
 	return nil
@@ -764,7 +767,7 @@ func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Assignment, err 
 		case !t.ended():
 			return invalid("turn %s is %s, not running", t.id, t.status)
 		}
-		next = b.next(t.rt)
+		next = b.next(t.id, t.rt)
 		return nil
 	})
 	return next, err
@@ -777,8 +780,8 @@ func nonEmpty(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-func (b *botcore) NextTurn(l wire.Lease, rt wire.RuntimeInfo) (next *wire.Assignment, err error) {
-	err = b.fenced(l, func() error { next = b.next(rt); return nil })
+func (b *botcore) NextTurn(l wire.Lease, n wiretest.Next) (next *wire.Assignment, err error) {
+	err = b.fenced(l, func() error { next = b.next(n.Last, n.Runtime); return nil })
 	return next, err
 }
 

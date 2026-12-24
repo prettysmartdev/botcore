@@ -76,7 +76,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 		t.Fatalf("got %d requests", len(headers))
 	}
 	for i, h := range headers {
-		if h.Get("Authorization") != "Bearer secret" || h.Get("Botcore-Protocol-Version") != "1" {
+		if h.Get("Authorization") != "Bearer secret" || h.Get("Botcore-Protocol-Version") != "2" {
 			t.Errorf("request %d: headers %v", i, h)
 		}
 	}
@@ -182,7 +182,7 @@ func TestCallsBetweenTurns(t *testing.T) {
 	}
 	var saved wire.Lease
 	s := wiretest.New(t, wiretest.Hooks{
-		Next:     func(wire.RuntimeInfo) (*wire.Assignment, error) { return &next, nil },
+		Next:     func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
 		SaveRefs: func(l wire.Lease, _ wiretest.Save) error { saved = l; return nil },
 		Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
 			return []wire.LeaseState{{Thread: "th", Waiting: true}}, nil
@@ -195,11 +195,11 @@ func TestCallsBetweenTurns(t *testing.T) {
 	for _, method := range []string{"NextTurn", "SaveRefs", "DeletionDone"} {
 		s.FailNext(method, wiretest.ErrUnreachable)
 	}
-	a, err := h.NextTurn(t.Context(), wire.RuntimeInfo{Name: "rt", Version: "v1", Park: true})
+	a, err := h.NextTurn(t.Context(), "t1", wire.RuntimeInfo{Name: "rt", Version: "v1", Park: true})
 	if err != nil || !reflect.DeepEqual(*a, next) {
 		t.Errorf("NextTurn: got %+v, %v", a, err)
 	}
-	if got := s.Nexts(); len(got) != 1 || got[0] != (wire.RuntimeInfo{Version: "v1", Park: true}) {
+	if got := s.Nexts(); len(got) != 1 || got[0] != (wiretest.Next{Last: "t1", Runtime: wire.RuntimeInfo{Version: "v1", Park: true}}) {
 		t.Errorf("NextTurn sent %v", got)
 	}
 	if err := h.SaveRefs(t.Context(), map[string]string{"a": "1"}, true); err != nil {
