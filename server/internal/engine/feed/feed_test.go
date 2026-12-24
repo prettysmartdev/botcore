@@ -24,11 +24,21 @@ type spy struct {
 	store.Store
 	feeds, running, most atomic.Int64
 	broken               atomic.Bool
+	failed               atomic.Int64 // reads for all readers
+	threads              atomic.Bool  // only looking for threads fails
+}
+
+func (s *spy) Threads(ctx context.Context, ids []string) ([]model.Thread, error) {
+	if s.broken.Load() || s.threads.Load() {
+		return nil, model.ErrUnavailable
+	}
+	return s.Store.Threads(ctx, ids)
 }
 
 func (s *spy) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
 	p, err := s.Store.Tail(ctx, after, limit)
 	if s.broken.Load() {
+		s.failed.Add(1)
 		return store.Page{}, model.ErrUnavailable
 	}
 	return p, err
@@ -41,6 +51,9 @@ func (s *spy) Feed(ctx context.Context, sel model.Selector, after model.Position
 	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
 	}
 	time.Sleep(time.Millisecond)
+	if s.broken.Load() {
+		return store.Page{}, model.ErrUnavailable
+	}
 	return s.Store.Feed(ctx, sel, after, limit)
 }
 
@@ -599,6 +612,51 @@ func TestDatabaseOutage(t *testing.T) {
 	r.events(s)
 	r.st.broken.Store(false)
 	r.events(s, "1")
+}
+
+// What is kept in memory is a cache. While the store can't be read, nobody knows
+// what was deleted since, so a reader who comes back gets an error and none of it.
+func TestOutageServesNothingFromMemory(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	gone := r.thread("acme")
+	keep := r.follow(acme, feed.Start{})
+	r.live(keep)
+	before := keep.place()
+	r.add(gone, ev("gone"))
+	r.events(keep, "gone")
+
+	r.st.broken.Store(true)
+	r.ok(r.db.Store.Delete(t.Context(), gone, false))
+	r.feed.Heard(bus.Message{Deleted: true})
+	n := r.st.failed.Load()
+	r.until(keep, "nothing reads the log", func() bool { return r.st.failed.Load() > n+1 })
+	back := r.follow(acme, before)
+	r.ends(back, model.ErrUnavailable)
+	if len(back.got) > 0 {
+		t.Fatalf("got %v from memory", back.got)
+	}
+	select {
+	case err := <-keep.done: // it was there all along
+		t.Fatalf("the live reader ended with %v", err)
+	default:
+	}
+
+	// The log can be read again, and still nobody knows which threads are gone.
+	r.st.threads.Store(true)
+	r.st.broken.Store(false)
+	other := r.thread("acme", "other")
+	r.add(other, ev("stays"))
+	r.events(keep, "gone", "stays")
+	for range 3 {
+		back = r.follow(acme, before)
+		r.events(back, "stays")
+		back.stop()
+		r.ends(back, context.Canceled)
+	}
+	r.st.threads.Store(false)
+	back = r.follow(acme, before)
+	r.live(back)
+	r.events(back, "stays")
 }
 
 // checkpoint waits for a checkpoint that comes after the call, and wants it to say

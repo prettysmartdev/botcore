@@ -32,7 +32,10 @@ type reader struct {
 	// and goal is what that means.
 	waits bool
 	goal  *model.Position
-	left  error // why it isn't live any more
+	// textless says that the reader joined while nobody knew whether the threads
+	// of the early text at hand are still there. It gets that text when they are.
+	textless bool
+	left     error // why it isn't live any more
 }
 
 func (r *reader) push(it *item, most int) {
@@ -183,7 +186,7 @@ func (f *Feed) head(ctx context.Context) (p store.Page, err error) {
 func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known bool, err error) {
 	if c := start.Cursor; c != nil {
 		f.mu.Lock()
-		ok := f.active && f.generation == c.Generation && !f.to.Before(c.At)
+		ok := f.active && f.fresh() && f.generation == c.Generation && !f.to.Before(c.At)
 		f.mu.Unlock()
 		if ok {
 			return *c, true, nil
@@ -249,7 +252,9 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 }
 
 // join makes a reader live if the events after its place are at hand. If
-// nobody is live, one that has caught up says where the feed starts.
+// nobody is live, one that has caught up says where the feed starts. Events that
+// no read has confirmed lately are not at hand: the reader asks the store, which
+// says what is still there or fails.
 func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -258,7 +263,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 			return nil, nil
 		}
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
-		f.deletes, f.failing = -1, true // not known yet
+		f.deletes, f.confirmed = -1, time.Time{} // not known yet
 		poke(f.started)
 	}
 	if f.generation != at.Generation {
@@ -268,7 +273,8 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 		// The feed is about to find out. This reader waits for that.
 		poke(f.news)
 	}
-	if at.At.Before(f.from) {
+	fresh := f.fresh()
+	if at.At.Before(f.from) || !fresh && !caughtUp {
 		return nil, nil
 	}
 	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
@@ -278,17 +284,31 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 			r.bytes += len(it.Data)
 		}
 	}
+	if len(r.queue) > 0 && !fresh {
+		return nil, nil
+	}
 	if !caughtUp && (len(r.queue) > f.o.Queue/2 || r.bytes > queueBytes/2) {
 		return nil, nil // it would soon be behind again
 	}
 	f.readers.add(r)
-	for _, s := range f.texts {
-		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
-			r.dirty[s] = struct{}{}
-		}
+	if r.textless = !fresh; fresh {
+		f.offerTexts(r)
 	}
 	poke(r.signal)
 	return r, nil
+}
+
+// offerTexts gives a reader the early text at hand. f is locked.
+func (f *Feed) offerTexts(r *reader) {
+	if r.left != nil {
+		return
+	}
+	for _, s := range f.texts {
+		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
+			r.dirty[s] = struct{}{}
+			poke(r.signal)
+		}
+	}
 }
 
 func (r *reader) covers(thread, root string, scope model.Scope) bool {
