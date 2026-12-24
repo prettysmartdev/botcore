@@ -668,7 +668,7 @@ func TestRevokedToken(t *testing.T) {
 	}
 }
 
-// failing is a store whose tokens can't be read for a while.
+// failing is a store whose tokens can't be read.
 type failing struct {
 	store.Store
 	err error
@@ -695,8 +695,8 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	r.identify(testToken) // which isn't in the database
 
 	// A token whose row is gone is no good either.
-	a.st = failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
-	gone, cancelGone := (Identity{token: "x", access: &Access{st: a.st, ttl: time.Millisecond, tokens: map[string]cached{}}}).Watch(t.Context())
+	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
+	gone, cancelGone := (Identity{token: "x", access: &Access{st: without, ttl: time.Millisecond, tokens: map[string]cached{}}}).Watch(t.Context())
 	defer cancelGone()
 	select {
 	case <-gone.Done():
