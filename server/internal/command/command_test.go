@@ -112,6 +112,9 @@ func TestCallsRefusedUpFront(t *testing.T) {
 
 			"work without an id":        work(RunnerHello{Runtimes: runtimes, MaxTurns: 1}),
 			"work with a long id":       work(RunnerHello{RunnerID: strings.Repeat("x", 201), Runtimes: runtimes, MaxTurns: 1}),
+			"work with a zero byte":     work(RunnerHello{RunnerID: "r\x00", Runtimes: runtimes, MaxTurns: 1}),
+			"work: zero in a name":      work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a\x00": {}}, MaxTurns: 1}),
+			"work: zero in a version":   work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a": {Version: "1\x00"}}, MaxTurns: 1}),
 			"work without runtimes":     work(RunnerHello{RunnerID: "r", MaxTurns: 1}),
 			"work with a nameless one":  work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"": {}}, MaxTurns: 1}),
 			"work without slots":        work(RunnerHello{RunnerID: "r", Runtimes: runtimes}),

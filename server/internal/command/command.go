@@ -252,12 +252,20 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	if h.RunnerID == "" || len(h.RunnerID) > 200 {
 		return invalid("a runner needs an id of at most 200 bytes")
 	}
+	// The database refuses such a text. One query looks for work for all runners
+	// of an instance, so it would fail for all of them.
+	if model.CheckText(h.RunnerID) != nil {
+		return invalid("the runner's id contains a zero byte or text that is not UTF-8")
+	}
 	if len(h.Runtimes) == 0 {
 		return invalid("a runner needs at least one runtime")
 	}
 	for name, rt := range h.Runtimes {
 		if name == "" {
 			return invalid("a runtime needs a name")
+		}
+		if model.CheckText(name) != nil || model.CheckText(rt.Version) != nil {
+			return invalid("the name or the version of the runtime %q contains a zero byte or text that is not UTF-8", name)
 		}
 		if e := checkCaps(fmt.Sprintf("runtime %q", name), rt.Caps); e != nil {
 			return e
