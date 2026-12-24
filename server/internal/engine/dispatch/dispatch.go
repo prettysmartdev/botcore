@@ -33,7 +33,7 @@ type Wake struct{ Thread string }
 
 // RunnerConn sends work to one connected runner. The frontend that holds
 // the runner's stream implements it. Send never blocks: if the runner is
-// not taking messages, it fails.
+// not taking messages, it fails. A Send that failed sent nothing.
 type RunnerConn interface {
 	Send(ctx context.Context, w Work) error
 }
@@ -140,6 +140,17 @@ func (r *Registry) Runtimes() []string {
 		}
 	}
 	return slices.Collect(maps.Keys(seen))
+}
+
+// Drop forgets one connection of a runner and ends its stream. If the runner
+// has dialed in again since, that connection stays.
+func (r *Registry) Drop(rn *Runner) {
+	r.mu.Lock()
+	if _, ok := r.runners[rn]; ok {
+		delete(r.runners, rn)
+		rn.drop()
+	}
+	r.mu.Unlock()
 }
 
 // DropID forgets a runner id and ends its stream. It is for a runner that

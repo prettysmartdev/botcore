@@ -91,10 +91,11 @@ type Store interface {
 	// parent is made ready, so a join that waits for it wakes up. A parent
 	// that can't park hears of an unfinished child as NotifyParent tells
 	// it, with a cancelled result. In the same transaction it writes a
-	// deletion for each thread, with its last refs.
+	// deletion for each thread, with its last refs. The deletion of a thread
+	// with a live lease is not due before that lease would have ended.
 	Delete(ctx context.Context, thread string, tree bool) error
 
-	// TakeDeletions lists deletions of the runtimes' threads that were
+	// TakeDeletions lists the runtimes' deletions that are due and were
 	// never taken, or were taken longer than their redelivery time ago,
 	// oldest first. It marks them taken for that long. Rows that another
 	// transaction is taking are skipped.
@@ -334,4 +335,6 @@ type LeaseState struct {
 	CancelledTurn string
 	// The thread is held idle and has work.
 	Waiting bool
+	// The turn that runs under this lease. Empty if none.
+	RunningTurn string
 }

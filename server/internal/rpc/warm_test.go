@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -200,6 +203,7 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 		t.Fatalf("after the release the lease is %v; want it lost", st)
 	}
 
+	call(t, s.runtime.SaveRefs, &botcorev1.SaveRefsRequest{Lease: ca.GetLease(), Release: true})
 	call(t, s.client.Delete, &botcorev1.DeleteRequest{ThreadId: thread, Tree: true})
 	got := map[string]*botcorev1.DeletedNotice{}
 	for len(got) < 2 {
@@ -235,5 +239,99 @@ func TestUnstartedTurnOverTheWire(t *testing.T) {
 		}
 		back.Release = true
 		call(t, s.runtime.SaveRefs, back)
+	}
+}
+
+// A late duplicate NextTurn starts a turn, and nobody reads the answer. The
+// runner learns of the turn with its heartbeat and asks again.
+func TestLostTurnOverTheWire(t *testing.T) {
+	s := newServer(t, command.Config{LeaseTTL: time.Minute}, command.AppOptions{})
+	work := s.work(t, "r1", &botcorev1.Capabilities{})
+	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+	submit := func() string {
+		t.Helper()
+		return call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
+	}
+	submit()
+	a := want(t, work, (*botcorev1.WorkResponse).GetAssignment)
+	last := a.GetTurn().GetId()
+	beat := func() *botcorev1.LeaseState {
+		t.Helper()
+		return call(t, s.runtime.Heartbeat, &botcorev1.HeartbeatRequest{RunnerId: "r1", Leases: []*botcorev1.Lease{a.GetLease()}}).GetLeases()[0]
+	}
+	if st := beat(); st.GetRunningTurnId() != last {
+		t.Fatalf("the heartbeat says %v; want turn %s running", st, last)
+	}
+	call(t, s.runtime.EndTurn, &botcorev1.EndTurnRequest{Lease: a.GetLease(), TurnId: last,
+		Status: botcorev1.TurnStatus_TURN_STATUS_DONE, Result: []byte(`null`)})
+	if st := beat(); st.GetRunningTurnId() != "" {
+		t.Fatalf("the heartbeat says %v; want nothing running", st)
+	}
+	next := func() *botcorev1.Assignment {
+		t.Helper()
+		return call(t, s.runtime.NextTurn, &botcorev1.NextTurnRequest{Lease: a.GetLease(), RuntimeVersion: "1", LastTurnId: last}).GetNext()
+	}
+	call(t, s.client.Cancel, &botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_TurnId{TurnId: submit()}})
+	if got := next(); got != nil {
+		t.Fatalf("got %v; want nothing, for the turn was cancelled", got)
+	}
+	lost := submit()
+	next() // the duplicate
+	if st := beat(); st.GetRunningTurnId() != lost || st.GetWaiting() {
+		t.Fatalf("the heartbeat says %v; want turn %s running", st, lost)
+	}
+	if got := next(); got.GetTurn().GetId() != lost || got.GetTurn().GetAttempt() != 1 {
+		t.Fatalf("got %v; want turn %s", got, lost)
+	}
+}
+
+// A runner that stops reading its stream leaves assignments behind that were
+// never written. They run elsewhere at once, though the runtime can't
+// replay and the leases last.
+func TestUnsentTurnsGoElsewhere(t *testing.T) {
+	s := newServer(t, command.Config{LeaseTTL: time.Hour}, command.AppOptions{})
+	const threads = 24
+	big := strings.Repeat("x", 1<<19) // together, more than the sockets hold
+	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "stuck", MaxTurns: threads,
+		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: &botcorev1.Capabilities{}}}})
+	req.Header().Set("Authorization", "Bearer "+token)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	small := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := new(net.Dialer).DialContext(ctx, network, addr)
+		if err == nil {
+			err = c.(*net.TCPConn).SetReadBuffer(1 << 14)
+		}
+		return c, err
+	}}
+	defer small.CloseIdleConnections()
+	stream, err := botcorev1connect.NewRuntimeServiceClient(&http.Client{Transport: small}, s.url,
+		connect.WithAcceptCompression("gzip", nil, nil)).Work(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var ids []string
+	for range threads {
+		id := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+			Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+		call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: id, Input: said(big)})
+		ids = append(ids, id)
+	}
+	for _, id := range ids { // all are started for the stuck runner
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if len(call(t, s.client.ListEvents, &botcorev1.ListEventsRequest{ThreadId: id}).GetEvents()) > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("thread %s was not started", id)
+			}
+		}
+	}
+	hangUp()
+	a := want(t, s.work(t, "r2", &botcorev1.Capabilities{}), (*botcorev1.WorkResponse).GetAssignment)
+	if a.GetTurn().GetAttempt() != 1 || a.GetLease().GetRunnerId() != "r2" {
+		t.Fatalf("got attempt %d of turn %s; want the first", a.GetTurn().GetAttempt(), a.GetTurn().GetId())
 	}
 }

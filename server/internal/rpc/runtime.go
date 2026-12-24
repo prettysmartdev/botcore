@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -52,7 +53,28 @@ func assignmentOut(a *command.Assignment) *botcorev1.Assignment {
 // conn is a runner's Work stream as the dispatcher sees it. Send only
 // queues: one goroutine writes to the stream.
 type conn struct {
-	out chan *botcorev1.WorkResponse
+	out    chan *botcorev1.WorkResponse
+	mu     sync.Mutex // so that nothing is queued after close
+	closed bool
+}
+
+// close makes Send fail from now on, and returns the assignments that were
+// queued and never written to the stream.
+func (c *conn) close() []*botcorev1.Assignment {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	var left []*botcorev1.Assignment
+	for {
+		select {
+		case msg := <-c.out:
+			if a := msg.GetAssignment(); a != nil {
+				left = append(left, a)
+			}
+		default:
+			return left
+		}
+	}
 }
 
 func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
@@ -71,6 +93,11 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 			Id: d.ID, ThreadId: d.Thread, Runtime: d.Runtime, Scope: d.Scope, Refs: refsOut(d.Refs)}}}
 	default:
 		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("the runner's stream has ended")
 	}
 	// Wakes and deletions come again by themselves, so they leave room for
 	// what doesn't. A runner that can't be sent a turn loses its stream.
@@ -97,6 +124,7 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := &conn{out: make(chan *botcorev1.WorkResponse, 64)}
+	defer func() { s.handBack(ctx, id, c.close()) }()
 	done := make(chan *command.Error, 1)
 	go func() { done <- s.cmds.Work(ctx, id, hello, c) }()
 
@@ -125,6 +153,19 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 			<-done
 			return err
 		}
+	}
+}
+
+// handBack returns turns that a runner was never told of, so that they run
+// elsewhere at once and count no attempt. An assignment whose write failed
+// is not one of them: the runner may have it. Its lease decides.
+func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, unsent []*botcorev1.Assignment) {
+	// The stream's own context has ended.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	for _, a := range unsent {
+		// If this fails, the lease runs out and the turn is a lost one.
+		_, _ = s.cmds.SaveRefs(ctx, id, leaseIn(a.GetLease()), nil, true, a.GetTurn().GetId())
 	}
 }
 
@@ -283,7 +324,7 @@ func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botc
 	out := &botcorev1.HeartbeatResponse{}
 	for _, st := range states {
 		out.Leases = append(out.Leases, &botcorev1.LeaseState{ThreadId: st.Thread, Lost: st.Lost, CancelledTurnId: st.CancelledTurn,
-			Waiting: st.Waiting})
+			Waiting: st.Waiting, RunningTurnId: st.RunningTurn})
 	}
 	return connect.NewResponse(out), nil
 }
