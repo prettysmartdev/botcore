@@ -568,6 +568,7 @@ export class Botcore implements Backend {
       if (!release) return;
       const turn = this.turn(unstarted);
       if (turn?.status === "running" && turn.steps.length === 0) {
+        this.#append(turn, "", "turn.requeued", "", { attempt: turn.attempts });
         turn.status = "queued";
         turn.attempts--;
       }

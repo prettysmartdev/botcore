@@ -138,8 +138,11 @@ type Turn struct {
 	CanSteer        bool
 	Epoch           int64 // the thread's epoch when the turn last started
 	CancelRequested bool
-	Result          json.RawMessage
-	Error           string
+	// Resume is set on a parked turn once something it may wait for has
+	// happened.
+	Resume bool
+	Result json.RawMessage
+	Error  string
 	// Refused is set for a submit in an app's own transaction whose thread was
 	// deleted before the input got to the queue. No row of turns has it. The
 	// status is TurnFailed then, and Error says why.
@@ -188,6 +191,7 @@ type Event struct {
 // The event types botcore writes itself.
 const (
 	EventTurnStarted    = "turn.started"  // {"attempt":n,"input":[Message]}
+	EventTurnRequeued   = "turn.requeued" // {"attempt":n}; that start is undone, and the turn waits for another
 	EventTurnSteered    = "turn.steered"  // {"key":k,"input":[Message]}
 	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
 	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}

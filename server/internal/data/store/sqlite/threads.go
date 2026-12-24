@@ -90,7 +90,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 			return err
 		}
 		first = true
-		return t.makeThreadReady(ctx, thread)
+		return t.resume(ctx, thread)
 	})
 	return first && err == nil, err
 }
@@ -290,7 +290,7 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 		return nil
 	}
 	if parent.canPark {
-		return t.makeThreadReady(ctx, parent.thread)
+		return t.resume(ctx, parent.thread)
 	}
 	if !unfinished || parent.orphaned {
 		return nil
@@ -365,8 +365,8 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
-		`SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
+		`SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
 			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
 		FROM threads WHERE id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {

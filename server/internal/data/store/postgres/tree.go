@@ -226,7 +226,7 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 		return reportChild(ctx, f.txn, p.thread, model.ChildResult{
 			ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
 	}
-	if err := f.makeThreadReady(ctx, p.thread); err != nil {
+	if err := f.resume(ctx, p.thread); err != nil {
 		return err
 	}
 	_, err = f.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)

@@ -100,6 +100,8 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TenantLimitIsExact", testTenantLimitExact},
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
+		{"Resume", testResume},
+		{"Settled", testSettled},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
 		{"FeedSelectors", testFeedSelectors},
@@ -740,7 +742,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -750,7 +752,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -969,7 +971,7 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

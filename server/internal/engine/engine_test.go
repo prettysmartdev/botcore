@@ -806,3 +806,23 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	second.idle()
 }
+
+// A queued turn that is cancelled ends at once, however long the turn before it
+// runs.
+func TestCancelBehindARunningTurnIsPrompt(t *testing.T) {
+	r := newRig(t, func(o *engine.Options) { o.SweepInterval = time.Hour })
+	rn := r.connect("w", "agent", "", 1)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	sent, err := r.st.Submit(r.ctx, thread, store.Submission{})
+	r.ok(err)
+	behind := sent.Turn.ID
+	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: behind}))
+	r.eventually("the end of the turn in the log", func() bool {
+		evs, _, err := r.st.Events(r.ctx, thread, 0, 100)
+		r.ok(err)
+		last := evs[len(evs)-1]
+		return last.TurnID == behind && last.Type == model.EventTurnEnded
+	})
+	rn.finish(a) // under its lease as before
+}

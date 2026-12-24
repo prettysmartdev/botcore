@@ -84,6 +84,7 @@ Description and Scope:
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
+  - A cancelled turn that waits in the queue ends soon after the cancel, also behind a turn that runs. botcore then writes its `turn.ended` under the lease of the thread's runner.
 - **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction that may store events. A plain sequence number would skip rows that commit late. SQLite uses the row id.
   - A transaction can get its id before it gets the thread's lock. So an event takes the id of its transaction or the position of the event before it in its thread, whichever is higher. Without that, a feed would show a thread's events out of order.
   - Only a fenced write stores events. Its transaction takes a shared advisory lock before it gets an id. A reader takes the next free id from a snapshot, then looks up who has the lock and their ids, and then reads the events below all of these in a new snapshot. The order matters: whoever had an id below the first one also had the lock by then, so it is either found or has ended. Such writes don't wait for each other.
@@ -142,7 +143,7 @@ Description and Scope:
 | `once` | Not repeated. Returns "outcome unknown". | Payments, emails |
 
 - **Input during a turn** is queued (the default), steers the running turn before its next model call, or interrupts it (planned).
-- **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
+- **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. A parked turn goes on when its question is answered, when a child of the thread ends or is deleted, or to end after a cancel. Other input waits behind it and doesn't start it. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
 - **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns. A steer submit from an app's transaction has an id of its own. A cancel with that id takes the input back as long as no step has taken it, and is refused as invalid after that. It never cancels the running turn.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
   - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. Input in the inbox counts too, for both limits. However many submits over the API run at once, they never take the tenant past the limit, if all instances have the same one.

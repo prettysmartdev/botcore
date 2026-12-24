@@ -101,33 +101,41 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. An
-// empty id is a new one. It locks the thread, as makeThreadReady does.
+// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
+// parked turn it only stores it, because its place comes when that one has ended.
+// An empty id is a new one. The caller has the thread locked.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
 	var n int64
 	var tenant string
-	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
+	var parked bool
+	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1,
+			ready_at = CASE WHEN p.parked THEN ready_at ELSE `+readyNow+` END
+		FROM (SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked') AS parked) p
+		WHERE id = $1 RETURNING next_turn - 1, tenant, p.parked`, thread).Scan(&n, &tenant, &parked); err != nil {
 		return model.Turn{}, err
 	}
 	turn, err := insertTurn(ctx, t, thread, tenant, id, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
-	t.wake(thread, tenant)
+	if !parked {
+		t.wake(thread, tenant)
+	}
 	return turn, nil
 }
 
-// makeThreadReady makes a thread ready and wakes it. It locks the thread,
-// so a caller that holds others must hold only deeper ones.
-func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+// resume makes a thread ready and wakes it, for a reason that concerns its
+// parked turn if it has one. It locks the thread, so a caller that holds others
+// must hold only deeper ones.
+func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
 	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
 		thread).Scan(&tenant); err != nil {
 		return err
 	}
 	t.wake(thread, tenant)
-	return nil
+	_, err := t.Exec(ctx, `UPDATE turns SET resume = true WHERE thread_id = $1 AND status = 'parked'`, thread)
+	return err
 }
 
 // inTx runs fn in one transaction and sends its wakes after the commit.
@@ -210,7 +218,9 @@ const openTurn = `status IN ('queued', 'running', 'parked')`
 
 // makeReady is the assignment that makes a thread ready now, unless it
 // already was.
-const makeReady = `ready_at = least(ready_at, clock_timestamp())`
+const makeReady = `ready_at = ` + readyNow
+
+const readyNow = `least(ready_at, clock_timestamp())`
 
 // claimable is true for a thread that has work and no live owner.
 const claimable = `ready_at <= clock_timestamp() AND (owner IS NULL OR lease_until < clock_timestamp())`
@@ -228,12 +238,12 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 }
 
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
 func scanTurn(row pgx.Row) (model.Turn, error) {
 	var t model.Turn
 	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, (*[]byte)(&t.Result), &t.Error)
 	return t, err
 }
 

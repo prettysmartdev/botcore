@@ -304,6 +304,16 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		return nil
 	}
+	if p.Settle && p.Owner != "" && !p.LeaseExpired {
+		// A queued turn was cancelled while the owner runs another one. That
+		// can take long, and nobody has to wait for it to hear of the cancel.
+		// Sweeps list the thread until this is done.
+		err := e.Turns.Settle(ctx, model.Lease{Thread: w.Thread, Epoch: p.Epoch, Owner: p.Owner})
+		if errors.Is(err, model.ErrLeaseLost) {
+			return nil
+		}
+		return err
+	}
 	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant) {
 		lease, err := e.claimFor(ctx, rn, w.Thread)
 		if err != nil {

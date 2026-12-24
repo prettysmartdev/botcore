@@ -208,6 +208,7 @@ func TestStopHandsBackATurnThatNeverBegan(t *testing.T) {
 	<-running
 	th.Stop()
 	wantDone(t, th.Wait(first))
+	th.WaitEvent(second, "turn.requeued") // so its first start isn't left open in the log
 	th.StartRunner(rt)
 	wantDone(t, th.Wait(second))
 }

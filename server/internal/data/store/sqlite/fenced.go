@@ -151,13 +151,18 @@ func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, cap
 }
 
 // UnstartTurn implements store.Fenced.
-func (f *fenced) UnstartTurn(ctx context.Context, turn string) error {
-	_, err := f.exec(ctx, `UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
+func (f *fenced) UnstartTurn(ctx context.Context, turn string) (int, error) {
+	var undone int
+	err := f.get(ctx, []any{&undone}, `UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
 			runtime_version = CASE WHEN attempts > 1 THEN runtime_version ELSE '' END,
 			started_at = CASE WHEN attempts > 1 THEN started_at END
 		WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3
-		  AND NOT EXISTS (SELECT 1 FROM steps WHERE turn_id = turns.id)`, ident(turn), f.thread.ID, f.thread.Epoch)
-	return err
+		  AND NOT EXISTS (SELECT 1 FROM steps WHERE turn_id = turns.id)
+		RETURNING attempts + 1`, ident(turn), f.thread.ID, f.thread.Epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return undone, err
 }
 
 // ParkTurn implements store.Fenced.
@@ -165,7 +170,7 @@ func (f *fenced) ParkTurn(ctx context.Context, turn string) error {
 	if err := f.check(ctx, turn); err != nil {
 		return err
 	}
-	n, err := f.exec(ctx, `UPDATE turns SET status = 'parked', attempts = 0
+	n, err := f.exec(ctx, `UPDATE turns SET status = 'parked', attempts = 0, resume = 0
 		WHERE id = $1 AND status = 'running'`, turn)
 	if err == nil && n == 0 {
 		return f.refused(ctx, turn, "parked")
@@ -359,6 +364,13 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		}
 	}
 	return nil
+}
+
+// Settled implements store.Fenced.
+func (f *fenced) Settled(ctx context.Context) error {
+	_, err := f.exec(ctx, `UPDATE threads SET settle = EXISTS (SELECT 1 FROM turns
+		WHERE thread_id = $1 AND `+openTurn+` AND cancel_requested) WHERE id = $1`, f.thread.ID)
+	return err
 }
 
 // Hold implements store.Fenced.

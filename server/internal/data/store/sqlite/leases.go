@@ -52,7 +52,7 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			ORDER BY place, ready_at, id LIMIT $2
 		), held AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
-			WHERE owner IN (SELECT value FROM json_each($4)) AND idle AND ready_at <= :now
+			WHERE owner IN (SELECT value FROM json_each($4)) AND (idle OR settle) AND ready_at <= :now
 			  AND lease_until >= :now
 			ORDER BY ready_at LIMIT $2
 		)

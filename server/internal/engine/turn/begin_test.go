@@ -247,14 +247,44 @@ func TestAskParks(t *testing.T) {
 func TestAskParksAgainWithoutAnswer(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
+	child := r.spawn(l, id, "c")
 	r.begin(l, id, "q", ask(`"?"`))
-	r.submit(l.Thread) // makes the thread ready
+	r.submit(l.Thread)
+	r.finish(child, model.TurnDone, `1`, "") // the turn may be waiting for this
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, id) // the parked turn comes before the queued one
 	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Parked: true})
 	r.free(l.Thread, false)
-	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnParked,
+	r.log(l.Thread, model.EventTurnStarted, model.EventChildSpawned, model.EventQuestion, model.EventTurnParked,
 		model.EventTurnStarted, model.EventTurnParked)
+}
+
+// What doesn't concern a parked turn leaves it alone, and nothing of it is in
+// the log.
+func TestParkedTurnSleepsOn(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "q", ask(`"?"`))
+	quiet := []string{model.EventTurnStarted, model.EventQuestion, model.EventTurnParked}
+	first, second := r.submit(l.Thread), r.submit(l.Thread)
+	r.free(l.Thread, false)
+	for _, rt := range []*turn.Runtime{full, nil} { // with a runner, and as the engine alone
+		r.cancel(first)
+		r.settle(r.claim(l.Thread, "r2"), rt)
+		r.free(l.Thread, false)
+		quiet = append(quiet, model.EventTurnEnded)
+		r.log(l.Thread, quiet...)
+		first = second
+	}
+
+	// An answer that comes together with a cancel isn't lost.
+	first = r.submit(l.Thread)
+	r.cancel(first)
+	r.answer(l.Thread, id, "q", `1`)
+	r.settle(r.claim(l.Thread, "engine"), nil)
+	r.free(l.Thread, true)
+	r.run(r.claim(l.Thread, "r2"), full, id)
+	r.log(l.Thread, append(quiet, model.EventTurnEnded, model.EventTurnStarted)...)
 }
 
 func TestAskWaitsWhenTheRuntimeCannotPark(t *testing.T) {

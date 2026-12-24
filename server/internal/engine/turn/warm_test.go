@@ -78,7 +78,7 @@ func TestNextLeavesStartedTurnsAlone(t *testing.T) {
 	r.equal(r.run(l, full, id).Attempt, 2)
 
 	r.begin(l, id, "q", ask(`"?"`)) // parked
-	r.submit(l.Thread)
+	r.answer(l.Thread, id, "q", `1`)
 	l = r.claim(l.Thread, "r5")
 	none(l, "", full)
 	none(l, id, full)
@@ -251,7 +251,9 @@ func TestReleaseAnUnstartedTurn(t *testing.T) {
 	now := r.claim(l.Thread, "r2")
 	a := r.run(now, other, id)
 	r.equal([]any{a.Attempt, a.Refs["snap"].Value}, []any{1, "s1"})
-	r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted)
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnRequeued, model.EventTurnStarted)
+	r.equal(evs[1].TurnID, id)
+	r.sameJSON(evs[1].Data, `{"attempt":1}`)
 	next, err := r.turns.End(r.ctx, now, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	r.equal(next.Turn.ID, later)
@@ -261,6 +263,7 @@ func TestReleaseAnUnstartedTurn(t *testing.T) {
 	r.begin(l, id, "k", effect(model.EffectPure))
 	handBack(l, id)
 	r.equal(r.turnState(id).Status, model.TurnRunning)
+	r.log(l.Thread, model.EventTurnStarted)
 	if a := r.advance(r.claim(l.Thread, "r2"), bare); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
@@ -327,6 +330,28 @@ func TestBotRefs(t *testing.T) {
 	r.is(err, model.ErrNotFound)
 }
 
+// A cancelled turn that waits behind a running one ends without it.
+func TestCancelBehindARunningTurn(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	behind := r.submit(l.Thread)
+	r.cancel(behind)
+	r.ok(r.turns.Settle(r.ctx, l))
+	r.equal(r.turnState(behind), cancelled)
+	r.equal(r.state(l.Thread), threadState{Owned: true, Ready: true})
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded)
+	r.equal(evs[1].TurnID, behind)
+	r.begin(l, id, "k", effect(model.EffectPure)) // the runner goes on
+	r.commit(l, id, "k", `1`)
+
+	// The turn that runs is its runner's to end.
+	r.cancel(id)
+	r.ok(r.turns.Settle(r.ctx, l))
+	r.equal(r.turnState(id).Status, model.TurnRunning)
+	r.equal(r.state(l.Thread).Settle, true)
+	r.is(r.turns.Settle(r.ctx, model.Lease{Thread: l.Thread, Owner: l.Owner, Epoch: l.Epoch - 1}), model.ErrLeaseLost)
+}
+
 func TestAskFailsAtTheHoldLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
@@ -364,9 +389,10 @@ func TestAskFailsAtTheHoldLimit(t *testing.T) {
 func TestParkedAskHasNoLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
+	child := r.spawn(l, id, "c")
 	r.begin(l, id, "q", ask(`"?"`))
 	r.db.Exec(r, `UPDATE steps SET created_at = $1`, r.db.Time(time.Now().Add(-30*24*time.Hour)))
-	r.submit(l.Thread)
+	r.finish(child, model.TurnDone, `1`, "") // wakes it
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, id)
 	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Parked: true})

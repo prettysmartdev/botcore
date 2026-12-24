@@ -57,6 +57,9 @@ type Turn interface {
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
+  - A turn can have more than one, with the same input: one for each attempt, and one for each time it goes on after it was parked.
+  - `turn.requeued` undoes the `turn.started` before it: the runner gave the turn back before it began.
+  - A turn that was cancelled before it started has only `turn.ended`. That can come between the events of the turn that runs.
 - A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
 - The TypeScript SDK, and the Rust one (planned), offer the same contract in their own style.
 

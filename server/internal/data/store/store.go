@@ -40,6 +40,7 @@
 //
 // A thread is claimable when ready_at <= now and it has no owner or its
 // lease has run out. ready_at is null when the thread has nothing to do.
+// Input that is queued behind a parked turn leaves it as it is.
 // It stays set while a turn runs, so a thread whose runner died becomes
 // claimable when the lease runs out.
 //
@@ -262,8 +263,9 @@ type Store interface {
 	// owned by a runner whose lease ran out. They are listed whatever
 	// their runtime and don't count against perTenant.
 	//
-	// Threads held idle under a live lease by one of the runners, and with
-	// work. They are not claimable: the owner has to be told.
+	// Threads held under a live lease by one of the runners, either idle and
+	// with work, or marked for settling. They are not claimable: the owner has
+	// to be told, or what was cancelled behind its turn has to end.
 	//
 	// It never waits for another transaction. A thread that one is claiming
 	// may be listed or skipped: the list is a hint, and the claim decides.
@@ -332,8 +334,10 @@ type Fenced interface {
 	// If that was its only one, the turn is as if it had never started, and
 	// any runtime version can have it. For every other turn it changes
 	// nothing.
-	UnstartTurn(ctx context.Context, turn string) error
-	// ParkTurn sets a running turn parked and its attempts to zero.
+	// It returns the number of the attempt it has undone, or 0.
+	UnstartTurn(ctx context.Context, turn string) (int, error)
+	// ParkTurn sets a running turn parked and its attempts to zero. It clears
+	// the turn's Resume, which an answer, the end or delete of a child sets.
 	ParkTurn(ctx context.Context, turn string) error
 	// EndTurn stores the turn's final status, result and error.
 	EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error
@@ -398,6 +402,10 @@ type Fenced interface {
 	// the spawn gave the child, and not if the child was cancelled along
 	// with its parent's turn or tree. On a root it does nothing.
 	NotifyParent(ctx context.Context, turn string) error
+
+	// Settled clears the thread's mark for settling, unless a turn that has not ended is still
+	// cancel-requested.
+	Settled(ctx context.Context) error
 
 	// Hold keeps the lease with nothing to run: the thread is idle, has no
 	// work until something makes it ready, and is not marked for settling.
@@ -493,6 +501,8 @@ type Place struct {
 type Peeked struct {
 	Tenant  string
 	Runtime string
+	// Epoch is the thread's.
+	Epoch int64
 	// The version the head turn started on, if it has started.
 	RuntimeVersion string
 	// The thread is marked for settling: a cancel is waiting.

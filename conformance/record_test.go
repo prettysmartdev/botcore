@@ -87,8 +87,8 @@ const (
 	whole mode = iota
 	// outcome: what a kill, or the order in which threads happen to run, may
 	// change is left out. That is
-	//   - turn.started and turn.parked, which come once per attempt or park, and
-	//     step.retried and step.unknown, which tell of the kill itself;
+	//   - turn.started, turn.requeued and turn.parked, which come once per
+	//     attempt or park, and step.retried and step.unknown, which tell of the kill itself;
 	//   - step.text, which a repeated step sends again;
 	//   - the number of attempts of a step;
 	//   - the log position of a ref, which follows from the events.
@@ -104,7 +104,7 @@ func (m mode) of(r record) record {
 		th := &out.Threads[i]
 		th.Events = slices.DeleteFunc(slices.Clone(th.Events), func(e eventRow) bool {
 			switch e.Type {
-			case "turn.started", "turn.parked", "step.retried", "step.unknown", "step.text":
+			case "turn.started", "turn.requeued", "turn.parked", "step.retried", "step.unknown", "step.text":
 				return true
 			}
 			return false

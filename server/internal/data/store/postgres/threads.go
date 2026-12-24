@@ -98,7 +98,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			return err
 		}
 		first = true
-		return t.makeThreadReady(ctx, thread)
+		return t.resume(ctx, thread)
 	})
 	return first && err == nil, err
 }
@@ -324,7 +324,7 @@ func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 		return nil
 	}
 	if parent.canPark {
-		return t.makeThreadReady(ctx, parent.thread)
+		return t.resume(ctx, parent.thread)
 	}
 	if !unfinished || parent.orphaned {
 		return nil
@@ -457,11 +457,11 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
 			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
 			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
 		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
+		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

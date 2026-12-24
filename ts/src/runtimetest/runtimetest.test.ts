@@ -143,6 +143,24 @@ for (const stopping of [true, false]) {
   });
 }
 
+test("a turn that a stopping runner never began", async () => {
+  let running!: () => void;
+  const begun = new Promise<void>((resolve) => (running = resolve));
+  const rt = custom("agent", {}, async (turn) => {
+    if (turn.input[0]!.text === "next") return;
+    running();
+    await stopped(turn.signal);
+  });
+  const th = await start(rt);
+  const [first, second] = [th.submit("go"), th.submit("next")];
+  await begun;
+  await th.stop();
+  wantDone(await th.wait(first));
+  await th.waitEvent(second, "turn.requeued"); // so its first start isn't left open in the log
+  th.startRunner(rt);
+  wantDone(await th.wait(second));
+});
+
 const asker = (capabilities: Capabilities) =>
   custom("agent", capabilities, async (turn) => turn.setResult(await turn.ask("ok?", { text: "Deploy?" })));
 

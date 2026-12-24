@@ -217,12 +217,21 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. An
-// empty id is a new one.
+// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
+// parked turn it only stores it, because its place comes when that one has ended.
+// An empty id is a new one.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
 	var n int64
 	var tenant string
-	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
+	var parked bool
+	if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
+		return model.Turn{}, err
+	}
+	ready := makeReady
+	if parked {
+		ready = `ready_at = ready_at`
+	}
+	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
 		return model.Turn{}, err
 	}
@@ -230,18 +239,22 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 	if err != nil {
 		return model.Turn{}, err
 	}
-	t.wake(thread, tenant)
+	if !parked {
+		t.wake(thread, tenant)
+	}
 	return turn, nil
 }
 
-// makeThreadReady makes a thread ready and wakes it.
-func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+// resume makes a thread ready and wakes it, for a reason that concerns its
+// parked turn if it has one.
+func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
 	if err := t.get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
 		return err
 	}
 	t.wake(thread, tenant)
-	return nil
+	_, err := t.exec(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
+	return err
 }
 
 // inTx runs fn in one transaction and sends its wakes after the commit.
@@ -390,14 +403,14 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 }
 
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
 	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error},
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error},
 		func() { out = append(out, t) }, query, args...)
 	return out, err
 }

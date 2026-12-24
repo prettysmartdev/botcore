@@ -289,8 +289,8 @@ func (th *Thread) Wait(turn core.TurnID) End {
 }
 
 // WaitEvent waits until the turn has an event of a type in the log, and returns
-// the first. Botcore's own types include "turn.started", "turn.parked",
-// "question" and "step.text".
+// the first. Botcore's own types include "turn.started", "turn.requeued",
+// "turn.parked", "question" and "step.text".
 func (th *Thread) WaitEvent(turn core.TurnID, typ string) core.Event {
 	th.t.Helper()
 	var found core.Event

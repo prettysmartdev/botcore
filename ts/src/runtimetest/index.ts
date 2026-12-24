@@ -202,7 +202,7 @@ export class TestThread {
 
   /**
    * Waits until the turn has an event of a type in the log, and returns the first. botcore's own
-   * types include "turn.started", "turn.parked", "question" and "step.text".
+   * types include "turn.started", "turn.requeued", "turn.parked", "question" and "step.text".
    */
   waitEvent(turn: string, type: string): Promise<Event> {
     return this.#await(`event ${type} of ${turn}`, () => this.#b.events.find((e) => e.turn === turn && e.type === type));

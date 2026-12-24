@@ -830,6 +830,7 @@ func (b *botcore) SaveRefs(l wire.Lease, s wire.Save) error {
 		b.saveRefs(s.Refs)
 		if s.Release {
 			if t := b.turn(s.Unstarted); t != nil && t.status == isRunning && len(t.steps) == 0 {
+				b.write(t, "", "turn.requeued", map[string]any{"attempt": t.attempts})
 				t.status = queued
 				t.attempts--
 			}

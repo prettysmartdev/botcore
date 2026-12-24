@@ -68,7 +68,7 @@ func testHold(t *suite) {
 		t.equal(n, want)
 	}
 	count(1) // an idle thread uses a slot
-	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Idle: true})
+	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Idle: true})
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
 	t.equal(len(t.held("w1")), 0)
 
@@ -112,7 +112,7 @@ func testHold(t *suite) {
 	// Release ends the hold.
 	t.release(l, false)
 	count(0)
-	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1"})
+	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1", Epoch: 1})
 	t.notClaimable(l.Thread)
 }
 
@@ -561,9 +561,13 @@ func testStepAge(t *suite) {
 }
 
 func testUnstartTurn(t *suite) {
-	unstart := func(l model.Lease, turn string) {
+	unstart := func(l model.Lease, turn string, want int) {
 		t.Helper()
-		t.fenced(l, func(f store.Fenced) { t.ok(f.UnstartTurn(t.ctx, turn)) })
+		t.fenced(l, func(f store.Fenced) {
+			undone, err := f.UnstartTurn(t.ctx, turn)
+			t.ok(err)
+			t.equal(undone, want)
+		})
 	}
 	started := func(l model.Lease) (id string) {
 		t.Helper()
@@ -577,11 +581,11 @@ func testUnstartTurn(t *suite) {
 
 	// The only attempt leaves no trace.
 	l, turn := t.running("acme", "w1")
-	unstart(l, turn)
+	unstart(l, turn, 1)
 	got := t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion, got.Epoch}, []any{model.TurnQueued, 0, "", int64(0)})
 	t.equal(started(l), "")
-	unstart(l, turn) // it is queued, so this changes nothing
+	unstart(l, turn, 0) // it is queued, so this changes nothing
 	t.equal(t.turn(l, turn), got)
 
 	// A second one leaves the first, which some version ran.
@@ -589,10 +593,10 @@ func testUnstartTurn(t *suite) {
 	version := t.turn(l, turn).RuntimeVersion
 	t.release(l, true)
 	l = t.claim(l.Thread, "w2", long)
-	unstart(l, turn) // it was started under another lease
+	unstart(l, turn, 0) // it was started under another lease
 	t.equal(t.turn(l, turn).Status, model.TurnRunning)
 	t.start(l, turn)
-	unstart(l, turn)
+	unstart(l, turn, 2)
 	got = t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 1, version})
 	t.equal(started(l), turn)
@@ -600,14 +604,14 @@ func testUnstartTurn(t *suite) {
 	// A journal row, a turn of another thread, and ids of nothing.
 	t.start(l, turn)
 	other, _ := t.running("acme", "w1")
-	unstart(other, turn)
-	unstart(l, "")
-	unstart(l, "nonsense")
-	unstart(l, "00000000-0000-0000-0000-000000000000")
+	unstart(other, turn, 0)
+	unstart(l, "", 0)
+	unstart(l, "nonsense", 0)
+	unstart(l, "00000000-0000-0000-0000-000000000000", 0)
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "k", Kind: model.KindStep, State: model.StepBegun}))
 	})
-	unstart(l, turn)
+	unstart(l, turn, 0)
 	got = t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts}, []any{model.TurnRunning, 2})
 }
@@ -694,4 +698,80 @@ func testCancelSteer(t *suite) {
 	})
 	t.is(cancel(b), model.ErrInvalid)
 	t.ok(cancel(a)) // now its own turn
+}
+
+// A parked turn has a reason to go on once its answer is there or a child has
+// ended or is gone. Input behind it and the cancel of that are none.
+func testResume(t *suite) {
+	l, turn := t.running("acme", "w1")
+	first, second := t.spawn(l, turn, "a"), t.spawn(l, turn, "b")
+	park := func() {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			t.ok(f.ParkTurn(t.ctx, turn))
+			t.ok(f.Release(t.ctx, false))
+		})
+	}
+	// why claims the thread, which must be ready, and starts the turn if it has
+	// a reason.
+	why := func(want bool) {
+		t.Helper()
+		l = t.claim(l.Thread, "w1", long)
+		head := t.head(l)
+		t.equal([]any{head.ID, head.Resume}, []any{turn, want})
+		if want {
+			t.start(l, turn)
+		}
+	}
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}))
+	})
+	park()
+
+	behind := t.submit(l.Thread)
+	t.notClaimable(l.Thread)
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: behind})
+	t.ok(err)
+	why(false)
+	t.release(l, false)
+
+	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+	t.ok(err)
+	why(true)
+	park()
+	t.notClaimable(l.Thread) // the answer was that reason once
+
+	t.endChild(first.ID, model.TurnDone, "", "")
+	why(true)
+	park()
+	t.ok(t.s.Delete(t.ctx, second.ID, false))
+	why(true)
+}
+
+// The mark for settling stays while the turn that runs is cancel-requested.
+func testSettled(t *suite) {
+	l, turn := t.running("acme", "w1")
+	queued := t.submit(l.Thread)
+	cancel := func(id string) {
+		t.Helper()
+		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		t.ok(err)
+	}
+	settled := func(still bool) {
+		t.Helper()
+		p := t.peek(l.Thread)
+		t.equal([]any{p.Settle, p.Epoch, p.Owner}, []any{true, l.Epoch, l.Owner})
+		t.equal(len(t.held("w1")), 1)
+		t.fenced(l, func(f store.Fenced) {
+			t.ok(f.EndTurn(t.ctx, queued, model.TurnCancelled, nil, ""))
+			t.ok(f.Settled(t.ctx))
+		})
+		t.equal([]any{t.peek(l.Thread).Settle, len(t.held("w1")) == 1}, []any{still, still})
+	}
+	cancel(queued)
+	settled(false)
+	queued = t.submit(l.Thread)
+	cancel(queued)
+	cancel(turn)
+	settled(true)
 }

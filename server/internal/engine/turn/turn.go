@@ -105,10 +105,12 @@ func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assig
 // advance also returns the turn that a runner was lost on, if that was the
 // reason to go on with it or to fail it.
 func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (_ *Assignment, lost *model.Turn, _ error) {
-	if err := t.endCancelled(ctx, f); err != nil {
-		return nil, nil, err
-	}
 	for {
+		// Each time around, because the end of a turn can queue steer input
+		// that was cancelled.
+		if err := t.endCancelled(ctx, f); err != nil {
+			return nil, nil, err
+		}
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -120,6 +122,10 @@ func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *
 		switch {
 		case head.CancelRequested:
 			err = t.end(ctx, f, *head, model.TurnCancelled, nil, "cancelled")
+		case head.Status == model.TurnParked && !head.Resume:
+			// The thread was ready for another reason, which is settled now.
+			// What the turn waits for makes it ready again.
+			return nil, lost, f.Release(ctx, false)
 		case lostRunner && head.Attempts >= t.o.MaxAttempts:
 			lost = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
@@ -167,9 +173,21 @@ func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, h
 	return &Assignment{Lease: l, Thread: th, Refs: refs, Turn: head, Attempt: attempt, TTL: t.o.LeaseTTL}, nil
 }
 
+// Settle ends the queued turns of a thread that were cancelled while its
+// runner works on another one. botcore writes that under the runner's lease, as
+// it does with everything the runner sends.
+func (t *Turns) Settle(ctx context.Context, l model.Lease) error {
+	return t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		if err := t.endCancelled(ctx, f); err != nil {
+			return err
+		}
+		return f.Settled(ctx)
+	})
+}
+
 // endCancelled ends the queued turns that were cancelled, wherever they
-// are in the queue. A cancelled turn behind a parked one must not wait
-// for it.
+// are in the queue. A cancelled turn behind a parked or a running one must
+// not wait for it.
 func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 	turns, err := f.CancelledTurns(ctx)
 	if err != nil {
@@ -185,7 +203,8 @@ func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 
 // end stores a turn's end, its event, new turns for the steer input nobody
 // took, the cancel of the children it spawned and the news for its parent.
-// It needs a transaction that locked the children first.
+// It needs a transaction that locked the children first, except for a queued
+// turn, which has none.
 func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status model.TurnStatus, result json.RawMessage, errMsg string) error {
 	if err := f.EndTurn(ctx, turn.ID, status, result, errMsg); err != nil {
 		return err
@@ -205,7 +224,7 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 	}
 	// A turn that can't park can't wait for its children, so its regular
 	// end is no reason to stop them. They report with a new turn.
-	if status != model.TurnDone || turn.CanPark {
+	if turn.Status != model.TurnQueued && (status != model.TurnDone || turn.CanPark) {
 		if err := f.CancelChildren(ctx, turn.ID); err != nil {
 			return err
 		}
@@ -699,7 +718,8 @@ func checkJobs(jobs []model.OutboxJob) error {
 // in the same transaction. The thread stays ready if it has a turn to run,
 // and one that is still running is then a turn that lost its runner.
 // unstarted names a turn that the runner was given and never began. If that
-// turn has no step, it is queued again and its attempt doesn't count.
+// turn has no step, it is queued again, its attempt doesn't count, and the log
+// says that the start was undone.
 func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, error) {
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
@@ -707,8 +727,14 @@ func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]str
 		if err := f.SaveRefs(ctx, refs); err != nil || !release {
 			return err
 		}
-		if err := f.UnstartTurn(ctx, unstarted); err != nil {
+		undone, err := f.UnstartTurn(ctx, unstarted)
+		if err != nil {
 			return err
+		}
+		if undone > 0 {
+			if last, err = f.Append(ctx, unstarted, "", event(model.EventTurnRequeued, map[string]any{"attempt": undone})); err != nil {
+				return err
+			}
 		}
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
