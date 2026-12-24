@@ -1,0 +1,350 @@
+package postgres_test
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	mrand "math/rand/v2"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
+)
+
+// open begins a transaction, runs the statement in it and gives it a
+// transaction id. It is rolled back when the test ends.
+func open(t *testing.T, pool *pgxpool.Pool, sql string) (tx pgx.Tx, id int64) {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(t.Context(), sql); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	if err := tx.QueryRow(t.Context(), `SELECT pg_current_xact_id()::text::bigint`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return tx, id
+}
+
+// all checks that every stored event can be read right now.
+func (m *movedLog) all(want int) store.Page {
+	m.Helper()
+	p, err := m.db.Store.Tail(m.Context(), model.Position{}, 1000)
+	if err != nil {
+		m.Fatal(err)
+	}
+	if len(p.Events) != want || p.Waiting {
+		m.Fatalf("%d events, waiting %v; want %d and none that wait", len(p.Events), p.Waiting, want)
+	}
+	return p
+}
+
+// Whatever else is open in the cluster, readers get what is stored at once.
+func TestForeignTransactionsHoldNothingUp(t *testing.T) {
+	m := newMovedLog(t)
+	ctx, pool := t.Context(), m.db.Pool()
+
+	// In another database.
+	name := "feed_" + strings.ToLower(rand.Text())
+	if _, err := pool.Exec(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP DATABASE `+name+` WITH (FORCE)`) })
+	cfg := pool.Config()
+	cfg.ConnConfig.Database, cfg.MaxConns = name, 1
+	other, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.Close)
+	open(t, other, `CREATE TABLE public.t (i int)`)
+
+	// In this one: of another program, also with advisory locks of its own, and
+	// one of an app that submits.
+	open(t, pool, `CREATE TABLE app (i int); INSERT INTO app VALUES (1)`)
+	open(t, pool, `SELECT pg_advisory_xact_lock(1, 'events'::regclass::oid::int), pg_advisory_xact_lock(1651471459)`)
+	th, err := m.db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submitted, finish, done := make(chan error), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- m.db.InTx(ctx, func(tx driver.Tx) error {
+			_, err := m.db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxTenant: 10})
+			submitted <- err
+			<-finish
+			return err
+		})
+	}()
+	if err := <-submitted; err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(finish)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	m.add(0, "c")
+	m.add(1, "d")
+	m.all(4)
+	// Nor does one of botcore's that has stored nothing and has no id yet.
+	idle, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = idle.Rollback(ctx) }()
+	if _, err := idle.Exec(ctx, lockFeed); err != nil {
+		t.Fatal(err)
+	}
+	m.add(0, "e")
+	m.all(5)
+}
+
+const lockFeed = `SELECT pg_advisory_xact_lock_shared(1651471459, 'events'::regclass::oid::int)`
+
+// A transaction has its id a moment before pg_locks shows it. Here that moment
+// lasts: the reader's pg_locks is a view without the one row.
+func TestWriterWhoseIDDoesNotShowYet(t *testing.T) {
+	m := newMovedLog(t)
+	pool := m.db.Pool()
+	writer, id := open(t, pool, lockFeed)
+	m.db.Exec(t, fmt.Sprintf(`CREATE VIEW pg_locks AS SELECT * FROM pg_catalog.pg_locks
+		WHERE transactionid IS NULL OR transactionid::text <> '%d'`, id&(1<<32-1)))
+	cfg := pool.Config()
+	path := cfg.ConnConfig.RuntimeParams["search_path"]
+	cfg.ConnConfig.RuntimeParams["search_path"] = path + ", pg_catalog"
+	blind, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(blind.Close)
+	st := postgres.New(blind)
+	t.Cleanup(st.Close)
+
+	m.add(0, "later")
+	p, err := st.Tail(t.Context(), model.Position{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.End.N != id || len(p.Events) != 2 || !p.Waiting {
+		t.Errorf("%d events up to %d, waiting %v; want 2 up to %d, and one that waits", len(p.Events), p.End.N, p.Waiting, id)
+	}
+	if err := writer.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = st.Tail(t.Context(), model.Position{}, 10); err != nil || len(p.Events) != 3 {
+		t.Errorf("%d events when the writer has ended, %v; want 3", len(p.Events), err)
+	}
+}
+
+// Events are refused from whoever doesn't have the feed's lock, or took it
+// after getting an id, as an instance of an older version would.
+func TestEventsNeedTheLock(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	insert := fmt.Sprintf(`INSERT INTO events (thread_id, seq, pos, tenant, type) VALUES ('%s', 9, 1, 'acme', 'x')`, m.threads[0].Thread)
+	if _, err := m.db.Pool().Exec(ctx, insert); err == nil || !strings.Contains(err.Error(), "57P03") {
+		t.Errorf("without the lock: %v; want it refused", err)
+	}
+	tx, err := m.db.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	begin := postgres.BeginFeed[strings.Index(postgres.BeginFeed, "SELECT"):]
+	for _, sql := range []string{`SELECT pg_current_xact_id()`, begin} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, insert); err == nil || !strings.Contains(err.Error(), "57P03") {
+		t.Errorf("with the lock after the id: %v; want it refused", err)
+	}
+	m.add(0, "c") // and the store has it
+}
+
+// Writers that take their time or give up, others that keep transactions open,
+// and readers that start again from their last cursor: nobody gets an event
+// twice or never.
+func TestManyWritersAndRestartedReaders(t *testing.T) {
+	m := newMovedLog(t)
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	const writers = 10
+	for len(m.threads) < writers {
+		th, err := m.db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+			t.Fatal(err)
+		}
+		l, err := m.db.Store.Claim(ctx, th.ID, "w", time.Hour)
+		if err != nil || l == nil {
+			t.Fatal(l, err)
+		}
+		m.threads = append(m.threads, *l)
+	}
+	cfg := m.db.Pool().Config()
+	cfg.MaxConns = writers + 3
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+
+	var stored atomic.Int64
+	stored.Store(2)
+	var writing, reading sync.WaitGroup
+	var written atomic.Bool
+	pause := func(most time.Duration) { time.Sleep(mrand.N(most)) }
+	giveUp := errors.New("give up")
+	end := time.Now().Add(3 * time.Second)
+	for i := range writers {
+		writing.Go(func() {
+			for time.Now().Before(end) && ctx.Err() == nil {
+				n := 1 + mrand.IntN(3)
+				rollback := mrand.IntN(4) == 0
+				err := st.FencedTree(ctx, m.threads[i], func(f store.Fenced) error {
+					for range n {
+						if _, err := f.Append(ctx, "", "", model.NewEvent{Type: "x"}); err != nil {
+							return err
+						}
+						pause(3 * time.Millisecond)
+					}
+					if mrand.IntN(20) == 0 {
+						pause(200 * time.Millisecond)
+					}
+					if rollback {
+						return giveUp
+					}
+					return nil
+				})
+				switch {
+				case rollback && errors.Is(err, giveUp):
+				case err != nil:
+					t.Error(err)
+					return
+				default:
+					stored.Add(int64(n))
+				}
+			}
+		})
+	}
+	// Ids that belong to nobody, some of them for long.
+	writing.Go(func() {
+		for time.Now().Before(end) && ctx.Err() == nil {
+			_ = pgx.BeginFunc(ctx, m.db.Pool(), func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `SELECT pg_current_xact_id()`)
+				pause(20 * time.Millisecond)
+				return err
+			})
+		}
+	})
+	for r := range 3 {
+		reading.Go(func() {
+			var at model.Position
+			seen := map[string]int64{}
+			var n int64
+			for finished := false; ctx.Err() == nil; {
+				last := written.Load() // before the read, so that it gets everything
+				reader := postgres.New(m.db.Pool())
+				for range 1 + mrand.IntN(40) {
+					var p store.Page
+					var err error
+					if r == 0 {
+						p, err = reader.Feed(ctx, model.Selector{Under: model.Scope{"acme"}}, at, 1+mrand.IntN(20))
+					} else {
+						p, err = reader.Tail(ctx, at, 1+mrand.IntN(20))
+					}
+					if err != nil {
+						t.Error(err)
+						break
+					}
+					for _, e := range p.Events {
+						if e.Seq != seen[e.ThreadID]+1 {
+							t.Errorf("thread %s: event %d comes after %d", e.ThreadID, e.Seq, seen[e.ThreadID])
+							stop()
+							break
+						}
+						seen[e.ThreadID] = e.Seq
+						n++
+					}
+					if at.Before(p.To) {
+						at = p.To
+					}
+					if finished = last && !p.More && !p.Waiting; finished {
+						break
+					}
+				}
+				reader.Close()
+				if finished {
+					break
+				}
+			}
+			if n != stored.Load() {
+				t.Errorf("a reader got %d events; %d are stored", n, stored.Load())
+			}
+		})
+	}
+	writing.Wait()
+	written.Store(true)
+	reading.Wait()
+	t.Logf("%d events", stored.Load())
+}
+
+// Instances that see a restore at the same time raise the generation once.
+func TestOneRaiseForARestore(t *testing.T) {
+	m := newMovedLog(t)
+	old := m.all(2)
+	m.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	var wg sync.WaitGroup
+	var raises atomic.Int64
+	generations := make([]int64, 6)
+	for i := range generations {
+		wg.Go(func() {
+			st := postgres.New(m.db.Pool())
+			defer st.Close()
+			p, err := st.Tail(t.Context(), model.Position{}, 10)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if p.Raised != "" {
+				raises.Add(1)
+			}
+			if len(p.Events) != 2 {
+				t.Errorf("%d events; want 2", len(p.Events))
+			}
+			generations[i] = p.Generation
+		})
+	}
+	wg.Wait()
+	for _, g := range generations {
+		if g <= old.Generation || g != generations[0] {
+			t.Fatalf("generations %d after %d; want one that is higher", generations, old.Generation)
+		}
+	}
+	if raises.Load() != 1 {
+		t.Errorf("raised %d times; want once", raises.Load())
+	}
+	m.add(0, "c")
+	m.all(3)
+}

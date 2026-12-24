@@ -15,6 +15,8 @@ import (
 
 // fenced is one transaction that has the thread's row locked under a
 // matching epoch and owner. Everything it changes is safe until the commit.
+// Only its Append stores events, and only Store.fenced makes one, in a
+// transaction that has the feed's lock.
 type fenced struct {
 	*txn
 	thread model.Thread
@@ -47,7 +49,7 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
-	return s.inTx(ctx, func(t *txn) error {
+	return s.inFeedTx(ctx, func(t *txn) error {
 		var children []string
 		if tree {
 			rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
@@ -304,8 +306,8 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 	// statement, so they have no gaps and nobody else can take them. The place
 	// in the feed is this transaction's id, and never before that of the event
 	// before: this transaction may have got its id while it waited for the
-	// thread. A reader who sees that a later transaction has ended sees this
-	// one's events too, so the higher place is as safe.
+	// thread. Readers stop at this transaction's id until it has ended, so the
+	// higher place is as safe.
 	var last int64
 	err := f.QueryRow(ctx, `
 		WITH t AS (

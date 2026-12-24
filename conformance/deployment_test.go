@@ -192,15 +192,14 @@ func startProcess(t *testing.T, cmd *exec.Cmd, log string) (*process, error) {
 	return p, nil
 }
 
-// held says that something outside of the suite kept botcore from sending stored
-// events, if its log does. A stream waits for older transactions of the whole
-// Postgres cluster, and so for those of other databases and other programs.
+// held says that a transaction kept botcore from sending stored events, if its log
+// does. A stream waits for older transactions of botcore's that store events.
 func (d *deployment) held() string {
 	b, _ := os.ReadFile(filepath.Join(d.dir, "botcore.log"))
 	lines := strings.Split(string(b), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.Contains(lines[i], "holds up stored events") {
-			return "\nThe cause may be a transaction of another program on this Postgres cluster. botcore's log has:\n" + lines[i]
+			return "\nThe cause may be a transaction of botcore's that hangs. Its log has:\n" + lines[i]
 		}
 	}
 	return ""

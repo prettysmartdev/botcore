@@ -17,7 +17,7 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 5
+const Version = 6
 
 // VersionError says that a database is not at Version. Found is 0 if
 // botcore's tables are not there.

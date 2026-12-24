@@ -125,6 +125,8 @@ type Feed struct {
 	deletes int64
 	gone    map[string]time.Time
 	serial  uint64
+
+	unsure sync.Once
 }
 
 // item is an event, read once for all readers.
@@ -257,11 +259,12 @@ func (f *Feed) follow(ctx context.Context) {
 			next = min(wait, f.o.Poll)
 			now := time.Now()
 			if stalled.IsZero() || at != p.End {
-				stalled, at = now, p.End
+				// What held it up has ended, and now it is another one.
+				stalled, at, wait, next = now, p.End, readGap, readGap
 			} else if now.Sub(stalled) > stalledAfter && now.Sub(warned) > time.Minute {
 				warned = now
 				f.log.Warn("feed: a transaction that has been open for a while holds up stored events for all live readers; "+
-					"pg_stat_activity shows it as the one with the oldest backend_xid", "for", now.Sub(stalled).Round(time.Second))
+					"it stores events itself, and pg_locks shows it as a holder of an advisory lock whose classid is 1651471459", "for", now.Sub(stalled).Round(time.Second))
 			}
 		default:
 			failures, wait, stalled = 0, 0, time.Time{}
@@ -278,6 +281,24 @@ func (f *Feed) follow(ctx context.Context) {
 		}
 		timer.Reset(max(next, 0))
 	}
+}
+
+// noted logs what a page says to the operator.
+func (f *Feed) noted(p store.Page, err error) (store.Page, error) {
+	if err != nil {
+		return p, err
+	}
+	if p.Raised != "" {
+		f.log.Warn("feed: the database was restored or its server had to recover, so the store generation was raised "+
+			"and live readers load their threads again", "generation", p.Generation, "history", p.Raised)
+	}
+	if p.Unsure {
+		f.unsure.Do(func() {
+			f.log.Warn("feed: this Postgres doesn't tell its timeline, so botcore may not notice a restore or a promoted standby; " +
+				"run \"botcore generation raise\" after one")
+		})
+	}
+	return p, nil
 }
 
 func pause(ctx context.Context, d time.Duration) {
@@ -420,7 +441,7 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
 	began := time.Now()
-	p, err := f.st.Tail(ctx, after, f.o.Page)
+	p, err := f.noted(f.st.Tail(ctx, after, f.o.Page))
 	if err != nil {
 		f.mu.Lock()
 		f.failing = true
@@ -468,7 +489,7 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 
 // reload starts over in a new generation, and so do all readers.
 func (f *Feed) reload(ctx context.Context) error {
-	p, err := f.st.Tail(ctx, model.Position{}, 0)
+	p, err := f.noted(f.st.Tail(ctx, model.Position{}, 0))
 	if err != nil {
 		return err
 	}
