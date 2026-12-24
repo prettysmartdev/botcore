@@ -399,6 +399,10 @@ func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err 
 		}
 		return err
 	})
+	if !ifOther && isLockTimeout(err) {
+		err = &model.FixError{Err: fmt.Errorf("another transaction has botcore's events locked, so nothing was changed: %w", err),
+			Fix: "run it again, and if that doesn't help, look for what holds the lock on the table events, such as an index build"}
+	}
 	return generation, err
 }
 

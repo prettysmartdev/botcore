@@ -223,6 +223,10 @@ func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
 	}
 	defer db.Close()
 	generation, err := db.Store.RaiseGeneration(ctx)
+	var fix *model.FixError
+	if errors.As(err, &fix) {
+		return fmt.Errorf("%w; %s", err, fix.Fix)
+	}
 	if err != nil {
 		return err
 	}

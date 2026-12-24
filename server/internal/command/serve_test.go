@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -21,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
 // Migrate and Serve do the same on both databases. Package database tests
@@ -317,5 +320,32 @@ func TestRunnersAreLogged(t *testing.T) {
 	log = out.await(t, "a runner has left")
 	if !strings.Contains(log, `why="the token was revoked"`) || strings.Contains(log, token) {
 		t.Errorf("the log is\n%s", log)
+	}
+}
+
+// A raise that can't get the lock says that it did nothing and what to do.
+func TestRaiseThatCannotLock(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `LOCK TABLE events IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{DatabaseURL: db.URL, DBLockTimeout: time.Second}
+	err = RaiseGeneration(t.Context(), cfg, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "run it again") {
+		t.Errorf("%v; want it to say that nothing was changed and to run it again", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := RaiseGeneration(t.Context(), cfg, io.Discard); err != nil {
+		t.Errorf("once the lock is free: %v", err)
 	}
 }
