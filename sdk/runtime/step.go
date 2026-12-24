@@ -27,7 +27,8 @@ type Step struct {
 	stopped  bool
 	events   []wire.NewEvent
 	refs     map[string]string
-	err      error // the first event that couldn't be encoded
+	jobs     []wire.Job
+	err      error // the first event or job that couldn't be encoded
 	text     []byte
 	stopText context.CancelFunc
 	textDone chan struct{}
@@ -77,6 +78,35 @@ func (s *Step) SetRef(key, value string) {
 		s.refs = make(map[string]string)
 	}
 	s.refs[key] = value
+}
+
+// Send adds a job for the app's own workers, on a queue that botcore has a
+// bridge for. It is stored together with the step's result, or not at all, and
+// sent after that until the queue accepts it. It can arrive twice, with the
+// same id. kind is for queues whose workers go by it, and may be empty. If data
+// can't be encoded as JSON, the step fails.
+func (s *Step) Send(queue, kind string, data any) {
+	j, err := newJob(queue, kind, data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	if err != nil {
+		if s.err == nil {
+			s.err = err
+		}
+		return
+	}
+	s.jobs = append(s.jobs, j)
+}
+
+func newJob(queue, kind string, data any) (wire.Job, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return wire.Job{}, fmt.Errorf("encoding a job for queue %q: %w", queue, err)
+	}
+	return wire.Job{Queue: queue, Kind: kind, Data: raw}, nil
 }
 
 // Text adds to the text the step produces. It returns at once; the text is sent
@@ -163,8 +193,8 @@ func (s *Step) takeText(all bool) string {
 	return piece
 }
 
-// encode turns the step's result into JSON, and reports an event that couldn't
-// be.
+// encode turns the step's result into JSON, and reports an event or job
+// that couldn't be.
 func (s *Step) encode(v any) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

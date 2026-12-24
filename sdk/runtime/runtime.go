@@ -183,6 +183,10 @@ type Turn interface {
 	// SetResult sets what a parent's Join receives from this turn. It is
 	// encoded as JSON and stored when the turn ends well.
 	SetResult(v any)
+	// Send adds a job for the app's own workers, like Step.Send, that is stored
+	// when the turn ends well. A turn that fails, is cancelled or is ended by
+	// botcore sends none. If data can't be encoded as JSON, the turn fails.
+	Send(queue, kind string, data any)
 }
 
 // Question is what Ask asks. Clients see it as a JSON object with the fields

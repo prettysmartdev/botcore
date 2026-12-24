@@ -375,6 +375,21 @@ type Commit struct {
 	Result Result
 	Events []NewEvent
 	Refs   map[string]string
+	Outbox []Job
+}
+
+// Job is a job for a queue of the app's own. Data is JSON.
+type Job struct {
+	Queue, Kind string
+	Data        json.RawMessage
+}
+
+func outbox(jobs []Job) []*botcorev1.OutboxJob {
+	var out []*botcorev1.OutboxJob
+	for _, j := range jobs {
+		out = append(out, &botcorev1.OutboxJob{Queue: j.Queue, Kind: j.Kind, Data: j.Data})
+	}
+	return out
 }
 
 // NewEvent is an event to append with a step. Data is JSON.
@@ -383,10 +398,10 @@ type NewEvent struct {
 	Data     json.RawMessage
 }
 
-// CommitStep stores a step's result, events and refs together.
+// CommitStep stores a step's result, events, refs and jobs together.
 func (h *Held) CommitStep(ctx context.Context, c Commit) error {
 	req := &botcorev1.CommitStepRequest{
-		Lease: h.lease.proto(), TurnId: string(c.Turn), Key: c.Key, Refs: c.Refs,
+		Lease: h.lease.proto(), TurnId: string(c.Turn), Key: c.Key, Refs: c.Refs, Outbox: outbox(c.Outbox),
 	}
 	if c.Result.Failed {
 		req.Result = &botcorev1.StepResult{Result: &botcorev1.StepResult_Error{
@@ -440,6 +455,7 @@ type End struct {
 	Status Status
 	Result json.RawMessage
 	Error  string
+	Outbox []Job
 }
 
 // EndTurn ends a turn. It returns the thread's next turn, which runs under the
@@ -447,7 +463,7 @@ type End struct {
 func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
 	res, err := repeat(ctx, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
-		Result: e.Result, Error: valid(e.Error),
+		Result: e.Result, Error: valid(e.Error), Outbox: outbox(e.Outbox),
 	})
 	if err != nil {
 		return nil, err

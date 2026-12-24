@@ -204,9 +204,17 @@ func toOutcome(o wire.Outcome) *botcorev1.BeginStepResponse {
 	return res
 }
 
+func jobs(in []*botcorev1.OutboxJob) []wire.Job {
+	var out []wire.Job
+	for _, j := range in {
+		out = append(out, wire.Job{Queue: j.GetQueue(), Kind: j.GetKind(), Data: j.GetData()})
+	}
+	return out
+}
+
 func (s runtimeService) CommitStep(_ context.Context, req *connect.Request[botcorev1.CommitStepRequest]) (*connect.Response[botcorev1.CommitStepResponse], error) {
 	m := req.Msg
-	c := wire.Commit{Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Refs: m.GetRefs()}
+	c := wire.Commit{Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Refs: m.GetRefs(), Outbox: jobs(m.GetOutbox())}
 	if e, ok := m.GetResult().GetResult().(*botcorev1.StepResult_Error); ok {
 		c.Result = wire.Result{Failed: true, Error: e.Error.GetMessage()}
 	} else {
@@ -226,7 +234,7 @@ func (s runtimeService) StreamText(_ context.Context, req *connect.Request[botco
 
 func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev1.EndTurnRequest]) (*connect.Response[botcorev1.EndTurnResponse], error) {
 	m := req.Msg
-	e := wire.End{Turn: core.TurnID(m.GetTurnId()), Result: m.GetResult(), Error: m.GetError()}
+	e := wire.End{Turn: core.TurnID(m.GetTurnId()), Result: m.GetResult(), Error: m.GetError(), Outbox: jobs(m.GetOutbox())}
 	switch m.GetStatus() {
 	case botcorev1.TurnStatus_TURN_STATUS_DONE:
 		e.Status = wire.TurnDone
