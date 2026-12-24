@@ -18,6 +18,8 @@ import (
 type Config struct {
 	DatabaseURL string
 	Listen      string
+	// TLSCert and TLSKey are files. Both are set, or neither.
+	TLSCert, TLSKey string
 	// Token is an admin token besides those in the database. Empty means none.
 	Token         string
 	LeaseTTL      time.Duration
@@ -76,6 +78,12 @@ func Settings() []Setting {
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
+		{Name: "tls-cert", Env: "BOTCORE_TLS_CERT",
+			Help: "file with the certificate to serve TLS with, and those that signed it, in PEM; needs tls-key",
+			set:  func(c *Config, v string) error { c.TLSCert = v; return nil }},
+		{Name: "tls-key", Env: "BOTCORE_TLS_KEY",
+			Help: "file with the certificate's private key, in PEM",
+			set:  func(c *Config, v string) error { c.TLSKey = v; return nil }},
 		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true, EmptyIsNone: true,
 			Help: "an admin token besides those of \"botcore token\"",
 			set:  func(c *Config, v string) error { c.Token = v; return nil }},
@@ -173,10 +181,21 @@ func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
 // that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	c, rest, err := resolve(args, getenv)
+	if err == nil {
+		err = c.check()
+	}
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		err = Invalid(err)
 	}
 	return c, rest, err
+}
+
+// check is for what one setting alone can't tell.
+func (c Config) check() error {
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return errors.New("TLS needs both BOTCORE_TLS_CERT and BOTCORE_TLS_KEY, and only one of them is set")
+	}
+	return nil
 }
 
 func resolve(args []string, getenv func(string) string) (Config, []string, error) {

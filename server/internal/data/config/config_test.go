@@ -41,14 +41,16 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
 		"BOTCORE_ASK_HOLD_LIMIT", "8m", "BOTCORE_DELETION_REDELIVERY", "9s", "BOTCORE_OUTBOX_REDELIVERY", "10s",
-		"BOTCORE_BUS", "poll", "BOTCORE_POLL_INTERVAL", "11s"))
+		"BOTCORE_BUS", "poll", "BOTCORE_POLL_INTERVAL", "11s",
+		"BOTCORE_TLS_CERT", "c.pem", "BOTCORE_TLS_KEY", "k.pem"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret", LeaseTTL: 2 * time.Minute,
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
-		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second}
+		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second,
+		TLSCert: "c.pem", TLSKey: "k.pem"}
 	if got != want {
 		t.Fatalf("got %+v; want %+v", got, want)
 	}
@@ -105,6 +107,8 @@ func TestBadValuesNameTheirSource(t *testing.T) {
 		{[]string{"--lease-ttl=1ms"}, env("BOTCORE_LEASE_TTL", "1m"), []string{"--lease-ttl", "at least 1s"}},
 		{[]string{"--tree-depth=-1"}, env(), []string{"--tree-depth", "at least 1"}},
 		{[]string{"--nope"}, env(), []string{"nope"}},
+		{nil, env("BOTCORE_TLS_CERT", "c.pem"), []string{"BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY"}},
+		{[]string{"--tls-key=k.pem"}, env(), []string{"BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY"}},
 	} {
 		_, _, err := config.Resolve(tc.args, tc.env)
 		if err == nil {

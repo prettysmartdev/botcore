@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -210,6 +211,23 @@ func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
 
 // Serve runs an instance until ctx ends.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
+	// HTTP/1.1 and HTTP/2 on one port: with TLS if there is a certificate, else
+	// without, for a proxy in front that ends it.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	serve := (*http.Server).Serve
+	var secure *tls.Config
+	if cfg.TLSCert != "" {
+		pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			return config.Invalid(fmt.Errorf("can't use the certificate %s with the key %s: %w", cfg.TLSCert, cfg.TLSKey, err))
+		}
+		secure = &tls.Config{Certificates: []tls.Certificate{pair}}
+		protocols.SetHTTP2(true)
+		serve = func(s *http.Server, ln net.Listener) error { return s.ServeTLS(ln, "", "") }
+	} else {
+		protocols.SetUnencryptedHTTP2(true)
+	}
 	app, err := OpenApp(ctx, cfg, AppOptions{Logger: log})
 	if err != nil {
 		return err
@@ -219,22 +237,17 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 	if err != nil {
 		return fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
 	}
-	// HTTP/1.1 and HTTP/2 without TLS on one port. TLS ends at a proxy in
-	// front, or is added here later.
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	protocols.SetUnencryptedHTTP2(true)
-	srv := &http.Server{Handler: fe(app.Commands, app.Access), Protocols: protocols,
+	srv := &http.Server{Handler: fe(app.Commands, app.Access), Protocols: protocols, TLSConfig: secure,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Notice a runner whose host vanished without closing its stream.
 		HTTP2:       &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
 		BaseContext: func(net.Listener) context.Context { return ctx }}
-	log.Info("botcore is serving", "listen", ln.Addr().String())
+	log.Info("botcore is serving", "listen", ln.Addr().String(), "tls", secure != nil)
 
 	errs := make(chan error, 2)
 	go func() { errs <- app.Run(ctx) }()
 	go func() {
-		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		if err := serve(srv, ln); !errors.Is(err, http.ErrServerClosed) {
 			errs <- err
 			return
 		}

@@ -41,8 +41,8 @@ type Options struct {
 	// Getenv gives the settings of "botcore serve" by the names of their
 	// environment variables, such as BOTCORE_LEASE_TTL. Pass os.Getenv, or a
 	// function over values of your own. Without it, or where it returns "",
-	// the defaults apply. BOTCORE_LISTEN isn't used, and BOTCORE_TOKEN only as
-	// Handler says. CheckEnviron finds names that are spelt wrong.
+	// the defaults apply. BOTCORE_LISTEN and BOTCORE_TLS_ aren't used, and
+	// BOTCORE_TOKEN only as Handler says. CheckEnviron finds names that are spelt wrong.
 	Getenv func(string) string
 	// Queue carries the wakes instead of the built-in queue. botcore looks for
 	// ready threads on its own besides, so a driver may lose a wake.

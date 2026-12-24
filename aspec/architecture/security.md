@@ -3,7 +3,7 @@
 ## API Security
 
 Transport:
-- TLS for every connection to botcore, ended at botcore or at a proxy in front of it. Embedded mode is in memory and opens no port.
+- TLS for every connection to botcore, ended at botcore (`BOTCORE_TLS_CERT` and `BOTCORE_TLS_KEY`) or at a proxy in front of it. Without the two, botcore serves plain HTTP, by default on 127.0.0.1 only. Embedded mode is in memory and opens no port.
 - An embedded botcore trusts a call that arrives over an in-memory connection (`net.Pipe`), because it comes from the program that holds the database. It asks the connection and not a header or the caller's address. A program that puts the same handler on a port gets the rules of `botcore serve`: every call from there needs a token, from the database or `BOTCORE_TOKEN`. Such a program must not carry requests from outside to the handler over an in-memory connection.
 - Runners dial out, so they need no inbound port.
 
