@@ -436,7 +436,7 @@ func TestLiveLatency(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	e := newEnv(t, envOptions{leaseTTL: 30 * time.Second, poolConns: 16})
+	e := newEnv(t, envOptions{leaseTTL: 30 * time.Second})
 	var enough atomic.Bool
 	rt := scripted{name: "writer", run: func(ctx context.Context, _ runtime.Thread, tn runtime.Turn) error {
 		// Steps of about 5 seconds, like the calls of a model, that write a few
