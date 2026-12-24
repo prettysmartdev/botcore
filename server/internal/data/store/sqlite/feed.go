@@ -33,8 +33,9 @@ func feedPage(from, covered string) string {
 var (
 	tailPage = feedPage(`SELECT row_id AS r FROM events WHERE row_id > $1 ORDER BY row_id LIMIT $2`, `1`)
 
+	// $4 and $5 are a model.Scope's PathRange.
 	scopePage = feedPage(`SELECT row_id AS r FROM events WHERE tenant = $3 AND row_id > $1 ORDER BY row_id LIMIT $2`,
-		`substr(t.scope, 1, length($4)) = $4`)
+		`t.scope >= $4 AND t.scope < $5`)
 
 	// CROSS JOIN makes SQLite go from the threads to their events.
 	threadsPage = feedPage(`SELECT e.row_id AS r FROM threads t CROSS JOIN events e ON e.thread_id = t.id
@@ -88,7 +89,8 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		pages = append(pages, p)
 	}
 	for _, scope := range scopes {
-		p, err := s.page(ctx, scopePage, after, limit, model.ParseScope(scope).Tenant(), scope)
+		from, to := scope.PathRange()
+		p, err := s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
 		if err != nil {
 			return store.Page{}, err
 		}

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -59,9 +58,10 @@ type Fed struct {
 	Root  string
 }
 
-// SplitSelector turns a selector into the ids it names and the stored forms of
-// its scopes, without a scope that another one covers.
-func SplitSelector(sel model.Selector) (threads, trees, scopes []string) {
+// SplitSelector turns a selector into the ids it names and its scopes, without a
+// scope that another one contains.
+func SplitSelector(sel model.Selector) (threads, trees []string, scopes []model.Scope) {
+	var all []model.Scope
 	for _, p := range sel.Parts() {
 		switch {
 		case p.Thread != "":
@@ -69,18 +69,17 @@ func SplitSelector(sel model.Selector) (threads, trees, scopes []string) {
 		case p.Tree != "":
 			trees = append(trees, p.Tree)
 		case len(p.Under) > 0:
-			scopes = append(scopes, p.Under.Path())
+			all = append(all, p.Under)
 		}
 	}
-	slices.Sort(scopes)
-	var out []string
-	for _, s := range scopes {
-		// Sorted, so the one that covers it is the last that was kept.
-		if len(out) == 0 || !strings.HasPrefix(s, out[len(out)-1]) {
-			out = append(out, s)
+	slices.SortFunc(all, func(a, b model.Scope) int { return slices.Compare(a, b) })
+	for _, s := range all {
+		// Sorted, so the one that contains it is the last that was kept.
+		if n := len(scopes); n == 0 || !scopes[n-1].Contains(s) {
+			scopes = append(scopes, s)
 		}
 	}
-	return threads, trees, out
+	return threads, trees, scopes
 }
 
 // MergePages makes one page of pages that were read from the same position

@@ -59,7 +59,8 @@ var (
 
 	// The limit is on the tenant's events, so a scope with few of them in a
 	// tenant with many costs no more per page than any other.
-	scopePage = feedPage(`SELECT ` + eventCols(`starts_with(t.scope, $5::text)`) + ` FROM (
+	// $5 and $6 are a model.Scope's PathRange, compared byte by byte.
+	scopePage = feedPage(`SELECT ` + eventCols(`t.scope ~>=~ $5::text AND t.scope ~<~ $6::text`) + ` FROM (
 			SELECT * FROM events e WHERE e.tenant = $4::text AND ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
@@ -147,7 +148,8 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		pages = append(pages, p)
 	}
 	for _, scope := range scopes {
-		p, err := s.page(ctx, scopePage, after, limit, model.ParseScope(scope).Tenant(), scope)
+		from, to := scope.PathRange()
+		p, err := s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
 		if err != nil {
 			return store.Page{}, err
 		}

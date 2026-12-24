@@ -186,24 +186,41 @@ func testSubmitWithin(t *suite) {
 }
 
 // The database compares paths as the pure rule does, for tiers that mean
-// something in a pattern or sort in an odd place.
+// something in a pattern or sort in an odd place. So a feed has exactly the
+// threads that a grant for the same scope allows.
 func testPathRange(t *suite) {
-	tiers := []string{"acme", "acm", "acme0", "acme%", "acme_", "%", "_", "a b", "ü", "Acme", "acme.", "acme-x", "~", "z"}
+	tiers := []string{"acme", "acm", "acme0", "eng", "engineering", "eng%", "en_", "acme%", "acme_", "%", "_", "a b", "ü", "Acme", "acme.", "acme-x", "~", "z"}
 	var all []model.Scope
 	for _, a := range tiers {
 		all = append(all, model.Scope{a}, model.Scope{"acme", a}, model.Scope{a, "eng"})
 	}
 	ids := map[string]model.Scope{}
 	for _, s := range all {
-		ids[t.threadIn(s...)] = s
+		id := t.threadIn(s...)
+		ids[id] = s
+		t.write(id, "e")
 	}
 	for _, outer := range all {
 		from, to := outer.PathRange()
+		covered := 0
 		for id, s := range ids {
 			var in bool
 			t.db.Row(t, []any{&in}, t.pathRange(), id, from, to)
-			if want := outer.Contains(s); in != want {
+			want := outer.Contains(s)
+			if in != want {
 				t.Fatalf("the range of %q has %q: %v; want %v", outer, s, in, want)
+			}
+			if want {
+				covered++
+			}
+		}
+		events, _ := t.follow(t.feed(model.Selector{Under: outer}, 1000), model.Position{}, covered)
+		if len(events) != covered {
+			t.Fatalf("the feed of %q has %d threads; want %d", outer, len(events), covered)
+		}
+		for _, e := range events {
+			if !outer.Contains(ids[e.ThreadID]) {
+				t.Fatalf("the feed of %q has an event of %q", outer, ids[e.ThreadID])
 			}
 		}
 	}
