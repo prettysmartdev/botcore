@@ -97,7 +97,7 @@ A note has `what`, `thread` and what the SDK gave the runtime:
 | `close` | An instance is closed | |
 | `deleted` | The runtime is told to clean up a deleted thread | `scope`, `refs` |
 
-If `open`, `run`, `pause` or `deleted` can't be noted, that method of the runtime fails with the message.
+If `open`, `run`, `pause` or `deleted` can't be noted, that method of the runtime fails with the message. The answer to a note can take seconds, as a slow clean-up does. The method lasts as long.
 
 ### The scripted runtime
 

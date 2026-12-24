@@ -457,6 +457,36 @@ func testSpawnBot(t *suite) {
 	})
 }
 
+// Only who has a deletion now can confirm it.
+func testDeletionTakes(t *suite) {
+	t.ok(t.s.Delete(t.ctx, t.thread("acme"), false))
+	t.ok(t.s.Delete(t.ctx, t.thread("acme"), false))
+	take := func(redelivery time.Duration) []model.Deletion {
+		t.Helper()
+		d, err := t.s.TakeDeletions(t.ctx, offers("r1"), redelivery, 10)
+		t.ok(err)
+		t.equal(len(d), 2)
+		return d
+	}
+	left := func() (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM deletions`)
+		return n
+	}
+	first := take(short)
+	time.Sleep(10 * short)
+	second := take(long)
+	by := &model.Serves{Runtimes: []string{"r1"}, Tenants: []string{"acme"}}
+	for _, stale := range []string{first[0].Take, second[1].Take, "", "nonsense", "\x00"} {
+		t.ok(t.s.DeletionDone(t.ctx, second[0].ID, stale, by))
+		t.ok(t.s.DeletionDone(t.ctx, second[0].ID, stale, nil))
+		t.equal(left(), 2)
+	}
+	for range 2 { // a repeat is no error
+		t.ok(t.s.DeletionDone(t.ctx, second[0].ID, second[0].Take, by))
+		t.equal(left(), 1)
+	}
+}
+
 func testDeletions(t *suite) {
 	take := func(redelivery time.Duration, limit int, runtimes ...string) []model.Deletion {
 		t.Helper()
@@ -490,20 +520,23 @@ func testDeletions(t *suite) {
 	// on its way in the next call.
 	got := take(time.Second, 10, "r1", "r3")
 	t.equal(len(got), 1)
-	t.equal(got[0], model.Deletion{ID: got[0].ID, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
+	t.equal(got[0], model.Deletion{ID: got[0].ID, Take: got[0].Take, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
 		Refs: map[string]model.Ref{"model": {Value: "mine", Seq: 1}, "skills": {Value: "s"}}})
 	t.equal(len(take(long, 10, "r1")), 0) // on its way
 
 	// Nobody confirmed it.
 	time.Sleep(1100 * time.Millisecond)
-	t.equal(take(short, 10, "r1"), got)
-	for range 2 { // a repeat is no error
-		t.ok(t.s.DeletionDone(t.ctx, got[0].ID, nil))
+	again := take(long, 10, "r1")
+	t.equal(len(again), 1)
+	if again[0].Take == "" || again[0].Take == got[0].Take {
+		t.Errorf("taken as %q and again as %q; want two names", got[0].Take, again[0].Take)
 	}
+	got[0].Take = again[0].Take
+	t.equal(again, got)
 	time.Sleep(10 * short)
-	left := take(short, 10, "r1", "r2")
+	left := take(long, 10, "r1", "r2")
 	t.equal([]any{len(left), left[0].Thread, len(left[0].Refs)}, []any{1, child.ID, 0})
-	t.ok(t.s.DeletionDone(t.ctx, left[0].ID, nil))
+	t.ok(t.s.DeletionDone(t.ctx, left[0].ID, left[0].Take, nil))
 
 	// Several instances share the work, oldest first.
 	var want []string

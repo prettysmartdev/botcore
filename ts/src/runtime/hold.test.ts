@@ -464,14 +464,16 @@ test("a failed endTurn gives the thread up", async () => {
 
 test("a thread was deleted", async (t) => {
   const refs = { box: { value: "b1", seq: 5 } };
-  const notice = (id: bigint, thread: string, runtime = "agent") => ({ deleted: { id, thread, runtime, scope: ["acme"], refs } });
+  const notice = (id: bigint, thread: string, runtime = "agent", take = "a") => ({
+    deleted: { id, take, thread, runtime, scope: ["acme"], refs },
+  });
   await t.test("confirmed", async () => {
     let got: Thread | undefined;
     const box = new Box({ deleted: (thread) => void (got = thread) });
     const { s } = await start(box);
     s.send(notice(7n, "th"));
     await until("the confirmation", () => s.confirmed.length === 1);
-    assert.deepEqual(s.confirmed, [7n]);
+    assert.deepEqual(s.confirmed, ["7/a"]);
     assert.deepEqual(got, { id: "th", scope: ["acme"], refs, lastSeq: 0, epoch: 0 });
   });
   await t.test("held", async () => {
@@ -498,12 +500,13 @@ test("a thread was deleted", async (t) => {
     const box = new Box({ deleted: () => finish.passed() });
     const { s } = await start(box);
     s.send(notice(7n, "th"));
-    s.send(notice(7n, "th"));
+    s.send(notice(7n, "th", "agent", "b"));
     s.send(notice(8n, "other")); // so the repeat has been read by now
     await until("both notices", () => box.calls.includes("deleted other"));
     finish.open();
     await until("both confirmations", () => s.confirmed.length === 2);
     assert.equal(box.calls.length, 2);
+    assert.deepEqual(s.confirmed.toSorted(), ["7/b", "8/a"]); // the last notice of each
   });
   await t.test("without a deleted method, and without such a runtime", async () => {
     const { s, stop } = await start(custom("agent", {}, () => {}));
@@ -511,6 +514,6 @@ test("a thread was deleted", async (t) => {
     s.send(notice(7n, "th"));
     await until("the confirmation", () => s.confirmed.length > 0);
     await stop();
-    assert.deepEqual(s.confirmed, [7n]);
+    assert.deepEqual(s.confirmed, ["7/a"]);
   });
 });

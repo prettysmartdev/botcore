@@ -71,18 +71,18 @@ func (m *memory) TakeOutbox(_ context.Context, queues []string, redelivery time.
 	return out, nil
 }
 
-func (m *memory) OutboxDone(_ context.Context, id string) error {
+func (m *memory) OutboxDone(_ context.Context, done model.OutboxEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.jobs = slices.DeleteFunc(m.jobs, func(e *entry) bool { return e.ID == id })
+	m.jobs = slices.DeleteFunc(m.jobs, func(e *entry) bool { return e.ID == done.ID && e.Attempts == done.Attempts })
 	return nil
 }
 
-func (m *memory) OutboxRetry(_ context.Context, id string, wait time.Duration) error {
+func (m *memory) OutboxRetry(_ context.Context, again model.OutboxEntry, wait time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.jobs {
-		if e.ID == id {
+		if e.ID == again.ID && e.Attempts == again.Attempts {
 			e.due = time.Now().Add(wait)
 		}
 	}
@@ -260,11 +260,11 @@ func (c *cancelling) TakeOutbox(ctx context.Context, queues []string, redelivery
 	return out, c.hit(ctx, "take")
 }
 
-func (c *cancelling) OutboxRetry(ctx context.Context, id string, wait time.Duration) error {
+func (c *cancelling) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
 	if err := c.hit(ctx, "retry"); err != nil {
 		return err
 	}
-	return c.memory.OutboxRetry(ctx, id, wait)
+	return c.memory.OutboxRetry(ctx, e, wait)
 }
 
 // Whenever the instance is told to stop, a job it doesn't send is not left

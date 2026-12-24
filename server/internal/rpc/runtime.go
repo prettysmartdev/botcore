@@ -89,7 +89,7 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 	case w.Deleted != nil:
 		d := w.Deleted
 		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Deleted{Deleted: &botcorev1.DeletedNotice{
-			Id: d.ID, ThreadId: d.Thread, Runtime: d.Runtime, Scope: d.Scope, Refs: refsOut(d.Refs)}}}
+			Id: d.ID, Take: d.Take, ThreadId: d.Thread, Runtime: d.Runtime, Scope: d.Scope, Refs: refsOut(d.Refs)}}}
 	default:
 		return nil
 	}
@@ -287,7 +287,7 @@ func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botco
 
 func (s *runtimeServer) DeletionDone(ctx context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {
 	id := caller(ctx)
-	if cerr := s.cmds.DeletionDone(ctx, id, req.Msg.GetRunnerId(), req.Msg.GetId()); cerr != nil {
+	if cerr := s.cmds.DeletionDone(ctx, id, req.Msg.GetRunnerId(), req.Msg.GetId(), req.Msg.GetTake()); cerr != nil {
 		return nil, toConnect(cerr)
 	}
 	return connect.NewResponse(&botcorev1.DeletionDoneResponse{}), nil

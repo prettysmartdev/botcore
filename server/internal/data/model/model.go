@@ -235,6 +235,7 @@ type Bot struct {
 // cleaned up.
 type Deletion struct {
 	ID      int64
+	Take    string // names the last time that it was handed out
 	Thread  string
 	Runtime string
 	Scope   Scope

@@ -28,8 +28,8 @@ import (
 // Store is what the outbox needs of the store.
 type Store interface {
 	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
-	OutboxDone(ctx context.Context, id string) error
-	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
+	OutboxDone(ctx context.Context, e model.OutboxEntry) error
+	OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error
 	OutboxReturn(ctx context.Context, e model.OutboxEntry) error
 }
 
@@ -178,14 +178,14 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 			continue
 		}
 		if ctx.Err() != nil {
-			_ = b.retry(ctx, e.ID, 0)
+			_ = b.retry(ctx, e, 0)
 			continue
 		}
 		wait := b.wait(e.Attempts)
 		b.o.Logger.Warn("outbox: a job was not accepted and is sent again", "bridge", t.Name, "queue", e.Queue, "job", e.ID,
 			"attempt", e.Attempts, "again_in", wait, "err", err)
 		// If this fails, the job is due again after the redelivery time.
-		_ = b.retry(ctx, e.ID, wait)
+		_ = b.retry(ctx, e, wait)
 	}
 	return len(jobs), nil
 }
@@ -206,10 +206,10 @@ func (b *Outbox) take(ctx context.Context, queue string) ([]model.OutboxEntry, e
 	return b.st.TakeOutbox(ctx, []string{queue}, b.o.Redelivery, batch)
 }
 
-func (b *Outbox) retry(ctx context.Context, id string, wait time.Duration) error {
+func (b *Outbox) retry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
 	ctx, cancel := settling(ctx)
 	defer cancel()
-	return b.st.OutboxRetry(ctx, id, wait)
+	return b.st.OutboxRetry(ctx, e, wait)
 }
 
 func (b *Outbox) send(ctx context.Context, limit time.Duration, t Target, e model.OutboxEntry) error {
@@ -221,7 +221,7 @@ func (b *Outbox) send(ctx context.Context, limit time.Duration, t Target, e mode
 	}
 	ctx, cancel = settling(ctx)
 	defer cancel()
-	if err := b.st.OutboxDone(ctx, e.ID); err != nil {
+	if err := b.st.OutboxDone(ctx, e); err != nil {
 		return errors.Join(errors.New("the job was accepted, and that could not be stored"), err)
 	}
 	return nil

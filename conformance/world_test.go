@@ -37,6 +37,7 @@ type world struct {
 	runners []*runner
 	gates   map[string]chan struct{}
 	refused map[string]string // by Note.What: the answer to such a note
+	held    map[string]string // by Note.What: the gate that the answer waits for
 	notes   []note
 	rans    []ran
 	calls   []toolCall
@@ -78,7 +79,7 @@ func (d *deployment) world(t *testing.T) *world {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	w := &world{
 		t: t, d: d, ctx: ctx, api: newAPI(d.url, protocolVersion), suffix: fmt.Sprintf(".w%d", d.worlds.Add(1)), dir: t.TempDir(),
-		gates: map[string]chan struct{}{}, refused: map[string]string{},
+		gates: map[string]chan struct{}{}, refused: map[string]string{}, held: map[string]string{},
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -152,6 +153,14 @@ func (w *world) refuse(what, message string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.refused[what] = message
+}
+
+// hold makes the calls of the runtime that a note reports last until the gate is
+// open.
+func (w *world) hold(what, gate string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held[what] = gate
 }
 
 func (w *world) complain(format string, args ...any) {

@@ -210,7 +210,7 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 		d := want(t, work, (*botcorev1.WorkResponse).GetDeleted)
 		got[d.GetThreadId()] = d
 		for range 2 { // a repeat is fine
-			call(t, s.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: "r1", Id: d.GetId()})
+			call(t, s.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: "r1", Id: d.GetId(), Take: d.GetTake()})
 		}
 	}
 	d := got[thread]

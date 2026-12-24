@@ -110,8 +110,10 @@ func fromAssignment(a *botcorev1.Assignment) *Assignment {
 
 // Deletion says that a thread was deleted.
 type Deletion struct {
-	// ID names the notice in DeletionDone.
+	// ID names the deletion in DeletionDone, and Take this notice of it. One that
+	// comes again has another Take.
 	ID      int64
+	Take    string
 	Thread  core.ThreadID
 	Runtime string
 	Scope   core.Scope
@@ -178,6 +180,7 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 		case *botcorev1.WorkResponse_Deleted:
 			on.Deleted(Deletion{
 				ID:      m.Deleted.GetId(),
+				Take:    m.Deleted.GetTake(),
 				Thread:  core.ThreadID(m.Deleted.GetThreadId()),
 				Runtime: m.Deleted.GetRuntime(),
 				Scope:   m.Deleted.GetScope(),
@@ -234,10 +237,11 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 	return states, nil
 }
 
-// DeletionDone confirms a Deletion. It is repeated: a second call finds the
-// notice gone, which is what it asks for.
-func (c *Conn) DeletionDone(ctx context.Context, runnerID string, id int64) error {
-	_, err := repeat(ctx, c, clientRetryFor, c.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: runnerID, Id: id})
+// DeletionDone confirms a Deletion. take is that of the last notice, or it
+// changes nothing. It is repeated: a second call finds the deletion gone, which
+// is what it asks for.
+func (c *Conn) DeletionDone(ctx context.Context, runnerID string, id int64, take string) error {
+	_, err := repeat(ctx, c, clientRetryFor, c.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: runnerID, Id: id, Take: take})
 	return err
 }
 

@@ -150,8 +150,8 @@ export class Conn {
             on.wake(message.value.threadId);
             break;
           case "deleted": {
-            const { id, threadId, runtime, scope, refs } = message.value;
-            on.deleted({ id, thread: threadId, runtime, scope, refs: fromRefs(refs) });
+            const { id, take, threadId, runtime, scope, refs } = message.value;
+            on.deleted({ id, take, thread: threadId, runtime, scope, refs: fromRefs(refs) });
           }
         }
       }
@@ -188,11 +188,11 @@ export class Conn {
   }
 
   /**
-   * Confirms a deletion. It is repeated: a second call finds the notice gone, which
-   * is what it asks for.
+   * Confirms a deletion. The take is that of the last notice, or it changes nothing.
+   * It is repeated: a second call finds the deletion gone, which is what it asks for.
    */
-  async deletionDone(signal: AbortSignal, runnerId: string, id: bigint): Promise<void> {
-    await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id });
+  async deletionDone(signal: AbortSignal, runnerId: string, id: bigint, take: string): Promise<void> {
+    await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id, take });
   }
 
   /** Makes a client call that isn't safe to repeat. */

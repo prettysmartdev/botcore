@@ -77,7 +77,7 @@ message Lease {
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
 - `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
 - `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds. A turn that it was given and never began goes back to the queue with that. The attempt doesn't count, and the log gets `turn.requeued`.
-- A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice.
+- A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice. Each notice has another `take`, and the answer names that of the last one: a runner whose notice was sent again since then, maybe to another runner, can't confirm for that one. So a clean-up that takes longer than `BOTCORE_DELETION_REDELIVERY` runs again, unless the runner that is at it gets the new notice too. The SDKs then confirm the newest.
 
 ## Client service
 

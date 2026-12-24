@@ -101,8 +101,8 @@ type runner struct {
 
 	mu       sync.Mutex
 	held     map[core.ThreadID]*hold
-	deleting map[int64]bool // the deletion notices being handled
-	stopBy   time.Time      // when grace ends. Zero until the runner stops
+	deleting map[int64]string // the deletions being handled, and their last takes
+	stopBy   time.Time        // when grace ends. Zero until the runner stops
 }
 
 func newRunner(cfg Config) (*runner, error) {
@@ -136,7 +136,7 @@ func newRunner(cfg Config) (*runner, error) {
 		runtimes: make(map[string]Runtime, len(cfg.Runtimes)),
 		taken:    make(chan struct{}, 1),
 		held:     make(map[core.ThreadID]*hold),
-		deleting: make(map[int64]bool),
+		deleting: make(map[int64]string),
 
 		idleTimeout:  cmp.Or(cfg.IdleTimeout, defaultIdleTimeout),
 		pauseTimeout: cmp.Or(cfg.PauseTimeout, defaultPauseTimeout),
@@ -516,10 +516,11 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 		log.Error("ignored the notice of a deleted thread, whose runtime this runner doesn't have")
 		return
 	}
-	// botcore sends the notice again if it hears nothing for a while.
+	// botcore sends the notice again if it hears nothing for a while, and then
+	// it wants the last one confirmed.
 	r.mu.Lock()
-	again := r.deleting[d.ID]
-	r.deleting[d.ID] = true
+	_, again := r.deleting[d.ID]
+	r.deleting[d.ID] = d.Take
 	r.mu.Unlock()
 	if again {
 		return
@@ -541,8 +542,20 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 				return
 			}
 		}
-		if err := r.conn.DeletionDone(r.grace, r.hello.RunnerID, d.ID); err != nil {
-			log.Warn("confirming a deletion failed, botcore will ask again", "error", err)
+		for take, confirmed := "", false; ; {
+			r.mu.Lock()
+			last := r.deleting[d.ID]
+			if confirmed && last == take {
+				delete(r.deleting, d.ID) // now, so that no notice comes in between
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+			take, confirmed = last, true
+			if err := r.conn.DeletionDone(r.grace, r.hello.RunnerID, d.ID, take); err != nil {
+				log.Warn("confirming a deletion failed, botcore will ask again", "error", err)
+				return
+			}
 		}
 	})
 }

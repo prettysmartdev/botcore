@@ -79,10 +79,11 @@ func testDeletionsTenants(t *suite) {
 	for _, by := range []model.Serves{
 		{}, {Runtimes: []string{"r1"}, Tenants: []string{"other"}}, {Runtimes: []string{"r2"}, Tenants: []string{"acme"}},
 	} {
-		t.ok(t.s.DeletionDone(t.ctx, got[0].ID, &by))
-		t.equal(len(take("acme:r1")), 1)
+		t.ok(t.s.DeletionDone(t.ctx, got[0].ID, got[0].Take, &by))
+		got = take("acme:r1")
+		t.equal(len(got), 1)
 	}
-	t.ok(t.s.DeletionDone(t.ctx, got[0].ID, &model.Serves{Runtimes: []string{"r2", "r1"}, Tenants: []string{"acme"}}))
+	t.ok(t.s.DeletionDone(t.ctx, got[0].ID, got[0].Take, &model.Serves{Runtimes: []string{"r2", "r1"}, Tenants: []string{"acme"}}))
 	t.equal(len(take("acme:r1")), 0)
 	t.equal(len(take("other:r1")), 1)
 }

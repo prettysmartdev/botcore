@@ -479,7 +479,7 @@ func (b *botcore) delete() {
 		for _, r := range b.runners {
 			if r.rt != nil && !r.retired {
 				r.send(wiretest.Notice{Deleted: &wire.Deletion{
-					ID: 1, Thread: threadID, Runtime: b.runtime, Scope: b.cfg.Scope, Refs: b.refs,
+					ID: 1, Take: "1", Thread: threadID, Runtime: b.runtime, Scope: b.cfg.Scope, Refs: b.refs,
 				}})
 			}
 		}
@@ -865,7 +865,7 @@ func (b *botcore) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 	return states, nil
 }
 
-func (b *botcore) DeletionDone(string, int64) error {
+func (b *botcore) DeletionDone(string, int64, string) error {
 	b.update(func() { b.cleaned = true })
 	return nil
 }

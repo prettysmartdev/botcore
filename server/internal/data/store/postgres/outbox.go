@@ -36,21 +36,21 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 }
 
 // OutboxDone implements store.Store.
-func (s *Store) OutboxDone(ctx context.Context, id string) error {
-	if !isID(id) {
+func (s *Store) OutboxDone(ctx context.Context, e model.OutboxEntry) error {
+	if !isID(e.ID) {
 		return nil
 	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, id)
+	_, err := s.pool.Exec(ctx, `DELETE FROM outbox WHERE job_id = $1 AND attempts = $2`, e.ID, e.Attempts)
 	return dbErr(ctx, err)
 }
 
 // OutboxRetry implements store.Store.
-func (s *Store) OutboxRetry(ctx context.Context, id string, wait time.Duration) error {
-	if !isID(id) {
+func (s *Store) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
+	if !isID(e.ID) {
 		return nil
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE outbox SET sent_until = clock_timestamp() + $2::bigint * interval '1 microsecond'
-		WHERE job_id = $1`, id, wait.Microseconds())
+		WHERE job_id = $1 AND attempts = $3`, e.ID, wait.Microseconds(), e.Attempts)
 	return dbErr(ctx, err)
 }
 

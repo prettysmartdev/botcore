@@ -209,23 +209,26 @@ type Store interface {
 	// first. Each runtime stands for its tenant's deletions, whatever the
 	// version. It marks them taken for that long. No two calls take the same
 	// one: rows that another transaction is taking are skipped, or waited for
-	// and then found taken.
+	// and then found taken. Each time gives the deletion another Take.
 	TakeDeletions(ctx context.Context, runtimes []RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error)
-	// DeletionDone removes a deletion. One that is gone is no error. With by
-	// set, one of another runtime or tenant is left alone, also without an
-	// error.
-	DeletionDone(ctx context.Context, id int64, by *model.Serves) error
+	// DeletionDone removes a deletion whose last Take is take. One that is gone
+	// is no error. One that was taken again since then is left alone, because
+	// whoever has it now may be at it, and with by set so is one of another
+	// runtime or tenant. Neither is an error.
+	DeletionDone(ctx context.Context, id int64, take string, by *model.Serves) error
 
 	// TakeOutbox lists the queues' outbox entries that are due, oldest first,
 	// and marks them taken for the redelivery time, so that nobody else sends
 	// them meanwhile. One that is still there after that is due again. As
 	// with TakeDeletions, no two calls take the same one.
 	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
-	// OutboxDone removes an entry that was accepted. If it is gone, that is no
-	// error.
-	OutboxDone(ctx context.Context, id string) error
-	// OutboxRetry makes an entry that was not accepted due again after wait.
-	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
+	// OutboxDone removes an entry that was accepted. e is what TakeOutbox
+	// returned. If the entry is gone or was taken again since then, nothing
+	// changes, and there is no error.
+	OutboxDone(ctx context.Context, e model.OutboxEntry) error
+	// OutboxRetry makes an entry that was not accepted due again after wait,
+	// unless it was taken again.
+	OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error
 	// OutboxReturn gives back an entry that was taken and then not sent: it is
 	// due at once, and that attempt doesn't count. If someone else has taken it
 	// since, it changes nothing.

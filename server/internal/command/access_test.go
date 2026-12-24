@@ -524,7 +524,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	code(t, "the owner's full name", e, CodeLeaseLost)
 
 	// Neither can it confirm the deletion.
-	if e := c.DeletionDone(ctx, acme, "same", deletion.ID); e != nil {
+	if e := c.DeletionDone(ctx, acme, "same", deletion.ID, deletion.Take); e != nil {
 		t.Error(e)
 	}
 	left := func() (n int) {
@@ -534,7 +534,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	if n := left(); n != 1 {
 		t.Errorf("%d deletions are left; want the one", n)
 	}
-	if e := c.DeletionDone(ctx, other, "same", deletion.ID); e != nil || left() != 0 {
+	if e := c.DeletionDone(ctx, other, "same", deletion.ID, deletion.Take); e != nil || left() != 0 {
 		t.Errorf("the right runner's confirmation: %v, and %d are left", e, left())
 	}
 

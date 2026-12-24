@@ -40,17 +40,17 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 }
 
 // OutboxDone implements store.Store.
-func (s *Store) OutboxDone(ctx context.Context, id string) error {
+func (s *Store) OutboxDone(ctx context.Context, e model.OutboxEntry) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM outbox WHERE job_id = $1`, ident(id))
+		_, err := t.exec(ctx, `DELETE FROM outbox WHERE job_id = $1 AND attempts = $2`, ident(e.ID), e.Attempts)
 		return err
 	})
 }
 
 // OutboxRetry implements store.Store.
-func (s *Store) OutboxRetry(ctx context.Context, id string, wait time.Duration) error {
+func (s *Store) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `UPDATE outbox SET sent_until = :now + $2 WHERE job_id = $1`, ident(id), wait.Microseconds())
+		_, err := t.exec(ctx, `UPDATE outbox SET sent_until = :now + $2 WHERE job_id = $1 AND attempts = $3`, ident(e.ID), wait.Microseconds(), e.Attempts)
 		return err
 	})
 }

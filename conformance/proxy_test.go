@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -72,6 +73,10 @@ type wiring struct {
 	turns     map[string][]string // the turns seen, by thread
 	trace     []string
 	refused   []string // the methods of calls that botcore refused after isolate
+	// The takes of the notices of deleted threads that the runner was sent, by
+	// thread, and of its confirmations, in order.
+	noticed   map[string][]string
+	confirmed []string
 }
 
 type answer struct {
@@ -81,7 +86,7 @@ type answer struct {
 }
 
 func newWiring(n network) *wiring {
-	return &wiring{net: n, started: make(chan struct{}), cut: make(chan struct{}), seen: map[string]int{}, turns: map[string][]string{}}
+	return &wiring{net: n, started: make(chan struct{}), cut: make(chan struct{}), seen: map[string]int{}, turns: map[string][]string{}, noticed: map[string][]string{}}
 }
 
 // direct is the suite's own client. It must not use a proxy from the
@@ -188,6 +193,18 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		// Otherwise Go would ask for gzip and unpack the answer by itself.
 		out.Header.Set("Accept-Encoding", "identity")
 	}
+	switch method {
+	case "Work":
+		out.Header.Del("Connect-Accept-Encoding") // stream reads the messages
+	case "DeletionDone":
+		var m botcorev1.DeletionDoneRequest
+		if err := unmarshal(header, body, &m); err != nil {
+			r.w.complain("runner %s sent a %s that can't be read: %v", r.id, method, err)
+		}
+		r.wiring.mu.Lock()
+		r.confirmed = append(r.confirmed, m.GetTake())
+		r.wiring.mu.Unlock()
+	}
 	res, err := direct.Do(out)
 	if err != nil {
 		panic(http.ErrAbortHandler) // to the runner, botcore's fault is a broken connection
@@ -250,12 +267,14 @@ func (r *runner) stream(w http.ResponseWriter, res *http.Response) {
 		}
 	}()
 	buf := make([]byte, 32<<10)
+	var rest []byte
 	for {
 		n, err := res.Body.Read(buf)
 		if _, werr := w.Write(buf[:n]); werr != nil {
 			return
 		}
 		_ = flush.Flush()
+		rest = r.notices(res.Header, append(rest, buf[:n]...))
 		if err == io.EOF {
 			return
 		}
@@ -263,6 +282,40 @@ func (r *runner) stream(w http.ResponseWriter, res *http.Response) {
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// notices notes the deletions among the messages that the runner has been sent on
+// its work stream, and returns what is left after the last whole one. A message
+// has a byte of flags and four of its length before it.
+func (r *runner) notices(header http.Header, sent []byte) []byte {
+	const prefix, ends = 5, 2
+	for len(sent) >= prefix {
+		n := prefix + int(binary.BigEndian.Uint32(sent[1:]))
+		if len(sent) < n {
+			break
+		}
+		var m botcorev1.WorkResponse
+		if sent[0]&ends == 0 {
+			if err := unmarshal(header, sent[prefix:n], &m); err != nil {
+				r.w.complain("botcore sent runner %s a message that can't be read: %v", r.id, err)
+			}
+		}
+		if d := m.GetDeleted(); d != nil {
+			r.wiring.mu.Lock()
+			r.noticed[d.GetThreadId()] = append(r.noticed[d.GetThreadId()], d.GetTake())
+			r.wiring.mu.Unlock()
+		}
+		sent = sent[n:]
+	}
+	return sent
+}
+
+// deletions returns the takes of the notices about a thread that the runner was
+// sent, and those of all its confirmations.
+func (r *runner) deletions(th *thread) (noticed, confirmed []string) {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	return slices.Clone(r.noticed[th.id]), slices.Clone(r.confirmed)
 }
 
 // requests has the calls at which there are points: those of one thread.
@@ -407,8 +460,15 @@ func (r *runner) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		r.w.mu.Lock()
 		r.w.notes = append(r.w.notes, n)
-		refusal := r.w.refused[n.What]
+		refusal, held := r.w.refused[n.What], r.w.held[n.What]
 		r.w.mu.Unlock()
+		if held != "" {
+			select {
+			case <-r.w.gate(held):
+			case <-req.Context().Done():
+				return
+			}
+		}
 		if refusal != "" {
 			http.Error(w, refusal, http.StatusConflict)
 			return

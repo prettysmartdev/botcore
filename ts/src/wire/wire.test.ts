@@ -64,7 +64,7 @@ test("every request has the headers", async () => {
   const reason = new Error("enough");
   await assert.rejects(c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, notices({ opened: () => stop.end(reason) })), reason);
   await c.heartbeat(never, 1000, "r", []);
-  await c.deletionDone(never, "r", 1n);
+  await c.deletionDone(never, "r", 1n, "a");
   assert.equal(s.headers.length, 3);
   for (const h of s.headers) {
     assert.equal(h.authorization, "Bearer secret");
@@ -98,7 +98,7 @@ test("the caller's signal ends a call and the waiting between two", async () => 
   const reason = new BotcoreError("cancelled");
   const scope = new Scope();
   setTimeout(() => scope.end(reason), 30);
-  await assert.rejects(c.deletionDone(scope.signal, "r", 1n), reason);
+  await assert.rejects(c.deletionDone(scope.signal, "r", 1n, "a"), reason);
 });
 
 /** A server that treats the first connection as told, and answers the second well. */
@@ -128,7 +128,7 @@ for (const [name, first] of Object.entries<(socket: Socket, res: http.ServerResp
     const s = await faulty(first);
     const c = new Conn({ url: s.url, token: "" });
     closing.push(() => c.close());
-    await c.deletionDone(never, "r", 1n);
+    await c.deletionDone(never, "r", 1n, "a");
     assert.equal(s.calls(), 2);
   });
 }
@@ -142,7 +142,7 @@ test("notices arrive in order", async () => {
     thread: { id: "th", scope: ["acme"], runtime: "rt", refs, lastSeq: 9 },
     turn: { id: "turn", input: [{ role: "user", text: "hi" }] },
   };
-  const deletion = { id: 2n ** 60n, thread: "th", runtime: "rt", scope: ["acme"], refs };
+  const deletion = { id: 2n ** 60n, take: "a", thread: "th", runtime: "rt", scope: ["acme"], refs };
   s.assign(assignment);
   s.cancel("th", "turn");
   s.send({ wake: "th" });
@@ -177,8 +177,8 @@ test("the calls between turns", async () => {
   const save = { refs: { a: "1" }, release: true, unstarted: "t2" };
   await h.saveRefs(never, save);
   assert.deepEqual(s.saves, [save]);
-  await c.deletionDone(never, "r", 7n);
-  assert.deepEqual(s.confirmed, [7n]);
+  await c.deletionDone(never, "r", 7n, "a");
+  assert.deepEqual(s.confirmed, ["7/a"]);
   assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [held]);
 });
 

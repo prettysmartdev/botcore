@@ -55,8 +55,10 @@ export interface TurnInfo {
 
 /** Says that a thread was deleted. */
 export interface Deletion {
-  /** Names the notice in deletionDone. */
+  /** Names the deletion in deletionDone. */
   id: bigint;
+  /** Names this notice of it. One that comes again has another take. */
+  take: string;
   thread: string;
   runtime: string;
   scope: string[];

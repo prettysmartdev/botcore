@@ -674,9 +674,9 @@ func testOutbox(t *suite) {
 	t.equal(len(t.takeOutbox(long, 10, "mail", "log")), 0) // all are taken
 
 	// One that failed is due again after its wait, with the same id.
-	t.ok(t.s.OutboxRetry(t.ctx, e.ID, long))
+	t.ok(t.s.OutboxRetry(t.ctx, e, long))
 	t.equal(len(t.takeOutbox(long, 10, "mail")), 0)
-	t.ok(t.s.OutboxRetry(t.ctx, e.ID, 0))
+	t.ok(t.s.OutboxRetry(t.ctx, e, 0))
 	time.Sleep(2 * time.Millisecond)
 	again := t.takeOutbox(short, 10, "mail")
 	t.equal([]any{len(again), again[0].ID, again[0].Attempts}, []any{1, e.ID, 2})
@@ -696,14 +696,36 @@ func testOutbox(t *suite) {
 
 	// One that was accepted is gone. A repeat is no error, nor is nonsense.
 	for _, id := range []string{e.ID, e.ID, "nonsense", ""} {
-		t.ok(t.s.OutboxDone(t.ctx, id))
-		t.ok(t.s.OutboxRetry(t.ctx, id, 0))
+		done := model.OutboxEntry{ID: id, Attempts: 3}
+		t.ok(t.s.OutboxDone(t.ctx, done))
+		t.ok(t.s.OutboxRetry(t.ctx, done, 0))
 	}
 	time.Sleep(2 * time.Millisecond)
 	t.equal(len(t.takeOutbox(long, 10, "mail")), 0)
 	var left int
 	t.db.Row(t, []any{&left}, `SELECT count(*) FROM outbox`)
 	t.equal(left, 3)
+}
+
+// Whoever had an entry and lost it to the next one can't remove it or
+// say when it is due.
+func testOutboxTakes(t *suite) {
+	l, turn := t.running("acme", "w1")
+	t.store(l, turn, model.OutboxJob{Queue: "mail"})
+	first := t.takeOutbox(short, 1, "mail")[0]
+	time.Sleep(10 * short)
+	second := t.takeOutbox(long, 1, "mail")[0]
+	left := func() (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM outbox`)
+		return n
+	}
+	t.ok(t.s.OutboxDone(t.ctx, first))
+	t.equal(left(), 1)
+	t.ok(t.s.OutboxRetry(t.ctx, first, 0))
+	time.Sleep(2 * time.Millisecond)
+	t.equal(len(t.takeOutbox(long, 1, "mail")), 0)
+	t.ok(t.s.OutboxDone(t.ctx, second))
+	t.equal(left(), 0)
 }
 
 // A job that was committed is sent, although its thread is gone.

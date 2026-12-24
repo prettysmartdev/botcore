@@ -371,7 +371,7 @@ export class Botcore implements Backend {
     this.#update(() => {
       this.#deleted = true;
       this.#release();
-      const deleted = { id: 1n, thread: threadId, runtime: this.#runtime, scope: this.#settings.scope, refs: this.refs };
+      const deleted = { id: 1n, take: "1", thread: threadId, runtime: this.#runtime, scope: this.#settings.scope, refs: this.refs };
       for (const r of this.#runners.values()) if (r.runtime && !r.retired) r.notices.push({ deleted });
     });
   }

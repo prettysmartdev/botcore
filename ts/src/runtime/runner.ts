@@ -99,8 +99,8 @@ class Runner {
   // Tells the heartbeat loop that there is a new lease.
   readonly #newLease = new Bell();
   readonly #held = new Map<string, Hold>();
-  // The deletion notices being handled.
-  readonly #deleting = new Set<bigint>();
+  // The deletions being handled, and their last takes.
+  readonly #deleting = new Map<bigint, string>();
 
   constructor(config: Config) {
     const { url, token, runtimes, runnerId, logger = defaultLogger } = config;
@@ -449,9 +449,11 @@ class Runner {
       log.error("ignored the notice of a deleted thread, whose runtime this runner doesn't have");
       return;
     }
-    // botcore sends the notice again if it hears nothing for a while.
-    if (this.#deleting.has(d.id)) return;
-    this.#deleting.add(d.id);
+    // botcore sends the notice again if it hears nothing for a while, and then it
+    // wants the last one confirmed.
+    const again = this.#deleting.has(d.id);
+    this.#deleting.set(d.id, d.take);
+    if (again) return;
     this.#go(async () => {
       try {
         const signal = this.#running.signal;
@@ -465,7 +467,10 @@ class Runner {
           log.warn("cleaning up after a deleted thread failed, botcore will ask again", { error: err });
           return;
         }
-        await this.#conn.deletionDone(this.#grace.signal, this.#hello.runnerId, d.id);
+        for (let take: string | undefined; take !== this.#deleting.get(d.id); ) {
+          take = this.#deleting.get(d.id)!;
+          await this.#conn.deletionDone(this.#grace.signal, this.#hello.runnerId, d.id, take);
+        }
       } catch (err) {
         log.warn("confirming a deletion failed, botcore will ask again", { error: err });
       } finally {

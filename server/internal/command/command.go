@@ -405,20 +405,21 @@ func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, las
 }
 
 // DeletionDone confirms that a deleted thread's runtime has cleaned up. A
-// repeat changes nothing, and neither does one for a deletion that the runner's
-// token doesn't name.
-func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64) *Error {
+// repeat changes nothing. Neither does one for a deletion that was handed out
+// again since then, which take tells, or one that the runner's token doesn't
+// name.
+func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64, take string) *Error {
 	if e := id.runs(); e != nil {
 		return e
 	}
-	if runner == "" || deletion < 1 {
-		return invalid("a confirmation names the runner and the deletion")
+	if runner == "" || deletion < 1 || take == "" {
+		return invalid("a confirmation names the runner, the deletion and the take that its notice had")
 	}
 	var by *model.Serves
 	if id.kind == model.TokenRunner {
 		by = &id.serves
 	}
-	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, by))
+	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, take, by))
 }
 
 // Heartbeat renews a runner's leases and reports lost ones, cancelled

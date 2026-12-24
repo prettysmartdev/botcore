@@ -795,13 +795,25 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	d := first.deletion()
 	first.remove()
 	second := r.connect("r2", "agent", "v2", 5) // any version will do
-	if again := second.deletion(); again.ID != d.ID || again.Thread != thread {
-		t.Fatalf("got %+v; want deletion %d again", again, d.ID)
+	again := second.deletion()
+	if again.ID != d.ID || again.Thread != thread || again.Take == d.Take {
+		t.Fatalf("got %+v; want deletion %d again, and another take", again, d.ID)
 	}
-	r.ok(r.st.DeletionDone(r.ctx, d.ID, nil))
-	time.Sleep(150 * time.Millisecond)
-	for len(second.work) > 0 { // sent before it was confirmed
-		<-second.work
+	// It is sent until the last notice is confirmed, and on a slow machine that
+	// may be a later one by now.
+	last := again.Take
+	for deadline := time.Now().Add(time.Minute); ; {
+		r.ok(r.st.DeletionDone(r.ctx, d.ID, last, nil))
+		time.Sleep(300 * time.Millisecond)
+		if len(second.work) == 0 {
+			break
+		}
+		for len(second.work) > 0 {
+			last = second.deletion().Take
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("it is still sent")
+		}
 	}
 	time.Sleep(300 * time.Millisecond)
 	second.idle()
