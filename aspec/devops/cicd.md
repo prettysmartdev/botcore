@@ -16,7 +16,7 @@ Test:
 - With two or more SDKs, every pair of them on one botcore: a parent in one language joins children in the other, and one finishes a turn that the other began.
 - Each bridge in both directions against the real library, for every version it supports.
 - Failure tests, on Postgres and on SQLite: runners killed at random, the bus killed during live turns, and every wake deleted.
-- On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile. Every pull request runs a small version with 100 turns, which only finds what is badly wrong. The large one has a job, and so a machine, of its own, because anything beside it would be measured too. It prints the 50th and 99th percentile either way.
+- On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile. Every pull request runs a small version with 100 turns, which checks that every event arrives in order, and has no limit on the time. The large one has a job, and so a machine, of its own, because anything beside it would be measured too. It prints the 50th and 99th percentile either way.
 
 Releases:
 - Tagged from the default branch once every pipeline passes.

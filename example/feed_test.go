@@ -421,15 +421,16 @@ func TestTreeOfHundredChildren(t *testing.T) {
 }
 
 // TestLiveLatency measures the time from an event's storing to one reader of a
-// whole tenant, while many turns run at once and write text. By default it is
-// small, and only looks for something that is badly wrong. BOTCORE_LOAD_TURNS
-// sets the number of turns, and with 1000 or more, the limit is the promise:
-// 250 ms for 99 of 100 events.
+// whole tenant, while many turns run at once and write text, and that the reader
+// gets every event in order. By default it is small and only prints the time,
+// which says little on a machine that does other things too. BOTCORE_LOAD_TURNS
+// sets the number of turns. Then there is a limit, and with 1000 or more it is
+// the promise: 250 ms for 99 of 100 events.
 func TestLiveLatency(t *testing.T) {
-	turns, limit, measure := 100, 2*time.Second, 5*time.Second
+	turns, limit, measure := 100, time.Duration(0), 5*time.Second // no limit
 	if v := os.Getenv("BOTCORE_LOAD_TURNS"); v != "" {
 		turns = must(strconv.Atoi(v))(t)
-		measure = 30 * time.Second
+		limit, measure = 2*time.Second, 30*time.Second
 		if turns >= 1000 {
 			limit = 250 * time.Millisecond
 		}
@@ -466,6 +467,7 @@ func TestLiveLatency(t *testing.T) {
 	var late []time.Duration
 	var measuring bool
 	var started int
+	var threads []core.ThreadID
 	r := e.read(c, "tenant", client.Under("acme"), client.Now(), func(ev core.Event) {
 		d := time.Since(ev.Time) // one clock: everything is on this host
 		mu.Lock()
@@ -486,6 +488,9 @@ func TestLiveLatency(t *testing.T) {
 					return c.Create(ctx, client.NewThread{Scope: core.Scope{"acme", fmt.Sprint(i % 10)}, Runtime: "writer"})
 				})
 				if err == nil {
+					mu.Lock()
+					threads = append(threads, th)
+					mu.Unlock()
 					_, err = c.Submit(ctx, th, client.Input{Text: "go", Key: "1"})
 				}
 				if err != nil {
@@ -507,11 +512,9 @@ func TestLiveLatency(t *testing.T) {
 	mu.Unlock()
 	enough.Store(true)
 	until(ctx, t, "all turns to end", func() bool { return r.ended() == turns })
+	r.check(ctx, t, c, threads, 0)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.err != nil {
-		t.Error(r.err)
-	}
 	if len(all) == 0 {
 		t.Fatal("no events")
 	}
@@ -519,7 +522,7 @@ func TestLiveLatency(t *testing.T) {
 	at := func(q float64) time.Duration { return all[int(q*float64(len(all)-1))].Round(time.Millisecond / 10) }
 	t.Logf("%d turns, %.0f events/s, %d early pieces: p50 %v, p90 %v, p99 %v, most %v",
 		turns, float64(len(all))/measure.Seconds(), r.early, at(.5), at(.9), at(.99), at(1))
-	if at(.99) > limit {
+	if limit > 0 && at(.99) > limit {
 		t.Errorf("p99 is %v; want at most %v", at(.99), limit)
 	}
 }
