@@ -54,6 +54,8 @@ type Text struct {
 	Key    string
 	Offset int64
 	Text   string
+	// Early says that the piece is only for live readers.
+	Early bool
 }
 
 // Next is a NextTurn: the last turn the runner ran, and the runtime.
@@ -171,7 +173,7 @@ func (s runtimeService) BeginStep(_ context.Context, req *connect.Request[botcor
 	m := req.Msg
 	b := wire.Begin{
 		Turn: core.TurnID(m.GetTurnId()), Key: m.GetKey(), Effect: wire.Effect(m.GetEffect()),
-		Ask: m.GetAsk().GetQuestion(), Steer: m.GetSteer() != nil,
+		Ask: m.GetAsk().GetQuestion(), Steer: m.GetSteer() != nil, Rerun: m.GetRerun(),
 	}
 	if sp := m.GetSpawn(); sp != nil {
 		b.Spawn = &wire.Spawn{Runtime: sp.GetRuntime(), Bot: sp.GetBot(), Input: fromMessages(sp.GetInput()), Refs: sp.GetRefs()}
@@ -228,7 +230,7 @@ func (s runtimeService) CommitStep(_ context.Context, req *connect.Request[botco
 
 func (s runtimeService) StreamText(_ context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
 	m := req.Msg
-	t := Text{Key: m.GetStepKey(), Offset: m.GetOffset(), Text: m.GetText()}
+	t := Text{Key: m.GetStepKey(), Offset: m.GetOffset(), Text: m.GetText(), Early: m.GetEarly()}
 	return answer(&botcorev1.StreamTextResponse{}, s.b.StreamText(fromLease(m.GetLease()), core.TurnID(m.GetTurnId()), t))
 }
 

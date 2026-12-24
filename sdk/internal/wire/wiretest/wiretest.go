@@ -67,6 +67,7 @@ type Server struct {
 	commits []wire.Commit
 	ends    []wire.End
 	texts   []Text
+	early   []Text
 	threads []wire.NewThread
 	submits []wire.Submit
 	bots    []wire.Bot
@@ -144,13 +145,16 @@ func recorded[T any](s *Server, list *[]T) []T {
 
 // These return what was recorded so far, in order.
 
-func (s *Server) Headers() []http.Header    { return recorded(s, &s.headers) }
-func (s *Server) Hellos() []wire.Hello      { return recorded(s, &s.hellos) }
-func (s *Server) Leases() []wire.Lease      { return recorded(s, &s.leases) }
-func (s *Server) Begins() []wire.Begin      { return recorded(s, &s.begins) }
-func (s *Server) Commits() []wire.Commit    { return recorded(s, &s.commits) }
-func (s *Server) Ends() []wire.End          { return recorded(s, &s.ends) }
-func (s *Server) Texts() []Text             { return recorded(s, &s.texts) }
+func (s *Server) Headers() []http.Header { return recorded(s, &s.headers) }
+func (s *Server) Hellos() []wire.Hello   { return recorded(s, &s.hellos) }
+func (s *Server) Leases() []wire.Lease   { return recorded(s, &s.leases) }
+func (s *Server) Begins() []wire.Begin   { return recorded(s, &s.begins) }
+func (s *Server) Commits() []wire.Commit { return recorded(s, &s.commits) }
+func (s *Server) Ends() []wire.End       { return recorded(s, &s.ends) }
+func (s *Server) Texts() []Text          { return recorded(s, &s.texts) }
+
+// Early returns the text that went to live readers.
+func (s *Server) Early() []Text             { return recorded(s, &s.early) }
 func (s *Server) Threads() []wire.NewThread { return recorded(s, &s.threads) }
 func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
 func (s *Server) Nexts() []Next             { return recorded(s, &s.nexts) }
@@ -250,6 +254,10 @@ func (s scripted) CommitStep(_ wire.Lease, c wire.Commit) error {
 }
 
 func (s scripted) StreamText(_ wire.Lease, _ core.TurnID, t Text) error {
+	if t.Early {
+		s.record(func() { s.early = append(s.early, t) })
+		return nil
+	}
 	if err := s.enter("StreamText"); err != nil {
 		return err
 	}

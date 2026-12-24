@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -234,11 +233,67 @@ func TestTextIsSentWhileTheStepRuns(t *testing.T) {
 	s.Assign(assignment("turn", longTTL))
 	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
 	// The step may end before the answer to the first piece arrives. Then it is
-	// sent once more, exactly as it was.
-	equal(t, "texts", slices.Compact(s.Texts()), []wiretest.Text{
-		{Key: "s1", Offset: 0, Text: "caf"},
-		{Key: "s1", Offset: 3, Text: "é \uFFFD!"},
+	// sent once more, with what came since.
+	whole := "café \uFFFD!"
+	last := s.Texts()[len(s.Texts())-1]
+	equal(t, "the first piece", s.Texts()[0], wiretest.Text{Key: "s1", Text: "caf"})
+	equal(t, "the last piece", last, wiretest.Text{Key: "s1", Offset: last.Offset, Text: whole[last.Offset:]})
+	if last.Offset != 0 && last.Offset != 3 {
+		t.Errorf("the last piece starts at %d", last.Offset)
+	}
+	wantDone(t, s)
+}
+
+// Live readers get text at once and without repeats. It is stored all the
+// same, whether they get it or not.
+func TestEarlyText(t *testing.T) {
+	s := wiretest.New(t, wiretest.Hooks{})
+	a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Step(ctx, "s1", runtime.Pure, func(_ context.Context, st *runtime.Step) (any, error) {
+			for i, chunk := range []string{"caf\xc3", "\xa9 ", "for two"} {
+				st.Text(chunk)
+				wiretest.Wait(t, "early text", func() bool { return len(s.Early()) == i+1 })
+			}
+			return nil, nil
+		})
+		return err
+	}}
+	start(t, s, a)
+	s.Assign(assignment("turn", longTTL))
+	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+	var all strings.Builder
+	for _, p := range s.Early() {
+		equal(t, "offset", p.Offset, int64(all.Len()))
+		all.WriteString(p.Text)
+	}
+	equal(t, "early text", all.String(), "café for two")
+	var stored strings.Builder
+	for _, p := range s.Texts() {
+		equal(t, "offset", p.Offset, int64(stored.Len()))
+		stored.WriteString(p.Text)
+	}
+	equal(t, "stored text", stored.String(), "café for two")
+	wantDone(t, s)
+}
+
+// botcore learns that a step runs again, because the text of the first run
+// doesn't count then.
+func TestStepRunsAgainInOneTurn(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{}, func(ctx context.Context, tn runtime.Turn) error {
+		for i := range 2 {
+			_, err := tn.Step(ctx, "s1", runtime.Pure, func(_ context.Context, st *runtime.Step) (any, error) {
+				if i == 0 {
+					return nil, errors.New("try again")
+				}
+				return 1, nil
+			})
+			if (err != nil) != (i == 0) {
+				t.Errorf("run %d: %v", i, err)
+			}
+		}
+		return nil
 	})
+	equal(t, "reruns", []bool{s.Begins()[0].Rerun, s.Begins()[1].Rerun}, []bool{false, true})
 	wantDone(t, s)
 }
 

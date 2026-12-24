@@ -13,8 +13,15 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
 
-// flushEvery is how often a step's text is sent while the step runs.
-const flushEvery = time.Second
+const (
+	// flushEvery is how often a step's text is stored while the step runs.
+	flushEvery = time.Second
+	// earlyEvery is how often what is new goes to live readers before that. The
+	// first piece goes at once.
+	earlyEvery = 100 * time.Millisecond
+	// earlyWithin is how long a piece may take, as a later one is worth more.
+	earlyWithin = 500 * time.Millisecond
+)
 
 // Step is what a StepFunc can add to its step. Its methods are safe for
 // concurrent use until the function returns.
@@ -33,10 +40,11 @@ type Step struct {
 	stopText context.CancelFunc
 	textDone chan struct{}
 
-	// sending is held while text is on its way, and guards the two below.
+	// sending is held while text is on its way, and guards the ones below.
 	sending sync.Mutex
 	piece   string // taken from text, and not known to be stored
 	offset  int64  // where piece starts
+	early   int    // how much of piece went to live readers
 }
 
 // Attempt is 1 the first time the step runs, and higher on a rerun.
@@ -109,8 +117,9 @@ func newJob(queue, kind string, data any) (wire.Job, error) {
 	return wire.Job{Queue: queue, Kind: kind, Data: raw}, nil
 }
 
-// Text adds to the text the step produces. It returns at once; the text is sent
-// about once a second, so that readers can follow a step while it runs.
+// Text adds to the text the step produces. It returns at once. The text is
+// stored about once a second, and goes to live readers without that wait, so
+// that they can follow a step while it runs.
 func (s *Step) Text(chunk string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,12 +136,38 @@ func (s *Step) Text(chunk string) {
 
 func (s *Step) sendText(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	for wire.Sleep(ctx, flushEvery) == nil {
-		if err := s.flush(ctx, false); err != nil && ctx.Err() == nil {
-			// It is sent again next time, or before the commit.
-			s.turn.log.Warn("sending text failed", "step", s.key, "error", err)
+	stored := time.Now()
+	for {
+		if time.Since(stored) < flushEvery {
+			s.sendEarly(ctx)
+		} else {
+			stored = time.Now()
+			if err := s.flush(ctx, false); err != nil && ctx.Err() == nil {
+				// It is sent again next time, or before the commit.
+				s.turn.log.Warn("sending text failed", "step", s.key, "error", err)
+			}
+		}
+		if wire.Sleep(ctx, earlyEvery) != nil {
+			return
 		}
 	}
+}
+
+// sendEarly sends what is new to live readers. If that fails, they get it when
+// it is stored.
+func (s *Step) sendEarly(ctx context.Context) {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.piece += s.takeText(false)
+	if s.early >= len(s.piece) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, earlyWithin)
+	defer cancel()
+	from := s.early
+	s.early = len(s.piece)
+	// A lost lease shows in the next call that counts.
+	_ = s.turn.hold.calls.EarlyText(ctx, s.turn.info.ID, s.key, s.offset+int64(from), s.piece[from:])
 }
 
 // stop ends the sending of text in the background and closes the step to
@@ -148,27 +183,21 @@ func (s *Step) stop() {
 	}
 }
 
-// flush sends the text collected so far. After an error it sends the same piece
-// again, because botcore may have stored it already.
+// flush stores the text collected so far. After an error it sends the same piece
+// again, with what came since: botcore leaves out what it has stored.
 func (s *Step) flush(ctx context.Context, all bool) error {
 	s.sending.Lock()
 	defer s.sending.Unlock()
-	for {
-		if s.piece == "" {
-			s.piece = s.takeText(all)
-		}
-		if s.piece == "" {
-			return nil
-		}
-		if err := s.turn.check(s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)); err != nil {
-			return err
-		}
-		s.offset += int64(len(s.piece))
-		s.piece = ""
-		if !all {
-			return nil
-		}
+	s.piece += s.takeText(all)
+	if s.piece == "" {
+		return nil
 	}
+	if err := s.turn.check(s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)); err != nil {
+		return err
+	}
+	s.offset += int64(len(s.piece))
+	s.piece, s.early = "", 0
+	return nil
 }
 
 // takeText removes and returns the collected text. Unless all is set, it leaves

@@ -95,6 +95,7 @@ type step struct {
 	asked    time.Time
 	answer   json.RawMessage
 	join     []core.ThreadID
+	text     int64 // how many bytes of text are stored
 }
 
 type child struct {
@@ -582,7 +583,7 @@ func (b *botcore) begin(req wire.Begin) (wire.Outcome, error) {
 	case "steer":
 		o = b.takeSteer(t, s)
 	default:
-		o, err = b.work(t, s, fresh, req.Effect)
+		o, err = b.work(t, s, fresh, req)
 	}
 	if err == nil && fresh {
 		t.steps = append(t.steps, s)
@@ -606,14 +607,15 @@ func (s *step) finish(result any) wire.Outcome {
 	return s.outcome()
 }
 
-func (b *botcore) work(t *turn, s *step, fresh bool, effect wire.Effect) (wire.Outcome, error) {
+func (b *botcore) work(t *turn, s *step, fresh bool, req wire.Begin) (wire.Outcome, error) {
+	effect := req.Effect
 	if fresh {
 		s.Effect = runtime.Effect(effect)
 	}
 	switch {
 	case s.Effect != runtime.Effect(effect):
 		return wire.Outcome{}, invalid("step %q changed its effect between runs", s.Key)
-	case s.epoch == b.epoch:
+	case s.epoch == b.epoch && (fresh || !req.Rerun):
 	case s.Effect == runtime.Once:
 		s.State = unknown
 		b.write(t, s.Key, "step.unknown", map[string]any{})
@@ -621,6 +623,7 @@ func (b *botcore) work(t *turn, s *step, fresh bool, effect wire.Effect) (wire.O
 	default:
 		s.epoch = b.epoch
 		s.Attempts++
+		s.text = 0
 		b.write(t, s.Key, "step.retried", map[string]any{"attempt": s.Attempts})
 	}
 	return wire.Outcome{Decision: wire.Run, Attempt: s.Attempts}, nil
@@ -770,7 +773,17 @@ func (b *botcore) StreamText(l wire.Lease, id core.TurnID, text wiretest.Text) e
 		if t == nil || t.status != isRunning || t.step(text.Key) == nil || t.step(text.Key).State != begun {
 			return invalid("text belongs to a step that has begun and not finished, in a running turn")
 		}
-		b.write(t, text.Key, "step.text", map[string]any{"offset": text.Offset, "text": text.Text})
+		s := t.step(text.Key)
+		if text.Early {
+			return nil
+		}
+		if text.Offset < 0 || text.Offset > s.text {
+			return invalid("the text starts at byte %d, and step %q has stored %d", text.Offset, text.Key, s.text)
+		}
+		if end := text.Offset + int64(len(text.Text)); end > s.text {
+			b.write(t, text.Key, "step.text", map[string]any{"attempt": s.Attempts, "offset": s.text, "text": text.Text[s.text-text.Offset:]})
+			s.text = end
+		}
 		return nil
 	})
 }
