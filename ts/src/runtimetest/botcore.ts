@@ -107,7 +107,8 @@ export class Botcore implements Backend {
   readonly events: Event[] = [];
   readonly children: ChildState[] = [];
   readonly jobs: JobRecord[] = [];
-  refs: Record<string, t.Ref>;
+  /** Without a prototype, because the runtime names them, and "__proto__" is a name too. */
+  readonly refs = Object.create(null) as Record<string, t.Ref>;
   /** The runner that holds the thread, or empty. */
   owner = "";
   /** The deletion was confirmed. */
@@ -127,7 +128,7 @@ export class Botcore implements Backend {
   constructor(runtime: string, settings: Settings) {
     this.#runtime = runtime;
     this.#settings = settings;
-    this.refs = Object.fromEntries(Object.entries(settings.refs).map(([k, value]) => [k, { value, seq: 0 }]));
+    for (const [key, value] of Object.entries(settings.refs)) this.refs[key] = { value, seq: 0 };
   }
 
   close(): void {

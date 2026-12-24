@@ -177,6 +177,7 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - The transcript that a new ACP session starts with, whose length is in `acp.session`, shows a tool's input and output as the text of their JSON, written as the result of an Open Responses tool is, with the fields of objects in the order of their names' bytes.
 - No event of the ACP runtime has the value of one of its refs. `acp.session` says how the session was restored and not its id, and in an error of the agent the id becomes `<session>`.
 - Jobs are in the outbox in the order they were sent, a step's with its result and a turn's with its end. A step or a turn that fails, is cancelled or can't be stored sends none.
+- A ref, a label or a step can have any name, `__proto__` and a space included. None is dropped or special.
 - If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
 - If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.

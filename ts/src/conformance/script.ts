@@ -88,7 +88,7 @@ function stopCode(reason: unknown): "cancelled" | "lease_lost" | "stopping" {
 /** One run of one turn. */
 class Run {
   readonly #children = new Map<string, string>(); // thread ids by key, in the order of the spawns
-  readonly #outcomes: Record<string, unknown> = {};
+  readonly #outcomes = Object.create(null) as Record<string, unknown>;
   #hasResult = false;
 
   constructor(

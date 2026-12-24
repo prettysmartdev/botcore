@@ -123,6 +123,29 @@ test("another runner takes over", async () => {
   assert.deepEqual((await th.waitEvent(turn, "turn.started")).data, { attempt: 1, input: [{ role: "user", text: "go" }] });
 });
 
+test("a ref can have any name", async () => {
+  const names = ["__proto__", "constructor", "toString", " ", "", "Ünï.çødé"];
+  const given = Object.fromEntries(names.map((name) => [name, `config ${name}`]));
+  const seen: Record<string, string | undefined>[] = [];
+  const rt: Runtime = {
+    name: "agent",
+    capabilities: {},
+    open(thread) {
+      seen.push(Object.fromEntries(names.map((name) => [name, thread.refs[name]?.value])));
+      return {
+        runTurn: async (turn) => void (await turn.step("s", "pure", (step) => names.forEach((name) => step.setRef(name, `step ${name}`)))),
+      };
+    },
+  };
+  const th = await start(rt, { refs: given, idleTimeout: 0 });
+  wantDone(await th.wait(th.submit("go")));
+  await th.waitReleased();
+  wantDone(await th.wait(th.submit("again")));
+  const stored = Object.fromEntries(names.map((name) => [name, `step ${name}`]));
+  assert.deepEqual(seen, [given, stored]);
+  assert.deepEqual(Object.fromEntries(Object.entries(th.refs()).map(([name, ref]) => [name, ref.value])), stored);
+});
+
 for (const stopping of [true, false]) {
   test(`a runtime without replay whose runner ${stopping ? "stops" : "is killed"}`, async () => {
     let running!: () => void;

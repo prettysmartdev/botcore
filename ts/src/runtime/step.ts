@@ -62,7 +62,8 @@ export function newJob(queue: string, kind: string, data: unknown): Job {
 export class StepRun implements Step {
   readonly idempotencyKey: string;
   readonly events: NewEvent[] = [];
-  readonly refs: Record<string, string> = {};
+  /** Without a prototype, because the runtime names them, and "__proto__" is a name too. */
+  readonly refs: Record<string, string> = Object.create(null) as Record<string, string>;
   readonly jobs: Job[] = [];
 
   readonly #turn: TurnRun;

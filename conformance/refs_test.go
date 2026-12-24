@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -89,5 +90,67 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 		if want := secret + "again" + secret + "before" + secret + "kid"; stored != want {
 			t.Errorf("the refs are %q, want %q", stored, want)
 		}
+	})
+}
+
+// The names of refs and labels are the app's own. None of these is special,
+// whatever it means to a language.
+func TestConformanceAwkwardNames(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	names := []string{"__proto__", "constructor", "toString", "hasOwnProperty", " ", "\t", "\u200b", "0", "Ünï.çødé/🌍 \"q\"", "a\nb"}
+	named := func(prefix string) (map[string]string, op) {
+		want, fields := map[string]string{}, op{}
+		for i, name := range names {
+			want[name] = fmt.Sprintf("%s-%d", prefix, i)
+			fields[name] = want[name]
+		}
+		return want, fields
+	}
+	of := func(refs map[string]refRow) map[string]string {
+		out := map[string]string{}
+		for k, r := range refs {
+			out[k] = r.Value
+		}
+		return out
+	}
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{})
+		w.start(s, "a", options{runtimes: []runtimeSpec{pausing}, idle: -1})
+		fromBot, botRefs := named("bot")
+		fromStep, stepRefs := named("step")
+		fromSpawn, spawnRefs := named("spawn")
+		labels, labelFields := named("label")
+
+		name, runtime := w.runtime("bot"), w.runtime("script")
+		same(t, "a new bot", c.do("put_bot", op{"name": name, "runtime": runtime, "refs": botRefs}),
+			op{"name": name, "version": 1, "runtime": runtime, "refs": botRefs, "created": true})
+		same(t, "the bot", c.do("get_bot", op{"name": name}), op{"name": name, "version": 1, "runtime": runtime, "refs": botRefs})
+		th := w.adopt("root", read[string](t, c.do("create", op{"scope": []string{"acme", "eng"}, "bot": name, "labels": labelFields})))
+		rows := w.d.query(w.ctx, "CAST(labels AS text) FROM threads", "id", th.id, "")
+		if got := read[map[string]string](t, []byte(rows[0][0])); !maps.Equal(got, labels) {
+			t.Errorf("the labels are %q, want %q", got, labels)
+		}
+
+		// The first turn sees the bot's refs, and its step replaces them.
+		th.end(th.run(op{"op": "step", "key": "box", "effect": "pure", "refs": stepRefs}), "done")
+		th.released()
+		// The second one opens with those, and has a child with refs of its own.
+		th.end(th.run(op{"op": "spawn", "key": "kid", "runtime": "script", "refs": spawnRefs, "script": []op{}}, op{"op": "join"}), "done")
+		th.released()
+		opened := func(n int) map[string]string {
+			refs := w.awaitNote(th, "open", n).refs(w)
+			delete(refs, "snap")
+			return refs
+		}
+		wantRefs(t, "opened first", opened(1), fromBot)
+		wantRefs(t, "opened again", opened(2), fromStep)
+		stored := of(th.refs())
+		delete(stored, "snap")
+		wantRefs(t, "stored", stored, fromStep)
+		child := of(w.below(th)[1].refs())
+		delete(child, "snap")
+		wantRefs(t, "the child", child, fromSpawn)
 	})
 }
