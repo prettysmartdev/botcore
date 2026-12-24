@@ -605,14 +605,14 @@ func testGivingUp(t *suite) {
 func testClaim(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
-	first := t.claim(thread, "w1", 200*time.Millisecond)
+	first := t.claim(thread, "w1", time.Second)
 	t.equal(first.Epoch, int64(1))
 	t.notClaimable(thread)
 	held, err := t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 1)
 
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	held, err = t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 0)

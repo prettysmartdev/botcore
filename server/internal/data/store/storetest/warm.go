@@ -462,14 +462,16 @@ func testDeletions(t *suite) {
 	t.equal(t.renew(l), store.LeaseState{Thread: th.ID, Lost: true})
 	t.equal(len(take(long, 10, "r3")), 0)
 	t.equal(len(take(long, 10)), 0)
-	got := take(50*time.Millisecond, 10, "r1", "r3")
+	// It is taken for a whole second, so that a slow machine still finds it
+	// on its way in the next call.
+	got := take(time.Second, 10, "r1", "r3")
 	t.equal(len(got), 1)
 	t.equal(got[0], model.Deletion{ID: got[0].ID, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
 		Refs: map[string]model.Ref{"model": {Value: "mine", Seq: 1}, "skills": {Value: "s"}}})
 	t.equal(len(take(long, 10, "r1")), 0) // on its way
 
 	// Nobody confirmed it.
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond)
 	t.equal(take(short, 10, "r1"), got)
 	for range 2 { // a repeat is no error
 		t.ok(t.s.DeletionDone(t.ctx, got[0].ID))
