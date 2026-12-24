@@ -282,9 +282,9 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if w.Thread == "" {
 		return nil
 	}
-	ctx, cancel := store.Within(ctx)
-	defer cancel()
-	p, err := e.st.Peek(ctx, w.Thread)
+	// Each call has its own time. If they shared one, a slow claim could leave none
+	// for what follows it, and the thread would be claimed for nobody.
+	p, err := within(ctx, func(ctx context.Context) (store.Peeked, error) { return e.st.Peek(ctx, w.Thread) })
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
 	}
@@ -317,7 +317,9 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// A queued turn was cancelled while the owner runs another one. That
 		// can take long, and nobody has to wait for it to hear of the cancel.
 		// Sweeps list the thread until this is done.
-		err := e.Turns.Settle(ctx, model.Lease{Thread: w.Thread, Epoch: p.Epoch, Owner: p.Owner})
+		settling, cancel := store.Within(ctx)
+		err := e.Turns.Settle(settling, model.Lease{Thread: w.Thread, Epoch: p.Epoch, Owner: p.Owner})
+		cancel()
 		if errors.Is(err, model.ErrLeaseLost) {
 			return nil
 		}
@@ -332,7 +334,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			continue
 		}
 		rt := rn.Runtimes[p.Runtime]
-		a, err := e.Turns.Advance(ctx, *lease, &rt)
+		a, err := e.advance(ctx, *lease, &rt)
 		if err != nil {
 			if errors.Is(err, model.ErrLeaseLost) {
 				return nil
@@ -345,7 +347,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 				// goes first, or it would be given the turn again.
 				e.log.Warn("engine: sending a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
 				e.Runners.Drop(rn)
-				if _, err := e.Turns.SaveRefs(ctx, *lease, nil, true, a.Turn.ID); err != nil && !errors.Is(err, model.ErrLeaseLost) {
+				if _, err := within(ctx, func(ctx context.Context) (int64, error) { return e.Turns.SaveRefs(ctx, *lease, nil, true, a.Turn.ID) }); err != nil && !errors.Is(err, model.ErrLeaseLost) {
 					return err // the lease runs out, and then it is a lost turn
 				}
 			}
@@ -361,11 +363,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	// A cancel is waiting, or a runner's lease ran out. Take the thread as
 	// this instance: end what must end, and clear the dead owner so the
 	// thread is an ordinary ready one again.
-	lease, err := e.st.Claim(ctx, w.Thread, e.owner, e.o.LeaseTTL)
+	lease, err := e.claim(ctx, w.Thread, e.owner)
 	if err != nil || lease == nil {
 		return err
 	}
-	if _, err := e.Turns.Advance(ctx, *lease, nil); err != nil && !errors.Is(err, model.ErrLeaseLost) {
+	if _, err := e.advance(ctx, *lease, nil); err != nil && !errors.Is(err, model.ErrLeaseLost) {
 		return err
 	}
 	return nil
@@ -376,14 +378,29 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string) (*model.Lease, error) {
 	rn.Claiming.Lock()
 	defer rn.Claiming.Unlock()
-	held, err := e.st.Held(ctx, rn.ID)
+	held, err := within(ctx, func(ctx context.Context) (int, error) { return e.st.Held(ctx, rn.ID) })
 	if err != nil {
 		return nil, err
 	}
 	if held >= rn.MaxTurns {
 		return nil, nil
 	}
-	return e.st.Claim(ctx, thread, rn.ID, e.o.LeaseTTL)
+	return e.claim(ctx, thread, rn.ID)
+}
+
+func (e *Engine) claim(ctx context.Context, thread, owner string) (*model.Lease, error) {
+	return within(ctx, func(ctx context.Context) (*model.Lease, error) { return e.st.Claim(ctx, thread, owner, e.o.LeaseTTL) })
+}
+
+func (e *Engine) advance(ctx context.Context, l model.Lease, rt *turn.Runtime) (*turn.Assignment, error) {
+	return within(ctx, func(ctx context.Context) (*turn.Assignment, error) { return e.Turns.Advance(ctx, l, rt) })
+}
+
+// within runs one call to the store with the time that it may take.
+func within[T any](ctx context.Context, call func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := store.Within(ctx)
+	defer cancel()
+	return call(ctx)
 }
 
 // Cancel marks turns as cancelled and tells the runners that run them. For

@@ -306,6 +306,75 @@ func TestLookAsksOnceForAllRunners(t *testing.T) {
 	}
 }
 
+// timed notes until when each call of a look may take.
+type timed struct {
+	store.Store
+	lease time.Duration
+
+	mu    sync.Mutex
+	calls []string
+	until []time.Time
+}
+
+func (s *timed) SetLease(ttl time.Duration) { s.lease = ttl; s.Store.SetLease(ttl) }
+
+func (s *timed) note(ctx context.Context, call string) {
+	until, _ := ctx.Deadline()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls, s.until = append(s.calls, call), append(s.until, until)
+}
+
+func (s *timed) Peek(ctx context.Context, thread string) (store.Peeked, error) {
+	s.note(ctx, "Peek")
+	return s.Store.Peek(ctx, thread)
+}
+
+func (s *timed) Held(ctx context.Context, owner string) (int, error) {
+	s.note(ctx, "Held")
+	return s.Store.Held(ctx, owner)
+}
+
+func (s *timed) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
+	s.note(ctx, "Claim")
+	return s.Store.Claim(ctx, thread, owner, ttl)
+}
+
+func (s *timed) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	s.note(ctx, "FencedTree")
+	return s.Store.FencedTree(ctx, l, fn)
+}
+
+func (s *timed) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	s.note(ctx, "Fenced")
+	return s.Store.Fenced(ctx, l, fn)
+}
+
+// A slow call takes no time from those after it: once a thread is claimed, its
+// turn must reach the runner, or the thread must be given back.
+func TestEachCallOfALookHasItsTime(t *testing.T) {
+	s := &timed{}
+	r := newRigOn(t, func(o *engine.Options) { o.SweepInterval = time.Hour; o.Workers = 1 }, func(st store.Store) store.Store { s.Store = st; return s })
+	if s.lease != time.Minute {
+		t.Errorf("the store was told that leases last %s; want 1m", s.lease)
+	}
+	rn := r.connect("r1", "agent", "v1", 1)
+	rn.broken.Store(true) // so that the turn is given back
+	r.submit("agent")
+	want := []string{"Peek", "Held", "Claim", "FencedTree", "Fenced"}
+	r.eventually("the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.calls[:len(want)]; !slices.Equal(got, want) {
+		t.Fatalf("the look called %q; want %q", got, want)
+	}
+	for i := range want {
+		if s.until[i].IsZero() || i > 0 && !s.until[i].After(s.until[i-1]) {
+			t.Errorf("%s may take until %s, and the call before it had less or as long", want[i], s.until[i])
+		}
+	}
+}
+
 func TestRunnerGetsReadyThread(t *testing.T) {
 	r := newRig(t, nil)
 	rn := r.connect("r1", "agent", "v1", 5)
