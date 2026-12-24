@@ -67,7 +67,32 @@ A Go program that shares botcore's database can submit a turn in a transaction o
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. The package is in [`ts/`](ts) and not on npm yet.
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts) and not on npm yet.
+
+For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
+
+```ts
+const bff = new Bff({
+  client: new Client({ url: "http://localhost:8080", token }),
+  path: "/botcore",
+  login: async (request) => {
+    const user = await sessionOf(request);
+    return user && { scope: ["acme", user.team], verbs: ["read", "write"] };
+  },
+});
+http.createServer(nodeHandler(bff)).listen(3000);
+```
+
+In the browser, [`/browser`](ts/src/browser) reads the events. It reconnects by itself and carries on in the middle of a reply:
+
+```ts
+import { Feed } from "@botcore/sdk/browser";
+
+for await (const update of new Feed(`/botcore/events?thread=${thread}`, { start: "beginning" })) {
+  if (update.type === "reload") clear();
+  else if ("text" in update && update.text) show(update.text.stepKey, update.text.text);
+}
+```
 
 ## Read the spec
 
