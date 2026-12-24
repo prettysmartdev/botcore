@@ -785,6 +785,7 @@ func testResume(t *suite) {
 	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: behind})
 	t.ok(err)
 	why(false)
+	t.end(l, behind, model.TurnCancelled)
 	t.release(l, false)
 
 	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
@@ -969,4 +970,52 @@ func testParkedTurnWakesInATree(t *suite) {
 	t.equal(t.isReady(child, "r1"), true)
 	head = t.head(t.claim(child, "w2", long))
 	t.equal([]any{head.ID, head.CancelRequested}, []any{parked, true})
+}
+
+// Whoever gives a thread up may not know of a cancel or an answer that came
+// after its last look. So a release never puts such a thread to sleep.
+func testReleaseKeepsWhatIsLeft(t *suite) {
+	q := &lossyQueue{}
+	t.s.SetQueue(q)
+	release := func(l model.Lease, ready, settle bool) {
+		t.Helper()
+		q.take()
+		t.release(l, false)
+		p := t.peek(l.Thread)
+		t.equal([]any{p.Owned, p.Ready, p.Settle, len(q.take()) == 1}, []any{false, ready, settle, ready})
+		t.equal(t.isReady(l.Thread), settle) // needs no runner
+	}
+	cancel := func(turn string) {
+		t.Helper()
+		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+		t.ok(err)
+	}
+
+	// Of a turn behind the one that parks.
+	l, turn := t.running("acme", "w1")
+	behind := t.submit(l.Thread)
+	cancel(behind)
+	t.fenced(l, func(f store.Fenced) { t.ok(f.ParkTurn(t.ctx, turn)) })
+	release(l, true, true)
+	// A claim clears the mark. If nothing is done under it, that comes back.
+	l = t.claim(l.Thread, "w1", long)
+	release(l, true, true)
+	l = t.claim(l.Thread, "w1", long)
+	t.end(l, behind, model.TurnCancelled)
+	release(l, false, false)
+
+	// A reason for the parked turn itself, which any release leaves.
+	t.submit(l.Thread)
+	t.db.Exec(t, `UPDATE turns SET resume = $2 WHERE id = $1`, turn, true)
+	t.db.Exec(t, `UPDATE threads SET ready_at = $2 WHERE id = $1`, l.Thread, t.db.Time(time.Now().Add(-time.Hour)))
+	release(t.claim(l.Thread, "w1", long), true, false)
+
+	// Of the turn that runs, and of one in the queue of a thread that is given
+	// back or was idle.
+	l, turn = t.running("acme", "w1")
+	cancel(turn)
+	release(l, true, true)
+	l = t.idle("w1")
+	cancel(t.submit(l.Thread))
+	release(l, true, true)
 }

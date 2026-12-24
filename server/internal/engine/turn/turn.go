@@ -640,9 +640,10 @@ func (t *Turns) park(ctx context.Context, f store.Fenced, cur model.Turn, on, ke
 	if _, err := f.Append(ctx, cur.ID, key, event(model.EventTurnParked, map[string]any{"on": on, "key": key})); err != nil {
 		return Outcome{}, err
 	}
-	// A cancel that came in while the turn ran must not sleep with it:
-	// stay ready, so the next claim ends the turn.
-	return Outcome{Parked: true}, f.Release(ctx, cur.CancelRequested)
+	// A cancel that came in while the turn ran, of this turn or of one behind
+	// it, must not sleep with it. Release keeps the thread ready for that, so
+	// the next claim ends what was cancelled.
+	return Outcome{Parked: true}, f.Release(ctx, false)
 }
 
 // Commit stores a step's outcome with its events, refs and outbox jobs. A

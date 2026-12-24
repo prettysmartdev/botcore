@@ -639,3 +639,18 @@ func TestJoinOfAnOlderChild(t *testing.T) {
 		})
 	}
 }
+
+// A queued turn is cancelled, and the running one parks before anybody has
+// settled that. The cancelled turn must not wait for the question.
+func TestCancelBehindATurnThatParks(t *testing.T) {
+	r := newRig(t)
+	l, first := r.running(full)
+	behind := r.submit(l.Thread)
+	r.cancel(behind)
+	r.equal(r.begin(l, first, "q", ask(`"?"`)).Parked, true)
+	r.free(l.Thread, true)
+	r.settle(r.claim(l.Thread, "engine"), nil)
+	r.equal(r.turnState(behind).Status, model.TurnCancelled)
+	r.equal(r.turnState(first).Status, model.TurnParked)
+	r.free(l.Thread, false)
+}

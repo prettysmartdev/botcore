@@ -381,8 +381,12 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	_, err := f.exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = 0,
-		ready_at = CASE WHEN $2 THEN :now END WHERE id = $1`, f.thread.ID, ready)
+	err := f.get(ctx, []any{&ready}, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = 0, settle = o.cancelled,
+			ready_at = CASE WHEN $2 OR o.cancelled OR o.resumed THEN :now END
+		FROM (SELECT coalesce(max(cancel_requested), 0) AS cancelled,
+				coalesce(max(status = 'parked' AND resume), 0) AS resumed
+			FROM turns WHERE thread_id = $1 AND `+openTurn+`) o
+		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

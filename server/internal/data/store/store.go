@@ -429,8 +429,11 @@ type Fenced interface {
 	// work until something makes it ready, and is not marked for settling.
 	Hold(ctx context.Context) error
 	// Release gives the thread up: no owner, no lease, not idle. With
-	// ready, the thread stays claimable now; without, it has nothing to do
-	// until something makes it ready.
+	// ready, the thread stays claimable now. So it does without, if it has a
+	// turn that has not ended and is cancel-requested, or a parked turn with a
+	// reason to go on. With the first it is marked for settling again, because
+	// the claim cleared that. Otherwise it has nothing to do until something
+	// makes it ready.
 	Release(ctx context.Context, ready bool) error
 }
 

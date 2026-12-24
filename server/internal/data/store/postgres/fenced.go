@@ -551,8 +551,12 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
-		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
+	err := f.QueryRow(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false, settle = o.cancelled,
+			ready_at = CASE WHEN $2::boolean OR o.cancelled OR o.resumed THEN clock_timestamp() END
+		FROM (SELECT coalesce(bool_or(cancel_requested), false) AS cancelled,
+				coalesce(bool_or(status = 'parked' AND resume), false) AS resumed
+			FROM turns WHERE thread_id = $1 AND `+openTurn+`) o
+		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready).Scan(&ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

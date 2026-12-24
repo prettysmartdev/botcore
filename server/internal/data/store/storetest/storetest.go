@@ -105,6 +105,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"Resume", testResume},
+		{"ReleaseKeepsWhatIsLeft", testReleaseKeepsWhatIsLeft},
 		{"ParkedTurnWakes", testParkedTurnWakes},
 		{"ParkedTurnWakesInATree", testParkedTurnWakesInATree},
 		{"Settled", testSettled},
@@ -740,7 +741,7 @@ func testClaimDuringTx(t *suite) {
 func testReady(t *suite) {
 	thread := t.thread("acme")
 	t.equal(t.isReady(thread, "r1"), false) // nothing to do
-	t.submit(thread)
+	turn := t.submit(thread)
 	t.equal(t.ready(10, 10, "r1"), []driver.Wake{{Thread: thread, Tenant: "acme"}})
 
 	// 1: the runtime.
@@ -760,6 +761,8 @@ func testReady(t *suite) {
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
 	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.end(l, turn, model.TurnCancelled) // or its cancel marks the thread again
+	t.submit(thread)
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -1168,7 +1171,7 @@ func testCancel(t *suite) {
 		t.ok(f.ParkTurn(t.ctx, first))
 		t.ok(f.Release(t.ctx, false))
 	})
-	t.equal(t.isReady(l.Thread), false)
+	t.equal(t.isReady(l.Thread), true) // the cancel is still to be done
 	running, err = t.s.Cancel(t.ctx, store.CancelTarget{Turn: first})
 	t.ok(err)
 	t.equal(len(running), 0)
@@ -1518,6 +1521,7 @@ func testWake(t *suite) {
 		return model.ErrInvalid
 	}), model.ErrInvalid)
 	woken("a rolled back transaction")
+	t.end(l, turn, model.TurnCancelled)
 	t.release(l, false)
 	woken("Release without work")
 }
