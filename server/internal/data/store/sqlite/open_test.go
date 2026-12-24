@@ -91,6 +91,39 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	}
 }
 
+// A store that writes without a break leaves the lock free for a share of the
+// time, which is when another process can get it.
+func TestRest(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	var held time.Duration
+	began := time.Now()
+	for range 60 {
+		if err := s.inTx(ctx, func(*txn) error {
+			start := time.Now()
+			time.Sleep(5 * time.Millisecond)
+			held += time.Since(start)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The break after the last of them comes with the next one, unless they
+	// were too short for it.
+	if err := s.inTx(ctx, func(*txn) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if free, want := time.Since(began)-held, (held-restAfter)/restShare; free < want {
+		t.Errorf("the lock was free for %s beside the %s that it was held; want %s at least", free, held, want)
+	}
+	s.held, s.freed = time.Hour, time.Now()
+	short, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
+	defer cancel()
+	if err := s.inTx(short, func(*txn) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a caller that gives up during a break: %v; want context.DeadlineExceeded", err)
+	}
+}
+
 // The queries that run at every sweep use an index.
 func TestQueryPlans(t *testing.T) {
 	ctx := t.Context()

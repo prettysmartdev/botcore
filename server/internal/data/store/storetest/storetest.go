@@ -87,6 +87,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
 		{"StressTreeLimit", stressTreeLimit},
+		{"StressSharedDatabase", stressShared},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
