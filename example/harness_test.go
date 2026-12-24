@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -86,6 +87,7 @@ type proc struct {
 	cmd     *exec.Cmd
 	stopped bool
 	starts  int
+	served  bool // it is a botcore that got its address
 	done    chan struct{}
 }
 
@@ -123,10 +125,30 @@ func (p *proc) run(t *testing.T) {
 			}
 			_ = cmd.Wait()
 			f.Close()
+			if p.lostAddr() {
+				t.Errorf("%s: somebody else has taken its address", p.name)
+				return
+			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
 	<-started
+}
+
+// inUse is in the log of a botcore that didn't get its address.
+const inUse = "address already in use"
+
+// said reports whether the log has a text.
+func (p *proc) said(what string) bool {
+	b, _ := os.ReadFile(p.log)
+	return strings.Contains(string(b), what)
+}
+
+// lostAddr reports whether a botcore that had its address didn't get it again.
+func (p *proc) lostAddr() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.served && p.said(inUse)
 }
 
 // kill ends the process the way a crash does.
@@ -170,6 +192,7 @@ type envOptions struct {
 	embedded bool
 	// jobs starts jobsProcess instead of botcore.
 	jobs bool
+	addr string // where the first instance tries to listen first
 }
 
 // newDatabase returns the URL of an empty database that is gone after the
@@ -217,10 +240,11 @@ func newEnv(t *testing.T, o envOptions) *env {
 	hs := httptest.NewServer(e.svc)
 	e.svcURL = hs.URL
 
-	path, args := botcore, []string{"serve"}
+	path, args, serving := botcore, []string{"serve"}, "botcore is serving"
 	switch {
 	case o.embedded:
 		path, args = filepath.Join(buildDir, "embedded"), nil // it migrates by itself
+		serving = "runners and clients can connect"
 	case o.jobs:
 		path, args = must(os.Executable())(t), nil // so does it
 	default:
@@ -239,16 +263,6 @@ func newEnv(t *testing.T, o envOptions) *env {
 	if o.attempts == 0 {
 		o.attempts = 5
 	}
-	for i := range o.instances {
-		addr := freeAddr(t)
-		p := &proc{name: fmt.Sprintf("botcore-%d", i), path: path, args: args, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
-			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + addr,
-				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
-				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
-		p.run(t)
-		e.botcores = append(e.botcores, p)
-		e.urls = append(e.urls, "http://"+addr)
-	}
 	t.Cleanup(func() {
 		for _, p := range e.runners {
 			p.stop()
@@ -261,8 +275,27 @@ func newEnv(t *testing.T, o envOptions) *env {
 			e.dumpLogs()
 		}
 	})
-	for _, u := range e.urls {
-		waitListening(t, strings.TrimPrefix(u, "http://"))
+	instance := func(i int, addr string) *proc {
+		return &proc{name: fmt.Sprintf("botcore-%d", i), path: path, args: args, log: filepath.Join(e.dir, fmt.Sprintf("botcore-%d.log", i)),
+			env: append([]string{"BOTCORE_DATABASE_URL=" + e.dsn, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + addr,
+				"BOTCORE_LEASE_TTL=" + o.leaseTTL.String(), "BOTCORE_SWEEP_INTERVAL=100ms",
+				"BOTCORE_MAX_ATTEMPTS=" + fmt.Sprint(o.attempts), "EXAMPLE_SERVICES_URL=" + e.svcURL}, o.env...)}
+	}
+	for i := range o.instances {
+		addr := o.addr
+		if i > 0 || addr == "" {
+			addr = freeAddr(t)
+		}
+		p := instance(i, addr)
+		for tries := 1; !p.serves(t, serving); tries++ {
+			if tries == 10 {
+				t.Fatalf("ten addresses were taken, %s last", addr)
+			}
+			addr = freeAddr(t)
+			p = instance(i, addr)
+		}
+		e.botcores = append(e.botcores, p)
+		e.urls = append(e.urls, "http://"+addr)
 	}
 	return e
 }
@@ -299,25 +332,66 @@ func (e *env) dumpLogs() {
 	}
 }
 
+// freeAddr returns an address that nobody listens on. Its port is one that the
+// system gives to nobody by itself, so that it stays free while botcore is
+// restarted, unless another test happens to choose it too.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
-
-func waitListening(t *testing.T, addr string) {
-	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if c, err := net.Dial("tcp", addr); err == nil {
-			c.Close()
-			return
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", 10000+mathrand.IntN(22000))
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			_ = ln.Close()
+			return addr
 		}
 	}
-	t.Fatalf("nothing listens on %s", addr)
+	t.Fatal("found no port that is free")
+	return ""
+}
+
+// serves runs a botcore and waits until its log has what it writes once it
+// listens. False if somebody else has the address; then it is stopped and its log
+// is gone. That is not enough to know that somebody listens there: it could be the
+// botcore of another test, which takes the same calls and has another database.
+func (p *proc) serves(t *testing.T, serving string) bool {
+	t.Helper()
+	p.run(t)
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if p.said(inUse) {
+			p.stop()
+			_ = os.Remove(p.log)
+			return false
+		}
+		if p.said(serving) {
+			p.mu.Lock()
+			p.served = true
+			p.mu.Unlock()
+			return true
+		}
+	}
+	p.stop()
+	b, _ := os.ReadFile(p.log)
+	t.Fatalf("%s doesn't serve\n%s", p.name, b)
+	return false
+}
+
+// A test has a botcore of its own, also if another one took its address just
+// before it.
+func TestOwnBotcore(t *testing.T) {
+	for name, o := range map[string]envOptions{"botcore": {}, "embedded": {embedded: true}} {
+		t.Run(name, func(t *testing.T) {
+			first := newEnv(t, envOptions{})
+			o.addr = strings.TrimPrefix(first.urls[0], "http://")
+			second := newEnv(t, o)
+			if first.urls[0] == second.urls[0] {
+				t.Errorf("both are at %s", first.urls[0])
+			}
+			ctx := testContext(t)
+			th, _ := newThread(ctx, t, second.client(0), "nobody")
+			if _, err := first.client(0).Events(ctx, th, 0, 0); !errors.Is(err, core.ErrNotFound) {
+				t.Errorf("the first botcore knows the second one's thread: %v", err)
+			}
+		})
+	}
 }
 
 // retry repeats fn until it succeeds, for calls made while instances are
