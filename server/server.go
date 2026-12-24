@@ -19,7 +19,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -208,16 +207,32 @@ func (s *Server) Run(ctx context.Context) error {
 // Handler returns the handler for the Handler field in the Config of the SDK's
 // packages runtime and client. It works from New until Run ends.
 //
-// A call that arrives over a net.Pipe, as the SDK's do, comes from this process,
-// which holds the database anyway. It needs no token and may do everything,
-// unless it carries a grant, as the SDK's client does if it is given one.
+// Calls that the SDK makes through that field need no token and may do
+// everything, unless they carry a grant, as the SDK's client does if it is
+// given one: they come from this process, which holds the database anyway. The
+// SDK gets that from the handler's InMemory method. Pass the handler itself:
+// one that is wrapped has no such method, and then the SDK needs a token.
 //
 // Nothing listens on a port. If the program itself puts the handler on one, for
-// example for runners in other processes, calls from there need a token, as
-// they do with "botcore serve": one that "botcore token create" made, or the
-// one in BOTCORE_TOKEN. Don't carry other people's requests to the handler over
-// a net.Pipe.
-func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }
+// example for runners in other processes, every call from there needs a token,
+// as with "botcore serve": one that "botcore token create" made, or the one in
+// BOTCORE_TOKEN. No connection is trusted for what kind it is.
+func (s *Server) Handler() http.Handler { return handler{s} }
+
+// handler serves calls that need a token.
+type handler struct{ s *Server }
+
+func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.s.serve(w, r) }
+
+// InMemory returns the handler for calls from this process, which need no
+// token. Only code in this process can call the method, so nothing that arrives
+// over a connection gets there. Never serve it on a port, and never pass other
+// people's requests to it.
+func (h handler) InMemory() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.s.serve(w, r.WithContext(rpc.Local(r.Context())))
+	})
+}
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -233,16 +248,5 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.serving, cancel)()
-	if inMemory(r) {
-		ctx = rpc.Local(ctx)
-	}
 	s.rpc.ServeHTTP(w, r.WithContext(ctx))
-}
-
-// inMemory reports whether a request came over a net.Pipe. It asks the
-// connection, because a header or RemoteAddr can be set by a caller or by
-// middleware. What it doesn't know is not in memory.
-func inMemory(r *http.Request) bool {
-	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	return ok && addr.Network() == "pipe"
 }

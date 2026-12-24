@@ -130,3 +130,19 @@ func TestMemoryBrokenAnswer(t *testing.T) {
 		t.Errorf("%d calls, %v", calls, err)
 	}
 }
+
+// ownDoor is a handler with another one for callers in its process.
+type ownDoor struct{ http.Handler }
+
+func (d ownDoor) InMemory() http.Handler { return d.Handler }
+func (d ownDoor) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, "this is the door for a network", http.StatusTeapot)
+}
+
+func TestMemoryUsesItsOwnDoor(t *testing.T) {
+	s := wiretest.New(t, wiretest.Hooks{})
+	c := wire.New(wire.Options{Handler: ownDoor{s.Handler}})
+	if err := c.CancelTurn(t.Context(), "turn"); err != nil {
+		t.Error(err)
+	}
+}

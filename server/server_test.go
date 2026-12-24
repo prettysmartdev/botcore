@@ -50,6 +50,11 @@ func run(t *testing.T, s *server.Server) (stop func() error) {
 	}
 }
 
+// local is the handler for calls in memory, found the way the SDK finds it.
+func local(s *server.Server) http.Handler {
+	return s.Handler().(interface{ InMemory() http.Handler }).InMemory()
+}
+
 // piped is a client over net.Pipe, as the SDK has one.
 func piped(t *testing.T, h http.Handler) *http.Client {
 	ln := &pipes{conns: make(chan net.Conn), closed: make(chan struct{})}
@@ -79,6 +84,24 @@ func (p *pipes) Accept() (net.Conn, error) {
 func (p *pipes) Close() error   { close(p.closed); return nil }
 func (p *pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
+// poser is a TCP listener whose connections say that they are pipes.
+type poser struct{ net.Listener }
+
+func (p poser) Accept() (net.Conn, error) {
+	c, err := p.Listener.Accept()
+	return posing{c}, err
+}
+func (poser) Addr() net.Addr { return pipeAddr{} }
+
+type posing struct{ net.Conn }
+
+func (posing) LocalAddr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
 func create(ctx context.Context, hc *http.Client, url string, header ...string) error {
 	req := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"},
 		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
@@ -98,7 +121,7 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			s := open(t, map[string]string{"BOTCORE_TOKEN": token})
 			stop := run(t, s)
 			defer stop()
-			hc := piped(t, s.Handler())
+			hc := piped(t, local(s))
 			if err := create(t.Context(), hc, "http://botcore", "Authorization", "Bearer "); err != nil {
 				t.Errorf("in memory: %v", err)
 			}
@@ -129,6 +152,21 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 				t.Errorf("over the network with the token: %v", err)
 			}
 
+			// Nor does the kind of the connection count, or what it says it is.
+			if err := create(t.Context(), piped(t, s.Handler()), "http://botcore"); connect.CodeOf(err) != connect.CodeUnauthenticated {
+				t.Errorf("over a pipe that isn't the SDK's: %v, want it unauthenticated", err)
+			}
+			tcp, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			posing := &http.Server{Handler: s.Handler()}
+			defer posing.Close()
+			go func() { _ = posing.Serve(poser{tcp}) }()
+			if err := create(t.Context(), http.DefaultClient, "http://"+tcp.Addr().String()); connect.CodeOf(err) != connect.CodeUnauthenticated {
+				t.Errorf("over a network that calls itself a pipe: %v, want it unauthenticated", err)
+			}
+
 			// A server that doesn't say where a request came from isn't trusted.
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("POST", botcorev1connect.ClientServiceCreateThreadProcedure, strings.NewReader("{}"))
@@ -145,7 +183,7 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 func TestRunEndsOpenCalls(t *testing.T) {
 	s := open(t, nil)
 	stop := run(t, s)
-	hc := piped(t, s.Handler())
+	hc := piped(t, local(s))
 	hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
 	hello.Header().Set("Botcore-Protocol-Version", "2")
 	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(), hello)
