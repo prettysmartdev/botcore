@@ -10,6 +10,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // noSink takes a subscription's messages. It says when the first one comes, and
@@ -169,4 +170,86 @@ func TestSubscribeEndsWithItsToken(t *testing.T) {
 		t.Errorf("a subscription with a good token ended: %v", e)
 	default:
 	}
+}
+
+// textSink passes on early text, and says when the reader is live.
+type textSink struct {
+	noSink
+	live  chan struct{}
+	texts chan model.EarlyText
+}
+
+func (s textSink) Checkpoint(_ model.Cursor, live bool) error {
+	if live {
+		select {
+		case s.live <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func (s textSink) Text(t model.EarlyText) error { s.texts <- t; return nil }
+
+// A runner can't put text into the turn of another token's runner, also when it
+// knows the lease and the owner's own text has just been let through.
+func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
+	r := newAccessRig(t)
+	_, acmeToken := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	_, otherToken := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"other"}})
+	acme, other := r.identify(acmeToken), r.identify(otherToken)
+	c, ctx := r.app.Commands, t.Context()
+	r.run()
+	in, _ := r.work(other, "same", 1, "agent")
+	r.submit(r.thread("agent", "other"))
+	a := r.got(in).Assignment
+	if a == nil {
+		t.Fatal("no assignment")
+	}
+	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", turn.Spec{Effect: model.EffectPure}); e != nil {
+		t.Fatal(e)
+	}
+	sink := textSink{noSink{}, make(chan struct{}, 1), make(chan model.EarlyText, 100)}
+	go func() {
+		_ = c.Subscribe(ctx, Local(), model.Selector{Under: model.Scope{"other"}}, SubscribeFrom{}, sink)
+	}()
+	select {
+	case <-sink.live:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the subscriber didn't get live")
+	}
+	early := func(id Identity, l model.Lease, offset int64, text string) *Error {
+		_, e := c.StreamText(ctx, id, l, a.Turn.ID, "k", offset, text, true)
+		return e
+	}
+	read := func(want string) {
+		t.Helper()
+		for got := ""; got != want; {
+			select {
+			case p := <-sink.texts:
+				if got += p.Text; !strings.HasPrefix(want, got) {
+					t.Fatalf("a subscriber got %q; want %q", got, want)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("a subscriber got %q; want %q", got, want)
+			}
+		}
+	}
+	// Now the lease is in the cache.
+	if e := early(other, a.Lease, 0, "mine"); e != nil {
+		t.Fatal(e)
+	}
+	read("mine")
+	full := a.Lease
+	full.Owner = other.owner(a.Lease.Owner)
+	for name, l := range map[string]model.Lease{"the lease": a.Lease, "the owner's full name": full} {
+		code(t, "a runner with "+name, early(acme, l, 4, "forged"), CodeLeaseLost)
+	}
+	code(t, "a service", early(r.identify(testToken, "read,write,decide;other"), a.Lease, 4, "forged"), CodeDenied)
+	code(t, "nobody", early(Identity{}, a.Lease, 4, "forged"), CodeDenied)
+	// The owner's next piece has the same place, so a forged one would show.
+	if e := early(other, a.Lease, 4, " again"); e != nil {
+		t.Fatal(e)
+	}
+	read(" again")
 }
