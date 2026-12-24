@@ -56,7 +56,7 @@ Guidance:
 
 | Path | Holds |
 |---|---|
-| `proto/` | The Protobuf schema, the one contract between server and SDKs |
+| `proto/` | The Protobuf schema, the one contract between server and SDKs, and the Go module generated from it |
 | `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
 | `sdk/` | Go module: `core`, `runtime`, `acp`, `openresponses`, `client`, `bff` |
 | `ts/` | npm package `@botcore/sdk`: `/runtime`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
