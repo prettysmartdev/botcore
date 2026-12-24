@@ -33,6 +33,7 @@ type threadRow struct {
 	Runtime string            `json:"runtime"`
 	Turns   []turnRow         `json:"turns"`
 	Refs    map[string]refRow `json:"refs,omitempty"`
+	Jobs    []jobRow          `json:"jobs,omitempty"`
 	Events  []eventRow        `json:"events"`
 }
 
@@ -65,6 +66,16 @@ type eventRow struct {
 type refRow struct {
 	Value string `json:"value"`
 	Seq   int64  `json:"seq,omitempty"`
+}
+
+// jobRow is a job in the outbox. botcore as a service has no bridges, so no job
+// ever leaves it.
+type jobRow struct {
+	Turn  int             `json:"turn"`
+	Queue string          `json:"queue"`
+	Kind  string          `json:"kind,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"`
+	id    string
 }
 
 // How a record is compared.
@@ -224,7 +235,23 @@ func (w *world) row(th *thread, n normaliser) threadRow {
 		seq, _ := strconv.ParseInt(r[2], 10, 64)
 		out.Refs[r[0]] = refRow{Value: n.text(r[1]), Seq: seq}
 	}
+	out.Jobs = w.jobs(th, n, place)
 	out.Events = n.events(th, place)
+	return out
+}
+
+// jobs reads the jobs of a thread's turns from the outbox, in the order they
+// were stored.
+func (w *world) jobs(th *thread, n normaliser, place map[string]int) (out []jobRow) {
+	w.t.Helper()
+	seen := map[string]bool{}
+	for _, j := range w.d.query(w.ctx, "CAST(job_id AS text), CAST(turn_id AS text), queue, kind, CAST(data AS text) FROM outbox", "thread_id", th.id, "ORDER BY id") {
+		if !isID.MatchString(j[0]) || seen[j[0]] {
+			w.t.Errorf("a job of %s has the id %q, which is none or used twice", th.name, j[0])
+		}
+		seen[j[0]] = true
+		out = append(out, jobRow{Turn: place[j[1]], Queue: n.text(j[2]), Kind: n.text(j[3]), Data: n.json(j[4]), id: j[0]})
+	}
 	return out
 }
 

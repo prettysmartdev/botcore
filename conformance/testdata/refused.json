@@ -19,14 +19,15 @@
         },
         {
           "status": "failed",
-          "error": "storing the result of step \"once\": invalid: event type \"\" is empty or one of botcore's own",
+          "error": "step once failed: the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own",
           "steps": [
             {
               "key": "once",
               "kind": "step",
               "effect": "once",
-              "state": "begun",
-              "attempts": 1
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own"
             }
           ]
         },
@@ -40,14 +41,42 @@
         },
         {
           "status": "failed",
-          "error": "storing the result of step \"zero\": invalid: a value contains a zero byte or text that is not UTF-8",
+          "error": "step zero failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
           "steps": [
             {
               "key": "zero",
               "kind": "step",
               "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "storing the result of step \"zero again\": invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "zero again",
+              "kind": "step",
+              "effect": "pure",
               "state": "begun",
               "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "step zero event failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "zero event",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
             }
           ]
         },
@@ -92,7 +121,8 @@
               "error": "invalid"
             },
             "01": {
-              "error": "invalid"
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own"
             },
             "02": {
               "error": "invalid"
@@ -101,26 +131,38 @@
               "error": "invalid"
             },
             "04": {
-              "error": "invalid"
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
             },
             "05": {
-              "error": "step_failed",
-              "message": "a�b"
+              "error": "invalid"
             },
             "06": {
-              "error": "invalid"
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
             },
             "07": {
-              "error": "invalid"
+              "error": "step_failed",
+              "message": "a�b"
             },
             "08": {
               "error": "invalid"
             },
             "09": {
-              "error": "not_found"
+              "error": "invalid"
             },
             "10": {
               "error": "invalid"
+            },
+            "11": {
+              "error": "not_found"
+            },
+            "12": {
+              "error": "invalid"
+            },
+            "zero, a second time": {
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
             }
           },
           "steps": [
@@ -135,15 +177,32 @@
               "key": "once",
               "kind": "step",
               "effect": "once",
-              "state": "begun",
-              "attempts": 1
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own"
             },
             {
               "key": "zero",
               "kind": "step",
               "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
+            },
+            {
+              "key": "zero again",
+              "kind": "step",
+              "effect": "pure",
               "state": "begun",
               "attempts": 1
+            },
+            {
+              "key": "zero event",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
             },
             {
               "key": "zero message",
@@ -203,7 +262,7 @@
           "turn": 2,
           "type": "turn.ended",
           "data": {
-            "error": "storing the result of step \"once\": invalid: event type \"\" is empty or one of botcore's own",
+            "error": "step once failed: the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own",
             "status": "failed"
           }
         },
@@ -266,12 +325,54 @@
           "turn": 5,
           "type": "turn.ended",
           "data": {
-            "error": "storing the result of step \"zero\": invalid: a value contains a zero byte or text that is not UTF-8",
+            "error": "step zero failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
             "status": "failed"
           }
         },
         {
           "turn": 6,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"key\":\"zero again\",\"op\":\"step\",\"value\":\"a\\u0000b\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the result of step \"zero again\": invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"once\",\"events\":[{\"data\":{\"text\":\"a\\u0000b\"},\"type\":\"message\"}],\"key\":\"zero event\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.ended",
+          "data": {
+            "error": "step zero event failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 8,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -284,7 +385,7 @@
           }
         },
         {
-          "turn": 6,
+          "turn": 8,
           "type": "turn.ended",
           "data": {
             "error": "step zero message failed: a�b",
@@ -292,7 +393,7 @@
           }
         },
         {
-          "turn": 7,
+          "turn": 9,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -305,7 +406,7 @@
           }
         },
         {
-          "turn": 7,
+          "turn": 9,
           "type": "turn.ended",
           "data": {
             "error": "invalid: a step needs a key",
@@ -313,7 +414,7 @@
           }
         },
         {
-          "turn": 8,
+          "turn": 10,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -326,7 +427,7 @@
           }
         },
         {
-          "turn": 8,
+          "turn": 10,
           "type": "turn.ended",
           "data": {
             "error": "invalid: a value contains a zero byte or text that is not UTF-8",
@@ -334,7 +435,7 @@
           }
         },
         {
-          "turn": 9,
+          "turn": 11,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -347,7 +448,7 @@
           }
         },
         {
-          "turn": 9,
+          "turn": 11,
           "type": "turn.ended",
           "data": {
             "error": "invalid: spawn \"nothing\" needs a runtime or a bot, and not both",
@@ -355,7 +456,7 @@
           }
         },
         {
-          "turn": 10,
+          "turn": 12,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -368,7 +469,7 @@
           }
         },
         {
-          "turn": 10,
+          "turn": 12,
           "type": "turn.ended",
           "data": {
             "error": "not found: there is no bot \"no such bot\"",
@@ -376,7 +477,7 @@
           }
         },
         {
-          "turn": 11,
+          "turn": 13,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -389,7 +490,7 @@
           }
         },
         {
-          "turn": 11,
+          "turn": 13,
           "type": "turn.ended",
           "data": {
             "error": "invalid: spawn \"both\" needs a runtime or a bot, and not both",
@@ -397,20 +498,20 @@
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "turn.started",
           "data": {
             "attempt": 1,
             "input": [
               {
                 "role": "user",
-                "text": "[{\"as\":\"00\",\"catch\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"turn.mine\"}],\"key\":\"a \\\"b\\\" é\\t\\u0007\\\\\",\"op\":\"step\"},{\"as\":\"01\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"\"}],\"key\":\"once\",\"op\":\"step\"},{\"as\":\"02\",\"catch\":true,\"effect\":\"pure\",\"key\":\"\",\"op\":\"step\"},{\"as\":\"03\",\"catch\":true,\"effect\":\"pure\",\"key\":\"zero \\u0000\",\"op\":\"step\"},{\"as\":\"04\",\"catch\":true,\"effect\":\"once\",\"key\":\"zero\",\"op\":\"step\",\"value\":\"a\\u0000b\"},{\"as\":\"05\",\"catch\":true,\"effect\":\"once\",\"fail\":\"a\\u0000b\",\"key\":\"zero message\",\"op\":\"step\"},{\"as\":\"06\",\"catch\":true,\"key\":\"\",\"op\":\"ask\",\"question\":\"Yes?\"},{\"as\":\"07\",\"catch\":true,\"key\":\"zero question\",\"op\":\"ask\",\"question\":\"a\\u0000b\"},{\"as\":\"08\",\"catch\":true,\"key\":\"nothing\",\"op\":\"spawn\",\"script\":\"[]\"},{\"as\":\"09\",\"bot\":\"no such bot\",\"catch\":true,\"key\":\"no bot\",\"op\":\"spawn\",\"script\":\"[]\"},{\"as\":\"10\",\"bot\":\"bot\",\"catch\":true,\"key\":\"both\",\"op\":\"spawn\",\"runtime\":\"script\",\"script\":\"[]\"}]"
+                "text": "[{\"as\":\"00\",\"catch\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"turn.mine\"}],\"key\":\"a \\\"b\\\" é\\t\\u0007\\\\\",\"op\":\"step\"},{\"as\":\"01\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"\"}],\"key\":\"once\",\"op\":\"step\"},{\"as\":\"02\",\"catch\":true,\"effect\":\"pure\",\"key\":\"\",\"op\":\"step\"},{\"as\":\"03\",\"catch\":true,\"effect\":\"pure\",\"key\":\"zero \\u0000\",\"op\":\"step\"},{\"as\":\"04\",\"catch\":true,\"effect\":\"once\",\"key\":\"zero\",\"op\":\"step\",\"value\":\"a\\u0000b\"},{\"as\":\"05\",\"catch\":true,\"effect\":\"pure\",\"key\":\"zero again\",\"op\":\"step\",\"value\":\"a\\u0000b\"},{\"as\":\"06\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"data\":{\"text\":\"a\\u0000b\"},\"type\":\"message\"}],\"key\":\"zero event\",\"op\":\"step\"},{\"as\":\"07\",\"catch\":true,\"effect\":\"once\",\"fail\":\"a\\u0000b\",\"key\":\"zero message\",\"op\":\"step\"},{\"as\":\"08\",\"catch\":true,\"key\":\"\",\"op\":\"ask\",\"question\":\"Yes?\"},{\"as\":\"09\",\"catch\":true,\"key\":\"zero question\",\"op\":\"ask\",\"question\":\"a\\u0000b\"},{\"as\":\"10\",\"catch\":true,\"key\":\"nothing\",\"op\":\"spawn\",\"script\":\"[]\"},{\"as\":\"11\",\"bot\":\"no such bot\",\"catch\":true,\"key\":\"no bot\",\"op\":\"spawn\",\"script\":\"[]\"},{\"as\":\"12\",\"bot\":\"bot\",\"catch\":true,\"key\":\"both\",\"op\":\"spawn\",\"runtime\":\"script\",\"script\":\"[]\"},{\"as\":\"zero, a second time\",\"catch\":true,\"effect\":\"once\",\"key\":\"zero\",\"op\":\"step\",\"value\":1}]"
               }
             ]
           }
         },
         {
-          "turn": 12,
+          "turn": 14,
           "type": "turn.ended",
           "data": {
             "result": {
@@ -418,7 +519,8 @@
                 "error": "invalid"
               },
               "01": {
-                "error": "invalid"
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: invalid: event type \"\" is empty or one of botcore's own"
               },
               "02": {
                 "error": "invalid"
@@ -427,33 +529,45 @@
                 "error": "invalid"
               },
               "04": {
-                "error": "invalid"
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
               },
               "05": {
-                "error": "step_failed",
-                "message": "a�b"
+                "error": "invalid"
               },
               "06": {
-                "error": "invalid"
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
               },
               "07": {
-                "error": "invalid"
+                "error": "step_failed",
+                "message": "a�b"
               },
               "08": {
                 "error": "invalid"
               },
               "09": {
-                "error": "not_found"
+                "error": "invalid"
               },
               "10": {
                 "error": "invalid"
+              },
+              "11": {
+                "error": "not_found"
+              },
+              "12": {
+                "error": "invalid"
+              },
+              "zero, a second time": {
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
               }
             },
             "status": "done"
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -466,7 +580,7 @@
           }
         },
         {
-          "turn": 13,
+          "turn": 15,
           "type": "turn.ended",
           "data": {
             "error": "storing the turn's result: invalid: a value contains a zero byte or text that is not UTF-8",
@@ -474,7 +588,7 @@
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "turn.started",
           "data": {
             "attempt": 1,
@@ -487,7 +601,7 @@
           }
         },
         {
-          "turn": 14,
+          "turn": 16,
           "type": "turn.ended",
           "data": {
             "error": "a�b",

@@ -135,7 +135,7 @@
             "agent": "testagent",
             "path": "seeded",
             "session_id": "<session>",
-            "transcript_bytes": 726,
+            "transcript_bytes": 725,
             "tried": [
               "resume: session/resume: Invalid params \"no such session\" (code -32602)"
             ],

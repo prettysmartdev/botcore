@@ -3,7 +3,8 @@
 Every SDK has to behave the same. This suite starts a real botcore on a real database and an SDK's *conformance runner* as a separate process, plays scenarios through the client API, kills the runner or botcore at chosen points, and compares what botcore stored with an expected record. The record is the same for every language.
 
 ```sh
-make conformance                                   # every SDK in sdks.json
+make conformance                                   # every SDK in sdks.json, on Postgres
+make conformance-sqlite                            # the same on SQLite
 make conformance CONFORMANCE_TESTS=Steer           # some scenarios
 CONFORMANCE_SDKS=go,ts make conformance            # some SDKs
 CONFORMANCE_ROUNDS=500 make conformance            # more random kills
@@ -11,13 +12,13 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 
 | Variable | Meaning |
 |---|---|
-| `BOTCORE_TEST_DATABASE_URL` | The database. Each scenario gets a schema of its own in it. Without it, `make` starts a container and plain `go test` skips. |
+| `BOTCORE_TEST_DATABASE_URL` | The database. In a Postgres, each deployment gets a schema of its own, and with `sqlite:DIR` a file under that directory. Without it, `make conformance` starts a Postgres in a container, and plain `go test` uses SQLite in a temporary directory. |
 | `CONFORMANCE_SDKS` | Names from `sdks.json`, with commas. The default is all of them. |
 | `CONFORMANCE_ROUNDS` | Turns in the test with random kills. The default is 20, and the nightly run has 500. |
 
 ## How it works
 
-- **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs and the lease from the database, because the client API doesn't show them. `openDatabase` in `deployment_test.go` is the one place that knows which database it is.
+- **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `openDatabase` in `database_test.go` is the one place that knows which database it is, and the records are the same for both.
 - **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, and changes its protocol version.
 - **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
@@ -128,6 +129,7 @@ A caught failure is one of
 | `history` | `after` | Reads the thread's log after this number, or all of it | A list of `"<seq> <type>"` |
 | `gate` | `gate` | Waits for the gate, outside a step | null |
 | `drain` | | Waits until the SDK stops the turn, and then succeeds | null |
+| `send` | `queue`, `kind`, `data` | Sends a job with the end of the turn. A missing `kind` is empty, and a missing `data` is null. | null |
 | `result` | `value` | Sets the turn's result, which may be null | null |
 | `fail` | `fail` | Fails with this message | |
 
@@ -138,8 +140,9 @@ A `step` has a `key` and an `effect`, and its function does the following. Every
 3. Wait for the gate `gate`.
 4. Add each of `events` to the step: `type`, `id` and `data`. A missing `data` is null.
 5. Set each of `refs`.
-6. If `fail` is there and not empty, fail with this message.
-7. Return `value`. A missing one is null.
+6. Send each of `jobs` from the step: `queue`, `kind` and `data`, as the op `send` has them.
+7. If `fail` is there and not empty, fail with this message.
+8. Return `value`. A missing one is null.
 
 If `deaf` is true, the function takes no notice when the SDK stops the turn: a call to the suite isn't given up.
 
@@ -168,10 +171,14 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - The key of a join is `join/` and the first 16 hex digits of the SHA-256 of the children's thread ids, each followed by a newline.
 - Open Responses: `steer/N` and `model/N` for round N of the turn, and `approve/N/I/<call id>`, `tool/N/I/<call id>`, `tool/N/I/<call id>/unknown` and `tool/N/I/<call id>/skipped` for call I of that round.
 - ACP: `acp/session`, `acp/N` and `acp/ask/N`.
+- The transcript that a new ACP session starts with, whose length is in `acp.session`, shows a tool's input and output as the text of their JSON, written as the result of an Open Responses tool is, with the fields of objects in the order of their names' bytes.
+- Jobs are in the outbox in the order they were sent, a step's with its result and a turn's with its end. A step or a turn that fails, is cancelled or can't be stored sends none.
+- If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
 - If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.
 
 ## Not covered
 
+- What a bridge does with a job. botcore as a program has no bridges yet, so the outbox is where a job stays.
 - A runner on the previous protocol version. The current version is 2 and botcore refuses version 1, so there is no such runner. The suite checks the refusal instead.
 - Real model providers and real ACP agents.

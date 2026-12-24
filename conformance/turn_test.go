@@ -72,6 +72,8 @@ func TestConformanceRefused(t *testing.T) {
 		{"op": "step", "key": "", "effect": "pure"},
 		{"op": "step", "key": "zero \x00", "effect": "pure"},
 		{"op": "step", "key": "zero", "effect": "once", "value": "a\x00b"},
+		{"op": "step", "key": "zero again", "effect": "pure", "value": "a\x00b"},
+		{"op": "step", "key": "zero event", "effect": "once", "events": []op{{"type": "message", "data": op{"text": "a\x00b"}}}},
 		{"op": "step", "key": "zero message", "effect": "once", "fail": "a\x00b"},
 		{"op": "ask", "key": "", "question": "Yes?"},
 		{"op": "ask", "key": "zero question", "question": "a\x00b"},
@@ -90,7 +92,14 @@ func TestConformanceRefused(t *testing.T) {
 			o["catch"], o["as"] = true, fmt.Sprintf("%02d", i)
 			caught = append(caught, o)
 		}
-		th.end(th.run(caught...), "done")
+		// What came of a once step can't be stored, but that its work was done
+		// is: a second try doesn't do it again.
+		caught = append(caught, op{"op": "step", "key": "zero", "effect": "once", "value": 1, "catch": true, "as": "zero, a second time"})
+		caughtAll := th.run(caught...)
+		th.end(caughtAll, "done")
+		if n := len(w.runs(caughtAll, "zero")); n != 1 {
+			t.Errorf("the work of the once step was done %d times", n)
+		}
 		th.end(th.run(op{"op": "result", "value": "a\x00b"}), "failed")
 		// An error's text is cleaned, so that it can be stored.
 		th.end(th.run(op{"op": "fail", "fail": "a\x00b"}), "failed")
@@ -110,7 +119,8 @@ func TestConformanceText(t *testing.T) {
 		slow, fast := w.thread("slow", "script"), w.thread("fast", "script")
 		text := []string{"héllo ", "wörld ", "🌍", " and", " on"}
 		turn := slow.run(op{"op": "step", "key": "say", "effect": "pure", "text": text, "text_pause_ms": 600, "value": 1})
-		fast.end(fast.run(op{"op": "step", "key": "say", "effect": "pure", "text": text, "events": []op{{"type": "said"}}}), "done")
+		// A database can't store a zero character.
+		fast.end(fast.run(op{"op": "step", "key": "say", "effect": "pure", "text": append(text, "\x00!"), "events": []op{{"type": "said"}}}), "done")
 		slow.await(turn, "step.text", 1)
 		if n := len(find(slow.events(), turn, "turn.ended")); n != 0 {
 			t.Error("no text was stored while the step ran")

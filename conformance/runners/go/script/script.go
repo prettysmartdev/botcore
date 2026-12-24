@@ -85,6 +85,7 @@ type op struct {
 	Fail   string            `json:"fail"`
 	Gate   string            `json:"gate"`
 	Deaf   bool              `json:"deaf"`
+	Jobs   []job             `json:"jobs"`
 
 	Question string   `json:"question"`
 	Data     any      `json:"data"`
@@ -93,6 +94,14 @@ type op struct {
 	Script   string   `json:"script"`
 	Keys     []string `json:"keys"`
 	After    int64    `json:"after"`
+	Queue    string   `json:"queue"`
+	Kind     string   `json:"kind"`
+}
+
+type job struct {
+	Queue string `json:"queue"`
+	Kind  string `json:"kind"`
+	Data  any    `json:"data"`
 }
 
 type event struct {
@@ -240,6 +249,9 @@ func (r *run) do(ctx context.Context, o op) (any, error) {
 		r.t.SetResult(o.Value)
 		r.result = true
 		return nil, nil
+	case "send":
+		r.t.Send(o.Queue, o.Kind, o.Data)
+		return nil, nil
 	case "fail":
 		return nil, errors.New(o.Fail)
 	}
@@ -280,6 +292,9 @@ func (r *run) step(ctx context.Context, o op) (any, error) {
 		}
 		for k, v := range o.Refs {
 			s.SetRef(k, v)
+		}
+		for _, j := range o.Jobs {
+			s.Send(j.Queue, j.Kind, j.Data)
 		}
 		if o.Fail != "" {
 			return nil, errors.New(o.Fail)

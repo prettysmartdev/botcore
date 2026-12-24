@@ -2,9 +2,7 @@ package conformance
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -17,57 +15,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib" // the driver "pgx"
 )
 
 const token = "conformance-token"
-
-// openDatabase makes an empty database for one deployment, from the URL the
-// suite was given, and returns the URL for botcore and a connection to read
-// what was stored. This is the only place that knows which database it is: the
-// queries of the suite are plain SQL, with every value cast to text.
-func openDatabase(t *testing.T) (url string, db *sql.DB) {
-	t.Helper()
-	base := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if base == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("BOTCORE_TEST_DATABASE_URL is not set")
-	}
-	open := func(driver, url string) *sql.DB {
-		db, err := sql.Open(driver, url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		return db
-	}
-	exec := func(db *sql.DB, stmt string) {
-		if _, err := db.ExecContext(context.Background(), stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
-		}
-	}
-	switch scheme, _, _ := strings.Cut(base, ":"); scheme {
-	case "postgres", "postgresql":
-		b := make([]byte, 6)
-		_, _ = rand.Read(b)
-		schema := "conformance_" + hex.EncodeToString(b)
-		admin := open("pgx", base)
-		exec(admin, "CREATE SCHEMA "+schema)
-		t.Cleanup(func() { exec(admin, "DROP SCHEMA "+schema+" CASCADE") })
-		sep := "?"
-		if strings.Contains(base, "?") {
-			sep = "&"
-		}
-		url = base + sep + "search_path=" + schema
-		return url, open("pgx", url)
-	default:
-		t.Fatalf("the suite can't open a %q database yet", scheme)
-		return "", nil
-	}
-}
 
 // settings of a botcore. The zero value is for scenarios without kills: the
 // lease is longer than any test.
@@ -94,7 +44,7 @@ type deployment struct {
 
 func deploy(t *testing.T, s settings) *deployment {
 	t.Helper()
-	url, db := openDatabase(t) // may skip, so before the build
+	url, db := openDatabase(t)
 	d := &deployment{t: t, programs: build(t), db: db, dir: t.TempDir()}
 	if s.lease == 0 {
 		s.lease = 2 * time.Minute

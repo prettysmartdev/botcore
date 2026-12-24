@@ -1,0 +1,520 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "steps": [
+            {
+              "key": "both",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "once": {
+              "error": "step_failed",
+              "message": "no"
+            },
+            "pure": {
+              "error": "other",
+              "message": "no"
+            }
+          },
+          "steps": [
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "no"
+            },
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "no luck",
+          "steps": [
+            {
+              "key": "kept",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": "kept"
+            }
+          ]
+        },
+        {
+          "status": "cancelled",
+          "steps": [
+            {
+              "key": "never",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "stored",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "storing the result of step \"pure\": invalid: an outbox job names no queue",
+          "steps": [
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "step once failed: the work was done, but what came of it can't be stored: invalid: an outbox job names no queue",
+          "steps": [
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: an outbox job names no queue"
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "storing the turn's result: invalid: an outbox job names no queue"
+        },
+        {
+          "status": "failed",
+          "error": "storing the result of step \"pure\": invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "step once failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "storing the turn's result: invalid: a value contains a zero byte or text that is not UTF-8"
+        },
+        {
+          "status": "failed",
+          "error": "storing the result of step \"pure\": invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "step once failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+          "steps": [
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8"
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "storing the turn's result: invalid: a value contains a zero byte or text that is not UTF-8"
+        }
+      ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "welcome",
+          "data": {
+            "big": 9007199254740992,
+            "n": 1.5,
+            "none": null,
+            "text": "héllo <&> 🌍"
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "log",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "first",
+          "data": 1
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "last",
+          "data": {
+            "big": 9007199254740992,
+            "n": 1.5,
+            "none": null,
+            "text": "héllo <&> 🌍"
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "log",
+          "data": null
+        },
+        {
+          "turn": 2,
+          "queue": "mail",
+          "kind": "after failures",
+          "data": null
+        },
+        {
+          "turn": 4,
+          "queue": "mail",
+          "kind": "stored",
+          "data": null
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"data\":1,\"kind\":\"first\",\"op\":\"send\",\"queue\":\"mail\"},{\"effect\":\"pure\",\"jobs\":[{\"data\":{\"big\":9007199254740993,\"n\":1.50,\"none\":null,\"text\":\"héllo <&> 🌍\"},\"kind\":\"welcome\",\"queue\":\"mail\"},{\"data\":null,\"kind\":\"\",\"queue\":\"log\"}],\"key\":\"both\",\"op\":\"step\"},{\"effect\":\"pure\",\"jobs\":[{\"data\":null,\"kind\":\"again\",\"queue\":\"mail\"}],\"key\":\"both\",\"op\":\"step\"},{\"data\":{\"big\":9007199254740993,\"n\":1.50,\"none\":null,\"text\":\"héllo <&> 🌍\"},\"kind\":\"last\",\"op\":\"send\",\"queue\":\"mail\"},{\"data\":null,\"kind\":\"\",\"op\":\"send\",\"queue\":\"log\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"pure\",\"catch\":true,\"effect\":\"pure\",\"fail\":\"no\",\"jobs\":[{\"data\":\"pure\",\"kind\":\"lost\",\"queue\":\"mail\"}],\"key\":\"pure\",\"op\":\"step\"},{\"as\":\"once\",\"catch\":true,\"effect\":\"once\",\"fail\":\"no\",\"jobs\":[{\"data\":\"once\",\"kind\":\"lost\",\"queue\":\"mail\"}],\"key\":\"once\",\"op\":\"step\"},{\"data\":null,\"kind\":\"after failures\",\"op\":\"send\",\"queue\":\"mail\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "once": {
+                "error": "step_failed",
+                "message": "no"
+              },
+              "pure": {
+                "error": "other",
+                "message": "no"
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"kept\",\"effect\":\"pure\",\"events\":[{\"data\":\"kept\",\"type\":\"worked\"}],\"key\":\"kept\",\"op\":\"step\",\"value\":\"kept\"},{\"data\":\"the turn failed\",\"kind\":\"lost\",\"op\":\"send\",\"queue\":\"mail\"},{\"fail\":\"no luck\",\"op\":\"fail\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 3,
+          "type": "worked",
+          "step": "kept",
+          "data": "kept"
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "error": "no luck",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"jobs\":[{\"data\":null,\"kind\":\"stored\",\"queue\":\"mail\"}],\"key\":\"stored\",\"op\":\"step\"},{\"data\":\"the turn was cancelled\",\"kind\":\"lost\",\"op\":\"send\",\"queue\":\"mail\"},{\"effect\":\"pure\",\"gate\":\"never\",\"key\":\"never\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "status": "cancelled"
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":1,\"kind\":\"\",\"queue\":\"\"}],\"key\":\"pure\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 5,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the result of step \"pure\": invalid: an outbox job names no queue",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"once\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":1,\"kind\":\"\",\"queue\":\"\"}],\"key\":\"once\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 6,
+          "type": "turn.ended",
+          "data": {
+            "error": "step once failed: the work was done, but what came of it can't be stored: invalid: an outbox job names no queue",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"data\":null,\"kind\":\"lost\",\"op\":\"send\",\"queue\":\"mail\"},{\"data\":1,\"kind\":\"\",\"op\":\"send\",\"queue\":\"\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 7,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the turn's result: invalid: an outbox job names no queue",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":\"a\\u0000b\",\"kind\":\"\",\"queue\":\"zero\"}],\"key\":\"pure\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 8,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the result of step \"pure\": invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"once\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":\"a\\u0000b\",\"kind\":\"\",\"queue\":\"zero\"}],\"key\":\"once\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 9,
+          "type": "turn.ended",
+          "data": {
+            "error": "step once failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"data\":null,\"kind\":\"lost\",\"op\":\"send\",\"queue\":\"mail\"},{\"data\":\"a\\u0000b\",\"kind\":\"\",\"op\":\"send\",\"queue\":\"zero\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 10,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the turn's result: invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 11,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"pure\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":null,\"kind\":\"\",\"queue\":\"a\\u0000b\"}],\"key\":\"pure\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 11,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the result of step \"pure\": invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 12,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"effect\":\"once\",\"jobs\":[{\"data\":null,\"kind\":\"lost\",\"queue\":\"mail\"},{\"data\":null,\"kind\":\"\",\"queue\":\"a\\u0000b\"}],\"key\":\"once\",\"op\":\"step\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 12,
+          "type": "turn.ended",
+          "data": {
+            "error": "step once failed: the work was done, but what came of it can't be stored: invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"data\":null,\"kind\":\"lost\",\"op\":\"send\",\"queue\":\"mail\"},{\"data\":null,\"kind\":\"\",\"op\":\"send\",\"queue\":\"a\\u0000b\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 13,
+          "type": "turn.ended",
+          "data": {
+            "error": "storing the turn's result: invalid: a value contains a zero byte or text that is not UTF-8",
+            "status": "failed"
+          }
+        }
+      ]
+    }
+  ]
+}

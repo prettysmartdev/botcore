@@ -19,15 +19,18 @@ import (
 func order() []op {
 	child := func(name string) []op {
 		return []op{
-			{"op": "step", "key": "work-" + name, "effect": "idempotent", "value": name, "as": "work", "events": []op{{"type": "worked", "data": name}}},
+			{"op": "step", "key": "work-" + name, "effect": "idempotent", "value": name, "as": "work", "events": []op{{"type": "worked", "data": name}},
+				"jobs": []op{{"queue": "work", "data": name}}},
 		}
 	}
 	return []op{
 		{"op": "step", "key": "plan", "effect": "pure", "value": op{"n": 1}, "as": "plan", "text": []string{"thinking"},
-			"events": []op{{"type": "message", "id": "m-1", "data": op{"text": "a plan"}}}, "refs": op{"box": "b-1"}},
+			"events": []op{{"type": "message", "id": "m-1", "data": op{"text": "a plan"}}}, "refs": op{"box": "b-1"}, "jobs": []op{{"queue": "log", "kind": "planned", "data": op{"n": 1}}}},
+		{"op": "send", "queue": "mail", "kind": "bye", "data": "all done"},
 		{"op": "steer", "key": "steer", "as": "steer"},
 		{"op": "ask", "key": "approve", "question": "Pay?", "as": "approve"},
-		{"op": "step", "key": "pay", "effect": "once", "value": "paid", "catch": true, "as": "pay", "events": []op{{"type": "payment", "data": 42}}},
+		{"op": "step", "key": "pay", "effect": "once", "value": "paid", "catch": true, "as": "pay", "events": []op{{"type": "payment", "data": 42}},
+			"jobs": []op{{"queue": "mail", "kind": "receipt", "data": op{"paid": 42}}, {"queue": "ledger"}}},
 		{"op": "spawn", "key": "left", "runtime": "script", "script": child("left")},
 		{"op": "spawn", "key": "right", "runtime": "script", "script": child("right")},
 		{"op": "join", "as": "kids"},
@@ -208,7 +211,8 @@ func TestConformanceOutcomeUnknown(t *testing.T) {
 
 // Runners of all languages share the work and are killed at random, by the clock
 // and right between a step's work and its commit. No once step's work is ever
-// done twice, no finished step's work is done again, and every turn ends well.
+// done twice, no finished step's work is done again, every turn ends well, and a
+// step has sent its job exactly if it is done.
 // CONFORMANCE_ROUNDS says how many turns there are per run.
 func TestConformanceRandomKills(t *testing.T) {
 	t.Parallel()
@@ -273,12 +277,13 @@ func TestConformanceRandomKills(t *testing.T) {
 			defer func() { <-turns }()
 			var ops []op
 			for j := range 3 {
+				once, pure := fmt.Sprintf("once-%d", j), fmt.Sprintf("pure-%d", j)
 				ops = append(ops,
-					op{"op": "step", "key": fmt.Sprintf("once-%d", j), "effect": "once", "value": j, "catch": true, "as": fmt.Sprintf("once-%d", j)},
-					op{"op": "step", "key": fmt.Sprintf("pure-%d", j), "effect": "pure", "value": j})
+					op{"op": "step", "key": once, "effect": "once", "value": j, "catch": true, "as": once, "jobs": []op{{"queue": once}}},
+					op{"op": "step", "key": pure, "effect": "pure", "value": j, "jobs": []op{{"queue": pure}}})
 			}
-			kid := []op{{"op": "step", "key": "kid-once", "effect": "once", "value": 1, "catch": true, "as": "once"}}
-			ops = append(ops, op{"op": "ask", "key": "q", "question": "Go on?"},
+			kid := []op{{"op": "step", "key": "kid-once", "effect": "once", "value": 1, "catch": true, "as": "once", "jobs": []op{{"queue": "kid-once"}}}}
+			ops = append(ops, op{"op": "send", "queue": "end"}, op{"op": "ask", "key": "q", "question": "Go on?"},
 				op{"op": "spawn", "key": "one", "runtime": "script", "script": kid}, op{"op": "spawn", "key": "two", "runtime": "script", "script": kid},
 				op{"op": "join", "as": "kids"})
 			turn := th.run(ops...)
@@ -304,6 +309,14 @@ func TestConformanceRandomKills(t *testing.T) {
 	}
 
 	for _, row := range w.record().Threads {
+		// Each job is on the queue that is called like the step that sent it.
+		jobs := map[string]int{}
+		for _, j := range row.Jobs {
+			jobs[j.Queue]++
+		}
+		if strings.HasPrefix(row.Name, "round-") && !strings.Contains(row.Name, "/") && jobs["end"] != 1 {
+			t.Errorf("%s: the turn's end sent %d jobs, want 1", row.Name, jobs["end"])
+		}
 		for i, turn := range row.Turns {
 			if turn.Status != "done" {
 				t.Errorf("turn %d of %s ended as %s: %s", i+1, row.Name, turn.Status, turn.Error)
@@ -311,6 +324,13 @@ func TestConformanceRandomKills(t *testing.T) {
 			for _, step := range turn.Steps {
 				if step.State != "done" && step.State != "unknown" {
 					t.Errorf("%s: step %q is %s", row.Name, step.Key, step.State)
+				}
+				want := 0
+				if step.Kind == "step" && step.State == "done" {
+					want = 1
+				}
+				if n := jobs[step.Key]; n != want {
+					t.Errorf("%s: step %q is %s and sent %d jobs, want %d", row.Name, step.Key, step.State, n, want)
 				}
 			}
 		}

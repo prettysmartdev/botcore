@@ -371,7 +371,7 @@
             "agent": "testagent",
             "path": "seeded",
             "session_id": "<session>",
-            "transcript_bytes": 1440,
+            "transcript_bytes": 1436,
             "version": "1"
           }
         },

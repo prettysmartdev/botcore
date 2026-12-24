@@ -112,6 +112,35 @@
           "value": "b-2"
         }
       },
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "log",
+          "kind": "planned",
+          "data": {
+            "n": 1
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "receipt",
+          "data": {
+            "paid": 42
+          }
+        },
+        {
+          "turn": 1,
+          "queue": "ledger",
+          "data": null
+        },
+        {
+          "turn": 1,
+          "queue": "mail",
+          "kind": "bye",
+          "data": "all done"
+        }
+      ],
       "events": [
         {
           "turn": 1,
@@ -243,6 +272,13 @@
           ]
         }
       ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "work",
+          "data": "left"
+        }
+      ],
       "events": [
         {
           "turn": 1,
@@ -280,6 +316,13 @@
               "value": "right"
             }
           ]
+        }
+      ],
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "work",
+          "data": "right"
         }
       ],
       "events": [

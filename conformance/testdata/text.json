@@ -77,7 +77,7 @@
             "input": [
               {
                 "role": "user",
-                "text": "[{\"effect\":\"pure\",\"events\":[{\"type\":\"said\"}],\"key\":\"say\",\"op\":\"step\",\"text\":[\"héllo \",\"wörld \",\"🌍\",\" and\",\" on\"]}]"
+                "text": "[{\"effect\":\"pure\",\"events\":[{\"type\":\"said\"}],\"key\":\"say\",\"op\":\"step\",\"text\":[\"héllo \",\"wörld \",\"🌍\",\" and\",\" on\",\"\\u0000!\"]}]"
               }
             ]
           }
@@ -88,7 +88,7 @@
           "step": "say",
           "data": {
             "offset": 0,
-            "text": "héllo wörld 🌍 and on"
+            "text": "héllo wörld 🌍 and on�!"
           }
         },
         {

@@ -63,7 +63,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite conformance test-all postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite conformance conformance-sqlite test-all postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -153,7 +153,11 @@ test-failure-sqlite:
 conformance: $(NEEDS_POSTGRES) $(NPM_INSTALLED)
 	cd conformance && $(WITH_DB) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
 
-test-all: test test-db test-failure test-failure-sqlite conformance
+# The same scenarios and the same records.
+conformance-sqlite: $(NPM_INSTALLED)
+	cd conformance && $(WITH_SQLITE) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
+
+test-all: test test-db test-failure test-failure-sqlite conformance conformance-sqlite
 
 # A throwaway Postgres for local tests. It has no volume, so its data goes with
 # it. The check uses TCP because the image's temporary set-up server listens only
