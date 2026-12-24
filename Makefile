@@ -1,10 +1,10 @@
 # Build, check and test every Go module in the repository, and the npm package in
 # ts/.
 #
-# Each module has its own go.mod, so Go commands run once per module. A module
-# whose directory is missing is skipped.
+# Each module has its own go.mod, so Go commands run once per module. go.work
+# lists them, and has Go build each with the others as they are here.
 
-MODULES := proto server sdk example conformance conformance/runners/go tools/layers
+MODULES := $(shell sed -n 's|^[[:space:]]*\./||p' go.work)
 
 # The branch `make breaking` compares the schema with.
 BASE ?= origin/main
@@ -49,13 +49,12 @@ SKIP_SLOW = skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif 
 GOTOOLS_BIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 export PATH := $(GOTOOLS_BIN):$(PATH)
 
-# $(call each_module,command) runs a command in every module that exists, carries
+# $(call each_module,command) runs a command in every module, carries
 # on after a failure so one run shows every problem, and fails at the end if any
 # failed. The command can use $$m, the module's directory.
 define each_module
 @status=0; \
 for m in $(MODULES); do \
-	if [ ! -f "$$m/go.mod" ]; then echo "== $$m: not there, skipped"; continue; fi; \
 	echo "== $$m"; \
 	(cd "$$m" && $(1)) || status=1; \
 done; \
@@ -64,7 +63,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers outside test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -127,6 +126,12 @@ breaking:
 layers:
 	@cd tools/layers && go run . -root ../.. $(MODULES)
 	@node ts/scripts/layers.mjs
+
+# Whether the modules work without the rest of the repository, as they have to for
+# everyone else. The first part checks that each go.mod is complete by itself.
+outside:
+	$(call each_module,GOWORK=off go mod tidy -diff)
+	@cd tools/outside && go run . -root ../..
 
 ## Tests
 

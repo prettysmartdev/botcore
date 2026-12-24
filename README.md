@@ -67,7 +67,9 @@ A Go program that shares botcore's database can submit a turn in a transaction o
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts) and not on npm yet.
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts).
+
+**Nothing is published yet.** The npm package isn't on npm, and the Go modules `proto`, `sdk` and `server` have no version tag ([#15](https://github.com/prettysmartdev/botcore/issues/15)). What works today is a clone: `make build`, and a Go program of your own that a `go.work` file joins with the clone's modules, with `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`. `go get` and `go install` of a commit on main can work too, but not when `sdk` or `server` use something of `proto` that is newer than the commit in their `go.mod`. From the first tag on, `go get github.com/prettysmartdev/botcore/sdk` and `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest` will be the way.
 
 For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
 

@@ -149,7 +149,7 @@ var rules = []rule{
 	},
 	// The suite imports neither side of what it tests.
 	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
-	{layer: "tools", pkgs: []string{"tools/layers"}},
+	{layer: "tools", pkgs: []string{"tools/layers", "tools/outside"}},
 }
 
 // suites names the shared test suites and helpers, by the last element of their

@@ -20,10 +20,6 @@ profile.cov
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
-# Go workspace file
-go.work
-go.work.sum
-
 # env file
 .env
 
@@ -38,7 +34,8 @@ ts/dist/
 # npm packages
 node_modules/
 
-# Built by `go build` in tools/layers
+# Built by `go build` in tools/
 /tools/layers/layers
+/tools/outside/outside
 # The database of the README and of `make dev`
 /botcore.db*

@@ -169,6 +169,8 @@ A change to the SDK is finished when it exists in every language and the conform
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
 - A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite, and a plain table through the bridge suite. They keep the contract honest while there is one built-in queue and no bridge.
 
+- `proto`, `sdk` and `server` are the Go modules that others use, so their `go.mod` has no `replace` line and names a version of `proto` that can be fetched. In the repository, `go.work` has them built together as they are, so a change to all three is one commit. `make outside` packs the three as a release would, installs the binary and builds a program from the packed modules alone. The other modules stay here and may replace.
+
 ## Where things go
 
 | Thing | Place |
@@ -192,7 +194,7 @@ A change to the SDK is finished when it exists in every language and the conform
 
 ```
 botcore/
-├── README.md, LICENSE, Makefile
+├── README.md, LICENSE, Makefile, go.work
 ├── aspec/
 ├── proto/                      # the schema, and the Go module generated from it
 ├── server/                     # Go module
@@ -215,5 +217,6 @@ botcore/
 ├── bridges/                    # Go modules: pgboss/ dbos/ river/
 ├── ax/                         # Go module: the runtime and its in-sandbox server
 ├── conformance/                # drives each SDK as a separate process
+├── tools/                      # layers/ and outside/: checks that CI runs
 └── .github/workflows/
 ```

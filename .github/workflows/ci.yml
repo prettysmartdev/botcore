@@ -39,6 +39,7 @@ jobs:
           # A push to main is compared with the commit it replaced.
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
       - run: make layers
+      - run: make outside
 
   generate:
     runs-on: ubuntu-latest

@@ -77,6 +77,8 @@ Guidance:
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `tools/layers/` | The check of the import rules |
+| `tools/outside/` | The check that the Go modules work without the rest of the repository |
+| `go.work` | Joins the Go modules for work in the repository |
 
 # Best Practices
 - If it isn't in the database, it is a cache. Every feature must work after all caches are thrown away.

@@ -7,6 +7,8 @@ Build tools: make, go, npm, cargo, buf
 
 Developer Loop:
 - `make generate` after a change in `proto/`. It needs `make tools` once, and npm for the TypeScript generator.
+- `go.work` joins the Go modules, so each is built with the others as they are in your copy. It is committed. With `GOWORK=off`, `sdk` and `server` take the version of `proto` that their `go.mod` names.
+- `make outside` checks that the published Go modules work without the rest of the repository. It fetches what `go.mod` names, so it can need the network.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
 - `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
 
