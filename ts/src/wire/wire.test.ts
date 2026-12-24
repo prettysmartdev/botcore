@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import * as http from "node:http";
+import type { AddressInfo, Socket } from "node:net";
+import { after, test } from "node:test";
+
+import { BotcoreError, hasCode } from "../core/index.js";
+import type { ErrorCode } from "../core/index.js";
+import { plain, Server, state, unreachable } from "../wiretest/index.js";
+import type { Hooks } from "../wiretest/index.js";
+import { Bell, Conn, Scope, sleep, TransportError } from "./index.js";
+import type * as t from "./index.js";
+
+const never = new AbortController().signal;
+const lease = { thread: "th", epoch: 3n, runnerId: "r" };
+const closing: (() => unknown)[] = [];
+after(() => Promise.all(closing.map((close) => close())));
+
+async function dial(hooks?: Hooks): Promise<{ s: Server; c: Conn }> {
+  const s = await Server.start(hooks);
+  const c = new Conn({ url: s.url, token: "secret" });
+  closing.push(() => c.close(), () => s.close());
+  return { s, c };
+}
+
+test("errors are mapped", async () => {
+  const { s, c } = await dial();
+  const codes: ErrorCode[] = [
+    "lease_lost", "parked", "busy", "denied", "not_found", "unsupported_version", "outcome_unknown", "invalid",
+    "limit_exceeded", "has_children", "internal",
+  ];
+  for (const code of codes) {
+    s.failNext("listEvents", new BotcoreError(code, "what", "how"));
+    const before = s.calls("listEvents");
+    await assert.rejects(c.listEvents(never, "th", 0, 0), { code, detail: "what", fix: "how", message: "what (how)" });
+    assert.equal(s.calls("listEvents") - before, 1, "an error botcore reported was tried again");
+  }
+  s.failNext("listEvents", new BotcoreError("from the future" as ErrorCode, "what"));
+  await assert.rejects(c.listEvents(never, "th", 0, 0), { code: "internal", message: "what" });
+  s.failNext("listEvents", plain);
+  await assert.rejects(c.listEvents(never, "th", 0, 0), { code: "internal", message: plain.message });
+});
+
+const notices = (change: Partial<t.Notices>): t.Notices => ({
+  opened() {}, assign() {}, cancel() {}, wake() {}, deleted() {}, ...change,
+});
+
+test("every request has the headers", async () => {
+  const { s, c } = await dial();
+  const stop = new Scope();
+  const reason = new Error("enough");
+  await assert.rejects(c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, notices({ opened: () => stop.end(reason) })), reason);
+  await c.heartbeat(never, 1000, "r", []);
+  await c.deletionDone(never, "r", 1n);
+  assert.equal(s.headers.length, 3);
+  for (const h of s.headers) {
+    assert.equal(h.authorization, "Bearer secret");
+    assert.equal(h["botcore-protocol-version"], "2");
+    assert.match(h["content-type"]!, /proto$/);
+  }
+});
+
+test("a call is repeated after transport errors", async () => {
+  const { s, c } = await dial();
+  s.failNext("beginStep", unreachable, unreachable);
+  const o = await c.held(lease, 5000).beginStep(never, { turn: "turn", key: "k", step: { kind: "step", effect: "pure" } });
+  assert.deepEqual(o, { decision: "run", attempt: 1 });
+  assert.equal(s.calls("beginStep"), 3);
+  assert.deepEqual(s.leases, [lease]);
+});
+
+test("repeating has a limit", async () => {
+  const c = new Conn({ url: "http://127.0.0.1:1", token: "" });
+  const h = c.held(lease, 300);
+  const commit = { turn: "", key: "", result: { value: "1" }, events: [], refs: {} };
+  const start = performance.now();
+  await assert.rejects(h.commitStep(never, commit), TransportError);
+  assert.ok(performance.now() - start < 3000);
+  const cancelled = new BotcoreError("cancelled");
+  await assert.rejects(h.commitStep(AbortSignal.abort(cancelled), commit), cancelled);
+});
+
+test("the caller's signal ends a call and the waiting between two", async () => {
+  const c = new Conn({ url: "http://127.0.0.1:1", token: "" });
+  const reason = new BotcoreError("cancelled");
+  const scope = new Scope();
+  setTimeout(() => scope.end(reason), 30);
+  await assert.rejects(c.deletionDone(scope.signal, "r", 1n), reason);
+});
+
+/** A server that treats the first connection as told, and answers the second well. */
+async function faulty(first: (socket: Socket, res: http.ServerResponse) => void): Promise<{ url: string; calls: () => number }> {
+  let calls = 0;
+  const server = http.createServer((req, res) => {
+    req.resume().on("end", () => {
+      if (calls++ === 0) return first(req.socket, res);
+      res.writeHead(200, { "content-type": "application/proto", "content-length": 0 }).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closing.push(() => (server.closeAllConnections(), server.close()));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, calls: () => calls };
+}
+
+for (const [name, first] of Object.entries<(socket: Socket, res: http.ServerResponse) => void>({
+  "reset before the answer": (socket) => socket.resetAndDestroy(),
+  "closed before the answer": (socket) => socket.end(),
+  "closed in the middle of the answer": (socket, res) => {
+    res.writeHead(200, { "content-type": "application/proto", "content-length": 100 });
+    res.write("\x0a", () => socket.destroy());
+  },
+  "a proxy that finds nobody": (_, res) => void res.writeHead(503).end("no upstream"),
+})) {
+  test(`a broken connection is a transport error: ${name}`, async () => {
+    const s = await faulty(first);
+    const c = new Conn({ url: s.url, token: "" });
+    closing.push(() => c.close());
+    await c.deletionDone(never, "r", 1n);
+    assert.equal(s.calls(), 2);
+  });
+}
+
+test("notices arrive in order", async () => {
+  const { s, c } = await dial();
+  const refs = { box: { value: "b1", seq: 5 } };
+  const assignment: t.Assignment = {
+    lease: { thread: "th", epoch: 2n, runnerId: "r" },
+    ttl: 1500,
+    thread: { id: "th", scope: ["acme"], runtime: "rt", refs, lastSeq: 9 },
+    turn: { id: "turn", input: [{ role: "user", text: "hi" }] },
+  };
+  const deletion = { id: 2n ** 60n, thread: "th", runtime: "rt", scope: ["acme"], refs };
+  s.assign(assignment);
+  s.cancel("th", "turn");
+  s.send({ wake: "th" });
+  s.send({ deleted: deletion });
+  const stop = new Scope();
+  const got: unknown[] = [];
+  await assert.rejects(
+    c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, {
+      opened: () => got.push("opened"),
+      assign: (a) => got.push(a),
+      cancel: (...ids) => got.push(ids),
+      wake: (thread) => got.push(thread),
+      deleted: (d) => (got.push(d), stop.end(new Error("enough"))),
+    }),
+  );
+  assert.deepEqual(got, ["opened", assignment, ["th", "turn"], "th", deletion]);
+});
+
+test("the calls between turns", async () => {
+  const next: t.Assignment = {
+    lease, ttl: 60_000,
+    thread: { id: "th", scope: [], runtime: "", refs: {}, lastSeq: 0 },
+    turn: { id: "t2", input: [] },
+  };
+  const { s, c } = await dial({ next: () => next, heartbeat: () => [state("th", { waiting: true, running: "t2" })] });
+  const h = c.held(lease, 5000);
+  for (const method of ["nextTurn", "saveRefs", "deletionDone"] as const) s.failNext(method, unreachable);
+  const caps = { version: "v1", replay: false, steer: false, park: true };
+  assert.deepEqual(await h.nextTurn(never, "t1", { name: "rt", ...caps }), next);
+  assert.deepEqual(s.nexts, [{ last: "t1", runtime: { name: "", ...caps } }]);
+  const save = { refs: { a: "1" }, release: true, unstarted: "t2" };
+  await h.saveRefs(never, save);
+  assert.deepEqual(s.saves, [save]);
+  await c.deletionDone(never, "r", 7n);
+  assert.deepEqual(s.confirmed, [7n]);
+  assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [state("th", { waiting: true, running: "t2" })]);
+});
+
+test("text that isn't valid Unicode doesn't stop a turn from ending", async () => {
+  const { s, c } = await dial();
+  await c.held(lease, 5000).endTurn(never, { turn: "t", status: "failed", error: "bad \ud800 text" });
+  assert.deepEqual(s.ends, [{ turn: "t", status: "failed", error: "bad \ufffd text" }]);
+});
+
+test("a scope ends with its first parent, for the first reason", () => {
+  const [a, b] = [new Scope(), new Scope()];
+  const child = new Scope(a.signal, b.signal, undefined);
+  b.end("b");
+  a.end("a");
+  child.end("c");
+  assert.equal(child.signal.reason, "b");
+  assert.equal(new Scope(a.signal, b.signal).signal.reason, "a");
+});
+
+test("sleep and bell", async () => {
+  await assert.rejects(sleep(10_000, AbortSignal.timeout(5)), { name: "TimeoutError" });
+  const bell = new Bell();
+  bell.ring();
+  assert.equal(await bell.wait(never, 0), "rung");
+  assert.equal(await bell.wait(never, 1), "due");
+  setTimeout(() => bell.ring(), 5);
+  assert.equal(await bell.wait(never, Infinity), "rung");
+  assert.equal(await bell.wait(AbortSignal.abort(), 10), "ended");
+  assert.ok(hasCode(new BotcoreError("busy"), "busy"));
+});
