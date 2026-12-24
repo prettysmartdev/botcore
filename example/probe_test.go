@@ -94,7 +94,7 @@ func (e *env) calls(th core.ThreadID) []probe.Call {
 	return slices.DeleteFunc(all, func(c probe.Call) bool { return c.Thread != th })
 }
 
-func pick(calls []probe.Call, what string) (out []probe.Call) {
+func callsOf(calls []probe.Call, what string) (out []probe.Call) {
 	for _, c := range calls {
 		if c.What == what {
 			out = append(out, c)
@@ -109,7 +109,7 @@ func (e *env) awaitCall(ctx context.Context, th core.ThreadID, what string, n in
 	e.t.Helper()
 	var got []probe.Call
 	eventually(ctx, e.t, fmt.Sprintf("call %d of %s", n, what), func() bool {
-		got = pick(e.calls(th), what)
+		got = callsOf(e.calls(th), what)
 		return len(got) >= n
 	})
 	return got[n-1]

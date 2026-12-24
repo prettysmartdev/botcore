@@ -169,7 +169,7 @@ func TestFailureNoReplay(t *testing.T) {
 	}
 	evs, _ := wantEnd(ctx, t, c, th, turns[1], "done")
 	var ran []string
-	for _, r := range pick(e.calls(th), "run") {
+	for _, r := range callsOf(e.calls(th), "run") {
 		ran = append(ran, r.Runner+" "+r.Detail)
 	}
 	if want := []string{"a say one; hold g", "b say two"}; !slices.Equal(ran, want) {
@@ -215,7 +215,7 @@ func TestDeletedReachesTheRuntime(t *testing.T) {
 	if after := e.calls(th); len(after) != len(calls) {
 		t.Errorf("the runtime was called again after the confirmation: %+v", after[len(calls):])
 	}
-	deleted := pick(calls, "deleted")
+	deleted := callsOf(calls, "deleted")
 	if len(deleted) < 2 {
 		t.Errorf("Deleted was called %d times, want again after it failed", len(deleted))
 	}
@@ -259,7 +259,7 @@ func TestFailureTurnsResumeOnTheirVersion(t *testing.T) {
 		wantEnd(ctx, t, c, th, turns[0], "done")
 	}
 	for _, th := range []core.ThreadID{crashed, parked} {
-		if n := len(pick(e.calls(th), "run")); n != 1 {
+		if n := len(callsOf(e.calls(th), "run")); n != 1 {
 			t.Errorf("thread %s was run %d times before its version came back", th, n)
 		}
 	}
@@ -268,7 +268,7 @@ func TestFailureTurnsResumeOnTheirVersion(t *testing.T) {
 	wantEnd(ctx, t, c, crashed, a[0], "done")
 	wantEnd(ctx, t, c, parked, b[0], "done")
 	for _, th := range []core.ThreadID{crashed, parked} {
-		for _, r := range pick(e.calls(th), "run") {
+		for _, r := range callsOf(e.calls(th), "run") {
 			if r.Runner == "new" {
 				t.Errorf("thread %s was resumed on version v2", th)
 			}

@@ -33,7 +33,7 @@ func TestWarmHoldAcrossInstances(t *testing.T) {
 	wantEnd(ctx, t, c, th, second, "done")
 	e.awaitIdle(ctx, th, "a")
 	calls := e.calls(th)
-	if o, r := len(pick(calls, "open")), len(pick(calls, "run")); o != 1 || r != 2 || len(calls) != 3 {
+	if o, r := len(callsOf(calls, "open")), len(callsOf(calls, "run")); o != 1 || r != 2 || len(calls) != 3 {
 		t.Errorf("%d opens and %d turns, want 1 and 2: %+v", o, r, calls)
 	}
 	var epoch int64
@@ -89,7 +89,7 @@ func TestFailureCrashWhileIdle(t *testing.T) {
 	wantEnd(ctx, t, c, th, submit(ctx, t, c, th, "say two"), "done")
 	opened := e.awaitCall(ctx, th, "open", 2)
 	wantValues(t, "opened by "+opened.Runner, opened.Refs, map[string]string{"box": "b1"})
-	if n := len(pick(e.calls(th), "pause")); n != 0 {
+	if n := len(callsOf(e.calls(th), "pause")); n != 0 {
 		t.Errorf("Pause was called %d times", n)
 	}
 }
@@ -129,7 +129,7 @@ func TestFailureShutdownHandsThreadsOver(t *testing.T) {
 			e.probeRunner("b", probeOptions{caps: tc.caps})
 			wantEnd(ctx, t, c, busy, queue[0], "done")
 			evs, _ := wantEnd(ctx, t, c, busy, queue[1], "done")
-			for _, r := range pick(e.calls(busy), "run") {
+			for _, r := range callsOf(e.calls(busy), "run") {
 				if r.Turn == queue[1] && r.Runner != "b" {
 					t.Errorf("the queued turn ran on %s", r.Runner)
 				}
