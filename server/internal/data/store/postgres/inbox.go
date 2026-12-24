@@ -190,8 +190,9 @@ func (s *Store) InboxThreads(ctx context.Context, limit int) ([]string, error) {
 // errTaken says that another transaction moves the row, or has just done so.
 var errTaken = errors.New("the row of the inbox is being moved")
 
-// briefly is how long the mover waits for a lock. It is enough to get one that
-// changes hands all the time, because Postgres keeps a line for it.
+// briefly is how long the mover waits for a lock, and a submit for that of a
+// thread that it found locked. It is enough to get one that changes hands all the
+// time, because Postgres keeps a line for it.
 const briefly = 25 * time.Millisecond
 
 // MoveInbox implements store.Store.
@@ -275,57 +276,44 @@ func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn,
 	return &out, nil
 }
 
-// drain moves what waits for the threads now, so that what the caller does next
-// comes after it. It waits for others who are moving it.
-func (s *Store) drain(ctx context.Context, threads []string) error {
-	last := map[string]int64{}
-	rows, err := s.pool.Query(ctx, `SELECT thread_id::text, max(seq) FROM inbox
-		WHERE thread_id = ANY ($1::text[]::uuid[]) AND `+waits+` GROUP BY thread_id`, threads)
-	if err != nil {
+// drain moves what waits for the thread now, so that what the caller does next
+// comes after it. It waits for others who are moving it. The caller is in the
+// thread's line.
+func (s *Store) drain(ctx, waiting context.Context, thread string) error {
+	var last *int64
+	if err := s.pool.QueryRow(ctx, `SELECT max(seq) FROM inbox WHERE thread_id = $1 AND `+waits, thread).Scan(&last); err != nil || last == nil {
 		return dbErr(ctx, err)
 	}
-	var thread string
-	var seq int64
-	if _, err := pgx.ForEachRow(rows, []any{&thread, &seq}, func() error { last[thread] = seq; return nil }); err != nil {
-		return dbErr(ctx, err)
-	}
-	if len(last) == 0 {
-		return nil
-	}
-	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
-	defer cancel()
-	for thread, seq := range last {
-		for {
-			var left bool
-			if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM inbox WHERE thread_id = $1 AND seq <= $2 AND `+waits+`)`,
-				thread, seq).Scan(&left); err != nil {
-				return dbErr(ctx, err)
-			}
-			if !left {
-				break
-			}
-			_, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
-				return s.submitting(ctx, "", 0, fn)
-			})
-			if err == nil {
-				continue
-			}
-			if !errors.Is(err, errTaken) {
-				return err
-			}
-			select {
-			case <-waiting.Done():
-				return tooLong(ctx)
-			case <-time.After(5 * time.Millisecond):
-			}
+	for {
+		var left bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM inbox WHERE thread_id = $1 AND seq <= $2 AND `+waits+`)`,
+			thread, *last).Scan(&left); err != nil {
+			return dbErr(ctx, err)
+		}
+		if !left {
+			return nil
+		}
+		_, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
+			return s.submitting(ctx, waiting, thread, "", 0, fn)
+		})
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, errTaken) {
+			return err
+		}
+		select {
+		case <-waiting.Done():
+			return tooLong(ctx)
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	return nil
 }
 
 // drainFor is drain for the threads of what is to be cancelled.
 func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
-	query, id := `SELECT $1::uuid::text`, target.Thread
+	// The threads of it that have something there.
+	query, id := `SELECT $1::uuid AS id`, target.Thread
 	switch {
 	case target.Tree != "":
 		id = target.Tree
@@ -333,22 +321,36 @@ func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
 				SELECT id FROM threads WHERE id = $1
 				UNION ALL
 				SELECT c.id FROM threads c JOIN tree p ON c.parent_id = p.id
-			) SELECT id::text FROM tree`
+			) SELECT id FROM tree`
 	case target.Turn != "":
-		id, query = target.Turn, `SELECT thread_id::text FROM inbox WHERE id = $1 AND `+waits
+		id, query = target.Turn, `SELECT thread_id AS id FROM inbox WHERE id = $1 AND `+waits
 	}
 	if !isID(id) {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, query, id)
+	rows, err := s.pool.Query(ctx, `SELECT id::text FROM (`+query+`) t
+		WHERE EXISTS (SELECT FROM inbox WHERE thread_id = t.id AND `+waits+`)`, id)
 	if err != nil {
 		return dbErr(ctx, err)
 	}
 	threads, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(threads) == 0 {
+	if err != nil {
 		return dbErr(ctx, err)
 	}
-	return s.drain(ctx, threads)
+	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
+	defer cancel()
+	for _, thread := range threads {
+		leave, ok := s.threads.enter(waiting, thread)
+		if !ok {
+			return tooLong(ctx)
+		}
+		err := s.drain(ctx, waiting, thread)
+		leave()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PurgeInbox implements store.Store.

@@ -32,8 +32,14 @@ type Store struct {
 	// connections. A transaction can wait for a lock. Heartbeats and lookups are
 	// single statements that don't, and there is always a connection for them.
 	txs chan struct{}
-	// submits lets one submit per tenant at a time wait for the tenant's locks.
-	submits queues
+	// threads lets one submit per thread at a time work on it, and submits one per
+	// tenant at a time wait for the tenant's locks.
+	threads, submits queues
+	// locked remembers the threads that a submit found locked, and waiters has a
+	// place for each submit that asks for such a thread's lock: for all threads
+	// together a small part of txs.
+	locked  hints
+	waiters chan struct{}
 	// near remembers the tenants that are near their limit.
 	near hints
 	// submitWait is how long a submit waits for others.
@@ -46,6 +52,7 @@ var _ store.Store = (*Store)(nil)
 // pool.
 func New(pool *pgxpool.Pool) *Store {
 	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
 		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0

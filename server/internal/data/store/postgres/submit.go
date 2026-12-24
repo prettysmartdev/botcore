@@ -29,11 +29,20 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	if in.Within != nil && !in.Within.Contains(place.Scope) {
 		return store.Submitted{}, notFound("thread", thread)
 	}
-	if err := s.drain(ctx, []string{thread}); err != nil {
+	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
+	defer cancel()
+	// Submits to one thread go one at a time anyway, because each locks it. So
+	// however many wait for a thread, one of them asks the database.
+	leave, ok := s.threads.enter(waiting, thread)
+	if !ok {
+		return store.Submitted{}, tooLong(ctx)
+	}
+	defer leave()
+	if err := s.drain(ctx, waiting, thread); err != nil {
 		return store.Submitted{}, err
 	}
 	var out store.Submitted
-	err = s.submitting(ctx, place.Scope.Tenant(), in.MaxTenant, func(t *txn, r room) (err error) {
+	err = s.submitting(ctx, waiting, thread, place.Scope.Tenant(), in.MaxTenant, func(t *txn, r room) (err error) {
 		out, err = submit(ctx, t, r, thread, "", in)
 		return err
 	})
@@ -239,15 +248,17 @@ func (r room) check(ctx context.Context, t *txn) error {
 	return nil
 }
 
-// submitting runs fn in a transaction that may store one turn for the tenant,
-// if room.check lets it. fn can run several times.
+// submitting runs fn in a transaction that locks the thread and may store one
+// turn for the tenant, if room.check lets it. fn can run several times. The
+// caller is in the thread's line. It gives up when waiting ends.
 //
-// Submits that wait mustn't sit on the pool's connections. Those that have to
-// wait for a tenant's locks do that in line, and only the first of each tenant
-// asks the database. And nobody waits there for longer than a moment at a time.
-func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func(*txn, room) error) error {
-	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
-	defer cancel()
+// Submits that wait mustn't sit on the pool's connections. So each wait has a
+// line, which costs none, and only the first in it asks the database, for a
+// moment at a time. For a thread's lock that is the thread's line, and once a
+// submit found the thread locked, awaitThread. For a tenant's locks it is the
+// tenant's line. Whoever finds the thread locked leaves the tenant's line and
+// lets go of its locks, so that the tenant's other threads go on.
+func (s *Store) submitting(ctx, waiting context.Context, thread, tenant string, most int, fn func(*txn, room) error) error {
 	r := room{tenant: tenant, most: most, hold: try}
 	if most <= 0 {
 		r.hold = free
@@ -256,15 +267,21 @@ func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func
 	} else if s.near.has(tenant) {
 		r.hold = alone // the quick way would most likely be in vain
 	}
+	leave := func() {}
+	defer func() { leave() }()
 	inLine := false
 	for pause := lockWait / 10; ; {
+		if s.locked.has(thread) {
+			if err := s.awaitThread(ctx, waiting, thread); err != nil {
+				return err
+			}
+		}
 		if r.hold > try && !inLine {
-			leave, ok := s.submits.enter(waiting, tenant)
+			gone, ok := s.submits.enter(waiting, tenant)
 			if !ok {
 				return tooLong(ctx)
 			}
-			defer leave()
-			inLine = true
+			leave, inLine = gone, true
 		}
 		err := s.attempt(ctx, r, lockWait, fn)
 		switch {
@@ -277,15 +294,57 @@ func (s *Store) submitting(ctx context.Context, tenant string, most int, fn func
 			continue
 		case !isLockTimeout(err):
 			return err
+		case !errors.Is(err, errTenant):
+			s.locked.add(thread)
+			leave()
+			leave, inLine = func() {}, false
 		}
-		select {
-		case <-waiting.Done():
+		if !wait(waiting, &pause) {
 			return tooLong(ctx)
-		case <-time.After(pause/2 + rand.N(pause)):
 		}
-		pause = min(2*pause, 5*lockWait)
 	}
 }
+
+// awaitThread waits until nobody has the thread locked. However many threads are
+// locked, only a few submits do that in the database at once. It returns nil as
+// well if there is no such thread.
+func (s *Store) awaitThread(ctx, waiting context.Context, thread string) error {
+	for pause := lockWait / 10; ; {
+		select {
+		case s.waiters <- struct{}{}:
+		case <-waiting.Done():
+			return tooLong(ctx)
+		}
+		err := s.attempt(ctx, room{}, briefly, func(t *txn, _ room) error {
+			_, err := t.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, thread)
+			return err
+		})
+		<-s.waiters
+		if !isLockTimeout(err) {
+			s.locked.drop(thread)
+			return err
+		}
+		s.locked.add(thread)
+		if !wait(waiting, &pause) {
+			return tooLong(ctx)
+		}
+	}
+}
+
+// wait waits for about the pause, and makes the next one longer. False if waiting
+// ended first.
+func wait(waiting context.Context, pause *time.Duration) bool {
+	select {
+	case <-waiting.Done():
+		return false
+	case <-time.After(*pause/2 + rand.N(*pause)):
+	}
+	*pause = min(2**pause, 5*lockWait)
+	return true
+}
+
+// errTenant marks an error of taking the tenant's locks.
+var errTenant = errors.New("the tenant's locks")
 
 // attempt runs fn in a transaction that has the tenant's locks, and waits for no
 // lock longer than wait.
@@ -295,7 +354,7 @@ func (s *Store) attempt(ctx context.Context, r room, wait time.Duration, fn func
 			return err
 		}
 		if err := r.lock(ctx, t); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errTenant, err)
 		}
 		return fn(t, r)
 	})
@@ -313,8 +372,8 @@ func isLockTimeout(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "55P03"
 }
 
-// hintFor is how long submits skip the quick way after it was in vain. Then one
-// tries it again.
+// hintFor is how long submits skip the quick way for a tenant, or for a thread,
+// after it was in vain. Then one tries it again.
 const hintFor = time.Second
 
 // hints are names that each hold for a while. The zero value is ready.
@@ -334,6 +393,12 @@ func (h *hints) add(name string) {
 		maps.DeleteFunc(h.until, func(_ string, end time.Time) bool { return now.After(end) })
 	}
 	h.until[name] = now.Add(hintFor)
+}
+
+func (h *hints) drop(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.until, name)
 }
 
 func (h *hints) has(name string) bool {
@@ -377,6 +442,12 @@ func (q *queues) enter(ctx context.Context, name string) (leave func(), ok bool)
 		if l.n--; l.n == 0 {
 			delete(q.lines, name)
 		}
+	}
+	// First without ctx, which may have ended although nobody is there.
+	select {
+	case l.turn <- struct{}{}:
+		return func() { <-l.turn; gone() }, true
+	default:
 	}
 	select {
 	case l.turn <- struct{}{}:
