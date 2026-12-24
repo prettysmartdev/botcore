@@ -190,7 +190,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 - `CONFORMANCE_CONFIG` holds the configuration as JSON, and there are no arguments:
 
   ```json
-  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000 }
+  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000 }
   ```
 
 - stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.
@@ -216,10 +216,15 @@ The call is made with the token given in the configuration. With `grant`, it is 
 | `get_bot` | `name`, `version?` (the newest without it) | The same without `created` |
 | `subscribe` | `sub`, `selector`, `cursor?`, `start?` (`now` or `beginning`) | null, at once |
 | `unsubscribe` | `sub` | null |
+| `login` | `session`, `login`, `times?` | How often the BFF had asked for this session's login before |
+| `asked` | `session` | How often the BFF has asked for this session's login |
+| `close_streams` | `session` | null, after the SDK's call that closes a login's streams, with the session's name as the key |
 
 - If a submit has messages and a text, the messages come first and the text is one more, with the role `user`.
 - An event is written with the fields that the BFF gives it: `thread`, `seq`, `turn`, `step_key`, `type`, `id`, `data` and `time`. Here it is compared as JSON and not by its bytes, so numbers in `data` may go through the language's own types.
 - `selector` is `{"thread": id}`, `{"tree": id}`, `{"under": [tiers]}` or `{"any_of": [selectors]}`.
+
+- `login` sets what the login function says for a session from now on: what [the header](#the-bff) can hold but for a session, or null for no login. With `times`, it counts for only as many calls of the function, and what was set before applies again after them.
 
 A subscription follows on its own and prints a line for each thing it says, under the name in `sub`:
 
@@ -233,9 +238,9 @@ A subscription follows on its own and prints a line for each thing it says, unde
 
 ### The BFF
 
-The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream.
+The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream. It asks for the login of an open stream again every `login_recheck_ms`, and not at all if that is 0.
 
-Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. A grant that can't be one, such as `{}`, goes to the BFF as it is. No real app may let a browser choose its grant.
+Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. A grant that can't be one, such as `{}`, goes to the BFF as it is. It can also be `{"session":"ann"}`: the login is then what the command `login` has set for that name, and the name is its key. A session that was never set has no login. The others have no key. No real app may let a browser choose its grant.
 
 ### What has to be the same
 
@@ -243,6 +248,7 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 
 - Checks come in this order: the path (404), the method (405), the login (401), and only then the type and the body of the request, or its parameters.
 - A cursor is passed on as it is. `Last-Event-ID` counts more than `cursor` in the URL, which isn't even looked at then.
+- A stream ends with its login, as "The login of an open stream" says: the next check ends it when there is no login any more or another grant, the third failure in a row does, and the first two don't. The call that closes a login's streams needs no check.
 - The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.
 - Neither part shows a ref, in any type of event. A bot's refs are empty for everyone but an administrator.
 - Codes are botcore's. The message of a BFF's error is the one that botcore gave.

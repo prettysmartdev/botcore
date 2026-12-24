@@ -125,6 +125,124 @@ func TestConformanceBFFQuiet(t *testing.T) {
 	})
 }
 
+// A stream goes on for only as long as the login it was opened with. None of
+// these would end by its age within the time of the test.
+func TestConformanceBFFLogin(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{})
+		c := w.client(s, "c", clientOptions{recheck: time.Second})
+		eng := func(verbs ...string) *grant { return &grant{Scope: []string{"acme", "eng"}, Verbs: verbs} }
+		read := eng("read")
+		const loggedOut = "event: end\ndata: {\"code\":\"denied\",\"message\":\"there is no login\",\"status\":401}\n\n"
+		live := func(e sse) bool { return e.data == `{"live":true}` }
+		open := func(session, query string) *eventStream {
+			t.Helper()
+			stream := c.listen(grant{Session: session}, query, "")
+			stream.await("its place", live)
+			return stream
+		}
+		checked := func(session string, times int) {
+			t.Helper()
+			from := c.asked(session)
+			w.until("more checks of the login", func() bool { return c.asked(session) >= from+times })
+		}
+
+		// The session is ended in the app's store. The next check sees it, and says so.
+		c.setLogin("out", read, 0)
+		stream := open("out", "")
+		checked("out", 2)
+		before := c.setLogin("out", nil, 0)
+		diff(t, "a stream after the logout", stream.rest(), loggedOut)
+		if n := c.asked("out") - before; n != 1 {
+			t.Errorf("the stream ended after %d checks", n)
+		}
+		if got, _ := c.request(&grant{Session: "out"}, "GET", "/events", "", ""); got != "401 denied" {
+			t.Errorf("coming back after the logout: %s", got)
+		}
+
+		// The order of the verbs is no change, and another verb is one.
+		c.setLogin("verbs", eng("read", "write"), 0)
+		stream = open("verbs", "")
+		c.setLogin("verbs", eng("write", "read", "write"), 0)
+		checked("verbs", 2)
+		if _, ended := stream.events(); ended {
+			t.Error("the order of the verbs ended a stream")
+		}
+		c.setLogin("verbs", read, 0)
+		diff(t, "a stream with other verbs", stream.rest(), "")
+		c.listen(grant{Session: "verbs"}, "", stream.place()).await("its place", live)
+
+		// Another scope counts for what the browser has if that is the whole scope.
+		th := w.thread("root", "script")
+		c.setLogin("scope", read, 0)
+		stream, thread := open("scope", ""), open("scope", "thread="+th.id)
+		c.setLogin("scope", &grant{Scope: []string{"acme"}, Verbs: []string{"read"}}, 0)
+		diff(t, "a stream of another scope", stream.rest(), "id: "+stream.place()+"\nevent: reload\ndata: {}\n\n")
+		diff(t, "a thread's stream with another scope", thread.rest(), "")
+		c.listen(grant{Session: "scope"}, "", stream.place()).await("its place", live)
+
+		// Two failures in a row don't end a stream, with an error of any kind.
+		c.setLogin("store", read, 0)
+		stream = open("store", "thread="+th.id)
+		for _, name := range []string{"down", "over"} {
+			c.setLogin("store", failing[name], 2)
+			checked("store", 4)
+		}
+		th.end(th.run(op{"op": "result", "value": 1}), "done")
+		stream.await("the end of the turn", endInStream)
+		// More of them do, without a word. The browser comes back and is told.
+		before = c.setLogin("store", failing["down"], 0)
+		if all := stream.rest(); strings.Contains(all, "event: end\n") {
+			t.Errorf("a stream whose login fails has %q", all)
+		}
+		if n := c.asked("store") - before; n != 3 {
+			t.Errorf("the stream ended after %d failures", n)
+		}
+		if got, _ := c.request(&grant{Session: "store"}, "GET", "/events", "", ""); got != "500 internal" {
+			t.Errorf("coming back while the login fails: %s", got)
+		}
+	})
+}
+
+// An app that closes the streams of a login doesn't wait for a check.
+func TestConformanceBFFCloseStreams(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{}) // which checks no open stream
+		read := &grant{Scope: []string{"acme", "eng"}, Verbs: []string{"read"}}
+		live := func(e sse) bool { return e.data == `{"live":true}` }
+		open := func(login grant) *eventStream {
+			stream := c.listen(login, "", "")
+			stream.await("its place", live)
+			return stream
+		}
+		c.setLogin("ann", read, 0)
+		c.setLogin("bob", read, 0)
+		one, two := open(grant{Session: "ann"}), open(grant{Session: "ann"})
+		others := []*eventStream{open(grant{Session: "bob"}), open(*read)}
+
+		// It ends the login first, so that the browser gets no new stream.
+		c.setLogin("ann", nil, 0)
+		c.do("close_streams", op{"session": ""})
+		c.do("close_streams", op{"session": "ann"})
+		diff(t, "a closed stream", one.rest(), "")
+		diff(t, "the other closed stream", two.rest(), "")
+		if got, _ := c.request(&grant{Session: "ann"}, "GET", "/events", "", ""); got != "401 denied" {
+			t.Errorf("coming back after the logout: %s", got)
+		}
+		for _, stream := range others {
+			if _, ended := stream.events(); ended {
+				t.Error("the stream of someone else ended")
+			}
+		}
+	})
+}
+
 // failing has logins for which the app's function fails, with an error of the
 // SDK and with another one.
 var failing = map[string]*grant{
