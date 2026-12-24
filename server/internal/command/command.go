@@ -421,15 +421,19 @@ func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, le
 }
 
 // SaveRefs stores refs outside a step, under the lease. With release, it
-// gives the thread up in the same transaction.
-func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, refs map[string]string, release bool) (int64, *Error) {
+// gives the thread up in the same transaction, and hands back unstarted, a
+// turn the runner never began to run.
+func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, *Error) {
 	if e := c.check(id); e != nil {
 		return 0, e
 	}
 	if e := checkLease(l); e != nil {
 		return 0, e
 	}
-	last, err := c.eng.Turns.SaveRefs(ctx, l, refs, release)
+	if unstarted != "" && !release {
+		return 0, invalid("an unstarted turn can only be handed back with release")
+	}
+	last, err := c.eng.Turns.SaveRefs(ctx, l, refs, release, unstarted)
 	if err != nil {
 		return 0, c.fail(ctx, "save refs", err)
 	}

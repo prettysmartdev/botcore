@@ -191,6 +191,19 @@ func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, cap
 	return attempts, err
 }
 
+// UnstartTurn implements store.Fenced.
+func (f *fenced) UnstartTurn(ctx context.Context, turn string) error {
+	if !isID(turn) {
+		return nil
+	}
+	_, err := f.Exec(ctx, `UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
+			runtime_version = CASE WHEN attempts > 1 THEN runtime_version ELSE '' END,
+			started_at = CASE WHEN attempts > 1 THEN started_at END
+		WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3
+		  AND NOT EXISTS (SELECT FROM steps WHERE turn_id = turns.id)`, turn, f.thread.ID, f.thread.Epoch)
+	return err
+}
+
 // ParkTurn implements store.Fenced.
 func (f *fenced) ParkTurn(ctx context.Context, turn string) error {
 	if err := f.check(ctx, turn); err != nil {

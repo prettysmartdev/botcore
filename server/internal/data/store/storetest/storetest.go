@@ -64,6 +64,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"SpawnBot", testSpawnBot},
 		{"Deletions", testDeletions},
 		{"StepAge", testStepAge},
+		{"UnstartTurn", testUnstartTurn},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
