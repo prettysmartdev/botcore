@@ -362,7 +362,8 @@ type Fenced interface {
 	// RequeueSteer turns each steer signal of the turn that nobody took
 	// into a queued turn at the end of the queue, in order and with its
 	// key. One that was cancelled with the thread becomes a turn that is
-	// cancel-requested.
+	// cancel-requested. Rows of the inbox that repeated the input lead to its
+	// new turn.
 	RequeueSteer(ctx context.Context, turn string) error
 
 	// TreeSize counts the thread's children and the threads in its tree.

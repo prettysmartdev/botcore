@@ -423,6 +423,38 @@ func testRepeatInInbox(t *suite) {
 	t.equal(left, 0)
 }
 
+// The id of a repeat of steer input leads to the input, also after that became a
+// turn of its own because the running turn didn't take it.
+func testRepeatedSteer(t *suite) {
+	l, turn := t.running("acme", "w1")
+	in := store.Submission{Key: "k", Steer: true}
+	a := t.submitIn(l.Thread, in, nil).Turn.ID
+	// The repeat didn't see the first, because both were open at once. SQLite
+	// can't do that, so here the row is put there.
+	b := "00000000-0000-4000-8000-00000000000b"
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
+		SELECT $1, thread_id, tenant, scope, key, input, steer, created_at FROM inbox WHERE id = $2`, b, a)
+	t.move(l.Thread)
+	leads := func(id, to string, created, steered bool) {
+		t.Helper()
+		f := t.find(id)
+		t.equal([]any{f.Turn.ID, f.Created, f.Steered}, []any{to, created, steered})
+	}
+	leads(a, turn, true, true)
+	leads(b, turn, false, true)
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
+		t.ok(f.RequeueSteer(t.ctx, turn))
+	})
+	leads(a, a, true, false)
+	leads(b, a, false, false)
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: b})
+	t.ok(err)
+	var asked bool
+	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, a)
+	t.equal(asked, true)
+}
+
 // Several instances move each row once, and in the order of the commits.
 func testMoveRace(t *suite) {
 	const threads, each = 4, 25

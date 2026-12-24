@@ -70,6 +70,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"CommitIsFinal", testCommitIsFinal},
 		{"InboxOfADeletedThread", testDeletedInbox},
 		{"InboxRepeat", testRepeatInInbox},
+		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},
 		{"OutboxOutlivesTheThread", testOutboxOutlives},

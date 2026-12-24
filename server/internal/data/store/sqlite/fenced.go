@@ -344,6 +344,13 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		if err != nil {
 			return err
 		}
+		if s.key != "" {
+			// Repeats from the inbox lead to where the input is.
+			if _, err := f.exec(ctx, `UPDATE inbox SET turn_id = $1 WHERE thread_id = $2 AND key = $3 AND turn_id = $4 AND decided_at IS NOT NULL`,
+				t.ID, f.thread.ID, s.key, turn); err != nil {
+				return err
+			}
+		}
 		if s.cancelled {
 			if _, err := f.exec(ctx, `UPDATE turns SET cancel_requested = 1 WHERE id = $1`, t.ID); err != nil {
 				return err
