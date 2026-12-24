@@ -77,6 +77,9 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
 	case errors.Is(err, model.ErrHasChildren):
 		return &Error{Code: CodeHasChildren, Message: err.Error(), Fix: "delete the whole tree"}
+	case errors.Is(err, model.ErrUnavailable):
+		log.WarnContext(ctx, "the database is not available", "op", op, "err", err)
+		return &Error{Code: CodeUnavailable, Message: "botcore can't reach its database right now"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return &Error{Code: CodeUnavailable, Message: "the call was cut short"}
 	default:

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -171,5 +172,104 @@ func TestSharedTransactionWake(t *testing.T) {
 	}
 	if wakes != 1 || turns != 1 {
 		t.Fatalf("%d wakes and %d turns stored; want 1 of each, and nothing from the failed submit", wakes, turns)
+	}
+}
+
+// Connections the server cuts are an outage and nothing else, wherever they
+// are cut, and the store works again without help.
+func TestTerminatedConnections(t *testing.T) {
+	ctx := t.Context()
+	admin := migratedDB(t)
+	cfg := admin.Config()
+	cfg.MaxConns = 1 // so the one connection is the one to cut
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := s.Submit(ctx, th.ID, nil, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Claim(ctx, th.ID, "w1", time.Minute)
+	if err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	backend := func() (pid int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	cut := func(pid int) {
+		t.Helper()
+		if _, err := admin.Exec(ctx, `SELECT pg_terminate_backend($1)`, pid); err != nil {
+			t.Fatal(err)
+		}
+		for gone := false; !gone; {
+			if err := admin.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid = $1)`, pid).Scan(&gone); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	for name, call := range map[string]func() error{
+		"Submit": func() error { _, _, err := s.Submit(ctx, th.ID, nil, "", 0); return err },
+		"Events": func() error { _, _, err := s.Events(ctx, th.ID, 0, 1); return err },
+		"Ready":  func() error { _, err := s.Ready(ctx, nil, 1, 1); return err },
+		"Peek":   func() error { _, err := s.Peek(ctx, th.ID); return err },
+		"Claim":  func() error { _, err := s.Claim(ctx, th.ID, "w2", time.Minute); return err },
+		"Renew":  func() error { _, err := s.Renew(ctx, []model.Lease{*l}, time.Minute); return err },
+		"Held":   func() error { _, err := s.Held(ctx, "w1"); return err },
+	} {
+		cut(backend())
+		if err := call(); err != nil && !errors.Is(err, model.ErrUnavailable) {
+			t.Errorf("%s on a cut connection: %v; want success or ErrUnavailable", name, err)
+		}
+		if err := call(); err != nil {
+			t.Errorf("%s after the outage: %v", name, err)
+		}
+	}
+
+	// In the middle of a transaction it can't succeed.
+	pid := backend()
+	err = s.Fenced(ctx, *l, func(f store.Fenced) error {
+		if _, err := f.Append(ctx, turn.ID, "", model.NewEvent{Type: "x"}); err != nil {
+			return err
+		}
+		cut(pid)
+		_, err := f.Append(ctx, turn.ID, "", model.NewEvent{Type: "y"})
+		return err
+	})
+	if !errors.Is(err, model.ErrUnavailable) {
+		t.Fatalf("a transaction that was cut: %v; want ErrUnavailable", err)
+	}
+	if _, last, err := s.Events(ctx, th.ID, 0, 1); err != nil || last != 0 {
+		t.Fatalf("the log ends at %d, %v; want nothing stored", last, err)
+	}
+
+	// Nobody listens on this port.
+	cfg = admin.Config()
+	cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.Fallbacks = "127.0.0.1", 1, nil
+	down, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer down.Close()
+	if _, err := postgres.New(down).Peek(ctx, th.ID); !errors.Is(err, model.ErrUnavailable) {
+		t.Fatalf("no server: %v; want ErrUnavailable", err)
+	}
+
+	// A caller that gives up is told so.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.Submit(gone, th.ID, nil, "", 0); !errors.Is(err, context.Canceled) || errors.Is(err, model.ErrUnavailable) {
+		t.Fatalf("a cancelled context: %v; want context.Canceled alone", err)
 	}
 }

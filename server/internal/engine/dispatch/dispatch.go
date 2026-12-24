@@ -24,7 +24,8 @@ type Cancel struct {
 }
 
 // RunnerConn sends work to one connected runner. The frontend that holds
-// the runner's stream implements it. Send must not block for long.
+// the runner's stream implements it. Send never blocks: if the runner is
+// not taking messages, it fails.
 type RunnerConn interface {
 	Send(ctx context.Context, w Work) error
 }
@@ -35,6 +36,9 @@ type Runner struct {
 	Runtimes map[string]turn.Runtime
 	MaxTurns int
 	Conn     RunnerConn
+	// Drop ends the runner's stream. A runner that is alive dials in
+	// again.
+	Drop func()
 
 	// Claiming serialises this instance's claims for the runner, so two of
 	// them don't both see the last free slot.
@@ -52,9 +56,17 @@ func NewRegistry() *Registry {
 	return &Registry{runners: map[*Runner]struct{}{}}
 }
 
-// Add registers a runner until the returned function is called.
+// Add registers a runner until the returned function is called. A runner
+// id has one connection here: an earlier one under the same id is a
+// stream the runner gave up on, so it is dropped.
 func (r *Registry) Add(rn *Runner) (remove func()) {
 	r.mu.Lock()
+	for old := range r.runners {
+		if old.ID == rn.ID {
+			delete(r.runners, old)
+			old.drop()
+		}
+	}
 	r.runners[rn] = struct{}{}
 	r.mu.Unlock()
 	return func() {
@@ -62,23 +74,6 @@ func (r *Registry) Add(rn *Runner) (remove func()) {
 		delete(r.runners, rn)
 		r.mu.Unlock()
 	}
-}
-
-// Runtimes lists the runtimes the connected runners offer.
-func (r *Registry) Runtimes() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	seen := map[string]bool{}
-	var out []string
-	for rn := range r.runners {
-		for name := range rn.Runtimes {
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
-		}
-	}
-	return out
 }
 
 // For lists the runners that offer a runtime, at the given version if one
@@ -96,16 +91,44 @@ func (r *Registry) For(runtime, version string) []*Runner {
 	return out
 }
 
-// ByID lists the connections of a runner id. A runner that reconnected
-// may briefly have two.
-func (r *Registry) ByID(id string) []*Runner {
+// ByID finds the connection of a runner id. Nil if it has none here.
+func (r *Registry) ByID(id string) *Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []*Runner
 	for rn := range r.runners {
 		if rn.ID == id {
-			out = append(out, rn)
+			return rn
 		}
 	}
+	return nil
+}
+
+// All lists the connected runners.
+func (r *Registry) All() []*Runner {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*Runner, 0, len(r.runners))
+	for rn := range r.runners {
+		out = append(out, rn)
+	}
 	return out
+}
+
+// DropID forgets a runner id and ends its stream. It is for a runner that
+// has stopped answering: one that is alive dials in again.
+func (r *Registry) DropID(id string) {
+	r.mu.Lock()
+	for rn := range r.runners {
+		if rn.ID == id {
+			delete(r.runners, rn)
+			rn.drop()
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (rn *Runner) drop() {
+	if rn.Drop != nil {
+		rn.Drop()
+	}
 }

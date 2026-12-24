@@ -14,6 +14,9 @@
 //   - Lock order. A transaction that touches several threads locks the
 //     deepest first, and threads of one depth in id order.
 //   - Time. Leases and ready times use the database's clock.
+//   - Outages. A failure to reach the database, a connection it closed, a
+//     serialisation failure or a deadlock is returned wrapped in
+//     model.ErrUnavailable, so callers know a retry may work.
 //   - Waking. An operation that makes a thread ready calls the queue's
 //     Wake, in the transaction if the driver shares it and after the
 //     commit if not. A failed Wake after a commit is ignored: the sweep
@@ -54,7 +57,8 @@ type Store interface {
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
 	// exist on that thread, else model.ErrNotFound. Only the first answer
-	// is stored; a later one returns false.
+	// is stored; a later one returns false, and so does an answer to a
+	// question whose turn has ended.
 	Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error)
 
 	// Cancel marks turns that have not ended as cancel-requested, stores a
@@ -65,20 +69,28 @@ type Store interface {
 
 	// Delete removes a thread and everything it owns. A thread with
 	// children is model.ErrHasChildren unless tree is set, which removes
-	// every thread below it too.
+	// every thread below it too. If the removed thread has a parent, the
+	// parent is made ready, so a join that waits for it wakes up.
 	Delete(ctx context.Context, thread string, tree bool) error
 
 	// Events reads a page of a thread's log after a sequence number, and
 	// where the log ends now. An unknown thread is model.ErrNotFound.
 	Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error)
 
-	// Ready lists claimable threads, oldest ready first, at most perTenant
-	// for each tenant with the tenants in random order, and at most limit
-	// in all. A thread is listed if its runtime is in runtimes, if it is
-	// marked for settling, or if it still has an owner, which means its
-	// runner's lease ran out. Rows another transaction is claiming are
-	// skipped, not waited for.
-	Ready(ctx context.Context, runtimes []string, limit, perTenant int) ([]driver.Wake, error)
+	// Ready lists claimable threads in two groups, each of at most limit.
+	//
+	// Runnable threads: the runtime is in runtimes, and the head turn has
+	// not started on another version of it (an empty version on either
+	// side matches any). Oldest ready first, at most perTenant for each
+	// tenant, with the tenants in random order. A thread nobody here can
+	// run is not listed, so it can't crowd out its tenant's other threads.
+	//
+	// Threads that need the engine itself: marked for settling, or still
+	// owned by a runner whose lease ran out. They are listed whatever
+	// their runtime and don't count against perTenant.
+	//
+	// Rows another transaction is claiming are skipped, not waited for.
+	Ready(ctx context.Context, runtimes []RuntimeVersion, limit, perTenant int) ([]driver.Wake, error)
 
 	// Peek reads what the dispatcher needs to pick a runner, without a
 	// lock. It may be stale by the time of the claim.
@@ -116,6 +128,9 @@ type Fenced interface {
 	// parked one if there is one, else the oldest queued. Nil if none.
 	HeadTurn(ctx context.Context) (*model.Turn, error)
 	Turn(ctx context.Context, id string) (model.Turn, error)
+	// CancelledTurns lists the thread's queued turns that are
+	// cancel-requested, oldest first.
+	CancelledTurns(ctx context.Context) ([]model.Turn, error)
 
 	// StartTurn sets the turn running, counts the attempt, and stores the
 	// runtime version and whether it can park. It returns the attempts so
@@ -152,8 +167,10 @@ type Fenced interface {
 	// scope and labels, the given refs, and one queued turn, and makes it
 	// ready. It records which of the parent's turns spawned it.
 	Spawn(ctx context.Context, c NewChild) (model.Thread, error)
-	// Children reports, for each id, the turn its spawn gave it. An id
-	// that is not a child of this thread is model.ErrInvalid.
+	// Children reports, for each id, the turn its spawn gave it. A child
+	// that this thread spawned and that has since been deleted is reported
+	// as cancelled, with an error that says so. Any other id that is not a
+	// child of this thread is model.ErrInvalid.
 	Children(ctx context.Context, ids []string) ([]model.ChildResult, error)
 	// CancelChildren does what Store.Cancel does, for every thread the
 	// given turn spawned. It needs FencedTree.
@@ -208,6 +225,16 @@ type Peeked struct {
 	Settle bool
 	// The thread has an owner, whether or not the lease is still live.
 	Owned bool
+	// The owner, and whether its lease has run out.
+	Owner        string
+	LeaseExpired bool
+}
+
+// RuntimeVersion names a runtime, at one version, that an instance can
+// hand work to.
+type RuntimeVersion struct {
+	Name    string
+	Version string
 }
 
 // LeaseState is the answer to one renewal.

@@ -4,8 +4,10 @@ package storetest
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -41,6 +43,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Claim", testClaim},
 		{"Ready", testReady},
 		{"ReadyIsFair", testReadyFair},
+		{"ReadyMatchesVersions", testReadyVersions},
+		{"ReadyForTheEngine", testReadyEngine},
 		{"Renew", testRenew},
 		{"TurnLifecycle", testTurnLifecycle},
 		{"Journal", testJournal},
@@ -48,14 +52,17 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Answer", testAnswer},
 		{"CancelTurnAndThread", testCancel},
 		{"CancelTree", testCancelTree},
+		{"CancelledTurns", testCancelledTurns},
 		{"SpawnAndJoin", testSpawn},
 		{"CancelChildren", testCancelChildren},
 		{"Refs", testRefs},
 		{"Delete", testDelete},
+		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
+		{"StressTreeLimit", stressTreeLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -191,9 +198,15 @@ func (t *suite) turn(l model.Lease, id string) model.Turn {
 	return turn
 }
 
+// ready takes runtimes as "name" or "name@version".
 func (t *suite) ready(limit, perTenant int, runtimes ...string) []driver.Wake {
 	t.Helper()
-	w, err := t.s.Ready(t.ctx, runtimes, limit, perTenant)
+	var offered []store.RuntimeVersion
+	for _, r := range runtimes {
+		name, version, _ := strings.Cut(r, "@")
+		offered = append(offered, store.RuntimeVersion{Name: name, Version: version})
+	}
+	w, err := t.s.Ready(t.ctx, offered, limit, perTenant)
 	t.ok(err)
 	return w
 }
@@ -384,15 +397,37 @@ func testUnknownIDs(t *suite) {
 // error.
 func testBadValues(t *suite) {
 	l, turn := t.running("acme", "w1")
-	_, _, err := t.s.Submit(t.ctx, l.Thread, nil, "zero\x00byte", 0)
-	t.is(err, model.ErrInvalid)
-	_, _, err = t.s.Submit(t.ctx, l.Thread, nil, "not utf-8 \xff", 0)
-	t.is(err, model.ErrInvalid)
-	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
-		_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x", Data: json.RawMessage(`{broken`)})
-		return err
-	}), model.ErrInvalid)
+	refused := func(err error) {
+		t.Helper()
+		t.is(err, model.ErrInvalid)
+		if strings.Contains(err.Error(), "SQLSTATE") || strings.Contains(err.Error(), "ERROR") {
+			t.Fatalf("the message has the driver's text: %v", err)
+		}
+	}
+	for _, key := range []string{"zero\x00byte", "not utf-8 \xff", incompressible()} {
+		_, _, err := t.s.Submit(t.ctx, l.Thread, nil, key, 0)
+		refused(err)
+	}
+	_, err := t.s.Claim(t.ctx, l.Thread, "zero\x00byte", long)
+	refused(err)
+	_, err = t.s.Held(t.ctx, "zero\x00byte")
+	refused(err)
+	for _, data := range []string{`{broken`, `"\u0000"`} {
+		refused(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+			_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x", Data: json.RawMessage(data)})
+			return err
+		}))
+	}
 	t.equal(t.logEnd(l.Thread), int64(0))
+}
+
+// incompressible is a key too long for an index, even compressed.
+func incompressible() string {
+	var b strings.Builder
+	for range 1000 {
+		b.WriteString(rand.Text())
+	}
+	return b.String()
 }
 
 // A runner stalls, loses its lease, and then tries to commit.
@@ -544,7 +579,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Owned: true})
+	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1"})
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -552,6 +587,9 @@ func testReady(t *suite) {
 	t.claim(thread, "w1", short)
 	time.Sleep(10 * short)
 	t.equal(t.isReady(thread), true)
+	p, err = t.s.Peek(t.ctx, thread)
+	t.ok(err)
+	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -586,6 +624,88 @@ func testReadyFair(t *suite) {
 		seen[t.ready(1, 1, "r1")[0].Tenant] = true
 	}
 	t.equal(len(seen), 3)
+}
+
+// park makes a thread that is ready again after its turn parked on a version.
+func (t *suite) park(tenant, version string) string {
+	t.Helper()
+	thread := t.thread(tenant)
+	turn := t.submit(thread)
+	t.fenced(t.claim(thread, "w1", long), func(f store.Fenced) {
+		_, err := f.StartTurn(t.ctx, turn, version, true)
+		t.ok(err)
+		t.ok(f.ParkTurn(t.ctx, turn))
+		t.ok(f.Release(t.ctx, true))
+	})
+	return thread
+}
+
+// A thread that nobody here can run is not listed, so it doesn't use up its
+// tenant's places.
+func testReadyVersions(t *suite) {
+	var parked []string
+	for range 4 {
+		parked = append(parked, t.park("acme", "1"))
+	}
+	t.submit(parked[0]) // the parked turn is the head, not this one
+	fresh := t.thread("acme")
+	t.submit(fresh)
+
+	list := func(limit int, runtimes ...string) (got []string) {
+		for _, w := range t.ready(limit, 4, runtimes...) {
+			got = append(got, w.Thread)
+		}
+		return got
+	}
+	t.equal(list(4, "r1@2"), []string{fresh})
+	t.equal(list(10, "r1@1"), parked)
+	t.equal(list(10, "r1@2", "r1@1"), parked)
+	t.equal(list(10, "r1"), parked) // no version offered matches any
+	t.equal(len(list(10, "r2@1")), 0)
+	t.equal(len(list(10, "r2@1", "r1@3")), 1)
+
+	// A turn that started on an unnamed version runs on any.
+	unnamed := t.park("other", "")
+	t.equal(t.isReady(unnamed, "r1@2"), true)
+	t.equal(t.isReady(unnamed, "r2@2"), false)
+}
+
+// Work for the engine itself needs no runtime and has its own limit.
+func testReadyEngine(t *suite) {
+	want := map[string]bool{}
+	for i := range 6 {
+		thread := t.thread("acme")
+		t.submit(thread)
+		if i%2 == 0 {
+			_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+			t.ok(err)
+		} else {
+			t.claim(thread, "w1", short)
+		}
+		want[thread] = true
+	}
+	time.Sleep(10 * short)
+	plain := t.thread("acme")
+	t.submit(plain)
+
+	got := map[string]bool{}
+	for _, w := range t.ready(10, 1) {
+		t.equal(w.Tenant, "acme")
+		got[w.Thread] = true
+	}
+	t.equal(got, want)
+	t.equal(len(t.ready(4, 1)), 4)
+
+	// Each group has the whole limit, the engine's comes first, and no
+	// thread is in both.
+	both := t.ready(6, 1, "r1")
+	t.equal(len(both), 7)
+	t.equal(both[6].Thread, plain)
+	seen := map[string]bool{}
+	for _, w := range both {
+		seen[w.Thread] = true
+	}
+	t.equal(len(seen), 7)
 }
 
 func testRenew(t *suite) {
@@ -639,7 +759,7 @@ func testTurnLifecycle(t *suite) {
 	t.equal([]any{turn.Status, turn.Attempts, turn.RuntimeVersion, turn.CanPark}, []any{model.TurnRunning, 2, "v1", true})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true})
+	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1"})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
@@ -764,6 +884,26 @@ func testAnswer(t *suite) {
 			t.sameJSON(got, `"yes"`)
 		})
 	}
+
+	// Nobody reads an answer to a turn that has ended.
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "late", Kind: model.KindAsk, State: model.StepBegun}))
+		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
+		t.ok(f.Release(t.ctx, false))
+	})
+	q := &lossyQueue{}
+	t.s.SetQueue(q)
+	first, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
+	t.ok(err)
+	t.equal(first, false)
+	t.equal(len(q.take()), 0)
+	t.notClaimable(l.Thread)
+	t.submit(l.Thread)
+	t.fenced(t.claim(l.Thread, "w3", long), func(f store.Fenced) {
+		_, found, err := f.TakeAnswer(t.ctx, turn, "late")
+		t.ok(err)
+		t.equal(found, false)
+	})
 	t.equal(t.logEnd(l.Thread), int64(0))
 }
 
@@ -811,6 +951,34 @@ func testCancel(t *suite) {
 	}
 	t.notClaimable(l.Thread)
 	t.equal(t.logEnd(l.Thread), int64(0))
+}
+
+func testCancelledTurns(t *suite) {
+	l, first := t.running("acme", "w1")
+	var queued []string
+	for range 4 {
+		queued = append(queued, t.submit(l.Thread))
+	}
+	cancelled := func() (got []string) {
+		t.fenced(l, func(f store.Fenced) {
+			turns, err := f.CancelledTurns(t.ctx)
+			t.ok(err)
+			for _, turn := range turns {
+				t.equal([]any{turn.Status, turn.CancelRequested}, []any{model.TurnQueued, true})
+				got = append(got, turn.ID)
+			}
+		})
+		return got
+	}
+	t.equal(len(cancelled()), 0)
+	// The running turn is not in the list, and the last cancel isn't first.
+	for _, id := range []string{queued[3], first, queued[1]} {
+		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		t.ok(err)
+	}
+	t.equal(cancelled(), []string{queued[1], queued[3]})
+	t.fenced(l, func(f store.Fenced) { t.ok(f.EndTurn(t.ctx, queued[1], model.TurnCancelled, nil, "")) })
+	t.equal(cancelled(), []string{queued[3]})
 }
 
 func testCancelTree(t *suite) {
@@ -984,6 +1152,60 @@ func testDelete(t *suite) {
 	}
 	t.equal(t.logEnd(bystander), int64(0))
 	t.is(t.s.Fenced(t.ctx, root, nil), model.ErrLeaseLost)
+}
+
+// A parent that waits for a child wakes up when the child is deleted, and
+// finds it cancelled.
+func testDeletedChild(t *suite) {
+	q := &lossyQueue{}
+	t.s.SetQueue(q)
+	l, turn := t.running("acme", "w1")
+	var ids []string
+	for _, tree := range []bool{false, true} {
+		var child, unrecorded model.Thread
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			key := fmt.Sprint(tree)
+			child, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: key, Runtime: "r1"})
+			t.ok(err)
+			value, err := json.Marshal(map[string]string{"thread_id": child.ID})
+			t.ok(err)
+			t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: key, Kind: model.KindSpawn, State: model.StepDone, Value: value}))
+			unrecorded, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: key + "2", Runtime: "r1"})
+			t.ok(err)
+			t.ok(f.Release(t.ctx, false))
+		})
+		t.notClaimable(l.Thread)
+		q.take()
+		t.ok(t.s.Delete(t.ctx, child.ID, tree))
+		t.equal(q.take(), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
+		t.equal(t.isReady(l.Thread, "r1"), true)
+		t.ok(t.s.Delete(t.ctx, unrecorded.ID, tree))
+
+		l = t.claim(l.Thread, "w1", long)
+		ids = append(ids, child.ID)
+		t.fenced(l, func(f store.Fenced) {
+			var want []model.ChildResult
+			for _, id := range ids {
+				want = append(want, model.ChildResult{ThreadID: id, Status: model.TurnCancelled, Error: "the thread was deleted"})
+			}
+			got, err := f.Children(t.ctx, ids)
+			t.ok(err)
+			t.equal(got, want)
+			_, err = f.Children(t.ctx, []string{child.ID, unrecorded.ID})
+			t.is(err, model.ErrInvalid)
+		})
+	}
+
+	// To another thread it is still not a child.
+	other, _ := t.running("acme", "w1")
+	t.fenced(other, func(f store.Fenced) {
+		_, err := f.Children(t.ctx, ids)
+		t.is(err, model.ErrInvalid)
+	})
+	q.take()
+	t.ok(t.s.Delete(t.ctx, l.Thread, true)) // a root has no parent to wake
+	t.equal(len(q.take()), 0)
 }
 
 // lossyQueue records the wakes it gets, and fails every one.

@@ -52,6 +52,8 @@ CREATE TABLE threads (
     CONSTRAINT threads_spawn_key UNIQUE (parent_turn_id, spawn_key)
 );
 CREATE INDEX threads_ready ON threads (tenant, ready_at) WHERE ready_at IS NOT NULL;
+-- Threads that need the engine itself, once their lease has run out.
+CREATE INDEX threads_engine ON threads (ready_at) WHERE ready_at IS NOT NULL AND (settle OR owner IS NOT NULL);
 CREATE INDEX threads_owner ON threads (owner) WHERE owner IS NOT NULL;
 CREATE INDEX threads_parent ON threads (parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX threads_root ON threads (root_id);

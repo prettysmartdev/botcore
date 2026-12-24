@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -51,6 +50,18 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
+// makeThreadReady makes a thread ready and wakes it. It locks the thread,
+// so a caller that holds others must hold only deeper ones.
+func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+	var tenant string
+	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
+		thread).Scan(&tenant); err != nil {
+		return err
+	}
+	t.wake(thread, tenant)
+	return nil
+}
+
 // driverTx is the transaction as a queue driver sees it.
 type driverTx struct{ tx pgx.Tx }
 
@@ -77,7 +88,7 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		return nil
 	})
 	if err != nil {
-		return dbErr(err)
+		return dbErr(ctx, err)
 	}
 	if s.queue != nil && !shared {
 		for _, w := range t.wakes {
@@ -86,17 +97,6 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		}
 	}
 	return nil
-}
-
-// dbErr turns the database's refusal of a value into model.ErrInvalid:
-// broken JSON, text that isn't UTF-8 or holds a zero byte (class 22), or a
-// key too long to index (54000). Other errors pass through.
-func dbErr(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "22") || pg.Code == "54000") {
-		return fmt.Errorf("%w: the database can't store a value: %w", model.ErrInvalid, err)
-	}
-	return err
 }
 
 // isUnique reports whether err is a violation of the named unique index.
@@ -179,6 +179,11 @@ func scanTurn(row pgx.Row) (model.Turn, error) {
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.
 const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
+
+// headVersion is the runtime version that the head turn of a row of threads
+// started on. Empty if it has not started or there is no turn.
+const headVersion = `coalesce((SELECT runtime_version FROM turns
+	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
 // insertTurn stores a queued turn. The caller has the thread's row locked
 // and has taken n from its next_turn.

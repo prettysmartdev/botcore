@@ -133,7 +133,9 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 	protocols.SetUnencryptedHTTP2(true)
 	srv := &http.Server{Handler: fe(app.Commands, app.Access), Protocols: protocols,
 		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx }}
+		// Notice a runner whose host vanished without closing its stream.
+		HTTP2:       &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
+		BaseContext: func(net.Listener) context.Context { return ctx }}
 	log.Info("botcore is serving", "listen", ln.Addr().String())
 
 	errs := make(chan error, 2)

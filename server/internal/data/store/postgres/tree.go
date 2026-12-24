@@ -11,8 +11,18 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// TreeSize implements store.Fenced.
+// TreeSize implements store.Fenced. It locks the root, so both counts stay
+// true until the transaction ends and a limit on them is exact: whoever
+// else wants to spawn in the tree waits, and then counts our children too.
+// The root comes last in the common lock order, so after TreeSize the
+// transaction must not lock a thread it does not hold, as NotifyParent does.
 func (f *fenced) TreeSize(ctx context.Context) (children, threads int, err error) {
+	if f.thread.RootID != f.thread.ID {
+		if _, err := f.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, f.thread.RootID); err != nil {
+			return 0, 0, err
+		}
+	}
+	// A new statement, so it sees what the lock's last holder committed.
 	err = f.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM threads WHERE parent_id = $1),
 		(SELECT count(*) FROM threads WHERE root_id = $2)`,
@@ -78,6 +88,9 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 	for _, r := range results {
 		found[r.ThreadID] = r
 	}
+	if err := f.addDeleted(ctx, ids, found); err != nil {
+		return nil, err
+	}
 	out := make([]model.ChildResult, len(ids))
 	for i, id := range ids {
 		r, ok := found[id]
@@ -87,6 +100,34 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 		out[i] = r
 	}
 	return out, nil
+}
+
+// addDeleted adds a result for each id that is not found yet, has no thread,
+// and is in the journal as the outcome of a spawn by this thread.
+func (f *fenced) addDeleted(ctx context.Context, ids []string, found map[string]model.ChildResult) error {
+	var missing []string
+	for _, id := range ids {
+		if _, ok := found[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	rows, err := f.Query(ctx, `
+		SELECT m.id FROM unnest($2::text[]) AS m (id)
+		WHERE EXISTS (SELECT FROM steps s JOIN turns t ON t.id = s.turn_id
+				WHERE t.thread_id = $1 AND s.kind = $3 AND s.value ->> 'thread_id' = m.id)
+		  AND NOT EXISTS (SELECT FROM threads WHERE id = m.id::uuid)`,
+		f.thread.ID, missing, string(model.KindSpawn))
+	if err != nil {
+		return err
+	}
+	deleted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, id := range deleted {
+		found[id] = model.ChildResult{ThreadID: id, Status: model.TurnCancelled, Error: "the thread was deleted"}
+	}
+	return err
 }
 
 func (f *fenced) notChild(id string) error {
@@ -123,16 +164,12 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 	if f.thread.ParentID == "" {
 		return nil
 	}
-	if _, err := f.Exec(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1`, f.thread.ParentID); err != nil {
+	if err := f.makeThreadReady(ctx, f.thread.ParentID); err != nil {
 		return err
 	}
-	if _, err := f.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+	_, err := f.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
 		SELECT parent_id, parent_turn_id, 'child_done', spawn_key,
 		       jsonb_build_object('thread_id', id, 'turn_id', $2::text)
-		FROM threads WHERE id = $1`, f.thread.ID, turn); err != nil {
-		return err
-	}
-	// A child has its parent's scope, so the tenant is the same.
-	f.wake(f.thread.ParentID, f.thread.Scope.Tenant())
-	return nil
+		FROM threads WHERE id = $1`, f.thread.ID, turn)
+	return err
 }

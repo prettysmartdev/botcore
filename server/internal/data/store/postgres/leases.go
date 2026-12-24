@@ -14,30 +14,56 @@ import (
 )
 
 // Ready implements store.Store. The row locks last for the statement: they
-// keep two instances that sweep together from listing the same threads.
-func (s *Store) Ready(ctx context.Context, runtimes []string, limit, perTenant int) ([]driver.Wake, error) {
-	const match = claimable + ` AND (runtime = ANY ($1::text[]) OR settle OR owner IS NOT NULL)`
+// keep two instances that sweep together from listing the same threads. The
+// two groups exclude each other, so no thread is listed twice.
+func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
+	names, versions := make([]string, len(runtimes)), make([]string, len(runtimes))
+	for i, r := range runtimes {
+		names[i], versions[i] = r.Name, r.Version
+	}
+	// What every runnable thread has. A tenant that has such threads, but
+	// none whose head turn can run here, adds no rows below.
+	const candidate = `ready_at <= clock_timestamp() AND owner IS NULL AND NOT settle AND runtime = ANY ($1::text[])`
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.id::text, r.tenant
-		FROM (
-			SELECT tenant FROM (SELECT DISTINCT tenant FROM threads WHERE `+match+`) d
-			ORDER BY random()
-		) tenants
-		CROSS JOIN LATERAL (
-			SELECT id, tenant FROM threads
-			WHERE tenant = tenants.tenant AND `+match+`
+		WITH engine AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM threads
+			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
 			ORDER BY ready_at LIMIT $3
 			FOR UPDATE SKIP LOCKED
-		) r
-		LIMIT $2`, runtimes, max(limit, 0), max(perTenant, 0))
+		), runnable AS MATERIALIZED (
+			SELECT r.id, r.tenant, r.ready_at, tenants.place
+			FROM (
+				SELECT tenant, random() AS place
+				FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+`) d
+				ORDER BY place
+			) tenants
+			CROSS JOIN LATERAL (
+				SELECT id, tenant, ready_at FROM threads
+				WHERE tenant = tenants.tenant AND `+candidate+` AND EXISTS (
+					SELECT FROM unnest($1::text[], $2::text[]) AS o (name, version),
+						(SELECT `+headVersion+` AS version) head
+					WHERE o.name = threads.runtime
+					  AND (o.version = '' OR head.version = '' OR o.version = head.version))
+				ORDER BY ready_at LIMIT $4
+				FOR UPDATE SKIP LOCKED
+			) r
+			LIMIT $3
+		)
+		SELECT id::text, tenant FROM (
+			SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
+			UNION ALL
+			SELECT 1, place, ready_at, id, tenant FROM runnable
+		) listed
+		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0))
 	if err != nil {
-		return nil, err
+		return nil, dbErr(ctx, err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (driver.Wake, error) {
+	wakes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (driver.Wake, error) {
 		var w driver.Wake
 		err := row.Scan(&w.Thread, &w.Tenant)
 		return w, err
 	})
+	return wakes, dbErr(ctx, err)
 }
 
 // Claim implements store.Store.
@@ -58,7 +84,7 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 		return nil, nil
 	}
 	if err != nil {
-		return nil, dbErr(err)
+		return nil, dbErr(ctx, err)
 	}
 	return &l, nil
 }
@@ -89,7 +115,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		WHERE id = ANY ((SELECT ids FROM locked)::uuid[])
 		RETURNING id::text, epoch, owner`, ids, epochs, owners, ttl.Microseconds())
 	if err != nil {
-		return nil, dbErr(err)
+		return nil, dbErr(ctx, err)
 	}
 	renewed := map[model.Lease]bool{}
 	var l model.Lease
@@ -97,14 +123,14 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		renewed[l] = true
 		return nil
 	}); err != nil {
-		return nil, dbErr(err)
+		return nil, dbErr(ctx, err)
 	}
 
 	// A second statement, so it sees a cancel the first one waited for.
 	rows, err = s.pool.Query(ctx, `SELECT thread_id::text, id::text FROM turns
 		WHERE thread_id = ANY ($1::text[]::uuid[]) AND status = 'running' AND cancel_requested`, ids)
 	if err != nil {
-		return nil, err
+		return nil, dbErr(ctx, err)
 	}
 	cancelled := map[string]string{}
 	var thread, turn string
@@ -112,7 +138,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		cancelled[thread] = turn
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, dbErr(ctx, err)
 	}
 
 	states := make([]store.LeaseState, len(leases))
@@ -130,5 +156,5 @@ func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM threads
 		WHERE owner = $1 AND lease_until > clock_timestamp()`, owner).Scan(&n)
-	return n, err
+	return n, dbErr(ctx, err)
 }

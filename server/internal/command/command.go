@@ -228,15 +228,20 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	if len(h.Runtimes) == 0 {
 		return invalid("a runner needs at least one runtime")
 	}
-	for name := range h.Runtimes {
+	for name, rt := range h.Runtimes {
 		if name == "" {
 			return invalid("a runtime needs a name")
+		}
+		if rt.Caps.Park && !rt.Caps.Replay {
+			return invalid("runtime %q declares park without replay; a parked turn resumes by running again from the top", name)
 		}
 	}
 	if h.MaxTurns < 1 {
 		return invalid("max_turns must be at least 1")
 	}
-	remove := c.eng.Runners.Add(&dispatch.Runner{ID: h.RunnerID, Runtimes: h.Runtimes, MaxTurns: h.MaxTurns, Conn: conn})
+	ctx, drop := context.WithCancel(ctx)
+	defer drop()
+	remove := c.eng.Runners.Add(&dispatch.Runner{ID: h.RunnerID, Runtimes: h.Runtimes, MaxTurns: h.MaxTurns, Conn: conn, Drop: drop})
 	defer remove()
 	c.eng.Nudge(ctx)
 	<-ctx.Done()

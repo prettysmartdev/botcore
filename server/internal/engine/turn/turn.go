@@ -79,6 +79,9 @@ func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assig
 }
 
 func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (*Assignment, error) {
+	if err := t.endCancelled(ctx, f); err != nil {
+		return nil, err
+	}
 	for {
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
@@ -132,6 +135,22 @@ func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, h
 	return &Assignment{Lease: l, Thread: th, Refs: refs, Turn: head, Attempt: attempt, TTL: t.o.LeaseTTL}, nil
 }
 
+// endCancelled ends the queued turns that were cancelled, wherever they
+// are in the queue. A cancelled turn behind a parked one must not wait
+// for it.
+func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
+	turns, err := f.CancelledTurns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range turns {
+		if err := t.end(ctx, f, c, model.TurnCancelled, nil, "cancelled"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // end stores a turn's end, its event, the cancel of the children it
 // spawned and the news for its parent. It needs a transaction that locked
 // the children first.
@@ -179,6 +198,9 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 			}
 		case !cur.Status.Ended():
 			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
+		}
+		if err := t.endCancelled(ctx, f); err != nil {
+			return err
 		}
 		for {
 			head, err := f.HeadTurn(ctx)
@@ -486,6 +508,15 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		if st.Final() {
 			return nil
 		}
+		// The lease outlives a turn, so the fence alone would let a late
+		// commit for an ended turn through.
+		cur, err := f.Turn(ctx, turnID)
+		if err != nil {
+			return err
+		}
+		if cur.Status != model.TurnRunning {
+			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
+		}
 		if failure != nil {
 			st.State, st.Error = model.StepFailed, *failure
 		} else {
@@ -516,10 +547,17 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (int64, error) {
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		if _, err := f.Turn(ctx, turnID); err != nil {
+		cur, err := f.Turn(ctx, turnID)
+		if err != nil {
 			return err
 		}
-		var err error
+		st, err := f.Step(ctx, turnID, key)
+		if err != nil {
+			return err
+		}
+		if cur.Status != model.TurnRunning || st == nil || st.State != model.StepBegun {
+			return fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
+		}
 		last, err = f.Append(ctx, turnID, key, event(model.EventStepText, map[string]any{"offset": offset, "text": text}))
 		return err
 	})

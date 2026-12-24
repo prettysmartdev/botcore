@@ -119,22 +119,21 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 	}
 	var first bool
 	err := s.inTx(ctx, func(t *txn) error {
-		tenant, err := lockThread(ctx, t, thread)
-		if err != nil {
+		if _, err := lockThread(ctx, t, thread); err != nil {
 			return err
 		}
 		if !isID(turn) {
 			return notFound("turn", turn)
 		}
-		var asked bool
-		if err := t.QueryRow(ctx, `SELECT EXISTS (
-			SELECT FROM steps s JOIN turns t ON t.id = s.turn_id
-			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4)`,
-			turn, key, string(model.KindAsk), thread).Scan(&asked); err != nil {
-			return err
-		}
-		if !asked {
+		var status model.TurnStatus
+		err := t.QueryRow(ctx, `SELECT t.status FROM steps s JOIN turns t ON t.id = s.turn_id
+			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
+			turn, key, string(model.KindAsk), thread).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
+		}
+		if err != nil || status.Ended() { // nobody would read the answer
+			return err
 		}
 		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
 			VALUES ($1, $2, 'answer', $3, $4)
@@ -143,12 +142,8 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		if _, err := t.Exec(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1`, thread); err != nil {
-			return err
-		}
 		first = true
-		t.wake(thread, tenant)
-		return nil
+		return t.makeThreadReady(ctx, thread)
 	})
 	return first && err == nil, err
 }
@@ -249,9 +244,7 @@ func markCancelled(ctx context.Context, t *txn, threads []string, turn string) (
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 	if tree {
 		return s.inTree(ctx, thread, func(t *txn, ids []string) error {
-			// One statement, so parents and children go together.
-			_, err := t.Exec(ctx, `DELETE FROM threads WHERE id = ANY ($1::text[]::uuid[])`, ids)
-			return err
+			return remove(ctx, t, thread, ids)
 		})
 	}
 	return s.inTx(ctx, func(t *txn) error {
@@ -266,9 +259,26 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 		if children > 0 {
 			return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, children)
 		}
-		_, err := t.Exec(ctx, `DELETE FROM threads WHERE id = $1`, thread)
-		return err
+		return remove(ctx, t, thread, []string{thread})
 	})
+}
+
+// remove deletes the threads, which are top and all below it, and makes
+// top's parent ready. The caller has the threads locked. The parent is
+// locked last, which is the common order: deepest first.
+func remove(ctx context.Context, t *txn, top string, ids []string) error {
+	var parent string
+	if err := t.QueryRow(ctx, `SELECT coalesce(parent_id::text, '') FROM threads WHERE id = $1`, top).Scan(&parent); err != nil {
+		return err
+	}
+	// One statement, so parents and children go together.
+	if _, err := t.Exec(ctx, `DELETE FROM threads WHERE id = ANY ($1::text[]::uuid[])`, ids); err != nil {
+		return err
+	}
+	if parent == "" {
+		return nil
+	}
+	return t.makeThreadReady(ctx, parent)
 }
 
 // errGrew says that a thread was spawned between listing threads and
@@ -343,7 +353,7 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 		) e ON true
 		WHERE t.id = $1 ORDER BY e.seq`, thread, after, max(limit, 0))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, dbErr(ctx, err)
 	}
 	var events []model.Event
 	var last int64
@@ -357,7 +367,7 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, dbErr(ctx, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, 0, notFound("thread", thread)
@@ -371,11 +381,12 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT runtime, settle, owner IS NOT NULL,
-			coalesce((SELECT runtime_version FROM turns WHERE thread_id = threads.id AND `+openTurn+` `+headOrder+`), '')
-		FROM threads WHERE id = $1`, thread).Scan(&p.Runtime, &p.Settle, &p.Owned, &p.RuntimeVersion)
+	err := s.pool.QueryRow(ctx, `SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), `+headVersion+`
+		FROM threads WHERE id = $1`, thread).
+		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}
-	return p, err
+	return p, dbErr(ctx, err)
 }

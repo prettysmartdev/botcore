@@ -129,6 +129,9 @@ func Resolve(args []string, getenv func(string) string) (Config, []string, error
 		}
 		if given[s.Name] {
 			v, from = *flags[s.Name], "--"+s.Name
+			if v == "" {
+				return c, nil, fmt.Errorf("--%s is empty; leave the flag out to use %s or the default", s.Name, s.Env)
+			}
 		}
 		if v == "" {
 			continue

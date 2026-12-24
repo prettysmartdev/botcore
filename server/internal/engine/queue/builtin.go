@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // Source lists claimable threads. The store implements it.
 type Source interface {
-	Ready(ctx context.Context, runtimes []string, limit, perTenant int) ([]driver.Wake, error)
+	Ready(ctx context.Context, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error)
 }
 
 // Options configure the built-in queue.
@@ -26,7 +27,7 @@ type Options struct {
 	// Batch is how many threads one look takes in all.
 	Batch int
 	// Runtimes says which runtimes this instance can hand work to now.
-	Runtimes func() []string
+	Runtimes func(context.Context) []store.RuntimeVersion
 	Logger   *slog.Logger
 }
 
@@ -49,7 +50,7 @@ func New(src Source, o Options) *Builtin {
 		o.Batch = 64
 	}
 	if o.Runtimes == nil {
-		o.Runtimes = func() []string { return nil }
+		o.Runtimes = func(context.Context) []store.RuntimeVersion { return nil }
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -84,7 +85,7 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 	t := time.NewTicker(q.opts.Sweep)
 	defer t.Stop()
 	for {
-		wakes, err := q.src.Ready(ctx, q.opts.Runtimes(), q.opts.Batch, q.opts.PerTenant)
+		wakes, err := q.src.Ready(ctx, q.opts.Runtimes(ctx), q.opts.Batch, q.opts.PerTenant)
 		if err != nil && ctx.Err() == nil {
 			q.opts.Logger.Error("queue: listing ready threads", "err", err)
 		}

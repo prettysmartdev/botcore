@@ -4,6 +4,8 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,6 +42,10 @@ func Run(ctx context.Context, e Env) int {
 		return 2
 	}
 	cfg, rest, err := command.ResolveConfig(e.Args[1:], e.Getenv)
+	if errors.Is(err, flag.ErrHelp) {
+		usage(e.Stdout)
+		return 0
+	}
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
 	}

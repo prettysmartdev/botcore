@@ -119,6 +119,16 @@ func (f *fenced) Turn(ctx context.Context, id string) (model.Turn, error) {
 	return t, nil
 }
 
+// CancelledTurns implements store.Fenced.
+func (f *fenced) CancelledTurns(ctx context.Context) ([]model.Turn, error) {
+	rows, err := f.Query(ctx, `SELECT `+turnCols+` FROM turns
+		WHERE thread_id = $1 AND status = 'queued' AND cancel_requested ORDER BY n`, f.thread.ID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Turn, error) { return scanTurn(row) })
+}
+
 func (f *fenced) noTurn(id string) error {
 	return fmt.Errorf("%w: thread %s has no turn %q", model.ErrNotFound, f.thread.ID, id)
 }

@@ -61,9 +61,7 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 	select {
 	case c.out <- msg:
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(5 * time.Second):
+	default:
 		return errors.New("the runner's stream is not taking messages")
 	}
 }

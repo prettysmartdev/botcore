@@ -48,7 +48,7 @@ func stressOwners(t *suite) {
 		}
 		me := fmt.Sprintf("w%d", w)
 		for ended.Load() < threads*turns {
-			wakes, err := t.s.Ready(t.ctx, []string{"r1"}, 8, 2)
+			wakes, err := t.s.Ready(t.ctx, []store.RuntimeVersion{{Name: "r1", Version: "v1"}}, 8, 2)
 			if err != nil {
 				return err
 			}
@@ -264,5 +264,78 @@ func stressSpawnCancel(t *suite) {
 				}
 			})
 		}
+	}
+}
+
+// stressTreeLimit lets the children of one root spawn at once, each only if
+// the tree has room, as the engine does. The tree must end up exactly full.
+// Meanwhile the root ends children, the tree is cancelled, leases are
+// renewed, children tell their parent, and one is deleted. Taking the root's
+// lock to count must not deadlock with any of them.
+func stressTreeLimit(t *suite) {
+	const rounds, children, limit = 40, 6, 16
+	for range rounds {
+		root, rootTurn := t.running("acme", "w1")
+		leases := []model.Lease{root}
+		turns := []string{rootTurn}
+		for i := range children {
+			child := t.spawn(root, rootTurn, fmt.Sprint(i))
+			l := t.claim(child.ID, "w1", long)
+			t.fenced(l, func(f store.Fenced) {
+				head, err := f.HeadTurn(t.ctx)
+				t.ok(err)
+				turns = append(turns, head.ID)
+			})
+			leases = append(leases, l)
+		}
+		doomed := t.spawn(root, rootTurn, "doomed")
+
+		var spawned atomic.Int64
+		t.parallel(children+4, func(i int) error {
+			switch i {
+			case children:
+				return t.s.FencedTree(t.ctx, root, func(f store.Fenced) error { return f.CancelChildren(t.ctx, rootTurn) })
+			case children + 1:
+				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
+				return err
+			case children + 2:
+				_, err := t.s.Renew(t.ctx, leases, long)
+				return err
+			case children + 3:
+				return t.s.Delete(t.ctx, doomed.ID, true)
+			}
+			l, turn := leases[i+1], turns[i+1]
+			for n := range 4 {
+				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+					_, threads, err := f.TreeSize(t.ctx)
+					if err != nil {
+						return err
+					}
+					if threads >= limit {
+						return model.ErrLimit
+					}
+					_, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: fmt.Sprint(n), Runtime: "r1"})
+					return err
+				}); errors.Is(err, model.ErrLimit) {
+					continue
+				} else if err != nil {
+					return err
+				}
+				spawned.Add(1)
+				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.NotifyParent(t.ctx, turn) }); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		// The deleted child may have counted against the limit until the end.
+		t.fenced(root, func(f store.Fenced) {
+			_, threads, err := f.TreeSize(t.ctx)
+			t.ok(err)
+			t.equal(threads, 1+children+int(spawned.Load()))
+			if threads > limit || threads < limit-1 {
+				t.Fatalf("the tree has %d threads; want its limit, %d, or one less", threads, limit)
+			}
+		})
 	}
 }

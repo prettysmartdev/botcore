@@ -15,6 +15,11 @@ var (
 	ErrInvalid = errors.New("invalid")
 	// ErrLimit: a tree limit is reached.
 	ErrLimit = errors.New("limit exceeded")
+	// ErrUnavailable: the database could not be reached or cut the work
+	// short. Usually nothing was stored, but the outcome of a commit that
+	// was cut is unknown, so only a call that is safe to repeat should be
+	// retried.
+	ErrUnavailable = errors.New("unavailable")
 	// ErrHasChildren: a thread with children can only be deleted as a tree.
 	ErrHasChildren = errors.New("thread has children")
 )

@@ -63,7 +63,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
 		owner: "botcore/" + hex.EncodeToString(id)}
-	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.Runners.Runtimes, Logger: o.Logger})
+	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available, Logger: o.Logger})
 	if o.Queue != nil {
 		q = o.Queue(q)
 	}
@@ -75,6 +75,28 @@ func New(st store.Store, o Options) (*Engine, error) {
 // Run looks at ready threads until ctx ends.
 func (e *Engine) Run(ctx context.Context) error {
 	return e.q.Run(ctx, e.o.Workers, e.look)
+}
+
+// available lists the runtimes of the connected runners that have a free
+// slot. Threads only these can run are worth listing; the rest would be
+// looked at and dropped on every sweep.
+func (e *Engine) available(ctx context.Context) []store.RuntimeVersion {
+	seen := map[store.RuntimeVersion]bool{}
+	var out []store.RuntimeVersion
+	for _, rn := range e.Runners.All() {
+		held, err := e.st.Held(ctx, rn.ID)
+		if err != nil || held >= rn.MaxTurns {
+			continue
+		}
+		for name, rt := range rn.Runtimes {
+			rv := store.RuntimeVersion{Name: name, Version: rt.Version}
+			if !seen[rv] {
+				seen[rv] = true
+				out = append(out, rv)
+			}
+		}
+	}
+	return out
 }
 
 // Nudge makes the queue look now. It is for moments the store can't see,
@@ -98,6 +120,13 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if err != nil {
 		return err
 	}
+	if p.Owner != "" && p.LeaseExpired {
+		// The owner let its lease run out. If it is connected here, its
+		// stream is dead or its process is stuck: stop sending it turns,
+		// each of which would wait a whole lease and cost an attempt. A
+		// runner that is alive dials in again.
+		e.Runners.DropID(p.Owner)
+	}
 	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion) {
 		lease, err := e.claimFor(ctx, rn, w.Thread)
 		if err != nil {
@@ -119,6 +148,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 				// The turn is started and nobody runs it. The lease runs
 				// out and the next claim takes it over.
 				e.log.Warn("engine: sending a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+				e.Runners.DropID(rn.ID)
 			}
 		}
 		// More may be ready now.
@@ -166,7 +196,8 @@ func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
 		return err
 	}
 	for _, r := range running {
-		for _, rn := range e.Runners.ByID(r.Owner) {
+		if rn := e.Runners.ByID(r.Owner); rn != nil {
+			// If this fails, the runner hears it with its next heartbeat.
 			_ = rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
 		}
 	}
