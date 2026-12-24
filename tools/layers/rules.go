@@ -123,6 +123,13 @@ var rules = []rule{
 		may:   []string{core, runtime, "sdk/acp/..."},
 		tests: []string{runtimetest},
 	},
+	{
+		// Its tests script a botcore for the client.
+		layer: "S3 bff",
+		pkgs:  []string{"sdk/bff/..."},
+		may:   []string{core, "sdk/client", "sdk/bff/..."},
+		tests: []string{schemas},
+	},
 
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
 	// Go itself keeps the example out of sdk/internal and server/internal. It
@@ -138,7 +145,7 @@ var rules = []rule{
 	{
 		layer: "conformance runner",
 		pkgs:  []string{"conformance/runners/go/..."},
-		may:   []string{core, runtime, "sdk/openresponses", "sdk/acp", "conformance/runners/go/..."},
+		may:   []string{core, runtime, "sdk/client", "sdk/openresponses", "sdk/acp", "sdk/bff", "conformance/runners/go/..."},
 	},
 	// The suite imports neither side of what it tests.
 	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
