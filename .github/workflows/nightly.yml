@@ -28,7 +28,7 @@ jobs:
           --health-retries 30
     env:
       BOTCORE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/botcore_test?sslmode=disable
-      BOTCORE_CHAOS_ROUNDS: "200"
+      BOTCORE_TEST_CHAOS_ROUNDS: "200"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

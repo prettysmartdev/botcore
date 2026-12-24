@@ -238,6 +238,7 @@ func TestStartErrors(t *testing.T) {
 	both("without a database", server.Options{}, server.ErrConfig, "BOTCORE_DATABASE_URL")
 	both("with another database", server.Options{DatabaseURL: "mysql://h/db"}, server.ErrConfig, "Postgres URL")
 	both("with a bad setting", server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_WORKERS", "0")}, server.ErrConfig, "BOTCORE_WORKERS")
+	check("CheckEnviron", server.CheckEnviron([]string{"BOTCORE_LEASE_TLL=1s"}), server.ErrConfig, "BOTCORE_LEASE_TTL?")
 	both("without a server", server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"}, server.ErrUnreachable, "can't reach the database")
 	err = server.Migrate(t.Context(), server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "no", "x.db")})
 	check("Migrate without the directory", err, server.ErrUnreachable, "x.db")

@@ -57,8 +57,11 @@ type Setting struct {
 	Env     string // the environment variable
 	Default string
 	Secret  bool
-	Help    string
-	set     func(*Config, string) error
+	// EmptyIsNone says that the variable may be there and empty, which means
+	// that there is no such thing. CheckEnviron refuses other empty ones.
+	EmptyIsNone bool
+	Help        string
+	set         func(*Config, string) error
 }
 
 // Settings lists every setting, in the order help shows them.
@@ -70,7 +73,7 @@ func Settings() []Setting {
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
-		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true,
+		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true, EmptyIsNone: true,
 			Help: "an admin token besides those of \"botcore token\"",
 			set:  func(c *Config, v string) error { c.Token = v; return nil }},
 		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",

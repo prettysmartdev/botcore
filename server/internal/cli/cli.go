@@ -17,8 +17,11 @@ import (
 
 // Env is everything the CLI takes from the process.
 type Env struct {
-	Args     []string
-	Getenv   func(string) string
+	Args   []string
+	Getenv func(string) string
+	// Environ is the whole environment, in the form of os.Environ. A name that
+	// is spelt wrong is only found there.
+	Environ  []string
 	Stdout   io.Writer
 	Stderr   io.Writer
 	Frontend command.Frontend
@@ -41,6 +44,10 @@ func Run(ctx context.Context, e Env) int {
 	if name == "" {
 		fmt.Fprintf(e.Stderr, "botcore: unknown command %q\n\n", e.Args[0])
 		usage(e.Stderr)
+		return 2
+	}
+	if err := command.CheckEnviron(e.Environ); err != nil {
+		fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
 		return 2
 	}
 	if strings.HasPrefix(name, "token ") {

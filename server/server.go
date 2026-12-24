@@ -42,7 +42,7 @@ type Options struct {
 	// environment variables, such as BOTCORE_LEASE_TTL. Pass os.Getenv, or a
 	// function over values of your own. Without it, or where it returns "",
 	// the defaults apply. BOTCORE_LISTEN isn't used, and BOTCORE_TOKEN only as
-	// Handler says.
+	// Handler says. CheckEnviron finds names that are spelt wrong.
 	Getenv func(string) string
 	// Queue carries the wakes instead of the built-in queue. botcore looks for
 	// ready threads on its own besides, so a driver may lose a wake.
@@ -120,6 +120,14 @@ func (o Options) config() (command.Config, error) {
 	}
 	return cfg, err
 }
+
+// CheckEnviron refuses an environment that has a BOTCORE_ variable which is no
+// setting, or a setting that is empty, as the botcore binary does when it
+// starts. A program that passes os.Getenv in Options should call it first with
+// os.Environ(), because New can't see a name that is spelt wrong. The error is
+// an ErrConfig. Names that begin with BOTCORE_TEST_ are left alone, and so are
+// BOTCORE_URL and what Kubernetes sets for a service called botcore.
+func CheckEnviron(environ []string) error { return command.CheckEnviron(environ) }
 
 // Migrate brings botcore's own tables in the database to this version. Call it
 // before New. It does nothing if they are.

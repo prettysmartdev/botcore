@@ -170,7 +170,7 @@ conformance-sqlite: $(NPM_INSTALLED)
 # With 1000 or more, it fails if the promised limit isn't kept.
 LOAD_TURNS ?= 1000
 test-load: $(NEEDS_POSTGRES)
-	cd example && BOTCORE_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
+	cd example && BOTCORE_TEST_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
 
 test-all: test test-db test-failure test-failure-sqlite conformance conformance-sqlite
 

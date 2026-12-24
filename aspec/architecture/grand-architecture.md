@@ -93,7 +93,7 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
 - `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. SQLite's first is version 2.
-- `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, and the one function that resolves them. It takes the environment as a value.
+- `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, the one function that resolves them, and the check for variables that are no setting, which works from the same list. It takes the environment as a value.
 
 ### Layer 1: engine (`server/internal/engine`)
 Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.

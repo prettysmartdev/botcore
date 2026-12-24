@@ -27,6 +27,10 @@ func ResolveConfig(args []string, getenv func(string) string) (Config, []string,
 	return config.Resolve(args, getenv)
 }
 
+// CheckEnviron refuses an environment, in the form of os.Environ, with a
+// BOTCORE_ variable that is no setting, or a setting that is empty.
+func CheckEnviron(environ []string) error { return config.CheckEnviron(environ) }
+
 // What is wrong when botcore can't start, for errors.Is.
 var (
 	// ErrNotMigrated: botcore's tables are not there, or older than this build.

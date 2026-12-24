@@ -196,3 +196,25 @@ func TestGenerationRaise(t *testing.T) {
 		last = now
 	}
 }
+
+// A setting that is spelt wrong or empty doesn't start with the default.
+func TestEnvironment(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "db")
+	in := func(environ []string, args ...string) (int, string, string) {
+		var out, errs bytes.Buffer
+		exit := cli.Run(t.Context(), cli.Env{Args: args, Stdout: &out, Stderr: &errs,
+			Environ: append(environ, "BOTCORE_DATABASE_URL="+url), Getenv: func(k string) string {
+				return map[string]string{"BOTCORE_DATABASE_URL": url}[k]
+			}})
+		return exit, out.String(), errs.String()
+	}
+	for _, name := range []string{"serve", "migrate", "generation raise", "token list"} {
+		exit, out, errs := in([]string{"BOTCORE_LEASE_TLL=5s", "BOTCORE_BUS="}, strings.Fields(name)...)
+		if exit != 2 || out != "" || !strings.Contains(errs, "BOTCORE_LEASE_TTL?") || !strings.Contains(errs, "BOTCORE_BUS is empty") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 2 and both names", name, exit, out, errs)
+		}
+	}
+	if exit, _, errs := in([]string{"BOTCORE_TEST_X=1", "BOTCORE_TOKEN="}, "migrate"); exit != 0 {
+		t.Errorf("a clean environment: exit %d, stderr %q", exit, errs)
+	}
+}

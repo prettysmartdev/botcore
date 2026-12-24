@@ -36,6 +36,12 @@ Connections to Postgres: each instance has a pool for calls, which has as many c
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
 
+A misspelt setting doesn't start with the default:
+- Names that begin with `BOTCORE_` belong to botcore. The binary refuses one that is no setting, says which name it probably means, and lists every wrong one at once. The settings are what `botcore serve --help` lists.
+- A setting that is there but empty is refused too, except `BOTCORE_TOKEN`, where empty means that there is none.
+- These are left alone: `BOTCORE_URL`, because one file of variables can serve botcore and its runners. Names that begin with `BOTCORE_TEST_`, which only botcore's own tests read. And what Kubernetes sets for a service called `botcore` or `botcore-…`, such as `BOTCORE_SERVICE_HOST` and `BOTCORE_PORT_8080_TCP`.
+- An embedded botcore sees only the names that it asks for. A program that takes the settings from its environment calls `server.CheckEnviron(os.Environ())` first.
+
 Secrets:
 - The database URL and service tokens come from the environment or a secret manager, never from the repository.
 - Model keys belong to runners. botcore never sees them.

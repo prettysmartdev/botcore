@@ -459,12 +459,12 @@ func TestTreeOfHundredChildren(t *testing.T) {
 // TestLiveLatency measures the time from an event's storing to one reader of a
 // whole tenant, while many turns run at once and write text, and that the reader
 // gets every event in order. By default it is small and only prints the time,
-// which says little on a machine that does other things too. BOTCORE_LOAD_TURNS
+// which says little on a machine that does other things too. BOTCORE_TEST_LOAD_TURNS
 // sets the number of turns. Then there is a limit, and with 1000 or more it is
 // the promise: 250 ms for 99 of 100 events.
 func TestLiveLatency(t *testing.T) {
 	turns, limit, measure := 100, time.Duration(0), 5*time.Second // no limit
-	if v := os.Getenv("BOTCORE_LOAD_TURNS"); v != "" {
+	if v := os.Getenv("BOTCORE_TEST_LOAD_TURNS"); v != "" {
 		turns = must(strconv.Atoi(v))(t)
 		limit, measure = 2*time.Second, 30*time.Second
 		if turns >= 1000 {
