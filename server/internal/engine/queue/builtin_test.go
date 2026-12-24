@@ -1,0 +1,247 @@
+package queue_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
+)
+
+const sweep = time.Minute
+
+// source lists the threads it is given and records each look. The tests
+// run in a bubble with a fake clock, where synctest.Wait returns once
+// every goroutine is blocked.
+type source struct {
+	mu       sync.Mutex
+	ready    []string
+	err      error
+	looks    int
+	runtimes []store.RuntimeVersion
+	limits   [2]int
+}
+
+func (s *source) Ready(_ context.Context, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.looks++
+	s.runtimes, s.limits = runtimes, [2]int{limit, perTenant}
+	var out []driver.Wake
+	for _, id := range s.ready {
+		out = append(out, driver.Wake{Thread: id})
+	}
+	return out, s.err
+}
+
+func (s *source) set(err error, ready ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err, s.ready = err, ready
+}
+
+func (s *source) looked(t *testing.T, want int) {
+	t.Helper()
+	synctest.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.looks != want {
+		t.Fatalf("the queue looked %d times; want %d", s.looks, want)
+	}
+}
+
+// start runs the queue until the test ends or stop is called, which also
+// checks that Run returned nil.
+func start(t *testing.T, src *source, o queue.Options, n int, next driver.Next) (q *queue.Builtin, stop func()) {
+	t.Helper()
+	if o.Sweep == 0 {
+		o.Sweep = sweep
+	}
+	o.Logger = slog.New(slog.DiscardHandler)
+	q = queue.New(src, o)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- q.Run(ctx, n, next) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run: %v", err)
+			}
+		default:
+			t.Error("Run did not return when its context ended")
+		}
+	})
+	t.Cleanup(stop)
+	return q, stop
+}
+
+func nothing(context.Context, driver.Wake) error { return nil }
+
+func wake(t *testing.T, q *queue.Builtin) {
+	t.Helper()
+	if err := q.Wake(t.Context(), nil, driver.Wake{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunLimitsGoroutines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		var ids []string
+		for i := range 10 {
+			ids = append(ids, fmt.Sprint(i))
+		}
+		src.set(nil, ids...)
+		var mu sync.Mutex
+		var got []string
+		release := make(chan struct{})
+		_, stop := start(t, src, queue.Options{}, 3, func(_ context.Context, w driver.Wake) error {
+			mu.Lock()
+			got = append(got, w.Thread)
+			mu.Unlock()
+			<-release
+			return nil
+		})
+		for want := 3; want <= len(ids); want++ {
+			synctest.Wait()
+			mu.Lock()
+			if len(got) != want {
+				t.Fatalf("%d calls began; want %d", len(got), want)
+			}
+			mu.Unlock()
+			release <- struct{}{}
+		}
+		close(release)
+		stop()
+		slices.Sort(got)
+		if !slices.Equal(got, ids) {
+			t.Fatalf("next saw %v; want each of %v once", got, ids)
+		}
+	})
+}
+
+func TestWakeLooksNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		q, _ := start(t, src, queue.Options{}, 1, nothing)
+		began := time.Now()
+		src.looked(t, 1)
+		wake(t, q)
+		src.looked(t, 2)
+		wake(t, q)
+		src.looked(t, 3)
+		if d := time.Since(began); d != 0 {
+			t.Fatalf("the looks took %s; want none of the sweep interval", d)
+		}
+	})
+}
+
+// A wake that comes while the queue is busy is kept, and many become one.
+func TestWakeDuringALook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(nil, "a")
+		release := make(chan struct{})
+		q, _ := start(t, src, queue.Options{}, 1, func(context.Context, driver.Wake) error {
+			<-release
+			return nil
+		})
+		src.looked(t, 1)
+		for range 5 {
+			wake(t, q)
+		}
+		src.set(nil)
+		close(release)
+		src.looked(t, 2)
+	})
+}
+
+func TestSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		start(t, src, queue.Options{}, 1, nothing)
+		for n := 1; n < 5; n++ {
+			src.looked(t, n)
+			time.Sleep(sweep)
+		}
+		src.looked(t, 5)
+	})
+}
+
+func TestErrorsDoNotStopTheQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(nil, "bad", "good")
+		calls := map[string]int{}
+		start(t, src, queue.Options{}, 1, func(_ context.Context, w driver.Wake) error {
+			calls[w.Thread]++
+			if w.Thread == "bad" {
+				return errors.New("no")
+			}
+			return nil
+		})
+		src.looked(t, 1)
+		time.Sleep(sweep) // the failed thread is delivered again
+		src.looked(t, 2)
+		if calls["bad"] != 2 || calls["good"] != 2 {
+			t.Fatalf("calls %v; want 2 of each", calls)
+		}
+		src.set(errors.New("the database is away"))
+		time.Sleep(sweep)
+		src.looked(t, 3)
+		src.set(nil, "good")
+		time.Sleep(sweep)
+		src.looked(t, 4)
+		if calls["good"] != 3 {
+			t.Fatalf("calls %v; want good a third time", calls)
+		}
+	})
+}
+
+func TestRunEndsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(nil, "a")
+		ended := false
+		_, stop := start(t, src, queue.Options{}, 1, func(ctx context.Context, _ driver.Wake) error {
+			<-ctx.Done()
+			ended = true
+			return ctx.Err()
+		})
+		src.looked(t, 1)
+		stop()
+		if !ended {
+			t.Fatal("Run returned before the call to next did")
+		}
+	})
+}
+
+func TestOptionsReachTheSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		runtimes := []store.RuntimeVersion{{Name: "agent", Version: "v1"}}
+		q, _ := start(t, src, queue.Options{Batch: 7, PerTenant: 2,
+			Runtimes: func(context.Context) []store.RuntimeVersion { return runtimes }}, 0, nothing)
+		src.looked(t, 1)
+		if !slices.Equal(src.runtimes, runtimes) || src.limits != [2]int{7, 2} {
+			t.Fatalf("the source was asked for %v with limits %v", src.runtimes, src.limits)
+		}
+		runtimes = nil // it asks each time
+		wake(t, q)
+		src.looked(t, 2)
+		if src.runtimes != nil {
+			t.Fatalf("the source was asked for %v; want none", src.runtimes)
+		}
+	})
+}
