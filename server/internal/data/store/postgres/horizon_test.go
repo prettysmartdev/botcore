@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	mrand "math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -347,4 +348,84 @@ func TestOneRaiseForARestore(t *testing.T) {
 	}
 	m.add(0, "c")
 	m.all(3)
+}
+
+// awaitLock returns once one of the test's transactions waits for the row that
+// the transaction with the id has.
+func (m *movedLog) awaitLock(id int64) {
+	m.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
+		var waits bool
+		if err := m.db.Pool().QueryRow(m.Context(), `SELECT EXISTS (SELECT FROM pg_locks
+			WHERE locktype = 'transactionid' AND NOT granted AND transactionid::text::bigint = $1::bigint & 4294967295)`, id).Scan(&waits); err != nil {
+			m.Fatal(err)
+		}
+		if waits {
+			return
+		}
+		if time.Now().After(deadline) {
+			m.Fatal("nobody waits for the thread")
+		}
+	}
+}
+
+// A write to a tree that waits for one of its threads holds no feed up, whether
+// that is its own thread or a child after another one that it already had.
+func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
+	m := newMovedLog(t)
+	ctx, st, parent := t.Context(), m.db.Store, m.threads[0]
+	var children []string
+	if err := st.Fenced(ctx, parent, func(f store.Fenced) error {
+		turn, err := f.HeadTurn(ctx)
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"a", "b"} {
+			c, err := f.Spawn(ctx, store.NewChild{Turn: turn.ID, Key: key, Runtime: "r"})
+			if err != nil {
+				return err
+			}
+			children = append(children, c.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(children)
+	stored := 2
+	for _, held := range []string{parent.Thread, children[1]} {
+		holder, id := open(t, m.db.Pool(), fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, held))
+		done := make(chan error, 1)
+		calls := 0
+		go func() {
+			done <- st.FencedTree(ctx, parent, func(f store.Fenced) error {
+				calls++
+				_, err := f.Append(ctx, "", "", model.NewEvent{Type: "tree"})
+				return err
+			})
+		}()
+		m.awaitLock(id)
+		m.add(1, "other")
+		stored++
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			p, err := st.Tail(ctx, model.Position{}, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Events) == stored {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a reader has %d events while a write waits for %s; want %d", len(p.Events), held, stored)
+			}
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil || calls != 1 {
+			t.Fatalf("the write: %v after %d calls; want it stored by one", err, calls)
+		}
+		stored++
+		m.all(stored)
+	}
 }

@@ -42,10 +42,12 @@ var beginFeed = fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
 	SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
 		set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
 
-// inFeedTx is inTx for a transaction that may store events.
-func (s *Store) inFeedTx(ctx context.Context, fn func(*txn) error) error {
-	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: beginFeed}, fn)
-}
+// beginFeedTree is beginFeed for a transaction that locks several threads. Until
+// it has them it waits for a lock only briefly. botcore.lock_timeout keeps what
+// the session had.
+var beginFeedTree = beginFeed + fmt.Sprintf(`;
+	SELECT set_config('botcore.lock_timeout', current_setting('lock_timeout'), true);
+	SELECT set_config('lock_timeout', '%d', true)`, briefly.Milliseconds())
 
 // horizonQuery finds the transaction id up to which the feed can be read. A
 // writer is a transaction that has the feed's lock. This statement

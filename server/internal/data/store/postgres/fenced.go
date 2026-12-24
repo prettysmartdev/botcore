@@ -35,47 +35,86 @@ func (s *Store) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced)
 }
 
 // FencedTree implements store.Store. fn runs at most once: starting over
-// because the tree grew happens before it.
+// because the tree grew, or because somebody has one of the threads, happens
+// before it.
+//
+// Locking a thread gives the transaction an id. From then on it holds every feed
+// up, so it mustn't wait for the next thread. If it can't have all of them in a
+// moment, it lets go of everything, and waitForTree waits in its place.
 func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
 	for {
 		err := s.fenced(ctx, l, true, fn)
+		if errors.Is(err, errHeld) {
+			err = s.waitForTree(ctx, l)
+			if err == nil {
+				continue
+			}
+		}
 		if !errors.Is(err, errGrew) {
 			return err
 		}
 	}
 }
 
+// errHeld says that another transaction has a thread that FencedTree needs.
+var errHeld = errors.New("a thread of the tree is locked")
+
+// waitForTree waits until nobody has the thread or a child of it locked, in a
+// transaction that stores no events. No feed waits for that one.
+func (s *Store) waitForTree(ctx context.Context, l model.Lease) error {
+	return s.inTx(ctx, func(t *txn) error {
+		_, _, err := lockOwn(ctx, t, l, true)
+		return err
+	})
+}
+
+// lockOwn locks the lease's thread and, with tree, its children before it.
+func lockOwn(ctx context.Context, t *txn, l model.Lease, tree bool) (model.Thread, []string, error) {
+	var children []string
+	if tree {
+		rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
+		if err != nil {
+			return model.Thread{}, nil, err
+		}
+		if children, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return model.Thread{}, nil, err
+		}
+	}
+	// The lease's time is not checked: an owner whose lease ran out may
+	// go on writing until somebody else claims the thread.
+	thread, err := scanThread(t.QueryRow(ctx, `SELECT `+threadCols+` FROM threads
+		WHERE id = $1 AND epoch = $2 AND owner = $3 FOR UPDATE`, l.Thread, l.Epoch, l.Owner))
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = leaseLost(l)
+	}
+	return thread, children, err
+}
+
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(store.Fenced) error) error {
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
-	return s.inFeedTx(ctx, func(t *txn) error {
-		var children []string
-		if tree {
-			rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
-			if err != nil {
-				return err
-			}
-			if children, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-				return err
-			}
-		}
-		// The lease's time is not checked: an owner whose lease ran out may
-		// go on writing until somebody else claims the thread.
-		thread, err := scanThread(t.QueryRow(ctx, `SELECT `+threadCols+` FROM threads
-			WHERE id = $1 AND epoch = $2 AND owner = $3 FOR UPDATE`, l.Thread, l.Epoch, l.Owner))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return leaseLost(l)
+	begin := beginFeed
+	if tree {
+		begin = beginFeedTree
+	}
+	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: begin}, func(t *txn) error {
+		thread, children, err := lockOwn(ctx, t, l, tree)
+		if tree && isLockTimeout(err) {
+			return errHeld
 		}
 		if err != nil {
 			return err
 		}
 		if tree {
 			// Another call of the same owner may have spawned a child
-			// before we had the thread. Now none can.
+			// before we had the thread. Now none can. What follows may wait
+			// for a lock as long as any other transaction.
 			var grew bool
 			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads
-				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[]))`, l.Thread, children).Scan(&grew); err != nil {
+				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[])),
+				set_config('lock_timeout', current_setting('botcore.lock_timeout'), true)`,
+				l.Thread, children).Scan(&grew, nil); err != nil {
 				return err
 			}
 			if grew {
