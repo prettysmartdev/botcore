@@ -149,7 +149,7 @@ func TestCallsThatCannotBeRepeated(t *testing.T) {
 
 func TestAnswerCancelDelete(t *testing.T) {
 	c, s := setup(t)
-	for i, want := range []bool{true, false} {
+	for i, want := range []client.Answered{{Accepted: true}, {Refusal: client.RefusedAnswered}} {
 		got, err := c.Answer(t.Context(), "th", "turn", "k", map[string]bool{"ok": true})
 		if err != nil || got != want {
 			t.Errorf("answer %d: got %v, %v", i, got, err)

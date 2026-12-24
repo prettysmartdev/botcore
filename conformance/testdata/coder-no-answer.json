@@ -116,6 +116,15 @@
         },
         {
           "turn": 1,
+          "type": "question.expired",
+          "step": "acp/ask/1",
+          "data": {
+            "error": "nobody answered within the limit of 1s",
+            "key": "acp/ask/1"
+          }
+        },
+        {
+          "turn": 1,
           "type": "acp.stop",
           "step": "acp/2",
           "data": {

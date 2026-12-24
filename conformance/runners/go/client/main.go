@@ -336,7 +336,8 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 		got, err := cl.Submit(ctx, c.Thread, in)
 		return object{"turn": got.Turn, "created": got.Created, "steered": got.Steered}, err
 	case "answer":
-		return cl.Answer(ctx, c.Thread, c.Turn, c.Key, c.Answer)
+		got, err := cl.Answer(ctx, c.Thread, c.Turn, c.Key, c.Answer)
+		return object{"accepted": got.Accepted, "refusal": got.Refusal}, err
 	case "cancel":
 		switch {
 		case c.Turn != "":

@@ -193,6 +193,15 @@
         },
         {
           "turn": 1,
+          "type": "question.expired",
+          "step": "q",
+          "data": {
+            "error": "nobody answered within the limit of 3s",
+            "key": "q"
+          }
+        },
+        {
+          "turn": 1,
           "type": "turn.ended",
           "data": {
             "error": "step q failed: nobody answered within the limit of 3s",

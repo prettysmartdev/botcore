@@ -375,14 +375,20 @@ func TestAskFailsAtTheHoldLimit(t *testing.T) {
 		}
 	}
 	check()
-	first, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`)) // nobody would read it
+	refused, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`)) // nobody would read it
 	r.ok(err)
-	r.equal(first, false)
+	r.equal(refused, model.AnswerExpired)
 	check()
 	r.equal(r.turnState(id).Status, model.TurnRunning) // the runtime decides what to do now
 	l = r.lose(l.Thread, "r2")
 	r.run(l, full, id)
 	check()
+
+	// The log says so, once.
+	evs := r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventQuestion, model.EventAnswer,
+		model.EventExpired, model.EventTurnStarted)
+	r.equal([]string{evs[4].TurnID, evs[4].StepKey}, []string{id, "q"})
+	r.sameJSON(evs[4].Data, `{"key":"q","error":"nobody answered within the limit of 1h0m0s"}`)
 }
 
 // A runtime that can park waits for as long as it takes.
@@ -408,9 +414,9 @@ func TestCancelWhileAnAskHoldsTheRunner(t *testing.T) {
 	r.equal(states, []store.LeaseState{{Thread: l.Thread, CancelledTurn: id, RunningTurn: id}})
 	r.end(l, id, model.TurnCancelled)
 	r.held(l)
-	first, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
+	refused, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
 	r.ok(err)
-	r.equal(first, false)
+	r.equal(refused, model.AnswerTurnEnded)
 	_, err = r.turns.Begin(r.ctx, l, id, "q", ask(`"?"`))
 	r.is(err, model.ErrInvalid)
 	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnEnded)

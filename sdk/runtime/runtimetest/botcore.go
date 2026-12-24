@@ -759,7 +759,7 @@ func (b *botcore) saveJobs(id core.TurnID, step string, jobs []wire.Job) {
 }
 
 func reserved(typ string) bool {
-	for _, p := range []string{"turn.", "step.", "child."} {
+	for _, p := range []string{"turn.", "step.", "child.", "question."} {
 		if strings.HasPrefix(typ, p) {
 			return true
 		}

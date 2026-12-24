@@ -59,14 +59,20 @@ func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev
 	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: sent.Turn, Created: sent.Created, Steered: sent.Steered}), nil
 }
 
+var refusals = map[model.AnswerRefusal]botcorev1.AnswerRefusal{
+	model.AnswerAnswered:  botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED,
+	model.AnswerExpired:   botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED,
+	model.AnswerTurnEnded: botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED,
+}
+
 func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
 	id := caller(ctx)
 	m := req.Msg
-	ok, cerr := s.cmds.Answer(ctx, id, m.GetThreadId(), m.GetTurnId(), m.GetKey(), m.GetAnswer())
+	refused, cerr := s.cmds.Answer(ctx, id, m.GetThreadId(), m.GetTurnId(), m.GetKey(), m.GetAnswer())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: ok}), nil
+	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: refused == "", Refusal: refusals[refused]}), nil
 }
 
 func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {

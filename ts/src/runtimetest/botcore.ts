@@ -502,7 +502,7 @@ export class Botcore implements Backend {
       if (s.state !== "begun") return;
       if (turn.status !== "running") throw invalid(`turn ${c.turn} is not running`);
       for (const { type } of c.events) {
-        if (!type || /^(turn\.|step\.|child\.|question$|answer$)/.test(type)) {
+        if (!type || /^(turn\.|step\.|child\.|question\.|question$|answer$)/.test(type)) {
           throw invalid(`event type "${type}" is empty or one of botcore's own`);
         }
       }

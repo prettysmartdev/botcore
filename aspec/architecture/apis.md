@@ -88,6 +88,7 @@ message Lease {
 
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
 - Labels are stored with the thread and sent to its runner. No operation returns them or selects by them yet: the `Label` selector is planned.
+- An answer that nobody would read is not accepted, which is no error. The reason is in the reply: `answered` if the question had an answer, `expired` if nobody answered in time, or `turn_ended`.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
@@ -165,7 +166,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 | `GET /events` | | Server-sent events, see below | `read` |
 | `GET /threads/{thread}/events?after=0&limit=100` | | `{"events":[…],"last_seq":12}`, a page of the log | `read` |
 | `POST /threads/{thread}/submit` | `{"text":"…","key":"…","mode":"queue"}` | `{"turn":"…","created":true,"steered":false}` | `write` |
-| `POST /threads/{thread}/answer` | `{"turn":"…","key":"…","answer":…}` | `{"accepted":true}` | `decide` |
+| `POST /threads/{thread}/answer` | `{"turn":"…","key":"…","answer":…}` | `{"accepted":true}`, or `{"accepted":false,"refusal":"expired"}` | `decide` |
 | `POST /threads/{thread}/cancel` | `{}`, or `{"tree":true}` for all threads below it too | `{}` | `write` |
 | `POST /turns/{turn}/cancel` | `{}` | `{}` | `write` |
 

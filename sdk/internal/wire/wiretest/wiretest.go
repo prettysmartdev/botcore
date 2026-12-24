@@ -385,13 +385,13 @@ func (s clientService) Answer(_ context.Context, req *connect.Request[botcorev1.
 	if err := s.enter("Answer"); err != nil {
 		return nil, toError(err)
 	}
-	res := &botcorev1.AnswerResponse{}
+	res := &botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED}
 	s.record(func() {
 		k := req.Msg.GetThreadId() + "/" + req.Msg.GetTurnId() + "/" + req.Msg.GetKey()
 		if _, answered := s.stored[k]; !answered {
 			s.stored[k] = wire.Result{Value: req.Msg.GetAnswer()}
 			s.targets = append(s.targets, "answer "+k+" "+string(req.Msg.GetAnswer()))
-			res.Accepted = true
+			res.Accepted, res.Refusal = true, botcorev1.AnswerRefusal_ANSWER_REFUSAL_UNSPECIFIED
 		}
 	})
 	return connect.NewResponse(res), nil

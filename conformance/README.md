@@ -208,7 +208,7 @@ The call is made with the token given in the configuration. With `grant`, it is 
 |---|---|---|
 | `create` | `scope`, `runtime` or `bot`, `labels?` | The thread's id |
 | `submit` | `thread`, `text?`, `messages?` (a list of `role` and `text`), `key?`, `mode?` (`queue` or `steer`) | `{"turn": "", "created": true, "steered": false}` |
-| `answer` | `thread`, `turn`, `key`, `answer` (any JSON) | Whether the answer was accepted |
+| `answer` | `thread`, `turn`, `key`, `answer` (any JSON) | `{"accepted":false,"refusal":"expired"}`. The refusal is `answered`, `expired`, `turn_ended`, or empty if the answer was accepted |
 | `cancel` | One of `turn`, `thread`, and `tree` for a whole tree | null |
 | `delete` | One of `thread`, and `tree` for a whole tree | null |
 | `events` | `thread`, `after?`, `limit?` | `{"events": [...], "last_seq": 12}`, one page |

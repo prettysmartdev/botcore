@@ -72,11 +72,23 @@ func (c *Conn) Submit(ctx context.Context, s Submit) (Submitted, error) {
 // Answer answers a question. It isn't repeated: if the first call got through
 // and its response was lost, the second would report "not accepted" for an
 // answer that was.
-func (c *Conn) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer json.RawMessage) (accepted bool, err error) {
+func (c *Conn) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer json.RawMessage) (Answered, error) {
 	res, err := once(ctx, c.client.Answer, &botcorev1.AnswerRequest{
 		ThreadId: string(th), TurnId: string(turn), Key: key, Answer: answer,
 	})
-	return res.GetAccepted(), err
+	return Answered{Accepted: res.GetAccepted(), Refusal: refusals[res.GetRefusal()]}, err
+}
+
+// Answered says whether an answer was taken, and if not, why.
+type Answered struct {
+	Accepted bool
+	Refusal  string
+}
+
+var refusals = map[botcorev1.AnswerRefusal]string{
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED:   "answered",
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED:    "expired",
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED: "turn_ended",
 }
 
 // CancelTurn cancels one turn.

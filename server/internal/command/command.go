@@ -154,24 +154,25 @@ func (c *Commands) GetBot(ctx context.Context, id Identity, name string, version
 }
 
 // Answer stores the answer to a question. Only the first answer stands.
-func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key string, answer json.RawMessage) (bool, *Error) {
+// It returns why the answer was refused, or nothing if it was taken.
+func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key string, answer json.RawMessage) (model.AnswerRefusal, *Error) {
 	if e := id.can(model.VerbDecide); e != nil {
-		return false, e
+		return "", e
 	}
 	if thread == "" || turnID == "" || key == "" {
-		return false, invalid("an answer names the thread, the turn and the key of its question")
+		return "", invalid("an answer names the thread, the turn and the key of its question")
 	}
 	if !json.Valid(answer) {
-		return false, invalid("the answer is not JSON")
+		return "", invalid("the answer is not JSON")
 	}
 	if e := c.reach(ctx, id, "answer", model.VerbDecide, thread, ""); e != nil {
-		return false, e
+		return "", e
 	}
-	ok, err := c.st.Answer(ctx, thread, turnID, key, answer)
+	refused, err := c.st.Answer(ctx, thread, turnID, key, answer)
 	if err != nil {
-		return false, c.fail(ctx, "answer", err)
+		return "", c.fail(ctx, "answer", err)
 	}
-	return ok, nil
+	return refused, nil
 }
 
 // Cancel stops a turn, a thread's turns or a tree's turns. Logs are kept.

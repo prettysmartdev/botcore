@@ -177,9 +177,9 @@ type Store interface {
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
 	// exist on that thread, else model.ErrNotFound. Only the first answer
-	// is stored; a later one returns false, and so does an answer to a
-	// question whose turn has ended or that was given up.
-	Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error)
+	// is stored. A later one is refused, and so is an answer to a question that
+	// was given up or whose turn has ended.
+	Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (model.AnswerRefusal, error)
 
 	// Cancel marks turns that have not ended as cancel-requested, stores a
 	// cancel signal for each, marks their threads for settling and makes
@@ -482,6 +482,20 @@ func SteerTaken(turn, to string) error {
 	return &model.FixError{
 		Err: fmt.Errorf("%w: the input of turn %s went to turn %s, which has already taken it", model.ErrInvalid, turn, to),
 		Fix: "cancel turn " + to + " to stop the work"}
+}
+
+// RefusedAnswer says why nobody would read an answer to a question, from its
+// step, whether it has an answer, and its turn. Empty if somebody would.
+func RefusedAnswer(step model.StepState, answered bool, turn model.TurnStatus) model.AnswerRefusal {
+	switch {
+	case answered || step == model.StepDone:
+		return model.AnswerAnswered
+	case step != model.StepBegun:
+		return model.AnswerExpired
+	case turn.Ended():
+		return model.AnswerTurnEnded
+	}
+	return ""
 }
 
 // RunningTurn is a turn running under a live lease.

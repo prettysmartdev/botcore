@@ -941,7 +941,7 @@ func TestFailureClientCallsAppendNoEvents(t *testing.T) {
 	r := e.local(0, "a", nil, 1, asker())
 	parked := waitType(ctx, t, c, th, "turn.parked")
 	r.stop()
-	if ok := must(c.Answer(ctx, th, turns[0], "q", "this"))(t); !ok {
+	if ok := must(c.Answer(ctx, th, turns[0], "q", "this"))(t).Accepted; !ok {
 		t.Fatal("the answer was not accepted")
 	}
 	unchanged("Answer", th, len(parked))
@@ -998,10 +998,10 @@ func TestFailureRepeatedSubmitAndAnswer(t *testing.T) {
 	r := e.local(0, "a", nil, 1, asker())
 	waitType(ctx, t, c, th, "turn.parked")
 	r.stop() // so that the second answer surely comes before the first is used
-	if ok := must(c.Answer(ctx, th, turn, "q", "first"))(t); !ok {
+	if ok := must(c.Answer(ctx, th, turn, "q", "first"))(t).Accepted; !ok {
 		t.Error("the first answer was not accepted")
 	}
-	if ok := must(e.client(1).Answer(ctx, th, turn, "q", "second"))(t); ok {
+	if ok := must(e.client(1).Answer(ctx, th, turn, "q", "second"))(t).Accepted; ok {
 		t.Error("the second answer was accepted")
 	}
 	if _, err := c.Answer(ctx, th, turn, "never asked", "x"); !errors.Is(err, core.ErrNotFound) {
@@ -1019,7 +1019,7 @@ func TestFailureRepeatedSubmitAndAnswer(t *testing.T) {
 	if again := must(c.Submit(ctx, th, client.Input{Text: "go", Key: "k"}))(t); again.Created || again.Turn != turn {
 		t.Errorf("a repeat after the end gave %+v, want turn %s and nothing created", again, turn)
 	}
-	if ok := must(c.Answer(ctx, th, turn, "q", "third"))(t); ok {
+	if ok := must(c.Answer(ctx, th, turn, "q", "third"))(t).Accepted; ok {
 		t.Error("an answer after the end was accepted")
 	}
 }

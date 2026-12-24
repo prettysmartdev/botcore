@@ -281,9 +281,9 @@ func testSubmitInHoldsNothing(t *suite) {
 		states, err := t.s.Renew(ctx, []model.Lease{l}, long)
 		t.ok(err)
 		t.equal([]bool{states[0].Lost, states[0].NotRenewed}, []bool{false, false})
-		first, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+		refused, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 		t.ok(err)
-		t.equal(first, true)
+		t.equal(refused, model.AnswerRefusal(""))
 		for _, id := range []string{l.Thread, thread, t.thread("acme")} {
 			sent, err := t.s.Submit(ctx, id, store.Submission{MaxQueued: 100, MaxTenant: 100})
 			t.ok(err)

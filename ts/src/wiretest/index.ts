@@ -211,10 +211,10 @@ export class Server implements Backend, ClientBackend {
     return { turn: `turn-${this.submits.length}`, created: true, steered: s.steer };
   }
 
-  async answer(a: Answer): Promise<boolean> {
+  async answer(a: Answer): Promise<t.Answered> {
     this.#enter("answer");
     this.answers.push(a);
-    return this.answers.length === 1;
+    return this.answers.length === 1 ? { accepted: true } : { accepted: false, refusal: "expired" };
   }
 
   async cancelWork(target: string, id: string): Promise<void> {

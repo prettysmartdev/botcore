@@ -428,7 +428,7 @@ func TestConformanceBFFRequests(t *testing.T) {
 			return got
 		}
 		same(t, "the first answer", answer(`{"n":1.5,"none":null,"text":"\uD83C\uDF0D \\ud83d"}`), op{"accepted": true})
-		same(t, "the second answer", answer(`false`), op{"accepted": false})
+		same(t, "the second answer", answer(`false`), op{"accepted": false, "refusal": "answered"})
 		same(t, "the result", th.end(turn, "done").Result, op{"answer": op{"n": 1.5, "none": nil, "text": `🌍 \ud83d`}})
 
 		submit := func(body op) submitted {

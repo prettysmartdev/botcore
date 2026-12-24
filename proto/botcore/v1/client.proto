@@ -81,8 +81,22 @@ message AnswerRequest {
 }
 
 message AnswerResponse {
-  // False when the question already had an answer. The first one stands.
+  // False when nobody would read the answer. refusal says why.
   bool accepted = 1;
+  // Set unless accepted is.
+  AnswerRefusal refusal = 2;
+}
+
+// Why an answer was not accepted.
+enum AnswerRefusal {
+  ANSWER_REFUSAL_UNSPECIFIED = 0;
+  // The question had an answer. The first one stands.
+  ANSWER_REFUSAL_ANSWERED = 1;
+  // Nobody answered in time, and the turn went on without. The log has a
+  // "question.expired" event.
+  ANSWER_REFUSAL_EXPIRED = 2;
+  // The turn that asked has ended.
+  ANSWER_REFUSAL_TURN_ENDED = 3;
 }
 
 message CancelRequest {

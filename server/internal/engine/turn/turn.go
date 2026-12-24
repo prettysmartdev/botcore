@@ -528,7 +528,15 @@ func (t *Turns) holdAsk(ctx context.Context, f store.Fenced, cur model.Turn, st 
 		return Outcome{Wait: t.o.WaitRetry}, nil
 	}
 	st.State, st.Error = model.StepFailed, fmt.Sprintf("nobody answered within the limit of %s", t.o.HoldLimit)
-	return Outcome{Done: st}, f.PutStep(ctx, *st)
+	if err := f.PutStep(ctx, *st); err != nil {
+		return Outcome{}, err
+	}
+	// Whoever shows the question learns from this that it is no longer open.
+	ev := event(model.EventExpired, map[string]any{"key": st.Key, "error": st.Error})
+	if _, err := f.Append(ctx, cur.ID, st.Key, ev); err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Done: st}, nil
 }
 
 // beginSteer takes the steer input that is there now. A rerun gets the same
@@ -765,7 +773,7 @@ func list(input []model.Message) []model.Message {
 
 // reserved reports whether an event type is one botcore writes itself.
 func reserved(typ string) bool {
-	for _, p := range []string{"turn.", "step.", "child."} {
+	for _, p := range []string{"turn.", "step.", "child.", "question."} {
 		if strings.HasPrefix(typ, p) {
 			return true
 		}

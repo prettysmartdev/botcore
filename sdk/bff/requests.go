@@ -145,8 +145,11 @@ func answer(w http.ResponseWriter, r *http.Request, c *client.Client, thread str
 	if err != nil {
 		return nil, err
 	}
-	accepted, err := c.Answer(r.Context(), core.ThreadID(thread), core.TurnID(turn), key, b["answer"])
-	return map[string]bool{"accepted": accepted}, err
+	got, err := c.Answer(r.Context(), core.ThreadID(thread), core.TurnID(turn), key, b["answer"])
+	return struct {
+		Accepted bool   `json:"accepted"`
+		Refusal  string `json:"refusal,omitempty"`
+	}{got.Accepted, got.Refusal}, err
 }
 
 func cancelThread(w http.ResponseWriter, r *http.Request, c *client.Client, thread string) (any, error) {

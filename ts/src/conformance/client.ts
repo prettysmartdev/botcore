@@ -116,8 +116,10 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
   create: (client, thread: NewThread) => client.create(thread),
   submit: (client, { thread, ...input }: { thread: string; text?: string; messages?: Message[]; key?: string; mode?: "queue" | "steer" }) =>
     client.submit(thread, input),
-  answer: (client, { thread, turn, key, answer }: { thread: string; turn: string; key: string; answer: unknown }) =>
-    client.answer(thread, turn, key, answer),
+  async answer(client, { thread, turn, key, answer }: { thread: string; turn: string; key: string; answer: unknown }) {
+    const { accepted, refusal = "" } = await client.answer(thread, turn, key, answer);
+    return { accepted, refusal };
+  },
   async cancel(client, { thread, turn, tree }: Command) {
     await (turn ? client.cancelTurn(turn) : tree ? client.cancelTree(tree) : client.cancelThread(thread));
     return null;

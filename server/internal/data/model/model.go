@@ -169,6 +169,15 @@ type Step struct {
 // Final reports whether the step has a stored outcome.
 func (s Step) Final() bool { return s.State != StepBegun }
 
+// AnswerRefusal is why an answer is not taken. It is empty for one that is.
+type AnswerRefusal string
+
+const (
+	AnswerAnswered  AnswerRefusal = "answered"   // the question had an answer
+	AnswerExpired   AnswerRefusal = "expired"    // nobody answered in time
+	AnswerTurnEnded AnswerRefusal = "turn_ended" // the turn that asked has ended
+)
+
 // NewEvent is an event before it has a number.
 type NewEvent struct {
 	Type string
@@ -190,18 +199,19 @@ type Event struct {
 
 // The event types botcore writes itself.
 const (
-	EventTurnStarted    = "turn.started"  // {"attempt":n,"input":[Message]}
-	EventTurnRequeued   = "turn.requeued" // {"attempt":n}; that start is undone, and the turn waits for another
-	EventTurnSteered    = "turn.steered"  // {"key":k,"input":[Message]}
-	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
-	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}
-	EventStepRetried    = "step.retried"  // {"attempt":n}; text of the step from earlier attempts is void
-	EventStepUnknown    = "step.unknown"  // {}
-	EventStepText       = "step.text"     // {"attempt":n,"offset":n,"text":s}; the offset is in bytes
-	EventQuestion       = "question"      // {"key":k,"question":json}
-	EventAnswer         = "answer"        // {"key":k,"answer":json}
-	EventChildSpawned   = "child.spawned" // {"key":k,"thread_id":id}
-	EventChildrenJoined = "child.joined"  // {"results":[ChildResult]}
+	EventTurnStarted    = "turn.started"     // {"attempt":n,"input":[Message]}
+	EventTurnRequeued   = "turn.requeued"    // {"attempt":n}; that start is undone, and the turn waits for another
+	EventTurnSteered    = "turn.steered"     // {"key":k,"input":[Message]}
+	EventTurnParked     = "turn.parked"      // {"on":"ask"|"join","key":k}
+	EventTurnEnded      = "turn.ended"       // {"status":s,"result":json,"error":msg}
+	EventStepRetried    = "step.retried"     // {"attempt":n}; text of the step from earlier attempts is void
+	EventStepUnknown    = "step.unknown"     // {}
+	EventStepText       = "step.text"        // {"attempt":n,"offset":n,"text":s}; the offset is in bytes
+	EventQuestion       = "question"         // {"key":k,"question":json}
+	EventExpired        = "question.expired" // {"key":k,"error":msg}; nobody answered in time
+	EventAnswer         = "answer"           // {"key":k,"answer":json}
+	EventChildSpawned   = "child.spawned"    // {"key":k,"thread_id":id}
+	EventChildrenJoined = "child.joined"     // {"results":[ChildResult]}
 )
 
 // Ref is an opaque value a runtime saved, and where the log was then.

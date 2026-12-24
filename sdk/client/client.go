@@ -128,15 +128,36 @@ func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submit
 }
 
 // Answer answers a question that a turn asked. key is the one in the "question"
-// event, and answer is sent as JSON. accepted is false if the question already
-// had an answer. The first one stands.
-func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (accepted bool, err error) {
+// event, and answer is sent as JSON. Botcore doesn't take an answer that nobody
+// would read, and that is no error.
+func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (Answered, error) {
 	raw, err := json.Marshal(answer)
 	if err != nil {
-		return false, fmt.Errorf("encoding the answer: %w", err)
+		return Answered{}, fmt.Errorf("encoding the answer: %w", err)
 	}
-	return c.conn.Answer(ctx, th, turn, key, raw)
+	got, err := c.conn.Answer(ctx, th, turn, key, raw)
+	return Answered(got), err
 }
+
+// Answered is what became of an answer.
+type Answered struct {
+	// Accepted is true if the turn gets the answer.
+	Accepted bool
+	// Refusal is why it wasn't accepted: RefusedAnswered, RefusedExpired or
+	// RefusedTurnEnded. It is empty if it was, or if botcore gives a reason that
+	// this version doesn't know.
+	Refusal string
+}
+
+const (
+	// RefusedAnswered means that the question had an answer. The first one stands.
+	RefusedAnswered = "answered"
+	// RefusedExpired means that nobody answered in time, and the turn went on
+	// without. The log has a "question.expired" event.
+	RefusedExpired = "expired"
+	// RefusedTurnEnded means that the turn that asked has ended.
+	RefusedTurnEnded = "turn_ended"
+)
 
 // CancelTurn cancels one turn.
 func (c *Client) CancelTurn(ctx context.Context, turn core.TurnID) error {

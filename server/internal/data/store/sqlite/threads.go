@@ -62,37 +62,37 @@ func (t *txn) checkThread(ctx context.Context, id string) error {
 }
 
 // Answer implements store.Store.
-func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (bool, error) {
+func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if len(answer) == 0 {
-		return false, fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
 	}
-	var first bool
-	err := s.inTx(ctx, func(t *txn) error {
+	err = s.inTx(ctx, func(t *txn) error {
 		if err := t.checkThread(ctx, thread); err != nil {
 			return err
 		}
 		var status model.TurnStatus
-		var asked bool
-		err := t.get(ctx, []any{&status, &asked}, `SELECT t.status, s.state = $5 FROM steps s JOIN turns t ON t.id = s.turn_id
+		var state model.StepState
+		var answered bool
+		err := t.get(ctx, []any{&status, &state, &answered}, `SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+			FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			ident(turn), question, string(model.KindAsk), thread, string(model.StepBegun))
+			ident(turn), question, string(model.KindAsk), thread)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, question)
 		}
-		if err != nil || status.Ended() || !asked { // nobody would read the answer
+		if err != nil {
 			return err
 		}
-		stored, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-			VALUES ($1, $2, 'answer', $3, $4, :now)
-			ON CONFLICT (turn_id, key) WHERE kind = 'answer' DO NOTHING`,
-			thread, turn, key(question), answer)
-		if err != nil || stored == 0 {
+		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
+			return nil
+		}
+		if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
+			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, key(question), answer); err != nil {
 			return err
 		}
-		first = true
 		return t.resume(ctx, thread)
 	})
-	return first && err == nil, err
+	return refused, err
 }
 
 // Cancel implements store.Store.

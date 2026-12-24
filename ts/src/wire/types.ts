@@ -188,6 +188,13 @@ export interface Submit {
   steer: boolean;
 }
 
+/** What became of an answer. */
+export interface Answered {
+  accepted: boolean;
+  /** Why it wasn't accepted, if botcore gave a reason that this version knows. */
+  refusal?: "answered" | "expired" | "turn_ended";
+}
+
 /** Where the input went. */
 export interface Submitted {
   turn: string;

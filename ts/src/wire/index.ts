@@ -13,7 +13,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 
 import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
-import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
@@ -56,6 +56,11 @@ export const crashed = new Error("the runner crashed");
 type Unary<I, O> = (request: I, options?: CallOptions) => Promise<O>;
 
 const effects = { pure: pb.Effect.PURE, idempotent: pb.Effect.IDEMPOTENT, once: pb.Effect.ONCE };
+const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
+  [AnswerRefusal.ANSWERED]: "answered",
+  [AnswerRefusal.EXPIRED]: "expired",
+  [AnswerRefusal.TURN_ENDED]: "turn_ended",
+};
 const statuses = { done: TurnStatus.DONE, failed: TurnStatus.FAILED, cancelled: TurnStatus.CANCELLED };
 
 const bytes = (json: string) => new TextEncoder().encode(json);
@@ -221,8 +226,10 @@ export class Conn {
    * Answers a question. It isn't repeated: if the first call got through and its response was
    * lost, the second would report "not accepted" for an answer that was.
    */
-  async answer(signal: AbortSignal, thread: string, turn: string, key: string, answer: string): Promise<boolean> {
-    return (await this.#once(signal, this.#client.answer, { threadId: thread, turnId: turn, key, answer: bytes(answer) })).accepted;
+  async answer(signal: AbortSignal, thread: string, turn: string, key: string, answer: string): Promise<t.Answered> {
+    const got = await this.#once(signal, this.#client.answer, { threadId: thread, turnId: turn, key, answer: bytes(answer) });
+    const refusal = refusals[got.refusal];
+    return { accepted: got.accepted, ...(refusal && { refusal }) };
   }
 
   /** Cancels a turn, or every unfinished turn of a thread or of a tree. */

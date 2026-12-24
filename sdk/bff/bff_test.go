@@ -60,6 +60,9 @@ func (b *botcore) Submit(_ context.Context, r *connect.Request[botcorev1.SubmitR
 
 func (b *botcore) Answer(_ context.Context, r *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
 	err := note(b, r, "answer %q %q %q %s", r.Msg.GetThreadId(), r.Msg.GetTurnId(), r.Msg.GetKey(), r.Msg.GetAnswer())
+	if string(r.Msg.GetAnswer()) == `"late"` {
+		return connect.NewResponse(&botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED}), err
+	}
 	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: true}), err
 }
 
@@ -196,6 +199,7 @@ func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
 	// An answer goes on as it is.
 	want(t, send(h, request("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer": {"b": 1.50, "a": null} }`)), 200, `{"accepted":true}`)
 	want(t, send(h, request("POST", "/threads/t/answer", `{"answer":null}`)), 200, `{"accepted":true}`)
+	want(t, send(h, request("POST", "/threads/t/answer", `{"answer":"late"}`)), 200, `{"accepted":false,"refusal":"expired"}`)
 	want(t, send(h, request("POST", "/threads/t/cancel", `{}`)), 200, `{}`)
 	want(t, send(h, request("POST", "/threads/t/cancel", ` {"tree": true} `)), 200, `{}`)
 	want(t, send(h, request("POST", "/turns/u/cancel", `{}`)), 200, `{}`)
@@ -206,6 +210,7 @@ func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
 		`submit "t" ["user: hé"] key="" steer=false`,
 		`answer "t" "u" "q" {"b":1.50,"a":null}`,
 		`answer "t" "" "" null`,
+		`answer "t" "" "" "late"`,
 		`cancel thread="t" tree="" turn=""`,
 		`cancel thread="" tree="t" turn=""`,
 		`cancel thread="" tree="" turn="u"`,

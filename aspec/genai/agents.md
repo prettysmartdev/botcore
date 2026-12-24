@@ -78,7 +78,7 @@ In TypeScript:
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
 | Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No |
 
-- At the limit, a held question fails, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
+- At the limit, a held question fails, the log gets `question.expired`, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
 - A child's result arrives as input with the role `child` and the result as JSON. The children of a turn that can't park outlive it when it ends well.
 - Steer input that no step took before the turn ended runs as the thread's next turn.
 

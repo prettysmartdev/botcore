@@ -176,7 +176,7 @@ func driveOrder(ctx context.Context, c *client.Client, order string) (string, []
 		if answered || len(ofType(evs, "question")) == 0 {
 			return nil
 		}
-		_, err := retry(ctx, func() (bool, error) {
+		_, err := retry(ctx, func() (client.Answered, error) {
 			return c.Answer(ctx, th, sub.Turn, "approve", map[string]bool{"approve": true})
 		})
 		answered = err == nil

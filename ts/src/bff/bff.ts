@@ -312,8 +312,8 @@ async function submit(client: Client, thread: string, request: Request): Promise
 async function answer(client: Client, thread: string, request: Request): Promise<Response> {
   const body = await read(request);
   if (body.answer === undefined) throw invalid("answer is missing");
-  const accepted = await client.answer(thread, string(body, "turn"), string(body, "key"), body.answer, request);
-  return json(encodeJSON({ accepted }));
+  const { accepted, refusal } = await client.answer(thread, string(body, "turn"), string(body, "key"), body.answer, request);
+  return json(encodeJSON(refusal ? { accepted, refusal } : { accepted }));
 }
 
 async function cancelThread(client: Client, thread: string, request: Request): Promise<Response> {

@@ -109,9 +109,9 @@ func (r *rig) cancel(turnID string) {
 
 func (r *rig) answer(thread, turnID, key, answer string) {
 	r.Helper()
-	first, err := r.st.Answer(r.ctx, thread, turnID, key, json.RawMessage(answer))
+	refused, err := r.st.Answer(r.ctx, thread, turnID, key, json.RawMessage(answer))
 	r.ok(err)
-	r.equal(first, true)
+	r.equal(refused, model.AnswerRefusal(""))
 }
 
 // claim takes a thread that must be claimable.

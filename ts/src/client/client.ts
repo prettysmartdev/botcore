@@ -78,6 +78,22 @@ export interface Submitted {
   steered: boolean;
 }
 
+/** What became of an answer. */
+export interface Answered {
+  /** The turn gets the answer. */
+  accepted: boolean;
+  /**
+   * Why it wasn't accepted. Missing if it was, or if botcore gives a reason that this version
+   * doesn't know.
+   *
+   * - `answered`: the question had an answer. The first one stands.
+   * - `expired`: nobody answered in time, and the turn went on without. The log has a
+   *   "question.expired" event.
+   * - `turn_ended`: the turn that asked has ended.
+   */
+  refusal?: "answered" | "expired" | "turn_ended";
+}
+
 /** Part of a thread's log. */
 export interface Page {
   events: Event[];
@@ -156,10 +172,10 @@ export class Client {
 
   /**
    * Answers a question that a turn asked. `key` is the one in the "question" event, and the
-   * answer is sent as JSON. It returns false if the question already had an answer. The first
-   * one stands.
+   * answer is sent as JSON. botcore doesn't take an answer that nobody would read. That is no
+   * error: see what it returns.
    */
-  async answer(thread: string, turn: string, key: string, answer: unknown, { signal = never }: CallOptions = {}): Promise<boolean> {
+  async answer(thread: string, turn: string, key: string, answer: unknown, { signal = never }: CallOptions = {}): Promise<Answered> {
     return this.#conn.answer(signal, thread, turn, key, encodeJSON(answer));
   }
 

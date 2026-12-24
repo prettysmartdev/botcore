@@ -555,9 +555,9 @@ func testStepAge(t *suite) {
 	// A question that was given up takes no answer.
 	step.State = model.StepFailed
 	t.fenced(l, func(f store.Fenced) { t.ok(f.PutStep(t.ctx, step)) })
-	first, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 	t.ok(err)
-	t.equal(first, false)
+	t.equal(refused, model.AnswerExpired)
 }
 
 func testUnstartTurn(t *suite) {

@@ -64,12 +64,11 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 }
 
 // Answer implements store.Store.
-func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error) {
+func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if len(answer) == 0 {
-		return false, fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
 	}
-	var first bool
-	err := s.inTx(ctx, func(t *txn) error {
+	err = s.inTx(ctx, func(t *txn) error {
 		if _, err := lockThread(ctx, t, thread); err != nil {
 			return err
 		}
@@ -77,30 +76,31 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			return notFound("turn", turn)
 		}
 		var status model.TurnStatus
-		var asked bool
-		err := t.QueryRow(ctx, `SELECT t.status, s.state = $5 FROM steps s JOIN turns t ON t.id = s.turn_id
+		var state model.StepState
+		var answered bool
+		err := t.QueryRow(ctx, `SELECT t.status, s.state, EXISTS (SELECT FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+			FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			turn, key, string(model.KindAsk), thread, string(model.StepBegun)).Scan(&status, &asked)
+			turn, key, string(model.KindAsk), thread).Scan(&status, &state, &answered)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 		}
-		if err != nil || status.Ended() || !asked { // nobody would read the answer
+		if err != nil {
 			return err
+		}
+		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
+			return nil
 		}
 		if err := t.checkJSON(answer); err != nil {
 			return err
 		}
-		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
-			VALUES ($1, $2, 'answer', $3, $4)
-			ON CONFLICT (turn_id, key) WHERE kind = 'answer' DO NOTHING`,
-			thread, turn, key, jsonArg(answer))
-		if err != nil || tag.RowsAffected() == 0 {
+		if _, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+			VALUES ($1, $2, 'answer', $3, $4)`, thread, turn, key, jsonArg(answer)); err != nil {
 			return err
 		}
-		first = true
 		return t.resume(ctx, thread)
 	})
-	return first && err == nil, err
+	return refused, err
 }
 
 // Cancel implements store.Store.
