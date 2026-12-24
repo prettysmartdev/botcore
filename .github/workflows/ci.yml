@@ -74,8 +74,22 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
       - run: make build
-      # Every test but the failure tests, which have their own job.
+      # Every test but the failure tests, which have their own job. The store
+      # suite runs on Postgres and on SQLite here, the other tests on Postgres.
       - run: make test-db GOTESTFLAGS=-race
+
+  # Everything again on SQLite, the failure tests included.
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make test
+      - run: make test-failure-sqlite
 
   failure:
     runs-on: ubuntu-latest

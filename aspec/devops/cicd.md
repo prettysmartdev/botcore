@@ -14,7 +14,7 @@ Test:
 - The store suite on Postgres and on SQLite.
 - The conformance suite against each SDK. It runs the SDK as a separate process, kills it at chosen points and compares what botcore stored.
 - Each bridge in both directions against the real library, for every version it supports.
-- Failure tests: runners killed at random, the bus killed during live turns, and every wake deleted.
+- Failure tests, on Postgres and on SQLite: runners killed at random, the bus killed during live turns, and every wake deleted.
 - On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile.
 
 Releases:

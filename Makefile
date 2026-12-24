@@ -14,7 +14,8 @@ BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_CONNECT_VERSION := v1.21.1
 
-# Database tests read BOTCORE_TEST_DATABASE_URL. Without it they skip, unless
+# Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
+# Without it they run on SQLite, and those only for Postgres skip, unless
 # BOTCORE_TEST_REQUIRE_DB=1 makes that a failure. If the caller has set the URL,
 # that database is used; otherwise the targets that need one start a container.
 POSTGRES_IMAGE     ?= postgres:16
@@ -23,12 +24,13 @@ POSTGRES_PORT      ?= 5433
 TEST_DATABASE_URL  := $(or $(BOTCORE_TEST_DATABASE_URL),postgres://postgres@127.0.0.1:$(POSTGRES_PORT)/botcore_test?sslmode=disable)
 NEEDS_POSTGRES     := $(if $(BOTCORE_TEST_DATABASE_URL),,postgres)
 WITH_DB            := BOTCORE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' BOTCORE_TEST_REQUIRE_DB=1
+WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB
 
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
 GOTESTFLAGS ?=
 
-# The tests in example/ that kill processes. test-failure runs these and
-# test-db skips them, so together they cover every test once.
+# The tests in example/ that kill processes. test-failure and
+# test-failure-sqlite run these; test-db and test skip them.
 FAILURE_TESTS   ?= Chaos|Failure
 FAILURE_TIMEOUT ?= 20m
 
@@ -51,7 +53,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: tools generate build lint breaking layers test test-db test-failure test-all postgres postgres-stop
+.PHONY: tools generate build lint breaking layers test test-db test-failure test-failure-sqlite test-all postgres postgres-stop
 
 ## Code generation
 
@@ -101,11 +103,11 @@ layers:
 
 ## Tests
 
-# Tests that need no database. The others skip.
+# Everything except the failure tests, on SQLite. It needs nothing but Go.
 test:
-	$(call each_module,env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB go test $(GOTESTFLAGS) ./...)
+	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; fi && $(WITH_SQLITE) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
 
-# Everything except the failure tests, with a database.
+# The same on Postgres. The SQLite store's own tests run here too.
 test-db: $(NEEDS_POSTGRES)
 	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
 
@@ -114,7 +116,10 @@ test-failure: $(NEEDS_POSTGRES)
 	@if [ ! -f example/go.mod ]; then echo "== example: not there, skipped"; exit 0; fi; \
 	cd example && $(WITH_DB) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
 
-test-all: test-db test-failure
+test-failure-sqlite:
+	cd example && $(WITH_SQLITE) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
+
+test-all: test test-db test-failure test-failure-sqlite
 
 # A throwaway Postgres for local tests. It has no volume, so its data goes with
 # it. The check uses TCP because the image's temporary set-up server listens only

@@ -35,3 +35,5 @@ go.work.sum
 bin/
 # Built by `go build` in tools/layers
 /tools/layers/layers
+# The database of the README
+/botcore.db*
