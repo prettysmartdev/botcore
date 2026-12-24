@@ -99,7 +99,7 @@ func Postgres(t testing.TB) *DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.MaxConns = 12
+	cfg.MaxConns = 8            // many tests run at once, and Postgres allows 100
 	ctx := context.Background() // the clean-up runs after the test's context
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
