@@ -38,8 +38,8 @@ type App struct {
 
 // AppOptions adjust an App. They are for drivers and tests.
 type AppOptions struct {
-	// Queue replaces the built-in queue, which it is given.
-	Queue func(builtin driver.Queue) driver.Queue
+	// Queue carries the wakes instead of the built-in queue.
+	Queue driver.Queue
 	// Bridges connect the job queues of apps.
 	Bridges []BridgeOptions
 	Logger  *slog.Logger

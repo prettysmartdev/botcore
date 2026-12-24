@@ -50,6 +50,9 @@ func TestCheck(t *testing.T) {
 
 		{"suite only in tests", "server/internal/data/store/postgres", "server/internal/data/store/storetest", false, true},
 		{"suite uses dbtest", "server/internal/data/store/storetest", "server/internal/data/dbtest", true, true},
+		{"queue suite uses dbtest", "server/internal/engine/queue/queuetest", "server/internal/data/dbtest", true, true},
+		{"queue suite uses queue", "server/internal/engine/queue/queuetest", "server/internal/engine/queue", true, true},
+		{"queue suite only in tests", "server/internal/engine", "server/internal/engine/queue/queuetest", false, true},
 		{"dbtest only in tests", "server/internal/engine", "server/internal/data/dbtest", false, true},
 		{"rpc uses dbtest in tests", "server/internal/rpc", "server/internal/data/dbtest", false, true},
 		{"suite still follows layers", "server/internal/data/store", "server/internal/engine/queue/queuetest", false, false},

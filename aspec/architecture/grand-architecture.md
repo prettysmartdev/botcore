@@ -97,7 +97,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 
 - `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
 - `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
-- `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. `queuetest` is the queue suite.
+- `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. The engine puts the sweep behind any other driver itself. `queuetest` is the queue suite.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the merge of stored and early text. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll`, `nats` and `notify`. A failing bus is logged and makes things slower. It never fails a call.

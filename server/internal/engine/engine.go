@@ -36,8 +36,9 @@ type Options struct {
 	// DeletionRedelivery is how long a runner has to confirm a deletion
 	// before it is sent again. 0 means a minute.
 	DeletionRedelivery time.Duration
-	// Queue replaces the built-in queue. It is for drivers and tests.
-	Queue func(builtin driver.Queue) driver.Queue
+	// Queue carries the wakes instead of the built-in queue. The engine sweeps
+	// over ready threads besides, whatever the driver does.
+	Queue driver.Queue
 	// Outbox is where the jobs in the outbox go.
 	Outbox []outbox.Target
 	// OutboxRedelivery is how long sending a job may take. 0 means a minute.
@@ -85,12 +86,12 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
 		owner: "botcore/" + hex.EncodeToString(id), deletions: make(chan struct{}, 1)}
-	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
+	builtin := queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
 		Runners: e.Runners.IDs, Logger: o.Logger})
+	e.q = builtin
 	if o.Queue != nil {
-		q = o.Queue(q)
+		e.q = queue.NewSwept(o.Queue, builtin)
 	}
-	e.q = q
 	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
 		Retry: o.SweepInterval, Logger: o.Logger})
 	if err != nil {
@@ -233,6 +234,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !p.Ready {
+		// A driver may repeat a wake or deliver it late or early. The owner of
+		// an idle thread must not hear of it then.
+		return nil
 	}
 	if p.Owner != "" && p.LeaseExpired && !p.Idle {
 		// The owner let its lease run out. If it is connected here, its

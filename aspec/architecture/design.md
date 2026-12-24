@@ -110,8 +110,8 @@ type Queue interface {
 ```
 
 - The built-in driver claims from the store and takes a few threads per tenant, so a busy tenant can't starve the others.
-- Any other driver may lose or repeat a wake. A sweep over ready threads finds missed work, and a late wake finds nothing to do.
-- The store provides one running turn per thread, turn order, completion, cancel and delays. No driver has to.
+- Any other driver may lose or repeat a wake. A sweep over ready threads, which every instance runs whatever the driver, finds missed work, and a late wake finds nothing to do. So a lost wake costs up to a second by default (`BOTCORE_SWEEP_INTERVAL`).
+- The store provides one running turn per thread, turn order, completion, cancel and delays. No driver has to. A driver that can't delay is never given a wake for later: the sweep finds the thread when its time has come. Nothing stores a time in the future yet, because no operation takes one.
 
 ### Component 3:
 Name: Turn engine

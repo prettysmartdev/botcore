@@ -33,6 +33,7 @@ const (
 	// dbtest gives the tests of every layer a real database.
 	dbtest    = "server/internal/data/dbtest"
 	storetest = "server/internal/data/store/storetest"
+	queuetest = "server/internal/engine/queue/queuetest"
 	l1        = "server/internal/engine/..."
 	l2        = "server/internal/command"
 	rpc       = "server/internal/rpc/..."
@@ -54,6 +55,8 @@ var rules = []rule{
 	// The store suite sets up the databases it runs on.
 	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest}},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
+	// The queue suite runs a queue on a real store.
+	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest}},
 	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}},
 	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}},
 	{

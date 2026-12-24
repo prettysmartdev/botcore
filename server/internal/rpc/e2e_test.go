@@ -13,10 +13,10 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/engine/queue/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -182,16 +182,11 @@ func ended(evs []*botcorev1.Event) int {
 	return n
 }
 
-// dropWakes is a queue that loses every wake.
-type dropWakes struct{ driver.Queue }
-
-func (dropWakes) Wake(context.Context, driver.Tx, driver.Wake) error { return nil }
-
 // With every wake deleted, the sweep over ready threads still finishes
 // every turn, in order.
 func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 	s := newServer(t, command.Config{}, command.AppOptions{
-		Queue: func(q driver.Queue) driver.Queue { return dropWakes{q} }})
+		Queue: queuetest.NewThrowaway(t, queuetest.Mode{Copies: 0})})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	for i := range 3 {
