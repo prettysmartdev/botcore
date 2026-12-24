@@ -698,6 +698,7 @@ func TestRunRefusals(t *testing.T) {
 	for _, cfg := range []runtime.Config{
 		{Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL},
+		{URL: s.URL, Handler: s.Handler, Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxTurns: -1},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},

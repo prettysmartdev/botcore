@@ -31,6 +31,10 @@ var errOutOfTime = errors.New("the runner ran out of time to give the thread up"
 type Config struct {
 	// URL is botcore's base URL, such as "http://localhost:8080".
 	URL string
+	// Handler, instead of URL, is a botcore that runs in this process: what
+	// Handler of package github.com/prettysmartdev/botcore/server returns. The
+	// runner talks to it in memory. No port is opened and no token is needed.
+	Handler http.Handler
 	// Token is a runner token.
 	Token    string
 	Runtimes []Runtime
@@ -53,7 +57,7 @@ type Config struct {
 	// RunnerID names this process. It must be new each time a runner starts,
 	// so leave it empty for a random one unless something needs to know it.
 	RunnerID string
-	// HTTPClient is optional. It must not have a Timeout, because the runner
+	// HTTPClient is optional, and only for use with URL. It must not have a Timeout, because the runner
 	// keeps one request open for as long as it runs.
 	HTTPClient *http.Client
 	// Logger is optional. The default is slog.Default().
@@ -105,8 +109,11 @@ func newRunner(cfg Config) (*runner, error) {
 	invalid := func(format string, args ...any) error {
 		return &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf(format, args...)}
 	}
-	if cfg.URL == "" {
-		return nil, invalid("the runner needs botcore's URL")
+	if cfg.URL == "" && cfg.Handler == nil {
+		return nil, invalid("the runner needs botcore's URL, or its Handler if it is embedded")
+	}
+	if cfg.Handler != nil && (cfg.URL != "" || cfg.HTTPClient != nil) {
+		return nil, invalid("the runner takes a URL or a Handler, not both")
 	}
 	if len(cfg.Runtimes) == 0 {
 		return nil, invalid("the runner has no runtimes")
@@ -118,7 +125,7 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, invalid("PauseTimeout is negative")
 	}
 	r := &runner{
-		conn:     wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient}),
+		conn:     wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler}),
 		log:      cfg.Logger,
 		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxTurns},
 		runtimes: make(map[string]Runtime, len(cfg.Runtimes)),
