@@ -27,6 +27,8 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
 
+An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and needs `BOTCORE_TOKEN` only if the program puts it on a port.
+
 Secrets:
 - The database URL and service tokens come from the environment or a secret manager, never from the repository.
 - Model keys belong to runners. botcore never sees them.

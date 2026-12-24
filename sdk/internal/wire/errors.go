@@ -54,7 +54,8 @@ func fromConnect(ctx context.Context, err error) error {
 
 func isNetwork(err error) bool {
 	var ne net.Error
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &ne)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.As(err, &ne)
 }
 
 func fromDetail(ce *connect.Error) *core.Error {

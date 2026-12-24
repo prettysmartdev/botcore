@@ -39,6 +39,8 @@ var ErrCrashed = errors.New("the runner crashed")
 // Options say which botcore to talk to, and as whom.
 type Options struct {
 	URL, Token string
+	// Handler, instead of URL and HTTPClient, is a botcore in this process.
+	Handler http.Handler
 	// HTTPClient is optional. It must not have a Timeout if Work is used,
 	// because that would also end the stream.
 	HTTPClient *http.Client
@@ -53,7 +55,10 @@ type Conn struct {
 // New returns a Conn. It doesn't connect until the first call.
 func New(o Options) *Conn {
 	hc := o.HTTPClient
-	if hc == nil {
+	switch {
+	case o.Handler != nil:
+		hc, o.URL = inMemory(o.Handler), "http://botcore"
+	case hc == nil:
 		hc = defaultHTTPClient()
 	}
 	auth := connect.WithInterceptors(headers{token: o.Token})

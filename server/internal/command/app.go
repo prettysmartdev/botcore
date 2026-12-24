@@ -34,6 +34,7 @@ type App struct {
 	Access   *Access
 	eng      *engine.Engine
 	bridges  *bridges
+	db       *database.Database // nil if the caller opened the store
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
@@ -73,6 +74,37 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	return &App{Commands: cmds, Access: access, eng: eng, bridges: in}, nil
 }
 
+// OpenApp opens the configured database and connects an App to it. It
+// refuses a schema version it doesn't know. The caller closes the App.
+func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
+	if err := checkDatabase(cfg); err != nil {
+		return nil, err
+	}
+	db, err := database.Open(ctx, cfg.DatabaseURL)
+	var version *schema.VersionError
+	if errors.As(err, &version) {
+		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	app, err := NewApp(db.Store, cfg, o)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	app.db = db
+	return app, nil
+}
+
+// Close closes the database that OpenApp opened. No operation may be
+// running.
+func (a *App) Close() {
+	if a.db != nil {
+		a.db.Close()
+	}
+}
+
 // Run works until ctx ends.
 func (a *App) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -107,25 +139,13 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 	return nil
 }
 
-// Serve runs an instance until ctx ends. It refuses a schema version it
-// doesn't know.
+// Serve runs an instance until ctx ends.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
-	if err := checkDatabase(cfg); err != nil {
-		return err
-	}
-	db, err := database.Open(ctx, cfg.DatabaseURL)
-	var version *schema.VersionError
-	if errors.As(err, &version) {
-		return fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore", err)
-	}
+	app, err := OpenApp(ctx, cfg, AppOptions{Logger: log})
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	app, err := NewApp(db.Store, cfg, AppOptions{Logger: log})
-	if err != nil {
-		return err
-	}
+	defer app.Close()
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)

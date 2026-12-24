@@ -48,6 +48,12 @@ func TestCheck(t *testing.T) {
 		{"main not model", "server/cmd/botcore", "server/internal/data/model", false, false},
 		{"main not proto", "server/cmd/botcore", "proto/gen/botcore/v1", false, false},
 
+		{"library uses rpc", "server", "server/internal/rpc", true, true},
+		{"library uses command", "server", "server/internal/command", true, true},
+		{"library uses proto in tests", "server", "proto/gen/botcore/v1", false, true},
+		{"library not database", "server", "server/internal/data/database", false, false},
+		{"library not sdk", "server", "sdk/client", false, false},
+
 		{"suite only in tests", "server/internal/data/store/postgres", "server/internal/data/store/storetest", false, true},
 		{"suite uses dbtest", "server/internal/data/store/storetest", "server/internal/data/dbtest", true, true},
 		{"queue suite uses dbtest", "server/internal/engine/queue/queuetest", "server/internal/data/dbtest", true, true},
@@ -59,6 +65,7 @@ func TestCheck(t *testing.T) {
 
 		{"server not sdk", "server/internal/rpc", "sdk/client", false, false},
 		{"sdk not server", "sdk/internal/wire", "server/driver", false, false},
+		{"sdk not library", "sdk/client", "server", false, false},
 
 		{"core imports nothing", "sdk/core", "sdk/internal/wire", false, false},
 		{"wire uses core", "sdk/internal/wire", "sdk/core", true, true},
@@ -93,7 +100,8 @@ func TestCheck(t *testing.T) {
 		{"runtime not acp", "sdk/runtime", "sdk/acp", false, false},
 
 		{"example uses sdk", "example/runner", "sdk/runtime", true, true},
-		{"example not server", "example", "server/driver", false, false},
+		{"example embeds the server", "example/cmd/embedded", "server", true, true},
+		{"example not driver", "example", "server/driver", false, false},
 		{"example not proto", "example", "proto/gen/botcore/v1", false, false},
 		{"proto uses proto", "proto/gen/botcore/v1/botcorev1connect", "proto/gen/botcore/v1", true, true},
 		{"proto not sdk", "proto/gen/botcore/v1", "sdk/core", false, false},

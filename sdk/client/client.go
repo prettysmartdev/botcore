@@ -20,6 +20,11 @@ import (
 type Config struct {
 	// URL is botcore's base URL, such as "http://localhost:8080".
 	URL string
+	// Handler, instead of URL, is a botcore that runs in this process: what
+	// Handler of package github.com/prettysmartdev/botcore/server returns. The
+	// client talks to it in memory. No port is opened and no token is needed.
+	// If it is set, URL and HTTPClient aren't used.
+	Handler http.Handler
 	// Token is a client token.
 	Token string
 	// HTTPClient is optional.
@@ -36,7 +41,7 @@ type Client struct{ conn *wire.Conn }
 
 // New returns a Client. It doesn't connect until the first call.
 func New(cfg Config) *Client {
-	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient})}
+	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler})}
 }
 
 // NewThread describes a thread to create.
