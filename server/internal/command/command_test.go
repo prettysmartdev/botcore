@@ -172,6 +172,11 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			_, e = c.Submit(ctx, id, "t", msg, "", mode)
 			add("submit with mode "+string(mode), e)
 		}
+		_, e = c.Submit(ctx, id, "t", msg, "child/x", model.SubmitQueue)
+		if e != nil && e.Code == CodeInvalid && (e.Fix == "" || !strings.Contains(e.Message, "botcore's own")) {
+			t.Errorf("a key of botcore's: %+v; want the reason and a fix", e)
+		}
+		add("submit with a key of botcore's", e)
 		_, _, e = c.PutBot(ctx, id, "", "agent", nil)
 		add("a bot without a name", e)
 		_, _, e = c.PutBot(ctx, id, "b", "", nil)

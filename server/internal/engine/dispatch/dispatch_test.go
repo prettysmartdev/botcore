@@ -37,7 +37,8 @@ func TestFor(t *testing.T) {
 func TestReconnectReplaces(t *testing.T) {
 	reg := dispatch.NewRegistry()
 	var oldDrops, newDrops int
-	removeOld := reg.Add(newRunner("a", "agent", "v1", &oldDrops))
+	first := newRunner("a", "agent", "v1", &oldDrops)
+	removeOld := reg.Add(first)
 	second := newRunner("a", "agent", "v1", &newDrops)
 	reg.Add(second)
 	removeOld() // the old stream's handler returns after the new one is in
@@ -46,6 +47,10 @@ func TestReconnectReplaces(t *testing.T) {
 	}
 	if oldDrops != 1 || newDrops != 0 {
 		t.Fatalf("dropped old %d and new %d times; want 1 and 0", oldDrops, newDrops)
+	}
+	reg.Drop(first) // gone already, and no reason to drop the new one
+	if reg.ByID("a") != second || oldDrops != 1 || newDrops != 0 {
+		t.Fatalf("Drop of the old connection dropped old %d and new %d times; want 1 and 0", oldDrops, newDrops)
 	}
 	reg.DropID("a")
 	reg.DropID("a")

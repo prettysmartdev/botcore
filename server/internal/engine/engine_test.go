@@ -126,6 +126,7 @@ type runner struct {
 	work    chan dispatch.Work
 	dropped atomic.Int32
 	broken  atomic.Bool
+	bare    bool // its runtime can do nothing
 	remove  func()
 }
 
@@ -144,8 +145,12 @@ func (r *rig) connect(id, runtime, version string, maxTurns int) *runner {
 }
 
 func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
+	caps := model.Capabilities{Replay: true, Park: true}
+	if rn.bare {
+		caps = model.Capabilities{}
+	}
 	rn.remove = r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
-		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: model.Capabilities{Replay: true, Park: true}}},
+		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: caps}},
 		Drop:     func() { rn.dropped.Add(1) }})
 }
 
@@ -342,15 +347,19 @@ func TestSilentRunnerIsDropped(t *testing.T) {
 	silent.idle()
 }
 
+// The turn that couldn't be sent never ran. It goes to another runner at
+// once, although its runtime can't replay.
 func TestBrokenStreamIsDropped(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
-	broken := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 1)}
+	r := newRig(t, nil)
+	broken := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 1), bare: true}
 	broken.broken.Store(true)
 	r.attach(broken, "agent", "v1", 5)
 	_, id := r.submit("agent")
 	r.eventually("the broken runner to be dropped", func() bool { return broken.dropped.Load() == 1 })
-	if a := r.connect("r2", "agent", "v1", 5).assignment(); a.Turn.ID != id || a.Attempt != 2 {
-		t.Fatalf("got %+v; want attempt 2 of turn %s", a, id)
+	second := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	r.attach(second, "agent", "v1", 5)
+	if a := second.assignment(); a.Turn.ID != id || a.Attempt != 1 {
+		t.Fatalf("got %+v; want attempt 1 of turn %s", a, id)
 	}
 }
 
@@ -544,6 +553,25 @@ func TestIdleOwnerDies(t *testing.T) {
 	}
 }
 
+// A runner that let go of an idle thread is not stuck, so its stream stays.
+func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	rn.end(a)
+	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+	r.ok(err)
+	time.Sleep(5 * time.Millisecond)
+	id := r.resubmit(thread)
+	if again := rn.assignment(); again.Turn.ID != id || again.Lease.Epoch <= a.Lease.Epoch {
+		t.Fatalf("got %+v; want turn %s under a new lease", again, id)
+	}
+	if rn.dropped.Load() != 0 {
+		t.Fatal("the runner was dropped")
+	}
+}
+
 func (rn *runner) deletion() *model.Deletion {
 	rn.Helper()
 	w := rn.next()
@@ -554,14 +582,21 @@ func (rn *runner) deletion() *model.Deletion {
 }
 
 func TestDeletionReachesOneRunner(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.SweepInterval = time.Hour })
+	r := newRig(t, nil)
 	rn, other := r.connect("r1", "agent", "v1", 5), r.connect("r2", "something-else", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
 	_, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, false, "")
 	r.ok(err)
+	const lease = time.Second
+	start := time.Now()
+	_, err = r.st.Renew(r.ctx, []model.Lease{a.Lease}, lease)
+	r.ok(err)
 	r.ok(r.e.Delete(r.ctx, thread, false)) // which its runner holds
 	d := rn.deletion()
+	if waited := time.Since(start); waited < lease {
+		t.Fatalf("the deletion came after %s, while the runner held the thread for %s", waited, lease)
+	}
 	if d.Thread != thread || d.Runtime != "agent" || d.Refs["snap"] != (model.Ref{Value: "s1", Seq: 1}) {
 		t.Fatalf("got %+v; want thread %s with its refs", d, thread)
 	}
@@ -600,7 +635,7 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	r := newRig(t, func(o *engine.Options) { o.DeletionRedelivery = 100 * time.Millisecond })
 	first := r.connect("r1", "agent", "v1", 5)
 	thread, _ := r.submit("agent")
-	first.assignment()
+	first.finish(first.assignment())
 	r.ok(r.e.Delete(r.ctx, thread, false))
 	d := first.deletion()
 	first.remove()

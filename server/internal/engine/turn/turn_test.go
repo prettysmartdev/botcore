@@ -325,7 +325,7 @@ func TestEndCancelsChildrenAndWakesParent(t *testing.T) {
 	r.equal(r.turnState(leafTurn), turnState{Status: model.TurnRunning, Attempts: 1, Cancel: true})
 	states, err := r.turns.Renew(r.ctx, []model.Lease{leaf}) // how the leaf's runner hears it
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: running, CancelledTurn: leafTurn}})
+	r.equal(states, []store.LeaseState{{Thread: running, CancelledTurn: leafTurn, RunningTurn: leafTurn}})
 
 	r.settle(r.claim(queued, "engine"), nil)
 	r.log(queued, model.EventTurnEnded)

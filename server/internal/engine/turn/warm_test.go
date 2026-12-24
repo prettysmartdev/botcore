@@ -124,6 +124,42 @@ func TestLateNextStartsNothing(t *testing.T) {
 	r.equal(r.turnState(third).Attempts, 1)
 }
 
+// A turn can be started by a NextTurn whose answer never arrived. The
+// heartbeat names it, and the next NextTurn returns it.
+func TestHeartbeatNamesALostTurn(t *testing.T) {
+	recover := func(r *rig, l model.Lease, last, lost string) {
+		r.Helper()
+		states, err := r.turns.Renew(r.ctx, []model.Lease{l})
+		r.ok(err)
+		r.equal(states, []store.LeaseState{{Thread: l.Thread, RunningTurn: lost}})
+		a := r.next(l, last, bare)
+		if a == nil || a.Turn.ID != lost || a.Attempt != 1 {
+			r.Fatalf("got %+v; want the first attempt of turn %s", a, lost)
+		}
+		r.end(l, lost, model.TurnDone)
+		r.held(l)
+	}
+	t.Run("the answer was lost", func(t *testing.T) {
+		r := newRig(t)
+		l, a := r.idle(bare)
+		b := r.submit(l.Thread)
+		r.next(l, a, bare)
+		recover(r, l, a, b)
+	})
+	t.Run("a late duplicate", func(t *testing.T) {
+		r := newRig(t)
+		l, a := r.idle(bare)
+		b := r.submit(l.Thread)
+		r.cancel(b)
+		if got := r.next(l, a, bare); got != nil {
+			t.Fatalf("got %+v; want nothing, for the turn was cancelled", got)
+		}
+		c := r.submit(l.Thread)
+		r.next(l, a, bare) // the duplicate, whose answer nobody reads
+		recover(r, l, a, c)
+	})
+}
+
 func TestNextEndsCancelledTurns(t *testing.T) {
 	r := newRig(t)
 	l, last := r.idle(full)
@@ -343,7 +379,7 @@ func TestCancelWhileAnAskHoldsTheRunner(t *testing.T) {
 	r.cancel(id)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l}) // how the runner hears it
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: l.Thread, CancelledTurn: id}})
+	r.equal(states, []store.LeaseState{{Thread: l.Thread, CancelledTurn: id, RunningTurn: id}})
 	r.end(l, id, model.TurnCancelled)
 	r.held(l)
 	first, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
@@ -456,6 +492,26 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	r.finish(slow, model.TurnFailed, "", "it broke")
 	expect(r.next(l, a.Turn.ID, bare), slow, fmt.Sprintf(`{"thread_id":%q,"status":"failed","error":"it broke"}`, slow))
 	r.equal(r.count(`SELECT count(*) FROM signals WHERE kind = 'child_done'`), 0)
+}
+
+// A child's later turn, which a client sent, is not its result, even if it
+// ends before the first one does.
+func TestCancelledLaterTurnOfAChild(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(bare)
+	child := r.spawn(l, id, "a")
+	r.end(l, id, model.TurnDone)
+	_, first := r.start(child, "c1")
+	second := r.submit(child)
+	r.cancel(second)
+	cl := r.lose(child, "c2") // whose claim ends the cancelled turn first
+	r.run(cl, full, first)
+	r.equal(r.turnState(second), cancelled)
+	r.held(l)
+	r.end(cl, first, model.TurnDone)
+	if a := r.next(l, id, bare); a == nil || !strings.Contains(a.Turn.Input[0].Text, `"done"`) {
+		t.Fatalf("got %+v; want the result of the child's first turn", a)
+	}
 }
 
 // A turn that failed or was cancelled stops its children, and they don't
