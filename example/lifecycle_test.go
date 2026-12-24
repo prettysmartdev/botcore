@@ -183,7 +183,8 @@ func TestFailureNoReplay(t *testing.T) {
 // The runtime of a deleted thread is told, with the last refs, until it says that
 // it has cleaned up. The runner has to let go of the thread first.
 func TestDeletedReachesTheRuntime(t *testing.T) {
-	e := newEnv(t, envOptions{leaseTTL: time.Minute, env: []string{"BOTCORE_DELETION_REDELIVERY=1s"}})
+	// The lease is short, as botcore may let it run out before it tells anybody.
+	e := newEnv(t, envOptions{leaseTTL: time.Second, env: []string{"BOTCORE_DELETION_REDELIVERY=1s"}})
 	ctx := testContext(t)
 	c := e.client(0)
 	e.open("deleted-fails")
