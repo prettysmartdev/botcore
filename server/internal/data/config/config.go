@@ -4,6 +4,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -207,6 +208,18 @@ func Invalid(err error) error { return invalid{err} }
 type invalid struct{ error }
 
 func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+
+// TLS reads the certificate and its key. It is nil if there is none.
+func (c Config) TLS() (*tls.Config, error) {
+	if c.TLSCert == "" {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(c.TLSCert, c.TLSKey)
+	if err != nil {
+		return nil, Invalid(fmt.Errorf("can't use the certificate %s with the key %s: %w", c.TLSCert, c.TLSKey, err))
+	}
+	return &tls.Config{Certificates: []tls.Certificate{pair}}, nil
+}
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments

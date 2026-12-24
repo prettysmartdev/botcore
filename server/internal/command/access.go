@@ -296,6 +296,16 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	return a
 }
 
+// Closed reports whether nobody can get in with a token, because there is none
+// that isn't revoked. If the database doesn't say, it is false.
+func (a *Access) Closed(ctx context.Context) bool {
+	if a.bootstrap != nil {
+		return false
+	}
+	all, err := a.st.Tokens(ctx)
+	return err == nil && !slices.ContainsFunc(all, func(t model.Token) bool { return t.RevokedAt.IsZero() })
+}
+
 // Limits are what a caller may send to this instance. The frontend that reads a
 // message checks it against them, before anything is done with it.
 func (a *Access) Limits() Limits { return a.limits }

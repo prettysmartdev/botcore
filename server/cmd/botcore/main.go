@@ -1,18 +1,17 @@
 // The botcore binary. main only assembles: it captures arguments,
-// environment and signals, and gives the CLI the RPC frontend to serve
-// with.
+// environment and signals, and gives the CLI an instance to serve with.
 package main
 
 import (
 	"context"
-	"net/http"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
-	"github.com/prettysmartdev/botcore/server/internal/rpc"
+	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
 func main() {
@@ -23,10 +22,16 @@ func main() {
 		Environ: os.Environ(),
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,
-		Frontend: func(c *command.Commands, a *command.Access) http.Handler {
-			return rpc.NewHandler(c, a, rpc.Options{})
-		},
+		Serve:   serve,
 	})
 	stop()
 	os.Exit(code)
+}
+
+func serve(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+	i, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Logger: log}, Listen: true})
+	if err != nil {
+		return err
+	}
+	return i.Run(ctx)
 }

@@ -14,6 +14,7 @@ botcore has two sides that meet only at the Protobuf schema.
 ```
 ┌────────────────────────── server · server/ ──────────────────────────┐
 │ L4  entry      cmd/botcore, server   main(), and the embedded library│
+│     instance   instance              start and stop of one botcore   │
 │ L3  frontend   rpc, cli, submit      Connect, terminal, app's own tx │
 │ L2  command    command               operations, access, errors      │
 │ L1  engine     engine                turns, queue, trees, feeds,     │
@@ -70,7 +71,8 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | L1 engine | `internal/engine/…` | `driver`, L0 |
 | L2 command | `internal/command` | `driver`, L0, L1 |
 | L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
-| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, L3 |
+| L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model` |
+| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`; `cmd/botcore` also `internal/cli` |
 | Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, L0, L1; `bridgetest` also L2 |
 
 `internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
@@ -127,10 +129,11 @@ Presentation and input only. Each holds no business strings, defaults or validat
 - **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction, and reads what became of it. It has the same grant, key, limits and errors as the submit operation, and puts the input into the inbox on the caller's `driver.Tx`. It needs no running instance in the app's process: any instance moves the inbox to the queue.
 
 ### Layer 4: entry points
-Both do assembly and nothing else.
+The two entry points do assembly and nothing else. What they start is the same.
 
-- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI's `serve` the RPC frontend to listen with.
-- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns an `http.Handler` and a `Run(ctx)`. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
+- **Instance** (`server/internal/instance`): the life of one botcore, for both entry points. `Open` opens the database, connects the parts, builds the RPC frontend and, for the binary, takes the port. `Run(ctx)` works until the context ends, the port fails or the engine does, and then stops everything in one order: the engine is told to stop, new calls are refused, the streams end, the other calls finish or are cut off, the engine and the bridges are waited for, and the database closes. So the database outlives everything that uses it, on every path. Only a call that ignores that it was cut off isn't waited for longer than 3 seconds. [`operations.md`](../devops/operations.md) has the times. No entry point may import the RPC frontend, so there is no second way.
+- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI's `serve` an instance that listens.
+- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns the `http.Handler` and the `Run(ctx)` of an instance. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
 
@@ -204,6 +207,7 @@ botcore/
 │   ├── driver/                 # the contract for queue drivers and bridges
 │   │   └── queuetest/  bridgetest/
 │   └── internal/
+│       ├── instance/           # L4: start and stop, for both
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/

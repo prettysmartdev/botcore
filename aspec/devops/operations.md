@@ -102,6 +102,18 @@ Version upgrades/downgrades:
 - Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
+Stopping:
+- `botcore serve` stops on SIGTERM and SIGINT, and an embedded botcore when the context of `Run` ends. Both do the same, in this order:
+  1. The engine takes no new work and sends nothing to runners any more.
+  2. New calls are refused with status 503, and the port closes.
+  3. The streams of runners and live readers end as unavailable. The SDKs connect again, to another instance if there is one.
+  4. The other calls that are open have 3 seconds to finish. Those that are left are cut off, and the SDKs repeat them.
+  5. It waits for the engine and for the bridges. A bridge that doesn't return when it is told to holds the end up, without a limit.
+  6. The database closes.
+- That takes a few milliseconds if no call hangs, and seldom more than 6 seconds. Give it 10 or more before a SIGKILL. A kill loses nothing that was stored.
+- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed.
+- Runners go on with their turns meanwhile, if another instance answers before their leases run out.
+
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
 - An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. Nothing makes it safe to leave an old instance running:
@@ -176,8 +188,10 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | Line contains | Means |
 |---|---|
 | `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
-| `there is no token, so every call is refused` | At the start: no `BOTCORE_TOKEN`, and none in the database that isn't revoked |
-| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. Between the last two, open calls get 3 seconds. |
+| `there is no token` | No `BOTCORE_TOKEN`, and none in the database that isn't revoked. `botcore serve` looks at the start, an embedded botcore at the first call that isn't made in memory. |
+| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. The last one comes once the database is closed. If a part failed, the second one is an error and says `because a part of it failed`. |
+| `calls took too long and were cut off` | At the end: with how many. Their callers repeat them. |
+| `calls that were cut off go on` | At the end: such a call didn't return either, and botcore closes the database without it |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
 | `a token was refused` | With the address and why: `wrong`, `unknown` or `revoked`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
 | `another one takes it over` | A turn lost its runner and goes on with another one |

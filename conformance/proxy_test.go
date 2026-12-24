@@ -43,6 +43,8 @@ type network struct {
 	at func(point string) bool
 	// restartAt is a point at which botcore is killed and started again.
 	restartAt string
+	// asked has botcore told to stop there, as on a deploy, instead of killed.
+	asked bool
 	// loseAnswers drops botcore's first answer to each call.
 	loseAnswers bool
 	// version replaces the protocol version the runner sends.
@@ -440,7 +442,7 @@ func (r *runner) reach(when, point string) {
 		panic(http.ErrAbortHandler)
 	}
 	if point == r.net.restartAt {
-		r.w.d.restart()
+		r.w.d.restart(r.net.asked)
 		if when == "after" {
 			panic(http.ErrAbortHandler) // the answer died with it
 		}

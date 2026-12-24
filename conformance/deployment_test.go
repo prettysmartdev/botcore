@@ -143,10 +143,15 @@ func (d *deployment) tryStart() bool {
 	return true
 }
 
-// restart kills botcore the way a crash does, and starts it again.
-func (d *deployment) restart() {
+// restart kills botcore the way a crash does, or tells it to stop as a deploy
+// does, and starts it again.
+func (d *deployment) restart(asked bool) {
 	d.t.Helper()
-	d.process().kill()
+	if asked {
+		d.process().stop(d.t)
+	} else {
+		d.process().kill()
+	}
 	d.start()
 }
 
@@ -282,6 +287,21 @@ func (d *deployment) held() string {
 func showLog(t *testing.T, log string) {
 	b, _ := os.ReadFile(log)
 	t.Logf("---- %s (tail)\n%s", filepath.Base(log), b[max(0, len(b)-5000):])
+}
+
+// stop tells the process to end, and waits until it has. That is no failure of it.
+func (p *process) stop(t *testing.T) {
+	t.Helper()
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.dead:
+		if p.code != 0 {
+			t.Errorf("the process ended with code %d after SIGTERM", p.code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("the process goes on after SIGTERM")
+		p.kill()
+	}
 }
 
 // kill ends the process the way a crash does, and waits until it is gone.

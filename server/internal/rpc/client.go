@@ -12,6 +12,8 @@ import (
 
 type clientServer struct {
 	cmds *command.Commands
+	// stopping ends the subscriptions.
+	stopping context.Context
 }
 
 func messagesIn(in []*botcorev1.Message) []model.Message {

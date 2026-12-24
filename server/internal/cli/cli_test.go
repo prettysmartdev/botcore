@@ -2,8 +2,10 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,8 +18,18 @@ import (
 func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs})
+	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs, Serve: open})
 	return exit, out.String(), errs.String()
+}
+
+// open is as much of an instance as these tests need: it checks the
+// configuration and opens the database.
+func open(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Logger: log})
+	if err == nil {
+		app.Close()
+	}
+	return err
 }
 
 // with is run with a database that has botcore's tables.

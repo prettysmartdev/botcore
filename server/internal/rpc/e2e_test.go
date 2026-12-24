@@ -121,7 +121,7 @@ func serveApp(t *testing.T, app *command.App) string {
 	go func() { defer close(done); _ = app.Run(ctx) }()
 	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
 	hs.Config.BaseContext = nil
-	hs.Config.Protocols = new(http.Protocols) // as Serve has them
+	hs.Config.Protocols = new(http.Protocols) // as an instance has them
 	hs.Config.Protocols.SetHTTP1(true)
 	hs.Config.Protocols.SetUnencryptedHTTP2(true)
 	hs.Start()

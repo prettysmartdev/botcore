@@ -149,15 +149,23 @@ func TestConformanceBotcoreKilled(t *testing.T) {
 			"before EndTurn root (turn 1, #1)", "after EndTurn root (turn 1, #1)",
 		} {
 			t.Run(point, func(t *testing.T) {
-				w := d.world(t)
-				playOrder(w, s, s, network{restartAt: point})
-				if n := len(w.runs("", "pay")); n != 1 {
-					t.Errorf("the once step's work was done %d times", n)
-				}
-				w.compare("order", outcome)
+				restarted(t, d, s, network{restartAt: point})
 			})
 		}
+		t.Run("told to stop", func(t *testing.T) {
+			restarted(t, d, s, network{restartAt: "before CommitStep root pay (turn 1, #1)", asked: true})
+		})
 	})
+}
+
+func restarted(t *testing.T, d *deployment, s sdk, n network) {
+	t.Helper()
+	w := d.world(t)
+	playOrder(w, s, s, n)
+	if n := len(w.runs("", "pay")); n != 1 {
+		t.Errorf("the once step's work was done %d times", n)
+	}
+	w.compare("order", outcome)
 }
 
 // Every first answer of botcore gets lost on the way, so each call is made twice.

@@ -6,6 +6,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -25,6 +26,10 @@ const GrantHeader = "Botcore-Grant"
 type Options struct {
 	// Ping is how often an idle Work stream sends a ping.
 	Ping time.Duration
+	// Stopping ends when the instance is about to stop. Then the calls that last
+	// end as unavailable, so that their callers go on at another instance, and
+	// the others go on. Nil if it never does.
+	Stopping context.Context
 }
 
 // NewHandler builds the HTTP handler for both services.
@@ -32,14 +37,17 @@ func NewHandler(cmds *command.Commands, access *command.Access, o Options) http.
 	if o.Ping <= 0 {
 		o.Ping = 10 * time.Second
 	}
+	if o.Stopping == nil {
+		o.Stopping = context.Background()
+	}
 	limits := access.Limits()
 	opts := connect.WithHandlerOptions(connect.WithInterceptors(limiter{limits}), unpacking(limits.Request))
 	mux := http.NewServeMux()
 	serve := func(path string, h http.Handler) {
 		mux.Handle(path, &edge{next: h, access: access, limits: limits, errs: connect.NewErrorWriter()})
 	}
-	serve(botcorev1connect.NewRuntimeServiceHandler(&runtimeServer{cmds: cmds, ping: o.Ping}, opts))
-	serve(botcorev1connect.NewClientServiceHandler(&clientServer{cmds: cmds}, opts))
+	serve(botcorev1connect.NewRuntimeServiceHandler(&runtimeServer{cmds: cmds, ping: o.Ping, stopping: o.Stopping}, opts))
+	serve(botcorev1connect.NewClientServiceHandler(&clientServer{cmds: cmds, stopping: o.Stopping}, opts))
 	return mux
 }
 
@@ -86,6 +94,12 @@ func toConnect(e *command.Error) error {
 		ce.AddDetail(d)
 	}
 	return ce
+}
+
+// errStopping ends a stream when the instance stops. It carries no detail, as
+// when the connection breaks: the caller connects again.
+func errStopping() error {
+	return connect.NewError(connect.CodeUnavailable, errors.New("this botcore is stopping"))
 }
 
 func ctxErr(ctx context.Context) error {

@@ -16,6 +16,8 @@ import (
 type runtimeServer struct {
 	cmds *command.Commands
 	ping time.Duration
+	// stopping ends the Work streams.
+	stopping context.Context
 }
 
 func leaseIn(l *botcorev1.Lease) model.Lease {
@@ -119,6 +121,7 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer context.AfterFunc(s.stopping, cancel)()
 	c := &conn{out: make(chan *botcorev1.WorkResponse, 64)}
 	defer func() { s.handBack(ctx, id, c.close()) }()
 	done := make(chan *command.Error, 1)
@@ -138,6 +141,9 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 		case cerr := <-done:
 			if cerr != nil {
 				return toConnect(cerr)
+			}
+			if s.stopping.Err() != nil {
+				return errStopping()
 			}
 			return ctxErr(ctx)
 		case msg = <-c.out:

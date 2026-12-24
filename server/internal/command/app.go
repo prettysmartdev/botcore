@@ -2,14 +2,10 @@ package command
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -162,7 +158,7 @@ func versionFix(e *schema.VersionError) string {
 }
 
 // Close closes the database that OpenApp opened. No operation may be
-// running.
+// running, and Run has to have returned if it was called.
 func (a *App) Close() {
 	a.end()
 	if a.db != nil {
@@ -180,10 +176,6 @@ func (a *App) Run(ctx context.Context) error {
 	wg.Go(func() { a.bridges.run(ctx) })
 	return a.eng.Run(ctx)
 }
-
-// Frontend builds the HTTP handler that serve listens with. The entry
-// point passes it in, because a frontend sits above this layer.
-type Frontend func(*Commands, *Access) http.Handler
 
 // checkDatabase refuses a configuration that names no database.
 func checkDatabase(cfg Config) error {
@@ -232,84 +224,6 @@ func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "the store generation is %d\n", generation)
 	return nil
-}
-
-// stopTimeout is how long open calls have to end when an instance stops.
-const stopTimeout = 3 * time.Second
-
-// warnWithoutToken says that nobody will get in, if that is so. Without it, all
-// that shows is that every caller is refused.
-func (a *App) warnWithoutToken(ctx context.Context, cfg Config) {
-	if cfg.Token != "" {
-		return
-	}
-	all, err := a.Access.st.Tokens(ctx)
-	if err != nil || slices.ContainsFunc(all, func(t model.Token) bool { return t.RevokedAt.IsZero() }) {
-		return
-	}
-	a.log.Warn("there is no token, so every call is refused; create one with \"botcore token create\"")
-}
-
-// Serve runs an instance until ctx ends.
-func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
-	// HTTP/1.1 and HTTP/2 on one port: with TLS if there is a certificate, else
-	// without, for a proxy in front that ends it.
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	serve := (*http.Server).Serve
-	var secure *tls.Config
-	if cfg.TLSCert != "" {
-		pair, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-		if err != nil {
-			return config.Invalid(fmt.Errorf("can't use the certificate %s with the key %s: %w", cfg.TLSCert, cfg.TLSKey, err))
-		}
-		secure = &tls.Config{Certificates: []tls.Certificate{pair}}
-		protocols.SetHTTP2(true)
-		serve = func(s *http.Server, ln net.Listener) error { return s.ServeTLS(ln, "", "") }
-	} else {
-		protocols.SetUnencryptedHTTP2(true)
-	}
-	app, err := OpenApp(ctx, cfg, AppOptions{Logger: log})
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
-	}
-	srv := &http.Server{Handler: fe(app.Commands, app.Access), Protocols: protocols, TLSConfig: secure,
-		// The frontend limits the body. There is no ReadTimeout, because it would
-		// end the streams too.
-		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute, MaxHeaderBytes: app.Access.Limits().Header,
-		// Notice a runner whose host vanished without closing its stream.
-		HTTP2:       &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
-		BaseContext: func(net.Listener) context.Context { return ctx }}
-	app.warnWithoutToken(ctx, cfg)
-	log.Info("botcore is serving", "listen", ln.Addr().String(), "tls", secure != nil)
-
-	errs := make(chan error, 2)
-	go func() { errs <- app.Run(ctx) }()
-	go func() {
-		if err := serve(srv, ln); !errors.Is(err, http.ErrServerClosed) {
-			errs <- err
-			return
-		}
-		errs <- nil
-	}()
-	select {
-	case err = <-errs:
-	case <-ctx.Done():
-	}
-	log.Info("botcore is stopping", "at_most", stopTimeout)
-	defer func(began time.Time) {
-		log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
-	}(time.Now())
-	// Streams end with the base context; give open calls a moment.
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
-	defer cancel()
-	_ = srv.Shutdown(stop)
-	return err
 }
 
 // CLICommand is one command of the botcore binary, or a group of them.
