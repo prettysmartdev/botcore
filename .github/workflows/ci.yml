@@ -25,6 +25,13 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make tools
       - run: make lint
       - run: make breaking
@@ -42,13 +49,20 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make tools
       - run: make generate
       - name: Check that the generated code is committed
         run: |
           # Without this, git diff would not show files that are new.
-          git add --intent-to-add proto
-          git diff --exit-code -- proto
+          git add --intent-to-add proto ts/src/gen
+          git diff --exit-code -- proto ts/src/gen
 
   test:
     runs-on: ubuntu-latest
@@ -73,6 +87,13 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make build
       # Every test but the failure tests and the conformance suite, which have
       # their own jobs.

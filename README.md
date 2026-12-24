@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres with the built-in queue, and the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. SQLite, subscriptions, the bus and TypeScript are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres with the built-in queue, the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore, and custom runtimes in TypeScript. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. SQLite, subscriptions, the bus and the rest of the TypeScript SDK are not there yet.
 
 ## How it works
 
@@ -44,7 +44,7 @@ A step marked `once`, such as a payment, is never repeated on a guess. If its ou
 
 ## Try it
 
-It needs Go, and a Postgres to point at.
+It needs Go and Node 22, and a Postgres to point at.
 
 ```sh
 make build
@@ -56,6 +56,8 @@ bin/botcore serve
 [`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. It also runs the Open Responses runtime against a scripted endpoint, killed at every step, and the ACP runtime against a small test agent. [`conformance/`](conformance) drives each SDK as a separate process, kills it at every step boundary and compares what was stored. `make test-all` runs everything against Postgres 16.
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
+
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), and `/runtimetest` tests a runtime. The package is in [`ts/`](ts) and not on npm yet.
 
 ## Read the spec
 

@@ -1,0 +1,152 @@
+import { BotcoreError, encodeJSON, hasCode } from "../core/index.js";
+import { Scope, sleep } from "../wire/index.js";
+import type { NewEvent } from "../wire/index.js";
+import type { TurnRun } from "./turn.js";
+
+// How often a step's text is sent while the step runs.
+const flushEvery = 1_000;
+
+/** What a step's function can add to its step. It is of no use after the function has returned. */
+export interface Step {
+  readonly key: string;
+  /** Ends when the turn has to stop. */
+  readonly signal: AbortSignal;
+  /** 1 the first time the step runs, and higher on a rerun. */
+  readonly attempt: number;
+  /**
+   * Unique to the step and the same on every rerun. Send it with a request that must not
+   * take effect twice.
+   */
+  readonly idempotencyKey: string;
+  /**
+   * Adds an event to the thread's log. It is stored together with the step's result, or
+   * not at all. If data can't be encoded as JSON, the step fails. `id` is the runtime's own
+   * id for the event.
+   */
+  emit(type: string, data?: unknown, options?: { id?: string }): void;
+  /**
+   * Saves an opaque value that `open` gets back in `thread.refs`, such as the name of a
+   * sandbox. It is stored together with the step's result, or not at all.
+   */
+  setRef(key: string, value: string): void;
+  /**
+   * Adds to the text the step produces. It returns at once; the text is sent about once a
+   * second, so that readers can follow a step while it runs.
+   */
+  text(chunk: string): void;
+}
+
+/** The runner's side of a Step. */
+export class StepRun implements Step {
+  readonly idempotencyKey: string;
+  readonly events: NewEvent[] = [];
+  readonly refs: Record<string, string> = {};
+
+  readonly #turn: TurnRun;
+  #stopped = false;
+  #failure: unknown; // the first event that couldn't be encoded
+  #text = "";
+  #sender: { scope: Scope; done: Promise<void> } | undefined;
+  #piece = ""; // taken from #text, and not known to be stored
+  #offset = 0; // where #piece starts, in bytes
+
+  constructor(
+    turn: TurnRun,
+    readonly key: string,
+    readonly attempt: number,
+    readonly signal: AbortSignal,
+  ) {
+    this.#turn = turn;
+    this.idempotencyKey = `${turn.id}/${key}`;
+  }
+
+  emit(type: string, data?: unknown, options: { id?: string } = {}): void {
+    if (this.#stopped) return;
+    try {
+      // Encoded now, so that a later change to data doesn't count.
+      this.events.push({ type, id: options.id ?? "", data: encodeJSON(data) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.#failure ??= new Error(`encoding event ${JSON.stringify(type)}: ${message}`, { cause: err });
+    }
+  }
+
+  setRef(key: string, value: string): void {
+    if (typeof value !== "string") throw new BotcoreError("invalid", `the value of ref ${JSON.stringify(key)} is not a string`);
+    if (!this.#stopped) this.refs[key] = value;
+  }
+
+  text(chunk: string): void {
+    if (this.#stopped || chunk === "") return;
+    this.#text += chunk;
+    if (!this.#sender) {
+      const scope = new Scope(this.#turn.signal);
+      this.#sender = { scope, done: this.#sendText(scope.signal) };
+    }
+  }
+
+  async #sendText(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      try {
+        await sleep(flushEvery, signal);
+      } catch {
+        return;
+      }
+      try {
+        await this.flush(signal, false);
+      } catch (err) {
+        // It is sent again next time, or before the commit.
+        if (!signal.aborted) this.#turn.log.warn("sending text failed", { step: this.key, error: err });
+      }
+    }
+  }
+
+  /**
+   * Ends the sending of text in the background and closes the step to further
+   * additions.
+   */
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    this.#sender?.scope.end(new Error("the step is over"));
+    await this.#sender?.done;
+  }
+
+  /**
+   * Sends the text collected so far. After an error it sends the same piece again,
+   * because botcore may have stored it already. Only one call runs at a time: the
+   * sender's, or after stop the turn's.
+   */
+  async flush(signal: AbortSignal, all: boolean): Promise<void> {
+    do {
+      this.#piece ||= this.#takeText(all);
+      if (!this.#piece) return;
+      await this.#turn.call((calls) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece));
+      this.#offset += Buffer.byteLength(this.#piece);
+      this.#piece = "";
+    } while (all);
+  }
+
+  /**
+   * Removes and returns the collected text. Unless all is set, it leaves half of a
+   * character at the end, because a piece has to be valid text by itself.
+   */
+  #takeText(all: boolean): string {
+    const half = !all && /[\uD800-\uDBFF]$/.test(this.#text);
+    const end = this.#text.length - (half ? 1 : 0);
+    const piece = this.#text.slice(0, end).toWellFormed();
+    this.#text = this.#text.slice(end);
+    return piece;
+  }
+
+  /** Turns the step's result into JSON, and reports an event that couldn't be. */
+  encode(value: unknown): string {
+    if (this.#failure) throw this.#failure;
+    try {
+      return encodeJSON(value);
+    } catch (err) {
+      if (!hasCode(err, "invalid")) throw err;
+      const message = (err as Error).message;
+      throw new BotcoreError("invalid", `encoding the result of step ${JSON.stringify(this.key)}: ${message}`, "", { cause: err });
+    }
+  }
+}

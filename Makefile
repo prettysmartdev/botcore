@@ -1,4 +1,5 @@
-# Build, check and test every Go module in the repository.
+# Build, check and test every Go module in the repository, and the npm package in
+# ts/.
 #
 # Each module has its own go.mod, so Go commands run once per module. A module
 # whose directory is missing is skipped.
@@ -8,7 +9,8 @@ MODULES := proto server sdk example conformance conformance/runners/go tools/lay
 # The branch `make breaking` compares the schema with.
 BASE ?= origin/main
 
-# Versions of the code generators. The generated code in proto/gen records the
+# Versions of the code generators. The one for TypeScript is in ts/package.json.
+# The generated code in proto/gen records the
 # plugin versions, so changing one here also changes the generated files.
 BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
@@ -56,7 +58,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: tools generate build lint breaking layers test test-db test-failure conformance test-all postgres postgres-stop
+.PHONY: tools generate build botcore lint breaking layers test test-db test-failure conformance test-all postgres postgres-stop
 
 ## Code generation
 
@@ -67,24 +69,31 @@ tools:
 	GOTOOLCHAIN=auto go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 	GOTOOLCHAIN=auto go install connectrpc.com/connect/cmd/protoc-gen-connect-go@$(PROTOC_GEN_CONNECT_VERSION)
 
-# --clean empties proto/gen first, so code for a deleted .proto file goes too.
-generate:
+# What the npm package needs, code generator included. It is installed again when
+# the lock file changes.
+NPM_INSTALLED := ts/node_modules/.package-lock.json
+$(NPM_INSTALLED): ts/package-lock.json
+	cd ts && npm ci
+	@touch $@
+
+# --clean empties proto/gen and ts/src/gen first, so code for a deleted .proto
+# file goes too.
+generate: $(NPM_INSTALLED)
 	cd proto && buf generate --clean
 
 ## Build and checks
 
-build:
+build: botcore $(NPM_INSTALLED)
 	$(call each_module,go build ./...)
-	@if [ -d server/cmd/botcore ]; then \
-		echo "== bin/botcore"; \
-		cd server && go build -o ../bin/botcore ./cmd/botcore; \
-	else \
-		echo "== server/cmd/botcore: not there, skipped"; \
-	fi
+	@echo "== ts" && cd ts && npm run --silent build
 
-lint:
+botcore:
+	@echo "== bin/botcore" && cd server && go build -o ../bin/botcore ./cmd/botcore
+
+lint: $(NPM_INSTALLED)
 	$(call each_module,unformatted=$$(gofmt -l .) && if [ -n "$$unformatted" ]; then echo "needs gofmt:"; echo "$$unformatted"; exit 1; fi && go vet ./...)
 	cd proto && buf lint
+	@echo "== ts" && cd ts && npm run --silent lint
 
 # The base branch's schema is unpacked with `git archive` instead of being given
 # to buf as a git reference, because buf clones and would not see origin/main.
@@ -103,16 +112,20 @@ breaking:
 
 layers:
 	@cd tools/layers && go run . -root ../.. $(MODULES)
+	@node ts/scripts/layers.mjs
 
 ## Tests
 
 # Tests that need no database. The others skip.
-test:
+test: $(NPM_INSTALLED)
 	$(call each_module,env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB go test $(GOTESTFLAGS) ./...)
+	@echo "== ts" && cd ts && env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB npm test --silent
 
-# Everything except the failure tests and the conformance suite, with a database.
-test-db: $(NEEDS_POSTGRES)
+# Everything except the failure tests and the conformance suite, with a
+# database. The tests of ts/ start bin/botcore.
+test-db: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
 	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif [ "$$m" = conformance ]; then skip=TestConformance; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+	@echo "== ts" && cd ts && $(WITH_DB) npm test --silent
 
 # The failure tests: botcore and runner processes killed at random.
 test-failure: $(NEEDS_POSTGRES)

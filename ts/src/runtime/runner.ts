@@ -1,0 +1,564 @@
+import { randomUUID } from "node:crypto";
+
+import { BotcoreError, errorText, hasCode, toError } from "../core/index.js";
+import { backoff, Bell, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
+import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
+import { Hold, makeRoom } from "./hold.js";
+import { defaultLogger, Log } from "./log.js";
+import type { Logger } from "./log.js";
+import type { Runtime, Session, Thread } from "./runtime.js";
+import { TurnRun } from "./turn.js";
+
+const defaultMaxTurns = 10;
+const defaultIdleTimeout = 5 * 60_000;
+const defaultPauseTimeout = 30_000;
+const minReconnect = 100;
+const maxReconnect = 5_000;
+
+/** Says what a runner runs and which botcore it works for. All times are in milliseconds. */
+export interface Config {
+  /** botcore's base URL, such as "http://localhost:8080". */
+  url: string;
+  /** A runner token. */
+  token: string;
+  runtimes: Runtime[];
+  /**
+   * Stops the runner when it ends. Without one, the runner runs until botcore refuses
+   * it.
+   */
+  signal?: AbortSignal;
+  /**
+   * How many threads the runner holds at once, those between turns included. The default is
+   * 10. When it holds that many, it gives back the one that has been idle the longest, so
+   * with 1 no instance stays open between turns.
+   */
+  maxTurns?: number;
+  /**
+   * How long the runner holds a thread after its last turn, with the instance open, before
+   * it pauses the instance and gives the thread up. The default is 5 minutes. With 0 it
+   * gives a thread up as soon as it has no turn to run.
+   */
+  idleTimeout?: number;
+  /**
+   * Bounds one pause and the storing of its refs. The default is 30 seconds. When the
+   * runner stops, it waits this long at most for its running turns to stop and all its
+   * instances to pause, together. If your platform kills a process some time after asking
+   * it to stop, use less than that.
+   */
+  pauseTimeout?: number;
+  /**
+   * Names this process. It must be new each time a runner starts, so leave it out for a
+   * random one unless something needs to know it.
+   */
+  runnerId?: string;
+  /** Where the runner logs. By default it writes to stderr. */
+  logger?: Logger;
+}
+
+/**
+ * Connects to botcore and runs the turns it sends, until `config.signal` ends. It
+ * reconnects by itself when the connection breaks, and turns that are running carry on
+ * meanwhile.
+ *
+ * When the signal ends, the running turns are told to stop. Then the runner pauses its
+ * instances, stores their refs and gives its threads up, so that other runners can carry on
+ * at once. `run` returns when that is done. After {@link Config.pauseTimeout} it gives up on
+ * what is left, whose leases then run out by themselves. It does wait for the runtime's own
+ * code to return.
+ *
+ * It throws if the configuration is wrong, or if botcore refuses the runner in a way that
+ * trying again won't change.
+ *
+ * ```ts
+ * const stop = new AbortController();
+ * process.once("SIGTERM", () => stop.abort());
+ * await run({ url, token, runtimes: [agent], signal: stop.signal });
+ * ```
+ */
+export async function run(config: Config): Promise<void> {
+  await new Runner(config).run(config.signal);
+}
+
+const invalid = (message: string) => new BotcoreError("invalid", message);
+
+/** Everything a runner knows. It ends with run. */
+class Runner {
+  readonly #conn: Conn;
+  readonly #log: Log;
+  readonly #hello: Hello;
+  readonly #runtimes = new Map<string, Runtime>();
+  readonly #idleTimeout: number;
+  readonly #pauseTimeout: number;
+
+  // Ends when the runner stops.
+  readonly #running = new Scope();
+  // Outlives #running, for giving the threads up.
+  readonly #grace = new Scope();
+  // When #grace ends, once the runner stops.
+  #stopBy = Infinity;
+  readonly #tasks = new Set<Promise<void>>();
+  // Tells the heartbeat loop that there is a new lease.
+  readonly #newLease = new Bell();
+  readonly #held = new Map<string, Hold>();
+  // The deletion notices being handled.
+  readonly #deleting = new Set<bigint>();
+
+  constructor(config: Config) {
+    const { url, token, runtimes, maxTurns = defaultMaxTurns, runnerId, logger = defaultLogger } = config;
+    if (!url) throw invalid("the runner needs botcore's URL");
+    if (!URL.canParse(url)) throw invalid(`${JSON.stringify(url)} is not a URL`);
+    if (!runtimes?.length) throw invalid("the runner has no runtimes");
+    if (!Number.isInteger(maxTurns) || maxTurns < 1) throw invalid("maxTurns is not a whole number above 0");
+    this.#idleTimeout = config.idleTimeout ?? defaultIdleTimeout;
+    this.#pauseTimeout = config.pauseTimeout ?? defaultPauseTimeout;
+    if (!(this.#idleTimeout >= 0)) throw invalid("idleTimeout is negative");
+    if (!(this.#pauseTimeout >= 0)) throw invalid("pauseTimeout is negative");
+
+    this.#hello = { runnerId: runnerId || randomUUID(), maxTurns, runtimes: [] };
+    this.#log = new Log(logger, { runner: this.#hello.runnerId });
+    for (const rt of runtimes) {
+      if (!rt.name || this.#runtimes.has(rt.name)) {
+        throw invalid(`runtime name ${JSON.stringify(rt.name)} is empty or used twice`);
+      }
+      this.#runtimes.set(rt.name, rt);
+      const { replay = false, steer = false, park = false } = rt.capabilities ?? {};
+      this.#hello.runtimes.push({ name: rt.name, version: rt.version ?? "", replay, steer, park });
+    }
+    this.#conn = new Conn({ url, token });
+  }
+
+  async run(signal: AbortSignal | undefined): Promise<void> {
+    const stop = () => this.#running.end(signal?.reason === crashed ? crashed : new Error("the runner is stopping"));
+    const undo = signal && onAbort(signal, stop);
+    const beating = this.#heartbeats(this.#grace.signal);
+    try {
+      await this.#connect(this.#running.signal);
+    } finally {
+      undo?.();
+      stop();
+      this.#stopBy = now() + this.#pauseTimeout;
+      const limit = timer(() => this.#grace.end(outOfTime()), this.#pauseTimeout);
+      while (this.#tasks.size > 0) await Promise.all(this.#tasks);
+      clearTimeout(limit);
+      // The leases are renewed until the last thread is given up.
+      this.#grace.end(new Error("the runner has stopped"));
+      await beating;
+      this.#conn.close();
+    }
+  }
+
+  /** Keeps a work stream open until the signal ends. */
+  async #connect(signal: AbortSignal): Promise<void> {
+    for (let attempt = 0; !signal.aborted; attempt++) {
+      try {
+        await this.#conn.work(signal, this.#hello, {
+          opened: () => (attempt = 0),
+          assign: (a) => this.#accept(a),
+          cancel: (thread, turn) => this.#held.get(thread)?.cancelTurn(turn),
+          wake: (thread) => this.#held.get(thread)?.woke(),
+          deleted: (d) => this.#deleted(d),
+        });
+      } catch (err) {
+        if (signal.aborted) return;
+        if (hasCode(err, "denied") || hasCode(err, "unsupported_version") || hasCode(err, "invalid")) {
+          throw new Error(`botcore refused the runner: ${errorText(toError(err))}`, { cause: err });
+        }
+        this.#log.warn("connection to botcore broke, reconnecting", { error: err });
+        await sleep(backoff(attempt, minReconnect, maxReconnect), signal).catch(() => {});
+      }
+    }
+  }
+
+  /** Starts a task that the runner waits for before it returns. The task must not throw. */
+  #go(task: () => Promise<void>): void {
+    const running = task()
+      .catch((err: unknown) => this.#log.error("a fault in the SDK", { error: err }))
+      .finally(() => this.#tasks.delete(running));
+    this.#tasks.add(running);
+  }
+
+  /** Takes on a thread and starts running its turns. */
+  #accept(a: Assignment): void {
+    const log = this.#log.with({ thread: a.lease.thread, epoch: Number(a.lease.epoch) });
+    if (a.ttl <= 0) {
+      log.error("ignored an assignment without a lease length");
+      return;
+    }
+    const old = this.#held.get(a.lease.thread);
+    if (old && old.lease.epoch >= a.lease.epoch) {
+      log.warn("ignored an assignment that is not newer than the lease held");
+      return;
+    }
+    const runtime = this.#hello.runtimes.find((r) => r.name === a.thread.runtime) ?? noRuntime;
+    const h = new Hold(this.#running.signal, this.#grace.signal, this.#conn, a, runtime, log);
+    if (old) {
+      // A newer epoch means that the older one is over.
+      old.loseLease();
+      h.before = old.closed;
+    }
+    this.#held.set(a.lease.thread, h);
+    this.#newLease.ring();
+    this.#makeRoom();
+    this.#go(async () => {
+      try {
+        await this.#serve(h, a);
+      } finally {
+        h.release();
+        if (this.#held.get(h.lease.thread) === h) this.#held.delete(h.lease.thread);
+      }
+    });
+  }
+
+  #makeRoom(): void {
+    makeRoom(this.#held.values(), this.#hello.maxTurns);
+  }
+
+  /**
+   * Runs a thread's turns, one after the other, and keeps the instance open between them,
+   * until the thread is given up or lost.
+   */
+  async #serve(h: Hold, a: Assignment): Promise<void> {
+    let session: Session | undefined;
+    try {
+      for (;;) {
+        const ran = await this.#turn(h, session, a);
+        session = ran.session;
+        let { next, unstarted } = ran;
+        if (ran.stay && !next && session) next = await this.#idle(h, a.turn.id);
+        if (next && h.work.ended) {
+          unstarted = next.turn.id;
+          next = undefined;
+        }
+        if (!next) {
+          await this.#giveUp(h, session, unstarted);
+          return;
+        }
+        a = next;
+      }
+    } finally {
+      if (session) await this.#close(h, session);
+    }
+  }
+
+  /**
+   * Runs one turn, on session or on a new instance if there is none. It returns the
+   * instance, the next turn if botcore handed one on, and whether the thread can stay here
+   * without one. unstarted is this turn's id if the runner stopped before runTurn was called
+   * for it, and otherwise empty.
+   */
+  async #turn(
+    h: Hold,
+    session: Session | undefined,
+    a: Assignment,
+  ): Promise<{ session: Session | undefined; next?: Assignment | undefined; unstarted: string; stay: boolean }> {
+    const turn = new TurnRun(this.#conn, h, a.turn);
+    let unstarted = a.turn.id;
+    const err = await guard(async () => {
+      session ??= await this.#open(h, turn, a);
+      turn.signal.throwIfAborted();
+      unstarted = "";
+      await session.runTurn(turn);
+    });
+    const end = turn.conclude(err);
+    if (!end) return { session, unstarted, stay: false };
+    try {
+      return { session, next: await this.#end(h, end), unstarted: "", stay: true };
+    } catch (err) {
+      // Either the end was not stored, and the turn is as good as lost, or it was and only
+      // the answer is missing, perhaps with a next turn.
+      turn.log.warn("ending the turn failed, letting go of the thread", { error: err });
+      h.unsure = true;
+      return { session, unstarted: "", stay: false };
+    }
+  }
+
+  /**
+   * Waits until the thread has a turn to run after last, and returns it. It returns
+   * undefined if the thread should be given up instead, or is lost.
+   */
+  async #idle(h: Hold, last: string): Promise<Assignment | undefined> {
+    if (this.#idleTimeout === 0) return undefined;
+    const since = now();
+    const until = since + this.#idleTimeout;
+    let again = Infinity;
+    let failures = 0;
+    for (;;) {
+      h.rest(since);
+      this.#makeRoom();
+      // makeRoom can change the phase, which the compiler doesn't see.
+      const leaving = () => h.phase !== "idle";
+      while (!leaving() && !h.waiting && now() < Math.min(until, again)) {
+        if ((await h.news.wait(h.work.signal, Math.min(until, again) - now())) === "ended") return undefined;
+      }
+      if (h.work.ended) return undefined;
+      if (leaving()) {
+        h.log.debug("the runner is full, giving the idle thread back");
+        return undefined;
+      }
+      if (!h.waiting && now() >= until) return undefined;
+      h.resume();
+      again = Infinity;
+      try {
+        // Not under h.work: if the runner stops now, it has to know whether it was given a
+        // turn, to hand it back.
+        const next = await h.calls.nextTurn(h.owned.signal, last, h.runtime);
+        h.unsure = false;
+        failures = 0;
+        if (next) return next;
+      } catch (err) {
+        h.unsure = true;
+        if (hasCode(err, "lease_lost")) {
+          h.loseLease();
+          return undefined;
+        }
+        if (h.work.ended) continue;
+        // The turn may have started all the same, and then nobody wakes this hold for it any
+        // more.
+        h.log.warn("asking for the next turn failed", { error: err });
+        again = now() + backoff(failures++, minReconnect, maxReconnect);
+      }
+    }
+  }
+
+  /**
+   * Pauses the instance, if there is one, and hands the thread back with the refs, and with a
+   * turn that never began, if there is one: unstarted, or one that the runner was given in an
+   * answer that never arrived. It does nothing if the thread is not this runner's any more.
+   */
+  async #giveUp(h: Hold, session: Session | undefined, unstarted: string): Promise<void> {
+    if (!h.depart()) return;
+    const until = Math.min(now() + this.#pauseTimeout, this.#stopBy);
+    // Without this, a pause that never returns would hold the thread forever.
+    const limit = timer(() => h.owned.end(outOfTime()), until - now());
+    try {
+      // The rest of the time is for storing the refs.
+      const refs = await this.#pause(h, session, until - Math.min(5_000, this.#pauseTimeout / 5));
+      if (h.owned.ended) {
+        h.log.warn("the thread was lost before it could be given up", { error: h.owned.signal.reason });
+        return;
+      }
+      if (!unstarted) {
+        if (h.unsure) await this.#beat(h.owned.signal, [h], h.ttl / 3); // the answer names the turn
+        unstarted = h.missed;
+      }
+      h.handedBack();
+      if (unstarted) h.log.info("handing back a turn that never began", { turn: unstarted });
+      await this.#release(h, { refs, release: true, unstarted });
+    } finally {
+      clearTimeout(limit);
+    }
+  }
+
+  async #release(h: Hold, save: Save): Promise<void> {
+    try {
+      try {
+        await h.calls.saveRefs(h.owned.signal, save);
+      } catch (err) {
+        if (!hasCode(err, "invalid") || Object.keys(save.refs).length === 0) throw err;
+        h.log.error("botcore refused the refs from pause, giving the thread up without them", { error: err });
+        await h.calls.saveRefs(h.owned.signal, { ...save, refs: {} });
+      }
+    } catch (err) {
+      // lease_lost means that it was lost before, or that an earlier try got through.
+      if (hasCode(err, "lease_lost")) h.log.info("the thread was given up or taken already");
+      else h.log.warn("giving the thread up failed, its lease has to run out", { error: err });
+    }
+  }
+
+  /** Returns the refs of a paused instance, or none if it can't be paused. */
+  async #pause(h: Hold, session: Session | undefined, until: number): Promise<Record<string, string>> {
+    if (!session?.pause) return {};
+    const scope = new Scope(h.owned.signal);
+    const limit = timer(() => scope.end(new Error("the time to pause is over")), until - now());
+    let refs: Record<string, string> = {};
+    const err = await guard(async () => {
+      scope.signal.throwIfAborted();
+      refs = { ...(await session.pause!(scope.signal)) };
+      for (const [key, value] of Object.entries(refs)) {
+        if (typeof value !== "string") throw invalid(`the value of ref ${JSON.stringify(key)} is not a string`);
+      }
+    });
+    clearTimeout(limit);
+    scope.end(new Error("the pause is over"));
+    if (!err) return refs;
+    h.log.warn("pausing the instance failed, so its refs stay as they were", { error: err });
+    return {};
+  }
+
+  async #close(h: Hold, session: Session): Promise<void> {
+    const err = await guard(() => session.close?.());
+    if (err) h.log.warn("closing the instance failed", { error: err });
+  }
+
+  async #open(h: Hold, turn: TurnRun, a: Assignment): Promise<Session> {
+    const rt = this.#runtimes.get(a.thread.runtime);
+    if (!rt) throw new Error(`this runner has no runtime ${JSON.stringify(a.thread.runtime)}`);
+    await this.#awaitClosed(turn.signal, h.before, h.log);
+
+    // The instance outlives the turn and, for its pause, the runner's own signal. But the
+    // turn's end also ends an open that is still going on.
+    const scope = new Scope(h.owned.signal);
+    const cut = () => scope.end(turn.signal.reason);
+    turn.signal.addEventListener("abort", cut);
+    if (turn.signal.aborted) cut();
+    const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch));
+    let session: Session | undefined;
+    const err = await guard(async () => {
+      session = await rt.open(th, scope.signal);
+      if (!session) throw new Error("the runtime returned no session");
+    });
+    turn.signal.removeEventListener("abort", cut);
+    if (err) {
+      scope.end(err);
+      throw new Error(`opening the instance: ${errorText(err)}`, { cause: err });
+    }
+    if (turn.signal.aborted) {
+      // The signal it was opened with is over, so it is of no use.
+      await this.#close(h, session!);
+      throw turn.signal.reason;
+    }
+    return session!;
+  }
+
+  /**
+   * Waits for an earlier instance of the same thread to close, so that a runtime doesn't have
+   * two at once here. An instance that never closes doesn't block the thread for good.
+   */
+  async #awaitClosed(signal: AbortSignal, closed: Promise<void> | undefined, log: Log): Promise<void> {
+    if (!closed) return;
+    const limit = new Scope(signal);
+    const late = sleep(this.#pauseTimeout, limit.signal).then(
+      () => log.warn("an earlier instance of the thread is still not closed, carrying on without waiting"),
+      () => {},
+    );
+    await Promise.race([closed, late]);
+    limit.end(undefined);
+  }
+
+  /** Handles the notice that a thread was deleted. */
+  #deleted(d: Deletion): void {
+    const log = this.#log.with({ thread: d.thread, runtime: d.runtime });
+    const held = this.#held.get(d.thread);
+    held?.loseLease();
+    const rt = this.#runtimes.get(d.runtime);
+    if (!rt) {
+      log.error("ignored the notice of a deleted thread, whose runtime this runner doesn't have");
+      return;
+    }
+    // botcore sends the notice again if it hears nothing for a while.
+    if (this.#deleting.has(d.id)) return;
+    this.#deleting.add(d.id);
+    this.#go(async () => {
+      try {
+        const signal = this.#running.signal;
+        await this.#awaitClosed(signal, held?.closed, log);
+        const err = await guard(async () => {
+          if (!rt.deleted) return;
+          signal.throwIfAborted();
+          await rt.deleted(toThread(d.thread, d.scope, d.refs, 0, 0), signal);
+        });
+        if (err) {
+          log.warn("cleaning up after a deleted thread failed, botcore will ask again", { error: err });
+          return;
+        }
+        await this.#conn.deletionDone(this.#grace.signal, this.#hello.runnerId, d.id);
+      } catch (err) {
+        log.warn("confirming a deletion failed, botcore will ask again", { error: err });
+      } finally {
+        this.#deleting.delete(d.id);
+      }
+    });
+  }
+
+  /** Ends a turn and returns the next one, if there is one. */
+  async #end(h: Hold, end: End): Promise<Assignment | undefined> {
+    try {
+      try {
+        return await h.calls.endTurn(h.owned.signal, end);
+      } catch (err) {
+        if (!hasCode(err, "invalid") || end.status !== "done") throw err;
+        // botcore won't store this result, for example because it is too big. The turn can still
+        // end, with the reason.
+        const error = `storing the turn's result: ${errorText(toError(err))}`;
+        return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error });
+      }
+    } catch (err) {
+      if (hasCode(err, "lease_lost")) h.loseLease();
+      throw err;
+    }
+  }
+
+  /** Renews all leases together, three times per lease length, until the signal ends. */
+  async #heartbeats(signal: AbortSignal): Promise<void> {
+    let last = now();
+    while (!signal.aborted) {
+      const { holds, every } = this.#renewable();
+      if (holds.length === 0) {
+        await this.#newLease.wait(signal, Infinity);
+        last = now();
+        continue;
+      }
+      if ((await this.#newLease.wait(signal, last + every - now())) !== "due" || now() < last + every) continue;
+      // Read again: the wait may have been long.
+      const due = this.#renewable();
+      if (due.holds.length === 0) continue;
+      last = now();
+      await this.#beat(signal, due.holds, due.every);
+    }
+  }
+
+  #renewable(): { holds: Hold[]; every: number } {
+    const holds = [...this.#held.values()].filter((h) => h.renewable);
+    return { holds, every: Math.min(...holds.map((h) => h.ttl / 3)) };
+  }
+
+  async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<void> {
+    const sent = now();
+    let states: Map<string, LeaseState>;
+    try {
+      const leases = holds.map((h) => h.lease);
+      const answer = await this.#conn.heartbeat(signal, limit, this.#hello.runnerId, leases);
+      states = new Map(answer.map((s) => [s.thread, s]));
+    } catch (err) {
+      if (!signal.aborted) this.#log.warn("heartbeat failed", { error: err });
+      return;
+    }
+    for (const h of holds) {
+      const s = states.get(h.lease.thread);
+      if (!s) {
+        // Nothing says it was renewed, so don't count on it.
+        h.log.warn("heartbeat answer left out the lease");
+      } else if (s.lost) {
+        // If the thread was given up while the heartbeat was on its way, this is no news, and
+        // must not cut the last call short.
+        if (h.renewable) h.loseLease();
+      } else {
+        h.renewed(sent);
+        h.cancelTurn(s.cancelled);
+        if (s.waiting) h.woke();
+        h.runs(s.running);
+      }
+    }
+  }
+}
+
+const noRuntime: RuntimeInfo = { name: "", version: "", replay: false, steer: false, park: false };
+
+/** The reason why a runner stops what it still does for a thread after pauseTimeout. */
+function outOfTime(): Error {
+  return new Error("the runner ran out of time to give the thread up");
+}
+
+function toThread(id: string, scope: string[], refs: Record<string, Ref>, lastSeq: number, epoch: number): Thread {
+  return { id, scope, refs, lastSeq, epoch };
+}
+
+/** Calls the runtime's code and returns what it throws, if it does. */
+async function guard(fn: () => Promise<void> | void): Promise<Error | undefined> {
+  try {
+    await fn();
+    return undefined;
+  } catch (thrown) {
+    return toError(thrown);
+  }
+}

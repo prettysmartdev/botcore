@@ -55,6 +55,13 @@ type Turn interface {
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
 - The TypeScript and Rust SDKs offer the same contract in their own style.
 
+In TypeScript:
+- Methods return promises, and `pause`, `close` and `deleted` are optional. An `AbortSignal` takes the place of the context, and `turn.signal` ends with the turn.
+- Typed errors are `BotcoreError` with the code from the schema. A runtime lets the code `parked` out of `runTurn`, as it does `core.ErrParked` in Go.
+- `step` and `ask` return a decoded value. `step` returns what JSON kept of the result on the first run too, so a rerun sees the same.
+- An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
+- The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
+
 | Capability | If false | Custom | Open Responses | ACP | AX |
 |---|---|---|---|---|---|
 | Replay | A turn that loses its runner fails | Declared | Yes | No | No |
