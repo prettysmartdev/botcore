@@ -382,6 +382,30 @@ func TestConformanceBFFRequests(t *testing.T) {
 			}
 		}
 
+		// A page of another site can't post, whoever is logged in.
+		own := strings.TrimSuffix(c.bff, "/bff")
+		for _, tc := range []struct{ site, origin, want string }{
+			{"same-origin", own, "200"},
+			{"cross-site", "https://evil.example", "403 denied"},
+			{"same-site", own, "403 denied"},
+			{"", own, "200"},
+			{"", "https://evil.example", "403 denied"},
+			{"", "null", "403 denied"},
+		} {
+			for _, login := range []string{"write", "token"} {
+				headers, want := []string{"Origin", tc.origin}, tc.want
+				if tc.site != "" {
+					headers = append(headers, "Sec-Fetch-Site", tc.site)
+				}
+				if login == "token" && want == "200" {
+					want = "401 denied"
+				}
+				if got, _ := c.request(logins[login], "POST", thread+"/submit", js, `{"text":"[]"}`, headers...); got != want {
+					t.Errorf("a post from %s, %q, with the login %q: %s, want %s", tc.origin, tc.site, login, got, want)
+				}
+			}
+		}
+
 		// A grant that can't be one is the app's mistake, and not the browser's.
 		for name, login := range wrong {
 			for _, path := range []string{"/events", thread + "/events"} {

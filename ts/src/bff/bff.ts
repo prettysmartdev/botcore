@@ -5,6 +5,7 @@ import { eventJSON } from "./format.js";
 import type { Problem } from "./format.js";
 import { OpenStreams, watch } from "./login.js";
 import type { Login, OpenStream } from "./login.js";
+import { allowed, fromElsewhere } from "./origin.js";
 import { eventStream } from "./stream.js";
 
 const maxBody = 1 << 20;
@@ -48,6 +49,15 @@ export interface Config<C = undefined> {
   loginRecheck?: number | undefined;
   /** The prefix of the paths, such as "/botcore". It is empty by default. */
   path?: string | undefined;
+  /**
+   * Other origins whose pages may post here, such as "https://app.example.com". The origin that the
+   * BFF is served on needs no entry. Any other is refused, a subdomain of the same site included.
+   * The BFF itself sends no CORS headers, so for those listed here the app has to.
+   *
+   * Without TLS, and in old browsers, a page's own origin is told by the header Host. If a proxy
+   * changes that, list the origin here.
+   */
+  allowedOrigins?: readonly string[] | undefined;
   /**
    * How long a stream of events lasts, in milliseconds, before the browser has to come back and
    * the login is asked again. Nothing is lost then. The default is 10 minutes.
@@ -109,12 +119,14 @@ export class Bff<C = undefined> {
   readonly #config: Config<C>;
   readonly #path: string;
   readonly #log: Logger;
+  readonly #origins: ReadonlySet<string>;
   readonly #streams = new OpenStreams();
 
   constructor(config: Config<C>) {
     this.#config = config;
     this.#path = (config.path ?? "").replace(/\/+$/, "");
     this.#log = config.logger ?? defaultLogger;
+    this.#origins = allowed(config.allowedOrigins);
   }
 
   /**
@@ -184,6 +196,9 @@ export class Bff<C = undefined> {
     const [method, pattern, call] = found;
     if (request.method !== method) {
       throw new Refusal(405, { code: "not_found", message: `this path takes ${method}` }, { Allow: method });
+    }
+    if (method === "POST" && fromElsewhere(request, this.#origins)) {
+      throw new Refusal(403, { code: "denied", message: "the request comes from another site" });
     }
     if (call !== "events") {
       const { client } = await this.#admit(request, context);
@@ -271,7 +286,10 @@ const dots = (segment: string) => /^(?:\.|%2e){1,2}$/i.test(segment);
 function json(body: string, status = 200, headers: Record<string, string> = {}): Response {
   // In seconds. Many readers wait longer, each a random time.
   const later: Record<string, string> = status === 429 || status === 503 ? { "Retry-After": "1" } : {};
-  return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...later, ...headers } });
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...later, ...headers },
+  });
 }
 
 function unescape(part: string): string {

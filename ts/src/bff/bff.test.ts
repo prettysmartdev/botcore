@@ -41,6 +41,7 @@ async function answered(response: Response | Promise<Response>, status = 200): P
   const text = await r.text();
   assert.equal(r.status, status, text);
   assert.equal(r.headers.get("Content-Type"), "application/json");
+  assert.equal(r.headers.get("X-Content-Type-Options"), "nosniff");
   return text ? JSON.parse(text) : undefined;
 }
 
@@ -137,6 +138,65 @@ test("paths are taken as they are", async () => {
       assert.equal(await get(path!), thread === "" ? 404 : 200, `${name}: ${path}`);
       assert.deepEqual(asked, thread === "" ? [] : [thread], `${name}: ${path}`);
     }
+  }
+});
+
+// The same table is in the test of the BFF for Go. The host is app.example.com:8443, and
+// https://other.example.com is allowed.
+test("posts of other sites are refused", async () => {
+  const absent = "-";
+  const { s, bff } = await setup({}, { allowedOrigins: ["https://Other.example.com"] });
+  for (const [site, origin, ok] of [
+    [absent, absent, true], // no browser, or a page of the same origin in an old one
+    ["same-origin", "https://app.example.com:8443", true],
+    ["same-origin", "https://behind.a.proxy", true], // which changed the host
+    ["none", absent, true],
+    ["cross-site", "https://evil.example", false],
+    ["cross-site", absent, false],
+    ["cross-site", "https://app.example.com:8443", false],
+    ["same-site", "https://www.example.com", false],
+    ["same-site", absent, false],
+    ["", absent, false],
+    ["later", absent, false],
+    ["Same-Origin", absent, false],
+    [absent, "https://app.example.com:8443", true],
+    [absent, "http://APP.example.com:8443", true], // TLS can end before the BFF
+    [absent, "https://app.example.com", false],
+    [absent, "https://app.example.com:8443.evil.example", false],
+    [absent, "https://evil.example", false],
+    [absent, "null", false],
+    [absent, "app.example.com:8443", false],
+    [absent, "https://", false],
+    ["same-site", "https://other.example.com", true],
+    ["cross-site", "https://OTHER.example.com", true],
+    [absent, "https://other.example.com", true],
+    [absent, "http://other.example.com", false],
+    ["cross-site", "https://other.example.com:444", false],
+  ] as [string, string, boolean][]) {
+    for (const path of ["/threads/t/submit", "/threads/t/answer", "/threads/t/cancel", "/turns/t/cancel"]) {
+      // The host is in the header behind nodeHandler, and elsewhere in the URL.
+      for (const [base, host] of [["http://localhost", { Host: "app.example.com:8443" }], ["https://app.example.com:8443", {}]] as const) {
+        const headers = new Headers({ Cookie: "user=1", "Content-Type": "application/json", ...host });
+        if (site !== absent) headers.set("Sec-Fetch-Site", site);
+        if (origin !== absent) headers.set("Origin", origin);
+        const calls = s.headers.length;
+        const response = bff.handle(new Request(`${base}/bc${path}`, { method: "POST", headers, body: `{"text":"x","answer":1}` }));
+        if (ok) await answered(response);
+        else assert.equal(await refused(response, 403, "denied"), "the request comes from another site", `${path} from ${site}, ${origin}`);
+        assert.equal(s.headers.length - calls, ok ? 1 : 0, `${path} from ${site}, ${origin}`);
+      }
+    }
+  }
+
+  // The login isn't asked, so nobody learns whether there is one. What only reads can be asked from
+  // anywhere, and a browser keeps the answer to itself.
+  const { send } = await setup();
+  await refused(send("POST", "/turns/u/cancel", {}, { Cookie: "", "Sec-Fetch-Site": "cross-site" }), 403, "denied");
+  await answered(send("GET", "/threads/t/events", undefined, { "Sec-Fetch-Site": "cross-site" }));
+
+  const client = new Client({ url: "http://127.0.0.1:1", token: "" });
+  for (const origin of ["", "*", "null", "app.example.com", "https://", "https://a/", "https://a/b", "https://*.a", "https://u@a", "https://a:443", "http://a:80", "https://a b"]) {
+    assert.throws(() => new Bff({ client, login: () => grant, allowedOrigins: [origin] }), { code: "invalid" }, origin);
   }
 });
 
@@ -314,7 +374,7 @@ test("a stream has what the subscription says", async () => {
   });
   const response = await send("GET", "/events?thread=a&tree=b&under=acme%2Fu%25201&cursor=9.9&start=beginning", undefined, { "Last-Event-ID": "9.10" });
   assert.equal(response.status, 200);
-  assert.deepEqual(Object.fromEntries(response.headers), { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+  assert.deepEqual(Object.fromEntries(response.headers), { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no", "x-content-type-options": "nosniff" });
   assert.equal(
     await response.text(),
     `id: 1.1\nevent: checkpoint\ndata: {"live":true}\n\n` +

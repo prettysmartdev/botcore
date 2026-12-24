@@ -102,6 +102,7 @@ export async function eventStream(client: Client, selector: Selector, stream: Op
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
       "X-Accel-Buffering": "no", // nginx would hold the events back
     },
   });

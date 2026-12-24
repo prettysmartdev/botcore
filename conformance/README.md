@@ -247,7 +247,7 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 
 [`apis.md`](../aspec/architecture/apis.md) is the specification: "BFF: requests" for paths, statuses, codes and bodies, and "BFF: server-sent events" for every byte of a stream and of the events in a page. Other bodies are compared as JSON. In particular:
 
-- Checks come in this order: the path (404), the method (405), the login (401), and only then the type and the body of the request, or its parameters.
+- Checks come in this order: the path (404), the method (405), the site that a POST comes from (403), the login (401), and only then the type and the body of the request, or its parameters.
 - A cursor is passed on as it is. `Last-Event-ID` counts more than `cursor` in the URL, which isn't even looked at then.
 - A stream ends with its login, as "The login of an open stream" says: the next check ends it when there is no login any more or another grant, the third failure in a row does, and the first two don't. The call that closes a login's streams needs no check.
 - The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.

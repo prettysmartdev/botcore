@@ -161,7 +161,7 @@ What was already on its way to a browser can still arrive after that. The connec
 
 ### BFF: requests
 
-The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, the login, and then its type and body or its parameters.
+The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, for a POST the site it comes from, the login, and then its type and body or its parameters.
 
 | Request | Body | Answer | Verb |
 |---|---|---|---|
@@ -181,6 +181,13 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 - A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404. Escapes are decoded once: `%252e%252e` is an id like any other, and a backslash is part of one and no slash. An empty segment is no id, so that path isn't in the table.
 - In TypeScript, a server other than Node's has to refuse `.` and `..` before it makes a `Request` for `Bff.handle`: a `Request` has them resolved, and nobody can tell afterwards. `nodeHandler` takes care of it.
 - A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
+- **Posts of other sites** are refused with 403 as a second defence, which needs no configuration. Only a browser's own headers count:
+  1. An `Origin` in the BFF's list of allowed origins is fine: `AllowedOrigins` in Go, `allowedOrigins` in TypeScript. The list is empty by default, and an entry is a scheme and a host, such as `https://app.example.com`.
+  2. Else, if there is a `Sec-Fetch-Site`, it has to be `same-origin` or `none`. A subdomain of the same site is refused too.
+  3. Else, if there is an `Origin`, its host and port have to be those of the header `Host`. Browsers leave out `Sec-Fetch-Site` on a page without TLS. If a proxy changes `Host` there, the app lists its origin.
+  4. A request with neither header doesn't come from a page of another site, because a browser sends `Origin` with every such POST.
+- The BFF sends no CORS headers, also to an origin in the list. The app does that in front of it.
+- Every answer, streams included, has the header `X-Content-Type-Options: nosniff`.
 - Creating and deleting threads is up to the app's own backend, with the client part.
 - An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:
 
@@ -188,7 +195,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 |---|---|---|
 | 400 | `invalid` | |
 | 401 | `denied` | The app's function gave no grant |
-| 403 | `denied` | botcore refused the grant, it lacks the verb, or the app's function said so |
+| 403 | `denied` | botcore refused the grant, it lacks the verb, the app's function said so, or a page of another site sent the POST |
 | 404 | `not_found` | Also a path that isn't in the table, and 405 for a wrong method |
 | 409 | `has_children`, `limit_exceeded` and other codes | |
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
@@ -226,7 +233,7 @@ An answer with the status 429 or 503 has the header `Retry-After: 1`, in seconds
 
 - `thread`, `tree` and `under` can come several times and together, and the stream covers all of them. Without any, it covers the scope of the grant. One outside of the grant is refused as botcore does it.
 - The header `Last-Event-ID`, if it is there and not empty, wins over `cursor`: a browser's `EventSource` repeats its first URL when it reconnects.
-- The BFF answers when botcore has sent its first message or an error. An error that comes instead has a status and a body as above. Otherwise the status is 200, with the headers `Content-Type: text/event-stream`, `Cache-Control: no-store` and `X-Accel-Buffering: no`.
+- The BFF answers when botcore has sent its first message or an error. An error that comes instead has a status and a body as above. Otherwise the status is 200, with the headers `Content-Type: text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff`.
 
 Each message of botcore's `Subscribe` becomes one server-sent event, in the same order. An event is these lines in this order, each ended by one line feed, and then an empty line:
 

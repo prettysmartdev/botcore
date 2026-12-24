@@ -403,7 +403,8 @@ func (r *relay) cut() {
 }
 
 // browse makes a request of a browser. A nil login is none.
-func (c *client) browse(login *grant, method, path, contentType, body string) (*http.Response, error) {
+// headers are more names and values in turn.
+func (c *client) browse(login *grant, method, path, contentType, body string, headers ...string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(c.w.ctx, method, c.bff+path, strings.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -414,14 +415,17 @@ func (c *client) browse(login *grant, method, path, contentType, body string) (*
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	for i := 0; i < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	return direct.Do(req)
 }
 
 // request makes a request of a browser, and returns the status with the code of
 // the error, if there is one, and the body.
-func (c *client) request(login *grant, method, path, contentType, body string) (outcome string, answer []byte) {
+func (c *client) request(login *grant, method, path, contentType, body string, headers ...string) (outcome string, answer []byte) {
 	c.w.t.Helper()
-	res, err := c.browse(login, method, path, contentType, body)
+	res, err := c.browse(login, method, path, contentType, body, headers...)
 	if err != nil {
 		c.w.t.Fatal(err)
 	}
@@ -435,6 +439,9 @@ func (c *client) request(login *grant, method, path, contentType, body string) (
 	later := res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable
 	if got := res.Header.Get("Retry-After"); (got != "") != later {
 		c.w.t.Errorf("%s %s: %d with Retry-After %q", method, path, res.StatusCode, got)
+	}
+	if got := res.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		c.w.t.Errorf("%s %s has X-Content-Type-Options %q", method, path, got)
 	}
 	if got := res.Header.Get("Content-Type"); got != "application/json" {
 		c.w.t.Errorf("%s %s has the type %q", method, path, got)
@@ -485,7 +492,7 @@ func (c *client) listen(login grant, query, lastID string) *eventStream {
 		_ = res.Body.Close()
 		c.w.t.Fatalf("GET /events?%s: %d %s", query, res.StatusCode, body)
 	}
-	for name, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no"} {
+	for name, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"} {
 		if got := res.Header.Get(name); got != want {
 			c.w.t.Errorf("a stream has %s: %q, want %q", name, got, want)
 		}

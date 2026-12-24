@@ -178,7 +178,8 @@ func want(t *testing.T, w *httptest.ResponseRecorder, status int, body string) {
 	if w.Code != status || w.Body.String() != body {
 		t.Errorf("%d %s\nwant %d %s", w.Code, w.Body, status, body)
 	}
-	if got := w.Header(); got.Get("Content-Type") != "application/json" || got.Get("Cache-Control") != "no-store" {
+	if got := w.Header(); got.Get("Content-Type") != "application/json" || got.Get("Cache-Control") != "no-store" ||
+		got.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("headers %v", got)
 	}
 }
@@ -350,6 +351,81 @@ func TestPathsAreTakenAsTheyAre(t *testing.T) {
 			t.Errorf("GET %s: %d %s", tc.path, w.Code, w.Body)
 		}
 		equal(t, tc.path, b.noted(), []string{fmt.Sprintf("events %q after=0 limit=0", tc.thread)})
+	}
+}
+
+// The same table is in the test of the BFF for TypeScript. The host is
+// app.example.com:8443, and https://other.example.com is allowed.
+func TestPostsOfOtherSites(t *testing.T) {
+	const absent = "-"
+	for _, tc := range []struct {
+		site, origin string
+		ok           bool
+	}{
+		{absent, absent, true}, // no browser, or a page of the same origin in an old one
+		{"same-origin", "https://app.example.com:8443", true},
+		{"same-origin", "https://behind.a.proxy", true}, // which changed the host
+		{"none", absent, true},
+		{"cross-site", "https://evil.example", false},
+		{"cross-site", absent, false},
+		{"cross-site", "https://app.example.com:8443", false},
+		{"same-site", "https://www.example.com", false},
+		{"same-site", absent, false},
+		{"", absent, false},
+		{"later", absent, false},
+		{"Same-Origin", absent, false},
+		{absent, "https://app.example.com:8443", true},
+		{absent, "http://APP.example.com:8443", true}, // TLS can end before the BFF
+		{absent, "https://app.example.com", false},
+		{absent, "https://app.example.com:8443.evil.example", false},
+		{absent, "https://evil.example", false},
+		{absent, "null", false},
+		{absent, "app.example.com:8443", false},
+		{absent, "https://", false},
+		{"same-site", "https://other.example.com", true},
+		{"cross-site", "https://OTHER.example.com", true},
+		{absent, "https://other.example.com", true},
+		{absent, "http://other.example.com", false},
+		{"cross-site", "https://other.example.com:444", false},
+	} {
+		for _, path := range []string{"/threads/t/submit", "/threads/t/answer", "/threads/t/cancel", "/turns/t/cancel"} {
+			b := &botcore{}
+			h := newHandler(t, b, func(c *bff.Config) { c.AllowedOrigins = []string{"https://Other.example.com"} })
+			r := request("POST", path, `{"text":"x","answer":1}`)
+			r.Host = "app.example.com:8443"
+			for name, value := range map[string]string{"Sec-Fetch-Site": tc.site, "Origin": tc.origin} {
+				if value != absent {
+					r.Header.Set(name, value)
+				}
+			}
+			w := send(h, r)
+			if tc.ok {
+				if w.Code != 200 || len(b.noted()) != 1 {
+					t.Errorf("%s from %q, %q: %d %s", path, tc.site, tc.origin, w.Code, w.Body)
+				}
+				continue
+			}
+			want(t, w, 403, `{"error":{"code":"denied","message":"the request comes from another site"}}`)
+			if calls := b.noted(); len(calls) != 0 {
+				t.Errorf("%s from %q, %q: botcore got %q", path, tc.site, tc.origin, calls)
+			}
+		}
+	}
+
+	// The login isn't asked, so nobody learns whether there is one. What only
+	// reads can be asked from anywhere, and a browser keeps the answer to itself.
+	h := newHandler(t, &botcore{}, nil)
+	elsewhere := []string{"Cookie", "", "Sec-Fetch-Site", "cross-site"}
+	want(t, send(h, request("POST", "/turns/u/cancel", "{}", elsewhere...)), 403, `{"error":{"code":"denied","message":"the request comes from another site"}}`)
+	if w := send(h, request("GET", "/threads/t/events", "", elsewhere[2:]...)); w.Code != 200 {
+		t.Errorf("a page: %d %s", w.Code, w.Body)
+	}
+
+	login := func(*http.Request) (*core.Grant, error) { return nil, nil }
+	for _, origin := range []string{"", "*", "null", "app.example.com", "https://", "https://a/", "https://a/b", "https://*.a", "https://u@a", "https://a:443", "http://a:80", "https://a b"} {
+		if _, err := bff.New(bff.Config{Client: client.New(client.Config{Handler: http.NotFoundHandler()}), Login: login, AllowedOrigins: []string{origin}}); err == nil {
+			t.Errorf("the origin %q is accepted", origin)
+		}
 	}
 }
 
@@ -557,7 +633,7 @@ func TestStream(t *testing.T) {
 	}}
 	h := newHandler(t, b, nil)
 	w := send(h, request("GET", "/events", ""))
-	equal(t, "headers", w.Header(), http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-store"}, "X-Accel-Buffering": {"no"}})
+	equal(t, "headers", w.Header(), http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-store"}, "X-Accel-Buffering": {"no"}, "X-Content-Type-Options": {"nosniff"}})
 	equal(t, "stream", w.Body.String(), "id: 1.1\nevent: checkpoint\ndata: {\"live\":true}\n\n"+
 		"event: text\ndata: {\"thread\":\"t\",\"turn\":\"u\",\"step_key\":\"k\",\"attempt\":1,\"offset\":0,\"text\":\"hé\"}\n\n"+
 		"id: 1.2\nevent: void\ndata: {\"thread\":\"t\",\"seq\":4,\"turn\":\"u\",\"type\":\"step.retried\",\"data\":{\"attempt\":2},\"time\":\"1970-01-01T00:00:00.000Z\"}\n\n"+

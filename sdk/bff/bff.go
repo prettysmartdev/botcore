@@ -75,6 +75,14 @@ type Config struct {
 	// Path is the prefix of the paths, such as "/botcore". It is empty by
 	// default, which is also right behind http.StripPrefix.
 	Path string
+	// AllowedOrigins are other origins whose pages may post here, such as
+	// "https://app.example.com". The origin that the BFF is served on needs no
+	// entry. Any other is refused, a subdomain of the same site included. The BFF
+	// itself sends no CORS headers, so for those listed here the app has to.
+	//
+	// Without TLS, and in old browsers, a page's own origin is told by the header
+	// Host. If a proxy changes that, list the origin here.
+	AllowedOrigins []string
 	// MaxStreamAge is how long a stream of events lasts before the browser has
 	// to come back and Login is asked again. Nothing is lost then. The default is
 	// 10 minutes.
@@ -94,8 +102,9 @@ type Config struct {
 // flush. Middleware that wraps it has to have an Unwrap method. The read and
 // write timeouts of an http.Server don't apply to streams.
 type Handler struct {
-	cfg Config
-	log *slog.Logger
+	cfg     Config
+	log     *slog.Logger
+	origins map[string]bool
 
 	mu      sync.Mutex
 	streams map[*openStream]struct{}
@@ -132,7 +141,11 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Handler{cfg: cfg, log: cfg.Logger, streams: map[*openStream]struct{}{}}, nil
+	origins, err := allowed(cfg.AllowedOrigins)
+	if err != nil {
+		return nil, err
+	}
+	return &Handler{cfg: cfg, log: cfg.Logger, origins: origins, streams: map[*openStream]struct{}{}}, nil
 }
 
 // Client returns a client that may do what the user who sent the request may. It
@@ -271,6 +284,7 @@ var internalError = &refusal{http.StatusInternalServerError, "internal", message
 
 // ServeHTTP answers a request.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if err := h.serve(w, r); err != nil {
 		no := h.refuse(r, err)
 		body, _ := json.Marshal(map[string]problem{"error": {Code: no.code, Message: no.message}}) // two strings always work
@@ -293,6 +307,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	if r.Method != to.method {
 		w.Header().Set("Allow", to.method)
 		return &refusal{http.StatusMethodNotAllowed, "not_found", "this path takes " + to.method}
+	}
+	if to.method == http.MethodPost && h.fromElsewhere(r) {
+		return &refusal{http.StatusForbidden, "denied", "the request comes from another site"}
 	}
 	var s *openStream
 	if to.call == nil {
