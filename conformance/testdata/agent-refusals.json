@@ -1,0 +1,837 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "agent",
+      "turns": [
+        {
+          "status": "done",
+          "result": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval.",
+          "steps": [
+            {
+              "key": "approve/0/3/c-4",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "approve": false,
+                "reason": "too much"
+              }
+            },
+            {
+              "key": "approve/0/4/c-5",
+              "kind": "ask",
+              "state": "done",
+              "attempts": 1,
+              "value": "maybe"
+            },
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "arguments": "{}",
+                    "call_id": "c-1",
+                    "id": "fc_0124f3a50fd3_0",
+                    "name": "nope",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{\"a",
+                    "call_id": "c-2",
+                    "id": "fc_0124f3a50fd3_1",
+                    "name": "add",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{}",
+                    "call_id": "c-3",
+                    "id": "fc_0124f3a50fd3_2",
+                    "name": "broken",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{\"order\":\"é\"}",
+                    "call_id": "c-4",
+                    "id": "fc_0124f3a50fd3_3",
+                    "name": "pay",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{}",
+                    "call_id": "c-5",
+                    "id": "fc_0124f3a50fd3_4",
+                    "name": "pay",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "model/1",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval.",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_b5d2fac7dea7",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            },
+            {
+              "key": "steer/1",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            },
+            {
+              "key": "tool/0/0/c-1/skipped",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "error": true,
+                "output": "There is no tool named \"nope\"."
+              }
+            },
+            {
+              "key": "tool/0/1/c-2/skipped",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "error": true,
+                "output": "The arguments are not valid JSON, so the tool did not run."
+              }
+            },
+            {
+              "key": "tool/0/2/c-3",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "error": true,
+                "output": "The tool failed: out of order"
+              }
+            },
+            {
+              "key": "tool/0/3/c-4/skipped",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "error": true,
+                "output": "The call was not approved, so the tool did not run. Reason: too much"
+              }
+            },
+            {
+              "key": "tool/0/4/c-5/skipped",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "error": true,
+                "output": "The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval."
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "go"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "arguments": "{}",
+                "call_id": "c-1",
+                "id": "fc_0124f3a50fd3_0",
+                "name": "nope",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{\"a",
+                "call_id": "c-2",
+                "id": "fc_0124f3a50fd3_1",
+                "name": "add",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "c-3",
+                "id": "fc_0124f3a50fd3_2",
+                "name": "broken",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{\"order\":\"é\"}",
+                "call_id": "c-4",
+                "id": "fc_0124f3a50fd3_3",
+                "name": "pay",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "c-5",
+                "id": "fc_0124f3a50fd3_4",
+                "name": "pay",
+                "status": "completed",
+                "type": "function_call"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "c-1",
+          "data": {
+            "arguments": "{}",
+            "call_id": "c-1",
+            "name": "nope"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "c-2",
+          "data": {
+            "arguments": "{\"a",
+            "call_id": "c-2",
+            "name": "add"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "c-3",
+          "data": {
+            "arguments": "{}",
+            "call_id": "c-3",
+            "name": "broken"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "c-4",
+          "data": {
+            "arguments": "{\"order\":\"é\"}",
+            "call_id": "c-4",
+            "name": "pay"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "c-5",
+          "data": {
+            "arguments": "{}",
+            "call_id": "c-5",
+            "name": "pay"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_0124f3a50fd3",
+            "usage": {
+              "input_tokens": 1,
+              "output_tokens": 5,
+              "total_tokens": 6
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/0/c-1/skipped",
+          "data": {
+            "items": [
+              {
+                "call_id": "c-1",
+                "output": "There is no tool named \"nope\".",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/0/c-1/skipped",
+          "id": "c-1",
+          "data": {
+            "call_id": "c-1",
+            "error": true,
+            "name": "nope",
+            "output": "There is no tool named \"nope\"."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/1/c-2/skipped",
+          "data": {
+            "items": [
+              {
+                "call_id": "c-2",
+                "output": "The arguments are not valid JSON, so the tool did not run.",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/1/c-2/skipped",
+          "id": "c-2",
+          "data": {
+            "call_id": "c-2",
+            "error": true,
+            "name": "add",
+            "output": "The arguments are not valid JSON, so the tool did not run."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/2/c-3",
+          "data": {
+            "items": [
+              {
+                "call_id": "c-3",
+                "output": "The tool failed: out of order",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/2/c-3",
+          "id": "c-3",
+          "data": {
+            "call_id": "c-3",
+            "error": true,
+            "name": "broken",
+            "output": "The tool failed: out of order"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "approve/0/3/c-4",
+          "data": {
+            "key": "approve/0/3/c-4",
+            "question": {
+              "data": {
+                "arguments": {
+                  "order": "é"
+                },
+                "call_id": "c-4",
+                "tool": "pay"
+              },
+              "text": "Run the tool \"pay\" with {\"order\":\"é\"}?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "approve/0/3/c-4",
+          "data": {
+            "key": "approve/0/3/c-4",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "go"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "approve/0/3/c-4",
+          "data": {
+            "answer": {
+              "approve": false,
+              "reason": "too much"
+            },
+            "key": "approve/0/3/c-4"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/3/c-4/skipped",
+          "data": {
+            "items": [
+              {
+                "call_id": "c-4",
+                "output": "The call was not approved, so the tool did not run. Reason: too much",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/3/c-4/skipped",
+          "id": "c-4",
+          "data": {
+            "call_id": "c-4",
+            "error": true,
+            "name": "pay",
+            "output": "The call was not approved, so the tool did not run. Reason: too much"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "approve/0/4/c-5",
+          "data": {
+            "key": "approve/0/4/c-5",
+            "question": {
+              "data": {
+                "arguments": {},
+                "call_id": "c-5",
+                "tool": "pay"
+              },
+              "text": "Run the tool \"pay\" with {}?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "approve/0/4/c-5",
+          "data": {
+            "key": "approve/0/4/c-5",
+            "on": "ask"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "go"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "approve/0/4/c-5",
+          "data": {
+            "answer": "maybe",
+            "key": "approve/0/4/c-5"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/4/c-5/skipped",
+          "data": {
+            "items": [
+              {
+                "call_id": "c-5",
+                "output": "The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval.",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/4/c-5/skipped",
+          "id": "c-5",
+          "data": {
+            "call_id": "c-5",
+            "error": true,
+            "name": "pay",
+            "output": "The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "model/1",
+          "data": {
+            "offset": 0,
+            "text": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/1",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_b5d2fac7dea7",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "model/1",
+          "id": "msg_b5d2fac7dea7",
+          "data": {
+            "role": "assistant",
+            "text": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/1",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_b5d2fac7dea7",
+            "usage": {
+              "input_tokens": 11,
+              "output_tokens": 1,
+              "total_tokens": 12
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": "user: go | function_call | function_call | function_call | function_call | function_call | output: There is no tool named \"nope\". | output: The arguments are not valid JSON, so the tool did not run. | output: The tool failed: out of order | output: The call was not approved, so the tool did not run. Reason: too much | output: The call was not approved, so the tool did not run. Reason: the answer could not be read as an approval.",
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parent",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": "you said hi"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "join <parent/kid>",
+              "kind": "join",
+              "state": "done",
+              "attempts": 1,
+              "value": [
+                {
+                  "result": "you said hi",
+                  "status": "done",
+                  "thread_id": "<parent/kid>"
+                }
+              ]
+            },
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "thread_id": "<parent/kid>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"key\":\"kid\",\"op\":\"spawn\",\"runtime\":\"agent\",\"script\":\"hi\"},{\"as\":\"kids\",\"catch\":true,\"op\":\"join\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<parent/kid>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.parked",
+          "step": "join <parent/kid>",
+          "data": {
+            "key": "join <parent/kid>",
+            "on": "join"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"key\":\"kid\",\"op\":\"spawn\",\"runtime\":\"agent\",\"script\":\"hi\"},{\"as\":\"kids\",\"catch\":true,\"op\":\"join\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <parent/kid>",
+          "data": {
+            "results": [
+              {
+                "result": "you said hi",
+                "status": "done",
+                "thread_id": "<parent/kid>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": "you said hi"
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parent/kid",
+      "runtime": "agent",
+      "turns": [
+        {
+          "status": "done",
+          "result": "you said hi",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "attempts": 1,
+              "value": {
+                "items": [
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "you said hi",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_393720447d10",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "attempts": 1,
+              "value": []
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "hi"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "model/0",
+          "data": {
+            "offset": 0,
+            "text": "you said hi"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "you said hi",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_393720447d10",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "model/0",
+          "id": "msg_393720447d10",
+          "data": {
+            "role": "assistant",
+            "text": "you said hi"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_393720447d10",
+            "usage": {
+              "input_tokens": 1,
+              "output_tokens": 1,
+              "total_tokens": 2
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": "you said hi",
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

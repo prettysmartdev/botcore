@@ -1,0 +1,703 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "agent",
+      "turns": [
+        {
+          "status": "done",
+          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+          "steps": [
+            {
+              "key": "approve/0/0/pay-1",
+              "kind": "ask",
+              "state": "done",
+              "value": {
+                "approve": true
+              }
+            },
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "items": [
+                  {
+                    "encrypted_content": "encrypted/rs_f44c553c6725",
+                    "id": "rs_f44c553c6725",
+                    "summary": [
+                      {
+                        "text": "three things to do",
+                        "type": "summary_text"
+                      }
+                    ],
+                    "type": "reasoning"
+                  },
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "Let me see.",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_f44c553c6725",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  },
+                  {
+                    "arguments": "{\"order\":\"o-1\"}",
+                    "call_id": "pay-1",
+                    "id": "fc_f44c553c6725_0",
+                    "name": "pay",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{}",
+                    "call_id": "read-1",
+                    "id": "fc_f44c553c6725_1",
+                    "name": "read",
+                    "status": "completed",
+                    "type": "function_call"
+                  },
+                  {
+                    "arguments": "{\"b\":2,\"a\":40}",
+                    "call_id": "add-1",
+                    "id": "fc_f44c553c6725_2",
+                    "name": "add",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "model/1",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "items": [
+                  {
+                    "encrypted_content": "encrypted/rs_046b26443f44",
+                    "id": "rs_046b26443f44",
+                    "summary": [
+                      {
+                        "text": "done",
+                        "type": "summary_text"
+                      }
+                    ],
+                    "type": "reasoning"
+                  },
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_046b26443f44",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "steer/1",
+              "kind": "steer",
+              "state": "done",
+              "value": [
+                {
+                  "role": "user",
+                  "text": "hurry"
+                }
+              ]
+            },
+            {
+              "key": "tool/0/0/pay-1",
+              "kind": "step",
+              "effect": "once",
+              "state": "unknown"
+            },
+            {
+              "key": "tool/0/0/pay-1/unknown",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "output": "not charged"
+              }
+            },
+            {
+              "key": "tool/0/1/read-1",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "done",
+              "value": {
+                "output": "{\"page\":\"é <&> 🌍\"}"
+              }
+            },
+            {
+              "key": "tool/0/2/add-1",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "output": "42"
+              }
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+          "steps": [
+            {
+              "key": "model/0",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "items": [
+                  {
+                    "arguments": "{\"a\":0.1,\"b\":0.2}",
+                    "call_id": "add-2",
+                    "id": "fc_fc333e4d74d7_0",
+                    "name": "add",
+                    "status": "completed",
+                    "type": "function_call"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "model/1",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "items": [
+                  {
+                    "encrypted_content": "encrypted/rs_7068765ae41f",
+                    "id": "rs_7068765ae41f",
+                    "summary": [
+                      {
+                        "text": "done",
+                        "type": "summary_text"
+                      }
+                    ],
+                    "type": "reasoning"
+                  },
+                  {
+                    "content": [
+                      {
+                        "annotations": [],
+                        "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+                        "type": "output_text"
+                      }
+                    ],
+                    "id": "msg_7068765ae41f",
+                    "role": "assistant",
+                    "status": "completed",
+                    "type": "message"
+                  }
+                ]
+              }
+            },
+            {
+              "key": "steer/0",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "steer/1",
+              "kind": "steer",
+              "state": "done",
+              "value": []
+            },
+            {
+              "key": "tool/0/0/add-2",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": {
+                "output": "0.30000000000000004"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "encrypted_content": "encrypted/rs_f44c553c6725",
+                "id": "rs_f44c553c6725",
+                "summary": [
+                  {
+                    "text": "three things to do",
+                    "type": "summary_text"
+                  }
+                ],
+                "type": "reasoning"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "Let me see.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_f44c553c6725",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{\"order\":\"o-1\"}",
+                "call_id": "pay-1",
+                "id": "fc_f44c553c6725_0",
+                "name": "pay",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "read-1",
+                "id": "fc_f44c553c6725_1",
+                "name": "read",
+                "status": "completed",
+                "type": "function_call"
+              },
+              {
+                "arguments": "{\"b\":2,\"a\":40}",
+                "call_id": "add-1",
+                "id": "fc_f44c553c6725_2",
+                "name": "add",
+                "status": "completed",
+                "type": "function_call"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "reasoning",
+          "step": "model/0",
+          "id": "rs_f44c553c6725",
+          "data": {
+            "text": "three things to do"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "model/0",
+          "id": "msg_f44c553c6725",
+          "data": {
+            "role": "assistant",
+            "text": "Let me see."
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "pay-1",
+          "data": {
+            "arguments": "{\"order\":\"o-1\"}",
+            "call_id": "pay-1",
+            "name": "pay"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "read-1",
+          "data": {
+            "arguments": "{}",
+            "call_id": "read-1",
+            "name": "read"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "add-1",
+          "data": {
+            "arguments": "{\"b\":2,\"a\":40}",
+            "call_id": "add-1",
+            "name": "add"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_f44c553c6725",
+            "usage": {
+              "input_tokens": 1,
+              "output_tokens": 5,
+              "total_tokens": 6
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "approve/0/0/pay-1",
+          "data": {
+            "key": "approve/0/0/pay-1",
+            "question": {
+              "data": {
+                "arguments": {
+                  "order": "o-1"
+                },
+                "call_id": "pay-1",
+                "tool": "pay"
+              },
+              "text": "Run the tool \"pay\" with {\"order\":\"o-1\"}?"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "answer",
+          "step": "approve/0/0/pay-1",
+          "data": {
+            "answer": {
+              "approve": true
+            },
+            "key": "approve/0/0/pay-1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/0/pay-1/unknown",
+          "data": {
+            "items": [
+              {
+                "call_id": "pay-1",
+                "output": "not charged",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/0/pay-1/unknown",
+          "id": "pay-1",
+          "data": {
+            "call_id": "pay-1",
+            "name": "pay",
+            "output": "not charged"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/1/read-1",
+          "data": {
+            "items": [
+              {
+                "call_id": "read-1",
+                "output": "{\"page\":\"é <&> 🌍\"}",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/1/read-1",
+          "id": "read-1",
+          "data": {
+            "call_id": "read-1",
+            "name": "read",
+            "output": "{\"page\":\"é <&> 🌍\"}"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "tool/0/2/add-1",
+          "data": {
+            "items": [
+              {
+                "call_id": "add-1",
+                "output": "42",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool.result",
+          "step": "tool/0/2/add-1",
+          "id": "add-1",
+          "data": {
+            "call_id": "add-1",
+            "name": "add",
+            "output": "42"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.steered",
+          "step": "steer/1",
+          "data": {
+            "input": [
+              {
+                "role": "user",
+                "text": "hurry"
+              }
+            ],
+            "key": "steer/1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "openresponses.items",
+          "step": "model/1",
+          "data": {
+            "items": [
+              {
+                "encrypted_content": "encrypted/rs_046b26443f44",
+                "id": "rs_046b26443f44",
+                "summary": [
+                  {
+                    "text": "done",
+                    "type": "summary_text"
+                  }
+                ],
+                "type": "reasoning"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_046b26443f44",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "reasoning",
+          "step": "model/1",
+          "id": "rs_046b26443f44",
+          "data": {
+            "text": "done"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "model/1",
+          "id": "msg_046b26443f44",
+          "data": {
+            "role": "assistant",
+            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "usage",
+          "step": "model/1",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_046b26443f44",
+            "usage": {
+              "input_tokens": 10,
+              "output_tokens": 2,
+              "total_tokens": 12
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry",
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "openresponses.items",
+          "step": "model/0",
+          "data": {
+            "items": [
+              {
+                "arguments": "{\"a\":0.1,\"b\":0.2}",
+                "call_id": "add-2",
+                "id": "fc_fc333e4d74d7_0",
+                "name": "add",
+                "status": "completed",
+                "type": "function_call"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "tool.call",
+          "step": "model/0",
+          "id": "add-2",
+          "data": {
+            "arguments": "{\"a\":0.1,\"b\":0.2}",
+            "call_id": "add-2",
+            "name": "add"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "usage",
+          "step": "model/0",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_fc333e4d74d7",
+            "usage": {
+              "input_tokens": 13,
+              "output_tokens": 1,
+              "total_tokens": 14
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "openresponses.items",
+          "step": "tool/0/0/add-2",
+          "data": {
+            "items": [
+              {
+                "call_id": "add-2",
+                "output": "0.30000000000000004",
+                "type": "function_call_output"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "tool.result",
+          "step": "tool/0/0/add-2",
+          "id": "add-2",
+          "data": {
+            "call_id": "add-2",
+            "name": "add",
+            "output": "0.30000000000000004"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "openresponses.items",
+          "step": "model/1",
+          "data": {
+            "items": [
+              {
+                "encrypted_content": "encrypted/rs_7068765ae41f",
+                "id": "rs_7068765ae41f",
+                "summary": [
+                  {
+                    "text": "done",
+                    "type": "summary_text"
+                  }
+                ],
+                "type": "reasoning"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_7068765ae41f",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 2,
+          "type": "reasoning",
+          "step": "model/1",
+          "id": "rs_7068765ae41f",
+          "data": {
+            "text": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "message",
+          "step": "model/1",
+          "id": "msg_7068765ae41f",
+          "data": {
+            "role": "assistant",
+            "text": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "usage",
+          "step": "model/1",
+          "data": {
+            "model": "scripted",
+            "response_id": "resp_7068765ae41f",
+            "usage": {
+              "input_tokens": 15,
+              "output_tokens": 2,
+              "total_tokens": 17
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": "user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | reasoning | assistant: user: order | reasoning | assistant: Let me see. | function_call | function_call | function_call | output: not charged | output: {\"page\":\"é <&> 🌍\"} | output: 42 | user: hurry | user: thanks | function_call | output: 0.30000000000000004",
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

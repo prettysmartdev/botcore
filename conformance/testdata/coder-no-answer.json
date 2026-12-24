@@ -1,0 +1,170 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "coder",
+      "turns": [
+        {
+          "status": "failed",
+          "error": "the agent stopped, because its question got no answer: step acp/ask/1 failed: nobody answered within the limit of 1s",
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/2",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/ask/1",
+              "kind": "ask",
+              "state": "failed",
+              "error": "nobody answered within the limit of 1s"
+            },
+            {
+              "key": "acp/session",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "next"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "acp.prompted": {
+          "value": "<session>"
+        },
+        "acp.session": {
+          "value": "<session>"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "acp.session",
+          "step": "acp/session",
+          "data": {
+            "agent": "testagent",
+            "path": "new",
+            "session_id": "<session>",
+            "version": "1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "tool_call",
+          "step": "acp/1",
+          "id": "t-1-0",
+          "data": {
+            "id": "t-1-0",
+            "status": "pending",
+            "title": "deploy"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "question",
+          "step": "acp/ask/1",
+          "data": {
+            "key": "acp/ask/1",
+            "question": {
+              "data": {
+                "kind": "permission",
+                "options": [
+                  {
+                    "id": "yes",
+                    "kind": "allow_once",
+                    "name": "Allow"
+                  },
+                  {
+                    "id": "no",
+                    "kind": "reject_once",
+                    "name": "Reject"
+                  }
+                ],
+                "tool_call": {
+                  "id": "t-1-0",
+                  "title": "deploy"
+                }
+              },
+              "text": "The agent asks for permission: deploy"
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "acp.stop",
+          "step": "acp/2",
+          "data": {
+            "reason": "cancelled"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "error": "the agent stopped, because its question got no answer: step acp/ask/1 failed: nobody answered within the limit of 1s",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "message",
+          "step": "acp/1",
+          "id": "m-2-0",
+          "data": {
+            "text": "next"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "next"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

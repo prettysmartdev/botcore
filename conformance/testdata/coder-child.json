@@ -1,0 +1,176 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": {
+                  "stop_reason": "end_turn",
+                  "text": "from the child"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "join <root/kid>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "stop_reason": "end_turn",
+                    "text": "from the child"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/kid>"
+                }
+              ]
+            },
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/kid>"
+              }
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<root/kid>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/kid>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "stop_reason": "end_turn",
+                  "text": "from the child"
+                },
+                "status": "done",
+                "thread_id": "<root/kid>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": {
+                    "stop_reason": "end_turn",
+                    "text": "from the child"
+                  }
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/kid",
+      "runtime": "coder",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "stop_reason": "end_turn",
+            "text": "from the child"
+          },
+          "steps": [
+            {
+              "key": "acp/1",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            },
+            {
+              "key": "acp/session",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "acp.prompted": {
+          "value": "<session>"
+        },
+        "acp.session": {
+          "value": "<session>"
+        }
+      },
+      "events": [
+        {
+          "turn": 1,
+          "type": "acp.session",
+          "step": "acp/session",
+          "data": {
+            "agent": "testagent",
+            "path": "new",
+            "session_id": "<session>",
+            "version": "1"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "message",
+          "step": "acp/1",
+          "id": "m-1-0",
+          "data": {
+            "text": "from the child"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "acp.stop",
+          "step": "acp/1",
+          "data": {
+            "reason": "end_turn",
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 2,
+              "totalTokens": 3
+            }
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "stop_reason": "end_turn",
+              "text": "from the child"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}
