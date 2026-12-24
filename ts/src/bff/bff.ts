@@ -188,7 +188,7 @@ export class Bff<C = undefined> {
     try {
       return await this.#route(request, context as C);
     } catch (err) {
-      const { status, problem, headers } = this.#refusal(err);
+      const { status, problem, headers } = this.#refusal(err, request);
       return json(`{"error":${encodeJSON({ code: problem.code, message: problem.message })}}`, status, headers);
     }
   }
@@ -228,6 +228,7 @@ export class Bff<C = undefined> {
     try {
       login = await this.#login(request, context);
     } catch (err) {
+      if (request.signal.aborted) throw err; // the browser has gone, and #refusal knows what to do with that
       // Such an error is meant for the browser. Its fix is for developers.
       if (err instanceof BotcoreError && err.code !== "internal") {
         throw new Refusal(statuses[err.code] ?? 409, { code: err.code, message: err.detail || err.code });
@@ -250,7 +251,7 @@ export class Bff<C = undefined> {
       signal: request.signal,
       maxAge: positive(this.#config.maxStreamAge, 10 * 60_000),
       heartbeat: positive(this.#config.heartbeat, 15_000),
-      refusal: (err) => this.#refusal(err),
+      refusal: (err) => this.#refusal(err, request),
       opened: (signal) => {
         onAbort(signal, () => this.#streams.forget(stream));
         void watch(stream, signal, {
@@ -265,8 +266,10 @@ export class Bff<C = undefined> {
   }
 
   /** Says what a browser is told about an error, and logs what it isn't told. */
-  #refusal(err: unknown): Refusal {
+  #refusal(err: unknown, request: Request): Refusal {
     if (err instanceof Refusal) return err;
+    // Nobody reads this, but the app may count or log the status.
+    if (request.signal.aborted) return new Refusal(503, { code: "unavailable", message: "the request was given up" });
     let code: ErrorCode = "internal";
     if (err instanceof BotcoreError) code = err.code;
     else if (err instanceof Error && err.name === "TransportError") code = "unavailable";
@@ -411,11 +414,16 @@ async function read(request: Request): Promise<Record<string, unknown>> {
   if (type !== "application/json") throw invalid("the body has to be declared as application/json", 415);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for await (const chunk of request.body ?? []) {
-    size += chunk.length;
-    if (size > maxBody) throw invalid("the body is too large", 413);
-    chunks.push(chunk);
+  try {
+    for await (const chunk of request.body ?? []) {
+      size += chunk.length;
+      if (size > maxBody) break;
+      chunks.push(chunk);
+    }
+  } catch {
+    throw invalid("the body can't be read");
   }
+  if (size > maxBody) throw invalid("the body is too large", 413);
   let text: string;
   let body: unknown;
   try {

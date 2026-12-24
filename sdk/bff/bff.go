@@ -334,6 +334,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	switch {
 	case err == errNoLogin:
 		return &refusal{http.StatusUnauthorized, "denied", errNoLogin.Message}
+	case r.Context().Err() != nil && err != nil:
+		return err // the browser has gone, and refuse knows what to do with that
 	case err != nil:
 		// Only an error that is itself botcore's kind is meant for the browser. One
 		// that wraps such an error is a call of the app's own that failed.

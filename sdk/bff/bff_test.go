@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -698,6 +699,49 @@ func TestQuietStream(t *testing.T) {
 		<-b.left
 		time.Sleep(5 * time.Minute) // until the idle connections are closed
 	})
+}
+
+// Nobody reads the answer, but the app may count and log the status, and an error
+// in the log would be a false alarm.
+func TestBrowserThatLeft(t *testing.T) {
+	const givenUp = `{"error":{"code":"unavailable","message":"the request was given up"}}`
+	for name, tc := range map[string]struct {
+		login  bool // whether the browser leaves during the login
+		method string
+		path   string
+		status int
+		body   string
+	}{
+		"during the login":              {true, "GET", "/threads/t/events", 503, givenUp},
+		"during a stream's login":       {true, "GET", "/events", 503, givenUp},
+		"while botcore is asked":        {false, "GET", "/threads/t/events", 503, givenUp},
+		"while its body was on the way": {false, "POST", "/threads/t/cancel", 400, `{"error":{"code":"invalid","message":"the body can't be read"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			var log strings.Builder
+			h := newHandler(t, &botcore{}, func(c *bff.Config) {
+				c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+				allow := c.Login
+				c.Login = func(r *http.Request) (*core.Grant, error) {
+					leave()
+					if tc.login {
+						return nil, &core.Error{Code: core.CodeUnavailable, Message: "the database was not asked"}
+					}
+					return allow(r)
+				}
+			})
+			r := request(tc.method, tc.path, "").WithContext(ctx)
+			if tc.method == http.MethodPost {
+				r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+			want(t, send(h, r), tc.status, tc.body)
+			if log.Len() > 0 {
+				t.Errorf("the log has %s", &log)
+			}
+		})
+	}
 }
 
 // slow is a browser that takes nothing after the first events.

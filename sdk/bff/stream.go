@@ -76,14 +76,19 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, who session, s 
 	// them.
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(end.Add(writeLimit))
-	// Someone else has to shorten the time of a write that waits for the browser.
+	// Someone else has to shorten the time of a write that waits for the browser, and
+	// to let the login have another stream meanwhile.
 	var cutting sync.WaitGroup
 	cutting.Go(func() {
+		old := time.NewTimer(time.Until(end))
+		defer old.Stop()
 		select {
 		case <-s.over:
 			_ = rc.SetWriteDeadline(earlier(time.Now(), end).Add(writeLimit))
+		case <-old.C:
 		case <-ctx.Done():
 		}
+		h.forget(s)
 	})
 	defer func() {
 		stop()

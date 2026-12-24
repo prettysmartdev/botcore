@@ -395,7 +395,7 @@ func TestBrowserThatTakesNothingAfterLogout(t *testing.T) {
 		}}
 		l := &logins{}
 		l.grant("acme", core.Read)
-		h := newHandler(t, b, func(c *bff.Config) { c.Login, c.LoginWithKey = nil, l.login })
+		h := newHandler(t, b, func(c *bff.Config) { c.Login, c.LoginWithKey, c.MaxStreamsPerLogin = nil, l.login, 1 })
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -404,10 +404,18 @@ func TestBrowserThatTakesNothingAfterLogout(t *testing.T) {
 		time.Sleep(time.Minute)
 		start := time.Now()
 		h.CloseStreams("ann")
+		// The login has room for another stream at once.
+		synctest.Wait()
+		again := openStream(h, "/events")
+		synctest.Wait()
+		if !again.goesOn() {
+			t.Errorf("another stream got %d %q", again.w.Code, again.said())
+		}
 		<-done
 		if took := time.Since(start); took != 15*time.Second {
 			t.Errorf("the connection was kept for %v", took)
 		}
+		h.CloseStreams("ann")
 		time.Sleep(5 * time.Minute)
 	})
 }

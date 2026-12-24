@@ -457,6 +457,37 @@ test("over HTTP", async () => {
   await until("the subscription to end", () => ended === 1);
 });
 
+// Nobody reads the answer, but the app may count and log the status, and an error in the log would
+// be a false alarm.
+test("a browser that left", async (t) => {
+  const givenUp = { code: "unavailable", message: "the request was given up" };
+  for (const [name, inLogin, method, path, status, error] of [
+    ["during the login", true, "GET", "/threads/t/events", 503, givenUp],
+    ["during a stream's login", true, "GET", "/events", 503, givenUp],
+    ["while botcore is asked", false, "GET", "/threads/t/events", 503, givenUp],
+    ["while its body was on the way", false, "POST", "/threads/t/cancel", 400, { code: "invalid", message: "the body can't be read" }],
+  ] as const) {
+    await t.test(name, async () => {
+      const leave = new AbortController();
+      const logged: unknown[] = [];
+      const log = (...args: unknown[]) => void logged.push(args);
+      const { bff } = await setup(undefined, {
+        logger: { debug: log, info: log, warn: log, error: log },
+        login: () => {
+          leave.abort();
+          if (inLogin) throw new BotcoreError("unavailable", "the database was not asked");
+          return grant;
+        },
+      });
+      const body = new ReadableStream({ pull(controller) { controller.error(new Error("aborted")); } });
+      const post = { headers: { "Content-Type": "application/json" }, body, duplex: "half" as const };
+      const response = await bff.handle(new Request(`http://app/bc${path}`, { method, signal: leave.signal, ...(method === "POST" && post) }));
+      assert.deepEqual(await answered(response, status), { error });
+      assert.deepEqual(logged, []);
+    });
+  }
+});
+
 /** Lets everything run that waits for no timer, until something is so. */
 const turns = async (what: string, ok: () => boolean) => {
   for (let i = 0; !ok(); i++) {
