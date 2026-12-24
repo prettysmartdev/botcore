@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
 const (
@@ -20,6 +21,8 @@ const (
 	ProtocolVersion = "2"
 	// VersionHeader carries ProtocolVersion on every request.
 	VersionHeader = "Botcore-Protocol-Version"
+	// GrantHeader carries the grant of a call, if it has one.
+	GrantHeader = "Botcore-Grant"
 
 	// clientRetryFor bounds how long an app's call is repeated. Calls under a
 	// lease are bounded by the lease's length instead.
@@ -44,28 +47,43 @@ type Options struct {
 	// HTTPClient is optional. It must not have a Timeout if Work is used,
 	// because that would also end the stream.
 	HTTPClient *http.Client
+	// Grant is optional. It goes with every call.
+	Grant *core.Grant
 }
 
 // Conn makes calls to one botcore. It is safe for concurrent use.
 type Conn struct {
+	o       Options // with HTTPClient set, and no Handler
 	runtime botcorev1connect.RuntimeServiceClient
 	client  botcorev1connect.ClientServiceClient
 }
 
 // New returns a Conn. It doesn't connect until the first call.
 func New(o Options) *Conn {
-	hc := o.HTTPClient
 	switch {
 	case o.Handler != nil:
-		hc, o.URL = inMemory(o.Handler), "http://botcore"
-	case hc == nil:
-		hc = defaultHTTPClient()
+		o.HTTPClient, o.URL, o.Handler = inMemory(o.Handler), "http://botcore", nil
+	case o.HTTPClient == nil:
+		o.HTTPClient = defaultHTTPClient()
 	}
-	auth := connect.WithInterceptors(headers{token: o.Token})
+	h := headers{token: o.Token}
+	if o.Grant != nil {
+		h.grant = o.Grant.String() // never empty
+	}
+	auth := connect.WithInterceptors(h)
 	return &Conn{
-		runtime: botcorev1connect.NewRuntimeServiceClient(hc, o.URL, auth),
-		client:  botcorev1connect.NewClientServiceClient(hc, o.URL, auth),
+		o:       o,
+		runtime: botcorev1connect.NewRuntimeServiceClient(o.HTTPClient, o.URL, auth),
+		client:  botcorev1connect.NewClientServiceClient(o.HTTPClient, o.URL, auth),
 	}
+}
+
+// WithGrant returns a Conn whose calls carry the grant. It shares c's
+// connections.
+func (c *Conn) WithGrant(g core.Grant) *Conn {
+	o := c.o
+	o.Grant = &g
+	return New(o)
 }
 
 func defaultHTTPClient() *http.Client {
@@ -79,12 +97,16 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{Transport: t}
 }
 
-// headers puts the token and the protocol version on every request.
-type headers struct{ token string }
+// headers puts the token, the protocol version and the grant, if there is one,
+// on every request.
+type headers struct{ token, grant string }
 
 func (h headers) set(to http.Header) {
 	to.Set("Authorization", "Bearer "+h.token)
 	to.Set(VersionHeader, ProtocolVersion)
+	if h.grant != "" {
+		to.Set(GrantHeader, h.grant)
+	}
 }
 
 func (h headers) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {

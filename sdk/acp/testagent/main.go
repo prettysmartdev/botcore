@@ -157,7 +157,7 @@ func (a *agent) open(id acp.SessionId, cwd string) ([][]string, error) {
 		return nil, a.save(id, [][]string{})
 	}
 	if err != nil {
-		return nil, acp.NewInvalidParams("no such session")
+		return nil, acp.NewInvalidParams(map[string]string{"no such session": string(id)})
 	}
 	return prompts, nil
 }
@@ -317,7 +317,7 @@ func (a *agent) do(ctx context.Context, id acp.SessionId, prompts [][]string, n 
 				}
 			}
 		}
-		say(fmt.Sprintf("session %s, prompts %d, seeded %t, facts [%s]", id, len(prompts), seeded, strings.Join(facts, "; ")))
+		say(fmt.Sprintf("prompts %d, seeded %t, facts [%s]", len(prompts), seeded, strings.Join(facts, "; ")))
 	case "sleep":
 		ms, _ := strconv.Atoi(rest)
 		sleep(ctx, ms)

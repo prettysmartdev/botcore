@@ -32,7 +32,7 @@ func messagesOut(in []model.Message) []*botcorev1.Message {
 }
 
 func (s *clientServer) CreateThread(ctx context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func (s *clientServer) CreateThread(ctx context.Context, req *connect.Request[bo
 }
 
 func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev1.DeleteRequest]) (*connect.Response[botcorev1.DeleteResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +115,14 @@ func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botc
 	}
 	out := &botcorev1.ListEventsResponse{LastSeq: last}
 	for _, e := range evs {
-		out.Events = append(out.Events, &botcorev1.Event{
-			ThreadId: e.ThreadID, Seq: e.Seq, TurnId: e.TurnID, StepKey: e.StepKey,
-			Type: e.Type, Id: e.ID, Data: e.Data, Time: timestamppb.New(e.Time),
-		})
+		out.Events = append(out.Events, eventOut(e))
 	}
 	return connect.NewResponse(out), nil
+}
+
+func eventOut(e model.Event) *botcorev1.Event {
+	return &botcorev1.Event{ThreadId: e.ThreadID, Seq: e.Seq, TurnId: e.TurnID, StepKey: e.StepKey,
+		Type: e.Type, Id: e.ID, Data: e.Data, Time: timestamppb.New(e.Time)}
 }
 
 func botOut(b model.Bot) *botcorev1.Bot {
@@ -128,7 +130,7 @@ func botOut(b model.Bot) *botcorev1.Bot {
 }
 
 func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +142,7 @@ func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) GetBot(ctx context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
-	id, err := identify(s.access, req.Header())
+	id, err := identify(ctx, s.access, req.Header())
 	if err != nil {
 		return nil, err
 	}

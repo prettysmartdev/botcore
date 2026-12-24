@@ -740,7 +740,7 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	if again := second.deletion(); again.ID != d.ID || again.Thread != thread {
 		t.Fatalf("got %+v; want deletion %d again", again, d.ID)
 	}
-	r.ok(r.st.DeletionDone(r.ctx, d.ID))
+	r.ok(r.st.DeletionDone(r.ctx, d.ID, nil))
 	time.Sleep(150 * time.Millisecond)
 	for len(second.work) > 0 { // sent before it was confirmed
 		<-second.work

@@ -4,26 +4,42 @@
 
 Transport:
 - TLS for every connection to botcore, ended at botcore or at a proxy in front of it. Embedded mode is in memory and opens no port.
-- An embedded botcore trusts a call that arrives over an in-memory connection (`net.Pipe`), because it comes from the program that holds the database. It asks the connection and not a header or the caller's address. A program that puts the same handler on a port gets the rules of `botcore serve`: every call from there needs a token, and all are refused if none is set. Such a program must not carry requests from outside to the handler over an in-memory connection.
+- An embedded botcore trusts a call that arrives over an in-memory connection (`net.Pipe`), because it comes from the program that holds the database. It asks the connection and not a header or the caller's address. A program that puts the same handler on a port gets the rules of `botcore serve`: every call from there needs a token, from the database or `BOTCORE_TOKEN`. Such a program must not carry requests from outside to the handler over an in-memory connection.
 - Runners dial out, so they need no inbound port.
 
 Authentication:
-- Runners and services use service tokens. botcore stores only a hash of each.
-- A runner token names the runtimes and tenants it may serve, because a runner sees whole conversations.
+- Every call over a network carries a token: `Authorization: Bearer <token>`. The database holds tokens of three kinds, and only the SHA-256 of each:
+  - A service token has a grant, the most that its calls may do.
+  - A runner token names the runtimes and tenants it may serve, because a runner sees whole conversations. It gets the turns, wakes, cancels and deletion notices of those threads and of no other, also when another runner died. Besides running them, it may only read their events.
+  - An admin token may do everything, in every tenant, including reading refs and putting bots.
+- A token is `bct_<id>_<secret>`. The id finds the row and is no secret: it is what `botcore token list` shows and `revoke` takes. The secret has 130 random bits, so a plain hash is enough. The hashes are compared in constant time.
+- `BOTCORE_TOKEN` in the server's environment is one more admin token, for local use and the first start. It is in no list, and goes away only with the variable. With none set and none in the database, every call over a network is refused.
+- An instance reads a token again after 5 seconds, and with one query those of all streams that are open. So a revoked token is refused everywhere within that time, and the streams that it opened, of runners and of subscribers, end with `denied`. The threads that the runner held go to others once their leases have run out. While the database is away, a stream goes on, and other calls fail as unavailable.
+- A runner chooses its own id. botcore keeps the token's id with it as the owner of a lease, so a lease is of no use with another token, and a runner can't push out one of another token by taking its id.
 - Browsers never talk to botcore. They talk to the app's BFF, which uses the app's own login.
 - Only the SDK's `/browser` package may be bundled for a browser. The other packages hold a service token, so their browser build throws on import.
 
 RBAC:
-- The app builds a grant from its own login: a scope to stay within, and the verbs `read`, `write` and `decide`. botcore checks each call against it.
-- A grant can be narrowed, never widened.
+- The app builds a grant from its own login: a scope to stay within, and the verbs `read`, `write` and `decide`. botcore checks each client call against it, with the thread's own scope.
+- The app sends the grant with the call, as [`apis.md`](apis.md) says. It must lie within the token's grant: one that is wider is refused, not trimmed. Without one, the token's grant applies. A grant can be narrowed, never widened.
+- No verb includes another. Creating, submitting, cancelling and deleting need `write`, reading needs `read`, and answering a question needs `decide`.
+- A call without the verb is `denied`, before anything is looked up. A thread outside of the scope is `not found`, with the same words as one that isn't there, so nobody can find out which ids other tenants have. Creating a thread outside of the scope is `denied`, because the caller named the scope itself.
+- Scopes are compared tier by tier: `acme/eng` doesn't contain `acme/engineering`, and `%` or `_` in a tier means itself.
+- In-memory calls to an embedded botcore, bridges and `server/submit` need no token and have no limits, unless they are given a grant. Then the same check applies.
+- Bots belong to no tenant. Only an administrator puts them. Anyone with `read` gets them, without the refs.
 - `decide` is separate from `write`, so approvals can go to different people than input.
-- Asking for a scope doesn't entitle anyone to it. A selector outside the grant is refused with an error, because a trimmed stream would look like nothing happened.
+- Asking for a scope doesn't entitle anyone to it. A subscription is checked before it starts, and covers only what the grant does:
+  - `Under` outside of the grant's scope is `denied`, and so is one that is wider, because a trimmed stream would look like nothing happened. One below it is fine.
+  - `Thread` and `Tree` outside of it are `not found`, like any other thread. A tree never leaves its root's scope, so the root decides.
+  - Every part of an `AnyOf` is checked, and one that isn't allowed refuses the whole selector.
+  - Runner tokens can't subscribe.
+  - A cursor names no thread outside of the grant, and is checked for nothing: it is a place in the log and gives no access.
 - Labels filter. They never grant access.
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
-- NATS permissions per tenant are a second barrier where more than botcore can reach the bus.
+- The bus is in botcore's process or in its database, so nothing besides botcore can reach it.
 
 ## Data
 
 - Only botcore holds database credentials. Agent code and its sandbox don't need them.
-- Refs go to the runners that can run the thread and to administrators, not to subscribers. They must not contain secrets.
+- Refs go to the runners that can run the thread and to administrators, not to subscribers. They must not contain secrets. botcore puts none into an event, and a runtime must not either.
 - The epoch check protects the database, not a sandbox. A runtime that controls a sandbox passes it the epoch, so the sandbox can refuse a stale runner.

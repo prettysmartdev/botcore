@@ -64,19 +64,6 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 	return tenant, err
 }
 
-// Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
-	var out store.Submitted
-	err := s.inTx(ctx, func(t *txn) (err error) {
-		out, err = submit(ctx, t, thread, in)
-		return err
-	})
-	if err != nil {
-		return store.Submitted{}, err
-	}
-	return out, nil
-}
-
 // SubmitIn implements store.Store.
 func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
 	outer, ok := tx.Driver().(pgx.Tx)
@@ -87,7 +74,11 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	// A savepoint, so that a failure leaves the caller's transaction usable.
 	err := pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) (err error) {
 		t := &txn{Tx: sp}
-		if out, err = submit(ctx, t, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
+		place, err := locate(ctx, t, thread, "")
+		if err != nil {
+			return err
+		}
+		if out, err = submit(ctx, t, place, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
 			return err
 		}
 		return s.sendWakes(ctx, t)
@@ -103,7 +94,51 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	return out, nil
 }
 
-func submit(ctx context.Context, t *txn, thread string, in store.Submission) (out store.Submitted, err error) {
+// lockTenant makes submits for the tenant wait for each other until their
+// transactions end, so that each counts the turns of those before it. It changes
+// a row, which an advisory lock wouldn't: under an isolation level above read
+// committed, a transaction doesn't see what was submitted since it began, and
+// then the database refuses the change.
+func lockTenant(ctx context.Context, t *txn, tenant string) error {
+	_, err := t.Exec(ctx, `INSERT INTO tenant_submits (tenant) VALUES ($1)
+		ON CONFLICT (tenant) DO UPDATE SET n = tenant_submits.n + 1`, tenant)
+	return err
+}
+
+// checkTenant refuses one more turn for a tenant that has as many open ones as
+// it may. The caller has the tenant locked, so it sees the turns of every submit
+// that was let in, whatever its isolation level. Those who end turns, and
+// botcore where it stores turns itself, don't lock it. So the count can be too
+// high by turns that have just ended, and too low by turns that botcore has just
+// stored, such as those of children.
+func checkTenant(ctx context.Context, t *txn, tenant string, most int) error {
+	if most <= 0 {
+		return nil
+	}
+	var full bool
+	if err := t.QueryRow(ctx, `SELECT count(*) >= $2 FROM
+		(SELECT FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2) open`, tenant, most).Scan(&full); err != nil {
+		return err
+	}
+	if full {
+		return fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d", model.ErrBusy, most)
+	}
+	return nil
+}
+
+func submit(ctx context.Context, t *txn, place store.Place, thread string, in store.Submission) (out store.Submitted, err error) {
+	if in.Within != nil && !in.Within.Contains(place.Scope) {
+		return out, notFound("thread", thread)
+	}
+	tenant := place.Scope.Tenant()
+	if in.MaxTenant > 0 {
+		// Before the thread. Only submits lock tenants, so nobody who has a
+		// thread waits for one, except a caller's transaction that submits for
+		// several tenants.
+		if err := lockTenant(ctx, t, tenant); err != nil {
+			return out, err
+		}
+	}
 	if _, err := lockThread(ctx, t, thread); err != nil {
 		return out, err
 	}
@@ -144,6 +179,9 @@ func submit(ctx context.Context, t *txn, thread string, in store.Submission) (ou
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
+	}
+	if err := checkTenant(ctx, t, tenant, in.MaxTenant); err != nil {
+		return out, err
 	}
 	out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
 	out.Created = true
@@ -341,6 +379,15 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 // threads locked. The parent is locked last, which is the common order:
 // deepest first.
 func remove(ctx context.Context, t *txn, top string, ids []string) error {
+	if err := removeRows(ctx, t, top, ids); err != nil {
+		return err
+	}
+	// Last, because deletes wait for each other from here to the commit.
+	_, err := t.Exec(ctx, `UPDATE feed SET deletes = deletes + 1`)
+	return err
+}
+
+func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 	parent, err := parentOf(ctx, t, top)
 	if err != nil {
 		return err
@@ -350,8 +397,8 @@ func remove(ctx context.Context, t *txn, top string, ids []string) error {
 		top).Scan(&unfinished); err != nil {
 		return err
 	}
-	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, scope, refs, sent_until)
-		SELECT t.id, t.runtime, t.scope,
+	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, sent_until)
+		SELECT t.id, t.runtime, t.tenant, t.scope,
 			coalesce((SELECT jsonb_object_agg(d.key, jsonb_build_object('value', d.value, 'seq', 0))
 				FROM bots b, jsonb_each_text(b.refs) d WHERE b.name = t.bot_name AND b.version = t.bot_version), '{}')
 			|| coalesce((SELECT jsonb_object_agg(r.key, jsonb_build_object('value', r.value, 'seq', r.seq))
@@ -471,17 +518,42 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 	return events, last, nil
 }
 
+// Locate implements store.Store.
+func (s *Store) Locate(ctx context.Context, thread, turn string) (store.Place, error) {
+	p, err := locate(ctx, s.pool, thread, turn)
+	return p, dbErr(ctx, err)
+}
+
+func locate(ctx context.Context, q querier, thread, turn string) (store.Place, error) {
+	what, id, query := "thread", thread, `SELECT scope, runtime FROM threads WHERE id = $1`
+	if thread == "" && turn != "" {
+		what, id, query = "turn", turn, `SELECT scope, runtime FROM threads
+			WHERE id = (SELECT thread_id FROM turns WHERE id = $1)`
+	}
+	if !isID(id) {
+		return store.Place{}, notFound(what, id)
+	}
+	var scope string
+	var p store.Place
+	err := q.QueryRow(ctx, query, id).Scan(&scope, &p.Runtime)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Place{}, notFound(what, id)
+	}
+	p.Scope = model.ParseScope(scope)
+	return p, err
+}
+
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
 			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
 			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
 		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
+		Scan(&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

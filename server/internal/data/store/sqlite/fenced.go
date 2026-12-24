@@ -195,8 +195,8 @@ func (f *fenced) Step(ctx context.Context, turn, stepKey string) (*model.Step, e
 		return nil, err
 	}
 	s := model.Step{TurnID: turn, Key: stepKey}
-	err := f.get(ctx, []any{&s.Kind, &s.Effect, &s.State, &s.Attempts, &s.Epoch, fromJSON{&s.Value}, &s.Error},
-		`SELECT kind, effect, state, attempts, epoch, value, error
+	err := f.get(ctx, []any{&s.Kind, &s.Effect, &s.State, &s.Attempts, &s.Epoch, &s.TextEnd, fromJSON{&s.Value}, &s.Error},
+		`SELECT kind, effect, state, attempts, epoch, text_end, value, error
 		FROM steps WHERE turn_id = $1 AND key = $2`, turn, stepKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -212,12 +212,12 @@ func (f *fenced) PutStep(ctx context.Context, s model.Step) error {
 	if err := f.check(ctx, s.TurnID); err != nil {
 		return err
 	}
-	_, err := f.exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, value, error, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, :now)
+	_, err := f.exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, text_end, value, error, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, :now)
 		ON CONFLICT (turn_id, key) DO UPDATE SET kind = excluded.kind, effect = excluded.effect,
 			state = excluded.state, attempts = excluded.attempts, epoch = excluded.epoch,
-			value = excluded.value, error = excluded.error`,
-		s.TurnID, key(s.Key), string(s.Kind), int(s.Effect), string(s.State), s.Attempts, s.Epoch, raw(s.Value), s.Error)
+			text_end = excluded.text_end, value = excluded.value, error = excluded.error`,
+		s.TurnID, key(s.Key), string(s.Kind), int(s.Effect), string(s.State), s.Attempts, s.Epoch, s.TextEnd, raw(s.Value), s.Error)
 	return err
 }
 
@@ -248,9 +248,9 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 		return 0, err
 	}
 	for i, e := range events {
-		if _, err := f.exec(ctx, `INSERT INTO events (thread_id, seq, turn_id, step_key, type, id, data, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, :now)`, f.thread.ID, last-int64(len(events)-1-i),
-			optional{key(turn)}, stepKey, e.Type, e.ID, raw(e.Data)); err != nil {
+		if _, err := f.exec(ctx, `INSERT INTO events (thread_id, seq, tenant, turn_id, step_key, type, id, data, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now)`, f.thread.ID, last-int64(len(events)-1-i),
+			f.thread.Scope.Tenant(), optional{key(turn)}, stepKey, e.Type, e.ID, raw(e.Data)); err != nil {
 			return 0, err
 		}
 	}

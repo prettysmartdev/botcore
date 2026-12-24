@@ -1,0 +1,171 @@
+package wire
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"time"
+
+	"connectrpc.com/connect"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+const (
+	minReconnect = time.Second
+	maxReconnect = 5 * time.Second
+)
+
+// Selector says which threads a subscription covers. One field is set.
+type Selector struct {
+	Thread, Tree core.ThreadID
+	Under        core.Scope
+	AnyOf        []Selector
+}
+
+func (s Selector) proto() *botcorev1.Selector {
+	switch {
+	case s.Thread != "":
+		return &botcorev1.Selector{Rule: &botcorev1.Selector_ThreadId{ThreadId: string(s.Thread)}}
+	case s.Tree != "":
+		return &botcorev1.Selector{Rule: &botcorev1.Selector_TreeId{TreeId: string(s.Tree)}}
+	case s.AnyOf != nil:
+		any := &botcorev1.AnyOf{}
+		for _, p := range s.AnyOf {
+			any.Selectors = append(any.Selectors, p.proto())
+		}
+		return &botcorev1.Selector{Rule: &botcorev1.Selector_AnyOf{AnyOf: any}}
+	case len(s.Under) > 0:
+		return &botcorev1.Selector{Rule: &botcorev1.Selector_Under{Under: &botcorev1.ScopePath{Tiers: s.Under}}}
+	}
+	return &botcorev1.Selector{} // which botcore refuses
+}
+
+// Subscribe says what to follow, and from where: after Cursor, or without one
+// from the first event or from now on.
+type Subscribe struct {
+	Selector  Selector
+	Cursor    string
+	Beginning bool
+}
+
+// EarlyText is a piece of a step's text that isn't stored yet.
+type EarlyText struct {
+	Thread  core.ThreadID
+	Turn    core.TurnID
+	StepKey string
+	Attempt int
+	Offset  int64
+	Text    string
+}
+
+// Update is one message of a subscription. Without an event or text, and with
+// Reload false, it only moves the cursor.
+type Update struct {
+	Cursor string
+	Event  *core.Event
+	Text   *EarlyText
+	Reload bool
+	Live   bool
+}
+
+// ReaderDelay returns how long a reader waits before it connects again, after
+// failed attempt number try, counted from 0. It is anywhere between nothing and a
+// limit that doubles from minReconnect up to maxReconnect: when an instance
+// stops, all its readers come at once, and have to be spread out from their first
+// attempt on. random gives numbers from 0 up to 1. The SDK for TypeScript and
+// /browser have the same numbers.
+func ReaderDelay(try int, random func() float64) time.Duration {
+	limit := maxReconnect
+	if try < 16 {
+		limit = min(minReconnect<<try, maxReconnect)
+	}
+	return time.Duration(random() * float64(limit))
+}
+
+// Subscribe hands updates to fn until it returns false, which is no error, or
+// ctx ends. When the connection breaks, it goes on from the last cursor, for as
+// long as it takes. Only if the very first connection can't be made, it gives up
+// after a few seconds. fn can take its time.
+func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool) error {
+	begun, first := time.Now(), true
+	for try := 0; ; try++ {
+		more := true
+		err := c.subscribe(ctx, s, func(u Update) bool {
+			first, try = false, -1
+			if u.Cursor != "" {
+				s.Cursor, s.Beginning = u.Cursor, false
+			}
+			more = fn(u)
+			return more
+		})
+		switch {
+		case !more:
+			return nil
+		case ctx.Err() != nil:
+			return context.Cause(ctx)
+		case !IsTransport(err), first && time.Since(begun) > clientRetryFor:
+			return err
+		}
+		if err := Sleep(ctx, ReaderDelay(max(try, 0), rand.Float64)); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *Conn) subscribe(ctx context.Context, sub Subscribe, fn func(Update) bool) error {
+	req := &botcorev1.SubscribeRequest{Selector: sub.Selector.proto(), Cursor: sub.Cursor, Start: botcorev1.SubscribeStart_SUBSCRIBE_START_NOW}
+	if sub.Beginning {
+		req.Start = botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING
+	}
+	stream, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	// botcore sends a checkpoint when there is nothing else, so silence means
+	// that the connection is dead.
+	silence := time.AfterFunc(silenceLimit, func() {
+		stop(&TransportError{Err: errors.New("the subscription went silent")})
+	})
+	defer silence.Stop()
+	s, err := c.client.Subscribe(stream, connect.NewRequest(req))
+	if err != nil {
+		return fromConnect(stream, err)
+	}
+	defer func() {
+		stop(nil)
+		_ = s.Close()
+	}()
+	for s.Receive() {
+		silence.Stop() // the time that fn takes doesn't count
+		u, ok := fromUpdate(s.Msg())
+		if ok && !fn(u) {
+			return nil
+		}
+		silence.Reset(silenceLimit)
+	}
+	if err := s.Err(); err != nil {
+		return fromConnect(stream, err)
+	}
+	return &TransportError{Err: io.EOF}
+}
+
+// fromUpdate reads a message. One of a kind that a newer botcore added still
+// moves the cursor.
+func fromUpdate(m *botcorev1.SubscribeResponse) (Update, bool) {
+	u := Update{Cursor: m.GetCursor()}
+	switch k := m.GetMessage().(type) {
+	case *botcorev1.SubscribeResponse_Event:
+		e := fromEvent(k.Event)
+		u.Event = &e
+	case *botcorev1.SubscribeResponse_EarlyText:
+		t := k.EarlyText
+		u.Text = &EarlyText{Thread: core.ThreadID(t.GetThreadId()), Turn: core.TurnID(t.GetTurnId()), StepKey: t.GetStepKey(),
+			Attempt: int(t.GetAttempt()), Offset: t.GetOffset(), Text: t.GetText()}
+	case *botcorev1.SubscribeResponse_Checkpoint:
+		u.Live = k.Checkpoint.GetLive()
+	case *botcorev1.SubscribeResponse_Reload:
+		u.Reload = true
+	}
+	return u, u.Cursor != "" || u.Text != nil
+}

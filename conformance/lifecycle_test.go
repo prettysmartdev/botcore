@@ -53,7 +53,7 @@ func TestConformancePauseAndRestore(t *testing.T) {
 	d := deploy(t, settings{})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}, idle: 700 * time.Millisecond})
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}, idle: 3 * time.Second})
 		th := w.thread("root", "script")
 		th.end(th.run(box("b-1")), "done")
 		th.end(th.run(work("warm")), "done")
@@ -81,7 +81,7 @@ func TestConformancePauseAndRestore(t *testing.T) {
 // A runner that dies with an idle instance leaves the refs of its last commit.
 func TestConformanceCrashWhileIdle(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
@@ -204,7 +204,7 @@ func TestConformanceBots(t *testing.T) {
 // that or not, and closes its instance without a pause that would store refs.
 func TestConformanceStaleRunner(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	d := deploy(t, settings{lease: shortLease})
 	for _, tc := range []struct {
 		name string
 		how  isolation
@@ -241,7 +241,7 @@ func TestConformanceStaleRunner(t *testing.T) {
 // An idle instance whose thread went elsewhere can't store the refs of its pause.
 func TestConformanceStalePause(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 1500 * time.Millisecond})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
@@ -265,7 +265,7 @@ func TestConformanceStalePause(t *testing.T) {
 // cleaned up. The runner that has the thread lets go of it first.
 func TestConformanceDeleted(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: time.Second, env: []string{"BOTCORE_DELETION_REDELIVERY=1s"}})
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=1s"}})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})

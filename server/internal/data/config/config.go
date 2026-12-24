@@ -15,15 +15,18 @@ import (
 
 // Config is the resolved configuration of one botcore instance.
 type Config struct {
-	DatabaseURL   string
-	Listen        string
+	DatabaseURL string
+	Listen      string
+	// Token is an admin token besides those in the database. Empty means none.
 	Token         string
 	LeaseTTL      time.Duration
 	SweepInterval time.Duration
 	Workers       int
 	MaxAttempts   int
 	MaxQueued     int
-	Tree          model.TreeLimits
+	// MaxTenantTurns is how many unfinished turns one tenant may have.
+	MaxTenantTurns int
+	Tree           model.TreeLimits
 	// AskHoldLimit is how long a question may hold a runtime that can't
 	// park.
 	AskHoldLimit time.Duration
@@ -31,11 +34,20 @@ type Config struct {
 	DeletionRedelivery time.Duration
 	// OutboxRedelivery is how long an instance has the jobs it took to send.
 	OutboxRedelivery time.Duration
+	// Bus names the bus between instances. Empty is the best one that the
+	// database has.
+	Bus string
+	// PollInterval is how often to look for events for live readers without
+	// being told.
+	PollInterval time.Duration
 }
 
-// DefaultMaxQueued is the default of MaxQueued. A program that submits in its
-// own transaction uses it without the other settings.
-const DefaultMaxQueued = 100
+// The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
+// own transaction uses them without the other settings.
+const (
+	DefaultMaxQueued      = 100
+	DefaultMaxTenantTurns = 10000
+)
 
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
@@ -58,7 +70,7 @@ func Settings() []Setting {
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
 		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true,
-			Help: "the service token every call must carry",
+			Help: "an admin token besides those of \"botcore token\"",
 			set:  func(c *Config, v string) error { c.Token = v; return nil }},
 		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",
 			Help: "how long a runner's lease lasts without a heartbeat",
@@ -75,6 +87,9 @@ func Settings() []Setting {
 		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: strconv.Itoa(DefaultMaxQueued),
 			Help: "how many unfinished turns one thread may hold",
 			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
+		{Name: "max-tenant-turns", Env: "BOTCORE_MAX_TENANT_TURNS", Default: strconv.Itoa(DefaultMaxTenantTurns),
+			Help: "how many unfinished turns one tenant may have before a submit is refused",
+			set:  positive(func(c *Config) *int { return &c.MaxTenantTurns })},
 		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),
 			Help: "levels in a tree of threads, the root included",
 			set:  positive(func(c *Config) *int { return &c.Tree.Depth })},
@@ -93,6 +108,18 @@ func Settings() []Setting {
 		{Name: "outbox-redelivery", Env: "BOTCORE_OUTBOX_REDELIVERY", Default: "1m",
 			Help: "how long an instance keeps a job for a bridge before another may send it; a send may take a quarter",
 			set:  duration(func(c *Config) *time.Duration { return &c.OutboxRedelivery }, time.Second)},
+		{Name: "bus", Env: "BOTCORE_BUS",
+			Help: "how instances tell each other of news: postgres, memory (only within this one) or poll (not at all); by default postgres on Postgres and memory on SQLite",
+			set: func(c *Config, v string) error {
+				if v != "postgres" && v != "memory" && v != "poll" {
+					return fmt.Errorf("must be postgres, memory or poll")
+				}
+				c.Bus = v
+				return nil
+			}},
+		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
+			Help: "how often to look for events for live readers without being told",
+			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
 	}
 }
 

@@ -264,8 +264,8 @@ test("history and refusals", async () => {
   });
   const th = await start(rt);
   for (let i = 0; i < 60; i++) wantDone(await th.wait(th.submit("go")));
-  // Two events for each turn before, and the start of the last.
-  assert.equal((await th.wait(th.submit("go"))).result, 121);
+  // The start, the second run of the step and the end of each turn before, and two of the last.
+  assert.equal((await th.wait(th.submit("go"))).result, 182);
 });
 
 test("a runner that can't start fails the test", async () => {

@@ -26,9 +26,16 @@ func submitted(s store.Submitted) Submitted {
 	return Submitted{Turn: s.Turn.ID, Created: s.Created, Steered: s.Steered}
 }
 
-// submission checks what a submit was given, but for its key. Every way to
-// submit goes through it.
-func submission(thread string, input []model.Message, key string, mode model.SubmitMode, maxQueued int) (store.Submission, *Error) {
+// limits are those that a submit is checked against.
+type limits struct{ queued, tenant int }
+
+// submission checks who submits and what, but for the key. Every way to submit
+// goes through it. The store checks the thread's scope, because a program
+// without an instance has only its transaction to read it with.
+func submission(id Identity, thread string, input []model.Message, key string, mode model.SubmitMode, most limits) (store.Submission, *Error) {
+	if e := id.can(model.VerbWrite); e != nil {
+		return store.Submission{}, e
+	}
 	if thread == "" {
 		return store.Submission{}, invalid("submit needs a thread")
 	}
@@ -38,7 +45,11 @@ func submission(thread string, input []model.Message, key string, mode model.Sub
 	if mode != model.SubmitQueue && mode != model.SubmitSteer {
 		return store.Submission{}, invalid("submit mode %q is not one botcore knows", mode)
 	}
-	return store.Submission{Input: input, Key: key, Steer: mode == model.SubmitSteer, MaxQueued: maxQueued}, nil
+	s := store.Submission{Input: input, Key: key, Steer: mode == model.SubmitSteer, MaxQueued: most.queued, MaxTenant: most.tenant}
+	if id.kind == model.TokenService {
+		s.Within = id.grant.Scope
+	}
+	return s, nil
 }
 
 // callersKey refuses the keys that botcore gives turns itself. With one, a
@@ -64,18 +75,18 @@ func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input
 // SubmitIn is Submit in a transaction on the store's database that the
 // caller began. With tx nil, it is Submit.
 func (c *Commands) SubmitIn(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
-	if e := c.check(id); e != nil {
+	if e := id.can(model.VerbWrite); e != nil {
 		return Submitted{}, e
 	}
 	if e := callersKey(key); e != nil {
 		return Submitted{}, e
 	}
-	return c.submit(ctx, tx, thread, input, key, mode)
+	return c.submit(ctx, id, tx, thread, input, key, mode)
 }
 
-// submit is SubmitIn for a caller that was checked, with any key.
-func (c *Commands) submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
-	in, e := submission(thread, input, key, mode, c.o.MaxQueued)
+// submit is SubmitIn with any key.
+func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
+	in, e := submission(id, thread, input, key, mode, limits{c.o.MaxQueued, c.o.MaxTenant})
 	if e != nil {
 		return Submitted{}, e
 	}
@@ -92,15 +103,16 @@ func (c *Commands) submit(ctx context.Context, tx driver.Tx, thread string, inpu
 	return submitted(s), nil
 }
 
-// Local is the identity of a program that holds the database itself, so a
-// token would prove nothing. A grant will narrow it once there are grants.
-func Local() Identity { return Identity{ok: true} }
-
 // JoinedOptions configure Joined.
 type JoinedOptions struct {
 	// MaxQueued is the limit on a thread's unfinished turns. 0 means the
 	// default of the setting max-queued.
 	MaxQueued int
+	// MaxTenant is the limit on a tenant's unfinished turns. 0 means the
+	// default of the setting max-tenant-turns.
+	MaxTenant int
+	// Grant is what the program may do. Nil means everything.
+	Grant *Grant
 	// Schema is the Postgres schema of botcore's tables, if the
 	// transaction's search_path doesn't have it.
 	Schema string
@@ -111,6 +123,7 @@ type JoinedOptions struct {
 // database and runs no instance.
 type Joined struct {
 	o  JoinedOptions
+	id Identity
 	db database.Joined
 }
 
@@ -122,24 +135,43 @@ func NewJoined(o JoinedOptions) (*Joined, error) {
 	if o.MaxQueued == 0 {
 		o.MaxQueued = config.DefaultMaxQueued
 	}
+	if o.MaxTenant < 0 {
+		return nil, fmt.Errorf("the limit on a tenant's turns must be at least 1")
+	}
+	if o.MaxTenant == 0 {
+		o.MaxTenant = config.DefaultMaxTenantTurns
+	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Joined{o: o, db: database.Joined{Schema: o.Schema}}, nil
+	id, err := localWith(o.Grant)
+	if err != nil {
+		return nil, err
+	}
+	return &Joined{o: o, id: id, db: database.Joined{Schema: o.Schema}}, nil
 }
 
-// Submit does what Commands.SubmitIn does.
-func (j *Joined) Submit(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
-	if !id.ok {
-		return Submitted{}, Denied("the call carries no identity")
+// localWith is Local with a grant, if there is one.
+func localWith(g *Grant) (Identity, error) {
+	if g == nil {
+		return Local(), nil
 	}
+	id, e := Local().Narrow(*g)
+	if e != nil {
+		return Identity{}, e
+	}
+	return id, nil
+}
+
+// Submit does what Commands.SubmitIn does, under the grant in the options.
+func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
 	if tx == nil {
 		return Submitted{}, invalid("submit needs the transaction to join")
 	}
 	if e := callersKey(key); e != nil {
 		return Submitted{}, e
 	}
-	in, e := submission(thread, input, key, mode, j.o.MaxQueued)
+	in, e := submission(j.id, thread, input, key, mode, limits{j.o.MaxQueued, j.o.MaxTenant})
 	if e != nil {
 		return Submitted{}, e
 	}

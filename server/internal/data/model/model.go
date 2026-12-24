@@ -150,8 +150,10 @@ type Step struct {
 	// Epoch is the thread's epoch when the step last began. A step that
 	// begins again under the same epoch is the same runner asking twice.
 	Epoch int64
-	Value json.RawMessage
-	Error string
+	// TextEnd is how many bytes of text this attempt has stored.
+	TextEnd int64
+	Value   json.RawMessage
+	Error   string
 }
 
 // Final reports whether the step has a stored outcome.
@@ -182,9 +184,9 @@ const (
 	EventTurnSteered    = "turn.steered"  // {"key":k,"input":[Message]}
 	EventTurnParked     = "turn.parked"   // {"on":"ask"|"join","key":k}
 	EventTurnEnded      = "turn.ended"    // {"status":s,"result":json,"error":msg}
-	EventStepRetried    = "step.retried"  // {"attempt":n}; earlier text of the step is void
+	EventStepRetried    = "step.retried"  // {"attempt":n}; text of the step from earlier attempts is void
 	EventStepUnknown    = "step.unknown"  // {}
-	EventStepText       = "step.text"     // {"offset":n,"text":s}
+	EventStepText       = "step.text"     // {"attempt":n,"offset":n,"text":s}; the offset is in bytes
 	EventQuestion       = "question"      // {"key":k,"question":json}
 	EventAnswer         = "answer"        // {"key":k,"answer":json}
 	EventChildSpawned   = "child.spawned" // {"key":k,"thread_id":id}

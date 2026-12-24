@@ -287,6 +287,11 @@ func (r *runner) name(method string, header http.Header, body []byte) (point, na
 		r.w.complain("runner %s sent a %s that can't be read: %v", r.id, method, err)
 		return "", ""
 	}
+	if text, ok := m.(*botcorev1.StreamTextRequest); ok && text.GetEarly() {
+		// It is for live readers only and stores nothing. How often it is sent
+		// depends on time.
+		return "", ""
+	}
 	lease := m.(interface{ GetLease() *botcorev1.Lease }).GetLease()
 	who := "child"
 	r.w.mu.Lock()

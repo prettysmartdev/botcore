@@ -1,0 +1,12 @@
+{"cursor": "7.10", "checkpoint": {"live": false}}
+{"cursor": "7.11", "event": {"thread": "th", "seq": 3, "turn": "tu", "step_key": "s <1>", "type": "message", "id": "m\n1", "data": "{\"text\": \"a  b\"}", "time": "2026-12-24T06:53:31.0409999Z"}}
+{"cursor": "7.12", "event": {"thread": "th", "seq": 4, "type": "bare", "time": "2026-12-24T06:53:31Z"}}
+{"cursor": "7.13", "event": {"thread": "th", "seq": 5, "type": "null", "data": "null", "time": "2026-12-24T06:53:31.1Z"}}
+{"cursor": "7.14", "event": {"thread": "th", "seq": 6, "type": "odd.\"type\" \\ & \u2028", "data": " { \"a b\" : [ 1.50 , -0, 1e2 ,\n\t12345678901234567890, \"x \\\" y\\\\\" ] , \"b\":{ } , \"z\":1, \"a\":2, \"z\":3 }", "time": "2026-12-24T06:53:31.123Z"}}
+{"cursor": "7.15", "event": {"thread": "th", "seq": 7, "type": "text", "data": "\"<a> & \u2028\u2029 \\u003C \\/ \\u00e9 \u00e9 \u6f22\u5b57 \ud83c\udf0d \u007f \\n\\ndata: x\"", "time": "2026-12-24T06:53:31.123Z"}}
+{"text": {"thread": "th", "turn": "tu", "step_key": "", "attempt": 1, "offset": 0, "text": "\u00e9\u2028\b\f\t\r\n\u0001\u001f\u007f <b> & \ud83c\udf0d"}}
+{"text": {"thread": "th", "turn": "tu", "step_key": "k", "attempt": 2, "offset": 123456, "text": "\"\\/"}}
+{"cursor": "7.16", "event": {"thread": "th", "seq": 8, "turn": "tu", "step_key": "k", "type": "step.retried", "data": "{\"attempt\":2}", "time": "2026-12-24T06:53:31.040Z"}}
+{"cursor": "7.17", "checkpoint": {"live": true}}
+{"cursor": "8.1", "reload": {}}
+{"end": {"code": "not_found", "message": "there is no thread \"<th>\""}}

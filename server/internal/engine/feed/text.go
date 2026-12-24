@@ -1,0 +1,98 @@
+package feed
+
+import (
+	"maps"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
+)
+
+// text takes a piece of early text. Pieces of one step can only be joined if
+// none is missing between them. After a gap, the text goes on from the new
+// piece, and readers wait until the log has what came before.
+func (f *Feed) text(t *bus.Text) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.active || t.Text == "" {
+		return
+	}
+	if _, ok := f.gone[t.Thread]; ok {
+		return // its runner hasn't heard yet
+	}
+	k := stepKey{t.Thread, t.Turn, t.Step}
+	s := f.texts[k]
+	if s == nil {
+		s = &step{stepKey: k, attempt: t.Attempt, start: t.Offset, scope: t.Scope, root: t.Root}
+		f.texts[k] = s
+	}
+	switch {
+	case t.Attempt < s.attempt:
+		return
+	case t.Attempt > s.attempt:
+		s.attempt, s.start, s.buf = t.Attempt, t.Offset, nil
+	}
+	end := t.Offset + int64(len(t.Text))
+	switch {
+	case end <= s.end():
+		return
+	case t.Offset > s.end():
+		s.start, s.buf = t.Offset, append([]byte(nil), t.Text...)
+	default:
+		s.buf = append(s.buf, t.Text[s.end()-t.Offset:]...)
+	}
+	if len(s.buf) > maxText {
+		// The store must be far behind. Go on after the gap.
+		s.start, s.buf = s.end(), nil
+		return
+	}
+	s.used = time.Now()
+	f.readers.matching(&f.serial, s.thread, s.root, s.scope, func(r *reader) { r.pushText(s) })
+}
+
+// settle lets go of early text that an event has stored or made void.
+func (f *Feed) settle(it *item) {
+	if it.Type == model.EventTurnEnded {
+		for k := range f.texts {
+			if k.thread == it.ThreadID && k.turn == it.TurnID {
+				delete(f.texts, k)
+			}
+		}
+		return
+	}
+	if it.text == nil {
+		return
+	}
+	k := stepKey{it.ThreadID, it.TurnID, it.StepKey}
+	s := f.texts[k]
+	switch {
+	case s == nil:
+		s = &step{stepKey: k, attempt: it.text.attempt, start: it.text.end, scope: it.Scope, root: it.Root}
+		f.texts[k] = s
+	case it.text.attempt < s.attempt:
+		return
+	case it.text.attempt > s.attempt:
+		s.attempt, s.start, s.buf = it.text.attempt, it.text.end, nil
+	case it.text.end >= s.end():
+		s.start, s.buf = it.text.end, nil
+	case it.text.end > s.start:
+		s.buf = append([]byte(nil), s.buf[it.text.end-s.start:]...)
+		s.start = it.text.end
+	}
+	s.used = time.Now()
+}
+
+// sweepTexts lets go of steps that have been quiet for long. Most go when
+// their turn ends.
+func (f *Feed) sweepTexts() {
+	if time.Since(f.swept) < time.Minute {
+		return
+	}
+	f.swept = time.Now()
+	maps.DeleteFunc(f.gone, func(_ string, at time.Time) bool { return time.Since(at) > time.Minute })
+	for k, s := range f.texts {
+		if time.Since(s.used) > time.Minute {
+			delete(f.texts, k)
+		}
+	}
+}

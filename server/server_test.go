@@ -95,8 +95,17 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			s := open(t, map[string]string{"BOTCORE_TOKEN": token})
 			stop := run(t, s)
 			defer stop()
-			if err := create(t.Context(), piped(t, s.Handler()), "http://botcore", "Authorization", "Bearer "); err != nil {
+			hc := piped(t, s.Handler())
+			if err := create(t.Context(), hc, "http://botcore", "Authorization", "Bearer "); err != nil {
 				t.Errorf("in memory: %v", err)
+			}
+			// A grant counts there too.
+			for grant, want := range map[string]connect.Code{"write;acme": 0, "read;acme": connect.CodePermissionDenied,
+				"write;acme/eng": connect.CodePermissionDenied, "acme": connect.CodeInvalidArgument} {
+				err := create(t.Context(), hc, "http://botcore", "Botcore-Grant", grant)
+				if want == 0 && err != nil || want != 0 && connect.CodeOf(err) != want {
+					t.Errorf("in memory with the grant %q: %v; want code %v", grant, err, want)
+				}
 			}
 
 			// Middleware such as this lets a caller choose its RemoteAddr.

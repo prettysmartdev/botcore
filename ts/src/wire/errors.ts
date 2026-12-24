@@ -16,6 +16,15 @@ export class TransportError extends Error {
   }
 }
 
+/**
+ * Reports whether err, or an error that caused it, says that botcore couldn't be reached or that
+ * the connection broke. It isn't known whether botcore handled the call. What botcore itself
+ * refuses is a {@link BotcoreError} instead.
+ */
+export function isUnreachable(err: unknown): boolean {
+  return findCause(err, (e): e is TransportError => e instanceof TransportError) !== undefined;
+}
+
 // A code this SDK doesn't know, from a newer botcore, becomes an internal error
 // and keeps its message.
 const codes = new Map<Wire, ErrorCode>([

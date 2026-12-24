@@ -56,9 +56,7 @@ func (s *Store) GetBot(ctx context.Context, name string, version int) (model.Bot
 }
 
 // readBot reads one version of a bot, or with 0 the newest.
-func readBot(ctx context.Context, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, name string, version int) (model.Bot, error) {
+func readBot(ctx context.Context, q querier, name string, version int) (model.Bot, error) {
 	b := model.Bot{Name: name}
 	err := q.QueryRow(ctx, `SELECT version, runtime, refs FROM bots
 		WHERE name = $1 AND ($2::bigint = 0 OR version = $2::bigint)

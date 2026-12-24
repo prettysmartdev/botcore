@@ -54,6 +54,26 @@ const scripts: Record<string, (turn: Turn) => Promise<unknown>> = {
     return results.map((r) => ({ result: r.result ?? null, error: r.error?.message.replace(r.thread, "ID") ?? null }));
   },
 
+  /** Writes until the test lets it finish. */
+  async talk(turn) {
+    let said = "";
+    await turn.step("reply", "pure", async (step) => {
+      const say = (text: string) => {
+        said += text;
+        step.text(text);
+      };
+      let done = false;
+      const told = tell("talk", step.signal).finally(() => (done = true));
+      for (let i = 0; !done; i++) {
+        say(`${i} é漢🌍 `);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      await told;
+      say("The end.");
+    });
+    return said;
+  },
+
   async echo(turn) {
     return turn.input;
   },

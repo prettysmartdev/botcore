@@ -30,7 +30,7 @@ func (b brittle) Receive(ctx context.Context, queue string, _ driver.OnJob) erro
 // Receive is called again after it failed, until botcore stops.
 func TestBridgeStartsAgain(t *testing.T) {
 	calls := make(brittle)
-	b := &bridges{all: []BridgeOptions{{Bridge: calls, Receive: []string{"in"}}}, retry: time.Millisecond,
+	b := &bridges{all: []BridgeOptions{{Bridge: calls, Receive: []string{"in"}}}, ids: []Identity{Local()}, retry: time.Millisecond,
 		log: slog.New(slog.DiscardHandler)}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -52,7 +52,7 @@ func TestBridgeStartsAgain(t *testing.T) {
 // A job that can't become a turn is refused before it gets to the store.
 func TestBridgeRefusesJobs(t *testing.T) {
 	r := func(id, data string) error {
-		return (&bridges{}).submit(t.Context(), nil, "b", "q", driver.Job{ID: id, Data: json.RawMessage(data)})
+		return (&bridges{}).submit(t.Context(), Local(), nil, "b", "q", driver.Job{ID: id, Data: json.RawMessage(data)})
 	}
 	for name, err := range map[string]error{
 		"no id":   r("", `{"thread_id":"x","input":[{"role":"user","text":"hi"}]}`),
@@ -71,6 +71,8 @@ func TestCheckBridges(t *testing.T) {
 		"no driver":                     {{Receive: []string{"in"}}},
 		"no queues":                     {{Bridge: q}},
 		"a queue to receive from twice": {{Bridge: q, Receive: []string{"in"}}, {Bridge: q, Receive: []string{"in"}}},
+		"a grant without a scope":       {{Bridge: q, Receive: []string{"in"}, Grant: &Grant{Verbs: []Verb{VerbWrite}}}},
+		"a grant that can't submit":     {{Bridge: q, Receive: []string{"in"}, Grant: &Grant{Scope: model.Scope{"a"}, Verbs: []Verb{VerbRead}}}},
 		"a queue twice":                 {{Bridge: q, Send: []string{"out"}}, {Bridge: q, Send: []string{"out"}}},
 	} {
 		if _, err := NewApp(nil, Config{Token: testToken, LeaseTTL: time.Second, SweepInterval: time.Second, Workers: 1,

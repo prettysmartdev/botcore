@@ -37,10 +37,10 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Denied builds the error for a call its token doesn't allow.
+// Denied builds the error for a call without a token that lets it in.
 func Denied(msg string) *Error {
 	return &Error{Code: CodeDenied, Message: msg,
-		Fix: "send the service token as \"Authorization: Bearer <token>\""}
+		Fix: "send a token as \"Authorization: Bearer <token>\""}
 }
 
 // UnsupportedVersion builds the error for a protocol version botcore

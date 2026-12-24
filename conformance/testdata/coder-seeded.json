@@ -100,7 +100,6 @@
           "data": {
             "agent": "testagent",
             "path": "new",
-            "session_id": "<session>",
             "version": "1"
           }
         },
@@ -177,11 +176,10 @@
           "data": {
             "agent": "testagent",
             "path": "seeded",
-            "session_id": "<session>",
             "transcript_bytes": 944,
             "tried": [
-              "resume: session/resume: Invalid params \"no such session\" (code -32602)",
-              "load: session/load: Invalid params \"no such session\" (code -32602)"
+              "resume: session/resume: Invalid params {\"no such session\":\"<session>\"} (code -32602)",
+              "load: session/load: Invalid params {\"no such session\":\"<session>\"} (code -32602)"
             ],
             "version": "1"
           }
@@ -192,7 +190,7 @@
           "step": "acp/1",
           "id": "m-1-0",
           "data": {
-            "text": "session <session>, prompts 1, seeded true, facts [blue; red]"
+            "text": "prompts 1, seeded true, facts [blue; red]"
           }
         },
         {

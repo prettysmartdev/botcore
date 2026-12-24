@@ -100,7 +100,6 @@
           "data": {
             "agent": "testagent",
             "path": "new",
-            "session_id": "<session>",
             "version": "1"
           }
         },
@@ -177,7 +176,6 @@
           "data": {
             "agent": "testagent",
             "path": "resume",
-            "session_id": "<session>",
             "version": "1"
           }
         },
@@ -187,7 +185,7 @@
           "step": "acp/1",
           "id": "m-3-0",
           "data": {
-            "text": "session <session>, prompts 3, seeded false, facts [blue; red]"
+            "text": "prompts 3, seeded false, facts [blue; red]"
           }
         },
         {

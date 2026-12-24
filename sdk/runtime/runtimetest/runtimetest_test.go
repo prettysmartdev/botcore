@@ -408,8 +408,9 @@ func TestHistoryAndRefusals(t *testing.T) {
 	for range 60 {
 		th.Wait(th.Submit("go"))
 	}
-	// Two events for each turn before, and the start of the last.
-	if end := th.Wait(th.Submit("go")); string(end.Result) != "121" {
+	// The start, the second run of the step and the end of each turn before, and
+	// two of the last.
+	if end := th.Wait(th.Submit("go")); string(end.Result) != "182" {
 		t.Errorf("got %+v, result %s", end, end.Result)
 	}
 }

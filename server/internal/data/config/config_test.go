@@ -20,8 +20,8 @@ func env(kv ...string) func(string) string {
 
 func defaults() config.Config {
 	return config.Config{Listen: "127.0.0.1:8080", LeaseTTL: 30 * time.Second, SweepInterval: time.Second,
-		Workers: 8, MaxAttempts: 5, MaxQueued: 100, Tree: model.DefaultTreeLimits,
-		AskHoldLimit: 15 * time.Minute, DeletionRedelivery: time.Minute, OutboxRedelivery: time.Minute}
+		Workers: 8, MaxAttempts: 5, MaxQueued: 100, MaxTenantTurns: 10000, Tree: model.DefaultTreeLimits,
+		AskHoldLimit: 15 * time.Minute, DeletionRedelivery: time.Minute, OutboxRedelivery: time.Minute, PollInterval: time.Second}
 }
 
 func TestDefaults(t *testing.T) {
@@ -38,16 +38,17 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 	got, _, err := config.Resolve(nil, env(
 		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret",
 		"BOTCORE_LEASE_TTL", "2m", "BOTCORE_SWEEP_INTERVAL", "50ms", "BOTCORE_WORKERS", "2",
-		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_TREE_DEPTH", "5",
+		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
-		"BOTCORE_ASK_HOLD_LIMIT", "8m", "BOTCORE_DELETION_REDELIVERY", "9s", "BOTCORE_OUTBOX_REDELIVERY", "10s"))
+		"BOTCORE_ASK_HOLD_LIMIT", "8m", "BOTCORE_DELETION_REDELIVERY", "9s", "BOTCORE_OUTBOX_REDELIVERY", "10s",
+		"BOTCORE_BUS", "poll", "BOTCORE_POLL_INTERVAL", "11s"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret", LeaseTTL: 2 * time.Minute,
-		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4,
+		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
-		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second}
+		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second}
 	if got != want {
 		t.Fatalf("got %+v; want %+v", got, want)
 	}

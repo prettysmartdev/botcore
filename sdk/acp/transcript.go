@@ -100,6 +100,11 @@ func (t *transcript) add(e core.Event) {
 			t.append(p)
 		}
 		p.body += d.Text
+	case "step.retried":
+		// What it said before counts no more, and it starts over.
+		if p := t.partial[e.StepKey]; p != nil && p.note != "" {
+			p.body = ""
+		}
 	case EventMessage:
 		var d Text
 		if json.Unmarshal(e.Data, &d) != nil {

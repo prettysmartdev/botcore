@@ -93,6 +93,8 @@ interface StepState extends StepRecord {
   /** JSON. */
   answer?: string;
   join: string[];
+  /** How many bytes of text are stored. */
+  text: number;
 }
 
 type ChildState = ChildRecord & { end?: End };
@@ -395,7 +397,7 @@ export class Botcore implements Backend {
     }
   }
 
-  async beginStep(l: t.Lease, { turn: id, key, step: spec }: t.Begin): Promise<t.Outcome> {
+  async beginStep(l: t.Lease, { turn: id, key, step: spec, rerun = false }: t.Begin): Promise<t.Outcome> {
     return this.#fenced(l, () => {
       const turn = this.turn(id);
       if (turn?.status !== "running") throw invalid(`turn ${id} is not running`);
@@ -410,20 +412,20 @@ export class Botcore implements Backend {
         );
       }
       if (old && old.state !== "begun") return outcome(old);
-      const s: StepState = old ?? { key, kind: spec.kind, state: "begun", attempts: 1, epoch: this.#epoch, asked: Date.now(), join: [] };
-      const o = this.#begin(turn, s, !old, spec);
+      const s: StepState = old ?? { key, kind: spec.kind, state: "begun", attempts: 1, epoch: this.#epoch, asked: Date.now(), join: [], text: 0 };
+      const o = this.#begin(turn, s, !old, spec, rerun);
       if (!old) turn.steps.push(s);
       return o;
     });
   }
 
-  #begin(turn: TurnState, s: StepState, fresh: boolean, spec: t.Begin["step"]): t.Outcome {
+  #begin(turn: TurnState, s: StepState, fresh: boolean, spec: t.Begin["step"], rerun: boolean): t.Outcome {
     const { key } = s;
     switch (spec.kind) {
       case "step":
         if (fresh) s.effect = spec.effect;
         if (s.effect !== spec.effect) throw invalid(`step "${key}" changed its effect between runs`);
-        if (s.epoch === this.#epoch) return { decision: "run", attempt: s.attempts };
+        if (s.epoch === this.#epoch && (fresh || !rerun)) return { decision: "run", attempt: s.attempts };
         if (s.effect === "once") {
           s.state = "unknown";
           this.#append(turn, key, "step.unknown", "", {});
@@ -431,6 +433,7 @@ export class Botcore implements Backend {
         }
         s.epoch = this.#epoch;
         s.attempts++;
+        s.text = 0;
         this.#append(turn, key, "step.retried", "", { attempt: s.attempts });
         return { decision: "run", attempt: s.attempts };
 
@@ -517,13 +520,21 @@ export class Botcore implements Backend {
     });
   }
 
-  async streamText(l: t.Lease, id: string, { key, offset, text }: Text): Promise<void> {
+  async streamText(l: t.Lease, id: string, { key, offset, text, early }: Text): Promise<void> {
     this.#fenced(l, () => {
       const turn = this.turn(id);
-      if (turn?.status !== "running" || turn.steps.find((s) => s.key === key)?.state !== "begun") {
+      const s = turn?.steps.find((s) => s.key === key);
+      if (turn?.status !== "running" || s?.state !== "begun") {
         throw invalid("text belongs to a step that has begun and not finished, in a running turn");
       }
-      this.#append(turn, key, "step.text", "", { offset, text });
+      if (early) return;
+      if (offset < 0 || offset > s.text) {
+        throw invalid(`the text starts at byte ${offset}, and step "${key}" has stored ${s.text}`);
+      }
+      const bytes = Buffer.from(text);
+      if (offset + bytes.length <= s.text) return;
+      this.#append(turn, key, "step.text", "", { attempt: s.attempts, offset: s.text, text: bytes.toString("utf8", s.text - offset) });
+      s.text = offset + bytes.length;
     });
   }
 

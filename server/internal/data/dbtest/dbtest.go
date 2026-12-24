@@ -99,7 +99,7 @@ func Postgres(t testing.TB) *DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.MaxConns = 12
+	cfg.MaxConns = 8            // many tests run at once, and Postgres allows 100
 	ctx := context.Background() // the clean-up runs after the test's context
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -114,7 +114,9 @@ func Postgres(t testing.TB) *DB {
 			t.Error(err)
 		}
 	})
-	return &DB{Store: postgres.New(pool), URL: url, pool: pool, app: &Conn{pool: pool}}
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+	return &DB{Store: st, URL: url, pool: pool, app: &Conn{pool: pool}}
 }
 
 // Pool is the pool under a Postgres database, for the tests of that store.
@@ -172,6 +174,15 @@ func (d *DB) Row(t testing.TB, dst []any, query string, args ...any) {
 
 // InTx is Conn.InTx for a program that shares the database.
 func (d *DB) InTx(ctx context.Context, fn func(driver.Tx) error) error { return d.app.InTx(ctx, fn) }
+
+// InSnapshot is InTx with the isolation level repeatable read. SQLite has only
+// that.
+func (d *DB) InSnapshot(ctx context.Context, fn func(driver.Tx) error) error {
+	if d.pool == nil {
+		return d.InTx(ctx, fn)
+	}
+	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error { return fn(appTx{tx}) })
+}
 
 // Conn is a database as a program that shares it with botcore has it open.
 type Conn struct {

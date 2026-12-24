@@ -172,7 +172,7 @@
           "status": "done",
           "result": {
             "stop_reason": "end_turn",
-            "text": "session <session>, prompts 8, seeded false, facts []"
+            "text": "prompts 8, seeded false, facts []"
           },
           "steps": [
             {
@@ -201,7 +201,6 @@
           "data": {
             "agent": "testagent",
             "path": "new",
-            "session_id": "<session>",
             "version": "1"
           }
         },
@@ -617,7 +616,7 @@
           "step": "acp/1",
           "id": "m-8-0",
           "data": {
-            "text": "session <session>, prompts 8, seeded false, facts []"
+            "text": "prompts 8, seeded false, facts []"
           }
         },
         {
@@ -639,7 +638,7 @@
           "data": {
             "result": {
               "stop_reason": "end_turn",
-              "text": "session <session>, prompts 8, seeded false, facts []"
+              "text": "prompts 8, seeded false, facts []"
             },
             "status": "done"
           }

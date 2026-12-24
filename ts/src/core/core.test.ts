@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON, hasCode, quote } from "./index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON, hasCode, quote, readerDelay } from "./index.js";
 
 test("an error matches by its code, also through its causes", () => {
   const err = new Error("begin step", { cause: new BotcoreError("busy", "queue full", "retry later") });
@@ -79,4 +79,11 @@ test("JSON that is only passed on keeps its numbers as they were written", () =>
   assert.equal(encodeJSON(value), text);
   assert.deepEqual([(value as { n: unknown[] }).n[5], (value as { n: unknown[] }).n[6]], [7, 0.5]);
   assert.deepEqual(decodeExactJSON(`{"a":[1,"1.5"]}`), { a: [1, "1.5"] });
+});
+
+// The same numbers are in the test of the SDK for Go.
+test("readers that lost their connection at the same moment come back spread out", () => {
+  for (const [attempt, limit] of [[0, 1_000], [1, 2_000], [2, 4_000], [3, 5_000], [4, 5_000], [1000, 5_000]] as const) {
+    for (const random of [0, 0.25, 0.5, 0.75]) assert.equal(readerDelay(attempt, () => random), random * limit);
+  }
 });

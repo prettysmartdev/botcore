@@ -561,7 +561,7 @@ func TestFailureACPRunnerKilledMidTurn(t *testing.T) {
 				}
 				return
 			}
-			got := transcriptOf(t, two, th.id, info.SessionID)
+			got := transcriptOf(t, two, th.id, e.storedRefs(th.ctx, th.id)[acp.RefSession].Value)
 			for _, want := range []string{"remember blue", "noted", "remember red", "half of it", "hanging", "[Tool] build (completed)", "was not finished"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("the transcript lacks %q:\n%s", want, got)

@@ -232,7 +232,9 @@ func (a *agent) cancel() {
 	}
 }
 
-// explain turns an error of the library into one for the reader of the log.
+// explain turns an error of the library into one for the reader of the log. The
+// id of the session is taken out of what the agent says, because it is a ref and
+// subscribers read the log.
 func (a *agent) explain(err error) error {
 	if a.dead() {
 		return fmt.Errorf("the agent process ended (%s)", a.proc.state())
@@ -241,11 +243,20 @@ func (a *agent) explain(err error) error {
 	if !errors.As(err, &re) {
 		return err
 	}
-	msg := cleanText(re.Message)
+	a.mu.Lock()
+	id := string(a.session)
+	a.mu.Unlock()
+	hide := func(s string) string {
+		if id == "" {
+			return s
+		}
+		return strings.ReplaceAll(s, id, "<session>")
+	}
+	msg := hide(cleanText(re.Message))
 	if re.Code == sdk.NewAuthRequired(nil).Code {
 		msg = "the agent needs a login or a key: " + msg
 	}
-	if data := string(cleanJSON(re.Data)); data != "" && data != "{}" {
+	if data := hide(string(cleanJSON(re.Data))); data != "" && data != "{}" {
 		if len(data) > maxErrorData {
 			data = strings.ToValidUTF8(data[:maxErrorData], "") + "..."
 		}

@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -65,10 +64,29 @@ type Bridge struct {
 	// With "mode": "steer" the input goes to the turn that is running, if its
 	// runtime can steer. A job that comes twice is one turn.
 	Receive []string
+	// Grant is what those jobs may do. A job for a thread outside of it is
+	// refused, as one for a thread that isn't there. Nil means everything.
+	Grant *Grant
 	// Send names the queues that the jobs of runners go to, which are those of
 	// Step.Send and Turn.Send in the SDK. A queue belongs to one bridge.
 	Send []string
 }
+
+// Grant is what a caller may do: a Scope to stay within, whose first tier is
+// the tenant, and Verbs.
+type Grant = command.Grant
+
+// Verb is something a grant allows. No verb includes another.
+type Verb = command.Verb
+
+const (
+	// Read allows to read threads and bots.
+	Read = command.VerbRead
+	// Write allows to create, submit to, cancel and delete threads.
+	Write = command.VerbWrite
+	// Decide allows to answer the questions of agents.
+	Decide = command.VerbDecide
+)
 
 func (o Options) config() (command.Config, error) {
 	getenv := o.Getenv
@@ -94,10 +112,9 @@ func Migrate(ctx context.Context, o Options) error {
 
 // Server is one botcore instance.
 type Server struct {
-	app   *command.App
-	rpc   http.Handler
-	token string
-	ran   atomic.Bool
+	app *command.App
+	rpc http.Handler
+	ran atomic.Bool
 
 	mu      sync.Mutex
 	stopped bool
@@ -115,27 +132,22 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Token == "" {
-		// Nobody is told this one, so it opens the handler to calls from
-		// memory only.
-		cfg.Token = rand.Text()
-	}
 	var bridges []command.BridgeOptions
 	for _, b := range o.Bridges {
-		bridges = append(bridges, command.BridgeOptions{Bridge: b.Driver, Receive: b.Receive, Send: b.Send})
+		bridges = append(bridges, command.BridgeOptions{Bridge: b.Driver, Receive: b.Receive, Send: b.Send, Grant: b.Grant})
 	}
 	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{app: app, rpc: rpc.NewHandler(app.Commands, app.Access, rpc.Options{}), token: cfg.Token}
+	s := &Server{app: app, rpc: rpc.NewHandler(app.Commands, app.Access, rpc.Options{})}
 	s.serving, s.stop = context.WithCancel(context.Background())
 	return s, nil
 }
 
 // Run does botcore's work until ctx ends: it gives turns to runners, notices
-// lost ones and serves the bridges. Then it ends the calls that are open, refuses new ones and
-// closes the database. It can be called once.
+// lost ones and serves the bridges. Then it ends the calls that are open,
+// refuses new ones and closes the database. It can be called once.
 //
 // Stop the runners in this process before ctx ends. Otherwise they can't give
 // their threads up or store what they pause, and those threads wait until
@@ -167,12 +179,14 @@ func (s *Server) Run(ctx context.Context) error {
 // packages runtime and client. It works from New until Run ends.
 //
 // A call that arrives over a net.Pipe, as the SDK's do, comes from this process,
-// which holds the database anyway. It needs no token and may do everything.
+// which holds the database anyway. It needs no token and may do everything,
+// unless it carries a grant, as the SDK's client does if it is given one.
 //
 // Nothing listens on a port. If the program itself puts the handler on one, for
-// example for runners in other processes, calls from there need the token in
-// BOTCORE_TOKEN, as they do with "botcore serve". If none is set, they are all
-// refused. Don't carry other people's requests to the handler over a net.Pipe.
+// example for runners in other processes, calls from there need a token, as
+// they do with "botcore serve": one that "botcore token create" made, or the
+// one in BOTCORE_TOKEN. Don't carry other people's requests to the handler over
+// a net.Pipe.
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
@@ -189,11 +203,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(s.serving, cancel)()
-	r = r.Clone(ctx)
 	if inMemory(r) {
-		r.Header.Set("Authorization", "Bearer "+s.token)
+		ctx = rpc.Local(ctx)
 	}
-	s.rpc.ServeHTTP(w, r)
+	s.rpc.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // inMemory reports whether a request came over a net.Pipe. It asks the

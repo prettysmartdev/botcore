@@ -37,9 +37,9 @@ What sets it apart:
 
 ### Server
 Language: Go
-Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, NATS client, OpenTelemetry
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, OpenTelemetry
 Guidance:
-- The server is its own Go module, so SDK users don't inherit its database and NATS drivers.
+- The server is its own Go module, so SDK users don't inherit its database drivers.
 - It keeps no state of its own between calls. Any instance can answer any call.
 - A Go program can embed it as a library. The runtime then talks to it in memory with the same messages, which gives a single binary with SQLite.
 

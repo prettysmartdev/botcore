@@ -1,0 +1,153 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// The feed is in the order of row_id. Only one transaction writes at a time,
+// so what a read sees is everything up to the highest number that was ever
+// used, and later ones are higher.
+
+// feedEnd is the generation, the number of deletes and the highest number.
+const feedEnd = `SELECT generation, deletes, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS last FROM feed`
+
+// feedPage is a statement that reads a page. from is a query of the row_ids to
+// look at, as r, in order and up to the limit, and covered says which of them
+// are asked for.
+func feedPage(from, covered string) string {
+	return `SELECT h.generation, h.deletes, h.last, coalesce(e.row_id, 0), coalesce(e.thread_id, ''), coalesce(e.seq, 0), coalesce(e.turn_id, ''),
+			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), CASE WHEN ` + covered + ` THEN e.data END,
+			coalesce(e.created_at, 0), coalesce(t.scope, ''), coalesce(t.root_id, ''), coalesce(` + covered + `, 0)
+		FROM (` + feedEnd + `) h LEFT JOIN (` + from + `) r
+			LEFT JOIN events e ON e.row_id = r.r LEFT JOIN threads t ON t.id = e.thread_id
+		ORDER BY r.r`
+}
+
+var (
+	tailPage = feedPage(`SELECT row_id AS r FROM events WHERE row_id > $1 ORDER BY row_id LIMIT $2`, `1`)
+
+	// $4 and $5 are a model.Scope's PathRange.
+	scopePage = feedPage(`SELECT row_id AS r FROM events WHERE tenant = $3 AND row_id > $1 ORDER BY row_id LIMIT $2`,
+		`t.scope >= $4 AND t.scope < $5`)
+
+	// CROSS JOIN makes SQLite go from the threads to their events.
+	threadsPage = feedPage(`SELECT e.row_id AS r FROM threads t CROSS JOIN events e ON e.thread_id = t.id
+		WHERE t.id IN (SELECT value FROM json_each($3) UNION SELECT id FROM threads WHERE root_id IN (SELECT value FROM json_each($4)))
+			AND e.row_id > $1 ORDER BY e.row_id LIMIT $2`, `1`)
+)
+
+func (s *Store) page(ctx context.Context, query string, after model.Position, limit int, args ...any) (store.Page, error) {
+	var p store.Page
+	var e store.Fed
+	var scope string
+	var created int64
+	var covered bool
+	read := 0
+	err := s.reader().each(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
+		fromJSON{&e.Data}, &created, &scope, &e.Root, &covered}, func() {
+		if e.Seq == 0 {
+			return // the page is empty
+		}
+		read++
+		p.To = e.At
+		if covered {
+			e.Time, e.Scope = time.UnixMicro(created), model.ParseScope(scope)
+			p.Events = append(p.Events, e)
+		}
+	}, query, append([]any{after.N, max(limit, 0)}, args...)...)
+	if err != nil {
+		return store.Page{}, dbErr(ctx, err)
+	}
+	p.Stored = p.End
+	p.More = limit > 0 && read >= limit
+	if !p.More {
+		p.To = p.End
+	}
+	return p, nil
+}
+
+// Tail implements store.Feeds.
+func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
+	return s.page(ctx, tailPage, after, limit)
+}
+
+// Feed implements store.Feeds.
+func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
+	threads, trees, scopes := store.SplitSelector(sel)
+	var pages []store.Page
+	if len(threads)+len(trees) > 0 || len(scopes) == 0 {
+		p, err := s.page(ctx, threadsPage, after, limit, known(threads), known(trees))
+		if err != nil {
+			return store.Page{}, err
+		}
+		pages = append(pages, p)
+	}
+	for _, scope := range scopes {
+		from, to := scope.PathRange()
+		p, err := s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
+		if err != nil {
+			return store.Page{}, err
+		}
+		pages = append(pages, p)
+	}
+	return store.MergePages(pages), nil
+}
+
+// known leaves out what is no id.
+func known(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if model.IsID(id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// RaiseGeneration implements store.Feeds.
+func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
+	var generation int64
+	err := s.inTx(ctx, func(t *txn) error {
+		return t.get(ctx, []any{&generation}, `UPDATE feed SET generation = max(generation + 1, :now / 1000000) RETURNING generation`)
+	})
+	return generation, err
+}
+
+// Threads implements store.Store.
+func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, error) {
+	out, err := s.reader().eachThread(ctx, `SELECT `+threadCols+` FROM threads WHERE id IN (SELECT value FROM json_each($1))`, known(ids))
+	return out, dbErr(ctx, err)
+}
+
+// Notifier implements store.Store. SQLite can't tell other processes anything.
+func (s *Store) Notifier() store.Notifier { return nil }
+
+// TextStep implements store.Store.
+func (s *Store) TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error) {
+	th := model.Thread{ID: l.Thread}
+	var scope string
+	var attempt int
+	err := s.reader().get(ctx, []any{&scope, &th.RootID, &attempt}, `SELECT t.scope, t.root_id, coalesce((
+			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
+			WHERE u.id = $4 AND u.thread_id = t.id AND u.status = 'running' AND s.key = $5 AND s.state = 'begun' AND s.epoch = $2), 0)
+		FROM threads t WHERE t.id = $1 AND t.epoch = $2 AND t.owner = $3`,
+		ident(l.Thread), l.Epoch, l.Owner, ident(turn), key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Thread{}, 0, fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
+	}
+	if err != nil {
+		return model.Thread{}, 0, dbErr(ctx, err)
+	}
+	if attempt == 0 {
+		return model.Thread{}, 0, fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
+	}
+	th.Scope = model.ParseScope(scope)
+	return th, attempt, nil
+}

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,15 +25,53 @@ import (
 type Store struct {
 	pool  *pgxpool.Pool
 	queue driver.Queue
+	// feeds is a small pool for reading feeds, opened when it is first needed.
+	// Live readers shouldn't wait behind everything that is being stored.
+	feeds func() (*pgxpool.Pool, error)
+	// txs has a place for each transaction of inTx: one less than the pool has
+	// connections. A transaction can wait for a lock, and one that belongs to an
+	// app can hold it for long. Heartbeats and lookups are single statements that
+	// don't wait for locks, and there is always a connection for them.
+	txs chan struct{}
+	// submits lets one submit per tenant at a time wait for the database.
+	submits queues
+	// submitWait is how long a submit waits for others.
+	submitWait time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
 
-// New returns a store on the pool. The caller closes the pool.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// New returns a store on the pool. The caller closes the store, and then the
+// pool.
+func New(pool *pgxpool.Pool) *Store {
+	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
+		cfg := pool.Config()
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0
+		return pgxpool.NewWithConfig(context.Background(), cfg)
+	})
+	return s
+}
+
+// Close closes the connections that the store opened itself. The pool that New
+// was given is the caller's. Nothing may use the store any more.
+func (s *Store) Close() {
+	if p, err := s.feeds(); err == nil {
+		p.Close()
+	}
+}
+
+// feedConns is enough for the read that serves all live readers and those for
+// single ones, which the feed engine limits.
+const feedConns = 3
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+
+// querier is a pool or a transaction.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // txn is one transaction and the wakes it has to send.
 type txn struct {
@@ -62,7 +102,7 @@ func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Messag
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := insertTurn(ctx, t, thread, n, input, key)
+	turn, err := insertTurn(ctx, t, thread, tenant, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -93,7 +133,7 @@ func (t driverTx) Driver() any { return t.tx }
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 	t := &txn{}
 	shared := s.queue != nil && s.queue.Info().SharesTx
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+	err := s.begin(ctx, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
@@ -118,6 +158,17 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 	return nil
 }
 
+// begin runs fn in a transaction when there is a place for one.
+func (s *Store) begin(ctx context.Context, fn func(pgx.Tx) error) error {
+	select {
+	case s.txs <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-s.txs }()
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+}
+
 // sendWakes wakes a queue that shares the transaction.
 func (s *Store) sendWakes(ctx context.Context, t *txn) error {
 	for _, w := range t.wakes {
@@ -134,27 +185,9 @@ func isUnique(err error, index string) bool {
 	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == index
 }
 
-// isID reports whether s has the form of an id this store hands out: a
-// UUID in lower case with hyphens. Anything else can't exist, and Postgres
-// would answer it with a syntax error.
-func isID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i, c := range []byte(s) {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-				return false
-			}
-		}
-	}
-	return true
-}
+// isID reports whether s has the form of an id this store hands out.
+// Anything else can't exist, and Postgres would answer it with a syntax error.
+func isID(s string) bool { return model.IsID(s) }
 
 func notFound(what, id string) error {
 	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
@@ -228,12 +261,12 @@ const headVersion = `coalesce((SELECT runtime_version FROM turns
 
 // insertTurn stores a queued turn. The caller has the thread's row locked
 // and has taken n from its next_turn.
-func insertTurn(ctx context.Context, t *txn, thread string, n int64, input []model.Message, key string) (model.Turn, error) {
+func insertTurn(ctx context.Context, t *txn, thread, tenant string, n int64, input []model.Message, key string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, n, key, input)
-		VALUES ($1, $2, $3, $4) RETURNING `+turnCols, thread, n, nullable(key), input))
+	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (thread_id, tenant, n, key, input)
+		VALUES ($1, $2, $3, $4, $5) RETURNING `+turnCols, thread, tenant, n, nullable(key), input))
 }
 
 // checkRefs refuses values over the limit.

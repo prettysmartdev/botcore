@@ -5,7 +5,8 @@
 export const eventTypes = {
   /**
    * Says that the turn runs in a new agent process, and how the agent got its memory. Its data
-   * is a {@link SessionInfo}.
+   * is a {@link SessionInfo}, without the session's id: that is in the ref `acp.session`, which
+   * subscribers don't get.
    */
   session: "acp.session",
   /**
@@ -54,7 +55,6 @@ export interface SessionInfo {
    * - `seeded`: a session that starts with the transcript.
    */
   path: "new" | "resume" | "load" | "seeded";
-  session_id: string;
   /** What the agent calls itself. */
   agent?: string;
   version?: string;

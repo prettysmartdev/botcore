@@ -57,6 +57,7 @@ type Turn interface {
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
+- A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
 - The TypeScript and Rust SDKs offer the same contract in their own style.
 
 In TypeScript:
@@ -110,6 +111,7 @@ Description:
 Guidance:
 - The promise is "the next turn works", not "this turn survives". An interrupted prompt is never repeated.
 - To restore, try the agent's own resume, then its load, then a new session seeded with the transcript from the log.
+- The event `acp.session` says which of them it was, and not the session's id, which is a ref. The id is taken out of the agent's errors too. What the agent itself writes is stored as it is.
 - Child results arrive as a new turn, because the agent can't park.
 - The protocol library stays inside this package, so a new ACP version touches nothing else.
 - An agent must not outlive its runner, because another runner soon has the thread. After a crash of the runner, Go has the kernel end the agent, on Linux only and without what the agent started. TypeScript starts a small `/bin/sh` next to each agent that ends both, wherever there is a `/bin/sh`.

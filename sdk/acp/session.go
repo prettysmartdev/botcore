@@ -125,7 +125,7 @@ func (s *session) ready(ctx context.Context, t runtime.Turn) (preface string, er
 	if s.path == "" {
 		return preface, nil
 	}
-	info := SessionInfo{Path: s.path, SessionID: s.id, Tried: s.tried, TranscriptBytes: len(preface)}
+	info := SessionInfo{Path: s.path, Tried: s.tried, TranscriptBytes: len(preface)}
 	info.Agent, info.Version = s.agent.name()
 	_, err = t.Step(ctx, "acp/session", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		st.Emit(EventSession, "", info)

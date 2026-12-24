@@ -1,0 +1,654 @@
+package feed_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
+	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
+)
+
+// spy counts the reads that single readers cause, and can fail all reads.
+type spy struct {
+	store.Store
+	feeds, running, most atomic.Int64
+	broken               atomic.Bool
+}
+
+func (s *spy) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
+	p, err := s.Store.Tail(ctx, after, limit)
+	if s.broken.Load() {
+		return store.Page{}, model.ErrUnavailable
+	}
+	return p, err
+}
+
+func (s *spy) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
+	s.feeds.Add(1)
+	n := s.running.Add(1)
+	defer s.running.Add(-1)
+	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
+	}
+	time.Sleep(time.Millisecond)
+	return s.Store.Feed(ctx, sel, after, limit)
+}
+
+type rig struct {
+	*testing.T
+	db     *dbtest.DB
+	st     *spy
+	feed   *feed.Feed
+	leases map[string]model.Lease
+	mu     sync.Mutex
+}
+
+func newRig(t *testing.T, o feed.Options) *rig {
+	db := dbtest.Open(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{T: t, db: db, st: &spy{Store: db.Store}, leases: map[string]model.Lease{}}
+	r.run(o)
+	return r
+}
+
+// another is an instance on the same database.
+func (r *rig) another(o feed.Options) *rig {
+	b := &rig{T: r.T, db: r.db, st: &spy{Store: r.db.Store}}
+	b.run(o)
+	return b
+}
+
+func (r *rig) run(o feed.Options) {
+	if o.Poll == 0 {
+		o.Poll = 20 * time.Millisecond
+	}
+	r.feed = feed.New(r.st, o)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.feed.Run(ctx); close(done) }()
+	r.Cleanup(func() { cancel(); <-done })
+}
+
+func (r *rig) ok(err error) {
+	r.Helper()
+	if err != nil {
+		r.Fatal(err)
+	}
+}
+
+func (r *rig) thread(tiers ...string) string {
+	r.Helper()
+	th, err := r.db.Store.CreateThread(r.Context(), store.NewThread{Scope: tiers, Runtime: "r"})
+	r.ok(err)
+	_, err = r.db.Store.Submit(r.Context(), th.ID, store.Submission{})
+	r.ok(err)
+	l, err := r.db.Store.Claim(r.Context(), th.ID, "w", time.Hour)
+	r.ok(err)
+	r.mu.Lock()
+	r.leases[th.ID] = *l
+	r.mu.Unlock()
+	return th.ID
+}
+
+// add stores events and tells the feed.
+func (r *rig) add(thread string, events ...model.NewEvent) {
+	r.Helper()
+	r.addStep(thread, "", events...)
+}
+
+func (r *rig) addStep(thread, step string, events ...model.NewEvent) {
+	r.Helper()
+	r.mu.Lock()
+	l := r.leases[thread]
+	r.mu.Unlock()
+	r.ok(r.db.Store.Fenced(r.Context(), l, func(f store.Fenced) error {
+		_, err := f.Append(r.Context(), "", step, events...)
+		return err
+	}))
+	r.feed.Heard(bus.Message{Stored: true})
+}
+
+func ev(typ string) model.NewEvent { return model.NewEvent{Type: typ} }
+
+func (r *rig) storeText(thread, step string, attempt int, offset int64, text string) {
+	r.Helper()
+	data, _ := json.Marshal(map[string]any{"attempt": attempt, "offset": offset, "text": text})
+	r.addStep(thread, step, model.NewEvent{Type: model.EventStepText, Data: data})
+}
+
+func (r *rig) early(thread, step string, attempt int, offset int64, text string) {
+	r.feed.Heard(bus.Message{Text: &bus.Text{Scope: model.Scope{"acme"}, Root: thread,
+		EarlyText: model.EarlyText{Thread: thread, Step: step, Attempt: attempt, Offset: offset, Text: text}}})
+}
+
+// sink records what a reader gets. Its text is merged as the proto says.
+type sink struct {
+	mu      sync.Mutex
+	got     []string
+	last    map[string]int64
+	texts   map[string]string
+	attempt map[string]int
+	early   int
+	cursor  model.Cursor
+	live    int
+	checks  []bool // what the checkpoints say
+	reloads int
+	wrong   []string
+	stop    context.CancelFunc
+	done    chan error
+	block   chan struct{} // if set, every event waits for it
+}
+
+func (s *sink) Event(e model.Event, c model.Cursor) error {
+	if s.block != nil {
+		<-s.block
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last[e.ThreadID] != 0 && e.Seq != s.last[e.ThreadID]+1 {
+		s.wrong = append(s.wrong, fmt.Sprintf("thread %s: %d after %d", e.ThreadID, e.Seq, s.last[e.ThreadID]))
+	}
+	s.last[e.ThreadID] = e.Seq
+	s.got = append(s.got, e.Type)
+	s.moved(c)
+	if e.Type == model.EventStepText || e.Type == model.EventStepRetried {
+		var d struct {
+			Attempt int
+			Offset  int64
+			Text    string
+		}
+		_ = json.Unmarshal(e.Data, &d)
+		s.merge(e.ThreadID+e.StepKey, d.Attempt, d.Offset, d.Text, true)
+	}
+	return nil
+}
+
+func (s *sink) moved(c model.Cursor) {
+	if c.At.Before(s.cursor.At) && c.Generation == s.cursor.Generation {
+		s.wrong = append(s.wrong, fmt.Sprintf("the cursor went back from %s to %s", s.cursor, c))
+	}
+	s.cursor = c
+}
+
+func (s *sink) merge(k string, attempt int, offset int64, text string, stored bool) {
+	if attempt < s.attempt[k] {
+		return
+	}
+	if attempt > s.attempt[k] {
+		s.attempt[k], s.texts[k] = attempt, ""
+	}
+	have := int64(len(s.texts[k]))
+	if offset > have {
+		if stored {
+			s.wrong = append(s.wrong, fmt.Sprintf("stored text at %d after %d", offset, have))
+		}
+		return
+	}
+	if end := offset + int64(len(text)); end > have {
+		s.texts[k] += text[have-offset:]
+	}
+}
+
+func (s *sink) Text(t model.EarlyText) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.early += len(t.Text)
+	s.merge(t.Thread+t.Step, t.Attempt, t.Offset, t.Text, false)
+	return nil
+}
+
+func (s *sink) Checkpoint(c model.Cursor, live bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.moved(c)
+	s.checks = append(s.checks, live)
+	if live {
+		s.live++
+	}
+	return nil
+}
+
+func (s *sink) Reload(c model.Cursor) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloads++
+	s.cursor = c
+	return nil
+}
+
+func (s *sink) lives() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
+}
+
+func newSink() *sink {
+	return &sink{last: map[string]int64{}, texts: map[string]string{}, attempt: map[string]int{}, done: make(chan error, 1)}
+}
+
+func (r *rig) follow(sel model.Selector, start feed.Start) *sink {
+	return r.followWith(sel, start, newSink())
+}
+
+func (r *rig) followWith(sel model.Selector, start feed.Start, s *sink) *sink {
+	ctx, cancel := context.WithCancel(r.Context())
+	s.stop = cancel
+	go func() { s.done <- r.feed.Follow(ctx, sel, start, s) }()
+	return s
+}
+
+// until waits for something about a reader. Other tests on the same cluster
+// can hold a feed up for a while.
+func (r *rig) until(s *sink, what string, ok func() bool) {
+	r.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		yes, wrong, state := ok(), s.wrong, fmt.Sprintf("events %.300v, %d reloads, cursor %s", s.got, s.reloads, s.cursor)
+		s.mu.Unlock()
+		if len(wrong) > 0 {
+			r.Fatal(wrong)
+		}
+		if yes {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.Fatalf("%s: %s", what, state)
+		}
+	}
+}
+
+func (r *rig) events(s *sink, want ...string) {
+	r.Helper()
+	r.until(s, fmt.Sprintf("want events %.300v", want), func() bool { return len(s.got) >= len(want) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(s.got, want) {
+		r.Fatalf("events %.300v; want %.300v", s.got, want)
+	}
+}
+
+func (r *rig) live(s *sink) {
+	r.Helper()
+	r.until(s, "the reader doesn't become live", func() bool { return s.live > 0 })
+}
+
+func (r *rig) ends(s *sink, want error) {
+	r.Helper()
+	select {
+	case err := <-s.done:
+		if !errors.Is(err, want) {
+			r.Fatalf("the subscription ended with %v; want %v", err, want)
+		}
+	case <-time.After(30 * time.Second):
+		r.Fatal("the subscription doesn't end")
+	}
+}
+
+func (s *sink) place() feed.Start {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cursor
+	return feed.Start{Cursor: &c}
+}
+
+var acme = model.Selector{Under: model.Scope{"acme"}}
+
+func TestStartAndResume(t *testing.T) {
+	r := newRig(t, feed.Options{Page: 2, Checkpoint: 100 * time.Millisecond})
+	a, b := r.thread("acme"), r.thread("other")
+	r.add(a, ev("1"), ev("2"), ev("3"))
+	r.add(b, ev("x"))
+
+	all := r.follow(acme, feed.Start{Beginning: true})
+	r.events(all, "1", "2", "3")
+	r.live(all)
+	now := r.follow(acme, feed.Start{})
+	r.live(now)
+	r.add(b, ev("y"))
+	r.add(a, ev("4"))
+	r.events(all, "1", "2", "3", "4")
+	r.events(now, "4")
+
+	// Gone for a while, and back.
+	now.stop()
+	r.ends(now, context.Canceled)
+	r.add(a, ev("5"), ev("6"), ev("7"))
+	c := r.thread("acme", "new")
+	r.add(c, ev("8"))
+	again := r.follow(acme, now.place())
+	r.events(again, "5", "6", "7", "8")
+	r.events(all, "1", "2", "3", "4", "5", "6", "7", "8")
+
+	// A quiet reader's cursor moves on, and it hears that the stream lives.
+	all.mu.Lock()
+	before, lives := all.cursor, all.live
+	all.mu.Unlock()
+	r.add(b, ev("z"))
+	r.until(all, "the cursor stands still", func() bool { return before.At.Before(all.cursor.At) && all.live > lives+1 })
+}
+
+func TestSelectorsOfReaders(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a, b := r.thread("acme", "eng"), r.thread("acme", "engineering")
+	one := r.follow(model.Selector{Thread: a}, feed.Start{})
+	tree := r.follow(model.Selector{Tree: b}, feed.Start{})
+	under := r.follow(model.Selector{Under: model.Scope{"acme", "eng"}}, feed.Start{})
+	both := r.follow(model.Selector{AnyOf: []model.Selector{{Thread: a}, {Tree: a}, acme}}, feed.Start{})
+	for _, s := range []*sink{one, tree, under, both} {
+		r.live(s)
+	}
+	r.add(a, ev("a"))
+	r.add(b, ev("b"))
+	r.events(both, "a", "b")
+	r.events(one, "a")
+	r.events(tree, "b")
+	r.events(under, "a")
+}
+
+func TestReload(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a := r.thread("acme")
+	r.add(a, ev("1"))
+	s := r.follow(acme, feed.Start{Beginning: true})
+	r.events(s, "1")
+	r.live(s)
+	old := s.place()
+	_, err := r.db.Store.RaiseGeneration(t.Context())
+	r.ok(err)
+
+	// One that is live hears of it, one that comes back too, and both go on.
+	back := r.follow(acme, old)
+	for _, s := range []*sink{s, back} {
+		r.until(s, "no reload", func() bool { return s.reloads > 0 && s.cursor.Generation > old.Cursor.Generation })
+	}
+	r.add(a, ev("2"))
+	r.events(s, "1", "2")
+	r.events(back, "2")
+
+	// A place that the log hasn't come to is from a lost future.
+	future := *back.place().Cursor
+	future.At = model.Position{N: future.At.N + 1_000_000_000}
+	lost := r.follow(acme, feed.Start{Cursor: &future})
+	r.until(lost, "no reload", func() bool { return lost.reloads == 1 })
+}
+
+func TestDeletedThread(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a, b := r.thread("acme"), r.thread("acme")
+	named := r.follow(model.Selector{AnyOf: []model.Selector{{Thread: b}, {Tree: a}}}, feed.Start{})
+	under := r.follow(acme, feed.Start{})
+	r.live(named)
+	r.live(under)
+	r.ok(r.db.Store.Delete(t.Context(), a, false))
+	r.feed.Heard(bus.Message{Deleted: true})
+	r.ends(named, model.ErrNotFound)
+	r.add(b, ev("goes on"))
+	r.events(under, "goes on")
+	r.ends(r.follow(model.Selector{Thread: a}, feed.Start{}), model.ErrNotFound)
+}
+
+// What is kept in memory of a deleted thread goes too: on the instance that
+// deleted it, and with the next poll on another that nobody told.
+func TestDeletedThreadIsForgotten(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	rigs := []*rig{r, r.another(feed.Options{})}
+	gone, stays := r.thread("acme"), r.thread("acme")
+	var readers []*sink
+	var before []feed.Start
+	for _, on := range rigs {
+		s := on.follow(acme, feed.Start{})
+		on.live(s)
+		readers, before = append(readers, s), append(before, s.place())
+	}
+	r.add(gone, ev("gone"))
+	r.add(stays, ev("stays"))
+	for i, on := range rigs {
+		s := readers[i]
+		on.until(s, "events are missing", func() bool { return len(s.got) == 2 })
+		on.early(gone, "k", 1, 0, "hi")
+		on.early(stays, "k", 1, 0, "hi")
+		on.until(s, "text is missing", func() bool { return s.texts[gone+"k"] == "hi" && s.texts[stays+"k"] == "hi" })
+	}
+	r.ok(r.db.Store.Delete(t.Context(), gone, false))
+	r.feed.Heard(bus.Message{Deleted: true})
+	for i, on := range rigs {
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			on.early(gone, "k", 1, 2, "!") // its runner hasn't heard yet
+			s := on.follow(acme, before[i])
+			on.until(s, "text is missing", func() bool { return s.texts[stays+"k"] == "hi" })
+			s.stop()
+			on.ends(s, context.Canceled)
+			if len(s.got) == 1 && s.got[0] == "stays" && s.texts[gone+"k"] == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("instance %d still has events %v and text %q", i, s.got, s.texts[gone+"k"])
+			}
+		}
+	}
+}
+
+func TestEarlyText(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a := r.thread("acme")
+	k := a + "k"
+	s := r.follow(acme, feed.Start{Beginning: true})
+	r.live(s)
+	text := func(s *sink, want string) {
+		t.Helper()
+		r.until(s, "want text "+want, func() bool { return s.texts[k] == want })
+	}
+	r.early(a, "k", 1, 0, "Hel")
+	text(s, "Hel")
+	r.early(a, "k", 1, 3, "lo")
+	r.early(a, "k", 1, 3, "lo") // twice
+	text(s, "Hello")
+	r.storeText(a, "k", 1, 0, "Hello")
+	r.early(a, "k", 1, 5, ", wor")
+
+	// One that joins in the middle has what is stored, what isn't, and the
+	// rest.
+	late := r.follow(model.Selector{Thread: a}, feed.Start{Beginning: true})
+	text(late, "Hello, wor")
+	r.early(a, "k", 1, 10, "ld")
+	text(late, "Hello, world")
+	text(s, "Hello, world")
+
+	// A piece is lost. What comes after it waits for the log.
+	r.early(a, "k", 1, 14, "?")
+	r.storeText(a, "k", 1, 5, ", world!!")
+	r.early(a, "k", 1, 15, "?")
+	r.storeText(a, "k", 1, 14, "?")
+	r.early(a, "k", 1, 16, " Yes")
+	for _, s := range []*sink{s, late} {
+		text(s, "Hello, world!!?? Yes")
+	}
+
+	// The step runs again. Text of the old attempt that comes late is void.
+	r.early(a, "k", 2, 0, "By")
+	r.early(a, "k", 1, 20, "...")
+	r.addStep(a, "k", model.NewEvent{Type: model.EventStepRetried, Data: json.RawMessage(`{"attempt":2}`)})
+	r.early(a, "k", 2, 2, "e")
+	for _, s := range []*sink{s, late} {
+		text(s, "Bye")
+	}
+}
+
+// A reader that is slow loses early text and nothing that is stored, and
+// doesn't hold others up.
+func TestSlowReader(t *testing.T) {
+	r := newRig(t, feed.Options{Queue: 8, Page: 5, Recent: 20})
+	a := r.thread("acme")
+	slow := newSink()
+	slow.block = make(chan struct{})
+	r.followWith(acme, feed.Start{}, slow)
+	fast := r.follow(acme, feed.Start{})
+	r.live(slow)
+	r.live(fast)
+	var want []string
+	var all strings.Builder
+	for i := range 60 {
+		word := fmt.Sprintf("word %d ", i)
+		r.early(a, "k", 1, int64(all.Len()), word)
+		k := a + "k"
+		all.WriteString(word)
+		full := all.String()
+		r.until(fast, "the slow reader holds up the fast one", func() bool { return fast.texts[k] == full })
+		r.storeText(a, "k", 1, int64(all.Len()-len(word)), word)
+		want = append(want, model.EventStepText)
+	}
+	r.events(fast, want...)
+	close(slow.block)
+	r.events(slow, want...)
+	slow.mu.Lock()
+	defer slow.mu.Unlock()
+	if slow.texts[a+"k"] != all.String() {
+		t.Errorf("the slow reader has %q", slow.texts[a+"k"])
+	}
+	if slow.early > all.Len()/2 {
+		t.Errorf("the slow reader got %d of %d bytes early", slow.early, all.Len())
+	}
+}
+
+// Many readers whose connections broke come back at once. Those that were
+// not gone for long don't ask the database, and the others take turns.
+func TestManyReadersComeBack(t *testing.T) {
+	r := newRig(t, feed.Options{Recent: 50, CatchUps: 3, Page: 20})
+	a := r.thread("acme")
+	keep := r.follow(acme, feed.Start{Beginning: true})
+	r.live(keep)
+	start := keep.place()
+	for i := range 40 {
+		r.add(a, ev(fmt.Sprint(i)))
+	}
+	r.until(keep, "events are missing", func() bool { return len(keep.got) == 40 })
+	recent := keep.place()
+	reads := r.st.feeds.Load()
+	comeBack := func(from feed.Start, n, want int) {
+		t.Helper()
+		var readers []*sink
+		for range n {
+			readers = append(readers, r.follow(acme, from))
+		}
+		for _, s := range readers {
+			r.live(s)
+			r.until(s, "events are missing", func() bool { return len(s.got) == want })
+			s.stop()
+		}
+	}
+	comeBack(recent, 200, 0)
+	comeBack(start, 200, 40)
+	if n := r.st.feeds.Load() - reads; n != 0 {
+		t.Errorf("%d reads of the database for readers whose events are at hand", n)
+	}
+	for i := range 60 {
+		r.add(a, ev(fmt.Sprint(i)))
+	}
+	r.until(keep, "events are missing", func() bool { return len(keep.got) == 100 })
+	comeBack(start, 100, 100)
+	if most := r.st.most.Load(); most > 3 {
+		t.Errorf("%d reads at once; want at most 3", most)
+	}
+}
+
+// While the database can't be read, readers wait, and then go on.
+func TestDatabaseOutage(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a := r.thread("acme")
+	s := r.follow(acme, feed.Start{})
+	r.live(s)
+	r.st.broken.Store(true)
+	r.add(a, ev("1"))
+	time.Sleep(100 * time.Millisecond)
+	r.events(s)
+	r.st.broken.Store(false)
+	r.events(s, "1")
+}
+
+// checkpoint waits for a checkpoint that comes after the call, and wants it to say
+// live, or not to.
+func (r *rig) checkpoint(s *sink, live bool) {
+	r.Helper()
+	s.mu.Lock()
+	n := len(s.checks)
+	s.mu.Unlock()
+	r.until(s, "no checkpoint", func() bool { return len(s.checks) > n+1 })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.checks[n+1]; got != live {
+		r.Fatalf("a checkpoint says live %v; want %v", got, live)
+	}
+}
+
+// A reader isn't told that it has everything while nobody can know that.
+func TestLiveIsTrue(t *testing.T) {
+	r := newRig(t, feed.Options{Checkpoint: 100 * time.Millisecond})
+	a, b := r.thread("acme"), r.thread("acme")
+	s := r.follow(acme, feed.Start{})
+	r.live(s)
+	r.checkpoint(s, true)
+	r.st.broken.Store(true)
+	time.Sleep(100 * time.Millisecond)
+	r.checkpoint(s, false)
+	r.checkpoint(s, false)
+	n := s.lives()
+	r.st.broken.Store(false)
+	r.until(s, "it isn't live again", func() bool { return s.live > n })
+
+	if r.db.Pool() == nil {
+		return // no transaction holds others back
+	}
+	// One is open that could store an event before those that follow.
+	began, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- r.db.Store.Fenced(t.Context(), r.leases[a], func(f store.Fenced) error {
+			_, err := f.Append(t.Context(), "", "", ev("held"))
+			close(began)
+			select {
+			case <-end:
+			case <-t.Context().Done():
+			}
+			return err
+		})
+	}()
+	<-began
+	r.add(b, ev("stored"))
+	time.Sleep(100 * time.Millisecond)
+	r.checkpoint(s, false)
+	late := r.follow(acme, feed.Start{}) // it isn't told either
+	r.checkpoint(late, false)
+	n = s.lives()
+	close(end)
+	r.ok(<-done)
+	r.events(s, "held", "stored")
+	r.until(s, "it isn't live again", func() bool { return s.live > n })
+	r.live(late)
+}
+
+func TestTreeNeedsItsRoot(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	root := r.thread("acme")
+	child := r.thread("acme")
+	r.db.Exec(t, `UPDATE threads SET root_id = $1, parent_id = $1, spawn_key = 'k', depth = 2 WHERE id = $2`, root, child)
+	err := r.feed.Follow(t.Context(), model.Selector{Tree: child}, feed.Start{}, newSink())
+	var fix *model.FixError
+	if !errors.Is(err, model.ErrInvalid) || !errors.As(err, &fix) || !strings.Contains(fix.Fix, "root") {
+		t.Fatalf("got %v; want an error that says to name the root", err)
+	}
+	// The root can be outside of what the caller may read.
+	if strings.Contains(err.Error()+fix.Fix, root) {
+		t.Errorf("%v (%s) tells the id of the root", err, fix.Fix)
+	}
+}

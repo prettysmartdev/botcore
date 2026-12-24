@@ -70,7 +70,6 @@
           "data": {
             "agent": "testagent",
             "path": "new",
-            "session_id": "<session>",
             "version": "1"
           }
         },

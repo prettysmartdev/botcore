@@ -25,8 +25,11 @@ type Config struct {
 	// client talks to it in memory. No port is opened and no token is needed.
 	// If it is set, URL and HTTPClient aren't used.
 	Handler http.Handler
-	// Token is a client token.
+	// Token is a service token, or an admin token.
 	Token string
+	// Grant narrows what the token allows, for every call. Without it, the
+	// token's own grant applies. See WithGrant.
+	Grant *core.Grant
 	// HTTPClient is optional.
 	HTTPClient *http.Client
 }
@@ -41,8 +44,21 @@ type Client struct{ conn *wire.Conn }
 
 // New returns a Client. It doesn't connect until the first call.
 func New(cfg Config) *Client {
-	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler})}
+	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler, Grant: cfg.Grant})}
 }
+
+// WithGrant returns a Client that makes its calls under a grant, such as the
+// one that an app builds from a user's login. It is cheap enough to make one for
+// each request: it shares c's connections.
+//
+// The grant must lie within what the token allows. If it asks for more, every
+// call fails with core.ErrDenied. A call without the verb it needs fails the
+// same way, and so does Create outside of the grant's scope. For every other
+// call, a thread outside of it is core.ErrNotFound, as if it weren't there.
+//
+// The grant replaces one that c has and isn't compared with it, so don't give a
+// Client to code that you don't trust.
+func (c *Client) WithGrant(g core.Grant) *Client { return &Client{conn: c.conn.WithGrant(g)} }
 
 // NewThread describes a thread to create.
 type NewThread struct {
@@ -200,3 +216,7 @@ func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, err
 	got, err := c.conn.GetBot(ctx, name, version)
 	return Bot(got), err
 }
+
+// IsUnreachable reports whether err says that botcore couldn't be reached or that
+// the connection broke. It isn't known whether botcore handled the call.
+func IsUnreachable(err error) bool { return wire.IsTransport(err) }

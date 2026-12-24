@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. Subscriptions, the bus, the TypeScript client and the bridges to pg-boss, DBOS and River are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, over a message bus in memory, in Postgres or by polling, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. A conformance suite holds both SDKs to the same behaviour. What isn't there yet: the SDK for Rust, Google AX, the bridges to pg-boss, DBOS and River, AG-UI, selecting threads by label, OpenTelemetry, and input that interrupts a turn. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version.
 
 ## How it works
 
@@ -19,12 +19,12 @@ The database is the source of truth. The message bus, warm agent instances and c
 | Corner | Options |
 |---|---|
 | Storage | Postgres or SQLite, with a built-in turn queue behind a queue interface |
-| Agent runtime | Custom, Agent Client Protocol (ACP), Open Responses, Google AX |
-| I/O | Client and front-end SDK, a choice of message bus, bridges to pg-boss, DBOS and River |
+| Agent runtime | Custom, Agent Client Protocol (ACP), Open Responses. Planned: Google AX |
+| I/O | Client and front-end SDK, a choice of message bus. Planned: bridges to pg-boss, DBOS and River |
 
 ## One SDK
 
-The SDK has the same three parts in Go, TypeScript and Rust:
+The SDK has the same three parts in Go and TypeScript, and Rust is planned:
 
 | Part | Does |
 |---|---|
@@ -55,6 +55,8 @@ bin/botcore migrate
 bin/botcore serve
 ```
 
+`BOTCORE_TOKEN` is an admin token for trying it out. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
+
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).
@@ -65,7 +67,34 @@ A Go program that shares botcore's database can submit a turn in a transaction o
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. The package is in [`ts/`](ts) and not on npm yet.
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts) and not on npm yet.
+
+For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
+
+```ts
+const bff = new Bff({
+  client: new Client({ url: "http://localhost:8080", token }),
+  path: "/botcore",
+  login: async (request) => {
+    const user = await sessionOf(request);
+    return user && { scope: ["acme", user.team], verbs: ["read", "write"] };
+  },
+});
+http.createServer(nodeHandler(bff)).listen(3000);
+```
+
+In Go, [`sdk/bff`](sdk/bff) is the same as an `http.Handler`, with the same requests and the same bytes.
+
+In the browser, [`/browser`](ts/src/browser) reads the events. It reconnects by itself and carries on in the middle of a reply:
+
+```ts
+import { Feed } from "@botcore/sdk/browser";
+
+for await (const update of new Feed(`/botcore/events?thread=${thread}`, { start: "beginning" })) {
+  if (update.type === "reload") clear();
+  else if ("text" in update && update.text) show(update.text.stepKey, update.text.text);
+}
+```
 
 ## Read the spec
 

@@ -76,12 +76,40 @@ type Store interface {
 	// GetBot reads one version of a bot, or with 0 the newest.
 	GetBot(ctx context.Context, name string, version int) (model.Bot, error)
 
+	// CreateToken stores a token, which has everything but its times.
+	CreateToken(ctx context.Context, t model.Token) (model.Token, error)
+	// Token reads a token by its id, also a revoked one.
+	Token(ctx context.Context, id string) (model.Token, error)
+	// Tokens lists all tokens, oldest first.
+	Tokens(ctx context.Context) ([]model.Token, error)
+	// RevokeToken marks a token as revoked and returns it. A repeat keeps the
+	// time of the first.
+	RevokeToken(ctx context.Context, id string) (model.Token, error)
+
+	// GoodTokens returns those of the ids whose tokens are there and not
+	// revoked.
+	GoodTokens(ctx context.Context, ids []string) ([]string, error)
+
+	// Locate reads what access to a thread depends on. It names the thread by
+	// its id, or if thread is empty, by one of its turns. Neither value ever
+	// changes and ids are never used again, so what it returns stays true.
+	Locate(ctx context.Context, thread, turn string) (Place, error)
+
 	// Submit queues a turn and makes the thread ready. With Steer set and a
 	// running turn that can steer, it stores the input as a steer signal
 	// for that turn instead, and wakes nobody. With a key that a turn or a
 	// steer signal of the thread has, it changes nothing and says where the
 	// first input went. If the thread already has MaxQueued turns that have
 	// not ended and steer signals that nobody took, it is model.ErrBusy.
+	//
+	// It is model.ErrBusy too if it would store a turn while the thread's
+	// tenant has MaxTenant turns that have not ended. However many submits run
+	// at once, no two of them take the last place: each sees the turns of all
+	// that were let in before it. Turns that botcore stores itself count, and
+	// are never refused.
+	//
+	// A thread that is not in Within is model.ErrNotFound, as if it weren't
+	// there.
 	Submit(ctx context.Context, thread string, s Submission) (Submitted, error)
 
 	// SubmitIn is Submit in a transaction on the same database that the
@@ -90,8 +118,11 @@ type Store interface {
 	// holds must be what the implementation works with, or it is
 	// model.ErrInvalid.
 	//
-	// The thread stays locked until the caller's transaction ends. The queue
-	// is woken only if it shares transactions: nobody here learns of the
+	// The thread stays locked until the caller's transaction ends, and with
+	// MaxTenant set, other submits for the tenant that have it set wait too. If
+	// one of those was committed after the snapshot of a transaction with an
+	// isolation level above read committed, it is model.ErrUnavailable, because
+	// that transaction can't count its turn. The queue is woken only if it shares transactions: nobody here learns of the
 	// commit, so without that the sweep finds the turn.
 	SubmitIn(ctx context.Context, tx driver.Tx, thread string, s Submission) (Submitted, error)
 
@@ -121,14 +152,17 @@ type Store interface {
 	// with a live lease is not due before that lease would have ended.
 	Delete(ctx context.Context, thread string, tree bool) error
 
-	// TakeDeletions lists the runtimes' deletions that are due and were
-	// never taken, or were taken longer than their redelivery time ago,
-	// oldest first. It marks them taken for that long. No two calls take the
-	// same one: rows that another transaction is taking are skipped, or
-	// waited for and then found taken.
-	TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error)
-	// DeletionDone removes a deletion. One that is gone is no error.
-	DeletionDone(ctx context.Context, id int64) error
+	// TakeDeletions lists the runtimes' deletions that are due and were never
+	// taken, or were taken longer than their redelivery time ago, oldest
+	// first. Each runtime stands for its tenant's deletions, whatever the
+	// version. It marks them taken for that long. No two calls take the same
+	// one: rows that another transaction is taking are skipped, or waited for
+	// and then found taken.
+	TakeDeletions(ctx context.Context, runtimes []RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error)
+	// DeletionDone removes a deletion. One that is gone is no error. With by
+	// set, one of another runtime or tenant is left alone, also without an
+	// error.
+	DeletionDone(ctx context.Context, id int64, by *model.Serves) error
 
 	// TakeOutbox lists the queues' outbox entries that are due, oldest first,
 	// and marks them taken for the redelivery time, so that nobody else sends
@@ -151,13 +185,29 @@ type Store interface {
 	// where the log ends now. An unknown thread is model.ErrNotFound.
 	Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error)
 
+	Feeds
+
+	// Threads reads the threads with these ids, without a lock. Those that
+	// aren't there are left out.
+	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
+
+	// TextStep reads, without a lock, the thread and the attempt of a step that
+	// may produce text: it has begun under this lease and not finished, in a
+	// running turn. Else it is model.ErrLeaseLost or model.ErrInvalid.
+	TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error)
+
+	// Notifier is how instances on this database can reach each other through
+	// it. Nil if the database has no way.
+	Notifier() Notifier
+
 	// Ready lists threads to look at in three groups, each of at most limit.
 	//
-	// Runnable threads: the runtime is in runtimes, and the head turn has
-	// not started on another version of it (an empty version on either
-	// side matches any). Oldest ready first, at most perTenant for each
-	// tenant, with the tenants in random order. A thread nobody here can
-	// run is not listed, so it can't crowd out its tenant's other threads.
+	// Runnable threads: the runtime is in runtimes for the thread's tenant,
+	// and the head turn has not started on another version of it (an empty
+	// version on either side matches any). Oldest ready first, at most
+	// perTenant for each tenant, with the tenants in random order. A thread
+	// nobody here can run is not listed, so it can't crowd out its tenant's
+	// other threads.
 	//
 	// Threads that need the engine itself: marked for settling, or still
 	// owned by a runner whose lease ran out. They are listed whatever
@@ -318,8 +368,12 @@ type Submission struct {
 	// Key makes a repeat harmless. Empty means every call is new.
 	Key   string
 	Steer bool
-	// MaxQueued is the limit on unfinished input. 0 means none.
+	// MaxQueued is the limit on the thread's unfinished input. 0 means none.
 	MaxQueued int
+	// MaxTenant is the limit on the tenant's unfinished turns. 0 means none.
+	MaxTenant int
+	// Within is the scope that the thread has to be in. Nil means any.
+	Within model.Scope
 }
 
 // Submitted says where submitted input went.
@@ -355,8 +409,15 @@ type RunningTurn struct {
 	Owner  string
 }
 
+// Place is what access to a thread depends on.
+type Place struct {
+	Scope   model.Scope
+	Runtime string
+}
+
 // Peeked is what the dispatcher needs to know about a thread.
 type Peeked struct {
+	Tenant  string
 	Runtime string
 	// The version the head turn started on, if it has started.
 	RuntimeVersion string
@@ -379,6 +440,8 @@ type Peeked struct {
 type RuntimeVersion struct {
 	Name    string
 	Version string
+	// Tenant is whose threads. Empty means everyone's.
+	Tenant string
 }
 
 // LeaseState is the answer to one renewal.

@@ -118,6 +118,10 @@ func (j fromJSON) Scan(src any) error {
 		*to = nil
 	case *[]model.Message:
 		*to = nil
+	case *[]model.Verb:
+		*to = nil
+	case *[]string:
+		*to = nil
 	default:
 		return fmt.Errorf("no way to read JSON into a %T", j.to)
 	}

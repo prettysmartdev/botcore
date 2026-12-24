@@ -141,7 +141,6 @@ export class AcpSession implements Session {
 
     const info: SessionInfo = {
       path: this.#path,
-      session_id: this.#id,
       ...agent.info,
       ...(this.#tried.length > 0 && { tried: this.#tried }),
       ...(preface && { transcript_bytes: Buffer.byteLength(preface) }),

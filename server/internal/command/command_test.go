@@ -22,11 +22,7 @@ const testToken = "right"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()
-	a, err := NewAccess(testToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, e := a.Identify(testToken, "")
+	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -39,35 +35,6 @@ func code(t *testing.T, what string, e *Error, want Code) {
 		t.Errorf("%s was accepted; want code %d", what, want)
 	} else if e.Code != want || e.Message == "" {
 		t.Errorf("%s: code %d, message %q; want code %d", what, e.Code, e.Message, want)
-	}
-}
-
-func TestIdentify(t *testing.T) {
-	if _, err := NewAccess(""); err == nil || !strings.Contains(err.Error(), "BOTCORE_TOKEN") {
-		t.Errorf("NewAccess without a token: %v; want an error that names BOTCORE_TOKEN", err)
-	}
-	a, err := NewAccess(testToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, version := range []string{"", ProtocolVersion} {
-		if id, e := a.Identify(testToken, version); e != nil || !id.ok {
-			t.Errorf("the right token with version %q: %v", version, e)
-		}
-	}
-	for _, token := range []string{"", "wrong", testToken + " ", "righ"} {
-		id, e := a.Identify(token, ProtocolVersion)
-		code(t, fmt.Sprintf("token %q", token), e, CodeDenied)
-		if id.ok {
-			t.Errorf("token %q gave an identity", token)
-		}
-	}
-	for _, version := range []string{"0", "1", "3", "2.0"} {
-		id, e := a.Identify(testToken, version)
-		code(t, "version "+version, e, CodeUnsupportedVersion)
-		if id.ok || e != nil && !strings.Contains(e.Message, version) {
-			t.Errorf("version %s: identity %v, error %v; want none and the version named", version, id.ok, e)
-		}
 	}
 }
 
@@ -198,7 +165,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		add("events after -1", e)
 		_, _, e = c.ListEvents(ctx, id, "t", 0, -1)
 		add("-1 events", e)
-		_, e = c.StreamText(ctx, id, lease, "u", "k", -1, "x")
+		_, e = c.StreamText(ctx, id, lease, "u", "k", -1, "x", false)
 		add("text at -1", e)
 		_, e = c.Heartbeat(ctx, id, "other", []model.Lease{lease})
 		add("heartbeat for another runner", e)
@@ -209,7 +176,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("begin with "+name, e)
 			_, e = c.CommitStep(ctx, id, l, "u", "k", StepCommit{})
 			add("commit with "+name, e)
-			_, e = c.StreamText(ctx, id, l, "u", "k", 0, "x")
+			_, e = c.StreamText(ctx, id, l, "u", "k", 0, "x", false)
 			add("text with "+name, e)
 			_, e = c.EndTurn(ctx, id, l, "u", TurnEnd{Status: model.TurnDone})
 			add("end with "+name, e)

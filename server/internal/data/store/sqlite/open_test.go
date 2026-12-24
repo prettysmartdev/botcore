@@ -131,6 +131,7 @@ func TestQueryPlans(t *testing.T) {
 	for _, tc := range []struct{ query, index string }{
 		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine"},
 		{`SELECT DISTINCT tenant FROM threads WHERE ready_at <= :now AND owner IS NULL`, "threads_ready"},
+		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant"},
 		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open"},
 	} {
 		rows, err := s.read.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.query, sql.Named("now", 1))
@@ -172,12 +173,20 @@ func TestMigrateFromVersion2(t *testing.T) {
 		CREATE TABLE botcore_schema (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
 		INSERT INTO botcore_schema VALUES (2, 0);
 		INSERT INTO threads (id, tenant, scope, runtime, root_id, labels, created_at) VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', '{}', 0);
+		INSERT INTO turns (id, thread_id, n, input, created_at) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 0);
+		INSERT INTO deletions (thread_id, runtime, scope, refs, created_at) VALUES ('gone', 'r', 'acme/eng/', '{}', 0);
 		INSERT INTO outbox (id, thread_id, turn_id, queue, kind, data, created_at)
 			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
+		t.Errorf("a turn from before doesn't count for its tenant: %v", err)
+	}
+	if d, err := s.TakeDeletions(ctx, []store.RuntimeVersion{{Name: "r", Tenant: "acme"}}, time.Minute, 10); err != nil || len(d) != 1 {
+		t.Errorf("a deletion from before isn't its tenant's: %+v, %v", d, err)
 	}
 	if err := s.Delete(ctx, thread, false); err != nil {
 		t.Fatal(err)

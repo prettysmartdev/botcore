@@ -112,6 +112,20 @@ export class Bell {
   }
 }
 
+const minReconnect = 1_000;
+const maxReconnect = 5_000;
+
+/**
+ * How long a reader waits before it connects again, after failed attempt number `attempt`,
+ * counted from 0. It is anywhere between nothing and a limit that doubles from minReconnect up to
+ * maxReconnect: when a server stops, all its readers come at once, and have to be spread out from
+ * their first attempt on. `random` gives numbers from 0 up to 1. The SDK for Go has the same
+ * numbers.
+ */
+export function readerDelay(attempt: number, random: () => number = Math.random): number {
+  return random() * Math.min(minReconnect * 2 ** Math.min(attempt, 16), maxReconnect);
+}
+
 /**
  * How long to wait after failed attempt number `attempt`, counted from 0. It
  * doubles from lowest up to highest, and is spread at random so that many callers

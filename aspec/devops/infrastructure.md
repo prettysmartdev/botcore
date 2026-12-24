@@ -10,14 +10,14 @@ Automation: the user's own
 |---|---|
 | Single binary | A Go program with botcore embedded, and SQLite |
 | One host | `botcore`, SQLite or Postgres, and runners |
-| Many hosts | Several `botcore` instances behind a load balancer, Postgres, runners, and NATS where early text must cross instances quickly |
+| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The Postgres `NOTIFY` bus carries wake-ups and early text across instances. |
 
 Best practices:
 - botcore instances are stateless and interchangeable. No sticky sessions are needed.
 - The load balancer must allow long-lived server streams.
 - Runners are long-lived processes and scale separately from botcore.
 - The database takes every write, so it is the ceiling. Page reads can use a read replica.
-- One long write transaction on the same Postgres server holds up every wide feed. Set a transaction time limit and alert on the oldest open transaction.
+- Give botcore a Postgres cluster whose other users keep their transactions short, or one of its own. A transaction that has written or locked something, in any database of the cluster, holds back stored events for every subscription while it is open. See [Operations](operations.md) for the settings and the alert.
 - Use a synchronous standby where `once` steps move money.
 - SQLite runs on one host. Litestream keeps a copy about a second behind.
 - The bus needs no persistence and no backup.
@@ -26,4 +26,3 @@ Best practices:
 Security and RBAC:
 - Only botcore can reach the database.
 - Runners need outbound access to botcore, and no inbound port.
-- Restrict NATS subjects by tenant where anything besides botcore can reach it.

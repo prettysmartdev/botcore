@@ -71,7 +71,8 @@ func isOutage(err error) bool {
 		case "57P01", "57P02", "57P03", // shut down, crashed, or starting up
 			"25P03", "57P05", // closed for being idle too long
 			"53300",          // too many connections
-			"40001", "40P01": // serialisation failure, deadlock
+			"40001", "40P01", // serialisation failure, deadlock
+			"55P03": // waited too long for a lock
 			return true
 		}
 		return strings.HasPrefix(pg.Code, "08") // connection failures

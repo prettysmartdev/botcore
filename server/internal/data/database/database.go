@@ -64,7 +64,8 @@ func Open(ctx context.Context, url string) (*Database, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Database{Store: postgres.New(pool), close: pool.Close}, nil
+	s := postgres.New(pool)
+	return &Database{Store: s, close: func() { s.Close(); pool.Close() }}, nil
 }
 
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that
@@ -108,7 +109,14 @@ func sqliteFile(url string) (path string, ok bool, err error) {
 }
 
 func connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("the database URL is not usable: %w", err)
+	}
+	if !strings.Contains(url, "pool_max_conns") {
+		cfg.MaxConns++ // the store keeps one free of transactions
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("the database URL is not usable: %w", err)
 	}

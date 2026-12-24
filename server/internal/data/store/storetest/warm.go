@@ -68,7 +68,7 @@ func testHold(t *suite) {
 		t.equal(n, want)
 	}
 	count(1) // an idle thread uses a slot
-	t.equal(t.peek(l.Thread), store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", Idle: true})
+	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Idle: true})
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
 	t.equal(len(t.held("w1")), 0)
 
@@ -112,7 +112,7 @@ func testHold(t *suite) {
 	// Release ends the hold.
 	t.release(l, false)
 	count(0)
-	t.equal(t.peek(l.Thread), store.Peeked{Runtime: "r1"})
+	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1"})
 	t.notClaimable(l.Thread)
 }
 
@@ -436,7 +436,7 @@ func testSpawnBot(t *suite) {
 func testDeletions(t *suite) {
 	take := func(redelivery time.Duration, limit int, runtimes ...string) []model.Deletion {
 		t.Helper()
-		d, err := t.s.TakeDeletions(t.ctx, runtimes, redelivery, limit)
+		d, err := t.s.TakeDeletions(t.ctx, offers(runtimes...), redelivery, limit)
 		t.ok(err)
 		return d
 	}
@@ -474,12 +474,12 @@ func testDeletions(t *suite) {
 	time.Sleep(1100 * time.Millisecond)
 	t.equal(take(short, 10, "r1"), got)
 	for range 2 { // a repeat is no error
-		t.ok(t.s.DeletionDone(t.ctx, got[0].ID))
+		t.ok(t.s.DeletionDone(t.ctx, got[0].ID, nil))
 	}
 	time.Sleep(10 * short)
 	left := take(short, 10, "r1", "r2")
 	t.equal([]any{len(left), left[0].Thread, len(left[0].Refs)}, []any{1, child.ID, 0})
-	t.ok(t.s.DeletionDone(t.ctx, left[0].ID))
+	t.ok(t.s.DeletionDone(t.ctx, left[0].ID, nil))
 
 	// Several instances share the work, oldest first.
 	var want []string
@@ -493,7 +493,7 @@ func testDeletions(t *suite) {
 	taken := []string{want[0]}
 	t.parallel(4, func(int) error {
 		for range 12 {
-			ds, err := t.s.TakeDeletions(t.ctx, []string{"r1"}, long, 1)
+			ds, err := t.s.TakeDeletions(t.ctx, offers("r1"), long, 1)
 			if err != nil {
 				return err
 			}
@@ -601,7 +601,7 @@ func testDeletionWaitsForTheLease(t *suite) {
 	t.ok(t.s.Delete(t.ctx, free, false))
 	seen := []string{}
 	for len(seen) < 2 {
-		ds, err := t.s.TakeDeletions(t.ctx, []string{"r1"}, long, 10)
+		ds, err := t.s.TakeDeletions(t.ctx, offers("r1"), long, 10)
 		t.ok(err)
 		for _, d := range ds {
 			if d.Thread == thread && time.Since(start) < lease {
