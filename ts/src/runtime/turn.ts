@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, toError } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
-import type { Begin, Conn, End, Held, Outcome, Result, TurnInfo } from "../wire/index.js";
+import type { Begin, Conn, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
 import type { CallOptions, Child, ChildResult, Effect, Question, StepFunction, Turn } from "./runtime.js";
-import { StepRun } from "./step.js";
+import { newJob, StepRun } from "./step.js";
 
 // How many events history asks for at a time. 0 leaves it to botcore.
 const historyPage = 0;
@@ -23,6 +23,8 @@ export class TurnRun implements Turn {
   readonly #input: Message[];
   readonly #onceBegun = new Set<string>();
   #result: { value: unknown } | undefined;
+  readonly #jobs: Job[] = [];
+  #jobFailure: Error | undefined; // the first job that couldn't be encoded
   #over = false;
 
   constructor(conn: Conn, hold: Hold, info: TurnInfo) {
@@ -47,6 +49,14 @@ export class TurnRun implements Turn {
     this.#result = { value };
   }
 
+  send(queue: string, kind: string, data?: unknown): void {
+    try {
+      this.#jobs.push(newJob(queue, kind, data));
+    } catch (err) {
+      this.#jobFailure ??= toError(err);
+    }
+  }
+
   /**
    * Decides how to end a turn whose runTurn threw err, or returned. It returns undefined
    * if botcore should hear nothing.
@@ -68,14 +78,7 @@ export class TurnRun implements Turn {
       this.#hold.loseLease();
       return undefined;
     }
-    if (!err) {
-      if (!this.#result) return { turn: this.id, status: "done" };
-      try {
-        return { turn: this.id, status: "done", result: encodeJSON(this.#result.value) };
-      } catch (thrown) {
-        return { turn: this.id, status: "failed", error: `encoding the turn's result: ${errorText(toError(thrown))}` };
-      }
-    }
+    if (!err) return this.#done();
     if (hasCode(reason, "cancelled")) return { turn: this.id, status: "cancelled" };
     if (stopped) {
       this.log.info("runner is stopping, leaving the turn to another one");
@@ -83,6 +86,20 @@ export class TurnRun implements Turn {
     }
     this.log.warn("turn failed", { error: err });
     return { turn: this.id, status: "failed", error: errorText(err) };
+  }
+
+  #done(): End {
+    const end: End = { turn: this.id, status: "done" };
+    const wrong: string[] = [];
+    try {
+      if (this.#result) end.result = encodeJSON(this.#result.value);
+    } catch (thrown) {
+      wrong.push(`encoding the turn's result: ${errorText(toError(thrown))}`);
+    }
+    if (this.#jobFailure) wrong.push(errorText(this.#jobFailure));
+    if (wrong.length > 0) return { turn: this.id, status: "failed", error: wrong.join("\n") };
+    if (this.#jobs.length > 0) end.outbox = this.#jobs;
+    return end;
   }
 
   async *history(after = 0, options?: CallOptions): AsyncGenerator<Event, void, undefined> {
@@ -246,6 +263,12 @@ export class TurnRun implements Turn {
     try {
       await this.#commit(step, { value });
     } catch (err) {
+      if (effect === "once" && hasCode(err, "invalid")) {
+        // botcore said no, so asking again won't help. A rerun has to hear that the work was
+        // done, not that nobody knows.
+        const why = `the work was done, but what came of it can't be stored: ${errorText(toError(err))}`;
+        throw await this.#storeFailure(step, new Error(why, { cause: err }));
+      }
       throw new Error(`storing the result of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
     }
     if (flushed) throw flushed;
@@ -260,12 +283,20 @@ export class TurnRun implements Turn {
       return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
     }
     if (effect !== "once") return thrown;
-    const message = errorText(toError(thrown));
     try {
       await step.flush(this.#hold.owned.signal, true);
     } catch (err) {
       this.log.warn("storing the text of a failed step failed", { step: step.key, error: err });
     }
+    return this.#storeFailure(step, toError(thrown));
+  }
+
+  /**
+   * Stores that a once step failed, so that every rerun gets the same error, and returns that
+   * error.
+   */
+  async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
+    const message = errorText(failure);
     try {
       await this.#commit(step, { error: message });
     } catch (err) {
@@ -275,11 +306,11 @@ export class TurnRun implements Turn {
   }
 
   /**
-   * Stores a finished step. The events and refs of a failed one are left out: they
+   * Stores a finished step. The events, refs and jobs of a failed one are left out: they
    * describe work that did not come to its end.
    */
   #commit(step: StepRun, result: Result): Promise<void> {
-    const added = "error" in result ? { events: [], refs: {} } : { events: step.events, refs: step.refs };
+    const added = "error" in result ? { events: [], refs: {}, outbox: [] } : { events: step.events, refs: step.refs, outbox: step.jobs };
     return this.call((calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
   }
 }

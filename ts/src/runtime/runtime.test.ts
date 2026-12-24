@@ -47,6 +47,10 @@ test("a step runs and is stored", async () => {
         step.emit("note", { a: "b" }, { id: "m1" });
         step.emit("empty");
         step.setRef("box", "b2");
+        const job = { n: 7 };
+        step.send("mail", "welcome", job);
+        job.n = 8; // too late to count
+        step.send("log", "");
         step.text("héllo ");
         step.text("wörld");
         return { list: [1, 2], left: undefined, big: 5n };
@@ -62,6 +66,7 @@ test("a step runs and is stored", async () => {
     result: { value: `{"list":[1,2],"big":5}` },
     events: [{ type: "note", id: "m1", data: `{"a":"b"}` }, { type: "empty", id: "", data: "null" }],
     refs: { box: "b2" },
+    outbox: [{ queue: "mail", kind: "welcome", data: `{"n":7}` }, { queue: "log", kind: "", data: "null" }],
   });
   assert.deepEqual(s.commits[1]?.result, { value: "null" });
   assert.deepEqual(s.texts, [{ key: "s1", offset: 0, text: "héllo wörld" }]);
@@ -70,13 +75,46 @@ test("a step runs and is stored", async () => {
   assert.deepEqual(s.ends, [done]);
 });
 
+// A turn's jobs go with its end if that is a good one. A job that can't be encoded fails what it
+// was added to.
+test("jobs of a turn", async (t) => {
+  const outbox = [{ queue: "mail", kind: "bye", data: `{"n":1}` }, { queue: "log", kind: "", data: "null" }];
+  for (const [name, end, run] of [
+    ["done", { ...done, outbox }, () => {}],
+    ["failed", { turn: "turn", status: "failed", error: "no" }, () => Promise.reject(new Error("no"))],
+    [
+      "bad job",
+      {
+        turn: "turn",
+        status: "failed",
+        error: `encoding the turn's result: JSON can't carry NaN\nencoding a job for queue "log": JSON can't carry a function`,
+      },
+      (turn: Turn) => (turn.setResult(NaN), turn.send("log", "", () => {})),
+    ],
+    [
+      "bad job in a step",
+      { turn: "turn", status: "failed", error: `encoding a job for queue "mail": JSON can't carry a function` },
+      (turn: Turn) => turn.step("s", "pure", (step) => step.send("mail", "", () => {})),
+    ],
+  ] as const) {
+    await t.test(name, async () => {
+      const s = await runTurn({}, async (turn) => {
+        turn.send("mail", "bye", { n: 1 });
+        turn.send("log", "");
+        await run(turn);
+      });
+      assert.deepEqual(s.ends, [end]);
+    });
+  }
+});
+
 test("text is sent while the step runs", async () => {
   const box = new Box({
     run: async (turn) => {
       await turn.step("s1", "pure", async (step) => {
         step.text("café \ud83d"); // half of an emoji
         await until("the first text", () => s.texts.length === 1);
-        step.text("\ude00 \ud83d!");
+        step.text("\ude00 \ud83d\0!");
       });
     },
   });
@@ -89,7 +127,7 @@ test("text is sent while the step runs", async () => {
   if (s.texts.length === 3) assert.deepEqual(s.texts.shift(), s.texts[0]);
   assert.deepEqual(s.texts, [
     { key: "s1", offset: 0, text: "café " },
-    { key: "s1", offset: 6, text: "😀 \ufffd!" },
+    { key: "s1", offset: 6, text: "😀 \ufffd\ufffd!" },
   ]);
   assert.deepEqual(s.ends, [done]);
 });
@@ -140,7 +178,24 @@ test("the failure of a once step is stored and replayed", async () => {
     assert.equal(calls, 1);
     assert.equal(messages[0], messages[1]);
   });
-  assert.deepEqual(s.commits, [{ turn: "turn", key: "pay", result: { error: "card refused" }, events: [], refs: {} }]);
+  assert.deepEqual(s.commits, [{ turn: "turn", key: "pay", result: { error: "card refused" }, events: [], refs: {}, outbox: [] }]);
+  assert.deepEqual(s.ends, [done]);
+});
+
+// The work of a step is done when botcore refuses to store what came of it. A once step then stores
+// that, instead of leaving its outcome unknown.
+test("a result that botcore refuses", async () => {
+  const commit: Hooks["commit"] = ({ result }) => {
+    if ("value" in result) throw new BotcoreError("invalid", "a zero byte");
+  };
+  const s = await runTurn({ commit }, async (turn) => {
+    const step = (effect: "idempotent" | "once") => turn.step(effect, effect, (step) => (step.send("mail", "", 1), "a\0b"));
+    await assert.rejects(step("idempotent"), code("invalid"));
+    const detail = "the work was done, but what came of it can't be stored: a zero byte";
+    for (let i = 0; i < 2; i++) await assert.rejects(step("once"), { name: "StepError", detail });
+  });
+  const error = "the work was done, but what came of it can't be stored: a zero byte";
+  assert.deepEqual(s.commits, [{ turn: "turn", key: "once", result: { error }, events: [], refs: {}, outbox: [] }]);
   assert.deepEqual(s.ends, [done]);
 });
 
@@ -417,6 +472,28 @@ test("the runner stops work by itself when it can't renew the lease", async () =
   assert.deepEqual(s.ends, []);
 });
 
+// A heartbeat that could not extend the lease is no loss: the next one comes soon enough. But the
+// runner doesn't count on it either.
+test("a lease that is not renewed", async (t) => {
+  const ttl = 1200;
+  await t.test("once in a while", async () => {
+    let beats = 0;
+    const box = new Box({ run: (turn) => sleep(2 * ttl, turn.signal) });
+    const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: ++beats % 2 === 1 })] });
+    s.assign(on("th", 4, "turn", ttl));
+    await box.closed();
+    assert.deepEqual(s.ends, [done]);
+  });
+  await t.test("never", async () => {
+    let reason: unknown;
+    const box = new Box({ run: (turn) => untilStopped(turn.signal).catch((err) => (reason = err)) });
+    const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: true })] });
+    s.assign(on("th", 4, "turn", ttl));
+    await box.closed();
+    assert.ok(hasCode(reason, "lease_lost"));
+  });
+});
+
 test("the next turn uses the same instance", async () => {
   const next: Record<string, string> = { t1: "t2", t2: "t3" };
   const box = new Box({
@@ -464,7 +541,7 @@ test("a turn fails", async (t) => {
       if (e.status === "done") throw new BotcoreError("invalid", "too big");
       return undefined;
     };
-    const got = await one(new Box({ run: (turn) => turn.setResult("big") }), undefined, { end }, 2);
+    const got = await one(new Box({ run: (turn) => (turn.setResult("big"), turn.send("mail", "", 1)) }), undefined, { end }, 2);
     assert.deepEqual(got, { turn: "turn", status: "failed", error: "storing the turn's result: too big" });
   });
 });

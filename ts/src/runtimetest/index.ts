@@ -19,7 +19,8 @@
  * needs a test against a real botcore. It differs in these ways:
  *
  * - Nothing is stored, and there is one thread and one runner at a time. There are no bots,
- *   limits on queues or trees, tokens or outbox.
+ *   limits on queues or trees, or tokens.
+ * - Jobs go nowhere. `jobs` returns what was stored.
  * - A spawned child doesn't run. The test says how it ended, with `endChild`.
  * - A killed runner loses its lease at once instead of when it runs out, and its instances are
  *   closed, which a real crash would not do.
@@ -40,9 +41,9 @@ import { crashed } from "../wire/index.js";
 import { serve } from "../wiretest/index.js";
 import type { Served } from "../wiretest/index.js";
 import { Botcore, threadId } from "./botcore.js";
-import type { ChildRecord, End, StepRecord } from "./botcore.js";
+import type { ChildRecord, End, JobRecord, StepRecord } from "./botcore.js";
 
-export type { ChildRecord, End, StepRecord } from "./botcore.js";
+export type { ChildRecord, End, JobRecord, StepRecord } from "./botcore.js";
 
 // How long anything may take before the test fails.
 const patience = 10_000;
@@ -236,6 +237,11 @@ export class TestThread {
       ...(result !== undefined && { result }),
       ...(error !== undefined && { error }),
     }));
+  }
+
+  /** The jobs that were stored, in order. */
+  jobs(): JobRecord[] {
+    return [...this.#b.jobs];
   }
 
   /** The threads that were spawned, in order. */

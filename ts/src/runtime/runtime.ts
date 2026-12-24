@@ -171,6 +171,10 @@ export interface Turn {
    * way, and throws it as a {@link StepError}. For the other effects nothing is stored,
    * and `step` throws fn's own error.
    *
+   * botcore can't store everything that JSON allows: a string must not have a zero
+   * character. If it refuses what fn returned or added, the step fails. A `once` step stores
+   * that failure too, because its work was done.
+   *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
    * began earlier and never reported back.
    */
@@ -202,6 +206,12 @@ export interface Turn {
    * when the turn ends well.
    */
   setResult(value: unknown): void;
+  /**
+   * Adds a job for the app's own workers, like {@link Step.send}, that is stored when the turn
+   * ends well. A turn that fails, is cancelled or is ended by botcore sends none. If data can't
+   * be encoded as JSON, the turn fails.
+   */
+  send(queue: string, kind: string, data?: unknown): void;
 }
 
 /** What {@link Turn.ask} asks. Clients see it as a JSON object with the same fields. */

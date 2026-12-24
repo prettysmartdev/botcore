@@ -89,7 +89,12 @@ export function toError(thrown: unknown): Error {
   return thrown instanceof Error ? thrown : new Error(String(thrown));
 }
 
-/** The text that botcore stores for an error, without what a database can't store. */
+/** The text that botcore stores for an error. */
 export function errorText(err: Error): string {
-  return (err.message || err.name).toWellFormed().replaceAll("\0", "\ufffd");
+  return storableText(err.message || err.name);
+}
+
+/** Replaces what a database can't store in a text: zero characters, and halves of a character. */
+export function storableText(text: string): string {
+  return text.toWellFormed().replaceAll("\0", "\ufffd");
 }

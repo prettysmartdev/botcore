@@ -1,4 +1,4 @@
-export { BotcoreError, errorText, findCause, hasCode, toError } from "./errors.js";
+export { BotcoreError, errorText, findCause, hasCode, storableText, toError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
 export { decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON } from "./json.js";
 export { quote } from "./quote.js";

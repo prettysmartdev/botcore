@@ -71,7 +71,7 @@ test("a call is repeated after transport errors", async () => {
 test("repeating has a limit", async () => {
   const c = new Conn({ url: "http://127.0.0.1:1", token: "" });
   const h = c.held(lease, 300);
-  const commit = { turn: "", key: "", result: { value: "1" }, events: [], refs: {} };
+  const commit = { turn: "", key: "", result: { value: "1" }, events: [], refs: {}, outbox: [] };
   const start = performance.now();
   await assert.rejects(h.commitStep(never, commit), TransportError);
   assert.ok(performance.now() - start < 3000);
@@ -153,7 +153,8 @@ test("the calls between turns", async () => {
     thread: { id: "th", scope: [], runtime: "", refs: {}, lastSeq: 0 },
     turn: { id: "t2", input: [] },
   };
-  const { s, c } = await dial({ next: () => next, heartbeat: () => [state("th", { waiting: true, running: "t2" })] });
+  const held = state("th", { waiting: true, running: "t2", notRenewed: true });
+  const { s, c } = await dial({ next: () => next, heartbeat: () => [held] });
   const h = c.held(lease, 5000);
   for (const method of ["nextTurn", "saveRefs", "deletionDone"] as const) s.failNext(method, unreachable);
   const caps = { version: "v1", replay: false, steer: false, park: true };
@@ -164,7 +165,7 @@ test("the calls between turns", async () => {
   assert.deepEqual(s.saves, [save]);
   await c.deletionDone(never, "r", 7n);
   assert.deepEqual(s.confirmed, [7n]);
-  assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [state("th", { waiting: true, running: "t2" })]);
+  assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [held]);
 });
 
 test("text that isn't valid Unicode doesn't stop a turn from ending", async () => {

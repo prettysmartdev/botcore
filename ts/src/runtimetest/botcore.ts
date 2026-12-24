@@ -41,6 +41,16 @@ export interface ChildRecord extends Child {
   key: string;
 }
 
+/** A job that a step or a turn sent. */
+export interface JobRecord {
+  turn: string;
+  /** The key of the step that sent it, or empty if the turn did. */
+  step: string;
+  queue: string;
+  kind: string;
+  data: unknown;
+}
+
 export interface Settings {
   scope: string[];
   refs: Record<string, string>;
@@ -94,6 +104,7 @@ const invalid = (detail: string) => fail("invalid", detail);
 export class Botcore implements Backend {
   readonly events: Event[] = [];
   readonly children: ChildState[] = [];
+  readonly jobs: JobRecord[] = [];
   refs: Record<string, t.Ref>;
   /** The runner that holds the thread, or empty. */
   owner = "";
@@ -264,6 +275,10 @@ export class Botcore implements Backend {
 
   #saveRefs(refs: Record<string, string>): void {
     for (const [key, value] of Object.entries(refs)) this.refs[key] = { value, seq: this.events.length };
+  }
+
+  #saveJobs(turn: string, step: string, jobs: t.Job[]): void {
+    for (const { queue, kind, data } of jobs) this.jobs.push({ turn, step, queue, kind, data: decodeJSON(data) });
   }
 
   /** The results of children, or undefined if not all have ended. */
@@ -489,6 +504,7 @@ export class Botcore implements Backend {
         }
       }
       checkRefs(c.refs);
+      checkJobs(c.outbox);
       if ("error" in c.result) {
         s.state = "failed";
         s.error = c.result.error;
@@ -497,6 +513,7 @@ export class Botcore implements Backend {
       }
       for (const e of c.events) this.#append(turn, s.key, e.type, e.id, decodeExactJSON(e.data));
       this.#saveRefs(c.refs);
+      this.#saveJobs(turn.id, s.key, c.outbox);
     });
   }
 
@@ -515,6 +532,9 @@ export class Botcore implements Backend {
       const turn = this.turn(e.turn);
       if (!turn) throw fail("not_found", `there is no turn ${e.turn}`);
       if (turn.status === "running") {
+        const { outbox = [] } = e;
+        checkJobs(outbox);
+        this.#saveJobs(turn.id, "", outbox);
         const end: End = { status: e.status };
         if (e.result !== undefined) end.result = decodeJSON(e.result);
         if (e.error !== undefined) end.error = e.error;
@@ -585,6 +605,10 @@ function finish(s: StepState, json: string): t.Outcome {
 /** How a parent learns of a child's end. */
 function report(c: ChildState): unknown {
   return { thread_id: c.id, ...c.end };
+}
+
+function checkJobs(jobs: t.Job[]): void {
+  if (jobs.some((j) => !j.queue)) throw invalid("a job needs a queue");
 }
 
 function checkRefs(refs: Record<string, string>): void {

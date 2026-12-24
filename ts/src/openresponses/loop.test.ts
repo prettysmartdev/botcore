@@ -216,6 +216,7 @@ function boundary(agent: Runtime, at: (signal: AbortSignal, point: string) => Pr
             spawn: (key, child, options) => turn.spawn(key, child, options),
             join: (threads, options) => turn.join(threads, options),
             setResult: (value) => turn.setResult(value),
+            send: (queue, kind, data) => turn.send(queue, kind, data),
             ask: (key, question, options) => around(turn, key, () => turn.ask(key, question, options)),
             steer: (key, options) => around(turn, key, () => turn.steer(key, options)),
             step: (key, effect, fn, options) =>

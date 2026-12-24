@@ -181,6 +181,23 @@ test("questions", async (t) => {
   });
 });
 
+test("jobs", async () => {
+  const rt = custom("agent", all, async (turn) => {
+    turn.send("mail", "bye", "all done");
+    await turn.step("s", "pure", (step) => step.send(turn.input[0]!.text, "", 1));
+  });
+  const th = await start(rt);
+  const turn = th.submit("log");
+  wantDone(await th.wait(turn));
+  const refused = await th.wait(th.submit(""));
+  assert.equal(refused.status, "failed");
+  assert.match(refused.error!, /queue/);
+  assert.deepEqual(th.jobs(), [
+    { turn, step: "s", queue: "log", kind: "", data: 1 },
+    { turn, step: "", queue: "mail", kind: "bye", data: "all done" },
+  ]);
+});
+
 test("steer", async () => {
   // The turn stops at these two points until the test lets it go on.
   let at = 0;

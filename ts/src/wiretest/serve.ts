@@ -139,6 +139,7 @@ function routes(router: ConnectRouter, b: Backend): void {
         result: result.case === "error" ? { error: result.value.message } : { value: text(result.value!) },
         events: req.events.map((e) => ({ type: e.type, id: e.id, data: text(e.data) })),
         refs: req.refs,
+        outbox: req.outbox.map(fromJob),
       };
       await answer(b.commitStep(fromLease(req.lease), commit));
       return {};
@@ -153,6 +154,7 @@ function routes(router: ConnectRouter, b: Backend): void {
       const end: t.End = { turn: req.turnId, status };
       if (req.result.length > 0) end.result = text(req.result);
       if (req.error) end.error = req.error;
+      if (req.outbox.length > 0) end.outbox = req.outbox.map(fromJob);
       return toNext(await answer(b.endTurn(fromLease(req.lease), end)));
     },
     nextTurn: async (req) => {
@@ -169,6 +171,7 @@ function routes(router: ConnectRouter, b: Backend): void {
         leases: states.map((s) => ({
           threadId: s.thread,
           lost: s.lost,
+          notRenewed: s.notRenewed,
           cancelledTurnId: s.cancelled,
           waiting: s.waiting,
           runningTurnId: s.running,
@@ -202,6 +205,10 @@ function routes(router: ConnectRouter, b: Backend): void {
 
 function fromLease(l: pb.BeginStepRequest["lease"]): t.Lease {
   return { thread: l!.threadId, epoch: l!.epoch, runnerId: l!.runnerId };
+}
+
+function fromJob(j: pb.OutboxJob): t.Job {
+  return { queue: j.queue, kind: j.kind, data: text(j.data) };
 }
 
 function fromRuntime(name: string, version: string, c: pb.Capabilities | undefined): t.RuntimeInfo {

@@ -1,6 +1,6 @@
-import { BotcoreError, encodeJSON, hasCode, quote } from "../core/index.js";
+import { BotcoreError, encodeJSON, errorText, hasCode, quote, storableText, toError } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
-import type { NewEvent } from "../wire/index.js";
+import type { Job, NewEvent } from "../wire/index.js";
 import type { TurnRun } from "./turn.js";
 
 // How often a step's text is sent while the step runs.
@@ -30,10 +30,27 @@ export interface Step {
    */
   setRef(key: string, value: string): void;
   /**
+   * Adds a job for the app's own workers, on a queue that botcore has a bridge for. It is
+   * stored together with the step's result, or not at all, and sent after that until the
+   * queue accepts it. It can arrive twice, with the same id. `kind` is for queues whose
+   * workers go by it, and may be empty. If data can't be encoded as JSON, the step fails.
+   */
+  send(queue: string, kind: string, data?: unknown): void;
+  /**
    * Adds to the text the step produces. It returns at once; the text is sent about once a
-   * second, so that readers can follow a step while it runs.
+   * second, so that readers can follow a step while it runs. What a database can't store, a
+   * zero character, is replaced by U+FFFD.
    */
   text(chunk: string): void;
+}
+
+/** Encodes a job now, so that a later change to data doesn't count. */
+export function newJob(queue: string, kind: string, data: unknown): Job {
+  try {
+    return { queue, kind, data: encodeJSON(data) };
+  } catch (err) {
+    throw new Error(`encoding a job for queue ${quote(queue)}: ${errorText(toError(err))}`, { cause: err });
+  }
 }
 
 /** The runner's side of a Step. */
@@ -41,10 +58,11 @@ export class StepRun implements Step {
   readonly idempotencyKey: string;
   readonly events: NewEvent[] = [];
   readonly refs: Record<string, string> = {};
+  readonly jobs: Job[] = [];
 
   readonly #turn: TurnRun;
   #stopped = false;
-  #failure: unknown; // the first event that couldn't be encoded
+  #failure: unknown; // the first event or job that couldn't be encoded
   #text = "";
   #sender: { scope: Scope; done: Promise<void> } | undefined;
   #piece = ""; // taken from #text, and not known to be stored
@@ -74,6 +92,15 @@ export class StepRun implements Step {
   setRef(key: string, value: string): void {
     if (typeof value !== "string") throw new BotcoreError("invalid", `the value of ref ${JSON.stringify(key)} is not a string`);
     if (!this.#stopped) this.refs[key] = value;
+  }
+
+  send(queue: string, kind: string, data?: unknown): void {
+    if (this.#stopped) return;
+    try {
+      this.jobs.push(newJob(queue, kind, data));
+    } catch (err) {
+      this.#failure ??= err;
+    }
   }
 
   text(chunk: string): void {
@@ -133,12 +160,12 @@ export class StepRun implements Step {
   #takeText(all: boolean): string {
     const half = !all && /[\uD800-\uDBFF]$/.test(this.#text);
     const end = this.#text.length - (half ? 1 : 0);
-    const piece = this.#text.slice(0, end).toWellFormed();
+    const piece = storableText(this.#text.slice(0, end));
     this.#text = this.#text.slice(end);
     return piece;
   }
 
-  /** Turns the step's result into JSON, and reports an event that couldn't be. */
+  /** Turns the step's result into JSON, and reports an event or job that couldn't be. */
   encode(value: unknown): string {
     if (this.#failure) throw this.#failure;
     try {

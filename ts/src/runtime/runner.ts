@@ -476,8 +476,8 @@ class Runner {
         return await h.calls.endTurn(h.owned.signal, end);
       } catch (err) {
         if (!hasCode(err, "invalid") || end.status !== "done") throw err;
-        // botcore won't store this result, for example because it is too big. The turn can still
-        // end, with the reason.
+        // botcore won't store this result or one of the jobs, for example because of a zero
+        // character. The turn can still end, with the reason.
         const error = `storing the turn's result: ${errorText(toError(err))}`;
         return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error });
       }
@@ -487,7 +487,11 @@ class Runner {
     }
   }
 
-  /** Renews all leases together, three times per lease length, until the signal ends. */
+  /**
+   * Renews all leases together, three times per lease length, until the signal ends. If one
+   * could not be extended, it tries again after a quarter of the usual time: with a whole one,
+   * the self-stop would come first.
+   */
   async #heartbeats(signal: AbortSignal): Promise<void> {
     let last = now();
     while (!signal.aborted) {
@@ -502,7 +506,7 @@ class Runner {
       const due = this.#renewable();
       if (due.holds.length === 0) continue;
       last = now();
-      await this.#beat(signal, due.holds, due.every);
+      if (!(await this.#beat(signal, due.holds, due.every))) last -= (due.every * 3) / 4;
     }
   }
 
@@ -511,7 +515,8 @@ class Runner {
     return { holds, every: Math.min(...holds.map((h) => h.ttl / 3)) };
   }
 
-  async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<void> {
+  /** Sends one heartbeat. It reports false if a lease stands that was not extended. */
+  async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<boolean> {
     const sent = now();
     let states: Map<string, LeaseState>;
     try {
@@ -520,8 +525,9 @@ class Runner {
       states = new Map(answer.map((s) => [s.thread, s]));
     } catch (err) {
       if (!signal.aborted) this.#log.warn("heartbeat failed", { error: err });
-      return;
+      return true;
     }
+    let extended = true;
     for (const h of holds) {
       const s = states.get(h.lease.thread);
       if (!s) {
@@ -532,12 +538,18 @@ class Runner {
         // must not cut the last call short.
         if (h.renewable) h.loseLease();
       } else {
-        h.renewed(sent);
+        if (s.notRenewed) {
+          h.log.warn("the lease was not extended, because something else is writing to the thread");
+          extended = false;
+        } else {
+          h.renewed(sent);
+        }
         h.cancelTurn(s.cancelled);
         if (s.waiting) h.woke();
         h.runs(s.running);
       }
     }
+    return extended;
   }
 }
 

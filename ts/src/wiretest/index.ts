@@ -188,7 +188,7 @@ export class Server implements Backend {
 
 /** The state of a lease that was renewed, changed as given. */
 export function state(thread: string, change: Partial<t.LeaseState> = {}): t.LeaseState {
-  return { thread, lost: false, cancelled: "", waiting: false, running: "", ...change };
+  return { thread, lost: false, notRenewed: false, cancelled: "", waiting: false, running: "", ...change };
 }
 
 /** Waits until ok returns true, and throws if that takes too long. */

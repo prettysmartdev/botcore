@@ -150,6 +150,7 @@ export class Conn {
       return res.leases.map((s) => ({
         thread: s.threadId,
         lost: s.lost,
+        notRenewed: s.notRenewed,
         cancelled: s.cancelledTurnId,
         waiting: s.waiting,
         running: s.runningTurnId,
@@ -242,7 +243,7 @@ export class Held {
     }
   }
 
-  /** Stores a step's result, events and refs together. */
+  /** Stores a step's result, events, refs and jobs together. */
   async commitStep(signal: AbortSignal, c: t.Commit): Promise<void> {
     await repeat(signal, this.#limit, this.#calls.commitStep, {
       lease: this.#lease,
@@ -256,6 +257,7 @@ export class Held {
       },
       events: c.events.map((e) => ({ type: e.type, id: e.id, data: bytes(e.data) })),
       refs: c.refs,
+      outbox: toOutbox(c.outbox),
     });
   }
 
@@ -281,6 +283,7 @@ export class Held {
       status: statuses[e.status],
       result: bytes(e.result ?? ""),
       error: (e.error ?? "").toWellFormed(),
+      outbox: toOutbox(e.outbox),
     });
     return next && fromAssignment(next);
   }
@@ -343,6 +346,10 @@ async function repeat<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O
 
 function capabilities(r: t.RuntimeInfo) {
   return { replay: r.replay, steer: r.steer, park: r.park };
+}
+
+function toOutbox(jobs: t.Job[] = []) {
+  return jobs.map((j) => ({ queue: j.queue, kind: j.kind, data: bytes(j.data) }));
 }
 
 function toLease(l: t.Lease) {

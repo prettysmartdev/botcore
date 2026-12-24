@@ -78,6 +78,8 @@ export interface Notices {
 export interface LeaseState {
   thread: string;
   lost: boolean;
+  /** The lease stands but was not extended. */
+  notRenewed: boolean;
   /** The running turn, if it was cancelled. */
   cancelled: string;
   /** A turn waits for a thread held between turns. */
@@ -128,6 +130,14 @@ export interface Commit {
   result: Result;
   events: NewEvent[];
   refs: Record<string, string>;
+  outbox: Job[];
+}
+
+/** A job for a queue of the app's own. data is JSON. */
+export interface Job {
+  queue: string;
+  kind: string;
+  data: string;
 }
 
 /** An event to append with a step. data is JSON. */
@@ -143,6 +153,7 @@ export interface End {
   status: "done" | "failed" | "cancelled";
   result?: string;
   error?: string;
+  outbox?: Job[];
 }
 
 /** Refs to store outside a step. */
