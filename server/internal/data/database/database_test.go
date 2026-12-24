@@ -135,3 +135,19 @@ func TestServersThatBotcoreRefuses(t *testing.T) {
 		}
 	}
 }
+
+// The first read of a new database raises nothing, so nothing is logged.
+func TestNewFileIsNoted(t *testing.T) {
+	url := dbtest.SQLite(t).URL
+	if _, err := database.Migrate(t.Context(), url); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(t.Context(), url, database.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if p, err := db.Store.Tail(t.Context(), model.Position{}, 10); err != nil || p.Raised != "" {
+		t.Errorf("raised %q, %v; want nothing to raise", p.Raised, err)
+	}
+}

@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -122,6 +123,20 @@ func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (stor
 	return p, err
 }
 
+// NoteFile writes down which file this is, if that wasn't done before. It is for
+// after a migration, so that the first read of a new database has nothing to
+// raise.
+func (s *Store) NoteFile(ctx context.Context) error {
+	is := fileID(s.path)
+	if is == "" {
+		return nil
+	}
+	return s.inTx(ctx, func(t *txn) error {
+		_, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NULL`, is)
+		return err
+	})
+}
+
 // checkFile raises the generation if it belongs to another file, which this one
 // is a copy of. It says what changed if it did. Commits can be missing from a
 // copy, and readers have cursors behind them. Of several processes that notice
@@ -144,11 +159,11 @@ func (s *Store) checkFile(ctx context.Context) (raised string, err error) {
 	}
 	if was != is {
 		if err := s.inTx(ctx, func(t *txn) error {
-			// No cursor was given out before the first file was written down.
-			n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = CASE WHEN file IS NULL THEN generation ELSE `+nextGeneration+` END
-				WHERE file IS NOT $1`, is)
-			if n > 0 && was != "" {
-				raised = fmt.Sprintf("from (%s) to (%s)", was, is)
+			// Without a file, this can be a copy too: from before the first was
+			// written down. The original may have given out cursors since.
+			n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1`, is)
+			if n > 0 {
+				raised = fmt.Sprintf("from (%s) to (%s)", cmp.Or(was, "a file that was not noted"), is)
 			}
 			return err
 		}); err != nil {

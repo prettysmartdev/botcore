@@ -115,6 +115,9 @@ func Migrate(ctx context.Context, url string) ([]int, error) {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
 		applied, err := schema.MigrateSQLite(ctx, s.DB())
+		if err == nil {
+			err = s.NoteFile(ctx)
+		}
 		err = errors.Join(err, s.Close())
 		return applied, marked(sqlite.IsOutage(ctx, err), err)
 	}

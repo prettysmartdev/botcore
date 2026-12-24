@@ -85,6 +85,39 @@ func TestClockIsSet(t *testing.T) {
 	}
 }
 
+// A process that never gave out a lease keeps to those of others too, once it
+// knows how long they last.
+func TestClockIsSetWhereNothingWasClaimed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	ctx := t.Context()
+	a, b := openTest(t, path, busyTimeout), openTest(t, path, busyTimeout)
+	var ran, set time.Duration
+	began := time.Now()
+	for _, s := range []*Store{a, b} {
+		s.SetLease(time.Minute)
+		s.clock.read = func() (time.Time, time.Duration) { return began.Add(ran + set), ran }
+	}
+	thread := newThread(t, a)
+	if l, err := a.Claim(ctx, thread, "w", time.Minute); err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	look := func() {
+		t.Helper()
+		if l, err := b.Claim(ctx, thread, "thief", time.Minute); err != nil || l != nil {
+			t.Fatalf("claimed %v, %v; want the thread left to its owner", l, err)
+		}
+	}
+	if _, err := b.Peek(ctx, thread); err != nil { // its sweeps read the clock
+		t.Fatal(err)
+	}
+	set += time.Hour
+	if p, err := b.Peek(ctx, thread); err != nil || p.LeaseExpired {
+		t.Fatalf("expired %v, %v", p.LeaseExpired, err)
+	}
+	ran += 5 * time.Second
+	look()
+}
+
 // An older copy that takes the place of the file raises the generation once.
 func TestOlderCopyIsNoticed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -101,6 +134,9 @@ func TestOlderCopyIsNoticed(t *testing.T) {
 		return p
 	}
 	s := openTest(t, path, busyTimeout)
+	if err := s.NoteFile(ctx); err != nil { // as a migration does
+		t.Fatal(err)
+	}
 	before := tail(s)
 	if before.Raised != "" {
 		t.Errorf("a new file: raised %s", before.Raised)
@@ -133,6 +169,38 @@ func TestOlderCopyIsNoticed(t *testing.T) {
 	}
 	if p := tail(s); p.Generation != first.Generation || p.Raised != "" {
 		t.Errorf("the next read: generation %d, %q", p.Generation, p.Raised)
+	}
+}
+
+// A copy that was made before anybody read a feed doesn't say which file it is
+// from. The original may have given out cursors since.
+func TestCopyFromBeforeTheFirstReadIsNoticed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	if fileID(t.TempDir()) == "" {
+		t.Skip("files have no identity here")
+	}
+	ctx := t.Context()
+	s := openTest(t, path, busyTimeout)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, path, path+".backup")
+	s = openTest(t, path, busyTimeout)
+	before, err := s.Tail(ctx, model.Position{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, path+".backup", path)
+	s = openTest(t, path, busyTimeout)
+	// Both were raised from the same number, so either can be the higher one.
+	if p, err := s.Tail(ctx, model.Position{}, 10); err != nil || p.Generation == before.Generation || p.Raised == "" {
+		t.Errorf("generation %d, %q, %v after %d; want it raised", p.Generation, p.Raised, err, before.Generation)
 	}
 }
 
