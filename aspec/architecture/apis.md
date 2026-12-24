@@ -119,7 +119,7 @@ The BFF part of each SDK exposes input as HTTP requests and events as server-sen
 
 ### BFF: requests
 
-The app chooses the prefix of the paths. All bodies are JSON.
+The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, the login, and then its type and body or its parameters.
 
 | Request | Body | Answer | Verb |
 |---|---|---|---|

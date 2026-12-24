@@ -19,6 +19,7 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 ## How it works
 
 - **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `openDatabase` in `database_test.go` is the one place that knows which database it is, and the records are the same for both.
+- **The client and BFF parts** of an SDK are tested by a second program, the *conformance client*. The suite tells it what to call, and is its browser. What an SDK's client answers is compared with botcore's own API, and the bytes a BFF sends with those the suite makes from that API by the spec. So every BFF sends the same. An SDK without these parts is left out of those scenarios.
 - **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, and changes its protocol version.
 - **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
@@ -31,6 +32,8 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
    ```json
    "ts": { "dir": "../ts", "build": ["npm", "run", "--silent", "build"], "run": ["node", "dist/conformance/main.js"] }
    ```
+
+   With the client and BFF parts there is one more command line, `"client"`, for the program that follows [the client contract](#the-client-contract).
 
    `build` is an optional command that runs once, before the first test. What it needs, such as installed packages, `make conformance` and the CI job have to provide.
 3. Run it alone with `CONFORMANCE_SDKS=<name>` until it passes with the records as they are, and then with the others. Never use `-update` for this: a record that doesn't fit means that an SDK or this document is wrong.
@@ -176,6 +179,71 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
 - If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.
+
+## The client contract
+
+The program with an SDK's client and BFF parts, started with the command `client`. It uses only the SDK's public API. It is one connection to botcore, a loop that reads commands, and an HTTP server with the BFF. The TypeScript one is [`ts/src/conformance/client.ts`](../ts/src/conformance/client.ts).
+
+### Process
+
+- `CONFORMANCE_CONFIG` holds the configuration as JSON, and there are no arguments:
+
+  ```json
+  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000 }
+  ```
+
+- stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.
+- The first line, once the BFF listens, is `{"bff_url": "http://127.0.0.1:4002/bff"}`.
+- Each line on stdin is a command. Commands run at the same time, and their answers can come in any order.
+- When stdin ends, the program ends with code 0.
+
+### Commands
+
+`{"id": 1, "op": "submit", "grant": {"scope": ["acme"], "verbs": ["write"]}, ...}` is answered with `{"id": 1, "ok": <result>}` or `{"id": 1, "error": {"code": "denied"}}`. The code is the one of the SDK's typed error. It is empty for any other error, such as a broken connection.
+
+The call is made with the token given in the configuration. With `grant`, it is made with a client that was narrowed to it (`withGrant`), and without one, with a client that has none. The program checks nothing itself. Fields that a table marks with `?` may be missing.
+
+| `op` | Fields | Result |
+|---|---|---|
+| `create` | `scope`, `runtime` or `bot`, `labels?` | The thread's id |
+| `submit` | `thread`, `text?`, `messages?` (a list of `role` and `text`), `key?`, `mode?` (`queue` or `steer`) | `{"turn": "", "created": true, "steered": false}` |
+| `answer` | `thread`, `turn`, `key`, `answer` (any JSON) | Whether the answer was accepted |
+| `cancel` | One of `turn`, `thread`, and `tree` for a whole tree | null |
+| `delete` | One of `thread`, and `tree` for a whole tree | null |
+| `events` | `thread`, `after?`, `limit?` | `{"events": [...], "last_seq": 12}`, one page |
+| `put_bot` | `name`, `runtime`, `refs?` | `{"name": "", "version": 1, "runtime": "", "refs": {}, "created": true}` |
+| `get_bot` | `name`, `version?` (the newest without it) | The same without `created` |
+| `subscribe` | `sub`, `selector`, `cursor?`, `start?` (`now` or `beginning`) | null, at once |
+| `unsubscribe` | `sub` | null |
+
+- If a submit has messages and a text, the messages come first and the text is one more, with the role `user`.
+- An event is written with the fields that the BFF gives it: `thread`, `seq`, `turn`, `step_key`, `type`, `id`, `data` and `time`. Here it is compared as JSON and not by its bytes, so numbers in `data` may go through the language's own types.
+- `selector` is `{"thread": id}`, `{"tree": id}`, `{"under": [tiers]}` or `{"any_of": [selectors]}`.
+
+A subscription follows on its own and prints a line for each thing it says, under the name in `sub`:
+
+- `{"sub": "all", "update": {"type": "event", "cursor": "", "event": {...}, "step": {...}}}`
+- `{"sub": "all", "update": {"type": "text", "text": {...}, "step": {...}}}`, which has no cursor
+- `{"sub": "all", "update": {"type": "checkpoint", "cursor": "", "live": true}}`
+- `{"sub": "all", "update": {"type": "reload", "cursor": ""}}`
+- `{"sub": "all", "end": {}}` when it has ended because of `unsubscribe`, and `{"sub": "all", "end": {"error": {"code": ""}}}` for any other reason. A refusal can also be the answer to `subscribe` itself, if the SDK finds it before it connects.
+
+`text` is the piece of early text. `step` is there if the update changed the text of a step, and is what the SDK's own helper (`Texts`) returns for the update: all of the step's text so far. Both have `thread`, `turn`, `step_key`, `attempt`, `offset` and `text`. The program feeds one such helper per subscription with every update.
+
+### The BFF
+
+The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream.
+
+Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. No real app may let a browser choose its grant.
+
+### What has to be the same
+
+[`apis.md`](../aspec/architecture/apis.md) is the specification: "BFF: requests" for paths, statuses, codes and bodies, and "BFF: server-sent events" for every byte of a stream and of the events in a page. Other bodies are compared as JSON. In particular:
+
+- Checks come in this order: the path (404), the method (405), the login (401), and only then the type and the body of the request, or its parameters.
+- A cursor is passed on as it is. `Last-Event-ID` counts more than `cursor` in the URL, which isn't even looked at then.
+- The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.
+- Codes are botcore's. The message of a BFF's error is the one that botcore gave.
 
 ## Not covered
 
