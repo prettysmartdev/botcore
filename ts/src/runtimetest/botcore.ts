@@ -93,6 +93,8 @@ interface StepState extends StepRecord {
   /** JSON. */
   answer?: string;
   join: string[];
+  /** How many bytes of text are stored. */
+  text: number;
 }
 
 type ChildState = ChildRecord & { end?: End };
@@ -410,7 +412,7 @@ export class Botcore implements Backend {
         );
       }
       if (old && old.state !== "begun") return outcome(old);
-      const s: StepState = old ?? { key, kind: spec.kind, state: "begun", attempts: 1, epoch: this.#epoch, asked: Date.now(), join: [] };
+      const s: StepState = old ?? { key, kind: spec.kind, state: "begun", attempts: 1, epoch: this.#epoch, asked: Date.now(), join: [], text: 0 };
       const o = this.#begin(turn, s, !old, spec, rerun);
       if (!old) turn.steps.push(s);
       return o;
@@ -431,6 +433,7 @@ export class Botcore implements Backend {
         }
         s.epoch = this.#epoch;
         s.attempts++;
+        s.text = 0;
         this.#append(turn, key, "step.retried", "", { attempt: s.attempts });
         return { decision: "run", attempt: s.attempts };
 
@@ -517,13 +520,21 @@ export class Botcore implements Backend {
     });
   }
 
-  async streamText(l: t.Lease, id: string, { key, offset, text }: Text): Promise<void> {
+  async streamText(l: t.Lease, id: string, { key, offset, text, early }: Text): Promise<void> {
     this.#fenced(l, () => {
       const turn = this.turn(id);
-      if (turn?.status !== "running" || turn.steps.find((s) => s.key === key)?.state !== "begun") {
+      const s = turn?.steps.find((s) => s.key === key);
+      if (turn?.status !== "running" || s?.state !== "begun") {
         throw invalid("text belongs to a step that has begun and not finished, in a running turn");
       }
-      this.#append(turn, key, "step.text", "", { offset, text });
+      if (early) return;
+      if (offset < 0 || offset > s.text) {
+        throw invalid(`the text starts at byte ${offset}, and step "${key}" has stored ${s.text}`);
+      }
+      const bytes = Buffer.from(text);
+      if (offset + bytes.length <= s.text) return;
+      this.#append(turn, key, "step.text", "", { attempt: s.attempts, offset: s.text, text: bytes.toString("utf8", s.text - offset) });
+      s.text = offset + bytes.length;
     });
   }
 

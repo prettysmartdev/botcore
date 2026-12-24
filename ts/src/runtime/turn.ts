@@ -135,6 +135,11 @@ export class TurnRun implements Turn {
     }
   }
 
+  /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
+  early(signal: AbortSignal, key: string, offset: number, text: string): Promise<void> {
+    return this.#hold.calls.earlyText(signal, this.id, key, offset, text);
+  }
+
   async #begin(signal: AbortSignal, key: string, step: Begin["step"], rerun = false): Promise<Outcome> {
     signal.throwIfAborted();
     return this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));

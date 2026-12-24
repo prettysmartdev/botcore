@@ -1,10 +1,14 @@
 import { BotcoreError, encodeJSON, errorText, hasCode, quote, storableText, toError } from "../core/index.js";
-import { Scope, sleep } from "../wire/index.js";
+import { now, Scope, sleep } from "../wire/index.js";
 import type { Job, NewEvent } from "../wire/index.js";
 import type { TurnRun } from "./turn.js";
 
-// How often a step's text is sent while the step runs.
+// How often a step's text is stored while the step runs.
 const flushEvery = 1_000;
+// How often what is new goes to live readers before that. The first piece goes at once.
+const earlyEvery = 100;
+// How long such a piece may take, as a later one is worth more.
+const earlyWithin = 500;
 
 /** What a step's function can add to its step. It is of no use after the function has returned. */
 export interface Step {
@@ -37,8 +41,9 @@ export interface Step {
    */
   send(queue: string, kind: string, data?: unknown): void;
   /**
-   * Adds to the text the step produces. It returns at once; the text is sent about once a
-   * second, so that readers can follow a step while it runs. What a database can't store, a
+   * Adds to the text the step produces. It returns at once. The text is stored about once a
+   * second, and goes to live readers without that wait, so that they can follow a step while it
+   * runs. What a database can't store, a
    * zero character, is replaced by U+FFFD.
    */
   text(chunk: string): void;
@@ -67,6 +72,7 @@ export class StepRun implements Step {
   #sender: { scope: Scope; done: Promise<void> } | undefined;
   #piece = ""; // taken from #text, and not known to be stored
   #offset = 0; // where #piece starts, in bytes
+  #early = 0; // how much of #piece went to live readers
 
   constructor(
     turn: TurnRun,
@@ -113,19 +119,37 @@ export class StepRun implements Step {
   }
 
   async #sendText(signal: AbortSignal): Promise<void> {
+    let stored = now();
     for (;;) {
+      if (now() - stored < flushEvery) {
+        await this.#sendEarly(signal);
+      } else {
+        stored = now();
+        try {
+          await this.flush(signal, false);
+        } catch (err) {
+          // It is sent again next time, or before the commit.
+          if (!signal.aborted) this.#turn.log.warn("sending text failed", { step: this.key, error: err });
+        }
+      }
       try {
-        await sleep(flushEvery, signal);
+        await sleep(earlyEvery, signal);
       } catch {
         return;
       }
-      try {
-        await this.flush(signal, false);
-      } catch (err) {
-        // It is sent again next time, or before the commit.
-        if (!signal.aborted) this.#turn.log.warn("sending text failed", { step: this.key, error: err });
-      }
     }
+  }
+
+  /** Sends what is new to live readers. If that fails, they get it when it is stored. */
+  async #sendEarly(signal: AbortSignal): Promise<void> {
+    this.#piece += this.#takeText(false);
+    if (this.#early >= this.#piece.length) return;
+    const offset = this.#offset + Buffer.byteLength(this.#piece.slice(0, this.#early));
+    const text = this.#piece.slice(this.#early);
+    this.#early = this.#piece.length;
+    const within = AbortSignal.any([signal, AbortSignal.timeout(earlyWithin)]);
+    // A lost lease shows in the next call that counts.
+    await this.#turn.early(within, this.key, offset, text).catch(() => {});
   }
 
   /**
@@ -139,18 +163,17 @@ export class StepRun implements Step {
   }
 
   /**
-   * Sends the text collected so far. After an error it sends the same piece again,
-   * because botcore may have stored it already. Only one call runs at a time: the
-   * sender's, or after stop the turn's.
+   * Stores the text collected so far. After an error it sends the same piece again, with what came
+   * since: botcore leaves out what it has stored. Only one call runs at a time: the sender's, or
+   * after stop the turn's.
    */
   async flush(signal: AbortSignal, all: boolean): Promise<void> {
-    do {
-      this.#piece ||= this.#takeText(all);
-      if (!this.#piece) return;
-      await this.#turn.call((calls) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece));
-      this.#offset += Buffer.byteLength(this.#piece);
-      this.#piece = "";
-    } while (all);
+    this.#piece += this.#takeText(all);
+    if (!this.#piece) return;
+    await this.#turn.call((calls) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece));
+    this.#offset += Buffer.byteLength(this.#piece);
+    this.#piece = "";
+    this.#early = 0;
   }
 
   /**
