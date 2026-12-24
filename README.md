@@ -59,6 +59,8 @@ bin/botcore serve
 
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 
+To upgrade, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. An upgrade without one is planned ([#17](https://github.com/prettysmartdev/botcore/issues/17)). [Operations](aspec/devops/operations.md) has the details.
+
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).
 
 A Go program that shares botcore's database can submit a turn in a transaction of its own, with [`server/submit`](server/submit/submit.go): the turn exists exactly if that commits, and the transaction holds up nothing that botcore does on Postgres. The other way, a step or a finished turn can `Send` a job for the app. It is stored in the outbox with the same commit, and sent until the app's queue accepts it. For that queue, an embedded botcore takes a bridge, which implements [`server/driver`](server/driver/driver.go) and passes the suite in [`server/driver/bridgetest`](server/driver/bridgetest).

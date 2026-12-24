@@ -56,14 +56,22 @@ Tokens:
 - To replace a token, create the new one, give it to the service or runner, and revoke the old one. A runner that restarts with a new token is a new owner, so stop the old one first: it then gives its threads up.
 - Give instances no `BOTCORE_TOKEN` in production once there is an admin token, because it can't be revoked.
 
+How exact the limits are:
+- The limits per thread, per tenant and per tree are back-pressure. They keep a caller that submits too much, or an agent that spawns too much, from filling the database and starving others. They are not exact quotas: don't bill by them, and don't rely on them for a number that must never be passed.
+- A count can end up over its limit by what is stored at the same time or without a check: submits in apps' own transactions that commit together, instances with different values, and what botcore stores itself, such as a child's result. [`design.md`](../architecture/design.md) has the cases.
+- So set a limit below what the database and the runners can take, not at it. Over a limit nothing breaks: new submits are refused as `busy` until enough turns have ended, and what was accepted runs.
+- `busy` says to try again later. Callers should wait between attempts. If a tenant is busy for long, it needs more runners or a higher limit.
+
 Version upgrades/downgrades:
+- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A turn that was running goes on if its lease has not run out meanwhile. Else it is taken over from its journal, or fails if its runtime can't replay. An upgrade without downtime is planned (#17).
+- If `botcore migrate` has nothing to do for the new version, the instances can be replaced one after the other. Whether it has shows only when it runs, so plan for the downtime.
 - Upgrade botcore first, then the runners.
 - Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
-- An instance checks the version only when it starts. Stop the instances of the old version, migrate, and start the new ones. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
+- An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 
 Backup and restore:
