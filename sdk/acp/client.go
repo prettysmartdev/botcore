@@ -74,7 +74,7 @@ func launch(ctx context.Context, cfg Config, place Place, log *slog.Logger) (*ag
 // name is what the agent calls itself.
 func (a *agent) name() (name, version string) {
 	if i := a.hello.AgentInfo; i != nil {
-		return i.Name, i.Version
+		return cleanText(i.Name), cleanText(i.Version)
 	}
 	return "", ""
 }
@@ -271,7 +271,7 @@ func (c client) RequestPermission(ctx context.Context, p sdk.RequestPermissionRe
 		return cancelled, nil
 	}
 	req := &permission{
-		Permission: Permission{Kind: "permission", ToolCall: toolCall(p.ToolCall)},
+		Permission: Permission{Kind: "permission", ToolCall: toolCall(p.ToolCall), Options: []PermissionOption{}},
 		ctx:        ctx,
 		reply:      make(chan string, 1),
 	}
