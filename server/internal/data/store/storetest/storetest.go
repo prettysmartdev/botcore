@@ -112,6 +112,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"FeedLateCommit", testFeedLateCommit},
 		{"FeedOrderInThread", testFeedOrderInThread},
 		{"FeedGeneration", testFeedGeneration},
+		{"FeedGenerationsDiffer", testFeedGenerationsDiffer},
 		{"FeedDelete", testFeedDelete},
 		{"ThreadsAndTextStep", testThreadsAndTextStep},
 		{"Notifier", testNotifier},

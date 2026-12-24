@@ -62,6 +62,8 @@ What one call may carry has limits too. botcore checks them before it does anyth
 - botcore looks at the token before it reads a request's body. A caller without a good one can make it read at most 256 KiB.
 - An embedded botcore has the same limits for its calls in memory. They don't hold for jobs that a bridge receives and for `server/submit`, whose input comes from the app's own transactions. The limits on headers and on the time for them are those of the HTTP server that the program itself starts.
 
+botcore needs Postgres 15 or later, and refuses an older server when it starts.
+
 Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to `BOTCORE_CATCH_UPS` and one more for live readers, and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, so calls that wait for a lock leave one for heartbeats and token lookups. botcore asks for TCP keepalives on them after 15 seconds of silence, so that one to a host that vanished is closed within about half a minute.
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN` and the TLS files, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
@@ -117,10 +119,10 @@ Backup and restore:
 | `pg_upgrade` | Yes |
 | Restore to a point in time | By itself |
 | A standby was promoted | By itself |
-| A disk snapshot of a running Postgres was restored | By itself from Postgres 15 on, else yes |
+| A disk snapshot of a running Postgres was restored | By itself |
 | A disk snapshot of a Postgres that was shut down was restored | Yes |
 | Postgres was restarted | No |
-| Postgres crashed and came back on the same disk | By itself from Postgres 15 on |
+| Postgres crashed and came back on the same disk | By itself |
 | A SQLite file was replaced by an older copy | Yes |
 
 - When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. In the other cases with a "yes" botcore may notice nothing: without a raise, readers can miss events silently.

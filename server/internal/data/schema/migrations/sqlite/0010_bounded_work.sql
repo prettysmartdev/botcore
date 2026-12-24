@@ -12,3 +12,7 @@ ALTER TABLE deletions ADD COLUMN take TEXT;
 -- threads that live on.
 DROP INDEX inbox_refused;
 CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;
+
+-- A generation is the time in seconds above 31 random bits now, so that no two
+-- histories of a database give out the same one.
+UPDATE feed SET generation = max(generation, CAST(strftime('%s', 'now') AS INTEGER) << 31) + 1 + (random() & 2147483647);

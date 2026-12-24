@@ -158,11 +158,17 @@ func known(ids []string) []string {
 	return out
 }
 
+// nextGeneration is higher than the one before, and has the seconds since 1970
+// above 31 random bits. An older copy of the file can be put back and raised
+// within the second, or on a host whose clock is behind, and still gets a number
+// that no reader has seen.
+const nextGeneration = `max(generation, :now / 1000000 << 31) + 1 + (random() & 2147483647)`
+
 // RaiseGeneration implements store.Feeds.
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 	var generation int64
 	err := s.inTx(ctx, func(t *txn) error {
-		return t.get(ctx, []any{&generation}, `UPDATE feed SET generation = max(generation + 1, :now / 1000000) RETURNING generation`)
+		return t.get(ctx, []any{&generation}, `UPDATE feed SET generation = `+nextGeneration+` RETURNING generation`)
 	})
 	return generation, err
 }

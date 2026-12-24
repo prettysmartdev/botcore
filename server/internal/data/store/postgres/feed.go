@@ -360,6 +360,12 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 	})
 }
 
+// nextGeneration is higher than the one before, and has the seconds since 1970
+// above 31 random bits. An older backup of the database can be restored and
+// raised within the second, or by a server whose clock is behind, and still gets
+// a number that no reader has seen.
+const nextGeneration = `greatest(generation, extract(epoch FROM clock_timestamp())::bigint << 31) + 1 + floor(random() * 2147483647)::bigint`
+
 // RaiseGeneration implements store.Feeds.
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) { return s.raise(ctx, false) }
 
@@ -382,7 +388,7 @@ func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err 
 		err := t.QueryRow(ctx, `UPDATE feed SET
 				cluster = botcore_cluster(),
 				history = botcore_history('events'),
-				generation = greatest(generation + 1, extract(epoch FROM clock_timestamp())::bigint),
+				generation = `+nextGeneration+`,
 				pos_offset = greatest(pos_offset, coalesce((SELECT max(pos) FROM events), 0) + 1 - pg_current_xact_id()::text::bigint)
 			WHERE NOT $1 OR history <> botcore_history('events')
 			RETURNING generation`, ifOther).Scan(&generation)

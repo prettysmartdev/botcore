@@ -39,3 +39,6 @@ var (
 func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, func(t *txn) error { return fn(t.Tx) })
 }
+
+// Usable is for a test without a server of each kind.
+var Usable = usable

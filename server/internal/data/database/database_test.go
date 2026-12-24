@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
 
 func TestMigrateAndOpen(t *testing.T) {
@@ -114,6 +116,22 @@ func TestWhyThereIsNoConnection(t *testing.T) {
 		_, err := database.Open(t.Context(), tc.url, database.Options{})
 		if errors.Is(err, config.ErrInvalid) != (tc.want == config.ErrInvalid) || !errors.Is(err, tc.want) {
 			t.Errorf("another %s: %v; want it to be %q", what, err, tc.want)
+		}
+	}
+}
+
+// A standby can be promoted while a program waits. A server that is too old
+// stays so, however often it is asked.
+func TestServersThatBotcoreRefuses(t *testing.T) {
+	for why, want := range map[error]error{postgres.ErrStandby: database.ErrUnreachable, postgres.ErrOldServer: config.ErrInvalid} {
+		err := database.Refused(t.Context(), fmt.Errorf("connecting: %w", &model.FixError{Err: why, Fix: "do this"}))
+		for _, kind := range []error{database.ErrUnreachable, config.ErrInvalid} {
+			if errors.Is(err, kind) != (kind == want) {
+				t.Errorf("%v: errors.Is %q is %v", err, kind, kind != want)
+			}
+		}
+		if !errors.Is(err, why) || !strings.HasSuffix(err.Error(), "; do this") {
+			t.Errorf("%v; want it to be %q with what to do", err, why)
 		}
 	}
 }

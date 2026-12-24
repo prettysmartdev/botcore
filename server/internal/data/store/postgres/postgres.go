@@ -1,4 +1,4 @@
-// Package postgres is the Store on Postgres 13 or later. Its transactions
+// Package postgres is the Store on Postgres 15 or later. Its transactions
 // rely on read committed isolation: a statement that runs after a lock was
 // taken sees everything the previous holder committed.
 package postgres

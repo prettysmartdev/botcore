@@ -309,6 +309,23 @@ func testFeedGeneration(t *suite) {
 	t.equal(p.Generation, again)
 }
 
+// Each raise after a restore gives a number of its own, although all start from
+// the same backup, and also where the clock is behind the backup's.
+func testFeedGenerationsDiffer(t *suite) {
+	for name, backup := range map[string]int64{"a moment ago": time.Now().Unix()<<31 - 1, "the clock is behind": time.Now().Add(24*time.Hour).Unix() << 31} {
+		seen := map[int64]bool{}
+		for range 5 {
+			t.db.Exec(t, `UPDATE feed SET generation = $1`, backup)
+			g, err := t.s.RaiseGeneration(t.ctx)
+			t.ok(err)
+			if g <= backup || seen[g] {
+				t.Errorf("%s: generation %d from a backup with %d, and before it there were %v", name, g, backup, seen)
+			}
+			seen[g] = true
+		}
+	}
+}
+
 // Whatever many writers do at once, a reader that starts anywhere and reads
 // while they write misses nothing.
 func stressFeed(t *suite) {
