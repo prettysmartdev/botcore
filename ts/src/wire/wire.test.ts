@@ -25,12 +25,12 @@ async function dial(hooks?: Hooks): Promise<{ s: Server; c: Conn }> {
 // The same lists are in the test of the SDK for Go.
 test("URLs", async () => {
   for (const url of [
-    "http://localhost:8080", "https://botcore.example.com", "https://botcore.example.com/", "http://proxy/under/a/path", "HTTP://LOCALHOST:8080", "http://[::1]:8080", "http://user:pass@botcore", "http://a:65535",
+    "http://localhost:8080", "https://botcore.example.com", "https://botcore.example.com/", "http://proxy/under/a/path", "HTTP://LOCALHOST:8080", "http://[::1]:8080", "http://user:pass@botcore", "http://a:65535", "http://a:", "http://a.b-c_d./%7e<{", "http://1.2.3.4", "http://a.1b", "http://[::ffff:1.2.3.4]/",
   ]) {
     new Conn({ url, token: "" }).close();
   }
   for (const url of [
-    "", "localhost", "localhost:8080", "127.0.0.1:8080", "//localhost:8080", "/botcore", "http:localhost:8080", "http://", "http:///botcore", "http://:8080", "http://a:port", "http://a:65536", "ftp://a", "unix:///tmp/botcore.sock", "tcp://localhost:8080", "postgres://localhost/botcore", "http://a?x=1", "http://a#x", "http://a b", "http://a\\b", "http://a\n", " http://a",
+    "", "localhost", "localhost:8080", "127.0.0.1:8080", "//localhost:8080", "/botcore", "http:localhost:8080", "http://", "http:///botcore", "http://:8080", "http://a:port", "http://a:65536", "ftp://a", "unix:///tmp/botcore.sock", "tcp://localhost:8080", "postgres://localhost/botcore", "http://a?x=1", "http://a#x", "http://a b", "http://a\\b", "http://a\n", " http://a", "http://1.2.3.999", "http://1.2.3", "http://01.2.3.4", "http://1.2.3.4.", "http://0x7f.1", "http://a.0x", "http://exa<mple", "http://a^b", "http://a\u00a0", "http://a\u00e9", "http://a/\u00e9", "http://a/\x7f", "http://hos%74:1", "http://a/%zz", "http://a/%", "http://a%b@c", "http://a@b@c", "http://[::1", "http://[::1%25eth0]", "http://[1.2.3.4]", "http://[:::]", "http://[a]",
   ]) {
     assert.throws(() => new Conn({ url, token: "" }), { code: "invalid" }, url);
   }
