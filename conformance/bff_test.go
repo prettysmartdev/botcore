@@ -418,6 +418,7 @@ func TestConformanceBFFRequests(t *testing.T) {
 		own := strings.TrimSuffix(c.bff, "/bff")
 		for _, tc := range []struct{ site, origin, want string }{
 			{"same-origin", own, "200"},
+			{"none", own, "200"},
 			{"cross-site", "https://evil.example", "403 denied"},
 			{"same-site", own, "403 denied"},
 			{"", own, "200"},

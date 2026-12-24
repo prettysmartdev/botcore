@@ -20,7 +20,7 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 
 - **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `openDatabase` in `database_test.go` is the one place that knows which database it is, and the records are the same for both.
 - **The client and BFF parts** of an SDK are tested by a second program, the *conformance client*. The suite tells it what to call, and is its browser. What an SDK's client answers is compared with botcore's own API, and the bytes a BFF sends with those the suite makes from that API by the spec. So every BFF sends the same. An SDK without these parts is left out of those scenarios.
-- **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, and changes its protocol version.
+- **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, changes its protocol version, and refuses its first calls of `Work`.
 - **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.requeued`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
 
@@ -70,8 +70,9 @@ A runner is one program that connects to botcore with its SDK and serves the run
 }
 ```
 
-- `max_turns` is the number of slots.
-- `idle_ms` is how long an idle instance is kept. Below 0, a thread is given up as soon as it has no turn.
+- `botcore_url` and `token` can be wrong on purpose. The runner gives them to the SDK as they are.
+- `max_turns` is the number of slots. 0 goes to the SDK as it is, whose default is 10.
+- `idle_ms` is how long an idle instance is kept. 0 is the SDK's default too. Below 0, a thread is given up as soon as it has no turn.
 - `version`, `pause`, `tools`, `approval` and `unknown` may be missing: then there is no version, no tool, or the answer is no.
 - Effects are `pure`, `idempotent` and `once`.
 

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -46,6 +47,9 @@ type network struct {
 	loseAnswers bool
 	// version replaces the protocol version the runner sends.
 	version string
+	// refusals are what the runner's first calls of Work get, in this order,
+	// instead of an answer of botcore.
+	refusals []error
 }
 
 // isolation is how much a runner that botcore no longer hears from notices.
@@ -72,6 +76,8 @@ type wiring struct {
 	seen      map[string]int
 	turns     map[string][]string // the turns seen, by thread
 	trace     []string
+	hellos    int      // calls of Work
+	hello     []byte   // the body of the last one
 	refused   []string // the methods of calls that botcore refused after isolate
 	// The takes of the notices of deleted threads that the runner was sent, by
 	// thread, and of its confirmations, in order.
@@ -157,7 +163,7 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	header := req.Header.Clone()
-	if got := header.Get("Authorization"); got != "Bearer "+token {
+	if got := header.Get("Authorization"); got != "Bearer "+r.token {
 		r.w.complain("runner %s sent %s with Authorization %q", r.id, method, got)
 	}
 	if got := header.Get(versionHeader); got != protocolVersion {
@@ -169,7 +175,18 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 
 	r.wiring.mu.Lock()
 	isolation, beat := r.isolation, r.beat
+	var refusal error
+	if method == "Work" {
+		if r.hellos++; r.hellos <= len(r.net.refusals) {
+			refusal = r.net.refusals[r.hellos-1]
+		}
+		r.hello = body
+	}
 	r.wiring.mu.Unlock()
+	if refusal != nil {
+		_ = connect.NewErrorWriter().Write(w, req, refusal)
+		return
+	}
 	if method == "Work" || method == "Heartbeat" || method == "NextTurn" {
 		if isolation == deceived && method == "Heartbeat" {
 			beat.write(w)

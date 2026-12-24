@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -264,6 +265,9 @@ type options struct {
 	runtimes []runtimeSpec // the default is scripted
 	slots    int           // the default is 4
 	idle     time.Duration // the default is an hour, and a negative one gives threads up at once
+	zeros    bool          // sends 0 for slots and idle, which is the SDK's default
+	url      string        // what the runner takes for botcore's URL; the default is the suite's
+	token    string        // the default is the right one
 	net      network
 }
 
@@ -274,6 +278,7 @@ type runner struct {
 	w      *world
 	sdk    sdk
 	id     string
+	token  string
 	log    string
 	server interface{ Close() error }
 	*wiring
@@ -313,8 +318,12 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	if o.idle < 0 {
 		idle = -1
 	}
+	if o.zeros {
+		o.slots, idle = 0, 0
+	}
+	r.token = cmp.Or(o.token, token)
 	cfg := encode(map[string]any{
-		"botcore_url": url, "suite_url": url + "/suite", "token": token, "runner_id": w.runtime(id),
+		"botcore_url": cmp.Or(o.url, url), "suite_url": url + "/suite", "token": r.token, "runner_id": w.runtime(id),
 		"max_turns": o.slots, "idle_ms": idle, "runtimes": runtimes,
 	})
 	cmd := exec.Command(s.Run[0], s.Run[1:]...)

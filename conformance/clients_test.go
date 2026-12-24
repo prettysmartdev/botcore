@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -99,6 +100,7 @@ type clientOptions struct {
 	streamAge time.Duration // the default is 10 minutes
 	recheck   time.Duration // the default is not to check the login of an open stream
 	streams   int           // how many a login can have; the default is the SDK's
+	token     string        // the default is the right one
 }
 
 // client starts a client. name is new for each in the world.
@@ -110,11 +112,12 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	if o.streamAge == 0 {
 		o.streamAge = 10 * time.Minute
 	}
-	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: w.relay(),
+	o.token = cmp.Or(o.token, token)
+	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: w.relay(o.token),
 		ready: make(chan struct{}), replies: map[int]chan returned{}, follows: map[string][]followed{}}
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": token,
+	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": o.token,
 		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams})))
 	cmd.Stdout = c
 	var err error
@@ -341,7 +344,7 @@ func (r *relay) takeFault() error {
 	return r.fault
 }
 
-func (w *world) relay() *relay {
+func (w *world) relay(token string) *relay {
 	w.t.Helper()
 	target, err := url.Parse(w.d.url)
 	if err != nil {
@@ -437,9 +440,12 @@ func (c *client) request(login *grant, method, path, contentType, body string, h
 	if answer, err = io.ReadAll(res.Body); err != nil {
 		c.w.t.Fatal(err)
 	}
-	later := res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable
-	if got := res.Header.Get("Retry-After"); (got != "") != later {
-		c.w.t.Errorf("%s %s: %d with Retry-After %q", method, path, res.StatusCode, got)
+	later := ""
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+		later = "1"
+	}
+	if got := res.Header.Get("Retry-After"); got != later {
+		c.w.t.Errorf("%s %s: %d with Retry-After %q, want %q", method, path, res.StatusCode, got, later)
 	}
 	if got := res.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 		c.w.t.Errorf("%s %s has X-Content-Type-Options %q", method, path, got)

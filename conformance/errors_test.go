@@ -9,21 +9,24 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
+const secret = "a message for the app's developers"
+
+// coded is an error of botcore as it travels.
+func coded(c connect.Code, code botcorev1.ErrorCode) error {
+	err := connect.NewError(c, errors.New(secret))
+	detail, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: secret, Fix: secret})
+	if bad != nil {
+		panic(bad)
+	}
+	err.AddDetail(detail)
+	return err
+}
+
 // Every SDK has every code of botcore, says of the same errors that trying again
 // can help, and gives them the same status in its BFF.
 func TestConformanceErrorCodes(t *testing.T) {
 	t.Parallel()
 	d := deploy(t, settings{})
-	const secret = "a message for the app's developers"
-	coded := func(c connect.Code, code botcorev1.ErrorCode) error {
-		err := connect.NewError(c, errors.New(secret))
-		detail, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: secret, Fix: secret})
-		if bad != nil {
-			t.Fatal(bad)
-		}
-		err.AddDetail(detail)
-		return err
-	}
 	tests := []struct {
 		name string
 		err  error

@@ -9,13 +9,17 @@ import (
 
 // Subscribers and browsers get every type of event that botcore itself writes,
 // and none has the value of a ref: not of the thread's own refs, nor of its
-// bot's or its child's. Only an administrator is told the refs of a bot.
+// bot's or its child's. Only an administrator is told the refs of a bot. The one
+// type that is missing here is turn.requeued, because for that a runner has to
+// stop at the very moment that it is given a turn.
 func TestConformanceRefsStayHidden(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: shortLease})
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_ASK_HOLD_LIMIT=1s"}})
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		a := w.start(s, "a", options{})
+		held := scripted
+		held.Name, held.Capabilities.Park = "held", false
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{scripted, held}})
 		c := w.client(s, "c", clientOptions{})
 		const secret = "hidden-ref-"
 		name, runtime := w.runtime("bot"), w.runtime("script")
@@ -27,10 +31,10 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 		create := func(as string) *thread {
 			return w.adopt(as, read[string](t, c.do("create", op{"scope": []string{"acme", "eng"}, "bot": name})))
 		}
-		one, two := create("one"), create("two")
+		one, two, three := create("one"), create("two"), w.thread("three", "held")
 		login := *logins["read"]
-		c.follow("all", &login, op{"selector": op{"any_of": []op{{"tree": one.id}, {"tree": two.id}}}, "start": "beginning"})
-		browser := c.listen(login, "tree="+one.id+"&tree="+two.id+"&start=beginning", "")
+		c.follow("all", &login, op{"selector": op{"any_of": []op{{"tree": one.id}, {"tree": two.id}, {"thread": three.id}}}, "start": "beginning"})
+		browser := c.listen(login, "tree="+one.id+"&tree="+two.id+"&thread="+three.id+"&start=beginning", "")
 
 		// A step that sets refs. The script is in the log, as the turn's input, so
 		// the value is written there in another way.
@@ -39,6 +43,8 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 			return op{"op": "step", "key": key, "effect": effect, "gate": gate, "text": []string{"some text"}, "refs": refs(key),
 				"events": []op{{"type": "said"}}, "value": key, "catch": true}
 		}
+		third := three.run(step("before", "pure", ""), ask("q"))
+		three.end(third, "failed")
 		// The runner dies in a step that is repeated and in one that must not be.
 		first := one.run(step("again", "pure", "again"), op{"op": "steer", "key": "steer"}, op{"op": "ask", "key": "ask", "question": "?"},
 			op{"op": "spawn", "key": "kid", "runtime": "script", "refs": refs("spawned"), "script": string(encode([]op{step("kid", "pure", "")}))},
@@ -56,7 +62,7 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 		one.end(first, "done")
 		two.end(second, "done")
 
-		for _, turn := range []string{first, second} {
+		for _, turn := range []string{first, second, third} {
 			last := func(raw string) bool { return ended([]byte(raw)) && strings.Contains(raw, turn) }
 			c.awaitUpdate("all", "the end", func(u updated) bool { return last(string(u.Event)) })
 			browser.await("the end", func(e sse) bool { return last(e.data) })
@@ -66,13 +72,13 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 		browser.mu.Unlock()
 		for what, text := range got {
 			for _, typ := range []string{"turn.started", "turn.steered", "turn.parked", "turn.ended", "step.text", "step.retried", "step.unknown",
-				"question", "answer", "child.spawned", "child.joined"} {
+				"question", "question.expired", "answer", "child.spawned", "child.joined"} {
 				if !strings.Contains(text, `"type":"`+typ+`"`) {
 					t.Errorf("%s has no %s", what, typ)
 				}
 			}
 		}
-		for _, th := range []*thread{one, two} {
+		for _, th := range []*thread{one, two, three} {
 			_, page := c.request(&login, "GET", "/threads/"+th.id+"/events?limit=1000", "", "")
 			got["a page of "+th.name] = string(page)
 			got["the client's page of "+th.name] = string(c.ask(&login, "events", op{"thread": th.id}).OK)
