@@ -1,0 +1,132 @@
+package main
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestCheck(t *testing.T) {
+	tests := []struct {
+		name string
+		from string
+		imp  string
+		// Whether ordinary files and test files may have the import.
+		code, test bool
+	}{
+		{"outside botcore", "server/driver", "!github.com/jackc/pgx/v5", true, true},
+		{"similar prefix is outside botcore", "server/driver", "!github.com/prettysmartdev/botcorex", true, true},
+
+		{"driver imports nothing", "server/driver", "server/internal/data/model", false, false},
+		{"data uses driver", "server/internal/data/store", "server/driver", true, true},
+		{"data uses data", "server/internal/data/store/postgres", "server/internal/data/schema", true, true},
+		{"data not engine", "server/internal/data/store", "server/internal/engine", false, false},
+		{"engine uses data", "server/internal/engine/turn", "server/internal/data/store", true, true},
+		{"engine uses engine", "server/internal/engine", "server/internal/engine/turn", true, true},
+		{"engine not command", "server/internal/engine", "server/internal/command", false, false},
+		{"engine not proto", "server/internal/engine/dispatch", "proto/gen/botcore/v1", false, false},
+		{"command uses engine", "server/internal/command", "server/internal/engine", true, true},
+		{"command not rpc", "server/internal/command", "server/internal/rpc", false, false},
+
+		{"rpc uses command", "server/internal/rpc", "server/internal/command", true, true},
+		{"rpc uses model", "server/internal/rpc", "server/internal/data/model", true, true},
+		{"rpc uses proto", "server/internal/rpc", "proto/gen/botcore/v1", true, true},
+		{"rpc uses store in tests", "server/internal/rpc", "server/internal/data/store/postgres", false, true},
+		{"rpc uses engine in tests", "server/internal/rpc", "server/internal/engine", false, true},
+		{"rpc not cli", "server/internal/rpc", "server/internal/cli", false, false},
+		{"cli not rpc", "server/internal/cli", "server/internal/rpc", false, false},
+		{"cli not proto", "server/internal/cli", "proto/gen/botcore/v1", false, false},
+		{"cli not store", "server/internal/cli", "server/internal/data/store", false, false},
+
+		{"main uses rpc", "server/cmd/botcore", "server/internal/rpc", true, true},
+		{"main not postgres", "server/cmd/botcore", "server/internal/data/store/postgres", false, false},
+		{"main not engine", "server/cmd/botcore", "server/internal/engine", false, false},
+		{"main not model", "server/cmd/botcore", "server/internal/data/model", false, false},
+		{"main not proto", "server/cmd/botcore", "proto/gen/botcore/v1", false, false},
+
+		{"suite only in tests", "server/internal/data/store/postgres", "server/internal/data/store/storetest", false, true},
+		{"suite still follows layers", "server/internal/data/store", "server/internal/engine/queue/queuetest", false, false},
+
+		{"server not sdk", "server/internal/rpc", "sdk/client", false, false},
+		{"sdk not server", "sdk/internal/wire", "server/driver", false, false},
+
+		{"core imports nothing", "sdk/core", "sdk/internal/wire", false, false},
+		{"wire uses core", "sdk/internal/wire", "sdk/core", true, true},
+		{"wire uses proto", "sdk/internal/wire", "proto/gen/botcore/v1/botcorev1connect", true, true},
+		{"wiretest uses proto", "sdk/internal/wire/wiretest", "proto/gen/botcore/v1", true, true},
+		{"runtime uses wire", "sdk/runtime", "sdk/internal/wire", true, true},
+		{"runtime uses wiretest in tests", "sdk/runtime", "sdk/internal/wire/wiretest", false, true},
+		{"runtime not client", "sdk/runtime", "sdk/client", false, false},
+		{"client not runtime", "sdk/client", "sdk/runtime", false, false},
+		{"client not proto", "sdk/client", "proto/gen/botcore/v1", false, false},
+
+		{"example uses sdk", "example/runner", "sdk/runtime", true, true},
+		{"example not server", "example", "server/driver", false, false},
+		{"example not proto", "example", "proto/gen/botcore/v1", false, false},
+		{"proto uses proto", "proto/gen/botcore/v1/botcorev1connect", "proto/gen/botcore/v1", true, true},
+		{"proto not sdk", "proto/gen/botcore/v1", "sdk/core", false, false},
+
+		{"external test uses its package", "sdk/core", "sdk/core", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			imp, outside := strings.CutPrefix(tt.imp, "!")
+			if !outside {
+				imp = root + "/" + imp
+			}
+			from := root + "/" + tt.from
+			for _, c := range []struct {
+				files string
+				p     pkg
+				ok    bool
+			}{
+				{"ordinary", pkg{path: from, imports: []string{imp}}, tt.code},
+				{"test", pkg{path: from, testImports: []string{imp}}, tt.test},
+			} {
+				got := check(c.p)
+				if ok := len(got) == 0; ok != c.ok {
+					t.Errorf("%s files: allowed = %v, want %v (%v)", c.files, ok, c.ok, got)
+				}
+				// A message is only useful if it names both ends.
+				for _, m := range got {
+					if !strings.Contains(m, tt.from) || !strings.Contains(m, tt.imp) {
+						t.Errorf("message doesn't name the package and the import: %s", m)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCheckPackageWithoutLayer(t *testing.T) {
+	for _, path := range []string{root + "/server/internal/extra", root + "/server/internal/database", root} {
+		if got := check(pkg{path: path}); len(got) != 1 {
+			t.Errorf("check(%s) = %v, want one problem", path, got)
+		}
+	}
+}
+
+func TestParse(t *testing.T) {
+	const in = `
+{"ImportPath": "x/p", "Imports": ["fmt", "x/q"]}
+{"ImportPath": "x/p.test", "Imports": ["os", "x/p [x/p.test]", "x/p_test [x/p.test]"]}
+{"ImportPath": "x/p [x/p.test]", "ForTest": "x/p", "Imports": ["fmt", "x/q", "testing"]}
+{"ImportPath": "x/p_test [x/p.test]", "ForTest": "x/p", "Imports": ["testing", "x/p [x/p.test]", "x/r [x/p.test]"]}
+{"ImportPath": "x/r [x/p.test]", "ForTest": "x/p", "Imports": ["x/hidden", "x/p [x/p.test]"]}
+{"ImportPath": "x/q", "Error": {"Err": "no Go files"}}
+`
+	got, unreadable, err := parse(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pkg{
+		{path: "x/p", imports: []string{"fmt", "x/q"}, testImports: []string{"testing", "x/p", "x/r"}},
+		{path: "x/q"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("packages = %+v\nwant %+v", got, want)
+	}
+	if len(unreadable) != 1 || !strings.Contains(unreadable[0], "x/q") {
+		t.Errorf("unreadable = %v, want one message about x/q", unreadable)
+	}
+}

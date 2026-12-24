@@ -1,0 +1,139 @@
+# Build, check and test every Go module in the repository.
+#
+# Each module has its own go.mod, so Go commands run once per module. A module
+# whose directory is missing is skipped.
+
+MODULES := proto server sdk example tools/layers
+
+# The branch `make breaking` compares the schema with.
+BASE ?= origin/main
+
+# Versions of the code generators. The generated code in proto/gen records the
+# plugin versions, so changing one here also changes the generated files.
+BUF_VERSION                := v1.76.0
+PROTOC_GEN_GO_VERSION      := v1.36.12
+PROTOC_GEN_CONNECT_VERSION := v1.21.1
+
+# Database tests read BOTCORE_TEST_DATABASE_URL. Without it they skip, unless
+# BOTCORE_TEST_REQUIRE_DB=1 makes that a failure. If the caller has set the URL,
+# that database is used; otherwise the targets that need one start a container.
+POSTGRES_IMAGE     ?= postgres:16
+POSTGRES_CONTAINER ?= botcore-postgres
+POSTGRES_PORT      ?= 5433
+TEST_DATABASE_URL  := $(or $(BOTCORE_TEST_DATABASE_URL),postgres://postgres@127.0.0.1:$(POSTGRES_PORT)/botcore_test?sslmode=disable)
+NEEDS_POSTGRES     := $(if $(BOTCORE_TEST_DATABASE_URL),,postgres)
+WITH_DB            := BOTCORE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' BOTCORE_TEST_REQUIRE_DB=1
+
+# Extra flags for `go test`, for example GOTESTFLAGS=-race.
+GOTESTFLAGS ?=
+
+# The tests in example/ that kill processes. test-failure runs these and
+# test-db skips them, so together they cover every test once.
+FAILURE_TESTS   ?= Chaos|Failure
+FAILURE_TIMEOUT ?= 20m
+
+# `make tools` installs here. The plugins must be on PATH for buf to find them.
+GOTOOLS_BIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
+export PATH := $(GOTOOLS_BIN):$(PATH)
+
+# $(call each_module,command) runs a command in every module that exists, carries
+# on after a failure so one run shows every problem, and fails at the end if any
+# failed. The command can use $$m, the module's directory.
+define each_module
+@status=0; \
+for m in $(MODULES); do \
+	if [ ! -f "$$m/go.mod" ]; then echo "== $$m: not there, skipped"; continue; fi; \
+	echo "== $$m"; \
+	(cd "$$m" && $(1)) || status=1; \
+done; \
+exit $$status
+endef
+
+.DEFAULT_GOAL := build
+.NOTPARALLEL:
+.PHONY: tools generate build lint breaking layers test test-db test-failure test-all postgres postgres-stop
+
+## Code generation
+
+# GOTOOLCHAIN=auto lets Go fetch the newer version that buf asks for. Without it
+# the install fails where GOTOOLCHAIN is "local", as actions/setup-go sets it.
+tools:
+	GOTOOLCHAIN=auto go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	GOTOOLCHAIN=auto go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	GOTOOLCHAIN=auto go install connectrpc.com/connect/cmd/protoc-gen-connect-go@$(PROTOC_GEN_CONNECT_VERSION)
+
+# --clean empties proto/gen first, so code for a deleted .proto file goes too.
+generate:
+	cd proto && buf generate --clean
+
+## Build and checks
+
+build:
+	$(call each_module,go build ./...)
+	@if [ -d server/cmd/botcore ]; then \
+		echo "== bin/botcore"; \
+		cd server && go build -o ../bin/botcore ./cmd/botcore; \
+	else \
+		echo "== server/cmd/botcore: not there, skipped"; \
+	fi
+
+lint:
+	$(call each_module,unformatted=$$(gofmt -l .) && if [ -n "$$unformatted" ]; then echo "needs gofmt:"; echo "$$unformatted"; exit 1; fi && go vet ./...)
+	cd proto && buf lint
+
+# The base branch's schema is unpacked with `git archive` instead of being given
+# to buf as a git reference, because buf clones and would not see origin/main.
+breaking:
+	@git rev-parse --verify --quiet '$(BASE)^{commit}' >/dev/null || { \
+		echo "breaking: $(BASE) not found; fetch it or set BASE=<ref>" >&2; exit 1; }
+	@if ! git cat-file -e '$(BASE):proto/buf.yaml' 2>/dev/null; then \
+		echo "breaking: $(BASE) has no proto/ yet, so there is nothing to compare with"; \
+		exit 0; \
+	fi; \
+	dir=$$(mktemp -d) && trap 'rm -rf "$$dir"' EXIT && \
+	git archive --format=tar --output="$$dir/base.tar" '$(BASE)' proto && \
+	tar -xf "$$dir/base.tar" -C "$$dir" && \
+	(cd proto && buf breaking --against "$$dir/proto") && \
+	echo "breaking: no breaking change against $(BASE)"
+
+layers:
+	@cd tools/layers && go run . -root ../.. $(MODULES)
+
+## Tests
+
+# Tests that need no database. The others skip.
+test:
+	$(call each_module,env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB go test $(GOTESTFLAGS) ./...)
+
+# Everything except the failure tests, with a database.
+test-db: $(NEEDS_POSTGRES)
+	$(call each_module,skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; fi && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+
+# The failure tests: botcore and runner processes killed at random.
+test-failure: $(NEEDS_POSTGRES)
+	@if [ ! -f example/go.mod ]; then echo "== example: not there, skipped"; exit 0; fi; \
+	cd example && $(WITH_DB) go test ./... -run '$(FAILURE_TESTS)' -count=1 -timeout $(FAILURE_TIMEOUT) $(GOTESTFLAGS)
+
+test-all: test-db test-failure
+
+# A throwaway Postgres for local tests. It has no volume, so its data goes with
+# it. The check uses TCP because the image's temporary set-up server listens only
+# on its socket, and would look ready too early.
+postgres:
+	@if [ -n "$$(docker ps -q --filter 'name=^$(POSTGRES_CONTAINER)$$')" ]; then \
+		echo "postgres: $(POSTGRES_CONTAINER) is already running"; \
+	else \
+		docker run --rm -d --name $(POSTGRES_CONTAINER) \
+			-e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=botcore_test \
+			-p 127.0.0.1:$(POSTGRES_PORT):5432 $(POSTGRES_IMAGE) >/dev/null || exit 1; \
+	fi; \
+	for i in $$(seq 60); do \
+		if docker exec $(POSTGRES_CONTAINER) pg_isready -q -h 127.0.0.1 -U postgres -d botcore_test; then \
+			echo "postgres: ready on 127.0.0.1:$(POSTGRES_PORT)"; exit 0; \
+		fi; \
+		sleep 1; \
+	done; \
+	echo "postgres: not ready after 60 seconds" >&2; exit 1
+
+postgres-stop:
+	docker stop $(POSTGRES_CONTAINER)
