@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -27,24 +28,25 @@ func TestConformanceErrorCodes(t *testing.T) {
 		name string
 		err  error
 		want failure
-		bff  string
+		bff  string // the status and code
+		said string // the message
 	}{
-		{"lease lost", coded(connect.CodeAborted, botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST), failure{Code: "lease_lost"}, "409 lease_lost"},
-		{"parked", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_PARKED), failure{Code: "parked"}, "409 parked"},
-		{"busy", coded(connect.CodeResourceExhausted, botcorev1.ErrorCode_ERROR_CODE_BUSY), failure{Code: "busy", Retryable: true}, "429 busy"},
-		{"denied", coded(connect.CodePermissionDenied, botcorev1.ErrorCode_ERROR_CODE_DENIED), failure{Code: "denied"}, "403 denied"},
-		{"not found", coded(connect.CodeNotFound, botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND), failure{Code: "not_found"}, "404 not_found"},
-		{"unsupported version", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION), failure{Code: "unsupported_version"}, "409 unsupported_version"},
-		{"outcome unknown", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_OUTCOME_UNKNOWN), failure{Code: "outcome_unknown"}, "409 outcome_unknown"},
-		{"invalid", coded(connect.CodeInvalidArgument, botcorev1.ErrorCode_ERROR_CODE_INVALID), failure{Code: "invalid"}, "400 invalid"},
-		{"limit exceeded", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED), failure{Code: "limit_exceeded"}, "409 limit_exceeded"},
-		{"has children", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN), failure{Code: "has_children"}, "409 has_children"},
-		{"internal", coded(connect.CodeInternal, botcorev1.ErrorCode_ERROR_CODE_INTERNAL), failure{Code: "internal"}, "500 internal"},
-		{"a code of a later botcore", coded(connect.CodeUnavailable, 99), failure{Code: "internal"}, "500 internal"},
+		{"lease lost", coded(connect.CodeAborted, botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST), failure{Code: "lease_lost"}, "409 lease_lost", "this can't be done now"},
+		{"parked", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_PARKED), failure{Code: "parked"}, "409 parked", "this can't be done now"},
+		{"busy", coded(connect.CodeResourceExhausted, botcorev1.ErrorCode_ERROR_CODE_BUSY), failure{Code: "busy", Retryable: true}, "429 busy", "too much is waiting; try again later"},
+		{"denied", coded(connect.CodePermissionDenied, botcorev1.ErrorCode_ERROR_CODE_DENIED), failure{Code: "denied"}, "403 denied", "this login may not do that"},
+		{"not found", coded(connect.CodeNotFound, botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND), failure{Code: "not_found"}, "404 not_found", "there is no such thing, or this login may not see it"},
+		{"unsupported version", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION), failure{Code: "unsupported_version"}, "409 unsupported_version", "this can't be done now"},
+		{"outcome unknown", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_OUTCOME_UNKNOWN), failure{Code: "outcome_unknown"}, "409 outcome_unknown", "this can't be done now"},
+		{"invalid", coded(connect.CodeInvalidArgument, botcorev1.ErrorCode_ERROR_CODE_INVALID), failure{Code: "invalid"}, "400 invalid", "botcore can't take this request"},
+		{"limit exceeded", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED), failure{Code: "limit_exceeded"}, "409 limit_exceeded", "a limit is reached"},
+		{"has children", coded(connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN), failure{Code: "has_children"}, "409 has_children", "the thread has children"},
+		{"internal", coded(connect.CodeInternal, botcorev1.ErrorCode_ERROR_CODE_INTERNAL), failure{Code: "internal"}, "500 internal", "internal error"},
+		{"a code of a later botcore", coded(connect.CodeUnavailable, 99), failure{Code: "internal"}, "500 internal", "internal error"},
 		// botcore was reached, and its database was not.
-		{"unavailable", coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE), failure{Code: "unavailable", Retryable: true}, "503 unavailable"},
+		{"unavailable", coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE), failure{Code: "unavailable", Retryable: true}, "503 unavailable", "the service is not available right now; try again later"},
 		// Something on the way says so, such as a proxy.
-		{"unreachable", connect.NewError(connect.CodeUnavailable, errors.New(secret)), failure{Retryable: true, Unreachable: true}, "503 unavailable"},
+		{"unreachable", connect.NewError(connect.CodeUnavailable, errors.New(secret)), failure{Retryable: true, Unreachable: true}, "503 unavailable", "the service is not available right now; try again later"},
 	}
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
@@ -58,7 +60,10 @@ func TestConformanceErrorCodes(t *testing.T) {
 				t.Errorf("%s: the submit gave %s, want the error %+v", tt.name, encode(got), tt.want)
 			}
 			c.relay.fail(tt.err, 1)
-			got, _ := c.request(login, "POST", "/threads/"+th.id+"/submit", "application/json", `{"text":"[]"}`)
+			got, body := c.request(login, "POST", "/threads/"+th.id+"/submit", "application/json", `{"text":"[]"}`)
+			if !strings.Contains(string(body), `"message":"`+tt.said+`"`) {
+				t.Errorf("%s: the BFF says %s, want %q", tt.name, body, tt.said)
+			}
 			if got != tt.bff {
 				t.Errorf("%s: the BFF answers %s, want %s", tt.name, got, tt.bff)
 			}

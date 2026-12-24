@@ -1,6 +1,6 @@
 import type { Client, Grant, Selector } from "../client/index.js";
 import { BotcoreError, decodeExactJSON, defaultLogger, encodeJSON, onAbort } from "../core/index.js";
-import type { Logger } from "../core/index.js";
+import type { ErrorCode, Logger } from "../core/index.js";
 import { eventJSON } from "./format.js";
 import type { Problem } from "./format.js";
 import { OpenStreams, watch } from "./login.js";
@@ -26,7 +26,8 @@ export interface Config<C = undefined> {
    * close the login's streams, see {@link Bff.closeStreams}.
    *
    * If it throws a {@link BotcoreError}, the browser gets its code and message, for example of
-   * `new BotcoreError("denied", "your trial is over")`. Of any other error, also one that a
+   * `new BotcoreError("denied", "your trial is over")`. So don't let the error of a call to botcore
+   * through as it is: its message is for the app's developers. Of any other error, also one that a
    * BotcoreError caused, it only learns that there was one. The same goes for a grant that can't
    * be one: without a scope or verbs, or with an empty tier or an unknown verb.
    *
@@ -70,7 +71,22 @@ class Refusal extends Error {
 
 const invalid = (message: string, status = 400) => new Refusal(status, { code: "invalid", message });
 
-const statuses: Record<string, number> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500, unavailable: 503 };
+/**
+ * What a browser is told of botcore's error. botcore's own message is for the app's developers: it
+ * can name the grant of the service token, which no browser may learn.
+ */
+const messages: Partial<Record<ErrorCode, string>> = {
+  invalid: "botcore can't take this request",
+  denied: "this login may not do that",
+  not_found: "there is no such thing, or this login may not see it",
+  busy: "too much is waiting; try again later",
+  limit_exceeded: "a limit is reached",
+  has_children: "the thread has children",
+  internal: "internal error",
+  unavailable: "the service is not available right now; try again later",
+};
+
+const statuses: Partial<Record<ErrorCode, number>> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500, unavailable: 503 };
 
 type Call = (client: Client, id: string, request: Request, search: string) => Promise<Response>;
 
@@ -189,7 +205,10 @@ export class Bff<C = undefined> {
     try {
       login = await this.#login(request, context);
     } catch (err) {
-      if (err instanceof BotcoreError) throw err;
+      // Such an error is meant for the browser. Its fix is for developers.
+      if (err instanceof BotcoreError && err.code !== "internal") {
+        throw new Refusal(statuses[err.code] ?? 409, { code: err.code, message: err.detail || err.code });
+      }
       throw new Error("the login failed", { cause: err }); // also if it could not reach botcore
     }
     if (!login) throw new Refusal(401, { code: "denied", message: "there is no login" });
@@ -223,14 +242,12 @@ export class Bff<C = undefined> {
   /** Says what a browser is told about an error, and logs what it isn't told. */
   #refusal(err: unknown): Refusal {
     if (err instanceof Refusal) return err;
-    if (err instanceof BotcoreError && err.code !== "internal") {
-      return new Refusal(statuses[err.code] ?? 409, { code: err.code, message: err.detail || err.code });
-    }
-    this.#log.error("a request of a browser failed", { error: err });
-    if (err instanceof Error && err.name === "TransportError") {
-      return new Refusal(503, { code: "unavailable", message: "botcore can't be reached" });
-    }
-    return new Refusal(500, { code: "internal", message: "internal error" });
+    let code: ErrorCode = "internal";
+    if (err instanceof BotcoreError) code = err.code;
+    else if (err instanceof Error && err.name === "TransportError") code = "unavailable";
+    if (code === "internal" || code === "unavailable") this.#log.error("a request of a browser failed", { error: err });
+    else this.#log.info("botcore refused a request of a browser", { error: err });
+    return new Refusal(statuses[code] ?? 409, { code, message: messages[code] ?? "this can't be done now" });
   }
 }
 

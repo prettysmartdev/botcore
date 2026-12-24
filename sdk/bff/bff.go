@@ -47,7 +47,8 @@ type Config struct {
 	// request may do. Without a login it returns nil, and the request is
 	// refused. If the error is a *core.Error, the browser gets its code and
 	// message, for example of &core.Error{Code: core.CodeDenied, Message: "your
-	// trial is over"}. Any other error, also one that wraps a *core.Error, is
+	// trial is over"}. So don't return the error of a call to botcore as it is: its
+	// message is for the app's developers. Any other error, also one that wraps a *core.Error, is
 	// logged, and the browser only learns that there was one. So is a grant that
 	// can't be one: without a scope or verbs, or with an empty tier or a verb that
 	// core doesn't have. Don't take the grant, or a part of it, from what a
@@ -208,32 +209,65 @@ func (h *Handler) refuse(r *http.Request, err error) *refusal {
 		// The browser has gone, and nobody reads this.
 		return &refusal{http.StatusServiceUnavailable, "unavailable", "the request was given up"}
 	}
+	code := core.CodeInternal
 	var e *core.Error
-	if errors.As(err, &e) && e.Code != core.CodeInternal {
-		status := http.StatusConflict
-		switch e.Code {
-		case core.CodeInvalid:
-			status = http.StatusBadRequest
-		case core.CodeDenied:
-			status = http.StatusForbidden
-		case core.CodeNotFound:
-			status = http.StatusNotFound
-		case core.CodeBusy:
-			status = http.StatusTooManyRequests
-		case core.CodeUnavailable:
-			status = http.StatusServiceUnavailable
-		}
-		// The fix is for developers.
-		return &refusal{status, string(e.Code), (&core.Error{Code: e.Code, Message: e.Message}).Error()}
+	if errors.As(err, &e) {
+		code = e.Code
+	} else if client.IsUnreachable(err) {
+		code = core.CodeUnavailable
 	}
-	h.log.Error("a request of a browser failed", "err", err)
-	if client.IsUnreachable(err) {
-		return &refusal{http.StatusServiceUnavailable, "unavailable", "botcore can't be reached"}
+	if code == core.CodeInternal || code == core.CodeUnavailable {
+		h.log.Error("a request of a browser failed", "err", err)
+	} else {
+		h.log.Info("botcore refused a request of a browser", "err", err)
 	}
-	return internalError
+	return &refusal{statusOf(code), string(code), messageOf(code)}
 }
 
-var internalError = &refusal{http.StatusInternalServerError, "internal", "internal error"}
+func statusOf(code core.Code) int {
+	switch code {
+	case core.CodeInvalid:
+		return http.StatusBadRequest
+	case core.CodeDenied:
+		return http.StatusForbidden
+	case core.CodeNotFound:
+		return http.StatusNotFound
+	case core.CodeBusy:
+		return http.StatusTooManyRequests
+	case core.CodeInternal:
+		return http.StatusInternalServerError
+	case core.CodeUnavailable:
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusConflict
+}
+
+// messageOf is what a browser is told of botcore's error. botcore's own message
+// is for the app's developers: it can name the grant of the service token, which
+// no browser may learn.
+func messageOf(code core.Code) string {
+	switch code {
+	case core.CodeInvalid:
+		return "botcore can't take this request"
+	case core.CodeDenied:
+		return "this login may not do that"
+	case core.CodeNotFound:
+		return "there is no such thing, or this login may not see it"
+	case core.CodeBusy:
+		return "too much is waiting; try again later"
+	case core.CodeLimitExceeded:
+		return "a limit is reached"
+	case core.CodeHasChildren:
+		return "the thread has children"
+	case core.CodeInternal:
+		return "internal error"
+	case core.CodeUnavailable:
+		return "the service is not available right now; try again later"
+	}
+	return "this can't be done now"
+}
+
+var internalError = &refusal{http.StatusInternalServerError, "internal", messageOf(core.CodeInternal)}
 
 // ServeHTTP answers a request.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -273,8 +307,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 	case err != nil:
 		// Only an error that is itself botcore's kind is meant for the browser. One
 		// that wraps such an error is a call of the app's own that failed.
-		if e, ok := err.(*core.Error); ok && e != nil {
-			return e
+		if e, ok := err.(*core.Error); ok && e != nil && e.Code != core.CodeInternal {
+			// The fix is for developers.
+			return &refusal{statusOf(e.Code), string(e.Code), (&core.Error{Code: e.Code, Message: e.Message}).Error()}
 		}
 		h.log.Error("a browser's login failed", "err", err)
 		return internalError

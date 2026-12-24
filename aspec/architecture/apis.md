@@ -122,7 +122,7 @@ The BFF part of each SDK exposes input as HTTP requests and events as server-sen
 
 **Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request, and again for [an open stream](#bff-the-login-of-an-open-stream). It sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
 
-- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
+- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception. So the function must not pass on the error of a call to botcore as it is: that message isn't meant for browsers.
 - With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
 - With a grant that can't be one, it is the same 500: one without a scope or without verbs, with an empty tier, a tier that isn't Unicode or an unknown verb. That is a mistake in the app. The BFF logs it and doesn't ask botcore.
 
@@ -193,8 +193,22 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 | 409 | `has_children`, `limit_exceeded` and other codes | |
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
 | 429 | `busy` | |
-| 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails with an error that isn't botcore's. |
+| 500 | `internal` | The same if the app's function fails with an error that isn't botcore's. |
 | 503 | `unavailable` | botcore is `unavailable`, or the BFF can't reach it. For a browser that is the same. |
+
+The message of an error that came from botcore is the BFF's own, one for each code and the same in every language. What botcore said can name the grant of the service token, so it only goes to the BFF's log, as do the details of everything that fails. A browser goes by the code. The BFF's own refusals say what is wrong with the request.
+
+| Code | Message |
+|---|---|
+| `invalid` | botcore can't take this request |
+| `denied` | this login may not do that |
+| `not_found` | there is no such thing, or this login may not see it |
+| `busy` | too much is waiting; try again later |
+| `limit_exceeded` | a limit is reached |
+| `has_children` | the thread has children |
+| `internal` | internal error |
+| `unavailable` | the service is not available right now; try again later |
+| Any other | this can't be done now |
 
 An answer with the status 429 or 503 has the header `Retry-After: 1`, in seconds. Many readers should wait longer, each a random time, as [below](#bff-server-sent-events).
 

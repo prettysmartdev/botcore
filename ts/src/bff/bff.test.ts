@@ -228,17 +228,35 @@ test("what is wrong with a request", async () => {
   assert.equal(s.headers.length, 0, "botcore was asked");
 });
 
-test("botcore's errors have a status", async () => {
-  const { s, send } = await setup();
-  for (const [code, status] of Object.entries({ invalid: 400, denied: 403, not_found: 404, has_children: 409, busy: 429 })) {
-    s.failNext("submit", new BotcoreError(code as ErrorCode, "what", "a fix for developers"));
-    assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), status, code), "what");
-    s.failNext("subscribe", new BotcoreError(code as ErrorCode, "what"));
-    assert.equal(await refused(send("GET", "/events"), status, code), "what");
+// The same table is in the test of the BFF for Go.
+test("botcore's errors have a status and a message for browsers", async () => {
+  const logged: unknown[] = [];
+  const log = (_message: string, fields?: Record<string, unknown>) => void logged.push(fields?.error);
+  const { s, send } = await setup({}, { logger: { ...silent, info: log, error: log } });
+  const later = "the service is not available right now; try again later";
+  for (const [status, code, message] of [
+    [400, "invalid", "botcore can't take this request"],
+    [403, "denied", "this login may not do that"],
+    [404, "not_found", "there is no such thing, or this login may not see it"],
+    [409, "has_children", "the thread has children"],
+    [409, "limit_exceeded", "a limit is reached"],
+    [409, "lease_lost", "this can't be done now"],
+    [429, "busy", "too much is waiting; try again later"],
+    [500, "internal", "internal error"],
+    [503, "unavailable", later],
+  ] as [number, ErrorCode, string][]) {
+    // What botcore says is for the log alone.
+    const secret = `the token has the scope acme and ${code}`;
+    s.failNext("submit", new BotcoreError(code, secret, "a fix for developers"));
+    assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), status, code), message);
+    s.failNext("subscribe", new BotcoreError(code, secret));
+    if (code !== "unavailable") assert.equal(await refused(send("GET", "/events"), status, code), message);
+    assert.ok(logged.splice(0).every((err) => String(err).includes(secret)), code);
   }
   s.failNext("submit", plain, unreachable);
   assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), 500, "internal"), "internal error");
-  await refused(send("POST", "/threads/t/submit", { text: "x" }), 503, "unavailable");
+  assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), 503, "unavailable"), later);
+  assert.equal(logged.length, 2);
 });
 
 test("whole surrogate pairs and escaped backslashes are text like any other", async () => {
@@ -301,7 +319,7 @@ test("a stream has what the subscription says", async () => {
     await response.text(),
     `id: 1.1\nevent: checkpoint\ndata: {"live":true}\n\n` +
       `event: text\ndata: {"thread":"t","turn":"u","step_key":"k","attempt":1,"offset":0,"text":"hé"}\n\n` +
-      `event: end\ndata: {"code":"not_found","message":"there is no thread"}\n\n`,
+      `event: end\ndata: {"code":"not_found","message":"there is no such thing, or this login may not see it"}\n\n`,
   );
   assert.deepEqual(s.subscribes, [
     { selector: { anyOf: [{ thread: "a" }, { tree: "b" }, { under: ["acme", "u 1"] }] }, cursor: "9.10", beginning: false },

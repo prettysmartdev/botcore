@@ -252,7 +252,7 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 - A stream ends with its login, as "The login of an open stream" says: the next check ends it when there is no login any more or another grant, the third failure in a row does, and the first two don't. The call that closes a login's streams needs no check.
 - The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.
 - Neither part shows a ref, in any type of event. A bot's refs are empty for everyone but an administrator.
-- Codes are botcore's. The message of a BFF's error is the one that botcore gave.
+- Codes are botcore's. The message of a BFF's error is the BFF's own, the same for a code in every language, and never the one that botcore gave.
 
 ## Not covered
 

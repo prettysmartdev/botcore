@@ -428,36 +428,46 @@ func TestNumbersAndNulls(t *testing.T) {
 // can't leave the scope, or answer with the verb write alone.
 func TestErrorsOfBotcore(t *testing.T) {
 	b := &botcore{}
-	h := newHandler(t, b, nil)
+	var log strings.Builder
+	h := newHandler(t, b, func(c *bff.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	// The same table is in the test of the BFF for TypeScript.
 	for code, tc := range map[botcorev1.ErrorCode]struct {
-		status int
-		code   string
+		status        int
+		code, message string
 	}{
-		botcorev1.ErrorCode_ERROR_CODE_INVALID:        {400, "invalid"},
-		botcorev1.ErrorCode_ERROR_CODE_DENIED:         {403, "denied"},
-		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:      {404, "not_found"},
-		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:   {409, "has_children"},
-		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED: {409, "limit_exceeded"},
-		botcorev1.ErrorCode_ERROR_CODE_BUSY:           {429, "busy"},
+		botcorev1.ErrorCode_ERROR_CODE_INVALID:        {400, "invalid", "botcore can't take this request"},
+		botcorev1.ErrorCode_ERROR_CODE_DENIED:         {403, "denied", "this login may not do that"},
+		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:      {404, "not_found", "there is no such thing, or this login may not see it"},
+		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:   {409, "has_children", "the thread has children"},
+		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED: {409, "limit_exceeded", "a limit is reached"},
+		botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST:     {409, "lease_lost", "this can't be done now"},
+		botcorev1.ErrorCode_ERROR_CODE_BUSY:           {429, "busy", "too much is waiting; try again later"},
+		botcorev1.ErrorCode_ERROR_CODE_INTERNAL:       {500, "internal", "internal error"},
 	} {
-		b.fail = refusal(code, "what <it> is")
-		body := `{"error":{"code":"` + tc.code + `","message":"what \u003cit\u003e is"}}`
+		// What botcore says is for the log alone.
+		b.fail = refusal(code, "the token has the scope acme and "+tc.code)
+		body := `{"error":{"code":"` + tc.code + `","message":"` + tc.message + `"}}`
 		for _, r := range []*http.Request{
 			request("GET", "/events", ""), request("GET", "/threads/t/events", ""), request("POST", "/threads/t/submit", `{"text":"x"}`),
 			request("POST", "/threads/t/answer", `{"answer":1}`), request("POST", "/turns/u/cancel", `{}`),
 		} {
+			log.Reset()
 			want(t, send(h, r), tc.status, body)
+			if !strings.Contains(log.String(), "the token has the scope acme and "+tc.code) {
+				t.Errorf("%s: the log says %q", tc.code, &log)
+			}
 		}
 	}
-	var log strings.Builder
-	h = newHandler(t, b, func(c *bff.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	log.Reset()
 	submit := func() *httptest.ResponseRecorder {
 		return send(h, request("POST", "/threads/t/submit", `{"text":"x"}`))
 	}
 	b.fail = connect.NewError(connect.CodeUnknown, errors.New("a secret"))
 	want(t, submit(), 500, `{"error":{"code":"internal","message":"internal error"}}`)
 	b.fail = connect.NewError(connect.CodeUnavailable, errors.New("stopping"))
-	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"botcore can't be reached"}}`)
+	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)
+	b.fail = refusal(botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE, "botcore can't reach its database")
+	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)
 	if !strings.Contains(log.String(), "a secret") || !strings.Contains(log.String(), "stopping") {
 		t.Errorf("the log says %s", &log)
 	}
@@ -552,7 +562,7 @@ func TestStream(t *testing.T) {
 		"event: text\ndata: {\"thread\":\"t\",\"turn\":\"u\",\"step_key\":\"k\",\"attempt\":1,\"offset\":0,\"text\":\"hé\"}\n\n"+
 		"id: 1.2\nevent: void\ndata: {\"thread\":\"t\",\"seq\":4,\"turn\":\"u\",\"type\":\"step.retried\",\"data\":{\"attempt\":2},\"time\":\"1970-01-01T00:00:00.000Z\"}\n\n"+
 		"id: 2.1\nevent: reload\ndata: {}\n\n"+
-		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no thread\"}\n\n")
+		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no such thing, or this login may not see it\"}\n\n")
 }
 
 func TestWhatAStreamCovers(t *testing.T) {
@@ -568,7 +578,7 @@ func TestWhatAStreamCovers(t *testing.T) {
 		{"/events?tree=c&under=x&thread=a&thread=b", "", `subscribe thread="a" tree="" under=[] or thread="b" tree="" under=[] or ` +
 			`thread="" tree="c" under=[] or thread="" tree="" under=["x"] cursor="" beginning=false`},
 	} {
-		want(t, send(h, request("GET", tc.path, "", "Last-Event-ID", tc.lastID)), 403, `{"error":{"code":"denied","message":"no"}}`)
+		want(t, send(h, request("GET", tc.path, "", "Last-Event-ID", tc.lastID)), 403, `{"error":{"code":"denied","message":"this login may not do that"}}`)
 		calls := b.noted()
 		equal(t, tc.path, calls[len(calls)-1], tc.want)
 	}
