@@ -28,6 +28,10 @@ type reader struct {
 	// has the text of each step.
 	dirty map[*step]struct{}
 	has   map[stepKey]stored
+	// waits says that the reader hasn't been told yet that it has everything,
+	// and goal is what that means.
+	waits bool
+	goal  *model.Position
 	left  error // why it isn't live any more
 }
 
@@ -254,7 +258,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 			return nil, nil
 		}
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
-		f.deletes = -1 // not known
+		f.deletes, f.failing = -1, true // not known yet
 		poke(f.started)
 	}
 	if f.generation != at.Generation {
@@ -267,7 +271,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 	if at.At.Before(f.from) {
 		return nil, nil
 	}
-	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
+	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
 	for _, it := range f.recent {
 		if at.At.Before(it.At) && r.covers(it.ThreadID, it.Root, it.Scope) {
 			r.queue = append(r.queue, it)
@@ -309,13 +313,17 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 	soon := time.NewTimer(0) // for early text that waits for its round
 	defer soon.Stop()
 	var textAt time.Time
-	told := false
+	tick := false // a checkpoint is due, whatever it says
 	for {
 		f.mu.Lock()
 		left := r.left
 		events := r.queue
 		r.queue, r.bytes = nil, 0
 		to := f.to
+		live := r.waits && f.current(&r.goal)
+		if live {
+			r.waits, r.goal = false, nil
+		}
 		f.mu.Unlock()
 		for _, it := range events {
 			if ctx.Err() != nil {
@@ -332,9 +340,9 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		if at.At.Before(to) {
 			at.At = to
 		}
-		if !told {
-			told = true
-			if err := sink.Checkpoint(*at, true); err != nil {
+		if live || tick {
+			tick = false
+			if err := sink.Checkpoint(*at, live); err != nil {
 				return err
 			}
 		}
@@ -359,7 +367,10 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		case <-r.signal:
 		case <-soon.C:
 		case <-quiet.C:
-			told = false
+			tick = true
+			f.mu.Lock()
+			r.waits, r.goal = true, nil
+			f.mu.Unlock()
 			quiet.Reset(f.o.Checkpoint)
 		}
 	}

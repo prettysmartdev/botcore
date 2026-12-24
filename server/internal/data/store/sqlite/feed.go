@@ -65,6 +65,7 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	if err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
+	p.Stored = p.End
 	p.More = limit > 0 && read >= limit
 	if !p.More {
 		p.To = p.End

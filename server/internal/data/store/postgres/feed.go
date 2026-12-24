@@ -134,6 +134,7 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 			Err: errors.New("the database was moved to another Postgres cluster, where the places in its log mean nothing"),
 			Fix: "run \"botcore generation raise\" on this database once"}
 	}
+	p.Stored = model.Position{N: max(last+1, p.End.N)}
 	p.More = limit > 0 && read >= limit
 	if !p.More {
 		p.To = p.End

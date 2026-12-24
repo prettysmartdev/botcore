@@ -196,6 +196,9 @@ func testFeedLateCommit(t *suite) {
 		if len(p.Events) != 0 || p.More || !p.Waiting {
 			t.Errorf("%s while the first transaction is open: %+v; want nothing yet, and waiting", name, p)
 		}
+		if !p.End.Before(p.Stored) {
+			t.Errorf("%s says that all is stored up to %+v and can be read up to %+v", name, p.Stored, p.End)
+		}
 	}
 	reader, err := t.s.Tail(t.ctx, model.Position{}, 0)
 	t.ok(err)

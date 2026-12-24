@@ -34,7 +34,8 @@ type Sink interface {
 	// Text is text that isn't stored yet, and may be missing.
 	Text(t model.EarlyText) error
 	// Checkpoint only moves the cursor. live says that the reader has
-	// everything that was stored so far.
+	// everything that was stored so far. It is false while that isn't known,
+	// because the store can't be read or a transaction holds events back.
 	Checkpoint(cursor model.Cursor, live bool) error
 	// Reload says that the reader's cursor means nothing any more. What
 	// follows is after the new one.
@@ -69,6 +70,9 @@ type Options struct {
 const (
 	// readGap is the least time between two reads of what is new.
 	readGap = 10 * time.Millisecond
+	// staleAfter and two poll intervals are how old the last read may be for a
+	// reader to be told that it has everything.
+	staleAfter = 2 * time.Second
 	// waitMost is the most time between two looks at whether a transaction
 	// that holds the feed up has ended.
 	waitMost = 200 * time.Millisecond
@@ -110,6 +114,12 @@ type Feed struct {
 	readers    index
 	texts      map[stepKey]*step
 	swept      time.Time
+	// stored is how far to has to come until the readers have everything that
+	// was stored at the last read, which began at readAt. failing says that
+	// there was none yet, or that the last one failed.
+	stored  model.Position
+	readAt  time.Time
+	failing bool
 	// deletes is the store's count when threads that are gone were last dropped
 	// from here. gone are those, for as long as text of them may still come.
 	deletes int64
@@ -317,6 +327,23 @@ func (f *Feed) next(ctx context.Context) (store.Page, error) {
 	return p, f.forget(ctx, p.Deletes)
 }
 
+// current reports whether a reader who has everything up to f.to has all that
+// was stored so far, as far as the last read tells. goal is what "so far" means:
+// it is set by the first call that can tell, and a reader keeps it until it is
+// reached, because with many writers there is always something newer. f is
+// locked.
+func (f *Feed) current(goal **model.Position) bool {
+	if f.failing || time.Since(f.readAt) > 2*f.o.Poll+staleAfter {
+		*goal = nil
+		return false
+	}
+	if *goal == nil {
+		at := f.stored
+		*goal = &at
+	}
+	return !f.to.Before(**goal)
+}
+
 // forget drops what is kept of threads that are gone, and what waits for a
 // reader. deletes is the store's count from before.
 func (f *Feed) forget(ctx context.Context, deletes int64) error {
@@ -392,8 +419,12 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	f.mu.Lock()
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
+	began := time.Now()
 	p, err := f.st.Tail(ctx, after, f.o.Page)
 	if err != nil {
+		f.mu.Lock()
+		f.failing = true
+		f.mu.Unlock()
 		return p, err
 	}
 	if p.Generation != generation {
@@ -425,6 +456,12 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	if f.to.Before(p.To) {
 		f.to = p.To
 	}
+	f.stored, f.readAt, f.failing = p.Stored, began, false
+	f.readers.each(func(r *reader) {
+		if r.waits {
+			poke(r.signal)
+		}
+	})
 	f.sweepTexts()
 	return p, nil
 }
@@ -438,6 +475,7 @@ func (f *Feed) reload(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
+	f.failing = true // until the next read
 	f.readers.each(func(r *reader) { r.leave(errReload) })
 	return nil
 }

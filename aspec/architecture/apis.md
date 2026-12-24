@@ -98,7 +98,7 @@ message Lease {
 |---|---|---|
 | `event` | yes | A stored event. A reader passes types that it doesn't know through. |
 | `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. The same text follows in a `step.text` event. |
-| `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. |
+| `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. `live` is false while botcore can't read the log, or while an open transaction holds back something that is stored. Another one with `live` follows when that is over. |
 | `reload` | yes | The reader's cursor is from an older generation. It drops what it has and reads its threads again with "read a page". |
 
 - **Cursor.** An opaque string of digits, letters, `.` and `-`, such as `1798093606.1152767`. It is the reader's place in the log and works with any selector. The number up to the first `.` is the store generation, and nothing else in it is for readers.

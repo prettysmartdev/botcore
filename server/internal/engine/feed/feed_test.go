@@ -143,6 +143,7 @@ type sink struct {
 	early   int
 	cursor  model.Cursor
 	live    int
+	checks  []bool // what the checkpoints say
 	reloads int
 	wrong   []string
 	stop    context.CancelFunc
@@ -212,6 +213,7 @@ func (s *sink) Checkpoint(c model.Cursor, live bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.moved(c)
+	s.checks = append(s.checks, live)
 	if live {
 		s.live++
 	}
@@ -224,6 +226,12 @@ func (s *sink) Reload(c model.Cursor) error {
 	s.reloads++
 	s.cursor = c
 	return nil
+}
+
+func (s *sink) lives() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
 }
 
 func newSink() *sink {
@@ -567,6 +575,66 @@ func TestDatabaseOutage(t *testing.T) {
 	r.events(s)
 	r.st.broken.Store(false)
 	r.events(s, "1")
+}
+
+// checkpoint waits for a checkpoint that comes after the call, and wants it to say
+// live, or not to.
+func (r *rig) checkpoint(s *sink, live bool) {
+	r.Helper()
+	s.mu.Lock()
+	n := len(s.checks)
+	s.mu.Unlock()
+	r.until(s, "no checkpoint", func() bool { return len(s.checks) > n+1 })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.checks[n+1]; got != live {
+		r.Fatalf("a checkpoint says live %v; want %v", got, live)
+	}
+}
+
+// A reader isn't told that it has everything while nobody can know that.
+func TestLiveIsTrue(t *testing.T) {
+	r := newRig(t, feed.Options{Checkpoint: 100 * time.Millisecond})
+	a, b := r.thread("acme"), r.thread("acme")
+	s := r.follow(acme, feed.Start{})
+	r.live(s)
+	r.checkpoint(s, true)
+	r.st.broken.Store(true)
+	time.Sleep(100 * time.Millisecond)
+	r.checkpoint(s, false)
+	r.checkpoint(s, false)
+	n := s.lives()
+	r.st.broken.Store(false)
+	r.until(s, "it isn't live again", func() bool { return s.live > n })
+
+	if r.db.Pool() == nil {
+		return // no transaction holds others back
+	}
+	// One is open that could store an event before those that follow.
+	began, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- r.db.Store.Fenced(t.Context(), r.leases[a], func(f store.Fenced) error {
+			_, err := f.Append(t.Context(), "", "", ev("held"))
+			close(began)
+			select {
+			case <-end:
+			case <-t.Context().Done():
+			}
+			return err
+		})
+	}()
+	<-began
+	r.add(b, ev("stored"))
+	time.Sleep(100 * time.Millisecond)
+	r.checkpoint(s, false)
+	late := r.follow(acme, feed.Start{}) // it isn't told either
+	r.checkpoint(late, false)
+	n = s.lives()
+	close(end)
+	r.ok(<-done)
+	r.events(s, "held", "stored")
+	r.until(s, "it isn't live again", func() bool { return s.live > n })
+	r.live(late)
 }
 
 func TestTreeNeedsItsRoot(t *testing.T) {

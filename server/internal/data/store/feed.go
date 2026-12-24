@@ -48,6 +48,9 @@ type Page struct {
 	// Waiting says that there are events after End, which can't be read yet
 	// because a transaction that began before them is still open.
 	Waiting bool
+	// Stored is how far End has to come until everything can be read that was
+	// stored when the page was. It is End unless Waiting.
+	Stored model.Position
 	// Deletes is how many times threads were deleted. When it changes, events
 	// that were read before may be those of a thread that is gone.
 	Deletes int64
@@ -104,6 +107,9 @@ func MergePages(pages []Page) Page {
 		}
 		out.More = out.More || p.More
 		out.Waiting = out.Waiting || p.Waiting
+		if out.Stored.Before(p.Stored) {
+			out.Stored = p.Stored
+		}
 		out.Events = append(out.Events, p.Events...)
 	}
 	slices.SortFunc(out.Events, func(a, b Fed) int {
