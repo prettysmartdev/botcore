@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
 
 var testAgent string
@@ -42,83 +44,88 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// fixture is a thread, and a runtime that runs the test agent for it.
+// fixture is a thread on the stand-in for botcore, and a runner with a runtime
+// that runs the test agent.
 type fixture struct {
-	*fakeThread
+	*runtimetest.Thread
 	t    *testing.T
-	root string // of the workspaces
+	cfg  Config
+	wrap func(*Runtime) runtime.Runtime // changes the runtime; optional
 }
 
-func newFixture(t *testing.T, change func(*Config), flags ...string) *fixture {
+type change struct {
+	cfg   func(*Config)
+	bench runtimetest.Config
+	wrap  func(*Runtime) runtime.Runtime
+}
+
+func newFixture(t *testing.T, c change, flags ...string) *fixture {
 	t.Helper()
-	f := &fixture{fakeThread: newFakeThread(), t: t, root: t.TempDir()}
-	cfg := Config{
+	f := &fixture{t: t, wrap: c.wrap, cfg: Config{
 		Name:      "tester",
 		Command:   append([]string{testAgent}, flags...),
-		Workspace: Dir{Root: f.root},
+		Workspace: Dir{Root: t.TempDir()},
 		Logger:    slog.New(slog.DiscardHandler),
+	}}
+	if c.cfg != nil {
+		c.cfg(&f.cfg)
 	}
-	if change != nil {
-		change(&cfg)
-	}
-	rt, err := New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt.settle = 10 * time.Millisecond
-	f.rt = rt
-	t.Cleanup(f.close)
+	c.bench.Logger = slog.New(slog.DiscardHandler)
+	f.Thread = runtimetest.Start(t, f.runtime(), c.bench)
 	return f
 }
 
-func (f *fixture) turn(text ...string) error {
+func (f *fixture) runtime() runtime.Runtime {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(f.t.Context(), 20*time.Second)
-	defer cancel()
-	if err := f.Submit(ctx, strings.Join(text, "\n")); err != nil {
+	rt, err := New(f.cfg)
+	if err != nil {
 		f.t.Fatal(err)
 	}
-	err := f.Wait(ctx)
-	if ctx.Err() != nil {
-		f.t.Fatal("the turn did not end")
+	rt.settle = 10 * time.Millisecond
+	if f.wrap != nil {
+		return f.wrap(rt)
 	}
-	return err
+	return rt
 }
 
-func (f *fixture) must(text ...string) {
+// restart loses the runner and its agent, and starts another.
+func (f *fixture) restart() {
 	f.t.Helper()
-	if err := f.turn(text...); err != nil {
-		f.t.Fatalf("turn failed: %v", err)
-	}
+	f.Kill()
+	f.StartRunner(f.runtime())
 }
 
-// waitFor waits until the log has an event of this type that contains text.
-func (f *fixture) waitFor(typ, text string) {
+// submit sends the lines as one text.
+func (f *fixture) submit(lines ...string) core.TurnID { return f.Submit(strings.Join(lines, "\n")) }
+
+func (f *fixture) end(turn core.TurnID, want string) runtimetest.End {
 	f.t.Helper()
-	timeout := time.After(20 * time.Second)
-	for {
-		f.mu.Lock()
-		found, changed := slices.ContainsFunc(f.events, func(e core.Event) bool {
-			return e.Type == typ && strings.Contains(string(e.Data), text)
-		}), f.changed
-		f.mu.Unlock()
-		if found {
-			return
-		}
-		select {
-		case <-changed:
-		case <-timeout:
-			f.t.Fatalf("no %s event with %q", typ, text)
-		}
+	end := f.Wait(turn)
+	if end.Status != want {
+		f.t.Fatalf("the turn ended as %s (%s), want %s", end.Status, end.Error, want)
+	}
+	return end
+}
+
+func (f *fixture) must(lines ...string) {
+	f.t.Helper()
+	f.end(f.submit(lines...), runtimetest.Done)
+}
+
+// fails runs a turn that has to fail with an error that contains want.
+func (f *fixture) fails(want string, lines ...string) {
+	f.t.Helper()
+	if end := f.end(f.submit(lines...), runtimetest.Failed); !strings.Contains(end.Error, want) {
+		f.t.Errorf("the turn failed with %q, want %q", end.Error, want)
 	}
 }
 
 // types lists the events of the last turn without its text pieces.
 func (f *fixture) types() []string {
 	var out []string
-	last := f.events[len(f.events)-1].Turn
-	for _, e := range f.events {
-		if e.Turn == last && e.Type != "step.text" {
+	events := f.Events()
+	for _, e := range events {
+		if e.Turn == events[len(events)-1].Turn && e.Type != "step.text" {
 			out = append(out, e.Type)
 		}
 	}
@@ -129,7 +136,7 @@ func (f *fixture) types() []string {
 func find[T any](f *fixture, typ string) T {
 	f.t.Helper()
 	var v T
-	for _, e := range slices.Backward(f.events) {
+	for _, e := range slices.Backward(f.Events()) {
 		if e.Type == typ {
 			if err := json.Unmarshal(e.Data, &v); err != nil {
 				f.t.Fatal(err)
@@ -180,8 +187,9 @@ func TestNewChecksItsConfig(t *testing.T) {
 }
 
 func TestTurnIsStored(t *testing.T) {
-	f := newFixture(t, nil)
-	f.must("think hmm", "tool build", "plan ship", "usage 7", "mode fast", "commands", "commands", "say hello", "say bye")
+	f := newFixture(t, change{})
+	turn := f.submit("think hmm", "tool build", "plan ship", "usage 7", "mode fast", "commands", "commands", "say hello", "say bye")
+	end := f.end(turn, runtimetest.Done)
 
 	f.wantTypes("turn.started", EventSession, EventThinking, EventToolCall, EventPlan, EventUsage, EventMode,
 		ExtensionPrefix+"available_commands_update", EventMessage, EventMessage, EventStop, "turn.ended")
@@ -196,14 +204,18 @@ func TestTurnIsStored(t *testing.T) {
 	if s := find[Stop](f, EventStop); s.Reason != "end_turn" || !strings.Contains(string(s.Usage), `"totalTokens":3`) {
 		t.Errorf("stop is %+v", s)
 	}
-	var end struct{ Result Result }
-	end = find[struct{ Result Result }](f, "turn.ended")
-	if end.Result != (Result{Text: "bye", StopReason: "end_turn"}) {
-		t.Errorf("result is %+v", end.Result)
+	if want := `{"text":"bye","stop_reason":"end_turn"}`; string(end.Result) != want {
+		t.Errorf("result is %s, want %s", end.Result, want)
+	}
+	for _, s := range f.Steps(turn) {
+		if s.Effect != runtime.Once || s.State != "done" || s.Attempts != 1 {
+			t.Errorf("step is %+v", s)
+		}
 	}
 	info := find[SessionInfo](f, EventSession)
-	if f.refs[RefSession].Value != info.SessionID || f.refs[RefPrompted].Value != info.SessionID || info.Agent != "testagent" {
-		t.Errorf("refs are %v, session is %+v", f.refs, info)
+	refs := f.Refs()
+	if refs[RefSession].Value != info.SessionID || refs[RefPrompted].Value != info.SessionID || info.Agent != "testagent" {
+		t.Errorf("refs are %v, session is %+v", refs, info)
 	}
 
 	// The instance is warm, so the next turn has the same session.
@@ -215,47 +227,44 @@ func TestTurnIsStored(t *testing.T) {
 }
 
 func TestMessageIsOneStep(t *testing.T) {
-	f := newFixture(t, nil)
-	f.must("stream 5 30 part")
-	if want := "part1 part2 part3 part4 part5 "; f.said() != want {
+	f := newFixture(t, change{})
+	f.must("stream 4 400 part")
+	if want := "part1 part2 part3 part4 "; f.said() != want {
 		t.Errorf("message is %q, want %q", f.said(), want)
 	}
 	var streamed string
-	steps := map[string]bool{}
-	for _, e := range f.events {
+	pieces, steps := 0, map[string]bool{}
+	for _, e := range f.Events() {
 		if e.Type == "step.text" {
 			var d Text
 			_ = json.Unmarshal(e.Data, &d)
 			streamed += d.Text
+			pieces++
 			steps[e.StepKey] = true
 		}
 	}
-	if streamed != f.said() || len(steps) != 1 {
-		t.Errorf("streamed %q in %d steps", streamed, len(steps))
+	// The first piece is stored after a second, while the agent still writes.
+	if streamed != f.said() || len(steps) != 1 || pieces < 2 {
+		t.Errorf("streamed %q in %d pieces and %d steps", streamed, pieces, len(steps))
 	}
 }
 
 func TestToolReportsAreStoredWhileTheTurnRuns(t *testing.T) {
-	f := newFixture(t, nil)
-	if err := f.Submit(t.Context(), "tool one\nhang"); err != nil {
-		t.Fatal(err)
-	}
-	f.waitFor(EventToolCall, "one")
-	f.cancel(core.ErrCancelled)
-	<-f.ended
+	f := newFixture(t, change{})
+	turn := f.submit("tool one", "hang")
+	f.WaitEvent(turn, EventToolCall)
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
 }
 
 func TestPermission(t *testing.T) {
-	var asked runtime.Question
-	answers := []string{`{"option":"maybe"}`, `{"option":"yes"}`}
-	f := newFixture(t, nil)
-	f.answer = func(q runtime.Question) (runtime.Answer, error) {
-		asked = q
-		a := answers[0]
-		answers = answers[1:]
-		return runtime.Answer{Data: json.RawMessage(a)}, nil
-	}
-	f.must("ask rm -rf")
+	f := newFixture(t, change{})
+	turn := f.submit("ask rm -rf")
+	q := f.Question(turn)
+	f.Answer(turn, q.Key, PermissionAnswer{Option: "maybe"})
+	again := f.Question(turn)
+	f.Answer(turn, again.Key, PermissionAnswer{Option: "yes"})
+	f.end(turn, runtimetest.Done)
 	if f.said() != "permission: yes" {
 		t.Errorf("agent said %q", f.said())
 	}
@@ -264,7 +273,7 @@ func TestPermission(t *testing.T) {
 	f.wantTypes("turn.started", EventSession, EventToolCall, "question", "answer", "question", "answer",
 		EventMessage, EventStop, "turn.ended")
 	var p Permission
-	if err := json.Unmarshal(asked.Data, &p); err != nil {
+	if err := json.Unmarshal(q.Data, &p); err != nil {
 		t.Fatal(err)
 	}
 	if p.Kind != "permission" || p.ToolCall.Title != "rm -rf" || p.ToolCall.ID == "" || len(p.Options) != 2 || p.Options[0].ID != "yes" {
@@ -273,12 +282,8 @@ func TestPermission(t *testing.T) {
 }
 
 func TestPermissionWithoutAnAnswer(t *testing.T) {
-	f := newFixture(t, nil)
-	limit := &runtime.StepError{Key: "acp/ask/1", Message: "nobody answered within the limit"}
-	f.answer = func(runtime.Question) (runtime.Answer, error) { return runtime.Answer{}, limit }
-	if err := f.turn("ask deploy"); !errors.Is(err, limit) {
-		t.Errorf("turn ended with %v", err)
-	}
+	f := newFixture(t, change{bench: runtimetest.Config{AskLimit: 50 * time.Millisecond}})
+	f.fails("its question got no answer", "ask deploy")
 	if s := find[Stop](f, EventStop); s.Reason != "cancelled" {
 		t.Errorf("stop is %+v", s)
 	}
@@ -287,13 +292,12 @@ func TestPermissionWithoutAnAnswer(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	t.Run("working", func(t *testing.T) {
-		f := newFixture(t, nil)
-		_ = f.Submit(t.Context(), "hang")
-		f.waitFor("step.text", "hanging")
-		f.cancel(core.ErrCancelled)
-		if err := f.Wait(t.Context()); !errors.Is(err, core.ErrCancelled) {
-			t.Errorf("turn ended with %v", err)
-		}
+		f := newFixture(t, change{})
+		turn := f.submit("tool one", "hang")
+		// Its message is stored after a second.
+		f.WaitEvent(turn, "step.text")
+		f.Cancel(turn)
+		f.end(turn, runtimetest.Cancelled)
 		// What the agent says after the cancel is still stored.
 		if f.said() != "stopping" {
 			t.Errorf("last message is %q", f.said())
@@ -307,23 +311,19 @@ func TestCancel(t *testing.T) {
 		}
 	})
 	t.Run("asking", func(t *testing.T) {
-		f := newFixture(t, nil)
-		_ = f.Submit(t.Context(), "ask deploy")
-		f.waitFor("question", "deploy")
-		f.cancel(core.ErrCancelled)
-		if err := f.Wait(t.Context()); !errors.Is(err, core.ErrCancelled) {
-			t.Errorf("turn ended with %v", err)
-		}
+		f := newFixture(t, change{})
+		turn := f.submit("ask deploy")
+		f.Question(turn)
+		f.Cancel(turn)
+		f.end(turn, runtimetest.Cancelled)
 		f.must("say still here")
 	})
 	t.Run("stubborn", func(t *testing.T) {
-		f := newFixture(t, func(c *Config) { c.CancelTimeout = 100 * time.Millisecond }, "-load")
-		_ = f.Submit(t.Context(), "remember blue\nstubborn")
-		f.waitFor("step.text", "ignoring")
-		f.cancel(core.ErrCancelled)
-		if err := f.Wait(t.Context()); !errors.Is(err, core.ErrCancelled) {
-			t.Errorf("turn ended with %v", err)
-		}
+		f := newFixture(t, change{cfg: func(c *Config) { c.CancelTimeout = 100 * time.Millisecond }}, "-load")
+		turn := f.submit("remember blue", "stubborn")
+		f.WaitEvent(turn, "step.text")
+		f.Cancel(turn)
+		f.end(turn, runtimetest.Cancelled)
 		f.must("recall")
 		f.wantPath(PathLoad)
 		if !strings.Contains(f.said(), "facts [blue]") {
@@ -332,20 +332,50 @@ func TestCancel(t *testing.T) {
 	})
 }
 
+// forgetful is the runtime on a botcore that can't store the steps of a turn's
+// prompt while broken is set.
+type forgetful struct {
+	*Runtime
+	broken *atomic.Bool
+}
+
+type forgetfulSession struct {
+	*session
+	broken *atomic.Bool
+}
+
+type forgetfulTurn struct {
+	runtime.Turn
+	broken *atomic.Bool
+}
+
+func (f forgetful) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	s, err := f.open(ctx, th)
+	if err != nil {
+		return nil, err
+	}
+	return forgetfulSession{s, f.broken}, nil
+}
+
+func (s forgetfulSession) RunTurn(ctx context.Context, t runtime.Turn) error {
+	return s.session.RunTurn(ctx, forgetfulTurn{t, s.broken})
+}
+
+func (t forgetfulTurn) Step(ctx context.Context, key string, e runtime.Effect, fn runtime.StepFunc) (json.RawMessage, error) {
+	v, err := t.Turn.Step(ctx, key, e, fn)
+	if err != nil || key == "acp/session" || !t.broken.Load() {
+		return v, err
+	}
+	return nil, errors.New("the store is broken")
+}
+
 func TestStoringFails(t *testing.T) {
-	f := newFixture(t, nil)
-	broken := errors.New("broken")
-	f.refuse = func(key string) error {
-		if key == "acp/session" {
-			return nil
-		}
-		return broken
-	}
+	var broken atomic.Bool
+	f := newFixture(t, change{wrap: func(rt *Runtime) runtime.Runtime { return forgetful{rt, &broken} }})
 	// The agent must not work on without a record.
-	if err := f.turn("tool one\nhang"); !errors.Is(err, broken) {
-		t.Errorf("turn ended with %v", err)
-	}
-	f.refuse = nil
+	broken.Store(true)
+	f.fails("the store is broken", "tool one", "hang")
+	broken.Store(false)
 	f.must("say ok")
 }
 
@@ -364,16 +394,17 @@ func TestRestoreOrder(t *testing.T) {
 		{"loads an empty session", []string{"-load", "-amnesia"}, true, PathSeeded, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t, nil, c.flags...)
+			f := newFixture(t, change{}, c.flags...)
 			f.must("remember blue", "say noted")
 			first := find[SessionInfo](f, EventSession).SessionID
-			f.close()
+			f.Kill()
 			if c.wipe {
-				if err := os.RemoveAll(f.root); err != nil {
+				if err := os.RemoveAll(f.cfg.Workspace.(Dir).Root); err != nil {
 					t.Fatal(err)
 				}
 			}
-			before := len(f.events)
+			f.StartRunner(f.runtime())
+			before := len(f.Events())
 			f.must("recall")
 			info := f.wantPath(c.want)
 			if len(info.Tried) != c.tried {
@@ -389,7 +420,7 @@ func TestRestoreOrder(t *testing.T) {
 				t.Errorf("session was %s and is %s", first, info.SessionID)
 			}
 			// What the agent replayed is not stored again.
-			for _, e := range f.events[before:] {
+			for _, e := range f.Events()[before:] {
 				if strings.Contains(string(e.Data), "replayed answer") {
 					t.Errorf("stored a replayed message: %s", e.Data)
 				}
@@ -400,11 +431,9 @@ func TestRestoreOrder(t *testing.T) {
 
 func TestInterruptedTurn(t *testing.T) {
 	t.Run("agent dies", func(t *testing.T) {
-		f := newFixture(t, nil, "-resume", "-load")
+		f := newFixture(t, change{}, "-resume", "-load")
 		f.must("remember blue")
-		if err := f.turn("remember red", "say working", "crash"); err == nil || !strings.Contains(err.Error(), "exit status 3") {
-			t.Errorf("turn ended with %v", err)
-		}
+		f.fails("exit status 3", "remember red", "say working", "crash")
 		// The same instance starts a new process.
 		f.must("recall")
 		f.wantPath(PathResume)
@@ -414,25 +443,27 @@ func TestInterruptedTurn(t *testing.T) {
 	})
 	t.Run("first turn", func(t *testing.T) {
 		// No prompt has ended, so only load, which shows what is there, is used.
-		f := newFixture(t, nil, "-resume", "-load")
-		_ = f.turn("remember blue", "say x", "crash")
+		f := newFixture(t, change{}, "-resume", "-load")
+		f.fails("exit status 3", "remember blue", "say x", "crash")
 		f.must("recall")
 		if info := f.wantPath(PathLoad); len(info.Tried) != 1 {
 			t.Errorf("tried %q", info.Tried)
 		}
 	})
 	t.Run("runner and workspace lost", func(t *testing.T) {
-		f := newFixture(t, nil, "-resume", "-load")
+		f := newFixture(t, change{}, "-resume", "-load")
 		f.must("remember blue", "write notes.txt hi")
-		_ = f.Submit(t.Context(), "remember red\nsay half of it\ntool one\nhang")
-		f.waitFor(EventToolCall, "one")
+		lost := f.submit("remember red", "say half of it", "tool one", "hang")
+		f.WaitEvent(lost, EventToolCall)
 		f.Kill()
-		if err := os.RemoveAll(f.root); err != nil {
+		if err := os.RemoveAll(f.cfg.Workspace.(Dir).Root); err != nil {
 			t.Fatal(err)
 		}
+		f.StartRunner(f.runtime())
+		f.end(lost, runtimetest.Failed)
 		f.must("recall", "cat notes.txt")
 		f.wantPath(PathSeeded)
-		said, _ := Transcript((&fakeTurn{th: f.fakeThread}).History(t.Context(), 0), 1000)
+		said, _ := Transcript(seq(f.Events()), 1000)
 		for _, want := range []string{"facts [blue; red]", "prompts 1", "half of it", "[Tool] one (completed)", "was not finished", "notes.txt is missing"} {
 			if !strings.Contains(said, want) {
 				t.Errorf("the log lacks %q:\n%s", want, said)
@@ -442,12 +473,10 @@ func TestInterruptedTurn(t *testing.T) {
 }
 
 func TestFailedPromptKeepsTheTranscriptForTheNext(t *testing.T) {
-	f := newFixture(t, nil)
+	f := newFixture(t, change{})
 	f.must("remember blue")
-	f.close()
-	if err := f.turn("fail out of credit"); err == nil || !strings.Contains(err.Error(), "out of credit") {
-		t.Errorf("turn ended with %v", err)
-	}
+	f.restart()
+	f.fails("out of credit", "fail out of credit")
 	f.must("say ok")
 	f.wantPath(PathSeeded)
 	f.must("say warm")
@@ -457,7 +486,7 @@ func TestFailedPromptKeepsTheTranscriptForTheNext(t *testing.T) {
 func TestAgentThatCannotStart(t *testing.T) {
 	for _, c := range []struct {
 		name, want string
-		change     func(*Config)
+		cfg        func(*Config)
 		flags      []string
 	}{
 		{"no such command", "starting the agent", func(c *Config) { c.Command = []string{"/does/not/exist"} }, nil},
@@ -469,18 +498,14 @@ func TestAgentThatCannotStart(t *testing.T) {
 		}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t, c.change, c.flags...)
-			if err := f.turn("say hi"); err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("turn ended with %v", err)
-			}
+			newFixture(t, change{cfg: c.cfg}, c.flags...).fails(c.want, "say hi")
 		})
 	}
-	f := newFixture(t, func(c *Config) { c.AuthMethod = "test" }, "-auth")
-	f.must("say hi")
+	newFixture(t, change{cfg: func(c *Config) { c.AuthMethod = "test" }}, "-auth").must("say hi")
 }
 
 func TestClientOffersNoFiles(t *testing.T) {
-	f := newFixture(t, nil)
+	f := newFixture(t, change{})
 	f.must("fs")
 	if !strings.Contains(f.said(), "-32601") {
 		t.Errorf("agent said %q", f.said())
@@ -488,34 +513,41 @@ func TestClientOffersNoFiles(t *testing.T) {
 }
 
 func TestCloseEndsTheProcessGroup(t *testing.T) {
-	// The shell's child ignores the end of its input, and so does the agent.
-	f := newFixture(t, func(c *Config) {
-		c.Command = []string{"sh", "-c", "sleep 300 & echo $! >&2; exec " + testAgent + " -stay"}
-	})
+	// The agent and the shell's child both ignore the end of their input.
 	var log logBuffer
-	f.rt.cfg.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	f := newFixture(t, change{cfg: func(c *Config) {
+		c.Command = []string{"sh", "-c", "sleep 300 & echo $! $$ >&2; exec " + testAgent + " -stay"}
+		c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	}})
 	f.must("say hi")
-	proc := f.sess.agent.proc
 	start := time.Now()
-	f.close()
+	f.Stop()
 	if took := time.Since(start); took > 3*stopWait {
 		t.Errorf("closing took %s", took)
 	}
-	select {
-	case <-proc.exited:
-	default:
-		t.Error("the agent still runs")
+	_, line, _ := strings.Cut(log.String(), "line=\"")
+	pids, _, _ := strings.Cut(line, "\"")
+	if len(strings.Fields(pids)) != 2 {
+		t.Fatalf("no process ids in the log: %s", log.String())
 	}
-	_, line, _ := strings.Cut(log.String(), "line=")
-	pid := strings.Fields(line)[0]
-	for range 100 {
-		stat, err := os.ReadFile("/proc/" + pid + "/stat")
-		if err != nil || strings.Contains(string(stat), ") Z ") {
+	for _, pid := range strings.Fields(pids) {
+		waitGone(t, pid)
+	}
+}
+
+// waitGone waits until a process has ended.
+func waitGone(t *testing.T, pid string) {
+	t.Helper()
+	for range 200 {
+		if exec.Command("kill", "-0", pid).Run() != nil {
 			return
+		}
+		if stat, _ := os.ReadFile("/proc/" + pid + "/stat"); strings.Contains(string(stat), ") Z ") {
+			return // dead, and nobody has asked how
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Error("the agent's child still runs")
+	t.Errorf("process %s still runs", pid)
 }
 
 type logBuffer struct {
@@ -561,22 +593,18 @@ func (c copies) Save(_ context.Context, _ runtime.Thread, p Place) (map[string]s
 
 func TestWorkspaceBringsTheSessionAlong(t *testing.T) {
 	shared := t.TempDir()
-	hosts := []string{t.TempDir(), t.TempDir(), t.TempDir()}
-	host := func(f *fixture, i int) {
-		f.rt.cfg.Workspace = copies{Dir: Dir{Root: hosts[i]}, shared: shared}
+	f := newFixture(t, change{cfg: func(c *Config) {
+		c.Workspace = copies{Dir: Dir{Root: t.TempDir()}, shared: shared}
+	}}, "-load")
+	move := func() {
+		f.cfg.Workspace = copies{Dir: Dir{Root: t.TempDir()}, shared: shared}
+		f.StartRunner(f.runtime())
 	}
-	f := newFixture(t, nil, "-load")
-	host(f, 0)
 	f.must("remember blue")
-	refs, err := f.sess.Pause(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.refs["copy"] = runtime.Ref{Value: refs["copy"], Seq: int64(len(f.events))}
-	f.close()
+	f.Stop()
 
 	// A second host has the agent's own session, and nothing is missing.
-	host(f, 1)
+	move()
 	f.must("remember red", "say on two")
 	if info := f.wantPath(PathLoad); info.TranscriptBytes != 0 {
 		t.Errorf("session is %+v", info)
@@ -584,9 +612,11 @@ func TestWorkspaceBringsTheSessionAlong(t *testing.T) {
 
 	// It dies without a pause, so the copy is older than the log. The agent
 	// hears what it missed.
-	f.Submit(t.Context(), "hang")
+	turn := f.submit("tool x", "hang")
+	f.WaitEvent(turn, EventToolCall)
 	f.Kill()
-	host(f, 2)
+	move()
+	f.end(turn, runtimetest.Failed)
 	f.must("recall")
 	if info := f.wantPath(PathLoad); info.TranscriptBytes == 0 {
 		t.Errorf("session is %+v", info)
@@ -598,6 +628,49 @@ func TestWorkspaceBringsTheSessionAlong(t *testing.T) {
 	f.must("recall")
 	if strings.Count(f.said(), "red") != 1 {
 		t.Errorf("agent said %q", f.said())
+	}
+}
+
+func TestPausedBeforeItCaughtUp(t *testing.T) {
+	shared := t.TempDir()
+	workspace := func() Workspace { return copies{Dir: Dir{Root: t.TempDir()}, shared: shared} }
+	f := newFixture(t, change{cfg: func(c *Config) { c.Workspace = workspace() }}, "-load")
+	move := func() { f.cfg.Workspace = workspace(); f.StartRunner(f.runtime()) }
+	f.must("remember blue")
+	f.Stop()
+	move()
+	f.must("remember red")
+	f.Kill()
+
+	// The prompt with what the agent missed fails, and the copy that is made
+	// then is newer than what the agent is known to know.
+	move()
+	f.fails("no credit", "fail no credit")
+	f.Stop()
+	if f.Refs()[RefBehind].Value == "" {
+		t.Error("the thread does not say that its agent is behind")
+	}
+	move()
+	f.must("recall")
+	if !strings.Contains(f.said(), "blue; red") || find[SessionInfo](f, EventSession).TranscriptBytes == 0 {
+		t.Errorf("agent said %q", f.said())
+	}
+	f.Stop()
+	if v := f.Refs()[RefBehind].Value; v != "" {
+		t.Errorf("the thread still says that its agent is behind: %q", v)
+	}
+}
+
+func TestDeletedThread(t *testing.T) {
+	f := newFixture(t, change{})
+	f.must("write notes.txt hi")
+	dir := filepath.Join(f.cfg.Workspace.(Dir).Root, string(f.ID()))
+	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.Delete()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the directory is still there: %v", err)
 	}
 }
 
@@ -647,13 +720,8 @@ func TestRenderInput(t *testing.T) {
 }
 
 func TestChildResultReachesTheAgent(t *testing.T) {
-	f := newFixture(t, nil)
-	if err := f.submit(t.Context(), core.Message{Role: "child", Text: `{"thread_id":"t9","status":"done","result":"\nsay got it"}`}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Wait(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	f := newFixture(t, change{})
+	f.end(f.SubmitMessages(core.Message{Role: "child", Text: `{"thread_id":"t9","status":"done","result":"\nsay got it"}`}), runtimetest.Done)
 	if f.said() != "got it" {
 		t.Errorf("agent said %q", f.said())
 	}

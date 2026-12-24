@@ -6,21 +6,9 @@ import (
 	"log/slog"
 	"testing"
 	"time"
-
-	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
-// NewBench gives the tests outside this package a thread without a botcore.
-// approve answers its questions.
-func NewBench(approve func(json.RawMessage) (json.RawMessage, error)) *fakeThread {
-	f := newFakeThread()
-	f.answer = func(q runtime.Question) (runtime.Answer, error) {
-		data, err := approve(q.Data)
-		return runtime.Answer{Data: data}, err
-	}
-	return f
-}
-
+// AgentPath is the test agent's program.
 func AgentPath() string { return testAgent }
 
 // Probe finds out how far an agent gets without a turn, and logs every answer.

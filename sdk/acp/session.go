@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,7 +88,7 @@ func (s *session) stopAgent() {
 
 // ready makes sure that there is an agent with a session, and stores which. It
 // returns what the agent must be told before the turn's input, or nothing.
-func (s *session) ready(ctx context.Context, t turn) (preface string, err error) {
+func (s *session) ready(ctx context.Context, t runtime.Turn) (preface string, err error) {
 	if s.agent == nil || s.agent.dead() {
 		if s.agent != nil {
 			s.log.Info("the agent is gone, starting it again")
@@ -125,10 +127,10 @@ func (s *session) ready(ctx context.Context, t turn) (preface string, err error)
 	}
 	info := SessionInfo{Path: s.path, SessionID: s.id, Tried: s.tried, TranscriptBytes: len(preface)}
 	info.Agent, info.Version = s.agent.name()
-	err = t.step(ctx, "acp/session", func(st step) error {
+	_, err = t.Step(ctx, "acp/session", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		st.Emit(EventSession, "", info)
 		st.SetRef(RefSession, s.id)
-		return nil
+		return nil, nil
 	})
 	if err != nil {
 		return "", err
@@ -140,10 +142,6 @@ func (s *session) ready(ctx context.Context, t turn) (preface string, err error)
 
 // RunTurn sends the turn's input as one prompt and stores what the agent does.
 func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
-	return s.runTurn(ctx, realTurn{t})
-}
-
-func (s *session) runTurn(ctx context.Context, t turn) error {
 	preface, err := s.ready(ctx, t)
 	if err != nil {
 		return err
@@ -218,7 +216,20 @@ func (s *session) runTurn(ctx context.Context, t turn) error {
 // Pause stops the agent and lets the Workspace save its files.
 func (s *session) Pause(ctx context.Context) (map[string]string, error) {
 	s.stopAgent()
-	return s.rt.cfg.Workspace.Save(ctx, s.thread, s.place)
+	saved, err := s.rt.cfg.Workspace.Save(ctx, s.thread, s.place)
+	if err != nil {
+		return nil, err
+	}
+	behind := ""
+	if s.place.AsOf > 0 {
+		behind = strconv.FormatInt(s.place.AsOf, 10)
+	}
+	if behind == s.thread.Refs[RefBehind].Value {
+		return saved, nil
+	}
+	refs := map[string]string{RefBehind: behind}
+	maps.Copy(refs, saved)
+	return refs, nil
 }
 
 // Close ends the agent. It takes a few seconds at most.

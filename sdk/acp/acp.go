@@ -48,6 +48,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/runtime"
@@ -60,6 +61,9 @@ const (
 	RefSession = "acp.session"
 	// RefPrompted is the id of the last session in which a prompt has ended.
 	RefPrompted = "acp.prompted"
+	// RefBehind is set if the agent was paused before it could be told what it
+	// had missed (see Place.AsOf). It is the place in the log it knows up to.
+	RefBehind = "acp.behind"
 )
 
 const (
@@ -106,8 +110,9 @@ type Config struct {
 // to the copy, and Open puts them back.
 type Workspace interface {
 	// Open prepares the thread's place before its agent starts. th.Refs has
-	// what Save returned before. It must leave files alone that are already
-	// there and newer.
+	// what Save returned before. There can be files from an earlier run on this
+	// machine. They are newer than the last copy if only a crash came between,
+	// and older if the thread has been elsewhere since.
 	Open(ctx context.Context, th runtime.Thread) (Place, error)
 	// Save is called before the runner lets go of an idle thread, after the
 	// agent has stopped. The refs it returns are stored. Write a new object
@@ -248,6 +253,9 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread) (*session, error)
 	}
 	if place.Dir, err = filepath.Abs(place.Dir); err != nil {
 		return nil, err
+	}
+	if n, err := strconv.ParseInt(th.Refs[RefBehind].Value, 10, 64); err == nil && n < place.AsOf {
+		place.AsOf = n
 	}
 	s := &session{rt: r, thread: th, place: place, log: r.cfg.Logger.With("runtime", r.cfg.Name, "thread", th.ID)}
 	if err := s.connect(ctx); err != nil {
