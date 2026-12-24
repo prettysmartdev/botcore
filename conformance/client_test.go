@@ -79,11 +79,12 @@ func codeOf(err error) botcorev1.ErrorCode {
 }
 
 // thread is a thread of a world, as a client sees it. name is what it is called
-// in the record.
+// in the record, and from says who told its id.
 type thread struct {
 	w    *world
 	id   string
 	name string
+	from string
 }
 
 func (w *world) thread(name, runtime string) *thread {
@@ -95,7 +96,7 @@ func (w *world) thread(name, runtime string) *thread {
 func (w *world) create(name string, req *botcorev1.CreateThreadRequest) *thread {
 	w.t.Helper()
 	res := must(call(w.ctx, w.api.CreateThread, req))(w.t)
-	th := &thread{w: w, id: res.GetThreadId(), name: name}
+	th := &thread{w: w, id: res.GetThreadId(), name: name, from: "the answer to CreateThread"}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.threads = append(w.threads, th)

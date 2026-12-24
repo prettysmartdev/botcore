@@ -203,7 +203,8 @@ func (w *world) below(th *thread) []*thread {
 	out := []*thread{th}
 	kids := w.d.query(w.ctx, "CAST(id AS text), spawn_key FROM threads", "parent_id", th.id, "ORDER BY spawn_key")
 	for _, k := range kids {
-		out = append(out, w.below(&thread{w: w, id: k[0], name: th.name + "/" + k[1]})...)
+		out = append(out, w.below(&thread{w: w, id: k[0], name: th.name + "/" + k[1],
+			from: fmt.Sprintf("the rows of threads with the parent %s (%s)", th.id, th.name)})...)
 	}
 	return out
 }
@@ -217,7 +218,7 @@ var effectNames = map[string]string{"0": "", "1": "pure", "2": "idempotent", "3"
 func (w *world) row(th *thread, n normaliser) threadRow {
 	w.t.Helper()
 	out := threadRow{Name: th.name, Refs: map[string]refRow{}, Turns: []turnRow{}, Events: []eventRow{}}
-	out.Runtime = w.unscoped(w.d.query(w.ctx, "runtime FROM threads", "id", th.id, "")[0][0])
+	out.Runtime = w.unscoped(w.runtimeOf(th))
 	place := map[string]int{}
 	for i, t := range w.turns(th) {
 		place[t[0]] = i + 1
@@ -243,6 +244,27 @@ func (w *world) row(th *thread, n normaliser) threadRow {
 	out.Jobs = w.jobs(th, n, place)
 	out.Events = n.events(th, place)
 	return out
+}
+
+// runtimeOf reads the thread's runtime. The thread has to be there: nothing
+// deletes one before its record is read. It wasn't once, for a reason nobody
+// found, so this says all that can tell why.
+func (w *world) runtimeOf(th *thread) string {
+	w.t.Helper()
+	const what = "runtime, CAST(root_id AS text), CAST(parent_id AS text), CAST(created_at AS text) FROM threads"
+	first := w.d.query(w.ctx, what, "id", th.id, "")
+	if len(first) == 1 {
+		return first[0][0]
+	}
+	again := w.d.query(w.ctx, what, "id", th.id, "")
+	count := func(table, column string) string {
+		return w.d.query(w.ctx, "count(*) FROM "+table, column, th.id, "")[0][0]
+	}
+	w.t.Fatalf("thread %s, id %s from %s, has %d rows in threads; want 1\nfirst read: %q\nread again: %q\n"+
+		"rows of threads with it as root_id: %s, as parent_id: %s; its turns: %s, events: %s, deletions: %s",
+		th.name, th.id, th.from, len(first), first, again,
+		count("threads", "root_id"), count("threads", "parent_id"), count("turns", "thread_id"), count("events", "thread_id"), count("deletions", "thread_id"))
+	return ""
 }
 
 // refs reads what the thread's refs are now.
