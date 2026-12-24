@@ -19,6 +19,11 @@ import (
 
 const token = "conformance-token"
 
+// shortLease is for scenarios that wait until the lease of a dead runner has run
+// out. A runner that lives must never lose one, also on a machine that stands
+// still for a second or two, or the scenario is another one.
+const shortLease = 5 * time.Second
+
 // settings of a botcore. The zero value is for scenarios without kills: the
 // lease is longer than any test.
 type settings struct {
@@ -160,14 +165,17 @@ type process struct {
 	code int           // its exit code, once dead is closed; -1 for a signal
 }
 
-// startProcess starts a program that writes to the log file. The end of the log
-// is shown if the test fails.
+// startProcess starts a program that writes to the log file, unless its output
+// goes elsewhere. The end of the log is shown if the test fails.
 func startProcess(t *testing.T, cmd *exec.Cmd, log string) (*process, error) {
 	f, err := os.OpenFile(log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stdout, cmd.Stderr = f, f
+	if cmd.Stdout == nil {
+		cmd.Stdout = f
+	}
+	cmd.Stderr = f
 	// A group of its own, so that what the program started dies with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {

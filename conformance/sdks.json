@@ -7,6 +7,7 @@
   "ts": {
     "dir": "../ts",
     "build": ["npm", "run", "--silent", "build"],
-    "run": ["node", "--enable-source-maps", "dist/conformance/main.js"]
+    "run": ["node", "--enable-source-maps", "dist/conformance/main.js"],
+    "client": ["node", "--enable-source-maps", "dist/conformance/client.js"]
   }
 }

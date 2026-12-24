@@ -1,0 +1,233 @@
+package conformance
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The BFF of every language sends the same bytes: those that the suite makes by
+// the spec from what botcore's own API gives.
+func TestConformanceBFFStream(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	values := []any{
+		nil, true, "", 1, raw("1.50"), raw("1e2"), raw("12345678901234567890"), raw(`{ "z": 1, "a": [ ], "a b" : { } }`),
+		"<a href=\"x\">&amp;</a>", "line\nbreak\r\ttab \\ / \u2028\u2029 \u007f \u0001\b\f", "é, e\u0301, 漢字, 🌍", raw(`"\u00e9\u003C\/\ud83c\udf0d"`), "\n\ndata: x\n\n",
+	}
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{})
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		events := []op{{"type": "bare"}, {"type": "with <é> \u2028", "id": "\"id\" & \n more"}}
+		for i, v := range values {
+			events = append(events, op{"type": "value", "id": fmt.Sprint(i), "data": v})
+		}
+		th.end(th.run(op{"op": "step", "key": "say <1>", "effect": "pure", "text": []string{"héllo <b>\n\n"}, "events": events},
+			op{"op": "result", "value": "done & <dusted>"}), "done")
+		answer := th.run(op{"op": "ask", "key": "q", "question": "?"})
+		th.await(answer, "turn.parked", 1)
+		// An answer is stored as it was sent.
+		th.answer(answer, "q", "{ \"b\" : 1.50,\n \"a\": [ null, \"\\u00e9 < \\/\" ] }")
+		th.end(answer, "done")
+
+		var want strings.Builder
+		n := 0
+		all := th.replay()
+		for _, m := range all {
+			want.WriteString(frame(t, m))
+			n++
+		}
+		login := grant{Scope: []string{"acme", "eng"}, Verbs: []string{"read"}}
+		got := func(query, lastID string) string {
+			var b strings.Builder
+			for _, e := range c.listen(login, query, lastID).await("everything", func(e sse) bool { return e.data == `{"live":true}` }) {
+				b.WriteString(e.raw)
+			}
+			return b.String()
+		}
+		diff(t, "the stream from the start", got("thread="+th.id+"&start=beginning", ""), want.String())
+		// After any event it goes on with the next. First comes the place itself.
+		middle := all[n/2]
+		var rest strings.Builder
+		rest.WriteString(fmt.Sprintf("id: %s\nevent: checkpoint\ndata: {\"live\":false}\n\n", middle.GetCursor()))
+		for _, m := range all[n/2+1:] {
+			rest.WriteString(frame(t, m))
+		}
+		diff(t, "the stream after a cursor", got("thread="+th.id+"&cursor="+url.QueryEscape(middle.GetCursor()), ""), rest.String())
+		diff(t, "the stream after a last id", got("tree="+th.id+"&start=beginning&cursor="+url.QueryEscape(all[0].GetCursor()), middle.GetCursor()), rest.String())
+
+		// A page of the log has the same JSON.
+		var page []string
+		log := th.events()
+		for _, e := range log {
+			page = append(page, eventJSON(t, e))
+		}
+		_, body := c.request(&login, "GET", "/threads/"+th.id+"/events", "", "")
+		diff(t, "a page", string(body), fmt.Sprintf(`{"events":[%s],"last_seq":%d}`, strings.Join(page, ","), len(log)))
+		_, body = c.request(&login, "GET", "/threads/"+th.id+"/events?after=2&limit=2", "", "")
+		diff(t, "a short page", string(body), fmt.Sprintf(`{"events":[%s],"last_seq":%d}`, strings.Join(page[2:4], ","), len(log)))
+	})
+}
+
+// now is the place of a reader that has everything. On Postgres it moves on with
+// everything that anyone does.
+var now = regexp.MustCompile(`id: [^\n]+\nevent: checkpoint\ndata: {"live":true}`)
+
+func diff(t *testing.T, what, got, want string) {
+	t.Helper()
+	const same = "id: now\nevent: checkpoint\ndata: {\"live\":true}"
+	got, want = now.ReplaceAllLiteralString(got, same), now.ReplaceAllLiteralString(want, same)
+	if got == want {
+		return
+	}
+	i := 0
+	for i < len(got) && i < len(want) && got[i] == want[i] {
+		i++
+	}
+	from := max(0, i-60)
+	t.Errorf("%s differs at byte %d:\n got %q\nwant %q", what, i, got[from:min(len(got), i+100)], want[from:min(len(want), i+100)])
+}
+
+// A quiet stream shows that it is alive, and an old one ends without a word.
+func TestConformanceBFFQuiet(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{heartbeat: 100 * time.Millisecond, streamAge: 3 * time.Second})
+		began := time.Now()
+		// Without a selector it is all that the login may read.
+		stream := c.listen(grant{Scope: []string{"acme", w.runtime("quiet")}, Verbs: []string{"read"}}, "", "")
+		w.until("the stream to end", func() bool { _, ended := stream.events(); return ended })
+		if took := time.Since(began); took < 2900*time.Millisecond {
+			t.Errorf("the stream ended after %s", took)
+		}
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+		if stream.err != nil {
+			t.Errorf("the stream ended with %v", stream.err)
+		}
+		if n := strings.Count(stream.raw, ": ping\n\n"); n < 2 {
+			t.Errorf("%d heartbeats in %q", n, stream.raw)
+		}
+		all := strings.ReplaceAll(stream.raw, ": ping\n\n", "")
+		for block := range strings.SplitAfterSeq(all, "\n\n") {
+			if block != "" && !strings.Contains(block, "event: checkpoint\n") {
+				t.Errorf("a quiet stream has %q", block)
+			}
+		}
+	})
+}
+
+// What a browser asks for is held to its login, and what is wrong with a
+// request has the same status and code in every language.
+func TestConformanceBFFRequests(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.start(s, "a", options{})
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		turn := th.run(op{"op": "ask", "key": "q", "question": "?", "as": "answer"})
+		th.await(turn, "turn.parked", 1)
+
+		const js = "application/json"
+		thread := "/threads/" + th.id
+		tests := []struct{ login, method, path, contentType, body, want string }{
+			{"token", "GET", "/events", "", "", "401 denied"}, // that is no login
+			{"token", "POST", thread + "/submit", js, `{"text":"[]"}`, "401 denied"},
+			{"all", "GET", "/nothing", "", "", "404 not_found"},
+			{"token", "GET", "/nothing", "", "", "404 not_found"},
+			{"all", "GET", thread, "", "", "404 not_found"},
+			{"all", "GET", thread + "/submit", "", "", "405 not_found"},
+			{"token", "POST", "/events", js, "{}", "405 not_found"},
+
+			{"read", "GET", thread + "/events", "", "", "200"},
+			{"write", "GET", thread + "/events", "", "", "403 denied"},
+			{"other", "GET", thread + "/events", "", "", "404 not_found"},
+			{"read", "GET", thread + "/events?after=x", "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?limit=-1", "", "", "400 invalid"},
+			{"empty", "GET", thread + "/events", "", "", "400 invalid"},
+
+			{"read", "GET", "/events", "", "", "200"},
+			{"odd", "GET", "/events", "", "", "200"},
+			{"odd", "GET", "/events?under=acme%2F" + url.QueryEscape(url.PathEscape("é,; %")), "", "", "200"},
+			{"read", "GET", "/events?under=acme%2Feng%2Fann&thread=" + th.id, "", "", "200"},
+			{"read", "GET", "/events?under=acme", "", "", "403 denied"},
+			{"other", "GET", "/events?thread=" + th.id, "", "", "404 not_found"},
+			{"write", "GET", "/events", "", "", "403 denied"},
+			{"read", "GET", "/events?start=later", "", "", "400 invalid"},
+			{"read", "GET", "/events?cursor=nonsense", "", "", "400 invalid"},
+			{"read", "GET", "/events?under=", "", "", "400 invalid"},
+
+			{"write", "POST", thread + "/submit", js, `{"text":"[]"}`, "200"},
+			{"write", "POST", thread + "/submit", "Application/JSON; charset=utf-8", `{"text":"[]","later":1}`, "200"},
+			{"read", "POST", thread + "/submit", js, `{"text":"[]"}`, "403 denied"},
+			{"decide", "POST", thread + "/submit", js, `{"text":"[]"}`, "403 denied"},
+			{"other", "POST", thread + "/submit", js, `{"text":"[]"}`, "404 not_found"},
+			{"write", "POST", thread + "/submit", "text/plain", `{"text":"[]"}`, "415 invalid"},
+			{"write", "POST", thread + "/submit", "", `{"text":"[]"}`, "415 invalid"},
+			{"token", "POST", thread + "/submit", "text/plain", `{"text":"[]"}`, "401 denied"},
+			{"write", "POST", thread + "/submit", js, ``, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `[]`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":""}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":1}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"[]","mode":"later"}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"` + strings.Repeat("x", 1<<20) + `"}`, "413 invalid"},
+
+			{"write", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q","answer":1}`, "403 denied"},
+			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q"}`, "400 invalid"},
+			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"none","answer":1}`, "404 not_found"},
+
+			{"read", "POST", "/turns/" + turn + "/cancel", js, `{}`, "403 denied"},
+			{"other", "POST", "/turns/" + turn + "/cancel", js, `{}`, "404 not_found"},
+			{"decide", "POST", thread + "/cancel", js, `{}`, "403 denied"},
+			{"write", "POST", thread + "/cancel", js, `{"tree":"yes"}`, "400 invalid"},
+			{"write", "POST", thread + "/cancel", js, ``, "400 invalid"},
+		}
+		for _, tc := range tests {
+			got, _ := c.request(logins[tc.login], tc.method, tc.path, tc.contentType, tc.body)
+			if got != tc.want {
+				t.Errorf("%s %s %.80s with the login %q: %s, want %s", tc.method, tc.path, tc.body, tc.login, got, tc.want)
+			}
+		}
+
+		// The answers. The answer to the question goes through as it was sent.
+		answer := func(body string) []byte {
+			_, got := c.request(logins["decide"], "POST", thread+"/answer", js, `{"turn":"`+turn+`","key":"q","answer":`+body+`}`)
+			return got
+		}
+		same(t, "the first answer", answer(`{"n":1.5,"none":null}`), op{"accepted": true})
+		same(t, "the second answer", answer(`false`), op{"accepted": false})
+		same(t, "the result", th.end(turn, "done").Result, op{"answer": op{"n": 1.5, "none": nil}})
+
+		submit := func(body op) submitted {
+			body["text"] = w.script(op{"op": "gate", "gate": "never"})
+			_, got := c.request(logins["write"], "POST", thread+"/submit", js, string(encode(body)))
+			return read[submitted](t, got)
+		}
+		one := submit(op{"key": "k"})
+		if again := submit(op{"key": "k"}); !one.Created || again != (submitted{Turn: one.Turn}) {
+			t.Errorf("a submit is %+v, and with the same key %+v", one, again)
+		}
+		th.await(one.Turn, "turn.started", 1)
+		if steered := submit(op{"mode": "steer"}); steered != (submitted{Turn: one.Turn, Created: true, Steered: true}) {
+			t.Errorf("a steered submit is %+v", steered)
+		}
+		_, got := c.request(logins["write"], "POST", "/turns/"+one.Turn+"/cancel", js, "{}")
+		same(t, "a cancel", got, op{})
+		th.end(one.Turn, "cancelled")
+		for _, body := range []string{"{}", `{"tree":true}`} {
+			two := submit(op{})
+			_, got = c.request(logins["write"], "POST", thread+"/cancel", js, body)
+			same(t, "a cancel", got, op{})
+			th.end(two.Turn, "cancelled")
+		}
+	})
+}

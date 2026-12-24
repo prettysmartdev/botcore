@@ -21,6 +21,9 @@ type sdk struct {
 	// temporary directory. Build is optional.
 	Build []string `json:"build"`
 	Run   []string `json:"run"`
+	// Client is the command line of the program with the client and BFF parts,
+	// if the SDK has them.
+	Client []string `json:"client"`
 }
 
 // programs are the things the suite starts. They are built once per test run.
@@ -94,7 +97,7 @@ func buildAll(dir string) (programs, error) {
 			return p, err
 		}
 		bin := filepath.Join(dir, "runner-"+name)
-		for _, args := range [][]string{s.Build, s.Run} {
+		for _, args := range [][]string{s.Build, s.Run, s.Client} {
 			for i := range args {
 				args[i] = strings.ReplaceAll(args[i], "{bin}", bin)
 			}
@@ -123,6 +126,16 @@ func eachSDK(t *testing.T, fn func(t *testing.T, s sdk)) {
 	for _, s := range build(t).sdks {
 		t.Run(s.name, func(t *testing.T) { fn(t, s) })
 	}
+}
+
+// eachClient runs a scenario once per language that has the client part.
+func eachClient(t *testing.T, fn func(t *testing.T, s sdk)) {
+	eachSDK(t, func(t *testing.T, s sdk) {
+		if len(s.Client) == 0 {
+			t.Skip("this SDK has no client part")
+		}
+		fn(t, s)
+	})
 }
 
 // eachPair runs a scenario with every pair of languages, in both orders. With
