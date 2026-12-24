@@ -5,6 +5,7 @@ package example_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,10 @@ import (
 //	export BOTCORE_ACP_REAL_OUT=~/acp-reports
 //	go test . -run TestACPRealAgents -count=1 -v -timeout 60m
 //
+// With BOTCORE_ACP_REAL_SDK=ts the runners are those of the TypeScript SDK, which
+// need Node and `make build`. OpenCode works too, also with a model on your own
+// machine: aspec/devops/localdev.md has its settings, and what was tried.
+//
 // The word after # is the agent's ACP authentication method. An agent gets this
 // process's environment but an empty home directory. If its login is a file
 // instead of a key, name the file in BOTCORE_ACP_REAL_FILES, relative to your
@@ -50,9 +55,95 @@ import (
 // read the report of each agent, which has every prompt and answer and what the
 // second agent was told.
 func TestACPRealAgents(t *testing.T) {
-	realagent.Test(t, func(t *testing.T) realagent.Bench {
-		return newACPBench(t, 10*time.Second)
-	})
+	realagent.Test(t, func(t *testing.T) realagent.Bench { return realACPBench(t) })
+}
+
+func realACPBench(t *testing.T) *acpBench {
+	b := newACPBench(t, 10*time.Second)
+	b.ts = os.Getenv("BOTCORE_ACP_REAL_SDK") == "ts"
+	return b
+}
+
+// The same agents are cancelled in the middle of a turn. They have to stop, and
+// to carry on in the same session with the next turn.
+func TestACPRealAgentsCancelled(t *testing.T) {
+	agents, err := realagent.ParseAgents(os.Getenv(realagent.Env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) == 0 {
+		t.Skipf("%s names no agents", realagent.Env)
+	}
+	for _, a := range agents {
+		t.Run(a.Name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+			defer cancel()
+			b := realACPBench(t)
+			h, err := realagent.NewHost(a, t.TempDir(), realagent.Files())
+			if err == nil {
+				err = b.Use(h)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Kill()
+			// The first event of a type that the turn has, once it has one.
+			wait := func(turn core.TurnID, typ string) core.Event {
+				t.Helper()
+				for ; ; time.Sleep(50 * time.Millisecond) {
+					events, err := b.Events(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, e := range events {
+						if e.Turn == turn && e.Type == typ {
+							return e
+						}
+						if e.Turn == turn && e.Type == "turn.ended" {
+							t.Fatalf("the turn ended without %s: %s", typ, e.Data)
+						}
+					}
+				}
+			}
+			turn, err := b.Submit(ctx, "The code word is heron-4417. Without using a tool, tell me a story of a thousand words about a heron.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait(turn, "step.text")
+			cancelled := time.Now()
+			if err := b.c.CancelTurn(ctx, turn); err != nil {
+				t.Fatal(err)
+			}
+			if end := wait(turn, "turn.ended"); !strings.Contains(string(end.Data), `"cancelled"`) {
+				t.Errorf("the cancelled turn ended with %s", end.Data)
+			}
+			t.Logf("it ended %s after the cancel", time.Since(cancelled).Round(time.Millisecond))
+
+			next, err := b.Submit(ctx, "Forget the story. What is the code word? Answer in one short sentence.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := wait(next, "turn.ended")
+			said := wait(next, acp.EventMessage)
+			if !strings.Contains(string(end.Data), `"done"`) || !strings.Contains(string(said.Data), "heron-4417") {
+				t.Errorf("the next turn ended with %s and said %s", end.Data, said.Data)
+			}
+			events, err := b.Events(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions := 0
+			for _, e := range events {
+				if e.Type == acp.EventSession {
+					sessions++
+					t.Logf("session: %s", e.Data)
+				}
+			}
+			if sessions != 1 {
+				t.Errorf("the agent had %d sessions, so it did not get over the cancel by itself", sessions)
+			}
+		})
+	}
 }
 
 // This runs the stop test with the test agent. It shows that the test works,
@@ -103,6 +194,7 @@ type acpBench struct {
 	c   *client.Client
 	th  core.ThreadID // made by the first Use
 	run *proc
+	ts  bool // the runners are those of the TypeScript SDK
 }
 
 func newACPBench(t *testing.T, leaseTTL time.Duration) *acpBench {
@@ -122,9 +214,13 @@ func (b *acpBench) Use(h realagent.Host) error {
 		}
 	}
 	runner, _ := acpBinaries(b.e.t)
+	var args []string
+	if b.ts {
+		runner, args = "node", []string{"--enable-source-maps", "../ts/dist/e2e/acprunner.js"}
+	}
 	b.run = b.e.acpRunner(runner, []string{
 		"BOTCORE_URL=" + b.e.urls[0], "BOTCORE_TOKEN=" + token, "EXAMPLE_ACP_HOST=" + string(raw),
-	})
+	}, args...)
 	return nil
 }
 

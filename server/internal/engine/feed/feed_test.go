@@ -249,8 +249,7 @@ func (r *rig) followWith(sel model.Selector, start feed.Start, s *sink) *sink {
 	return s
 }
 
-// until waits for something about a reader. Other tests on the same cluster
-// can hold a feed up for a while.
+// until waits for something about a reader.
 func (r *rig) until(s *sink, what string, ok func() bool) {
 	r.Helper()
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
@@ -382,6 +381,31 @@ func TestReload(t *testing.T) {
 	future.At = model.Position{N: future.At.N + 1_000_000_000}
 	lost := r.follow(acme, feed.Start{Cursor: &future})
 	r.until(lost, "no reload", func() bool { return lost.reloads == 1 })
+}
+
+// A database that shows that it was restored makes every reader start over, at
+// each instance, without anybody's help.
+func TestRestoreIsNoticed(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	if r.db.Pool() == nil {
+		t.Skip("only Postgres shows it")
+	}
+	other := r.another(feed.Options{})
+	a := r.thread("acme")
+	r.add(a, ev("1"))
+	readers := map[*sink]*rig{r.follow(acme, feed.Start{}): r, other.follow(acme, feed.Start{}): other}
+	for s, at := range readers {
+		at.live(s)
+	}
+	r.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	for s, at := range readers {
+		at.until(s, "it doesn't load its threads again", func() bool { return s.reloads > 0 })
+	}
+	r.add(a, ev("2"))
+	for s, at := range readers {
+		at.events(s, "2")
+		at.until(s, "it did so more than once", func() bool { return s.reloads == 1 })
+	}
 }
 
 func TestDeletedThread(t *testing.T) {

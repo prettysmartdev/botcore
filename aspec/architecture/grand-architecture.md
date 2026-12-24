@@ -85,9 +85,9 @@ Values, storage and configuration. No network besides the database, no goroutine
 
 - `model`: ids, `Scope`, `Selector`, `Grant`, `Cursor`, `Lease`, `Effect`, `Capabilities`, events, signals and refs, with their parsing, limits and pure rules, such as narrowing a grant or whether a scope lies under another.
 - `store`: the `Store` interface and everything that is one transaction: claim, renew, submit, signal, park, read a page, read a feed, sweep, delete.
-- Waking: an operation that makes a thread ready takes the `driver.Queue` and calls `Wake` with its own transaction, or after the commit where the driver can't join it. In a transaction that the caller began, a driver that can't join it is not woken, because nobody sees the commit. The sweep finds the thread.
+- Waking: an operation that makes a thread ready takes the `driver.Queue` and calls `Wake` with its own transaction, or after the commit where the driver can't join it. A submit in a transaction that the caller began wakes nobody. The wake comes when the engine moves it from the inbox to the queue.
 - Nesting: code that runs inside a store transaction uses only that transaction. SQLite has one writer, so a second transaction inside the first would wait for itself.
-- `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. No row back is `lease lost`, and the whole transaction rolls back.
+- `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. On Postgres its transaction begins with the feed's lock, and the database refuses events from any other. No row back is `lease lost`, and the whole transaction rolls back.
 - `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
 - `store/storetest`: the store suite, migrations included. It runs on an empty database that an implementation's test opens.
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
@@ -101,6 +101,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
 - `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. The engine puts the sweep behind any other driver itself.
+- `inbox`: moves what apps submitted in their own transactions to the queue, once it is committed.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
@@ -122,7 +123,7 @@ Presentation and input only. Each holds no business strings, defaults or validat
 
 - **RPC** (`server/internal/rpc`): the Connect handlers for `RuntimeService` and the client service, and the HTTP callback and stdio transports for runners, which carry the same messages. It is the only server package that imports the generated code. It decodes a message, reads the token and grant, runs the operation and encodes the result, for both supported protocol versions. It implements `RunnerConn` and `EventSink`.
 - **CLI** (`server/internal/cli`): builds `serve`, `migrate`, `token` and `generation raise` from the catalogue. Results go to stdout, logs and errors to stderr.
-- **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction. It runs the same submit operation, with the same grant, key, limits and errors, on the caller's `driver.Tx`. It needs no running instance in the app's process: the sweep finds the turn even if no wake arrives.
+- **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction, and reads what became of it. It has the same grant, key, limits and errors as the submit operation, and puts the input into the inbox on the caller's `driver.Tx`. It needs no running instance in the app's process: any instance moves the inbox to the queue.
 
 ### Layer 4: entry points
 Both do assembly and nothing else.
@@ -203,7 +204,7 @@ botcore/
 │   └── internal/
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
-│       ├── engine/             # L1: turn/ dispatch/ queue/ tree/ feed/ bus/ outbox/
+│       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/
 │       └── data/               # L0: model/ store/ schema/ database/ config/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/

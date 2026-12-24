@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,8 @@ type grant struct {
 	Verbs []string `json:"verbs"`
 	// Error is what the login fails with instead.
 	Error *loginError `json:"error,omitempty"`
+	// Session names a login that setLogin sets, instead of all this.
+	Session string `json:"session,omitempty"`
 }
 
 // loginError is an error of the SDK's own type, or without a code another one.
@@ -90,6 +93,7 @@ type loginError struct {
 type clientOptions struct {
 	heartbeat time.Duration // the default is 15 seconds
 	streamAge time.Duration // the default is 10 minutes
+	recheck   time.Duration // the default is not to check the login of an open stream
 }
 
 // client starts a client. name is new for each in the world.
@@ -106,7 +110,7 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": token,
-		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds()})))
+		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds()})))
 	cmd.Stdout = c
 	var err error
 	if c.in, err = cmd.StdinPipe(); err != nil {
@@ -206,6 +210,20 @@ func (c *client) do(name string, fields op) json.RawMessage {
 		c.w.t.Fatalf("%s %s failed with the code %q", name, encode(fields), r.Error.Code)
 	}
 	return r.OK
+}
+
+// setLogin says what the login of a session is from now on, or for the next
+// times calls of the login function. A nil login is none. It returns how often
+// the login was asked for before that.
+func (c *client) setLogin(session string, login *grant, times int) int {
+	c.w.t.Helper()
+	return read[int](c.w.t, c.do("login", op{"session": session, "login": login, "times": times}))
+}
+
+// asked is how often the login of a session was asked for.
+func (c *client) asked(session string) int {
+	c.w.t.Helper()
+	return read[int](c.w.t, c.do("asked", op{"session": session}))
 }
 
 // outcome is the code of the error of a call, or "ok".
@@ -491,6 +509,35 @@ func (s *eventStream) events() (all []sse, ended bool) {
 		}
 		all = append(all, e)
 	}
+}
+
+// rest waits for the end of the stream, and returns the events after the first
+// checkpoint, which are not checkpoints.
+func (s *eventStream) rest() string {
+	s.c.w.t.Helper()
+	s.c.w.until("the stream to end", func() bool { _, ended := s.events(); return ended })
+	if s.err != nil {
+		s.c.w.t.Errorf("the stream ended with %v", s.err)
+	}
+	var rest strings.Builder
+	all, _ := s.events()
+	for _, e := range all {
+		if e.name != "checkpoint" {
+			rest.WriteString(e.raw)
+		}
+	}
+	return rest.String()
+}
+
+// place is the id of the last event before a reload, or of the last one.
+func (s *eventStream) place() string {
+	all, _ := s.events()
+	for _, e := range slices.Backward(all) {
+		if e.hasID && e.name != "reload" {
+			return e.id
+		}
+	}
+	return ""
 }
 
 // await waits for an event, and returns those up to it.

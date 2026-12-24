@@ -174,7 +174,7 @@ func (f *Feed) read(ctx context.Context, fn func() error) error {
 }
 
 func (f *Feed) head(ctx context.Context) (p store.Page, err error) {
-	err = f.read(ctx, func() error { p, err = f.st.Tail(ctx, model.Position{}, 0); return err })
+	err = f.read(ctx, func() error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
 	return p, err
 }
 
@@ -218,7 +218,7 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 			return r, err
 		}
 		var p store.Page
-		if err := f.read(ctx, func() (err error) { p, err = f.st.Feed(ctx, sel, at.At, f.o.Page); return err }); err != nil {
+		if err := f.read(ctx, func() (err error) { p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page)); return err }); err != nil {
 			return nil, err
 		}
 		if p.Generation != at.Generation {

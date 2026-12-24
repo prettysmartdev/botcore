@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 
 import { Bff } from "../bff/index.js";
+import type { Login } from "../bff/index.js";
 import { Client } from "../client/index.js";
 import type { Update as Sent } from "../client/index.js";
 import type { Event as LogEvent } from "../core/index.js";
@@ -131,6 +132,7 @@ test("what ends a feed", async () => {
   const json = (status: number, error: unknown) => Response.json({ error }, { status });
   for (const [answer, want] of [
     [gone, { name: "RequestError", code: "not_found", message: "there is no thread", status: 200 }],
+    [`event: end\ndata: {"code":"denied","message":"there is no login","status":401}\n\n`, { code: "denied", status: 401 }],
     [json(401, { code: "denied", message: "there is no login" }), { code: "denied", status: 401 }],
     [new Response("<h1>Log in</h1>", { headers: { "Content-Type": "text/html" } }), { name: "RequestError", code: "", status: 200 }],
     [new Response("nginx", { status: 404 }), { code: "", status: 404 }],
@@ -197,4 +199,57 @@ test("a feed reads what a BFF writes", async () => {
     { type: "text", cursor: "1.3", text: { thread: "t", turn: "u", stepKey: "k", attempt: 1, offset: 0, text: "a\nb" } },
     { type: "reload", cursor: "2.1" },
   ]);
+});
+
+/** A feed from a BFF whose login a test changes. */
+async function withLogin() {
+  const logins: { now: Login | undefined; calls: number } = { now: { scope: ["acme"], verbs: ["read"], key: "ann" }, calls: 0 };
+  const s = await Server.start({
+    async *subscribe(signal) {
+      yield { type: "checkpoint", cursor: "1.1", live: true };
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    },
+  });
+  const client = new Client({ url: s.url, token: "secret" });
+  closing.push(() => client.close(), () => s.close());
+  const login = () => (logins.calls++, logins.now);
+  const bff = new Bff({ client, login, loginRecheck: 50 });
+  const asked: (string | null)[] = [];
+  const fetch = (url: string, init: RequestInit) => {
+    asked.push(new Headers(init.headers).get("Last-Event-ID"));
+    return bff.handle(new Request(`http://app${url}`, init));
+  };
+  const updates = new Feed("/events", { fetch })[Symbol.asyncIterator]();
+  assert.equal((await updates.next()).value.type, "checkpoint");
+  return { s, bff, logins, asked, updates };
+}
+
+test("a feed ends when the login does, and doesn't come back", async () => {
+  const { logins, asked, updates } = await withLogin();
+  logins.now = undefined;
+  await assert.rejects(updates.next(), { name: "RequestError", code: "denied", status: 401 });
+  assert.equal(asked.length, 1);
+});
+
+test("a feed whose streams were closed asks once, and the login decides", async () => {
+  const { bff, logins, asked, updates } = await withLogin();
+  bff.closeStreams("ann"); // the login goes on, and so does the feed
+  assert.equal((await updates.next()).value.type, "checkpoint");
+  assert.deepEqual(asked, [null, "1.1"]);
+  logins.now = undefined;
+  bff.closeStreams("ann");
+  await assert.rejects(updates.next(), { name: "RequestError", code: "denied", status: 401 });
+  assert.deepEqual(asked, [null, "1.1", "1.1"]);
+});
+
+test("a feed goes on under a new grant, and reloads if that has another scope", async () => {
+  const { s, logins, asked, updates } = await withLogin();
+  logins.now = { ...logins.now!, scope: ["acme", "eng"] };
+  assert.deepEqual((await updates.next()).value, { type: "reload", cursor: "1.1" });
+  assert.equal((await updates.next()).value.type, "checkpoint");
+  logins.now = { ...logins.now, verbs: ["read", "write"] };
+  assert.equal((await updates.next()).value.type, "checkpoint");
+  assert.deepEqual(asked, [null, "1.1", "1.1"]);
+  assert.deepEqual(s.headers.map((h) => h["botcore-grant"]), ["read;acme", "read;acme/eng", "read,write;acme/eng"]);
+  await updates.return?.(undefined as never);
 });

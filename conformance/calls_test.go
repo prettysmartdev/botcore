@@ -54,7 +54,7 @@ type submitted struct {
 
 // adopt gives a thread that an SDK made its name in the record.
 func (w *world) adopt(name, id string) *thread {
-	th := &thread{w: w, id: id, name: name}
+	th := &thread{w: w, id: id, name: name, from: "the answer that an SDK got"}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.threads = append(w.threads, th)

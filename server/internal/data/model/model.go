@@ -51,6 +51,9 @@ const (
 type TurnStatus string
 
 const (
+	// TurnPending is a turn that an app has submitted in a transaction of its
+	// own and that botcore has not put in the queue yet. No row of turns has it.
+	TurnPending   TurnStatus = "pending"
 	TurnQueued    TurnStatus = "queued"
 	TurnRunning   TurnStatus = "running"
 	TurnParked    TurnStatus = "parked"
@@ -137,6 +140,10 @@ type Turn struct {
 	CancelRequested bool
 	Result          json.RawMessage
 	Error           string
+	// Refused is set for a submit in an app's own transaction whose thread was
+	// deleted before the input got to the queue. No row of turns has it. The
+	// status is TurnFailed then, and Error says why.
+	Refused bool
 }
 
 // Step is one row of a turn's journal.

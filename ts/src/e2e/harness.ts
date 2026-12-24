@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -40,6 +40,25 @@ export async function listen(server: http.Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+/**
+ * An address that nobody listens on. Its port is one that the system gives to nobody by itself, so
+ * that it stays free while botcore is restarted, unless another World happens to choose it too.
+ */
+async function freeAddress(): Promise<string> {
+  for (let tries = 0; tries < 100; tries++) {
+    const port = 10_000 + randomInt(22_000);
+    const probe = http.createServer();
+    const free = await new Promise<boolean>((resolve) => {
+      probe.once("error", () => resolve(false));
+      probe.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!free) continue;
+    await new Promise((resolve) => probe.close(resolve));
+    return `127.0.0.1:${port}`;
+  }
+  throw new Error("found no port that is free");
+}
+
 /** Waits until a program has ended, and returns its exit code. */
 export async function ended(p: ChildProcess): Promise<number | null> {
   if (p.exitCode === null && p.signalCode === null) await new Promise((resolve) => p.once("exit", resolve));
@@ -69,17 +88,18 @@ export class World {
   /** On sqlite, there is no `db`. */
   constructor(readonly database: "postgres" | "sqlite" = "postgres") {}
 
-  async start(): Promise<void> {
+  /** address is where to try to listen first. */
+  async start(address?: string): Promise<void> {
     assert.ok(existsSync(bin), `${bin} is not there; run make build`);
     this.env = { BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(), BOTCORE_TOKEN: token };
 
-    const probe = http.createServer();
-    this.url = await listen(probe);
-    await new Promise((resolve) => probe.close(resolve));
-
     assert.equal(await ended(this.program(bin, ["migrate"], this.env)), 0, this.logs.join(""));
     this.#serve = () => this.program(bin, ["serve", "--listen", new URL(this.url).host, "--lease-ttl", "5s", "--sweep-interval", "100ms"], this.env);
-    this.#botcore = this.#serve();
+    this.url = `http://${address ?? (await freeAddress())}`;
+    for (let tries = 1; !(await this.#serves()); tries++) {
+      assert.ok(tries < 10, `ten addresses were taken, ${this.url} last`);
+      this.url = `http://${await freeAddress()}`;
+    }
     const transport = createConnectTransport({
       baseUrl: this.url,
       httpVersion: "1.1",
@@ -93,6 +113,24 @@ export class World {
     });
     this.api = createClient(ClientService, transport);
     await this.until("botcore", () => this.thread("nobody").then(() => true, () => undefined));
+  }
+
+  /**
+   * Starts botcore and waits until it serves. False if somebody else has the address. That is not
+   * enough to know that somebody answers there: it could be the botcore of another World, which
+   * takes the same calls and has another database.
+   */
+  async #serves(): Promise<boolean> {
+    const p = this.#serve();
+    this.#botcore = p;
+    let said = "";
+    for (const out of [p.stdout!, p.stderr!]) out.on("data", (b: Buffer) => (said += b.toString()));
+    let closed = false;
+    p.once("close", () => (closed = true));
+    await this.until("botcore to serve", () => said.includes("botcore is serving") || closed || undefined);
+    if (said.includes("botcore is serving")) return true;
+    assert.match(said, /address already in use/, "botcore ended instead of serving");
+    return false;
   }
 
   #sqlite(): string {
@@ -114,7 +152,10 @@ export class World {
   /** Kills botcore the way a crash does, and starts it again on the same port. */
   async restart(): Promise<void> {
     await this.kill(this.#botcore, "SIGKILL");
-    this.#botcore = this.#serve();
+    for (const deadline = performance.now() + 20_000; !(await this.#serves()); ) {
+      assert.ok(performance.now() < deadline, `somebody else has taken ${this.url}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   async stop(): Promise<void> {

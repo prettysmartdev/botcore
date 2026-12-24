@@ -34,6 +34,8 @@ RBAC:
   - Every part of an `AnyOf` is checked, and one that isn't allowed refuses the whole selector.
   - Runner tokens can't subscribe.
   - A cursor names no thread outside of the grant, and is checked for nothing: it is a place in the log and gives no access.
+- A BFF's stream ends with the user's login. The BFF asks the app for the login of each open stream again every 30 seconds, and ends the stream if there is none or it has another grant. With the defaults, someone who has logged out reads on for at most 40 seconds, or for 100 if the app's login function also fails from then on. An app that closes the login's streams itself on logout ends them at once in that process. [`apis.md`](apis.md) has the rules.
+- The check uses the cookies that the stream was opened with. So a logout has to end the session in the app's store: one that only deletes the browser's cookie is not seen, and a copy of the cookie would go on working too.
 - Labels filter. They never grant access.
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
 - The bus is in botcore's process or in its database, so nothing besides botcore can reach it.
@@ -41,5 +43,6 @@ RBAC:
 ## Data
 
 - Only botcore holds database credentials. Agent code and its sandbox don't need them.
+- botcore's database role needs no privilege beyond its own tables. Two functions that `botcore migrate` makes, `botcore_cluster()` and `botcore_history()`, run as the role that migrated and only read: the cluster's identifier, its timeline and the time since when it keeps statistics. Any role that is allowed into the database can take the feed's advisory lock too. With that it can hold up what botcore stores and its live events, but not make one be skipped.
 - Refs go to the runners that can run the thread and to administrators, not to subscribers. They must not contain secrets. botcore puts none into an event, and a runtime must not either.
 - The epoch check protects the database, not a sandbox. A runtime that controls a sandbox passes it the epoch, so the sandbox can refuse a stale runner.

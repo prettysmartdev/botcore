@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,24 @@ func (a *app) turns(thread string) (n int) {
 	return n
 }
 
+// queue does what an instance does with the inbox after a commit.
+func (a *app) queue(threads ...string) {
+	a.Helper()
+	for _, thread := range threads {
+		_, err := a.db.Store.MoveInbox(a.Context(), thread, 100)
+		a.ok(err)
+	}
+}
+
+// read reads a turn in a transaction of its own.
+func (a *app) read(id string) (submit.Turn, error) {
+	a.Helper()
+	tx, commit, _ := a.begin()
+	out, err := a.s.Turn(a.Context(), tx, id)
+	a.ok(commit())
+	return out, err
+}
+
 func hello(thread, key string) submit.Input {
 	return submit.Input{Thread: thread, Messages: []submit.Message{{Role: "user", Text: "hello"}}, Key: key}
 }
@@ -108,18 +127,32 @@ func TestSubmit(t *testing.T) {
 		t.Fatalf("got %+v; want a new turn", first)
 	}
 	a.ok(rollback())
+	a.queue(thread)
 	if n := a.turns(thread); n != 0 {
 		t.Fatalf("%d turns after a rollback; want none", n)
 	}
+	_, err = a.read(first.Turn)
+	a.code("a turn that was rolled back", err, submit.CodeNotFound)
 
 	tx, commit, _ := a.begin()
 	first, err = a.s.Submit(t.Context(), tx, hello(thread, "job-1"))
 	a.ok(err)
+	seen, err := a.s.Turn(t.Context(), tx, first.Turn)
+	a.ok(err)
 	a.ok(commit())
+	want := submit.Turn{ID: first.Turn, Thread: thread, Status: submit.Pending, Created: true}
+	if later, err := a.read(first.Turn); err != nil || !reflect.DeepEqual(later, want) || !reflect.DeepEqual(seen, want) {
+		t.Fatalf("read %+v in the transaction and %+v, %v after it; want %+v", seen, later, err, want)
+	}
 	tx, commit, _ = a.begin()
 	again, err := a.s.Submit(t.Context(), tx, hello(thread, "job-1"))
 	a.ok(err)
 	a.ok(commit())
+	a.queue(thread)
+	want.Status = submit.Queued
+	if got, err := a.read(first.Turn); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("read %+v, %v; want %+v", got, err, want)
+	}
 	if again.Created || again.Turn != first.Turn || a.turns(thread) != 1 {
 		t.Fatalf("a repeat gave %+v and %d turns; want turn %s alone", again, a.turns(thread), first.Turn)
 	}
@@ -153,13 +186,18 @@ func TestErrors(t *testing.T) {
 	_, err = a.s.Submit(t.Context(), tx, hello(other, "a"))
 	a.ok(err)
 	a.ok(commit())
+	a.queue(thread, other)
 	if a.turns(thread) != 1 || a.turns(other) != 1 {
 		t.Fatalf("%d and %d turns; want one each", a.turns(thread), a.turns(other))
 	}
 	for what, tx := range map[string]driver.Tx{"no transaction": nil, "a nil pgx.Tx": submit.Postgres(nil), "a nil sql.Tx": submit.SQLite(nil)} {
 		_, err := a.s.Submit(t.Context(), tx, hello(thread, ""))
 		a.code(what, err, submit.CodeInvalid)
+		_, err = a.s.Turn(t.Context(), tx, "x")
+		a.code("reading with "+what, err, submit.CodeInvalid)
 	}
+	_, err = a.read("nonsense")
+	a.code("an unknown turn", err, submit.CodeNotFound)
 	if _, err := submit.New(submit.Options{MaxQueued: -1}); err == nil {
 		t.Error("New accepted a negative limit")
 	}
@@ -219,19 +257,29 @@ func TestSchema(t *testing.T) {
 		a.ok(err)
 		a.ok(tx.Commit(ctx))
 	}
+	a.queue(thread)
 	if n := a.turns(thread); n != 1 {
 		t.Fatalf("%d turns; want 1", n)
 	}
 }
 
 // Above read committed, a write that the transaction's snapshot doesn't have
-// is a reason to run it again, never a second turn.
+// never leads to a second turn with its key, or to a turn that is lost.
 func TestRepeatableRead(t *testing.T) {
 	db := dbtest.Postgres(t)
 	if err := db.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	a := newApp(t, db, submit.Options{MaxQueued: 2})
+	snapshot := func() pgx.Tx {
+		tx, err := db.Pool().BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		a.ok(err)
+		// Closing the pool waits for it, also after a test that failed.
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+		var n int
+		a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
+		return tx
+	}
 	for name, steer := range map[string]bool{"a turn": false, "a steer signal": true} {
 		thread := a.thread()
 		if steer { // which needs a turn that runs
@@ -244,23 +292,56 @@ func TestRepeatableRead(t *testing.T) {
 				return err
 			}))
 		}
-		// With the key of what was stored after the snapshot, it would be
-		// stored twice, and with another it would be one turn too many.
-		for _, key := range []string{"k", "other"} {
-			tx, err := db.Pool().BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-			a.ok(err)
-			var n int
-			a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
-			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k/" + key, Steer: steer})
-			a.ok(err)
-			if sent.Steered != steer {
-				t.Fatalf("%s: steered is %v", name, sent.Steered)
-			}
-			_, err = a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, map[string]string{"k": "k/k", "other": "new"}[key]))
-			a.code("after "+name+" that the snapshot misses", err, submit.CodeUnavailable)
-			a.ok(tx.Rollback(t.Context()))
+		tx, other := snapshot(), snapshot()
+		first, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k", Steer: steer})
+		a.ok(err)
+		same, err := a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, "k"))
+		a.ok(err)
+		_, err = db.Store.Submit(t.Context(), thread, store.Submission{Key: "k2", Steer: steer})
+		a.ok(err)
+		over, err := a.s.Submit(t.Context(), submit.Postgres(other), hello(thread, "new"))
+		a.ok(err)
+		a.ok(tx.Commit(t.Context()))
+		a.ok(other.Commit(t.Context()))
+		a.queue(thread)
+		if got, err := a.read(same.Turn); err != nil || got.ID != first.Turn.ID || got.Created || got.Steered != steer {
+			t.Errorf("%s: the repeat reads as %+v, %v; want turn %s", name, got, err, first.Turn.ID)
+		}
+		got, err := a.read(over.Turn)
+		a.ok(err)
+		if got.ID != over.Turn || got.Status != submit.Queued || got.Refused != nil {
+			t.Fatalf("%s: the one past the limit reads as %+v; want it queued", name, got)
 		}
 	}
+
+	// The inbox itself may have the key.
+	thread := a.thread()
+	old := snapshot()
+	tx, commit, _ := a.begin()
+	first, err := a.s.Submit(t.Context(), tx, hello(thread, "k"))
+	a.ok(err)
+	a.ok(commit())
+	same, err := a.s.Submit(t.Context(), submit.Postgres(old), hello(thread, "k"))
+	a.ok(err)
+	a.ok(old.Commit(t.Context()))
+	a.queue(thread)
+	if got, err := a.read(same.Turn); err != nil || got.ID != first.Turn || got.Created || got.Refused != nil || a.turns(thread) != 1 {
+		t.Errorf("the repeat reads as %+v, %v; want turn %s", got, err, first.Turn)
+	}
+
+	// The thread is the one thing that a commit can't bring back.
+	tx, commit, _ = a.begin()
+	gone, err := a.s.Submit(t.Context(), tx, hello(thread, "gone"))
+	a.ok(err)
+	a.ok(db.Store.Delete(t.Context(), thread, false))
+	a.ok(commit())
+	a.queue(thread)
+	got, err := a.read(gone.Turn)
+	a.ok(err)
+	if got.Status != submit.Failed || got.Refused == nil {
+		t.Fatalf("a submit to a deleted thread reads as %+v; want it refused", got)
+	}
+	a.code("a submit to a deleted thread", got.Refused, submit.CodeNotFound)
 }
 
 // Without the settings the documentation asks for, a transaction that
@@ -323,6 +404,7 @@ func TestGrant(t *testing.T) {
 		} else {
 			a.code(tc.g.String(), err, tc.want)
 		}
+		a.queue(thread)
 		if n := a.turns(thread); (n == 1) != tc.ok {
 			t.Errorf("%s left %d turns", tc.g, n)
 		}
@@ -340,5 +422,35 @@ func TestTenantLimit(t *testing.T) {
 	a.ok(commit())
 	if _, err := submit.New(submit.Options{MaxTenant: -1}); err == nil {
 		t.Error("New accepted a negative limit")
+	}
+}
+
+func TestTurnNeedsTheGrant(t *testing.T) {
+	db := dbtest.Open(t)
+	turn := func() string {
+		a := newApp(t, db, submit.Options{})
+		thread := a.thread()
+		tx, commit, _ := a.begin()
+		sent, err := a.s.Submit(t.Context(), tx, hello(thread, ""))
+		a.ok(err)
+		a.ok(commit())
+		return sent.Turn
+	}()
+	for _, tc := range []struct {
+		g    submit.Grant
+		want submit.Code
+		ok   bool
+	}{
+		{submit.Grant{Scope: []string{"acme"}, Verbs: []submit.Verb{submit.Read}}, 0, true},
+		{submit.Grant{Scope: []string{"acme"}, Verbs: []submit.Verb{submit.Write}}, submit.CodeDenied, false},
+		{submit.Grant{Scope: []string{"other"}, Verbs: []submit.Verb{submit.Read}}, submit.CodeNotFound, false},
+	} {
+		a := newApp(t, db, submit.Options{Grant: &tc.g})
+		_, err := a.read(turn)
+		if tc.ok {
+			a.ok(err)
+		} else {
+			a.code(tc.g.String(), err, tc.want)
+		}
 	}
 }

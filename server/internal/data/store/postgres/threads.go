@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -64,146 +63,6 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 	return tenant, err
 }
 
-// SubmitIn implements store.Store.
-func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
-	outer, ok := tx.Driver().(pgx.Tx)
-	if !ok {
-		return store.Submitted{}, fmt.Errorf("%w: the transaction is a %T, and on Postgres it must be a pgx.Tx", model.ErrInvalid, tx.Driver())
-	}
-	var out store.Submitted
-	// A savepoint, so that a failure leaves the caller's transaction usable.
-	err := pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) (err error) {
-		t := &txn{Tx: sp}
-		place, err := locate(ctx, t, thread, "")
-		if err != nil {
-			return err
-		}
-		if out, err = submit(ctx, t, place, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
-			return err
-		}
-		return s.sendWakes(ctx, t)
-	})
-	if isUnique(err, "signals_steer_key") || isUnique(err, "turns_thread_id_key_key") {
-		// Only under an isolation level above ours: another transaction used
-		// the key after the caller's took its snapshot.
-		err = fmt.Errorf("%w: the key was used at the same time; run the transaction again", model.ErrUnavailable)
-	}
-	if err != nil {
-		return store.Submitted{}, dbErr(ctx, err)
-	}
-	return out, nil
-}
-
-// lockTenant makes submits for the tenant wait for each other until their
-// transactions end, so that each counts the turns of those before it. It changes
-// a row, which an advisory lock wouldn't: under an isolation level above read
-// committed, a transaction doesn't see what was submitted since it began, and
-// then the database refuses the change.
-func lockTenant(ctx context.Context, t *txn, tenant string) error {
-	_, err := t.Exec(ctx, `INSERT INTO tenant_submits (tenant) VALUES ($1)
-		ON CONFLICT (tenant) DO UPDATE SET n = tenant_submits.n + 1`, tenant)
-	return err
-}
-
-// checkTenant refuses one more turn for a tenant that has as many open ones as
-// it may. The caller has the tenant locked, so it sees the turns of every submit
-// that was let in, whatever its isolation level. Those who end turns, and
-// botcore where it stores turns itself, don't lock it. So the count can be too
-// high by turns that have just ended, and too low by turns that botcore has just
-// stored, such as those of children.
-func checkTenant(ctx context.Context, t *txn, tenant string, most int) error {
-	if most <= 0 {
-		return nil
-	}
-	var full bool
-	if err := t.QueryRow(ctx, `SELECT count(*) >= $2 FROM
-		(SELECT FROM turns WHERE tenant = $1 AND `+openTurn+` LIMIT $2) open`, tenant, most).Scan(&full); err != nil {
-		return err
-	}
-	if full {
-		return fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d", model.ErrBusy, most)
-	}
-	return nil
-}
-
-func submit(ctx context.Context, t *txn, place store.Place, thread string, in store.Submission) (out store.Submitted, err error) {
-	if in.Within != nil && !in.Within.Contains(place.Scope) {
-		return out, notFound("thread", thread)
-	}
-	tenant := place.Scope.Tenant()
-	if in.MaxTenant > 0 {
-		// Before the thread. Only submits lock tenants, so nobody who has a
-		// thread waits for one, except a caller's transaction that submits for
-		// several tenants.
-		if err := lockTenant(ctx, t, tenant); err != nil {
-			return out, err
-		}
-	}
-	if _, err := lockThread(ctx, t, thread); err != nil {
-		return out, err
-	}
-	if in.Key != "" {
-		first, seen, err := submitted(ctx, t, thread, in.Key)
-		if err != nil || seen {
-			return first, err
-		}
-	}
-	if in.MaxQueued > 0 {
-		var open int
-		if err := t.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn+`) +
-			(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`,
-			thread).Scan(&open); err != nil {
-			return out, err
-		}
-		if open >= in.MaxQueued {
-			return out, fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
-				model.ErrBusy, thread, open, in.MaxQueued)
-		}
-	}
-	if in.Steer {
-		out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
-			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
-		if err == nil {
-			out.Created, out.Steered = true, true
-			if _, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
-				VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input); err != nil {
-				return out, err
-			}
-			// Changes nothing, and makes a transaction whose snapshot is older
-			// than the signal fail when it locks the thread. It would submit
-			// without seeing the signal's key, or that it counts as open.
-			_, err := t.Exec(ctx, `UPDATE threads SET next_turn = next_turn WHERE id = $1`, thread)
-			return out, err
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return out, err
-		}
-	}
-	if err := checkTenant(ctx, t, tenant, in.MaxTenant); err != nil {
-		return out, err
-	}
-	out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
-	out.Created = true
-	return out, err
-}
-
-// submitted finds what an earlier submit with the key stored. A steer
-// signal that became a turn is found as that turn.
-func submitted(ctx context.Context, t *txn, thread, key string) (store.Submitted, bool, error) {
-	turn, err := scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
-		WHERE thread_id = $1 AND key = $2`, thread, key))
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return store.Submitted{Turn: turn}, err == nil, err
-	}
-	turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
-		WHERE id = (SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2)`, thread, key))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Submitted{}, false, nil
-	}
-	return store.Submitted{Turn: turn, Steered: true}, err == nil, err
-}
-
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error) {
 	if len(answer) == 0 {
@@ -256,6 +115,9 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
 	}
 
+	// What an app has submitted before this is cancelled too, so it has to be in
+	// the queue. If that fails, the rest is cancelled all the same.
+	late := s.drainFor(ctx, target)
 	var running []store.RunningTurn
 	var err error
 	if target.Tree != "" {
@@ -267,7 +129,7 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 		})
 	} else {
 		err = s.inTx(ctx, func(t *txn) (err error) {
-			thread := target.Thread
+			thread, turn := target.Thread, ""
 			if target.Turn != "" {
 				if thread, err = threadOf(ctx, t, target.Turn); err != nil {
 					return err
@@ -276,14 +138,19 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 			if _, err = lockThread(ctx, t, thread); err != nil {
 				return err
 			}
-			running, err = markCancelled(ctx, t, []string{thread}, target.Turn)
+			if target.Turn != "" {
+				if turn, err = turnOf(ctx, t, target.Turn); err != nil {
+					return err
+				}
+			}
+			running, err = markCancelled(ctx, t, []string{thread}, turn)
 			return err
 		})
 	}
 	if err != nil {
 		return nil, err
 	}
-	return running, nil
+	return running, late
 }
 
 // threadOf returns the thread a turn belongs to, which never changes.
@@ -291,11 +158,24 @@ func threadOf(ctx context.Context, t *txn, turn string) (thread string, err erro
 	if !isID(turn) {
 		return "", notFound("turn", turn)
 	}
-	err = t.QueryRow(ctx, `SELECT thread_id::text FROM turns WHERE id = $1`, turn).Scan(&thread)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err = t.QueryRow(ctx, `SELECT coalesce(`+threadOfTurn+`::text, '')`, turn).Scan(&thread)
+	if err == nil && thread == "" {
 		return "", notFound("turn", turn)
 	}
 	return thread, err
+}
+
+// threadOfTurn is the thread of the turn $1. The turn can be one that is still
+// in the inbox, or one whose input went to another turn.
+const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
+	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
+
+// turnOf returns the turn that has the input of the turn: itself, or if it was
+// a repeat or went to a running turn as steer, that one.
+func turnOf(ctx context.Context, t *txn, turn string) (id string, err error) {
+	err = t.QueryRow(ctx, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
+		(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
+	return id, err
 }
 
 // markCancelled asks for the cancel of every open turn of the threads, or
@@ -406,6 +286,9 @@ func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 			t.lease_until -- null without an owner
 		FROM threads t WHERE t.id = ANY ($1::text[]::uuid[])
 		ORDER BY t.depth DESC, t.id`, ids); err != nil {
+		return err
+	}
+	if _, err := t.Exec(ctx, `DELETE FROM inbox WHERE thread_id = ANY ($1::text[]::uuid[]) AND decided_at IS NOT NULL`, ids); err != nil {
 		return err
 	}
 	// One statement, so parents and children go together.
@@ -528,7 +411,7 @@ func locate(ctx context.Context, q querier, thread, turn string) (store.Place, e
 	what, id, query := "thread", thread, `SELECT scope, runtime FROM threads WHERE id = $1`
 	if thread == "" && turn != "" {
 		what, id, query = "turn", turn, `SELECT scope, runtime FROM threads
-			WHERE id = (SELECT thread_id FROM turns WHERE id = $1)`
+			WHERE id = `+threadOfTurn
 	}
 	if !isID(id) {
 		return store.Place{}, notFound(what, id)

@@ -30,4 +30,5 @@ export type { ErrorCode, Grant, Verb } from "../client/index.js";
 export type { Logger } from "../core/index.js";
 export { Bff } from "./bff.js";
 export type { Config } from "./bff.js";
+export type { Login } from "./login.js";
 export { nodeHandler } from "./node.js";

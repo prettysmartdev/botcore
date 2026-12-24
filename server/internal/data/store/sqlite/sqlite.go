@@ -52,6 +52,9 @@ type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
 	queue driver.Queue
+	// submitWait is how long a submit or a cancel moves what the thread has in the
+	// inbox.
+	submitWait time.Duration
 
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break
@@ -96,7 +99,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read}
+	s := &Store{write: write, read: read, submitWait: 10 * time.Second}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -214,15 +217,16 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it.
-func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Message, submitKey string) (model.Turn, error) {
+// queueTurn stores a queued turn, makes its thread ready and wakes it. An
+// empty id is a new one.
+func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
 	var n int64
 	var tenant string
 	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := t.insertTurn(ctx, thread, tenant, n, input, submitKey)
+	turn, err := t.insertTurn(ctx, thread, tenant, id, n, input, submitKey)
 	if err != nil {
 		return model.Turn{}, err
 	}
@@ -437,14 +441,17 @@ const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
-// insertTurn stores a queued turn. The caller has taken n from the thread's
-// next_turn.
-func (t *txn) insertTurn(ctx context.Context, thread, tenant string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
+// insertTurn stores a queued turn. An empty id is a new one. The caller has
+// taken n from the thread's next_turn.
+func (t *txn) insertTurn(ctx context.Context, thread, tenant, id string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
+	if id == "" {
+		id = newID()
+	}
 	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, newID(), thread, tenant, n, optional{key(submitKey)}, input)
+		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, id, thread, tenant, n, optional{key(submitKey)}, input)
 }
 
 // checkRefs refuses values over the limit.

@@ -15,6 +15,8 @@ import (
 
 // fenced is one transaction that has the thread's row locked under a
 // matching epoch and owner. Everything it changes is safe until the commit.
+// Only its Append stores events, and only Store.fenced makes one, in a
+// transaction that has the feed's lock.
 type fenced struct {
 	*txn
 	thread model.Thread
@@ -47,7 +49,7 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
-	return s.inTx(ctx, func(t *txn) error {
+	return s.inFeedTx(ctx, func(t *txn) error {
 		var children []string
 		if tree {
 			rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
@@ -304,8 +306,8 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 	// statement, so they have no gaps and nobody else can take them. The place
 	// in the feed is this transaction's id, and never before that of the event
 	// before: this transaction may have got its id while it waited for the
-	// thread. A reader who sees that a later transaction has ended sees this
-	// one's events too, so the higher place is as safe.
+	// thread. Readers stop at this transaction's id until it has ended, so the
+	// higher place is as safe.
 	var last int64
 	err := f.QueryRow(ctx, `
 		WITH t AS (
@@ -400,14 +402,14 @@ func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
 	rows, err := f.Query(ctx, `WITH taken AS (
 			UPDATE signals SET used_at = clock_timestamp()
 			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
-			RETURNING id, key, payload, cancelled
-		) SELECT key, payload, cancelled FROM taken ORDER BY id`, turn)
+			RETURNING id, key, payload, cancelled, submit_id
+		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (steer, error) {
 		var s steer
-		err := row.Scan(&s.key, &s.input, &s.cancelled)
+		err := row.Scan(&s.key, &s.input, &s.cancelled, &s.id)
 		return s, err
 	})
 }
@@ -416,6 +418,7 @@ type steer struct {
 	key       string
 	input     []model.Message
 	cancelled bool
+	id        string // of the turn that it becomes, if its submit has named one
 }
 
 // TakeSteer implements store.Fenced.
@@ -435,9 +438,16 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		return err
 	}
 	for _, s := range left {
-		t, err := f.queueTurn(ctx, f.thread.ID, s.input, s.key)
+		t, err := f.queueTurn(ctx, f.thread.ID, s.id, s.input, s.key)
 		if err != nil {
 			return err
+		}
+		if s.key != "" {
+			// Repeats from the inbox lead to where the input is.
+			if _, err := f.Exec(ctx, `UPDATE inbox SET turn_id = $1 WHERE thread_id = $2 AND key = $3 AND turn_id = $4 AND decided_at IS NOT NULL`,
+				t.ID, f.thread.ID, s.key, turn); err != nil {
+				return err
+			}
 		}
 		if s.cancelled {
 			if _, err := f.Exec(ctx, `UPDATE turns SET cancel_requested = true WHERE id = $1`, t.ID); err != nil {

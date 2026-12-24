@@ -52,6 +52,15 @@ describe("a real botcore", { skip }, () => {
     control.close();
   });
 
+  test("a botcore of its own, also if another one has the address", async (t) => {
+    const other = new World();
+    t.after(() => other.stop());
+    await other.start(new URL(world.url).host);
+    assert.notEqual(other.url, world.url);
+    const th = await other.thread("nobody");
+    assert.equal((await other.db.query("SELECT id FROM threads WHERE id = $1", [th])).rowCount, 1);
+  });
+
   test("a turn whose runner is killed twice", async () => {
     let runner = startRunner();
     const th = await thread();

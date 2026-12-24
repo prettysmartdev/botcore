@@ -1,8 +1,10 @@
 import type { Client, Grant, Selector } from "../client/index.js";
-import { BotcoreError, decodeExactJSON, defaultLogger, encodeJSON } from "../core/index.js";
+import { BotcoreError, decodeExactJSON, defaultLogger, encodeJSON, onAbort } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import { eventJSON } from "./format.js";
 import type { Problem } from "./format.js";
+import { OpenStreams, watch } from "./login.js";
+import type { Login, OpenStream } from "./login.js";
 import { eventStream } from "./stream.js";
 
 const maxBody = 1 << 20;
@@ -16,15 +18,30 @@ export interface Config<C = undefined> {
   client: Client;
   /**
    * Turns the app's own login into a grant: what the user who sent the request may do. Without
-   * one, the request is refused. It is called for each request, and never gets to see a grant
-   * that the browser asks for, because browsers can't. `context` is what `handle` got.
+   * one, the request is refused. It never gets to see a grant that the browser asks for, because
+   * browsers can't. `context` is what `handle` got. With a `key` next to the grant, the app can
+   * close the login's streams, see {@link Bff.closeStreams}.
    *
    * If it throws a {@link BotcoreError}, the browser gets its code and message, for example of
    * `new BotcoreError("denied", "your trial is over")`. Of any other error, also one that a
    * BotcoreError caused, it only learns that there was one. The same goes for a grant that can't
    * be one: without a scope or verbs, or with an empty tier or an unknown verb.
+   *
+   * It is called for each request, and for an open stream of events again every `loginRecheck`. It
+   * then gets a copy of the request that opened the stream, with the headers as they were, and the
+   * same `context`: it sees that a session was ended in the app's store, and not that the browser
+   * has other cookies now. So it has to look the login up itself, and not take what middleware has
+   * read for the request. The signal of the copy ends after 10 seconds, or after `loginRecheck` if
+   * that is shorter.
    */
-  login(request: Request, context: C): Grant | null | undefined | Promise<Grant | null | undefined>;
+  login(request: Request, context: C): Login | null | undefined | Promise<Login | null | undefined>;
+  /**
+   * How often the login of an open stream is asked for again, in milliseconds. A stream whose login
+   * is gone or has another grant or key then ends. So it does after three checks in a row that
+   * failed. The default is 30 seconds. With 0 nothing is asked before the stream is `maxStreamAge`
+   * old.
+   */
+  loginRecheck?: number | undefined;
   /** The prefix of the paths, such as "/botcore". It is empty by default. */
   path?: string | undefined;
   /**
@@ -52,7 +69,7 @@ const invalid = (message: string, status = 400) => new Refusal(status, { code: "
 
 const statuses: Record<string, number> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500 };
 
-type Call = (client: Client, id: string, request: Request, url: URL, grant: Grant) => Promise<Response>;
+type Call = (client: Client, id: string, request: Request, url: URL) => Promise<Response>;
 
 /** Every path of a BFF. A group in the pattern is the id of a thread or a turn. */
 const routes: [method: string, path: RegExp, call: Call | "events"][] = [
@@ -73,6 +90,7 @@ export class Bff<C = undefined> {
   readonly #config: Config<C>;
   readonly #path: string;
   readonly #log: Logger;
+  readonly #streams = new OpenStreams();
 
   constructor(config: Config<C>) {
     this.#config = config;
@@ -89,11 +107,28 @@ export class Bff<C = undefined> {
     return (await this.#login(request, context as C))?.client;
   }
 
-  async #login(request: Request, context: C): Promise<{ client: Client; grant: Grant } | undefined> {
-    const grant = await this.#config.login(request, context);
-    if (!grant) return undefined;
+  /**
+   * Closes the open streams of a login at once: those for which `login` returned this `key`. An app
+   * calls it on logout, after it has ended the login on its side. Each browser then comes back once,
+   * and `login` decides: without a login it gets a 401 and stops. So the key can also be a user's
+   * whose other logins go on, and the call also serves to have a new grant take effect at once. It
+   * doesn't wait for the browsers. An empty key closes nothing.
+   *
+   * It reaches the streams of this Bff and not those of other processes. There, `loginRecheck` ends
+   * them. To be faster, an app with several processes tells them all over its own pub/sub, and each
+   * calls `closeStreams`.
+   */
+  closeStreams(key: string): void {
+    this.#streams.close(key);
+  }
+
+  async #login(request: Request, context: C): Promise<{ client: Client; grant: Login } | undefined> {
+    const login = await this.#config.login(request, context);
+    if (!login) return undefined;
     try {
-      check(grant);
+      check(login);
+      // The app may go on using what it returned.
+      const grant = { scope: [...login.scope], verbs: [...login.verbs], key: login.key };
       return { client: this.#config.client.withGrant(grant), grant };
     } catch (err) {
       // The app is wrong here, and not the browser.
@@ -128,6 +163,22 @@ export class Bff<C = undefined> {
     if (request.method !== method) {
       throw new Refusal(405, { code: "not_found", message: `this path takes ${method}` }, { Allow: method });
     }
+    if (call !== "events") {
+      const { client } = await this.#admit(request, context);
+      return call(client, unescape(pattern.exec(path)![1]!), request, url);
+    }
+    // It is there before the login, so that no call of closeStreams is missed.
+    const stream = this.#streams.open();
+    try {
+      return await this.#stream(request, context, url, stream);
+    } catch (err) {
+      this.#streams.forget(stream);
+      throw err;
+    }
+  }
+
+  /** The login of a request, or what the browser is told without one. */
+  async #admit(request: Request, context: C): Promise<{ client: Client; grant: Login }> {
     let login;
     try {
       login = await this.#login(request, context);
@@ -136,17 +187,30 @@ export class Bff<C = undefined> {
       throw new Error("the login failed", { cause: err }); // also if it could not reach botcore
     }
     if (!login) throw new Refusal(401, { code: "denied", message: "there is no login" });
-    const { client, grant } = login;
-    if (call !== "events") return call(client, unescape(pattern.exec(path)![1]!), request, url, grant);
+    return login;
+  }
 
+  async #stream(request: Request, context: C, url: URL, stream: OpenStream): Promise<Response> {
+    const { client, grant } = await this.#admit(request, context);
+    this.#streams.name(stream, grant.key);
     const query = parameters(url);
-    return eventStream(client, selector(query, grant), {
+    return eventStream(client, selector(query, grant), stream, {
       cursor: request.headers.get("Last-Event-ID") || query.get("cursor") || "",
       start: start(query.get("start")),
       signal: request.signal,
       maxAge: this.#config.maxStreamAge ?? 10 * 60_000,
       heartbeat: this.#config.heartbeat ?? 15_000,
       problem: (err) => this.#refusal(err).problem,
+      opened: (signal) => {
+        onAbort(signal, () => this.#streams.forget(stream));
+        void watch(stream, signal, {
+          ask: async (signal) => (await this.#login(new Request(request, { signal }), context))?.grant,
+          was: grant,
+          whole: !["thread", "tree", "under"].some((name) => query.has(name)),
+          every: this.#config.loginRecheck ?? 30_000,
+          log: this.#log,
+        });
+      },
     });
   }
 

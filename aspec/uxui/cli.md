@@ -11,7 +11,7 @@ Top level command groups:
 - `botcore serve`: run an instance
 - `botcore migrate`: bring botcore's own tables to this version
 - `botcore token`: create, list and revoke service, runner and admin tokens
-- `botcore generation raise`: tell readers to reload after a restore that lost commits
+- `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
 
 ### Tokens
 - `botcore token create service --scope TENANT[/TIER...] --verbs read,write,decide`: any of the three verbs, and the scope to stay within

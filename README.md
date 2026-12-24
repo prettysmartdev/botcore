@@ -61,7 +61,7 @@ For Postgres, use a URL such as `postgres://localhost/botcore`.
 
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).
 
-A Go program that shares botcore's database can submit a turn in a transaction of its own, with [`server/submit`](server/submit/submit.go): the turn exists exactly if that commits. The other way, a step or a finished turn can `Send` a job for the app. It is stored in the outbox with the same commit, and sent until the app's queue accepts it. For that queue, an embedded botcore takes a bridge, which implements [`server/driver`](server/driver/driver.go) and passes the suite in [`server/driver/bridgetest`](server/driver/bridgetest).
+A Go program that shares botcore's database can submit a turn in a transaction of its own, with [`server/submit`](server/submit/submit.go): the turn exists exactly if that commits, and the transaction holds up nothing that botcore does on Postgres. The other way, a step or a finished turn can `Send` a job for the app. It is stored in the outbox with the same commit, and sent until the app's queue accepts it. For that queue, an embedded botcore takes a bridge, which implements [`server/driver`](server/driver/driver.go) and passes the suite in [`server/driver/bridgetest`](server/driver/bridgetest).
 
 [`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. It also runs the Open Responses runtime against a scripted endpoint, killed at every step, and the ACP runtime against a small test agent. [`conformance/`](conformance) drives each SDK as a separate process, kills it at every step boundary and compares what was stored. `make test` runs all but the crash tests and the conformance suite on SQLite, and `make test-all` runs everything on SQLite and on Postgres 16.
 
@@ -82,6 +82,8 @@ const bff = new Bff({
 });
 http.createServer(nodeHandler(bff)).listen(3000);
 ```
+
+The BFF asks `login` again every 30 seconds for each open stream, and ends the stream when there is no login any more or it has another grant. To end the streams at logout already, return a `key` next to the grant, for example the id of the session, and call `bff.closeStreams(key)` after ending the session. That reaches the streams of this process.
 
 In Go, [`sdk/bff`](sdk/bff) is the same as an `http.Handler`, with the same requests and the same bytes.
 

@@ -28,6 +28,7 @@ type config struct {
 	Token          string `json:"token"`
 	HeartbeatMS    int    `json:"heartbeat_ms"`
 	MaxStreamAgeMS int    `json:"max_stream_age_ms"`
+	LoginRecheckMS int    `json:"login_recheck_ms"`
 }
 
 type grant struct {
@@ -62,6 +63,9 @@ type command struct {
 	Selector selector          `json:"selector"`
 	Cursor   string            `json:"cursor"`
 	Start    string            `json:"start"`
+	Session  string            `json:"session"`
+	Login    *said             `json:"login"`
+	Times    int               `json:"times"`
 }
 
 type selector struct {
@@ -141,8 +145,13 @@ func run() error {
 		return fmt.Errorf("reading CONFORMANCE_CONFIG: %w", err)
 	}
 	root := client.New(client.Config{URL: cfg.BotcoreURL, Token: cfg.Token})
+	p := &program{root: root, following: map[string]context.CancelFunc{}, sessions: map[string]*session{}}
+	recheck := time.Duration(cfg.LoginRecheckMS) * time.Millisecond
+	if recheck == 0 {
+		recheck = -1
+	}
 	h, err := bff.New(bff.Config{
-		Client: root, Login: login, Path: "/bff",
+		Client: root, LoginWithKey: p.login, Path: "/bff", LoginRecheck: recheck,
 		Heartbeat: time.Duration(cfg.HeartbeatMS) * time.Millisecond, MaxStreamAge: time.Duration(cfg.MaxStreamAgeMS) * time.Millisecond,
 	})
 	if err != nil {
@@ -154,7 +163,7 @@ func run() error {
 	}
 	go func() { slog.Error("the BFF stopped", "err", http.Serve(ln, h)) }()
 
-	p := &program{root: root, following: map[string]context.CancelFunc{}}
+	p.bff = h
 	p.print(object{"bff_url": "http://" + ln.Addr().String() + "/bff"})
 	in := bufio.NewReader(os.Stdin)
 	for {
@@ -177,21 +186,82 @@ func run() error {
 	}
 }
 
+// said is what a browser says about its login: a grant, an error, or the name of
+// a session.
+type said struct {
+	grant
+	Error *struct {
+		Code    core.Code `json:"code"`
+		Message string    `json:"message"`
+	} `json:"error"`
+	Session string `json:"session"`
+}
+
+// session is a login that the suite can change.
+type session struct {
+	login, before *said // before applies again after times calls, if that isn't 0
+	times, asked  int
+}
+
+func (p *program) setSession(name string, login *said, times int) (asked int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[name]
+	if s == nil {
+		s = &session{}
+		p.sessions[name] = s
+	}
+	s.login, s.before, s.times = login, s.login, times
+	return s.asked
+}
+
+func (p *program) session(name string) *said {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[name]
+	if s == nil {
+		return nil
+	}
+	s.asked++
+	login := s.login
+	if s.times > 0 {
+		if s.times--; s.times == 0 {
+			s.login = s.before
+		}
+	}
+	return login
+}
+
+func (p *program) asked(name string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s := p.sessions[name]; s != nil {
+		return s.asked
+	}
+	return 0
+}
+
 // login takes the browser's word for its grant. No real app may do that.
-func login(r *http.Request) (*core.Grant, error) {
+func (p *program) login(r *http.Request) (*core.Grant, string, error) {
 	raw, err := url.PathUnescape(r.Header.Get("Conformance-Login"))
 	if raw == "" || err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	var g *struct {
-		grant
-		Error *struct {
-			Code    core.Code `json:"code"`
-			Message string    `json:"message"`
-		} `json:"error"`
+	var g *said
+	if err = json.Unmarshal([]byte(raw), &g); err != nil {
+		return nil, "", err
 	}
-	if err = json.Unmarshal([]byte(raw), &g); err != nil || g == nil {
-		return nil, err
+	if g != nil && g.Session != "" {
+		login, err := p.session(g.Session).answer()
+		return login, g.Session, err
+	}
+	login, err := g.answer()
+	return login, "", err
+}
+
+func (g *said) answer() (*core.Grant, error) {
+	if g == nil {
+		return nil, nil
 	}
 	switch e := g.Error; {
 	case e == nil:
@@ -212,10 +282,12 @@ func (g *grant) core() *core.Grant {
 
 type program struct {
 	root *client.Client
+	bff  *bff.Handler
 	out  sync.Mutex
 
 	mu        sync.Mutex
 	following map[string]context.CancelFunc
+	sessions  map[string]*session
 }
 
 func (p *program) print(line any) {
@@ -308,6 +380,13 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 		if stop := p.following[c.Sub]; stop != nil {
 			stop()
 		}
+		return nil, nil
+	case "login":
+		return p.setSession(c.Session, c.Login, c.Times), nil
+	case "asked":
+		return p.asked(c.Session), nil
+	case "close_streams":
+		p.bff.CloseStreams(c.Session)
 		return nil, nil
 	}
 	return nil, fmt.Errorf("there is no op %q", c.Op)

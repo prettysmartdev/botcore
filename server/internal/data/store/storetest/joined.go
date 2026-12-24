@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -52,33 +53,81 @@ func (t *suite) submitIn(thread string, in store.Submission, end error) store.Su
 	return out
 }
 
+// move moves what is in the thread's inbox, and returns what became of it.
+func (t *suite) move(thread string) []store.Submitted {
+	t.Helper()
+	out, err := t.s.MoveInbox(t.ctx, thread, 100)
+	t.ok(err)
+	return out
+}
+
+func (t *suite) find(id string) store.Found {
+	t.Helper()
+	var out store.Found
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
+		out, err = t.s.FindTurn(t.ctx, tx, id)
+		return err
+	}))
+	return out
+}
+
+func (t *suite) inbox() []string {
+	t.Helper()
+	out, err := t.s.InboxThreads(t.ctx, 1000)
+	t.ok(err)
+	slices.Sort(out)
+	return out
+}
+
 func testSubmitIn(t *suite) {
 	t.db.Exec(t, `CREATE TABLE orders (id text)`)
 	thread := t.thread("acme")
 	input := []model.Message{{Role: "user", Text: "hi"}}
 
-	// Rolled back, there is no turn and nothing to run.
-	t.submitIn(thread, store.Submission{Input: input, Key: "a"}, errRollback)
-	t.equal(t.turns(thread), 0)
-	t.notClaimable(thread)
+	// Rolled back, there is no turn and nothing to move.
+	gone := t.submitIn(thread, store.Submission{Input: input, Key: "a"}, errRollback)
+	t.equal(t.inbox(), []string{})
+	t.equal(len(t.move(thread)), 0)
+	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, gone.Turn.ID); return err }), model.ErrNotFound)
 
-	// Committed, both writes are there.
+	// Committed, both writes are there, and the turn is pending.
 	var sent store.Submitted
 	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
 		if err := dbtest.ExecTx(t.ctx, tx, `INSERT INTO orders VALUES ('o1')`); err != nil {
 			return err
 		}
-		sent, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Input: input, Key: "a"})
+		if sent, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Input: input, Key: "a"}); err != nil {
+			return err
+		}
+		found, err := t.s.FindTurn(t.ctx, tx, sent.Turn.ID)
+		t.equal(found, store.Found{Submitted: sent, Scope: model.Scope{"acme"}})
 		return err
 	}))
 	a := sent.Turn
 	t.equal(sent, store.Submitted{Turn: a, Created: true})
-	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, N: 1, Key: "a", Input: input, Status: model.TurnQueued})
+	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, Key: "a", Input: input, Status: model.TurnPending})
+	t.equal(t.find(a.ID), store.Found{Submitted: sent, Scope: model.Scope{"acme"}})
+	place, err := t.s.Locate(t.ctx, "", a.ID)
+	t.ok(err)
+	t.equal(place, store.Place{Scope: model.Scope{"acme"}, Runtime: "r1"})
+	t.equal([]int{t.turns(thread), int(t.logEnd(thread))}, []int{0, 0})
+	t.notClaimable(thread)
+	// A repeat finds it in the inbox.
+	t.equal(t.submitIn(thread, store.Submission{Key: "a"}, nil), store.Submitted{Turn: a})
+
+	// Moved, it is an ordinary turn, with the same id.
+	t.equal(t.inbox(), []string{thread})
+	a.N, a.Status = 1, model.TurnQueued
+	t.equal(t.move(thread), []store.Submitted{{Turn: a, Created: true}})
+	t.equal(t.inbox(), []string{})
+	t.equal(t.find(a.ID).Submitted, store.Submitted{Turn: a, Created: true})
 	t.equal(t.isReady(thread, "r1"), true)
 
 	// The key works across both ways to submit.
 	t.equal(t.submitIn(thread, store.Submission{Key: "a"}, nil), store.Submitted{Turn: a})
 	t.equal(t.send(thread, store.Submission{Key: "a"}), store.Submitted{Turn: a})
+	t.submitIn(thread, store.Submission{Key: "a2"}, nil)
+	t.equal(t.send(thread, store.Submission{Key: "a2"}).Created, false)
 	// And inside one transaction.
 	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
 		first, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "b"})
@@ -88,19 +137,420 @@ func testSubmitIn(t *suite) {
 		t.equal([]any{first.Created, again.Created, again.Turn.ID}, []any{true, false, first.Turn.ID})
 		return nil
 	}))
-	t.equal(t.turns(thread), 2)
+	t.move(thread)
+	t.equal(t.turns(thread), 3)
 
-	// Steer goes to the running turn.
+	// Steer goes to the turn that is running then, and its id leads there.
 	l := t.claim(thread, "w1", long)
 	t.start(l, a.ID)
 	steer := t.submitIn(thread, store.Submission{Input: input, Key: "s", Steer: true}, nil)
-	t.equal([]any{steer.Steered, steer.Created, steer.Turn.ID}, []any{true, true, a.ID})
-	t.equal(t.submitIn(thread, store.Submission{Input: input, Key: "s", Steer: true}, nil).Created, false)
+	t.equal([]any{steer.Steered, steer.Created, steer.Turn.Status}, []any{false, true, model.TurnPending})
+	moved := t.move(thread)
+	t.equal([]any{moved[0].Steered, moved[0].Created, moved[0].Turn.ID}, []any{true, true, a.ID})
+	found := t.find(steer.Turn.ID)
+	t.equal([]any{found.Steered, found.Created, found.Turn.ID}, []any{true, true, a.ID})
+	again := t.submitIn(thread, store.Submission{Input: input, Key: "s", Steer: true}, nil)
+	t.equal([]any{again.Steered, again.Created, again.Turn.ID}, []any{true, false, a.ID})
 	t.fenced(l, func(f store.Fenced) {
 		got, err := f.TakeSteer(t.ctx, a.ID)
 		t.ok(err)
 		t.equal(got, input)
 	})
+	// If the turn ends without taking it, it is a turn with the id that the
+	// submit returned.
+	late := t.submitIn(thread, store.Submission{Input: input, Key: "late", Steer: true}, nil)
+	t.move(thread)
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.EndTurn(t.ctx, a.ID, model.TurnDone, nil, ""))
+		t.ok(f.RequeueSteer(t.ctx, a.ID))
+	})
+	found = t.find(late.Turn.ID)
+	t.equal([]any{found.Turn.ID, found.Turn.Status, found.Created, found.Steered}, []any{late.Turn.ID, model.TurnQueued, true, false})
+}
+
+// What is in the inbox comes before what is submitted or cancelled later.
+func testInboxComesFirst(t *suite) {
+	thread := t.thread("acme")
+	var ids []string
+	add := func(s store.Submitted) { ids = append(ids, s.Turn.ID) }
+	add(t.submitIn(thread, store.Submission{Key: "1"}, nil))
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+		for range 3 {
+			s, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{})
+			t.ok(err)
+			add(s)
+		}
+		return nil
+	}))
+	add(t.send(thread, store.Submission{}))
+	add(t.submitIn(thread, store.Submission{}, nil))
+	t.move(thread)
+	for i, id := range ids {
+		t.equal(t.find(id).Turn.N, int64(i+1))
+	}
+
+	// A cancel of a pending turn, of a thread and of a tree gets what is there.
+	cancelled := func(target store.CancelTarget, id string) {
+		t.Helper()
+		_, err := t.s.Cancel(t.ctx, target)
+		t.ok(err)
+		var asked bool
+		t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, id)
+		t.equal(asked, true)
+	}
+	id := t.submitIn(thread, store.Submission{}, nil).Turn.ID
+	cancelled(store.CancelTarget{Turn: id}, id)
+	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
+	cancelled(store.CancelTarget{Thread: thread}, id)
+	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
+	cancelled(store.CancelTarget{Tree: thread}, id)
+}
+
+// A submit or a cancel moves what is in the inbox only for so long. If there is
+// more, it says that it can be tried again, and nothing gets out of order.
+func testInboxBacklog(t *suite) {
+	const rows = 250
+	wait := t.s.(interface{ SetSubmitWait(time.Duration) }).SetSubmitWait
+	thread := t.thread("acme")
+	var ids []string
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+		for range rows {
+			s, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{})
+			if err != nil {
+				return err
+			}
+			ids = append(ids, s.Turn.ID)
+		}
+		return nil
+	}))
+	count := func(query string) (n int) {
+		t.Helper()
+		t.db.Row(t, []any{&n}, query, thread)
+		return n
+	}
+	left := func() int { return count(`SELECT count(*) FROM inbox WHERE thread_id = $1`) }
+
+	wait(time.Nanosecond)
+	_, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "last"})
+	t.is(err, model.ErrUnavailable)
+	first := t.turns(thread)
+	if first == 0 || left() == 0 || first+left() != rows {
+		t.Fatalf("%d rows were moved and %d are left; want some of %d each, and no other turn", first, left(), rows)
+	}
+	// A cancel gets what is in the queue, and says that it isn't all.
+	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+	t.is(err, model.ErrUnavailable)
+	if n := t.turns(thread); n <= first || left() == 0 || count(`SELECT count(*) FROM turns WHERE thread_id = $1 AND cancel_requested`) != n {
+		t.Fatalf("%d turns after %d, and %d rows are left; want more turns, all cancelled, and some rows", n, first, left())
+	}
+
+	wait(time.Minute)
+	t.equal(t.send(thread, store.Submission{Key: "last"}).Turn.N, int64(rows+1))
+	t.equal(left(), 0)
+	for i, id := range ids {
+		t.equal(t.find(id).Turn.N, int64(i+1))
+	}
+}
+
+// An app has submitted to a thread that a runner works on, and doesn't commit.
+// Nothing waits for it.
+func testSubmitInHoldsNothing(t *suite) {
+	if !t.concurrent() {
+		t.Skip("nothing is stored while a transaction is open")
+	}
+	l, turn := t.running("acme", "w1")
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun, Attempts: 1, Epoch: l.Epoch}))
+	})
+	in := store.Submission{Key: "k", MaxQueued: 100, MaxTenant: 100}
+	thread := t.thread("acme")
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+		for _, id := range []string{l.Thread, thread} {
+			if _, err := t.s.SubmitIn(t.ctx, tx, id, in); err != nil {
+				return err
+			}
+		}
+		// Far less than anything here would wait for a lock, and enough for a
+		// slow machine.
+		ctx, cancel := context.WithTimeout(t.ctx, 8*time.Second)
+		defer cancel()
+		t.ok(t.s.Fenced(ctx, l, func(f store.Fenced) error {
+			_, err := f.Append(ctx, turn, "", model.NewEvent{Type: "e"})
+			return err
+		}))
+		states, err := t.s.Renew(ctx, []model.Lease{l}, long)
+		t.ok(err)
+		t.equal([]bool{states[0].Lost, states[0].NotRenewed}, []bool{false, false})
+		first, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+		t.ok(err)
+		t.equal(first, true)
+		for _, id := range []string{l.Thread, thread, t.thread("acme")} {
+			sent, err := t.s.Submit(ctx, id, store.Submission{MaxQueued: 100, MaxTenant: 100})
+			t.ok(err)
+			t.equal(sent.Created, true)
+		}
+		t.ok(t.db.InTx(ctx, func(tx driver.Tx) error {
+			_, err := t.s.SubmitIn(ctx, tx, thread, store.Submission{Key: "k", MaxQueued: 100, MaxTenant: 100}) // the same key
+			return err
+		}))
+		t.equal(len(t.move(thread)), 1)
+		_, err = t.s.Cancel(ctx, store.CancelTarget{Thread: l.Thread})
+		t.ok(err)
+		t.ok(t.s.Delete(ctx, thread, false))
+		return nil
+	}))
+	// Then it counts.
+	t.equal(t.move(l.Thread)[0].Turn.Status, model.TurnQueued)
+	t.equal(t.move(thread)[0].Turn.Refused, true)
+}
+
+// A submit that was let in gets its turn, also if the thread or the tenant is
+// full by the time it is committed. Those over the API are busy until there is
+// room again.
+func testCommitIsFinal(t *suite) {
+	if !t.concurrent() {
+		t.Skip("nothing is stored while a transaction is open")
+	}
+	for i, in := range []store.Submission{{MaxQueued: 2}, {MaxTenant: 2}, {MaxTenant: 20}} {
+		most := in.MaxQueued + in.MaxTenant
+		tenant := fmt.Sprint("acme", i)
+		thread := t.thread(tenant)
+		busy := func() {
+			t.Helper()
+			_, err := t.s.Submit(t.ctx, thread, in)
+			t.is(err, model.ErrBusy)
+			t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+				_, err := t.s.SubmitIn(t.ctx, tx, thread, in)
+				return err
+			}), model.ErrBusy)
+		}
+		var late []string
+		t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+			for range 2 {
+				sent, err := t.s.SubmitIn(t.ctx, tx, thread, in)
+				if err != nil {
+					return err
+				}
+				late = append(late, sent.Turn.ID)
+			}
+			for range most {
+				t.send(thread, in)
+			}
+			busy()
+			return nil
+		}))
+		busy()
+		for _, m := range t.move(thread) {
+			t.equal(m.Turn.Status, model.TurnQueued)
+		}
+		t.equal(t.turns(thread), most+2)
+		// It is two past the limit now, so there is room after three have ended.
+		l := t.claim(thread, "w1", long)
+		for n := range most + 2 {
+			if n < 3 {
+				busy()
+			}
+			t.fenced(l, func(f store.Fenced) {
+				head, err := f.HeadTurn(t.ctx)
+				t.ok(err)
+				if n >= most {
+					t.equal(head.ID, late[n-most])
+				}
+				_, err = f.StartTurn(t.ctx, head.ID, "v1", full)
+				t.ok(err)
+				t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))
+			})
+		}
+		t.send(thread, in)
+	}
+}
+
+// A submit is busy at once if the thread or the tenant is full, counting what is
+// committed and not moved yet, and what the transaction itself has submitted.
+func testSubmitInBusy(t *suite) {
+	for i, in := range []store.Submission{{MaxQueued: 2}, {MaxTenant: 2}} {
+		thread := t.thread(fmt.Sprint("acme", i))
+		other := thread
+		if in.MaxTenant > 0 {
+			other = t.thread(fmt.Sprint("acme", i))
+		}
+		t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+			for _, want := range []error{nil, nil, model.ErrBusy} {
+				_, err := t.s.SubmitIn(t.ctx, tx, thread, in)
+				t.is(err, want)
+			}
+			return nil
+		}))
+		if in.MaxTenant > 0 {
+			// Submit moves only what its own thread has in the inbox.
+			_, err := t.s.Submit(t.ctx, other, in)
+			t.is(err, model.ErrBusy)
+			t.equal(t.inbox(), []string{thread})
+		}
+		t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+			_, err := t.s.SubmitIn(t.ctx, tx, other, in)
+			return err
+		}), model.ErrBusy)
+		t.move(thread)
+	}
+	// Steer needs a place too, unless a turn is running that can take it.
+	l, turn := t.running("steered", "w1")
+	quiet := t.thread("steered")
+	in := store.Submission{Steer: true, MaxTenant: 1}
+	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.SubmitIn(t.ctx, tx, quiet, in); return err }), model.ErrBusy)
+	id := t.submitIn(l.Thread, in, nil).Turn.ID
+	// If that turn ends first, the input has a turn of its own.
+	t.fenced(l, func(f store.Fenced) { t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, "")) })
+	t.move(l.Thread)
+	found := t.find(id)
+	t.equal([]any{found.Turn.ID, found.Turn.Status, found.Steered}, []any{id, model.TurnQueued, false})
+}
+
+// The id of a submit to a deleted thread says what happened, for a while.
+func testDeletedInbox(t *suite) {
+	thread := t.thread("acme")
+	// A thread that is deleted before its inbox is moved.
+	gone := t.submitIn(thread, store.Submission{Key: "gone"}, nil).Turn.ID
+	t.ok(t.s.Delete(t.ctx, thread, false))
+	_, err := t.s.Locate(t.ctx, "", gone)
+	t.is(err, model.ErrNotFound)
+	t.move(thread)
+	r := t.find(gone)
+	t.equal([]any{r.Turn.ID, r.Turn.Status, r.Turn.Refused, r.Scope}, []any{gone, model.TurnFailed, true, model.Scope{"acme"}})
+	t.equal(t.inbox(), []string{})
+	t.ok(t.s.PurgeInbox(t.ctx, long))
+	t.find(gone)
+	t.ok(t.s.PurgeInbox(t.ctx, -long))
+	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, gone); return err }), model.ErrNotFound)
+}
+
+// A key that somebody used between the submit and the move adds nothing, and
+// the id leads to the first.
+func testRepeatInInbox(t *suite) {
+	if !t.concurrent() {
+		t.Skip("nothing is stored while a transaction is open")
+	}
+	thread := t.thread("acme")
+	var sent store.Submitted
+	var first string
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
+		sent, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "k"})
+		first = t.send(thread, store.Submission{Key: "k"}).Turn.ID
+		return err
+	}))
+	t.equal(sent.Created, true)
+	moved := t.move(thread)
+	t.equal([]any{moved[0].Created, moved[0].Turn.ID, t.turns(thread)}, []any{false, first, 1})
+	found := t.find(sent.Turn.ID)
+	t.equal([]any{found.Created, found.Turn.ID, found.Scope}, []any{false, first, model.Scope{"acme"}})
+	// The same with two transactions of apps, neither of which waits.
+	var one, two store.Submitted
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
+		if one, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "k2"}); err != nil {
+			return err
+		}
+		return t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
+			two, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "k2"})
+			return err
+		})
+	}))
+	t.equal([]bool{one.Created, two.Created}, []bool{true, true})
+	t.move(thread)
+	t.equal([]any{t.turns(thread), t.find(two.Turn.ID).Turn.ID}, []any{2, one.Turn.ID})
+	t.equal([]bool{t.find(one.Turn.ID).Created, t.find(two.Turn.ID).Created}, []bool{true, false})
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: sent.Turn.ID})
+	t.ok(err)
+	var asked bool
+	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, first)
+	t.equal(asked, true)
+	t.ok(t.s.Delete(t.ctx, thread, false))
+	var left int
+	t.db.Row(t, []any{&left}, `SELECT count(*) FROM inbox`)
+	t.equal(left, 0)
+}
+
+// The id of a repeat of steer input leads to the input, also after that became a
+// turn of its own because the running turn didn't take it.
+func testRepeatedSteer(t *suite) {
+	l, turn := t.running("acme", "w1")
+	in := store.Submission{Key: "k", Steer: true}
+	a := t.submitIn(l.Thread, in, nil).Turn.ID
+	// The repeat didn't see the first, because both were open at once. SQLite
+	// can't do that, so here the row is put there.
+	b := "00000000-0000-4000-8000-00000000000b"
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
+		SELECT $1, thread_id, tenant, scope, key, input, steer, created_at FROM inbox WHERE id = $2`, b, a)
+	t.move(l.Thread)
+	leads := func(id, to string, created, steered bool) {
+		t.Helper()
+		f := t.find(id)
+		t.equal([]any{f.Turn.ID, f.Created, f.Steered}, []any{to, created, steered})
+	}
+	leads(a, turn, true, true)
+	leads(b, turn, false, true)
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
+		t.ok(f.RequeueSteer(t.ctx, turn))
+	})
+	leads(a, a, true, false)
+	leads(b, a, false, false)
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: b})
+	t.ok(err)
+	var asked bool
+	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, a)
+	t.equal(asked, true)
+}
+
+// Several instances move each row once, and in the order of the commits.
+func testMoveRace(t *suite) {
+	const threads, each = 4, 25
+	ids := make([][]string, threads)
+	names := make([]string, threads)
+	for i := range names {
+		names[i] = t.thread("acme")
+	}
+	var submitting, moved atomic.Int64
+	submitting.Store(threads)
+	t.parallel(2*threads, func(i int) error {
+		if i < threads {
+			defer submitting.Add(-1)
+			for range each {
+				err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
+					s, err := t.s.SubmitIn(t.ctx, tx, names[i], store.Submission{MaxTenant: 1000, MaxQueued: 1000})
+					ids[i] = append(ids[i], s.Turn.ID)
+					return err
+				})
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		for {
+			last := submitting.Load() == 0
+			waiting, err := t.s.InboxThreads(t.ctx, 2)
+			if err != nil {
+				return err
+			}
+			if last && len(waiting) == 0 {
+				return nil
+			}
+			for _, thread := range waiting {
+				out, err := t.s.MoveInbox(t.ctx, thread, 3)
+				if err != nil {
+					return err
+				}
+				moved.Add(int64(len(out)))
+			}
+		}
+	})
+	t.equal(moved.Load(), int64(threads*each))
+	for i, thread := range names {
+		t.equal([]int{t.turns(thread), len(ids[i])}, []int{each, each})
+		for n, id := range ids[i] {
+			t.equal(t.find(id).Turn.N, int64(n+1))
+		}
+	}
 }
 
 // A submit that fails leaves the caller's transaction as it was, and what it
@@ -135,24 +585,25 @@ func testSubmitInFails(t *suite) {
 	t.equal(t.turns(thread), 1)
 	_, err := t.s.SubmitIn(t.ctx, notATx{}, thread, store.Submission{})
 	t.is(err, model.ErrInvalid)
-	// The number of the turn that failed wasn't used up.
-	t.equal(t.submitIn(thread, store.Submission{}, nil).Turn.N, int64(2))
+	// Those that failed used up no number.
+	t.submitIn(thread, store.Submission{}, nil)
+	t.equal(t.move(thread)[0].Turn.N, int64(2))
 }
 
 type notATx struct{}
 
 func (notATx) Driver() any { return nil }
 
-// The same key from many transactions at once gives one turn. Some of them
-// roll back.
+// The same key from many transactions at once gives one turn, and the id of each
+// that was committed leads to it. Some of them roll back.
 func testSubmitInRace(t *suite) {
 	thread := t.thread("acme")
-	var mu sync.Mutex
-	created := 0
-	t.parallel(12, func(i int) error {
-		var sent store.Submitted
-		err := t.db.InTx(t.ctx, func(tx driver.Tx) (err error) {
-			if sent, err = t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "k"}); err == nil && i%3 == 0 {
+	ids := make([]string, 12)
+	t.parallel(len(ids), func(i int) error {
+		var id string
+		err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
+			sent, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{Key: "k"})
+			if id = sent.Turn.ID; err == nil && i%3 == 0 {
 				return errRollback
 			}
 			return err
@@ -160,18 +611,22 @@ func testSubmitInRace(t *suite) {
 		if errors.Is(err, errRollback) {
 			return nil
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		if sent.Created {
-			created++
-		}
+		ids[i] = id
 		return err
 	})
-	t.equal([]int{created, t.turns(thread)}, []int{1, 1})
+	t.move(thread)
+	t.equal(t.turns(thread), 1)
+	var turn string
+	t.db.Row(t, []any{&turn}, `SELECT id FROM turns WHERE thread_id = $1`, thread)
+	for i, id := range ids {
+		if i%3 != 0 {
+			t.equal(t.find(id).Turn.ID, turn)
+		}
+	}
 }
 
-// A queue that shares the transaction is woken in the caller's. Another isn't
-// woken at all, because nobody here sees the commit.
+// The queue is woken when the turn is moved to it, and never by the submit. One
+// that shares the transaction is woken in the one that moves the turn.
 func testSubmitInWakes(t *suite) {
 	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
 	thread := t.thread("acme")
@@ -179,6 +634,8 @@ func testSubmitInWakes(t *suite) {
 	t.s.SetQueue(lossy)
 	t.submitIn(thread, store.Submission{}, nil)
 	t.equal(len(lossy.take()), 0)
+	t.move(thread)
+	t.equal(len(lossy.take()), 1)
 
 	q := &sharingQueue{}
 	t.s.SetQueue(q)
@@ -186,17 +643,16 @@ func testSubmitInWakes(t *suite) {
 		t.db.Row(t, []any{&n}, `SELECT count(*) FROM woken WHERE thread = $1`, thread)
 		return n
 	}
-	t.submitIn(thread, store.Submission{}, errRollback)
-	t.equal(wakes(), 0)
 	t.submitIn(thread, store.Submission{}, nil)
-	t.equal(wakes(), 1)
+	t.equal(wakes(), 0)
 	q.fail = true
-	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
-		if _, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{}); err == nil {
-			t.Fatal("a failed wake in the transaction must fail the submit")
-		}
-		return nil
-	}))
+	if _, err := t.s.MoveInbox(t.ctx, thread, 10); err == nil {
+		t.Fatal("a failed wake in the transaction must fail the move")
+	}
+	t.equal(t.turns(thread), 1) // and the row waits
+	q.fail = false
+	t.equal(len(t.move(thread)), 1)
+	t.equal(wakes(), 1)
 	t.equal(t.turns(thread), 2)
 }
 

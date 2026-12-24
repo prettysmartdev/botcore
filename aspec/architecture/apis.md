@@ -67,7 +67,7 @@ message Lease {
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
-- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because an app's own transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
+- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
 - `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds.
 - A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice.
 
@@ -88,7 +88,7 @@ message Lease {
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
-- A Go app that shares the store's database can also submit inside its own transaction.
+- A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
 
 ### Subscribe
 
@@ -98,7 +98,7 @@ message Lease {
 |---|---|---|
 | `event` | yes | A stored event. A reader passes types that it doesn't know through. |
 | `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. The same text follows in a `step.text` event. |
-| `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. `live` is false while botcore can't read the log, or while an open transaction holds back something that is stored. Another one with `live` follows when that is over. |
+| `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. `live` is false while botcore can't read the log, or while an open transaction of botcore's own holds back something that is stored. Another one with `live` follows when that is over. |
 | `reload` | yes | The reader's cursor is from an older generation. It drops what it has and reads its threads again with "read a page". |
 
 - **Cursor.** An opaque string of digits, letters, `.` and `-`, such as `1798093606.1152767`. It is the reader's place in the log and works with any selector. The number up to the first `.` is the store generation, and nothing else in it is for readers.
@@ -115,13 +115,44 @@ message Lease {
 
 The BFF part of each SDK exposes input as HTTP requests and events as server-sent events, on the app's own origin. The paths, the JSON and the bytes of the events are the same in every language, so a browser that uses `/browser` works with any of them.
 
-**Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request and sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
+**Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request, and again for [an open stream](#bff-the-login-of-an-open-stream). It sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
 
 - With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
 - With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
 - With a grant that can't be one, it is the same 500: one without a scope or without verbs, with an empty tier, a tier that isn't Unicode or an unknown verb. That is a mistake in the app. The BFF logs it and doesn't ask botcore.
 
 The app's own endpoints can get a client under the same grant. Without a login, `Handler.Client` in Go returns `core.ErrDenied` and `bff.client` in TypeScript `undefined`.
+
+### BFF: the login of an open stream
+
+A stream goes on for only as long as the login it was opened with. The BFF asks the app's function for it again every 30 seconds. The app can set another interval, or none.
+
+- **What the function gets** is a copy of the request that opened the stream, with its cookies and other headers as they were then. So it sees that a session was ended in the app's store. It doesn't see that the browser has another cookie, or none, since. It has to look the session up itself: what middleware read when the stream was opened is still the same.
+- **What a check finds:**
+
+| Found | The BFF | The browser |
+|---|---|---|
+| The same scope, verbs and key. The order of the verbs doesn't count. | Lets the stream go on | |
+| No login | Sends `end` with the code `denied` and the status 401, and closes the connection | Doesn't come back |
+| Other verbs or another key | Closes the connection | Comes back with its last id, and gets a stream under the new grant or a refusal |
+| Another scope | The same. If the stream has no selector and so covers the scope of the grant, it sends `reload` with the last id first. | The same. After `reload` it reads its threads again, because it has some that it may not read any more, or lacks the older events of others. |
+| The function fails | Tries again at the next check. After three failures in a row it closes the connection. | Comes back, and gets the function's error or, once it works, a stream |
+
+- **A failure** is any error, also one of botcore's type, a grant that can't be one, or no answer within 10 seconds, or within the interval if that is shorter. To end a stream at once, the function returns no login instead of an error.
+- **Cost.** The first check comes after a random part of the interval, so that streams that began together are spread. There is never more than one call at a time for a stream: while one hangs, the next checks count as failed without a call.
+- **Closing at once.** With the grant, the function can return a key that says whose login it is, such as the id of the session or of the user: `LoginWithKey` in Go, and the field `key` in TypeScript. On logout the app first ends the session in its store, and then calls `Handler.CloseStreams(key)` or `bff.closeStreams(key)`. That closes the connections of the key's streams, also of one that is just being opened. A browser comes back once and gets the 401, or a new stream if it has another login of the same user.
+- **Several processes.** That call reaches only the streams of its own process. The checks end the others. An app that needs it faster sends the key to all of its processes, over its own pub/sub, and each makes the call.
+
+How long a stream sends events after the login has ended, with the defaults:
+
+| Case | At most |
+|---|---|
+| `CloseStreams`, in the same process | At once |
+| Another process, or without that call | 40 seconds: the interval of 30, and up to 10 for the function to answer |
+| The function also fails from then on | 100 seconds: three intervals and the 10 seconds |
+| The checks are off | 10 minutes, the age at which the BFF closes every stream |
+
+What was already on its way to a browser can still arrive after that. The connection of one that takes nothing is cut 15 seconds later.
 
 ### BFF: requests
 
@@ -190,8 +221,8 @@ data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","
 | `void` | yes | A stored event of the type `step.retried`, in the same form. The text of its step from attempts lower than `data.attempt` is void. |
 | `text` | no line | Early text: `{"thread":"…","turn":"…","step_key":"…","attempt":1,"offset":0,"text":"…"}` |
 | `checkpoint` | yes | `{"live":true}`. Nothing new, only a new place. `live` says that all that was stored so far has been sent. |
-| `reload` | yes | `{}`. The cursor was from an older generation of the store. The browser drops what it has and reads its threads again. |
-| `end` | no line | `{"code":"not_found","message":"…"}`. The subscription has ended with an error, for example because its thread was deleted. The BFF closes the connection, and the browser doesn't come back. The codes and messages are those of a request's error. |
+| `reload` | yes | `{}`. The cursor was from an older generation of the store. The browser drops what it has and reads its threads again. The BFF also sends it when the login of a stream without a selector has another scope, and then closes the connection. |
+| `end` | no line | `{"code":"not_found","message":"…"}`. The subscription has ended with an error, for example because its thread was deleted. The BFF closes the connection, and the browser doesn't come back. The codes and messages are those of a request's error. Only if there is no login any more, the field `"status":401` follows. |
 
 - **The id** is botcore's cursor after the message, unchanged. It is all that a browser needs to go on: early text has none, because it isn't stored.
 - **The fields** come in the order shown. In a stored event, `turn`, `step_key` and `id` are left out if they are empty, and `data` if the event has none. `id` in the JSON is the runtime's own id and not the cursor. All other fields are always there. `offset` counts bytes of UTF-8.
@@ -199,7 +230,7 @@ data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","
 - **The JSON** is one line without white space between tokens. In strings, `"` and `\` are escaped with a backslash, U+0008, U+0009, U+000A, U+000C and U+000D as `\b`, `\t`, `\n`, `\f` and `\r`, the other characters below U+0020 as `\u00xx`, and `<`, `>`, `&`, U+2028 and U+2029 as `\u003c`, `\u003e`, `\u0026`, `\u2028` and `\u2029`, with lower-case digits. Everything else is written as it is.
 - **`data` of a stored event** is the text that botcore sent, with only two changes: white space between tokens is taken out, and those last five characters are escaped if they aren't yet. Numbers, the order of fields and other escapes stay as they are. That is what Go's `json.Marshal` makes of a `json.RawMessage`.
 - **Heartbeat.** After 15 seconds in which the BFF has sent nothing, it sends the comment `: ping` and an empty line, so that no proxy closes the connection. A reader that hears nothing for 45 seconds takes the connection for dead.
-- **Ending without `end`.** The connection can close at any time, and the browser comes back with its last id. The BFF itself closes each stream after 10 minutes, so that the app's login is asked again: that is how long someone who has logged out goes on reading at most. The app can set another time. The connection of a browser that takes nothing is cut 15 seconds after that.
+- **Ending without `end`.** The connection can close at any time, and the browser comes back with its last id. The BFF does that when [the login](#bff-the-login-of-an-open-stream) has changed, can't be checked or was closed by the app. It also closes each stream after 10 minutes, or another time that the app sets. The connection of a browser that takes nothing is cut 15 seconds after the end of its stream.
 - **Coming back.** After a broken connection, a status of 408, 429 or 5xx, the reader waits and tries again. The wait is random, from 0 up to a limit of 1 second that doubles with each failed attempt up to 5, so that the readers of an instance that stops don't all come back at once. Any other status ends it.
 - **Later versions** can add names, fields and types. A reader passes over an `event:` that it doesn't know and keeps its id.
 - Refs are never in the stream: no event that botcore writes has any.

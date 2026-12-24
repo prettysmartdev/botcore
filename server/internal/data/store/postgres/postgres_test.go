@@ -238,7 +238,7 @@ func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
 	}
 }
 
-// An app that keeps its transaction open after a submit holds up its tenant's
+// A transaction that keeps the tenant's lock and a thread's holds up the tenant's
 // other submits, and work on that thread. Whatever waits there, heartbeats and
 // lookups go on, and so does the work of other tenants' threads.
 func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
@@ -277,7 +277,11 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 		held, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
 			done <- db.InTx(ctx, func(tx driver.Tx) error {
-				_, err := s.SubmitIn(ctx, tx, busy, limited)
+				err := dbtest.ExecTx(ctx, tx, `SELECT pg_advisory_xact_lock(
+					hashtextextended('botcore submits ' || current_schema() || ' acme', 0))`)
+				if err == nil {
+					err = dbtest.ExecTx(ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, busy)
+				}
 				close(held)
 				select {
 				case <-end:
@@ -342,4 +346,96 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 		}
 	}
 	release()
+}
+
+// However many submits wait for locked threads, other tenants' work goes on as if
+// they weren't there: many that wait for one thread, and some for each of many.
+func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
+	for _, tc := range []struct{ threads, each int }{{1, 200}, {40, 3}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.threads, tc.each), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			db := dbtest.Postgres(t)
+			ok := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			ok(db.Migrate(ctx))
+			cfg := db.Pool().Config()
+			cfg.MaxConns = 5
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			ok(err)
+			t.Cleanup(pool.Close)
+			s := postgres.New(pool)
+			t.Cleanup(s.Close)
+			s.SetSubmitWait(time.Minute)
+			thread := func(tenant string) string {
+				th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: "r"})
+				ok(err)
+				return th.ID
+			}
+			limited := store.Submission{MaxTenant: 10000}
+			other := thread("other")
+			_, err = s.Submit(ctx, other, limited)
+			ok(err)
+			lease, err := s.Claim(ctx, other, "w", time.Hour)
+			ok(err)
+			locked := make([]string, tc.threads)
+			for i := range locked {
+				locked[i] = thread("acme")
+			}
+
+			var wg sync.WaitGroup
+			ok(db.InTx(ctx, func(tx driver.Tx) error {
+				for _, id := range locked {
+					if err := dbtest.ExecTx(ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, id); err != nil {
+						return err
+					}
+					for range tc.each {
+						wg.Go(func() {
+							if _, err := s.Submit(ctx, id, limited); err != nil {
+								t.Errorf("a submit that waited: %v", err)
+							}
+						})
+					}
+				}
+				time.Sleep(2 * time.Second) // they have all found their thread locked
+				const writes = 15
+				var worst, all time.Duration
+				for range writes {
+					began := time.Now()
+					if err := s.Fenced(ctx, *lease, func(f store.Fenced) error {
+						_, err := f.Append(ctx, "", "", model.NewEvent{Type: "e"})
+						return err
+					}); err != nil {
+						return err
+					}
+					took := time.Since(began)
+					worst, all = max(worst, took), all+took
+				}
+				t.Logf("another tenant's write takes %v, and at most %v", all/writes, worst)
+				// It takes a millisecond or so without them, and some seconds if they
+				// have all the places for transactions.
+				if all/writes > time.Second {
+					t.Errorf("another tenant's write takes %v", all/writes)
+				}
+				began := time.Now()
+				if _, err := s.Submit(ctx, thread("acme"), limited); err != nil {
+					return err
+				}
+				if took := time.Since(began); took > 5*time.Second {
+					t.Errorf("a submit to another thread of the tenant took %v", took)
+				}
+				return nil
+			}))
+			wg.Wait()
+			var stored int
+			ok(pool.QueryRow(ctx, `SELECT count(*) FROM turns WHERE tenant = 'acme'`).Scan(&stored))
+			if want := tc.threads*tc.each + 1; stored != want {
+				t.Errorf("%d turns are stored; want %d", stored, want)
+			}
+		})
+	}
 }

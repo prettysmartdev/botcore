@@ -15,7 +15,9 @@ import (
 
 // Submitted says where submitted input went.
 type Submitted struct {
-	// The new turn, or with Steered, the running turn that gets the input.
+	// The new turn, or with Steered, the running turn that gets the input. For
+	// a submit in the caller's transaction it is the id that the turn will have,
+	// and Steered is false until that is known.
 	Turn string
 	// False when the key had been used and nothing was added.
 	Created bool
@@ -72,8 +74,9 @@ func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input
 	return c.SubmitIn(ctx, id, nil, thread, input, key, mode)
 }
 
-// SubmitIn is Submit in a transaction on the store's database that the
-// caller began. With tx nil, it is Submit.
+// SubmitIn puts the input into the inbox, in a transaction on the store's
+// database that the caller began. The engine queues it after the commit. With
+// tx nil, it is Submit.
 func (c *Commands) SubmitIn(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
 	if e := id.can(model.VerbWrite); e != nil {
 		return Submitted{}, e
@@ -94,8 +97,8 @@ func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread
 	var err error
 	if tx == nil {
 		s, err = c.st.Submit(ctx, thread, in)
-	} else {
-		s, err = c.st.SubmitIn(ctx, tx, thread, in)
+	} else if s, err = c.st.SubmitIn(ctx, tx, thread, in); err == nil {
+		c.eng.ExpectSubmit()
 	}
 	if err != nil {
 		return Submitted{}, c.fail(ctx, "submit", err)
@@ -180,4 +183,39 @@ func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, input 
 		return Submitted{}, errorFrom(ctx, j.o.Logger, "submit", err)
 	}
 	return submitted(s), nil
+}
+
+// Found is what became of a submit in the caller's transaction.
+type Found struct {
+	// Turn is the turn that has the input. Its id is another one than was asked
+	// for if the input went to a running turn, or if the key had been used.
+	model.Turn
+	Created, Steered bool
+	// Refused is set if the thread was deleted before the input got to the queue.
+	Refused *Error
+}
+
+// Turn reads what became of a submit by the id that it returned.
+func (j *Joined) Turn(ctx context.Context, tx driver.Tx, turn string) (Found, *Error) {
+	if e := j.id.can(model.VerbRead); e != nil {
+		return Found{}, e
+	}
+	if tx == nil {
+		return Found{}, invalid("reading a turn needs a transaction to read it in")
+	}
+	if turn == "" {
+		return Found{}, invalid("reading a turn needs its id")
+	}
+	found, err := j.db.FindTurn(ctx, tx, turn)
+	if err == nil && !j.id.Allows(model.VerbRead, found.Scope) {
+		err = fmt.Errorf("%w: turn %q", model.ErrNotFound, turn)
+	}
+	if err != nil {
+		return Found{}, errorFrom(ctx, j.o.Logger, "read turn", err)
+	}
+	out := Found{Turn: found.Turn, Created: found.Created, Steered: found.Steered}
+	if found.Turn.Refused {
+		out.Refused = &Error{Code: CodeNotFound, Message: found.Turn.Error}
+	}
+	return out, nil
 }

@@ -31,6 +31,9 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
+// maxQueued is the limit on a thread's queue.
+const maxQueued = 20
+
 // Queues are the names of the queues that the suite uses.
 var Queues = []string{"in", "other", "out"}
 
@@ -62,6 +65,7 @@ func Run(t *testing.T, open Open) {
 		{"RepeatedJobIsOneTurn", testRepeatedJob},
 		{"SameIDInTwoQueues", testSameID},
 		{"RefusedJobIsNoTurn", testRefusedJob},
+		{"JobIntoAFullQueueRuns", testFullQueue},
 		{"FailedSendIsRepeated", testFailedSend},
 		{"AnotherInstanceSends", testAnotherInstance},
 		{"SendTwice", testSendTwice},
@@ -168,7 +172,7 @@ func (t *suite) ok(err error) {
 func (t *suite) instance() *command.App {
 	t.Helper()
 	app, err := command.NewApp(t.db.Store, command.Config{Token: "bridgetest", LeaseTTL: time.Minute,
-		SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 5, MaxQueued: 100, Tree: model.DefaultTreeLimits},
+		SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 5, MaxQueued: maxQueued, Tree: model.DefaultTreeLimits},
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})
 	t.ok(err)
@@ -226,7 +230,11 @@ func (t *suite) count(query string, args ...any) (n int) {
 
 func (t *suite) key(queue, id string) string { return model.JobKey(t.b.Info().Name, queue, id) }
 
-func (t *suite) turns() int { t.Helper(); return t.count(`SELECT count(*) FROM turns`) }
+// turns counts the turns and what is about to be one.
+func (t *suite) turns() int {
+	t.Helper()
+	return t.count(`SELECT (SELECT count(*) FROM turns) + (SELECT count(*) FROM inbox WHERE decided_at IS NULL)`)
+}
 
 // waiting counts the jobs in the outbox.
 func (t *suite) waiting() int { t.Helper(); return t.count(`SELECT count(*) FROM outbox`) }
@@ -436,13 +444,47 @@ func testSameID(t *suite) {
 	t.run(t.instance())
 	t.eventually("the jobs have left their queues", func() bool { return len(t.jobs("in"))+len(t.jobs("other")) == 0 })
 	for _, q := range Queues[:2] {
-		if t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) != 1 {
-			t.Errorf("the job from the queue %q is no turn", q)
-		}
+		t.eventually("the job from the queue "+q+" is a turn", func() bool {
+			return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) == 1
+		})
 	}
 	if n := t.turns(); n != 3 {
 		t.Errorf("%d turns; want the client's and one for each queue", n)
 	}
+}
+
+// The thread's queue fills up after a job was added in its transaction and before
+// that is committed. The job has left its queue, so its turn has to run.
+func testFullQueue(t *suite) {
+	if t.db.Pool() == nil {
+		t.Skip("nothing is stored while a transaction is open")
+	}
+	id := t.put("in", t.data("hello"))
+	var fill sync.Once
+	t.b.job = func(ctx context.Context, tx driver.Tx, j driver.Job, fn driver.OnJob) error {
+		if err := fn(ctx, tx, j); err != nil {
+			return err
+		}
+		if tx != nil {
+			fill.Do(func() {
+				for range maxQueued {
+					if _, err := t.db.Store.Submit(ctx, t.thread, store.Submission{MaxQueued: maxQueued}); err != nil {
+						t.Errorf("filling the queue: %v", err)
+						return
+					}
+				}
+			})
+		}
+		return nil
+	}
+	app := t.instance()
+	t.run(app)
+	status := func(s string) bool {
+		return t.count(`SELECT count(*) FROM turns WHERE key = $1 AND status = $2`, t.key("in", id), s) == 1
+	}
+	t.eventually("the job is a turn", func() bool { return status("queued") })
+	t.work(app)
+	t.eventually("the job's turn has run", func() bool { return status("done") })
 }
 
 // A job that can't become a turn is refused, and other queues go on.

@@ -303,6 +303,7 @@ type steer struct {
 	key       string
 	input     []model.Message
 	cancelled bool
+	id        string // of the turn that it becomes, if its submit has named one
 }
 
 // steers marks the turn's steer signals that nobody took as used, and
@@ -314,8 +315,8 @@ func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
 	const waiting = ` turn_id = $1 AND kind = 'steer' AND used_at IS NULL`
 	var out []steer
 	var s steer
-	if err := f.each(ctx, []any{&s.key, fromJSON{&s.input}, &s.cancelled}, func() { out = append(out, s) },
-		`SELECT key, payload, cancelled FROM signals WHERE`+waiting+` ORDER BY id`, turn); err != nil {
+	if err := f.each(ctx, []any{&s.key, fromJSON{&s.input}, &s.cancelled, &s.id}, func() { out = append(out, s) },
+		`SELECT key, payload, cancelled, coalesce(submit_id, '') FROM signals WHERE`+waiting+` ORDER BY id`, turn); err != nil {
 		return nil, err
 	}
 	_, err := f.exec(ctx, `UPDATE signals SET used_at = :now WHERE`+waiting, turn)
@@ -339,9 +340,16 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 		return err
 	}
 	for _, s := range left {
-		t, err := f.queueTurn(ctx, f.thread.ID, s.input, s.key)
+		t, err := f.queueTurn(ctx, f.thread.ID, s.id, s.input, s.key)
 		if err != nil {
 			return err
+		}
+		if s.key != "" {
+			// Repeats from the inbox lead to where the input is.
+			if _, err := f.exec(ctx, `UPDATE inbox SET turn_id = $1 WHERE thread_id = $2 AND key = $3 AND turn_id = $4 AND decided_at IS NOT NULL`,
+				t.ID, f.thread.ID, s.key, turn); err != nil {
+				return err
+			}
 		}
 		if s.cancelled {
 			if _, err := f.exec(ctx, `UPDATE turns SET cancel_requested = 1 WHERE id = $1`, t.ID); err != nil {

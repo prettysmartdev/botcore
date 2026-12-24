@@ -206,6 +206,7 @@ func jobsProcess() error {
 	if err != nil {
 		return err
 	}
+	slog.Info("botcore is serving", "listen", ln.Addr().String())
 	ended := make(chan error, 3)
 	go func() { ended <- botcore.Run(ctx) }()
 	go func() { ended <- http.Serve(ln, botcore.Handler()) }()

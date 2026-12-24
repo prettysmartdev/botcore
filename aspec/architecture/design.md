@@ -4,6 +4,8 @@ Pattern: stateless service in front of one database, with agent execution in ext
 
 ## Design Principles
 
+Where two of these pull apart, the priorities in `foundation.md` decide, in their strict order.
+
 ### Principle 1: The database is the source of truth
 Description:
 - Threads, turns, steps, signals, events, refs and bots live in the database. The bus, warm instances and connected readers can all be thrown away and rebuilt.
@@ -70,21 +72,24 @@ Description and Scope:
 |---|---|
 | `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease, whether the owner holds it idle |
 | `turns` | The queue: tenant, input, status, attempts, key against double submits |
+| `inbox` | Submits from apps' own transactions that are not in the queue yet, with the id that the turn will have |
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
-| `tenant_submits` | Postgres only: a row per tenant that its submits lock |
-| `feed` | One row: the store generation, the cluster it was raised in and the number of deletes |
+| `feed` | One row: the store generation, the cluster and the history of the database that it belongs to, and the number of deletes |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
-- **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+- **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction that may store events. A plain sequence number would skip rows that commit late. SQLite uses the row id.
   - A transaction can get its id before it gets the thread's lock. So an event takes the id of its transaction or the position of the event before it in its thread, whichever is higher. Without that, a feed would show a thread's events out of order.
-  - Postgres counts every open transaction in the cluster that has written or locked something, those of other databases too. While one stays open, no feed gets past it: stored events arrive late, and none are lost. botcore logs it. A transaction that only reads doesn't count.
+  - Only a fenced write stores events. Its transaction takes a shared advisory lock before it gets an id. A reader takes the next free id from a snapshot, then looks up who has the lock and their ids, and then reads the events below all of these in a new snapshot. The order matters: whoever had an id below the first one also had the lock by then, so it is either found or has ended. Such writes don't wait for each other.
+  - So transactions of other programs and other databases hold no feed up, and neither do botcore's own that store no events, such as submits. `pg_locks` shows the lock and the ids to every role, so no privilege is needed.
+  - The database refuses events from a transaction that doesn't have the lock or took it after its id. That catches a mistake in the code, and an instance of an older version that runs on after `botcore migrate`.
+  - One thing is left. A write that has locked one thread and waits for another holds the feeds up until it gets it. botcore's own transactions take milliseconds, and a submit in an app's own transaction locks no thread, so this needs something else that locks botcore's rows for long.
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
@@ -141,9 +146,11 @@ Description and Scope:
 - **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
 - **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
-  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. On Postgres, submits for one tenant change a row of the tenant's first and so wait for each other's commits. Each counts what the ones before it stored, and no two take the last place. One in an app's transaction with an older snapshot (repeatable read) fails as unavailable. Ending a turn takes no such lock.
-  - The turns that botcore stores by itself count, but are never refused: a spawned child, a child's result, and steer input that no step took. A spawn is part of a turn that was let in, and failing it would fail work that is half done. The tree limits bound it.
-  - A program that submits in its own transaction holds up other submits for the tenant until it commits. Those wait in line without a connection, and one of each tenant asks the database now and then. After 10 seconds they fail as unavailable.
+  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. Input in the inbox counts too, for both limits. However many submits over the API run at once, they never take the tenant past the limit, if all instances have the same one.
+  - Submits in apps' own transactions can, because a commit is final and no submit sees what others have not committed. The most there can be is the limit, plus the submits in other transactions that were not committed yet when the last one that was let in was checked. In a transaction with a snapshot (repeatable read), these are the ones that the snapshot doesn't have. The same goes for a thread's queue. On SQLite, which has one writer, both limits hold exactly. Past a limit, every submit is busy until enough turns have ended.
+  - On Postgres, submits over the API for one tenant run side by side as long as the tenant is far from its limit. Each shares a lock of the tenant's, takes one of 32 slots, or of a tenth of the limit if that is less, and gets in if the count is below the limit less the number of slots. So all that have a slot at once still fit. Past that count, a submit takes the tenant's lock alone and counts again, so the last places are given out one at a time. A limit below 10 has no slots. These are advisory locks that end with the transaction. Ending a turn takes none, and neither does a submit in an app's transaction or its move to the queue.
+  - The turns that botcore stores by itself count, but are never refused: a spawned child, a child's result, and steer input that no step took or that found no running turn any more. A spawn is part of a turn that was let in, and failing it would fail work that is half done. The tree limits bound it.
+  - On Postgres, submits that have to wait do so in line without a connection. An instance works on one submit per thread at a time, because each locks its thread. For the tenant's locks, one submit of each tenant asks the database now and then. A submit that finds its thread locked lets go of the tenant's locks, and only a few of those ask the database at once, for all threads together: a quarter of the connections, and at least one. So neither a thread that stays locked nor a tenant with many submits takes the connections that others need. After 10 seconds a submit fails as unavailable.
 
 ### Component 4:
 Name: Runtimes
@@ -206,7 +213,9 @@ Description and Scope:
 - Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. A number is never used twice, also after a restore, because it is at least the time in seconds at which it was raised.
   - Another Postgres cluster counts transactions from somewhere else. So the generation is stored with the cluster's system identifier, and in a cluster with another one botcore refuses to read feeds, and says why, until the generation is raised. That also shifts the positions that follow, so new events come after old ones. Turns run and events are stored meanwhile.
   - A cluster made by `pg_upgrade` has a new identifier too. Its transaction ids go on, but botcore can't tell it from a restored dump, so it asks for a raise as well.
-  - A standby that is promoted, and a cluster restored to a point in time, keep the identifier. botcore can't see that commits were lost there. It only notices a cursor that is ahead of the log, so the operator has to raise the generation.
+  - A database can also have lost commits and keep the identifier. So the generation is stored with the database's history as well: the timeline of the cluster's log, the time since when Postgres keeps its statistics, and the ids of the `events` table and of the database. A promoted standby and a restore to a point in time begin a timeline. Postgres begins its statistics anew when it starts without having been shut down, and so also from the copy of a running server's disk. A restored dump makes a new table, and `CREATE DATABASE ... TEMPLATE` a new database. The first read of a feed that finds another history raises the generation, once for all instances, before it gives out an event.
+  - A crash counts as well, because it is not free of loss: transaction ids that nothing durable was written with are given out again, and a cursor can be past them already. One raise too many costs a reload.
+  - What this doesn't see: the copy of a disk that was made while Postgres was shut down, and rows that were put back into the same tables. Before Postgres 15 the statistics aren't used, so there a crash and the copy of any disk aren't seen either. If the timeline can't be read, botcore logs that once. Then the operator raises the generation, and a cursor that is ahead of the log is noticed in any case.
   - If the role that migrates may not read the identifier (`pg_control_system()`), botcore only notices a move when the log is ahead of the cluster's transaction ids. It records that, so it doesn't pass by itself.
 
 ### Component 8:
@@ -246,11 +255,20 @@ type Bridge interface {
 }
 ```
 
-- **App to botcore:** a job becomes a turn, with the key `job/<bridge>/<queue>/<job ID>`. A repeated delivery changes nothing, and jobs of two queues that have the same ID are two turns. A slash in the first two parts is escaped. The bridge's name is a part of the key, so it must not change. The job's data is JSON: `{"thread_id": "...", "input": [{"role": "user", "text": "..."}], "mode": "queue"}`, where `mode` is optional and can be `steer`. Any other job is refused, and what becomes of it is up to the rules of its queue.
+- **App to botcore:** a job becomes a turn, with the key `job/<bridge>/<queue>/<job ID>`. A repeated delivery changes nothing, and jobs of two queues that have the same ID are two turns. A slash in the first two parts is escaped. The bridge's name is a part of the key, so it must not change. The job's data is JSON: `{"thread_id": "...", "input": [{"role": "user", "text": "..."}], "mode": "queue"}`, where `mode` is optional and can be `steer`. Any other job is refused, and what becomes of it is up to the rules of its queue. So is one whose thread or tenant is full when it comes. One that was accepted has its turn, however full they are by the time of the commit.
 - **botcore to app:** a step or a finished turn stores a job in the same commit as its events. Every job goes through the outbox, also where the bridge can join the transaction: otherwise an app's queue that is broken would fail the turn's own commit. A turn that botcore ends by itself, such as a cancelled one that no runner holds, sends no job.
 - **Delivery:** a job is sent right after the commit, or with the next sweep, and again with the same ID until the queue accepts it. The wait between attempts doubles up to a minute, without a limit on their number. Where the bridge shares the transaction, the job arrives exactly once. Elsewhere it can arrive twice, after a crash or a send that took over 15 seconds, and the ID tells. Jobs mostly arrive in order, but one that failed doesn't hold up the others. Queues never wait for each other: one whose sends hang holds up only itself.
 - A job for a queue that no bridge sends to waits in the outbox, and is logged.
-- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. Everything botcore writes waits for such a transaction, and a program that writes without a break must leave gaps as botcore does.
+- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. That only inserts a row into the inbox, with the id that the turn will have. There is a turn exactly if the app commits.
+  - After the commit, an instance moves the row to the queue in a transaction of botcore's own. Every instance looks for such rows, every 100 ms at the latest. It looks sooner after a submit in its own process, such as a bridge's job. The app's transaction sends no notification: on Postgres that would make all commits of the database wait for each other.
+  - On Postgres the app's transaction locks neither the thread nor the tenant, however long it is open. Runners go on writing, and cancels, answers and other submits go through, also one with the same key.
+  - A commit is final. The submit is busy if the thread or the tenant is full as far as its transaction can see, and the app can roll back. The move checks no limit. Only if the thread was deleted meanwhile is there no turn. Then the row itself says `not_found`, for seven days.
+  - A key that was used meanwhile, over the API or in another app's transaction, is no error. The input that is moved first has the turn, the other adds nothing, and its id leads to that turn.
+  - Steer is decided at the move. The input goes to the turn that is running then, or is a turn of its own if none can take it.
+  - `server/submit` reads what became of a submit by its id. Cancel knows the id from the commit on.
+  - Rows are moved once each, whatever the number of instances. Those of one transaction keep their order, and a transaction that was committed before another one submitted comes first. A submit or cancel over the API first moves what the thread has in the inbox. If there is more than it can move in 10 seconds, it is unavailable and can be tried again: the submit has stored nothing, so it never overtakes earlier input, and the cancel has cancelled what was in the queue by then. Transactions that overlap have no order.
+  - A thread that another transaction has locked is skipped after a moment, and holds up no other thread. An instance tries it again after 50 ms, then less and less often, down to once a second, and a few such threads at a time. Its rows keep their order. If that lasts for 2 seconds, the instance logs it, and again each time that this has doubled. A thread whose rows can't be moved for another reason is treated the same way, and logged each time.
+  - On Postgres the transaction is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. The inbox works the same there, but SQLite has one writer: everything botcore writes waits for such a transaction, so it must be short, and a program that writes without a break must leave gaps as botcore does.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 
@@ -268,6 +286,7 @@ Name: BFF helpers
 Purpose: serve front ends safely
 Description and Scope:
 - Turns the app's login into a grant, takes input, and sends events over server-sent events. The cursor is the SSE event id, so a browser that reconnects carries on where it stopped.
+- Ends a stream when the login it was opened with ends or changes: it asks the app again at a short interval, and the app can close a login's streams at once.
 - Encodes events in the native format, which keeps everything including thread trees, or as AG-UI for existing chat components.
 
 ## What each failure costs
