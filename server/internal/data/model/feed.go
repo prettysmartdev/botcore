@@ -193,3 +193,7 @@ type EarlyText struct {
 	Offset  int64 // in bytes
 	Text    string
 }
+
+// NoThread is the error for an id that no thread has. It has the words that the
+// stores use, so that an answer doesn't tell where it comes from.
+func NoThread(id string) error { return fmt.Errorf("%w: there is no thread %q", ErrNotFound, id) }

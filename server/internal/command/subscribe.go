@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"errors"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
@@ -42,17 +43,43 @@ func (c *Commands) Subscribe(ctx context.Context, id Identity, sel model.Selecto
 	if e := c.checkSelector(ctx, id, sel); e != nil {
 		return e
 	}
-	return c.fail(ctx, "subscribe", c.eng.Feed.Follow(ctx, sel, start, sink))
+	watched, stop := watchIdentity(ctx, id)
+	defer stop()
+	err := c.eng.Feed.Follow(watched, sel, start, sink)
+	var why *Error
+	if errors.As(context.Cause(watched), &why) {
+		return why
+	}
+	return c.fail(ctx, "subscribe", err)
+}
+
+// watchIdentity returns the context that a subscription lives in. It ends with
+// ctx, and when the caller may no longer read. Then its cause is an *Error,
+// which is what the subscriber is told.
+//
+// grants: a service token can't be revoked yet. Then this is id.Watch(ctx).
+func watchIdentity(ctx context.Context, _ Identity) (context.Context, context.CancelFunc) {
+	return context.WithCancel(ctx)
 }
 
 // checkSelector says whether the caller may read everything that a selector
-// covers, now and later. It is the only check of a subscription.
+// covers, now and later. It is the only check of what is asked for, and runs
+// before anything else looks at a thread.
 //
 // grants: a service token may read everything, so this allows every selector.
-// With grants, each of sel.Parts() must be covered by a grant with the verb to
-// read: for Under, that scope, and for Thread and Tree, the scope of the thread
-// it names (c.st.Threads). One that isn't allowed refuses the whole selector
-// with CodeDenied, or the subscriber would believe that a part is just quiet.
+// With grants, in this order:
+//
+//   - A caller without the verb read for anything gets CodeDenied, before any
+//     lookup. That is every runner token.
+//   - Each of sel.Parts() must be allowed: id.Allows(read, scope). For Under
+//     that is the scope it names, and one outside the grant is CodeDenied.
+//   - For Thread and Tree it is the scope of the thread it names, from
+//     c.st.Threads(ctx, sel.Threads()). One outside the grant is CodeNotFound,
+//     in the words of model.NoThread, as is an id that nobody has. A tree is at
+//     or below the scope of its root, so the root is enough.
+//
+// One part that isn't allowed refuses the whole selector, or the subscriber
+// would believe that it is just quiet there.
 func (c *Commands) checkSelector(context.Context, Identity, model.Selector) *Error {
 	return nil
 }

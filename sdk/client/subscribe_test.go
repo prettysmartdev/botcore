@@ -24,6 +24,7 @@ func TestTexts(t *testing.T) {
 		u    client.Update
 		want string // "" if nothing changes
 	}{
+		{early(1, 2, "l"), ""}, // the beginning is missing
 		{early(1, 0, "Hel"), "Hel"},
 		{early(1, 3, "lo"), "Hello"},
 		{early(1, 3, "lo"), ""},

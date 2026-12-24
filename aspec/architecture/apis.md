@@ -54,6 +54,8 @@ message Lease {
 
 - `Work` announces the runner's runtimes, their versions, capabilities and free slots. Its stream carries a thread's first turn after a claim, cancels, wakes for threads the runner holds, and thread deletions.
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
+- `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
+- `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece only goes to live readers. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
@@ -78,4 +80,28 @@ message Lease {
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
 - Bots have no scope yet: every caller with a service token can put and get them. They need a scope or an admin verb once grants exist.
 - A Go app that shares the store's database can also submit inside its own transaction.
+
+### Subscribe
+
+`SubscribeRequest` has a selector and a `cursor`, or `start`: now, which is the default, or the beginning. Each `SubscribeResponse` has a cursor and one of these:
+
+| Message | Cursor | Meaning |
+|---|---|---|
+| `event` | yes | A stored event. A reader passes types that it doesn't know through. |
+| `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. The same text follows in a `step.text` event. |
+| `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. |
+| `reload` | yes | The reader's cursor is from an older generation. It drops what it has and reads its threads again with "read a page". |
+
+- **Cursor.** An opaque string of digits, letters, `.` and `-`, such as `1798093606.1152767`. It is the reader's place in the log and works with any selector. The number up to the first `.` is the store generation, and nothing else in it is for readers.
+- **Resuming.** Saving the cursor of the last message that has one, and sending it with the next `Subscribe`, is enough. The reader may do that at another instance.
+- **Reload.** It comes instead of the first checkpoint, or later if the generation is raised meanwhile. The stream then goes on with what is stored from now on, so what a page shows and what the stream sends can overlap, and the event's number tells. A cursor that isn't one at all is an `invalid` error.
+- **Merging text.** The data of `step.text` is `{"attempt":1,"offset":0,"text":"…"}`, and of `step.retried` `{"attempt":2}`. For each step, a reader keeps the attempt and the text:
+  1. A lower attempt than its own is ignored. A higher one empties the text first.
+  2. Bytes that it has already are skipped, and the rest is added.
+  3. An early piece that starts after the end of the text is ignored. A stored one replaces the text: the reader joined in the middle and hasn't read what is before.
+- **Ending.** "Not found" if a thread that the selector names is or gets deleted, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment and subscribes again. The SDK does all of this.
+- Subscribers never get refs. No event that botcore writes has any.
+
+### BFF
+
 - The BFF part exposes input as HTTP requests and events as server-sent events on the app's own origin.

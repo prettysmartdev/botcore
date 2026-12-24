@@ -186,12 +186,18 @@ Description and Scope:
 | `Label("project", "p7")` | Threads with that label |
 | `AnyOf(...)` | A mix, as one stream |
 
-- Selectors are rules, not lists. A thread created later is included at once.
+- Selectors are rules, not lists. A thread created later is included at once. `Label` is not built yet.
+- A tree is named by its root. Another thread of the tree is refused, and the error names the root.
 - Order within a thread always holds. Across threads it is roughly by time.
-- Nothing stored is lost. After a restart an event can repeat, and its id makes it easy to drop.
+- Nothing stored is lost. After a restart from an older cursor an event can repeat. Its thread and number make it easy to drop.
 - A slow reader loses only its early text, and catches up from the log.
+- **Deleted threads.** Their events are gone from every feed, read or not. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
+- **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
 - **Text takes two paths.** Small batches go to live readers over the bus at once, and the text so far is committed at least once a second. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
-- Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events.
+  - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.
+  - Only the store decides what is stored: it refuses a gap, and leaves out what it has.
+- Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. A number is never used twice, also after a restore, because it is at least the time in seconds at which it was raised.
+  - Restoring a dump into another Postgres cluster starts transaction ids over. Raising the generation also shifts the positions that follow, so new events come after old ones. Until then botcore refuses to read feeds and says why.
 
 ### Component 8:
 Name: Message bus
@@ -205,7 +211,10 @@ Description and Scope:
 | NATS core | Low delay across instances. Subjects are `bc.ev.<root>.<thread>.<tiers>`. |
 | Postgres `NOTIFY` | Low delay with nothing extra to run, at modest load |
 
+- `BOTCORE_BUS` picks one. The default is `postgres` on Postgres and `memory` on SQLite.
+- A message says that something was stored, that a thread is ready, that a thread was deleted or that a runner's turn was cancelled, or carries early text. Any of them may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call.
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
+- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload stays under 7,900 bytes, and longer text is cut. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
 - Reconnecting readers are spread out in time, and catch-up reads are limited, so an outage doesn't flood the database.
 
 ### Component 9:

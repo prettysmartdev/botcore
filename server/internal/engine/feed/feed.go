@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -399,14 +398,10 @@ func (f *Feed) watchDeleted(ctx context.Context) {
 			}
 			f.mu.Lock()
 			for id := range gone {
-				f.readers.naming(id, func(r *reader) { r.leave(notFound(id)) })
+				f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
 			}
 			f.mu.Unlock()
 		}
 		pause(ctx, 10*readGap) // deletions come in crowds
 	}
-}
-
-func notFound(thread string) error {
-	return fmt.Errorf("%w: thread %s", model.ErrNotFound, thread)
 }

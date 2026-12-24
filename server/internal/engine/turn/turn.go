@@ -353,8 +353,9 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return Outcome{}, fmt.Errorf("%w: the question of step %q is not JSON", model.ErrInvalid, key)
 	}
 	var out Outcome
+	var th model.Thread
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		out = Outcome{}
+		out, th = Outcome{}, f.Thread()
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
@@ -396,7 +397,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return Outcome{}, err
 	}
 	if out.Run > 0 {
-		t.early.forget(textKey{l, turnID, key})
+		t.early.put(textKey{l, turnID, key}, source{thread: th, attempt: out.Run})
 	}
 	return out, nil
 }

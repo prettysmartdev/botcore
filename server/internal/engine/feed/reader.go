@@ -122,7 +122,7 @@ func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
 		}
 		root, ok := roots[id]
 		if !ok {
-			return notFound(id)
+			return model.NoThread(id)
 		}
 		if p.Tree != "" && root != p.Tree {
 			return &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
@@ -195,6 +195,9 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 			return nil, errReload
 		}
 		for _, e := range p.Events {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			at.At = e.At
 			if err := sink.Event(e.Event, *at); err != nil {
 				return nil, err
@@ -288,6 +291,9 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		to := f.to
 		f.mu.Unlock()
 		for _, it := range events {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			at.At = it.At
 			if err := sink.Event(it.Event, *at); err != nil {
 				return err

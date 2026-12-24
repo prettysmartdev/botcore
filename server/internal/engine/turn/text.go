@@ -56,7 +56,7 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 var errNoText = fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
 
 // Early checks a piece of text that isn't stored yet, and returns it with its
-// step's attempt and its thread. It reads the database about once a second for
+// step's attempt and its thread. It reads the database every few seconds for
 // each step. So a runner that has just lost its thread may get a piece through,
 // which carries the older attempt then.
 func (t *Turns) Early(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (model.EarlyText, model.Thread, error) {
@@ -72,7 +72,7 @@ func (t *Turns) Early(ctx context.Context, l model.Lease, turnID, key string, of
 }
 
 // earlyFor is how long a step may send early text without another check.
-const earlyFor = time.Second
+const earlyFor = 5 * time.Second
 
 type textKey struct {
 	lease     model.Lease
@@ -97,12 +97,6 @@ func (c *texts) get(k textKey) (source, bool) {
 	defer c.mu.Unlock()
 	s, ok := c.known[k]
 	return s, ok && time.Now().Before(s.until)
-}
-
-func (c *texts) forget(k textKey) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.known, k)
 }
 
 func (c *texts) put(k textKey, s source) {

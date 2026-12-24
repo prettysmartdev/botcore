@@ -182,8 +182,7 @@ func (t *Texts) AddEvent(e core.Event) (StepText, bool) {
 func (t *Texts) add(p EarlyText, stored bool) (StepText, bool) {
 	k := textKey{p.Thread, p.Turn, p.StepKey}
 	s := t.steps[k]
-	start := s == nil || p.Attempt > s.Attempt
-	if !start {
+	if s != nil && p.Attempt <= s.Attempt {
 		if p.Attempt < s.Attempt {
 			return StepText{}, false
 		}
@@ -198,6 +197,9 @@ func (t *Texts) add(p EarlyText, stored bool) (StepText, bool) {
 		case !stored:
 			return StepText{}, false // what comes before will be stored soon
 		}
+	}
+	if !stored && p.Offset > 0 {
+		return StepText{}, false // the same: its beginning is missing
 	}
 	had := s != nil && s.Text != ""
 	s = &StepText{Thread: p.Thread, Turn: p.Turn, StepKey: p.StepKey, Attempt: p.Attempt, Offset: p.Offset, Text: p.Text}

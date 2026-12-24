@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, and the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. Subscriptions, the bus, TypeScript and the bridges to pg-boss, DBOS and River are not there yet.
+> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, and the Go SDK with custom, Open Responses and ACP runtimes, bots, refs, pause and restore, and subscriptions that follow a thread, a tree or a tenant live. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version. TypeScript and the bridges to pg-boss, DBOS and River are not there yet.
 
 ## How it works
 

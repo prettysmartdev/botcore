@@ -170,6 +170,9 @@ type envOptions struct {
 	embedded bool
 	// jobs starts jobsProcess instead of botcore.
 	jobs bool
+	// poolConns is how many connections a botcore on Postgres may have open for
+	// calls. 0 is its default.
+	poolConns int
 }
 
 // newDatabase returns the URL of an empty database that is gone after the
@@ -238,6 +241,9 @@ func newEnv(t *testing.T, o envOptions) *env {
 	}
 	if o.attempts == 0 {
 		o.attempts = 5
+	}
+	if o.poolConns > 0 && !strings.HasPrefix(e.dsn, "sqlite:") {
+		o.env = append(o.env, fmt.Sprintf("BOTCORE_DATABASE_URL=%s&pool_max_conns=%d", e.dsn, o.poolConns))
 	}
 	for i := range o.instances {
 		addr := freeAddr(t)

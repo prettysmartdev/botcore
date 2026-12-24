@@ -84,7 +84,11 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 		thread = noThread
 	}
 	query = strings.ReplaceAll(query, ":limit", strconv.Itoa(max(limit, 0)))
-	rows, err := s.pool.Query(ctx, query, append([]any{after.N, thread, after.Seq}, args...)...)
+	pool, err := s.feeds()
+	if err != nil {
+		return store.Page{}, err
+	}
+	rows, err := pool.Query(ctx, query, append([]any{after.N, thread, after.Seq}, args...)...)
 	if err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}

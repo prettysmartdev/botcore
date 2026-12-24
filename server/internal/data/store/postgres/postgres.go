@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,12 +24,36 @@ import (
 type Store struct {
 	pool  *pgxpool.Pool
 	queue driver.Queue
+	// feeds is a small pool for reading feeds, opened when it is first needed.
+	// Live readers shouldn't wait behind everything that is being stored.
+	feeds func() (*pgxpool.Pool, error)
 }
 
 var _ store.Store = (*Store)(nil)
 
-// New returns a store on the pool. The caller closes the pool.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// New returns a store on the pool. The caller closes the store, and then the
+// pool.
+func New(pool *pgxpool.Pool) *Store {
+	s := &Store{pool: pool}
+	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
+		cfg := pool.Config()
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0
+		return pgxpool.NewWithConfig(context.Background(), cfg)
+	})
+	return s
+}
+
+// Close closes the connections that the store opened itself. The pool that New
+// was given is the caller's. Nothing may use the store any more.
+func (s *Store) Close() {
+	if p, err := s.feeds(); err == nil {
+		p.Close()
+	}
+}
+
+// feedConns is enough for the read that serves all live readers and those for
+// single ones, which the feed engine limits.
+const feedConns = 3
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }

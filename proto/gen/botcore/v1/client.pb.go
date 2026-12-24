@@ -1552,8 +1552,10 @@ func (*SubscribeResponse_Reload) isSubscribeResponse_Message() {}
 // the text it has. A piece, early or stored, of an older attempt is void. One of
 // a newer attempt, or a "step.retried" event with it, voids the text so far.
 // Within an attempt, the piece starts at offset: the reader skips the bytes
-// that it has, adds the rest, and ignores an early piece that starts after the
-// end of what it has. So nothing is missing or there twice.
+// that it has, and adds the rest. It ignores an early piece that starts after
+// the end of what it has, also if it has nothing. A stored one only does that
+// if the reader joined in the middle and didn't read what came before. Then its
+// text starts there. So nothing is missing or there twice.
 type EarlyText struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	ThreadId string                 `protobuf:"bytes,1,opt,name=thread_id,json=threadId,proto3" json:"thread_id,omitempty"`
