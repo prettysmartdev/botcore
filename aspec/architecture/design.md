@@ -124,6 +124,7 @@ type Queue interface {
 
 - The built-in driver claims from the store and takes a few threads per tenant, so a busy tenant can't starve the others.
 - Any other driver may lose or repeat a wake. A sweep over ready threads, which every instance runs whatever the driver, finds missed work, and a late wake finds nothing to do. So a lost wake costs up to a second by default (`BOTCORE_SWEEP_INTERVAL`).
+- A look for ready threads reads about as many as it lists, however many are ready. The index `threads_runnable` has the threads without an owner by runtime, tenant and time, and a look goes through it from tenant to tenant. On Postgres it draws the tenants from up to twice as many as one look takes, from a random place on. On SQLite each look goes on after the tenant where the last one ended. A tenant whose ready threads all wait for a runtime version that nobody here has costs more: its threads are gone through one by one.
 - The store provides one running turn per thread, turn order, completion and cancel. No driver has to.
 
 ### Component 3:

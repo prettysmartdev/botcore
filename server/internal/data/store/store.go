@@ -255,7 +255,9 @@ type Store interface {
 	// Runnable threads: the runtime is in runtimes for the thread's tenant,
 	// and the head turn has not started on another version of it (an empty
 	// version on either side matches any). Oldest ready first, at most
-	// perTenant for each tenant, with the tenants in random order. A thread
+	// perTenant for each tenant. Which tenants, if they don't all fit, and
+	// their order is up to the store, but every one gets its turn within a
+	// few looks. A look doesn't read all that is ready. A thread
 	// nobody here can run is not listed, so it can't crowd out its tenant's
 	// other threads.
 	//

@@ -23,5 +23,9 @@ func (s *Store) Lines() (threads, tenants, locked int) {
 	defer s.locked.mu.Unlock()
 	return count(&s.threads), count(&s.submits), len(s.locked.until)
 }
-// ReadyQuery is for a test that asks for its plan.
-const ReadyQuery = readyQuery
+
+// ReadyQuery and ReadyArgs are for tests that ask for its plan.
+var (
+	ReadyQuery = readyQuery
+	ReadyArgs  = readyArgs
+)

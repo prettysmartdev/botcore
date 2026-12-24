@@ -11,8 +11,9 @@
 //     waits looks again now and then, in the end every 100 ms, and gets it only
 //     if it is free just then. So a store that writes without a break leaves the
 //     lock free for a moment every now and then; see rest.
-//   - A read outside a transaction is one statement on another connection. It
-//     sees the last commit and never waits for a writer.
+//   - A read outside a transaction that writes is on another connection, in most
+//     cases as one statement. It sees the last commit and never waits for a
+//     writer.
 //
 // Times are integers, in microseconds since 1970.
 package sqlite
@@ -26,6 +27,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
@@ -55,6 +57,9 @@ type Store struct {
 	// submitWait is how long a submit or a cancel moves what the thread has in the
 	// inbox.
 	submitWait time.Duration
+
+	// lastTenant is where the last look for ready threads ended.
+	lastTenant atomic.Pointer[string]
 
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break

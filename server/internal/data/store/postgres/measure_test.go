@@ -42,7 +42,8 @@ func TestMeasureReady(t *testing.T) {
 			} {
 				db.Exec(t, sql)
 			}
-			rows, err := db.Pool().Query(ctx, `EXPLAIN (ANALYZE, BUFFERS) `+postgres.ReadyQuery, readyArgs()...)
+			rows, err := db.Pool().Query(ctx, `EXPLAIN (ANALYZE, BUFFERS) `+postgres.ReadyQuery,
+				postgres.ReadyArgs([]store.RuntimeVersion{{Name: "r"}}, nil, 64, 4)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,8 +70,4 @@ func TestMeasureReady(t *testing.T) {
 			t.Logf("one look takes %v on average", time.Since(start)/looks)
 		})
 	}
-}
-
-func readyArgs() []any {
-	return []any{[]string{"r"}, []string{""}, 64, 4, []string{}, []string{""}}
 }

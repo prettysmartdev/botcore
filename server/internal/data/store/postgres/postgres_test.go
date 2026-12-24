@@ -536,3 +536,46 @@ func TestCatchUpsFollowThePool(t *testing.T) {
 		pool.Close()
 	}
 }
+
+// However many threads are ready, a look for work reads about as many as it
+// lists.
+func TestReadyReadsWhatItLists(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const threads, tenants = 20_000, 10
+	db.Exec(t, fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, ready_at)
+		SELECT id, id, 't' || i %% %[2]d, 't' || i %% %[2]d || '/', 'r', '{}', clock_timestamp() - i * interval '1 second'
+		FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, %[1]d) i) s`, threads, tenants))
+	db.Exec(t, `ANALYZE threads`)
+	var plan []struct{ Plan planNode }
+	if err := db.Pool().QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+postgres.ReadyQuery,
+		postgres.ReadyArgs([]store.RuntimeVersion{{Name: "r"}}, nil, 64, 4)...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	// One probe and four threads for each tenant, and a step or two between them.
+	if n := plan[0].Plan.read("threads"); n < 4*tenants || n > 20*tenants {
+		t.Errorf("a look at %d tenants with %d threads read %v rows", tenants, threads, n)
+	}
+}
+
+type planNode struct {
+	Relation string  `json:"Relation Name"`
+	Rows     float64 `json:"Actual Rows"`
+	Filtered float64 `json:"Rows Removed by Filter"`
+	Loops    float64 `json:"Actual Loops"`
+	Plans    []planNode
+}
+
+// read counts the rows of a table that the plan looked at.
+func (p planNode) read(table string) (n float64) {
+	if p.Relation == table {
+		n = (p.Rows + p.Filtered) * p.Loops
+	}
+	for _, c := range p.Plans {
+		n += c.read(table)
+	}
+	return n
+}

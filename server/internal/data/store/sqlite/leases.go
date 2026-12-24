@@ -1,10 +1,13 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -19,53 +22,181 @@ import (
 const offered = `((runtime, '') IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1))
 	OR (runtime, tenant) IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1)))`
 
-// Ready implements store.Store. It is a plain read: a thread that somebody
-// is claiming may be listed, and then the claim finds nothing. One statement
-// sees one state, and the groups exclude each other, so no thread is listed
-// twice.
+// Ready implements store.Store. It only reads: a thread that somebody is
+// claiming may be listed, and then the claim finds nothing. It reads one state,
+// in which the groups exclude each other, so no thread is listed twice, unless
+// its lease runs out in the middle, and looking at it twice does no harm.
 func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
-	// What every runnable thread has. A tenant that has such threads, but
-	// none whose head turn can run here, adds no rows below.
-	const candidate = `ready_at <= :now AND owner IS NULL AND NOT settle AND ` + offered
-	const versions = `(SELECT value ->> 'Name', value ->> 'Tenant', value ->> 'Version' FROM json_each($1))`
+	limit = max(limit, 0)
+	tx, err := s.read.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	defer func() { _ = tx.Rollback() }() // it only reads
+	c := &conn{q: tx}
 	var out []driver.Wake
 	var w driver.Wake
-	err := s.reader().each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
+	if err := c.each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
 		WITH engine AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
 			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
-			ORDER BY ready_at LIMIT $2
-		), tenants AS MATERIALIZED ( -- so that each tenant gets one number
-			SELECT tenant, random() AS place
-			FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+`)
-		), ranked AS MATERIALIZED (
-			SELECT id, tenant, ready_at, row_number() OVER (PARTITION BY tenant ORDER BY ready_at, id) AS rank
-			FROM threads
-			WHERE `+candidate+` AND EXISTS (
-				SELECT 1 FROM (SELECT `+headVersion+` AS version) head
-				WHERE head.version = ''
-				   OR (runtime, '', '') IN `+versions+` OR (runtime, '', head.version) IN `+versions+`
-				   OR (runtime, tenant, '') IN `+versions+` OR (runtime, tenant, head.version) IN `+versions+`)
-		), runnable AS MATERIALIZED (
-			SELECT id, tenant, ready_at, place FROM ranked JOIN tenants USING (tenant)
-			WHERE rank <= $3
-			ORDER BY place, ready_at, id LIMIT $2
+			ORDER BY ready_at LIMIT $1
 		), held AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
-			WHERE owner IN (SELECT value FROM json_each($4)) AND (idle OR settle) AND ready_at <= :now
+			WHERE owner IN (SELECT value FROM json_each($2)) AND (idle OR settle) AND ready_at <= :now
 			  AND lease_until >= :now
-			ORDER BY ready_at LIMIT $2
+			ORDER BY ready_at LIMIT $1
 		)
 		SELECT id, tenant FROM (
-			SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
+			SELECT 0 AS grp, ready_at, id, tenant FROM engine
 			UNION ALL
-			SELECT 1, 0, ready_at, id, tenant FROM held
-			UNION ALL
-			SELECT 2, place, ready_at, id, tenant FROM runnable
+			SELECT 1, ready_at, id, tenant FROM held
 		)
-		ORDER BY grp, place, ready_at, id`, list(runtimes), max(limit, 0), max(perTenant, 0), list(runners))
+		ORDER BY grp, ready_at, id`, limit, list(runners)); err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	runnable, err := s.runnable(ctx, c, runtimes, limit, perTenant)
 	if err != nil {
 		return nil, dbErr(ctx, err)
+	}
+	return append(out, runnable...), nil
+}
+
+// unowned is true for a thread that is in the index threads_runnable.
+const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
+
+// runnable lists threads that can run here. The tenants stand in a ring in the
+// order of their names, and each look goes on after the tenant where the last
+// one ended. So it reads no more tenants than it needs, and every tenant gets
+// its turn.
+func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
+	if limit <= 0 || perTenant <= 0 {
+		return nil, nil
+	}
+	r, err := newRing(ctx, c, runtimes)
+	if err != nil {
+		return nil, err
+	}
+	var groups [][]driver.Wake // one for each tenant
+	n := 0
+	start := ""
+	if last := s.lastTenant.Load(); last != nil {
+		start = *last
+	}
+	for tenant, round := start, start == ""; n < limit; {
+		next, ok, err := r.next(ctx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		if !ok && !round {
+			tenant, round = "", true // from the first on
+			continue
+		}
+		if !ok || round && start != "" && next > start {
+			break
+		}
+		wakes, err := r.threads(ctx, next, perTenant)
+		if err != nil {
+			return nil, err
+		}
+		if len(wakes) > 0 {
+			groups, n = append(groups, wakes), n+len(wakes)
+			s.lastTenant.Store(&next)
+		}
+		tenant = next
+	}
+	// So that two processes that look together don't begin with the same.
+	rand.Shuffle(len(groups), func(i, j int) { groups[i], groups[j] = groups[j], groups[i] })
+	out := slices.Concat(groups...)
+	return out[:min(len(out), limit)], nil
+}
+
+// ring finds the tenants with unowned threads of the runtimes that are offered.
+type ring struct {
+	c *conn
+	// The versions that are offered, by runtime and tenant. The tenant is empty
+	// for an offer to all.
+	offers map[string]map[string][]string
+	all    []string // the runtimes that are offered to all tenants
+	own    []string // the tenants with threads for an offer to them alone, sorted
+}
+
+func newRing(ctx context.Context, c *conn, runtimes []store.RuntimeVersion) (*ring, error) {
+	r := &ring{c: c, offers: map[string]map[string][]string{}}
+	alone := []store.RuntimeVersion{}
+	for _, o := range runtimes {
+		if r.offers[o.Name] == nil {
+			r.offers[o.Name] = map[string][]string{}
+		}
+		if o.Tenant != "" {
+			alone = append(alone, o)
+		} else if r.offers[o.Name][""] == nil {
+			r.all = append(r.all, o.Name)
+		}
+		r.offers[o.Name][o.Tenant] = append(r.offers[o.Name][o.Tenant], o.Version)
+	}
+	if len(alone) == 0 {
+		return r, nil
+	}
+	var err error
+	r.own, err = c.texts(ctx, `SELECT DISTINCT o.value ->> 'Tenant' AS tenant FROM json_each($1) o
+		WHERE EXISTS (SELECT 1 FROM threads
+			WHERE runtime = o.value ->> 'Name' AND tenant = o.value ->> 'Tenant' AND `+unowned+`)
+		ORDER BY tenant`, alone)
+	return r, err
+}
+
+// next returns the first tenant after the given one. It takes one step in the
+// index for each runtime, however many threads the tenants have.
+func (r *ring) next(ctx context.Context, after string) (tenant string, ok bool, err error) {
+	if i, _ := slices.BinarySearch(r.own, after+"\x00"); i < len(r.own) {
+		tenant, ok = r.own[i], true
+	}
+	for _, name := range r.all {
+		var t string
+		err := r.c.get(ctx, []any{&t}, `SELECT tenant FROM threads
+			WHERE runtime = $1 AND `+unowned+` AND tenant > $2 ORDER BY tenant LIMIT 1`, name, after)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if !ok || t < tenant {
+			tenant, ok = t, true
+		}
+	}
+	return tenant, ok, nil
+}
+
+// threads lists the tenant's threads that can run here, the one that has been
+// ready longest first. A thread that waits for a version of its runtime that
+// nobody here has isn't one of them.
+func (r *ring) threads(ctx context.Context, tenant string, limit int) ([]driver.Wake, error) {
+	type thread struct {
+		id string
+		at int64
+	}
+	var found []thread
+	var t thread
+	for name, offers := range r.offers {
+		versions := slices.Concat(offers[""], offers[tenant])
+		if len(versions) == 0 {
+			continue
+		}
+		if err := r.c.each(ctx, []any{&t.id, &t.at}, func() { found = append(found, t) }, `
+			SELECT id, ready_at FROM threads
+			WHERE runtime = $1 AND tenant = $2 AND `+unowned+` AND ready_at <= :now
+			  AND ($3 OR (SELECT head.version = '' OR head.version IN (SELECT value FROM json_each($4))
+				FROM (SELECT `+headVersion+` AS version) head))
+			ORDER BY ready_at LIMIT $5`, name, tenant, slices.Contains(versions, ""), versions, limit); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(found, func(a, b thread) int { return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.id, b.id)) })
+	var out []driver.Wake
+	for _, t := range found[:min(len(found), limit)] {
+		out = append(out, driver.Wake{Thread: t.id, Tenant: tenant})
 	}
 	return out, nil
 }
