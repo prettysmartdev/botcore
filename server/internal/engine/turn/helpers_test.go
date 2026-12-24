@@ -217,7 +217,7 @@ func (r *rig) spawned(out turn.Outcome) string {
 func (r *rig) finish(thread string, status model.TurnStatus, result, errMsg string) {
 	r.Helper()
 	l, id := r.start(thread, "child-runner")
-	next, err := r.turns.End(r.ctx, l, id, status, json.RawMessage(result), errMsg)
+	next, err := r.turns.End(r.ctx, l, id, status, json.RawMessage(result), errMsg, nil)
 	r.ok(err)
 	if next != nil {
 		r.Fatalf("the child has another turn: %+v", next)
@@ -276,7 +276,7 @@ func (r *rig) held(l model.Lease) {
 // end ends a turn, after which the thread must have nothing else to run.
 func (r *rig) end(l model.Lease, turnID string, status model.TurnStatus) {
 	r.Helper()
-	next, err := r.turns.End(r.ctx, l, turnID, status, nil, "")
+	next, err := r.turns.End(r.ctx, l, turnID, status, nil, "", nil)
 	r.ok(err)
 	if next != nil {
 		r.Fatalf("the thread has another turn: %+v", next)

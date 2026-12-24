@@ -48,6 +48,38 @@ func TestCommitStoresEverythingOnce(t *testing.T) {
 	r.sameJSON(r.begin(l, id, "k", effect(model.EffectPure)).Done.Value, `"first"`)
 }
 
+// A turn that ends stores its jobs, whatever its status, and a repeat adds
+// none.
+func TestEndStoresJobsOnce(t *testing.T) {
+	for _, status := range []model.TurnStatus{model.TurnDone, model.TurnFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			r := newRig(t)
+			l, id := r.running(full)
+			jobs := []model.OutboxJob{{Queue: "mail", Kind: "send", Data: json.RawMessage(`{"to":"x"}`)}, {Queue: "log"}}
+			for range 2 {
+				_, err := r.turns.End(r.ctx, l, id, status, nil, "", jobs)
+				r.ok(err)
+			}
+			r.equal(r.count(`SELECT count(*) FROM outbox WHERE turn_id = $1`, id), 2)
+		})
+	}
+}
+
+func TestJobsAreChecked(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.begin(l, id, "k", effect(model.EffectPure))
+	for _, bad := range []model.OutboxJob{{}, {Kind: "k"}, {Queue: "q", Data: json.RawMessage(`{`)}} {
+		jobs := []model.OutboxJob{{Queue: "q"}, bad}
+		_, err := r.turns.Commit(r.ctx, l, id, "k", json.RawMessage(`1`), nil, nil, nil, jobs)
+		r.is(err, model.ErrInvalid)
+		_, err = r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", jobs)
+		r.is(err, model.ErrInvalid)
+	}
+	r.equal(r.turnState(id).Status, model.TurnRunning)
+	r.equal(r.count(`SELECT count(*) FROM outbox`), 0)
+}
+
 func TestCommitIsAllOrNothing(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
@@ -95,7 +127,7 @@ func TestLateWritesToAnEndedTurn(t *testing.T) {
 	r.begin(l, first, "open", effect(model.EffectPure))
 	r.begin(l, first, "finished", effect(model.EffectPure))
 	r.commit(l, first, "finished", `1`)
-	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "")
+	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	r.equal(next.Turn.ID, second)
 
@@ -290,7 +322,7 @@ func TestCancelBehindAParkedTurn(t *testing.T) {
 	r.answer(l.Thread, first, "q", `1`)
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, first)
-	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "")
+	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	r.equal(next.Turn.ID, third)
 }
@@ -316,7 +348,7 @@ func TestEndCancelsChildrenAndWakesParent(t *testing.T) {
 	r.finish(ended, model.TurnDone, `1`, "")
 	leaf, leafTurn := r.start(running, "leaf")
 
-	_, err := r.turns.End(r.ctx, ml, midTurn, model.TurnFailed, nil, "gave up")
+	_, err := r.turns.End(r.ctx, ml, midTurn, model.TurnFailed, nil, "gave up", nil)
 	r.ok(err)
 	r.free(root.Thread, true) // its child ended
 	r.equal(r.state(queued), threadState{Ready: true, Settle: true})
@@ -337,7 +369,7 @@ func TestEndLeavesOtherTurnsChildren(t *testing.T) {
 	l, first := r.running(full)
 	second := r.submit(l.Thread)
 	one := r.spawn(l, first, "a")
-	_, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "")
+	_, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	two := r.spawn(l, second, "a") // the same key in another turn is another child
 	if one == two {
@@ -345,7 +377,7 @@ func TestEndLeavesOtherTurnsChildren(t *testing.T) {
 	}
 	r.equal(r.state(one).Settle, true)
 	r.equal(r.state(two).Settle, false)
-	_, err = r.turns.End(r.ctx, l, first, model.TurnDone, nil, "") // a repeat for the first turn
+	_, err = r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil) // a repeat for the first turn
 	r.ok(err)
 	r.equal(r.state(two).Settle, false)
 }
@@ -356,7 +388,7 @@ func TestEndHandsOverTheNextTurn(t *testing.T) {
 	second, third := r.submit(l.Thread), r.submit(l.Thread)
 	r.cancel(second)
 	for range 2 { // the answer to the first call was lost
-		a, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "")
+		a, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "", nil)
 		r.ok(err)
 		if a == nil {
 			t.Fatal("End handed over nothing")
@@ -393,12 +425,12 @@ func TestEndRefusesBadInput(t *testing.T) {
 	l, id := r.running(full)
 	queued := r.submit(l.Thread)
 	for _, s := range []model.TurnStatus{"", model.TurnQueued, model.TurnRunning, model.TurnParked, "finished"} {
-		_, err := r.turns.End(r.ctx, l, id, s, nil, "")
+		_, err := r.turns.End(r.ctx, l, id, s, nil, "", nil)
 		r.is(err, model.ErrInvalid)
 	}
-	_, err := r.turns.End(r.ctx, l, id, model.TurnDone, json.RawMessage(`{`), "")
+	_, err := r.turns.End(r.ctx, l, id, model.TurnDone, json.RawMessage(`{`), "", nil)
 	r.is(err, model.ErrInvalid)
-	_, err = r.turns.End(r.ctx, l, queued, model.TurnDone, nil, "")
+	_, err = r.turns.End(r.ctx, l, queued, model.TurnDone, nil, "", nil)
 	r.is(err, model.ErrInvalid)
 	r.equal(r.turnState(id).Status, model.TurnRunning)
 	r.log(l.Thread, model.EventTurnStarted)

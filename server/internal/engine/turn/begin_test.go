@@ -152,7 +152,7 @@ func TestBeginNeedsARunningTurn(t *testing.T) {
 	second := r.submit(l.Thread)
 	_, err := r.turns.Begin(r.ctx, l, second, "k", effect(model.EffectPure)) // queued
 	r.is(err, model.ErrInvalid)
-	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "")
+	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	r.equal(next.Turn.ID, second)
 	_, err = r.turns.Begin(r.ctx, l, first, "k", effect(model.EffectPure)) // ended
@@ -196,7 +196,7 @@ func TestStaleLeaseStoresNothing(t *testing.T) {
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, false, "")
 		r.is(err, model.ErrLeaseLost)
-		_, err = r.turns.End(r.ctx, stale, id, model.TurnDone, nil, "")
+		_, err = r.turns.End(r.ctx, stale, id, model.TurnDone, nil, "", nil)
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, true, "")
 		r.is(err, model.ErrLeaseLost)

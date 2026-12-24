@@ -151,7 +151,7 @@ func (rn *runner) idle() {
 // end ends the thread's last turn, after which the runner holds it idle.
 func (rn *runner) end(a *turn.Assignment) {
 	rn.Helper()
-	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "")
+	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
 	rn.ok(err)
 	if next != nil {
 		rn.Fatalf("thread %s had another turn", a.Thread.ID)

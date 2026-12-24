@@ -209,7 +209,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("commit with "+name, e)
 			_, e = c.StreamText(ctx, id, l, "u", "k", 0, "x")
 			add("text with "+name, e)
-			_, e = c.EndTurn(ctx, id, l, "u", model.TurnDone, nil, "")
+			_, e = c.EndTurn(ctx, id, l, "u", TurnEnd{Status: model.TurnDone})
 			add("end with "+name, e)
 			_, e = c.SaveRefs(ctx, id, l, nil, true, "")
 			add("refs with "+name, e)

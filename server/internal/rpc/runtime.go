@@ -239,14 +239,20 @@ func (s *runtimeServer) CommitStep(ctx context.Context, req *connect.Request[bot
 	for _, e := range m.GetEvents() {
 		sc.Events = append(sc.Events, model.NewEvent{Type: e.GetType(), ID: e.GetId(), Data: e.GetData()})
 	}
-	for _, j := range m.GetOutbox() {
-		sc.Outbox = append(sc.Outbox, model.OutboxJob{Queue: j.GetQueue(), Kind: j.GetKind(), Data: j.GetData()})
-	}
+	sc.Outbox = jobsIn(m.GetOutbox())
 	last, cerr := s.cmds.CommitStep(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetKey(), sc)
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
 	return connect.NewResponse(&botcorev1.CommitStepResponse{LastSeq: last}), nil
+}
+
+func jobsIn(in []*botcorev1.OutboxJob) []model.OutboxJob {
+	var out []model.OutboxJob
+	for _, j := range in {
+		out = append(out, model.OutboxJob{Queue: j.GetQueue(), Kind: j.GetKind(), Data: j.GetData()})
+	}
+	return out
 }
 
 func (s *runtimeServer) StreamText(ctx context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
@@ -277,7 +283,8 @@ func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcor
 	case botcorev1.TurnStatus_TURN_STATUS_CANCELLED:
 		status = model.TurnCancelled
 	}
-	next, cerr := s.cmds.EndTurn(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), status, m.GetResult(), m.GetError())
+	next, cerr := s.cmds.EndTurn(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(),
+		command.TurnEnd{Status: status, Result: m.GetResult(), Error: m.GetError(), Outbox: jobsIn(m.GetOutbox())})
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

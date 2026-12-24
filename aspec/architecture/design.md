@@ -211,17 +211,21 @@ Description and Scope:
 
 ```go
 type Bridge interface {
-  // Receive opens a store transaction for each job and calls fn in it.
+  // Receive takes the jobs of a queue and calls fn for each, in a transaction
+  // where the queue shares the store's database, else with a nil tx.
   // If fn fails, the same job comes again with the same ID.
   Receive(ctx context.Context, queue string, fn OnJob) error
-  // Send queues a job for the app's workers, in the store's transaction
-  // where the driver can join it, or from the outbox after the commit.
+  // Send queues a job for the app's workers. It is called from the outbox,
+  // with the transaction that removes the entry where the driver can join it.
   Send(ctx context.Context, tx Tx, queue string, j Job) error
+  Info() BridgeInfo // name, whether Send shares the tx
 }
 ```
 
-- **App to botcore:** a job becomes a turn, with the job's ID as the turn's key. A repeated delivery changes nothing.
-- **botcore to app:** a step or a finished turn queues a job in the same commit as its events.
+- **App to botcore:** a job becomes a turn, with the job's ID as the turn's key. A repeated delivery changes nothing. The job's data is JSON: `{"thread_id": "...", "input": [{"role": "user", "text": "..."}], "mode": "queue"}`, where `mode` is optional and can be `steer`. Any other job is refused, and what becomes of it is up to the rules of its queue.
+- **botcore to app:** a step or a finished turn stores a job in the same commit as its events. Every job goes through the outbox, also where the bridge can join the transaction: otherwise an app's queue that is broken would fail the turn's own commit. A turn that botcore ends by itself, such as a cancelled one that no runner holds, sends no job.
+- **Delivery:** a job is sent right after the commit, or with the next sweep, and again with the same ID until the queue accepts it. The wait between attempts doubles up to a minute, without a limit on their number. Where the bridge shares the transaction, the job arrives exactly once. Elsewhere it can arrive twice, after a crash or a send that took over a minute, and the ID tells. Jobs mostly arrive in order, but one that failed doesn't hold up the others.
+- A job for a queue that no bridge sends to waits in the outbox, and is logged.
 - **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout`, and everything botcore writes waits for it.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
@@ -232,7 +236,7 @@ type Bridge interface {
 | Taking a job shares the transaction | Yes | No. The turn's key covers it. | Yes |
 | Sending a job shares the transaction | Yes | Yes | Yes |
 
-- Sharing a transaction needs the app's tables and the store in the same Postgres database. Otherwise the key and the outbox do the job.
+- Sharing a transaction needs the app's tables and the store in the same database. Otherwise the key and the outbox do the job.
 - A DBOS workflow in a bridge only stores the turn. botcore's journal is in charge of the turn.
 
 ### Component 10:

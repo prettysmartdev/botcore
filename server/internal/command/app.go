@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -32,13 +33,16 @@ type App struct {
 	Commands *Commands
 	Access   *Access
 	eng      *engine.Engine
+	bridges  *bridges
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
 type AppOptions struct {
 	// Queue replaces the built-in queue, which it is given.
-	Queue  func(builtin driver.Queue) driver.Queue
-	Logger *slog.Logger
+	Queue func(builtin driver.Queue) driver.Queue
+	// Bridges connect the job queues of apps.
+	Bridges []BridgeOptions
+	Logger  *slog.Logger
 }
 
 // NewApp checks the configuration and connects the parts on a store.
@@ -50,10 +54,13 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkBridges(o.Bridges); err != nil {
+		return nil, err
+	}
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
-		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Logger: o.Logger,
+		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges), Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -62,11 +69,19 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &App{Commands: cmds, Access: access, eng: eng}, nil
+	in := &bridges{cmds: cmds, all: o.Bridges, retry: cfg.SweepInterval, log: o.Logger}
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in}, nil
 }
 
 // Run works until ctx ends.
-func (a *App) Run(ctx context.Context) error { return a.eng.Run(ctx) }
+func (a *App) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	wg.Go(func() { a.bridges.run(ctx) })
+	return a.eng.Run(ctx)
+}
 
 // Frontend builds the HTTP handler that serve listens with. The entry
 // point passes it in, because a frontend sits above this layer.

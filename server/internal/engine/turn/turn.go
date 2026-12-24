@@ -187,16 +187,20 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 	return f.NotifyParent(ctx, turn.ID)
 }
 
-// End ends a running turn for its runner and hands over the thread's next
+// End ends a running turn for its runner, stores jobs for the outbox with
+// that, and hands over the thread's next
 // turn under the same lease. Without one, the runner goes on holding the
-// thread, idle. A repeat for a turn that already ended starts nothing: it
-// returns the next turn if the first call started one.
-func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string) (*Assignment, error) {
+// thread, idle. A repeat for a turn that already ended starts and stores
+// nothing: it returns the next turn if the first call started one.
+func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string, jobs []model.OutboxJob) (*Assignment, error) {
 	if !status.Ended() {
 		return nil, fmt.Errorf("%w: a turn ends as done, failed or cancelled, not %q", model.ErrInvalid, status)
 	}
 	if len(result) > 0 && !json.Valid(result) {
 		return nil, fmt.Errorf("%w: the turn's result is not JSON", model.ErrInvalid)
+	}
+	if err := checkJobs(jobs); err != nil {
+		return nil, err
 	}
 	var out *Assignment
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
@@ -211,6 +215,9 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 		}
 		if ends {
 			if err := t.end(ctx, f, cur, status, result, errMsg); err != nil {
+				return err
+			}
+			if err := f.Outbox(ctx, turnID, jobs); err != nil {
 				return err
 			}
 		}
@@ -590,6 +597,9 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 			return 0, fmt.Errorf("%w: the data of event %q is not JSON", model.ErrInvalid, e.Type)
 		}
 	}
+	if err := checkJobs(jobs); err != nil {
+		return 0, err
+	}
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		last = f.Thread().LastSeq
@@ -636,6 +646,18 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		return nil
 	})
 	return last, err
+}
+
+func checkJobs(jobs []model.OutboxJob) error {
+	for _, j := range jobs {
+		if j.Queue == "" {
+			return fmt.Errorf("%w: an outbox job names no queue", model.ErrInvalid)
+		}
+		if len(j.Data) > 0 && !json.Valid(j.Data) {
+			return fmt.Errorf("%w: the data of an outbox job for queue %q is not JSON", model.ErrInvalid, j.Queue)
+		}
+	}
+	return nil
 }
 
 // Text stores a piece of the text a step has produced.

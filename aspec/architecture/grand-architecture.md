@@ -58,7 +58,7 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 - **Refs.** The store commits refs with a step's events or after a pause, under the lease. The server checks a ref's size and who writes it, and nothing about its content.
 - **Trees.** A child is an ordinary thread. The tree rules (limits, scope inside the parent's, join, cancel, delete) live in one engine package. A transaction that touches several threads takes them from the store in one call, which locks the deepest first.
 - **Feeds.** A subscription is a selector and a cursor. The store reads the log in feed order; the engine merges early text by offset. A reader never receives an event straight from a runner or takes one from the bus as stored: a bus message is either early text or a reason to read the log.
-- **Bridges.** A bridge carries an app's jobs, so it is part of the I/O corner and not a queue driver. A job that arrives becomes the same submit command as any other input, under a grant the bridge was configured with. A job that leaves is written with the commit that causes it, in the app's queue where the driver can join the transaction, or else in `outbox`.
+- **Bridges.** A bridge carries an app's jobs, so it is part of the I/O corner and not a queue driver. A job that arrives becomes the same submit command as any other input, under a grant the bridge was configured with. A job that leaves is written to `outbox` with the commit that causes it, and moves to the app's queue after that, in one transaction where the driver can join it.
 - **Versions.** The server accepts the current and the previous protocol version. The difference between them is handled where messages are decoded and nowhere deeper. The runtime version is stored with the turn, and the claim honours it.
 
 ## Server layers
@@ -75,7 +75,7 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 `internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
 
 ### The driver contract (`server/driver`)
-The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob` and `Job`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.
+The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob`, `Job` and `BridgeInfo`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.
 
 ### Layer 0: data (`server/internal/data`)
 Values, storage and configuration. No network besides the database, no goroutines of its own, no policy.
@@ -101,7 +101,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit, and the merge of stored and early text. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll`, `nats` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
-- `outbox`: delivers what could not join a commit, and retries until it is accepted, with the same ID each time.
+- `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work.
 - `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.
 
 ### Layer 2: command (`server/internal/command`)

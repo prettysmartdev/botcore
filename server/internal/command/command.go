@@ -309,7 +309,11 @@ func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, t
 		return 0, e
 	}
 	last, err := c.eng.Turns.Commit(ctx, l, turnID, key, sc.Value, sc.Failure, sc.Events, sc.Refs, sc.Outbox)
-	return last, c.fail(ctx, "commit step", err)
+	if err != nil {
+		return 0, c.fail(ctx, "commit step", err)
+	}
+	c.eng.JobsStored(sc.Outbox)
+	return last, nil
 }
 
 // StreamText stores a piece of a step's text.
@@ -327,17 +331,29 @@ func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, t
 	return last, c.fail(ctx, "stream text", err)
 }
 
+// TurnEnd is how a turn ended and what commits with that.
+type TurnEnd struct {
+	Status model.TurnStatus
+	Result json.RawMessage
+	Error  string
+	Outbox []model.OutboxJob
+}
+
 // EndTurn ends a turn and returns the thread's next one. Without one, the
 // runner goes on holding the thread.
-func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string) (*turn.Assignment, *Error) {
+func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Assignment, *Error) {
 	if e := c.check(id); e != nil {
 		return nil, e
 	}
 	if e := checkLease(l); e != nil {
 		return nil, e
 	}
-	next, err := c.eng.Turns.End(ctx, l, turnID, status, result, errMsg)
-	return next, c.fail(ctx, "end turn", err)
+	next, err := c.eng.Turns.End(ctx, l, turnID, te.Status, te.Result, te.Error, te.Outbox)
+	if err != nil {
+		return nil, c.fail(ctx, "end turn", err)
+	}
+	c.eng.JobsStored(te.Outbox)
+	return next, nil
 }
 
 // NextTurn returns the next turn of a thread the runner holds between
