@@ -16,14 +16,11 @@ import (
 func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
 	var out store.Submitted
 	var refused error
-	err := s.inTx(ctx, func(t *txn) (err error) {
-		if _, err := t.placeWithin(ctx, thread, in.Within); err != nil {
-			return err
-		}
-		// What an app has submitted before this comes first.
-		if _, err := t.moveInbox(ctx, thread, -1); err != nil {
-			return err
-		}
+	// What an app has submitted before this comes first.
+	err := s.drained(ctx, func(t *txn) ([]string, error) {
+		_, err := t.placeWithin(ctx, thread, in.Within)
+		return []string{thread}, err
+	}, func(t *txn) (err error) {
 		out, err = t.submit(ctx, thread, "", in)
 		if errors.Is(err, model.ErrBusy) {
 			// It has changed nothing, and what was moved stays moved.
@@ -39,6 +36,47 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	}
 	return out, nil
 }
+
+// atOnce is how many rows of the inbox one transaction moves, because every
+// other writer waits for it.
+const atOnce = 100
+
+// drained runs fn in a transaction once everything that the threads have in the
+// inbox is in the queue. Rows beyond the first few are moved in transactions
+// before that. If those take too long, it is errTooMuch, and fn doesn't run: it
+// would overtake what is left, which the mover gets. threads can run several
+// times.
+func (s *Store) drained(ctx context.Context, threads func(*txn) ([]string, error), fn func(*txn) error) error {
+	for began := time.Now(); ; {
+		more := false
+		err := s.inTx(ctx, func(t *txn) error {
+			ids, err := threads(t)
+			if err != nil {
+				return err
+			}
+			left := atOnce
+			for _, id := range ids {
+				moved, err := t.moveInbox(ctx, id, left)
+				if err != nil {
+					return err
+				}
+				if left -= len(moved); left == 0 {
+					more = true
+					return nil
+				}
+			}
+			return fn(t)
+		})
+		if err != nil || !more {
+			return err
+		}
+		if time.Since(began) >= s.submitWait {
+			return errTooMuch
+		}
+	}
+}
+
+var errTooMuch = fmt.Errorf("%w: the thread has input from before that is not in its queue yet, and moving it takes too long", model.ErrUnavailable)
 
 // placeWithin locates the thread, if it is in the scope.
 func (t *txn) placeWithin(ctx context.Context, thread string, within model.Scope) (store.Place, error) {
@@ -329,8 +367,8 @@ func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) ([]stor
 	return out, nil
 }
 
-// moveInbox moves the thread's rows in their order, which here is that of the
-// commits. A negative limit is none.
+// moveInbox moves up to limit of the thread's rows in their order, which here is
+// that of the commits.
 func (t *txn) moveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error) {
 	rows, err := t.pending(ctx, `SELECT `+pendingCols+` FROM inbox WHERE thread_id = $1 AND `+waits+` ORDER BY seq LIMIT $2`,
 		ident(thread), limit)

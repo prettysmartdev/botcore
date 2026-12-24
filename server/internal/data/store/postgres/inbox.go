@@ -277,8 +277,9 @@ func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn,
 }
 
 // drain moves what waits for the thread now, so that what the caller does next
-// comes after it. It waits for others who are moving it. The caller is in the
-// thread's line.
+// comes after it. It waits for others who are moving it. If waiting ends before
+// all is moved, it gives up, and the rest is left to the mover. The caller can't
+// go on then, because it would overtake that. The caller is in the thread's line.
 func (s *Store) drain(ctx, waiting context.Context, thread string) error {
 	var last *int64
 	if err := s.pool.QueryRow(ctx, `SELECT max(seq) FROM inbox WHERE thread_id = $1 AND `+waits, thread).Scan(&last); err != nil || last == nil {
@@ -296,18 +297,28 @@ func (s *Store) drain(ctx, waiting context.Context, thread string) error {
 		_, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
 			return s.submitting(ctx, waiting, thread, "", 0, fn)
 		})
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, errTaken) {
+		if err != nil && !errors.Is(err, errTaken) {
 			return err
+		}
+		var soon <-chan time.Time
+		if err != nil {
+			soon = time.After(5 * time.Millisecond)
+		} else if waiting.Err() == nil {
+			continue
 		}
 		select {
 		case <-waiting.Done():
-			return tooLong(ctx)
-		case <-time.After(5 * time.Millisecond):
+			return tooMuch(ctx)
+		case <-soon:
 		}
 	}
+}
+
+func tooMuch(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: the thread has input from before that is not in its queue yet, and moving it takes too long", model.ErrUnavailable)
 }
 
 // drainFor is drain for the threads of what is to be cancelled.

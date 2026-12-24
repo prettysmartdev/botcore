@@ -160,7 +160,9 @@ type Store interface {
 	// longer than a moment. Then it is ErrLocked, together with what it has moved
 	// before, and the rest is still in its order.
 	//
-	// Submit and Cancel first move what was committed before them.
+	// Submit and Cancel first move what was committed before them. If that takes
+	// too long, they are model.ErrUnavailable, and can be tried again. Submit has
+	// stored nothing then, and Cancel has cancelled what is in the queue.
 	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)
 	// PurgeInbox forgets the refused turns of deleted threads that are older
 	// than age.

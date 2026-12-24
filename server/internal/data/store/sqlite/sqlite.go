@@ -52,6 +52,9 @@ type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
 	queue driver.Queue
+	// submitWait is how long a submit or a cancel moves what the thread has in the
+	// inbox.
+	submitWait time.Duration
 
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break
@@ -96,7 +99,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read}
+	s := &Store{write: write, read: read, submitWait: 10 * time.Second}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {

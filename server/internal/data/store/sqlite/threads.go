@@ -106,11 +106,8 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	if set != 1 {
 		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
 	}
-	var running []store.RunningTurn
-	err := s.inTx(ctx, func(t *txn) error {
-		var threads []string
-		var err error
-		turn := ""
+	var threads []string
+	list := func(t *txn) (_ []string, err error) {
 		switch {
 		case target.Tree != "":
 			threads, err = t.subtree(ctx, target.Tree)
@@ -122,16 +119,11 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 				err = notFound("turn", target.Turn)
 			}
 		}
-		if err != nil {
-			return err
-		}
-		// What an app has submitted before this is cancelled too, so it has to be
-		// in the queue.
-		for _, id := range threads {
-			if _, err := t.moveInbox(ctx, id, -1); err != nil {
-				return err
-			}
-		}
+		return threads, err
+	}
+	var running []store.RunningTurn
+	cancel := func(t *txn) (err error) {
+		turn := ""
 		if target.Turn != "" {
 			// The turn that has the input: itself, or if it was a repeat or went to
 			// a running turn as steer, that one.
@@ -145,11 +137,24 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 			return err
 		}
 		return t.orphan(ctx, slices.DeleteFunc(threads, func(id string) bool { return id == target.Tree }))
-	})
-	if err != nil {
-		return nil, err
 	}
-	return running, nil
+	// What an app has submitted before this is cancelled too, so it has to be in
+	// the queue. If there is too much of it, the rest is cancelled all the same.
+	late := s.drained(ctx, list, cancel)
+	if late != nil && !errors.Is(late, errTooMuch) {
+		return nil, late
+	}
+	if late != nil {
+		if err := s.inTx(ctx, func(t *txn) error {
+			if _, err := list(t); err != nil {
+				return err
+			}
+			return cancel(t)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return running, late
 }
 
 // threadOfTurn is the thread of the turn $1. The turn can be one that is still

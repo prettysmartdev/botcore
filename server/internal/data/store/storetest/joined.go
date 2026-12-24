@@ -206,6 +206,52 @@ func testInboxComesFirst(t *suite) {
 	cancelled(store.CancelTarget{Tree: thread}, id)
 }
 
+// A submit or a cancel moves what is in the inbox only for so long. If there is
+// more, it says that it can be tried again, and nothing gets out of order.
+func testInboxBacklog(t *suite) {
+	const rows = 250
+	wait := t.s.(interface{ SetSubmitWait(time.Duration) }).SetSubmitWait
+	thread := t.thread("acme")
+	var ids []string
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+		for range rows {
+			s, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{})
+			if err != nil {
+				return err
+			}
+			ids = append(ids, s.Turn.ID)
+		}
+		return nil
+	}))
+	count := func(query string) (n int) {
+		t.Helper()
+		t.db.Row(t, []any{&n}, query, thread)
+		return n
+	}
+	left := func() int { return count(`SELECT count(*) FROM inbox WHERE thread_id = $1`) }
+
+	wait(time.Nanosecond)
+	_, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "last"})
+	t.is(err, model.ErrUnavailable)
+	first := t.turns(thread)
+	if first == 0 || left() == 0 || first+left() != rows {
+		t.Fatalf("%d rows were moved and %d are left; want some of %d each, and no other turn", first, left(), rows)
+	}
+	// A cancel gets what is in the queue, and says that it isn't all.
+	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+	t.is(err, model.ErrUnavailable)
+	if n := t.turns(thread); n <= first || left() == 0 || count(`SELECT count(*) FROM turns WHERE thread_id = $1 AND cancel_requested`) != n {
+		t.Fatalf("%d turns after %d, and %d rows are left; want more turns, all cancelled, and some rows", n, first, left())
+	}
+
+	wait(time.Minute)
+	t.equal(t.send(thread, store.Submission{Key: "last"}).Turn.N, int64(rows+1))
+	t.equal(left(), 0)
+	for i, id := range ids {
+		t.equal(t.find(id).Turn.N, int64(i+1))
+	}
+}
+
 // An app has submitted to a thread that a runner works on, and doesn't commit.
 // Nothing waits for it.
 func testSubmitInHoldsNothing(t *suite) {
