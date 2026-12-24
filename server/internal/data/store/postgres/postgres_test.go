@@ -76,6 +76,26 @@ func TestMigrateFromVersion1(t *testing.T) {
 	}
 }
 
+// until waits for something that happens by itself.
+func until(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(30 * time.Second); !done(); <-tick.C {
+		if time.Now().After(end) {
+			t.Fatalf("waited 30s until %s", what)
+		}
+	}
+}
+
+// waiters returns how many of the pool's connections wait for a lock now. The
+// pool has the name for its connections to itself.
+func waiters(t *testing.T, db *dbtest.DB, name string) (n int) {
+	t.Helper()
+	db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, name)
+	return n
+}
+
 // A row that another transaction has locked is skipped, not waited for.
 func TestLockedRowsAreSkipped(t *testing.T) {
 	ctx := t.Context()
@@ -95,7 +115,10 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	if err != nil || old == nil {
 		t.Fatal(old, err)
 	}
-	time.Sleep(10 * time.Millisecond)
+	until(t, "the lease lapses", func() (lapsed bool) {
+		db.Row(t, []any{&lapsed}, `SELECT lease_until < clock_timestamp() FROM threads WHERE id = $1`, th.ID)
+		return lapsed
+	})
 	look := func() (listed int, lease *model.Lease) {
 		t.Helper()
 		wakes, err := s.Ready(ctx, nil, nil, 10, 10)
@@ -254,6 +277,8 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	ok(db.Migrate(ctx))
 	cfg := db.Pool().Config()
 	cfg.MaxConns = 4
+	name := fmt.Sprintf("botcore test %x", rand.Uint64())
+	cfg.ConnConfig.RuntimeParams["application_name"] = name
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	ok(err)
 	t.Cleanup(pool.Close)
@@ -303,7 +328,10 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(200 * time.Millisecond) // they all wait
+	until(t, "all submits wait, and one of them in the database", func() bool {
+		_, tenants, _ := s.Lines()
+		return tenants == 8 && waiters(t, db, name) > 0
+	})
 	quick := func(what string, fn func(context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -331,7 +359,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(200 * time.Millisecond)
+	until(t, "cancels have every place for a transaction", func() bool { return waiters(t, db, name) == 3 })
 	quick("a heartbeat", renew)
 	quick("a token's lookup", find)
 	release()
@@ -365,6 +393,8 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 			ok(db.Migrate(ctx))
 			cfg := db.Pool().Config()
 			cfg.MaxConns = 5
+			name := fmt.Sprintf("botcore test %x", rand.Uint64())
+			cfg.ConnConfig.RuntimeParams["application_name"] = name
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			ok(err)
 			t.Cleanup(pool.Close)
@@ -401,7 +431,11 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 						})
 					}
 				}
-				time.Sleep(2 * time.Second) // they have all found their thread locked
+				until(t, "every submit is in line, and every thread was found locked", func() bool {
+					submits, _, found := s.Lines()
+					return submits == tc.threads*tc.each && found == tc.threads
+				})
+				until(t, "one waits in the database", func() bool { return waiters(t, db, name) > 0 })
 				const writes = 15
 				var worst, all time.Duration
 				for range writes {

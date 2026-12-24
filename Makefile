@@ -14,7 +14,7 @@ BASE ?= origin/main
 # plugin versions, so changing one here also changes the generated files.
 BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
-GOVULNCHECK_VERSION := v1.11.0
+GOVULNCHECK_VERSION        := v1.11.0
 PROTOC_GEN_CONNECT_VERSION := v1.21.1
 
 # Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
