@@ -11,7 +11,7 @@ import (
 // and none has the value of a ref: not of the thread's own refs, nor of its
 // bot's or its child's. Only an administrator is told the refs of a bot. The one
 // type that is missing here is turn.requeued, because for that a runner has to
-// stop at the very moment that it is given a turn.
+// stop at the very moment that it has accepted a turn.
 func TestConformanceRefsStayHidden(t *testing.T) {
 	t.Parallel()
 	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_ASK_HOLD_LIMIT=1s"}})

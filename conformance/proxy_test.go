@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,6 +48,8 @@ type network struct {
 	asked bool
 	// loseAnswers drops botcore's first answer to each call.
 	loseAnswers bool
+	// away says whether botcore can't be reached for a call, by its method.
+	away func(method string) bool
 	// version replaces the protocol version the runner sends.
 	version string
 	// refusals are what the runner's first calls of Work get, in this order,
@@ -59,7 +62,8 @@ type isolation int
 
 const (
 	connected isolation = iota
-	// cutOff: heartbeats, the work stream and requests for the next turn fail.
+	// cutOff: heartbeats, the work stream, and requests for the next turn or to
+	// accept one fail.
 	cutOff
 	// deceived: the same, but heartbeats are answered as if they had arrived.
 	deceived
@@ -189,7 +193,7 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		_ = connect.NewErrorWriter().Write(w, req, refusal)
 		return
 	}
-	if method == "Work" || method == "Heartbeat" || method == "NextTurn" {
+	if method == "Work" || method == "Heartbeat" || method == "NextTurn" || method == "AcceptTurn" {
 		if isolation == deceived && method == "Heartbeat" {
 			beat.write(w)
 			return
@@ -197,6 +201,11 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		if isolation != connected {
 			panic(http.ErrAbortHandler)
 		}
+	}
+
+	if r.net.away != nil && r.net.away(method) {
+		_ = connect.NewErrorWriter().Write(w, req, connect.NewError(connect.CodeUnavailable, errors.New("botcore is away")))
+		return
 	}
 
 	point, name := r.name(method, header, body)
@@ -339,6 +348,7 @@ func (r *runner) deletions(th *thread) (noticed, confirmed []string) {
 
 // requests has the calls at which there are points: those of one thread.
 var requests = map[string]func() proto.Message{
+	"AcceptTurn": func() proto.Message { return new(botcorev1.AcceptTurnRequest) },
 	"BeginStep":  func() proto.Message { return new(botcorev1.BeginStepRequest) },
 	"StreamText": func() proto.Message { return new(botcorev1.StreamTextRequest) },
 	"CommitStep": func() proto.Message { return new(botcorev1.CommitStepRequest) },

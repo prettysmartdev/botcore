@@ -86,6 +86,7 @@ func orderPoints(t *testing.T, d *deployment, s sdk) []string {
 		return !strings.HasSuffix(p, "#1)") && !strings.HasSuffix(p, "#2)")
 	})
 	for _, p := range []string{ // a trace without these would test nothing
+		"before AcceptTurn root (turn 1, #1)", "after AcceptTurn root (turn 1, #1)", "after AcceptTurn child (turn 1, #1)",
 		"before StreamText root plan (turn 1, #1)", "after CommitStep root plan (turn 1, #1)", "after BeginStep root steer (turn 1, #1)",
 		"after BeginStep root approve (turn 1, #2)", "after BeginStep root pay (turn 1, #1)", "before CommitStep root pay (turn 1, #1)",
 		"after BeginStep root left (turn 1, #2)", "after BeginStep root join (turn 1, #1)", "before CommitStep child work-right (turn 1, #1)",

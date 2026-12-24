@@ -302,6 +302,7 @@ func TestFailureOpenResponsesKilledAtEveryStep(t *testing.T) {
 		"before BeginStep steer/1 (turn 1", "after BeginStep steer/1 (turn 1", "before BeginStep model/1 (turn 1",
 		"after CommitStep model/1 (turn 1", "before StreamText model/1 (turn 1", "before EndTurn (turn 1", "after EndTurn (turn 1",
 		"after CommitStep tool/0/0/pay-1", "after CommitStep tool/0/1/read-1", "before CommitStep tool/0/2/add-1", "before NextTurn", "after NextTurn", "after EndTurn (turn 2",
+		"before AcceptTurn (#1)", "after AcceptTurn (#1)", "before AcceptTurn (#2)", "after AcceptTurn (#3)",
 	} {
 		pick(t, points, p)
 	}

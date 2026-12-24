@@ -26,8 +26,10 @@ import (
 //	before CommitStep model/0 (turn 1, #2)
 //
 // for the second time this process stores that step in the first turn it runs. A
-// turn that parks runs twice. The first ask for a next turn is "NextTurn"
-// without more: a wake-up that comes late can make the runner ask once in vain.
+// turn that parks runs twice. Accepting a turn is "AcceptTurn (#2)", for the
+// second one that this process accepts. The first ask for a next turn is
+// "NextTurn" without more: a wake-up that comes late can make the runner ask once
+// in vain.
 type points struct {
 	log    *slog.Logger
 	killAt string
@@ -72,7 +74,7 @@ func (p *points) at(when, method string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	name := when + " " + method
-	if method != "NextTurn" {
+	if method != "NextTurn" && method != "AcceptTurn" {
 		if p.key != "" {
 			name += " " + p.key
 		}
@@ -80,6 +82,8 @@ func (p *points) at(when, method string) {
 	}
 	p.seen[name]++
 	switch n := p.seen[name]; {
+	case method == "AcceptTurn":
+		name = fmt.Sprintf("%s (#%d)", name, n)
 	case method != "NextTurn":
 		name = fmt.Sprintf("%s, #%d)", name, n)
 	case n > 1:
@@ -105,7 +109,7 @@ type transport struct {
 func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	method := path.Base(req.URL.Path)
 	switch method {
-	case "BeginStep", "StreamText", "CommitStep", "EndTurn", "NextTurn":
+	case "AcceptTurn", "BeginStep", "StreamText", "CommitStep", "EndTurn", "NextTurn":
 	default:
 		return t.next.RoundTrip(req)
 	}
