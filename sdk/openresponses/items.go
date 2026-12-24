@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 // The events of this package. The package comment describes their data.
@@ -160,7 +161,7 @@ type conversation struct {
 // Events of that turn itself, which earlier attempts wrote, are left for later:
 // the turn gets the same from its journal. No other turn of the thread writes
 // items once it has started, so reading can stop there.
-func (c *conversation) read(ctx context.Context, t turn) error {
+func (c *conversation) read(ctx context.Context, t runtime.Turn) error {
 	for e, err := range t.History(ctx, c.seq) {
 		if err != nil {
 			return fmt.Errorf("openresponses: reading the thread's log: %w", err)

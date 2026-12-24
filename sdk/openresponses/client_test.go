@@ -15,6 +15,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 	ort "github.com/prettysmartdev/botcore/sdk/openresponses/openresponsestest"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
 
 func TestEventReader(t *testing.T) {
@@ -55,9 +56,7 @@ func TestRequestBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := newWorld().attempt(t.Context(), &session{r: r}, "T", "a <b>", nil); err != nil {
-		t.Fatal(err)
-	}
+	run(t, start(t, r), "a <b>", runtimetest.Done)
 	if path != "/v1/responses?api-version=3" {
 		t.Errorf("path = %s", path)
 	}
@@ -67,7 +66,7 @@ func TestRequestBody(t *testing.T) {
 	want := `{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"a <b>","type":"input_text"}],"role":"user","type":"message"}],` +
 		`"instructions":"be kind","model":"m","reasoning":{"effort":"low"},"store":false,"stream":true,` +
 		`"tools":[{"description":"does f","name":"f","parameters":{"additionalProperties":false,"properties":{},"type":"object"},"strict":false,"type":"function"},{"type":"web_search"}]}`
-	if got := string(stored(srv.Requests()[0].Body)); got != string(stored(json.RawMessage(want))) {
+	if got := normal(srv.Requests()[0].Body); got != normal(json.RawMessage(want)) {
 		t.Errorf("body = %s\nwant   %s", got, want)
 	}
 }
@@ -130,12 +129,11 @@ func TestFailedModelCalls(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, r := serve(t, ort.Rounds(c.reply), nil)
-			w := newWorld()
-			err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil)
-			if err == nil || err.Error() != c.want {
-				t.Errorf("err = %v, want %s", err, c.want)
+			th := start(t, r)
+			if _, end := run(t, th, "go", runtimetest.Failed); end.Error != c.want {
+				t.Errorf("error = %s, want %s", end.Error, c.want)
 			}
-			if got := w.own(); got != nil {
+			if got := own(th); got != nil {
 				t.Errorf("stored %q", got)
 			}
 			if n := len(srv.Requests()); n != 1 {
@@ -146,7 +144,7 @@ func TestFailedModelCalls(t *testing.T) {
 }
 
 // raw runs one turn against an endpoint that answers with a fixed body.
-func raw(t *testing.T, contentType, body string) (*world, error) {
+func raw(t *testing.T, contentType, body string) (*runtimetest.Thread, runtimetest.End) {
 	t.Helper()
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", contentType)
@@ -157,8 +155,8 @@ func raw(t *testing.T, contentType, body string) (*world, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := newWorld()
-	return w, w.attempt(t.Context(), &session{r: r}, "T", "go", nil)
+	th := start(t, r)
+	return th, th.Wait(th.Submit("go"))
 }
 
 func TestLiberalReading(t *testing.T) {
@@ -169,14 +167,11 @@ func TestLiberalReading(t *testing.T) {
 		"type in event":  {"text/event-stream", "event: response.completed\ndata: {\"response\":{\"output\":[" + message + "]}}\n\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			w, err := raw(t, c.typ, c.body)
-			if err != nil {
-				t.Fatal(err)
+			th, end := raw(t, c.typ, c.body)
+			if string(end.Result) != `"hi"` {
+				t.Errorf("the turn %s: %s, %s", end.Status, end.Result, end.Error)
 			}
-			if w.results["T"] != "hi" {
-				t.Errorf("result = %v", w.results["T"])
-			}
-			if got := w.ofType(eventItems); len(got) != 1 || !strings.Contains(got[0], `"phase":"final"`) {
+			if got := ofType(th, eventItems); len(got) != 1 || !strings.Contains(got[0], `"phase":"final"`) {
 				t.Errorf("items = %s: an unknown field was lost", got)
 			}
 		})
@@ -188,8 +183,8 @@ func TestLiberalReading(t *testing.T) {
 		"no response":    "data: {\"type\":\"response.completed\"}\n\n",
 		"failed, silent": "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"completed\"}}\n\n",
 	} {
-		if _, err := raw(t, "text/event-stream", body); err == nil {
-			t.Errorf("%s: no error", name)
+		if _, end := raw(t, "text/event-stream", body); end.Status != runtimetest.Failed {
+			t.Errorf("%s: the turn %s", name, end.Status)
 		}
 	}
 }
@@ -202,24 +197,22 @@ func TestExtensionsAndRefusal(t *testing.T) {
 			json.RawMessage(`{"type":"message","id":"m","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}`),
 		},
 	}), nil)
-	w := newWorld()
-	if err := w.attempt(t.Context(), &session{r: r}, "T", "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := w.ofType("x.acme:trace"); !slices.Equal(got, []string{`{"n":1,"type":"acme:trace"}`}) {
+	th := start(t, r)
+	_, end := run(t, th, "go", runtimetest.Done)
+	if got := ofType(th, "x.acme:trace"); !slices.Equal(got, []string{`{"n":1,"type":"acme:trace"}`}) {
 		t.Errorf("stream event = %s", got)
 	}
-	if got := w.ofType("x.web_search_call"); !slices.Equal(got, []string{`{"id":"ws","status":"completed","type":"web_search_call"}`}) {
+	if got := ofType(th, "x.web_search_call"); !slices.Equal(got, []string{`{"id":"ws","status":"completed","type":"web_search_call"}`}) {
 		t.Errorf("item = %s", got)
 	}
-	if got := w.ofType("x.response.in_progress"); got != nil {
+	if got := ofType(th, "x.response.in_progress"); got != nil {
 		t.Errorf("a known event was passed on: %s", got)
 	}
-	if got := w.ofType(eventMessage); !slices.Equal(got, []string{`{"refusal":"no","role":"assistant","text":""}`}) {
+	if got := ofType(th, eventMessage); !slices.Equal(got, []string{`{"refusal":"no","role":"assistant","text":""}`}) {
 		t.Errorf("message = %s", got)
 	}
-	if w.results["T"] != "no" {
-		t.Errorf("result = %v", w.results["T"])
+	if string(end.Result) != `"no"` {
+		t.Errorf("result = %s", end.Result)
 	}
 }
 

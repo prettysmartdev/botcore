@@ -1,21 +1,39 @@
 package openresponses
 
 import (
+	"context"
 	"encoding/json"
+	"iter"
 	"strings"
 	"testing"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
+
+// logged is a turn that only has a log to read.
+type logged struct {
+	runtime.Turn
+	events []core.Event
+}
+
+func (logged) ID() core.TurnID { return "now" }
+
+func (l logged) History(_ context.Context, after int64) iter.Seq2[core.Event, error] {
+	return func(yield func(core.Event, error) bool) {
+		for i, e := range l.events[after:] {
+			e.Seq = after + int64(i) + 1
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}
+}
 
 func historyOf(t *testing.T, events []core.Event) (*conversation, error) {
 	t.Helper()
-	w := newWorld()
-	for _, e := range events {
-		w.append(e.Turn, "", e.Type, "", e.Data)
-	}
 	c := &conversation{}
-	return c, c.read(t.Context(), &fakeTurn{w: w, id: "now"})
+	return c, c.read(t.Context(), logged{events: events})
 }
 
 func event(turn core.TurnID, typ, data string) core.Event {
@@ -45,7 +63,7 @@ func TestRebuild(t *testing.T) {
 	}
 	var got []string
 	for _, raw := range c.items {
-		got = append(got, string(stored(raw)))
+		got = append(got, normal(raw))
 	}
 	user := func(s string) string {
 		return `{"content":[{"text":"` + s + `","type":"input_text"}],"role":"user","type":"message"}`
