@@ -77,6 +77,7 @@ type Engine struct {
 	owner string // this instance, as the owner of threads it settles itself
 
 	deletions chan struct{} // says to look for deletions now
+	cancels   chan struct{} // the same for turns that were cancelled elsewhere
 	waits     *waiting
 }
 
@@ -102,7 +103,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), waits: newWaiting(),
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(),
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
@@ -138,6 +139,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { e.deliver(ctx) })
+	wg.Go(func() { e.watchCancels(ctx) })
 	wg.Go(func() { e.out.Run(ctx) })
 	wg.Go(func() { e.in.Run(ctx) })
 	wg.Go(func() { e.bus.Run(ctx) })
@@ -174,12 +176,7 @@ func (e *Engine) Delete(ctx context.Context, thread string, tree bool) error {
 	return nil
 }
 
-func (e *Engine) nudgeDeletions() {
-	select {
-	case e.deletions <- struct{}{}:
-	default:
-	}
-}
+func (e *Engine) nudgeDeletions() { poke(e.deletions) }
 
 // deliver sends deletions to runners when nudged and at every sweep
 // interval.
@@ -401,18 +398,4 @@ func within[T any](ctx context.Context, call func(context.Context) (T, error)) (
 	ctx, cancel := store.Within(ctx)
 	defer cancel()
 	return call(ctx)
-}
-
-// Cancel marks turns as cancelled and tells the runners that run them. For
-// one that is connected elsewhere, the bus tells the other instances. If that
-// gets lost, it hears of it with its next heartbeat.
-func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
-	// With an error, there can be turns that were cancelled all the same.
-	running, err := e.st.Cancel(ctx, target)
-	for _, r := range running {
-		if !e.tellCancelled(ctx, r) {
-			e.bus.Publish(bus.Message{Cancel: &bus.Cancel{Runner: r.Owner, Thread: r.Thread, Turn: r.Turn}})
-		}
-	}
-	return err
 }

@@ -1,9 +1,11 @@
 package turn_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,43 +193,136 @@ func TestEarlyText(t *testing.T) {
 	r.is(err, model.ErrInvalid)
 	r.begin(l, id, "k", effect(model.EffectPure))
 	before := len(r.events(l.Thread))
+	// Another instance, which hears of nothing that this one does.
+	other, err := turn.New(r.db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	r.ok(err)
+	instances := []*turn.Turns{r.turns, other}
+	early := func(offset int64, attempt int) {
+		t.Helper()
+		for _, turns := range instances {
+			text, of, err := turns.Early(r.ctx, l, id, "k", offset, "x")
+			r.ok(err)
+			r.equal(text, model.EarlyText{Thread: l.Thread, Turn: id, Step: "k", Attempt: attempt, Offset: offset, Text: "x"})
+			r.equal(of.Scope.Path(), "acme/")
+			r.equal(of.Root, l.Thread)
+		}
+	}
 	for i := range int64(3) {
-		text, th, err := r.turns.Early(r.ctx, l, id, "k", i, "x")
-		r.ok(err)
-		r.equal(text, model.EarlyText{Thread: l.Thread, Turn: id, Step: "k", Attempt: 1, Offset: i, Text: "x"})
-		r.equal(th.Scope.Path(), "acme/")
+		early(i, 1)
 	}
 	r.equal(len(r.events(l.Thread)), before)
-	stale := l
-	stale.Epoch--
-	_, _, err = r.turns.Early(r.ctx, stale, id, "k", 0, "x")
-	r.is(err, model.ErrLeaseLost)
 
-	// A run after a failed one has the new attempt at once.
+	// Every piece after a new run has its attempt, also one that follows the last
+	// piece of the run before.
 	again := effect(model.EffectPure)
 	again.Rerun = true
 	r.begin(l, id, "k", again)
-	text, _, err := r.turns.Early(r.ctx, l, id, "k", 0, "x")
-	r.ok(err)
-	r.equal(text.Attempt, 2)
+	early(3, 2)
+	early(20, 2) // the ones between went to another instance
 
-	// So it has through another instance, which has seen the run before.
-	other, err := turn.New(r.db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
-	r.ok(err)
-	early := func(offset int64, text string, want int) {
-		t.Helper()
-		got, _, err := other.Early(r.ctx, l, id, "k", offset, text)
-		r.ok(err)
-		r.equal(got.Attempt, want)
+	// The very next piece after the thread was taken over is refused, although it
+	// follows one that was let through a moment ago.
+	taken := r.lose(l.Thread, "r2")
+	for _, turns := range instances {
+		_, _, err = turns.Early(r.ctx, l, id, "k", 21, "x")
+		r.is(err, model.ErrLeaseLost)
 	}
-	early(0, "abc", 2)
-	early(3, "d", 2)
-	r.begin(l, id, "k", again)
-	early(0, "ab", 3)
-	// Its first pieces can go elsewhere, and then it takes a moment.
-	r.begin(l, id, "k", again)
-	time.Sleep(1100 * time.Millisecond)
-	early(20, "x", 4)
+	r.run(taken, full, id)
+	r.begin(taken, id, "k", effect(model.EffectPure))
+	_, _, err = r.turns.Early(r.ctx, l, id, "k", 22, "x")
+	r.is(err, model.ErrLeaseLost)
+	l = taken
+	early(0, 3)
+	r.commit(l, id, "k", "1")
+	_, _, err = r.turns.Early(r.ctx, l, id, "k", 1, "x")
+	r.is(err, model.ErrInvalid)
+}
+
+// gated is a store whose TextSteps waits, or fails.
+type gated struct {
+	store.Store
+	asked chan int      // how many keys
+	pass  chan struct{} // for each query
+	mu    sync.Mutex
+	err   error
+}
+
+func (g *gated) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.TextState, error) {
+	g.asked <- len(keys)
+	<-g.pass
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil {
+		return nil, g.err
+	}
+	return g.Store.TextSteps(ctx, keys)
+}
+
+// While a query runs, all pieces that come wait for one more, which begins after
+// they came.
+func TestEarlyTextInBatches(t *testing.T) {
+	r := newRig(t)
+	g := &gated{Store: r.st, asked: make(chan int, 100), pass: make(chan struct{}, 100)}
+	turns, err := turn.New(g, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	r.ok(err)
+	l, id := r.running(full)
+	r.begin(l, id, "k", effect(model.EffectPure))
+	stale := l
+	stale.Epoch--
+	const many = 50
+	answers := make(chan error, 2*many)
+	piece := func(ctx context.Context, l model.Lease) {
+		_, _, err := turns.Early(ctx, l, id, "k", 0, "x")
+		answers <- err
+	}
+	go piece(r.ctx, l)
+	r.equal(<-g.asked, 1)
+	for i := range many {
+		if i%2 == 0 {
+			go piece(r.ctx, l)
+		} else {
+			go piece(r.ctx, stale)
+		}
+	}
+	gone, cancel := context.WithCancel(r.ctx)
+	cancel()
+	piece(gone, l) // it waits no longer than its caller
+	r.is(<-answers, context.Canceled)
+	for deadline := time.Now().Add(30 * time.Second); turns.EarlyWaiting() < many+1; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d pieces wait", turns.EarlyWaiting())
+		}
+	}
+	g.pass <- struct{}{}
+	r.ok(<-answers)
+	r.equal(<-g.asked, many+1)
+	g.pass <- struct{}{}
+	good, lost := 0, 0
+	for range many {
+		if err := <-answers; err == nil {
+			good++
+		} else {
+			r.is(err, model.ErrLeaseLost)
+			lost++
+		}
+	}
+	r.equal([]int{good, lost}, []int{many / 2, many / 2})
+	r.equal(len(g.asked), 0)
+
+	// If the store can't say, the piece doesn't pass, and the next one is asked
+	// about again.
+	g.mu.Lock()
+	g.err = model.ErrUnavailable
+	g.mu.Unlock()
+	g.pass <- struct{}{}
+	piece(r.ctx, l)
+	r.is(<-answers, model.ErrUnavailable)
+	g.mu.Lock()
+	g.err = nil
+	g.mu.Unlock()
+	g.pass <- struct{}{}
+	piece(r.ctx, l)
+	r.ok(<-answers)
 }
 
 func TestSaveRefs(t *testing.T) {

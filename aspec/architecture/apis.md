@@ -75,7 +75,7 @@ message Lease {
 - `AcceptTurn` is planned, with the messages that offer a turn: only accepting a turn will start it and count the attempt. The schema has them, no botcore sends an offer yet, and the call answers "unimplemented".
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
-- `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece only goes to live readers. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
+- `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers of the instance that gets the call, after a check that the runner still holds the thread, and is `lease_lost` otherwise. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `BeginStep` with a spawn is `denied` if the runner's token doesn't allow the child's runtime. Nothing is stored, and the turn goes on. [`security.md`](security.md) has the rule.
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
@@ -112,7 +112,7 @@ message Lease {
 | Message | Cursor | Meaning |
 |---|---|---|
 | `event` | yes | A stored event. A reader passes types that it doesn't know through. |
-| `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. The same text follows in a `step.text` event. |
+| `early_text` | no | `thread_id`, `turn_id`, `step_key`, `attempt`, `offset` and `text`. Text that isn't stored yet, only at the instance that the runner sent it to. The same text follows in a `step.text` event. |
 | `checkpoint` | yes | Nothing new. It is the first message, comes when the reader has caught up (`live`), and every 10 seconds of quiet. `live` is false while botcore can't read the log, or while an open transaction of botcore's own holds back something that is stored. Another one with `live` follows when that is over. |
 | `reload` | yes | The reader's cursor is from an older generation. It drops what it has and reads its threads again with "read a page". |
 

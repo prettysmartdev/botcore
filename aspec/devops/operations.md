@@ -34,7 +34,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
-| `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing |
+| `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing. Without a bus (`BOTCORE_BUS=poll`) this is how late a stored event can be. |
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
 | `BOTCORE_TENANT_CATCH_UPS` | Half of `BOTCORE_CATCH_UPS`, rounded up | How many of these reads may be for one tenant, also when no other tenant has any |
 | `BOTCORE_DB_IDLE_TIMEOUT` | 10s | How long a transaction of botcore's own may sit idle before Postgres ends it, at least 1s |
@@ -198,6 +198,8 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
 | `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
 | `the database is lost`, `the database is back` | One line each per outage. Everything else that fails only because of the outage is counted in the second one. |
+| `bus: this instance can't hear others`, `bus: can't tell other instances` | The connection for notifications broke. It is opened again by itself, and until then instances find things by polling. |
+| `bus: messages that are not botcore's were ignored` | Something else sends on botcore's notification channel. `messages` counts them, and there is one line a minute. |
 | `the tokens of open streams can't be checked`, `are checked again` | Between the two, a revoked token still has the streams it opened |
 
 Monitoring (planned, #16; today botcore has its log, and the query above):

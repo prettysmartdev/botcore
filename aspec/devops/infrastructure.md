@@ -10,7 +10,7 @@ Automation: the user's own
 |---|---|
 | Single binary | A Go program with botcore embedded, and SQLite |
 | One host | `botcore`, SQLite or Postgres, and runners |
-| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The Postgres `NOTIFY` bus carries wake-ups and early text across instances. |
+| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The Postgres `NOTIFY` bus carries wake-ups across instances. A reader sees a reply's text sooner if it is connected to the instance that the runner sends it to, and about a second later at the others. |
 
 Best practices:
 - botcore instances are stateless and interchangeable. No sticky sessions are needed.

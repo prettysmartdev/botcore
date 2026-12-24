@@ -31,7 +31,12 @@ func call[Req, Res any](t *testing.T, fn func(context.Context, *connect.Request[
 // work dials in and hands on what the stream brings, without pings.
 func (s *server) work(t *testing.T, runner string, caps *botcorev1.Capabilities) <-chan *botcorev1.WorkResponse {
 	t.Helper()
-	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: runner, MaxTurns: 4,
+	return s.workWith(t, runner, 4, caps)
+}
+
+func (s *server) workWith(t *testing.T, runner string, slots int32, caps *botcorev1.Capabilities) <-chan *botcorev1.WorkResponse {
+	t.Helper()
+	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: runner, MaxTurns: slots,
 		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1", Capabilities: caps}}})
 	req.Header().Set("Authorization", "Bearer "+token)
 	stream, err := s.runtime.Work(t.Context(), req)

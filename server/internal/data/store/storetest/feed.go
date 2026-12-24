@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -397,42 +399,120 @@ func stressFeed(t *suite) {
 	wg.Wait()
 }
 
-func testThreadsAndTextStep(t *suite) {
-	l, turn := t.running("acme", "w1")
-	other := t.under("other", "x")
-	got, err := t.s.Threads(t.ctx, []string{l.Thread, other, "nobody", "00000000-0000-4000-8000-000000000000"})
+func testThreads(t *suite) {
+	one, other := t.thread("acme"), t.under("other", "x")
+	got, err := t.s.Threads(t.ctx, []string{one, other, "nobody", "00000000-0000-4000-8000-000000000000"})
 	t.ok(err)
 	slices.SortFunc(got, func(a, b model.Thread) int { return len(a.Scope) - len(b.Scope) })
-	if len(got) != 2 || got[0].ID != l.Thread || got[1].ID != other || got[1].Scope.Path() != "other/x/" || got[1].RootID != other {
+	if len(got) != 2 || got[0].ID != one || got[1].ID != other || got[1].Scope.Path() != "other/x/" || got[1].RootID != other {
 		t.Fatalf("threads %+v", got)
 	}
+}
 
-	step := model.Step{TurnID: turn, Key: "k", Kind: model.KindStep, Effect: model.EffectPure, State: model.StepBegun, Attempts: 2, Epoch: l.Epoch, TextEnd: 7}
-	_, _, err = t.s.TextStep(t.ctx, l, turn, "k")
-	t.is(err, model.ErrInvalid)
-	t.fenced(l, func(f store.Fenced) {
-		t.ok(f.PutStep(t.ctx, step))
-		got, err := f.Step(t.ctx, turn, "k")
-		t.ok(err)
-		t.equal(*got, step)
-	})
-	th, attempt, err := t.s.TextStep(t.ctx, l, turn, "k")
-	t.ok(err)
-	if th.ID != l.Thread || th.RootID != l.Thread || th.Scope.Path() != "acme/" || attempt != 2 {
-		t.Fatalf("thread %+v, attempt %d", th, attempt)
+// One query answers for steps of many runners. What one of them asks for, valid or
+// not, changes nothing for the others.
+func testTextSteps(t *suite) {
+	l, turn := t.running("acme", "w1")
+	other, otherTurn := t.running("other", "w2")
+	child := t.spawn(other, otherTurn, "child").ID
+	below, belowTurn := t.claim(child, "w2", long), t.submit(child)
+	t.start(below, belowTurn)
+	put := func(l model.Lease, turn, key string, state model.StepState, attempts int, epoch int64) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: key, Kind: model.KindStep, Effect: model.EffectPure, State: state, Attempts: attempts, Epoch: epoch}))
+		})
 	}
-	_, _, err = t.s.TextStep(t.ctx, l, "nobody", "k")
-	t.is(err, model.ErrInvalid)
-	stale := l
-	stale.Epoch++
-	_, _, err = t.s.TextStep(t.ctx, stale, turn, "k")
-	t.is(err, model.ErrLeaseLost)
-	t.fenced(l, func(f store.Fenced) {
-		step.State = model.StepDone
-		t.ok(f.PutStep(t.ctx, step))
-	})
-	_, _, err = t.s.TextStep(t.ctx, l, turn, "k")
-	t.is(err, model.ErrInvalid)
+	put(l, turn, "k", model.StepBegun, 2, l.Epoch)
+	put(l, turn, "done", model.StepDone, 1, l.Epoch)
+	put(l, turn, "of an owner before", model.StepBegun, 1, l.Epoch-1)
+	put(below, belowTurn, "k", model.StepBegun, 1, below.Epoch)
+	stale, stranger, nowhere, odd, bad := l, l, l, l, l
+	stale.Epoch--
+	stranger.Owner = "w2"
+	nowhere.Thread = "00000000-0000-4000-8000-000000000000"
+	odd.Thread = "nobody"
+	bad.Owner = "w\x001"
+	held := store.TextState{Held: true, Scope: model.Scope{"acme"}, Root: l.Thread}
+	good := held
+	good.Attempt = 2
+	var keys []store.TextKey
+	var want []store.TextState
+	for _, c := range []struct {
+		l         model.Lease
+		turn, key string
+		want      store.TextState
+	}{
+		{l, turn, "k", good},
+		{stale, turn, "k", store.TextState{}},
+		{stranger, turn, "k", store.TextState{}},
+		{nowhere, turn, "k", store.TextState{}},
+		{odd, turn, "k", store.TextState{}},
+		{bad, turn, "k", store.TextState{}},
+		{l, turn, "done", held},
+		{l, turn, "of an owner before", held},
+		{l, turn, "nothing", held},
+		{l, turn, "\xff\x00", held},
+		{l, "nobody", "k", held},
+		{l, belowTurn, "k", held}, // the turn of another thread
+		{below, belowTurn, "k", store.TextState{Held: true, Attempt: 1, Scope: model.Scope{"other"}, Root: other.Thread}},
+		{l, turn, "k", good}, // twice in one call
+	} {
+		keys, want = append(keys, store.TextKey{Lease: c.l, Turn: c.turn, Step: c.key}), append(want, c.want)
+	}
+	got, err := t.s.TextSteps(t.ctx, keys)
+	t.ok(err)
+	t.equal(len(got), len(want))
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("key %d, %+v: %+v; want %+v", i, keys[i], got[i], want[i])
+		}
+	}
+	got, err = t.s.TextSteps(t.ctx, nil)
+	t.ok(err)
+	t.equal(len(got), 0)
+
+	// The loss of the thread counts from its commit.
+	t.release(l, true)
+	got, err = t.s.TextSteps(t.ctx, keys[:1])
+	t.ok(err)
+	t.equal(got[0], store.TextState{})
+}
+
+func testCancelledOf(t *suite) {
+	list := func(owners ...string) []store.RunningTurn {
+		t.Helper()
+		got, err := t.s.CancelledOf(t.ctx, owners)
+		t.ok(err)
+		slices.SortFunc(got, func(a, b store.RunningTurn) int { return strings.Compare(a.Owner, b.Owner) })
+		return got
+	}
+	cancel := func(thread string) {
+		t.Helper()
+		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+		t.ok(err)
+	}
+	a, turnA := t.running("acme", "w1")
+	b, turnB := t.running("other", "w2")
+	t.running("acme", "w1") // nobody cancels this one
+	t.equal(len(list("w1", "w2")), 0)
+	cancel(a.Thread)
+	cancel(b.Thread)
+	ofA := store.RunningTurn{Thread: a.Thread, Turn: turnA, Owner: "w1"}
+	t.equal(list("w1", "w2", "w3"), []store.RunningTurn{ofA, {Thread: b.Thread, Turn: turnB, Owner: "w2"}})
+	t.equal(list("w1"), []store.RunningTurn{ofA})
+	t.equal(len(list("w3")), 0)
+	t.equal(len(list()), 0)
+
+	// A turn that waits behind another one, or that a claim before this one
+	// started, is nothing to tell the owner of.
+	queued := t.submit(a.Thread)
+	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: queued})
+	t.ok(err)
+	t.equal(list("w1"), []store.RunningTurn{ofA})
+	t.release(a, true)
+	t.claim(a.Thread, "w1", long)
+	t.equal(len(list("w1")), 0)
 }
 
 // The events of a deleted thread are gone from the feed, and it goes on.
@@ -474,11 +554,10 @@ func testNotifier(t *suite) {
 	s, err := n.Sender(t.ctx)
 	t.ok(err)
 	defer s.Close()
-	most := string(slices.Repeat([]byte("x"), n.MaxPayload()))
-	t.ok(s.Send(t.ctx, []string{"a", most}))
-	for _, want := range []string{"a", most} {
+	for _, want := range []string{"a", "KW3V6Q2M7XA4:swdcf"} {
+		t.ok(s.Send(t.ctx, want))
 		if p := <-got; p != want {
-			t.Fatalf("got a message of %d bytes; want %d", len(p), len(want))
+			t.Fatalf("got the message %q; want %q", p, want)
 		}
 	}
 	cancel()

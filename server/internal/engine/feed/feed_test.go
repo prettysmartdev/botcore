@@ -135,7 +135,7 @@ func (r *rig) addStep(thread, step string, events ...model.NewEvent) {
 		_, err := f.Append(r.Context(), "", step, events...)
 		return err
 	}))
-	r.feed.Heard(bus.Message{Stored: true})
+	r.feed.Heard(bus.Stored)
 }
 
 func ev(typ string) model.NewEvent { return model.NewEvent{Type: typ} }
@@ -147,8 +147,8 @@ func (r *rig) storeText(thread, step string, attempt int, offset int64, text str
 }
 
 func (r *rig) early(thread, step string, attempt int, offset int64, text string) {
-	r.feed.Heard(bus.Message{Text: &bus.Text{Scope: model.Scope{"acme"}, Root: thread,
-		EarlyText: model.EarlyText{Thread: thread, Step: step, Attempt: attempt, Offset: offset, Text: text}}})
+	r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: thread,
+		EarlyText: model.EarlyText{Thread: thread, Step: step, Attempt: attempt, Offset: offset, Text: text}})
 }
 
 // sink records what a reader gets. Its text is merged as the proto says.
@@ -434,7 +434,7 @@ func TestDeletedThread(t *testing.T) {
 	r.live(named)
 	r.live(under)
 	r.ok(r.db.Store.Delete(t.Context(), a, false))
-	r.feed.Heard(bus.Message{Deleted: true})
+	r.feed.Heard(bus.Deleted)
 	r.ends(named, model.ErrNotFound)
 	r.add(b, ev("goes on"))
 	r.events(under, "goes on")
@@ -464,7 +464,7 @@ func TestDeletedThreadIsForgotten(t *testing.T) {
 		on.until(s, "text is missing", func() bool { return s.texts[gone+"k"] == "hi" && s.texts[stays+"k"] == "hi" })
 	}
 	r.ok(r.db.Store.Delete(t.Context(), gone, false))
-	r.feed.Heard(bus.Message{Deleted: true})
+	r.feed.Heard(bus.Deleted)
 	for i, on := range rigs {
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			on.early(gone, "k", 1, 2, "!") // its runner hasn't heard yet
@@ -660,7 +660,7 @@ func TestOutageServesNothingFromMemory(t *testing.T) {
 
 	r.st.broken.Store(true)
 	r.ok(r.db.Store.Delete(t.Context(), gone, false))
-	r.feed.Heard(bus.Message{Deleted: true})
+	r.feed.Heard(bus.Deleted)
 	n := r.st.failed.Load()
 	r.until(keep, "nothing reads the log", func() bool { return r.st.failed.Load() > n+1 })
 	back := r.follow(acme, before)

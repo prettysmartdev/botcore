@@ -345,8 +345,7 @@ func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, tu
 		return turn.Outcome{}, c.fail(ctx, "begin step", err)
 	}
 	if out.Parked {
-		// The runner's slot is free again.
-		c.eng.Nudge(ctx)
+		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return out, nil
 }
@@ -479,8 +478,7 @@ func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, ref
 		return 0, c.fail(ctx, "save refs", err)
 	}
 	if release {
-		// The runner's slot is free again.
-		c.eng.Nudge(ctx)
+		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return last, nil
 }

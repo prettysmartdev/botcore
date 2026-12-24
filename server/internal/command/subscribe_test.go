@@ -235,7 +235,6 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 			}
 		}
 	}
-	// Now the lease is in the cache.
 	if e := early(other, a.Lease, 0, "mine"); e != nil {
 		t.Fatal(e)
 	}

@@ -4,9 +4,9 @@
 // starts from an old cursor or is too slow, reads the database on its own until
 // it has caught up. So a reader misses no stored event, however slow it is.
 //
-// Early text goes by a shorter way, from the bus to the readers, and is only
-// kept for as long as it isn't stored. A reader who can't take it in time loses
-// it and gets the same text from the log.
+// Early text goes by a shorter way, from the runner's call to the readers of the
+// same instance, and is only kept for as long as it isn't stored. A reader at
+// another instance, or who can't take it in time, gets the same text from the log.
 package feed
 
 import (
@@ -197,16 +197,13 @@ func poke(c chan struct{}) {
 	}
 }
 
-// Heard takes a message of the bus.
-func (f *Feed) Heard(m bus.Message) {
-	if m.Stored || m.Deleted {
+// Heard takes a message of the bus. It is only a reason to look at the store.
+func (f *Feed) Heard(k bus.Kind) {
+	if k.Has(bus.Stored | bus.Deleted) {
 		poke(f.news)
 	}
-	if m.Deleted {
+	if k.Has(bus.Deleted) {
 		poke(f.deleted)
-	}
-	if m.Text != nil {
-		f.text(m.Text)
 	}
 }
 

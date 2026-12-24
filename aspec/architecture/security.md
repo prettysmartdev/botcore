@@ -49,7 +49,13 @@ RBAC:
 - A browser gets a code and a fixed message for each error of botcore, never botcore's own message, which can name the grant of the service token. The BFF logs the original.
 - Labels never grant access. Nothing reads them yet, and the selector that filters by them (planned) will need a grant for the threads like any other.
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
-- The bus is in botcore's process or in its database, so nothing besides botcore can reach it.
+- The bus is not trusted. On Postgres, any role that is allowed into the database can send and hear notifications, whatever tables it may read. So they only say that something of a kind happened, with an id of the sending instance: no thread, turn, runner, tenant or text. botcore looks in the database and acts on that alone.
+- What such a role can still do costs time and no data:
+  - It sees when something of a kind happens, and roughly how many instances there are.
+  - It can make every instance look at the database more often, up to 40 times a second for each of the five kinds.
+  - It can disturb the bus, for example by filling Postgres's notification queue. The instances then find everything by polling, later than usual.
+- In a database that is shared with programs that aren't trusted, give botcore a database of its own: Postgres has no privilege that keeps a role from `NOTIFY`.
+- Early text is checked against the lease like a write, so a runner that lost its thread can't show text to readers. [`design.md`](design.md) says what that check can't do.
 
 ## Data
 

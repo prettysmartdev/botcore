@@ -119,6 +119,27 @@ func Postgres(t testing.TB) *DB {
 	return &DB{Store: st, URL: url, pool: pool, app: &Conn{pool: pool}}
 }
 
+// Another is the same Postgres database with a store of its own, for a second
+// instance: a store has one queue, so two instances can't share one.
+func (d *DB) Another(t testing.TB) *DB {
+	t.Helper()
+	if d.pool == nil {
+		t.Fatal("only Postgres has several instances")
+	}
+	cfg := d.pool.Config()
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+	out := *d
+	out.Store = st
+	return &out
+}
+
 // Pool is the pool under a Postgres database, for the tests of that store.
 func (d *DB) Pool() *pgxpool.Pool { return d.pool }
 

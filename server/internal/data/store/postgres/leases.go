@@ -321,3 +321,14 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 	_, err = pgx.ForEachRow(rows, []any{&owner, &n}, func() error { out[owner] = n; return nil })
 	return out, dbErr(ctx, err)
 }
+
+// CancelledOf implements store.Store.
+func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.RunningTurn, error) {
+	rows, err := s.pool.Query(ctx, `SELECT t.id::text, u.id::text, t.owner FROM threads t JOIN turns u ON u.thread_id = t.id
+		WHERE t.owner = ANY ($1::text[]) AND u.status = 'running' AND u.epoch = t.epoch AND u.cancel_requested`, owners)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[store.RunningTurn])
+	return out, dbErr(ctx, err)
+}

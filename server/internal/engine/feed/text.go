@@ -5,13 +5,20 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 )
 
-// text takes a piece of early text. Pieces of one step can only be joined if
-// none is missing between them. After a gap, the text goes on from the new
-// piece, and readers wait until the log has what came before.
-func (f *Feed) text(t *bus.Text) {
+// Text is a piece of early text and what a selector asks about its thread. The
+// caller has checked that its runner still has the thread.
+type Text struct {
+	model.EarlyText
+	Scope model.Scope
+	Root  string
+}
+
+// Text passes a piece of early text on to the readers here. Pieces of one step
+// can only be joined if none is missing between them. After a gap, the text goes
+// on from the new piece, and readers wait until the log has what came before.
+func (f *Feed) Text(t Text) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.active || t.Text == "" {

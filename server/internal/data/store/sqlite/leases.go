@@ -288,3 +288,13 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :lease GROUP BY owner`, owners)
 	return out, dbErr(ctx, err)
 }
+
+// CancelledOf implements store.Store.
+func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.RunningTurn, error) {
+	var out []store.RunningTurn
+	var r store.RunningTurn
+	err := s.reader().each(ctx, []any{&r.Thread, &r.Turn, &r.Owner}, func() { out = append(out, r) },
+		`SELECT t.id, u.id, t.owner FROM threads t JOIN turns u ON u.thread_id = t.id
+		WHERE t.owner IN (SELECT value FROM json_each($1)) AND u.status = 'running' AND u.epoch = t.epoch AND u.cancel_requested`, owners)
+	return out, dbErr(ctx, err)
+}

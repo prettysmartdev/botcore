@@ -145,7 +145,7 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	s.equal(got, []string{"acme 1", "acme 2", "acme 3", "other 1", "other 2"})
 	acme, _ := s.follow(s.feed(model.Selector{Under: model.Scope{"acme", "eng"}}, 2), model.Position{}, 3)
 	s.equal(types(acme), []string{"acme 1", "acme 2", "acme 3"})
-	_, attempt, err := s.s.TextStep(ctx, model.Lease{Thread: three, Epoch: 1, Owner: "w"}, three, "s")
+	texts, err := s.s.TextSteps(ctx, []store.TextKey{{Lease: model.Lease{Thread: three, Epoch: 1, Owner: "w"}, Turn: three, Step: "s"}})
 	s.ok(err)
-	s.equal(attempt, 1)
+	s.equal(texts[0].Attempt, 1)
 }

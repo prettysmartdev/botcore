@@ -261,10 +261,9 @@ type Store interface {
 	// aren't there are left out.
 	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
 
-	// TextStep reads, without a lock, the thread and the attempt of a step that
-	// may produce text: it has begun under this lease and not finished, in a
-	// running turn. Else it is model.ErrLeaseLost or model.ErrInvalid.
-	TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error)
+	// TextSteps reads, in one query and without a lock, which of the steps may
+	// produce text now. The answer has a state for each key, in the same order.
+	TextSteps(ctx context.Context, keys []TextKey) ([]TextState, error)
 
 	// Notifier is how instances on this database can reach each other through
 	// it. Nil if the database has no way.
@@ -321,6 +320,10 @@ type Store interface {
 	// HeldBy is Held for many owners in one query. An owner that holds nothing
 	// is not in the result.
 	HeldBy(ctx context.Context, owners []string) (map[string]int, error)
+
+	// CancelledOf lists the turns that the owners are running and that were
+	// cancelled, in one query and without a lock.
+	CancelledOf(ctx context.Context, owners []string) ([]RunningTurn, error)
 
 	// Fenced runs fn in one transaction under the lease, once at most. If fn
 	// returns an error, nothing is stored.
@@ -565,6 +568,25 @@ type RunningTurn struct {
 	Thread string
 	Turn   string
 	Owner  string
+}
+
+// TextKey names a step and the lease under which it produces text.
+type TextKey struct {
+	Lease model.Lease
+	Turn  string
+	Step  string
+}
+
+// TextState says whether a step may produce text.
+type TextState struct {
+	// Held says that the lease holds the thread, as Fenced would find it.
+	Held bool
+	// Attempt is the step's, if it has begun under the lease and not finished, in
+	// a running turn. Else it is 0.
+	Attempt int
+	// Scope and Root are the thread's, if it is held.
+	Scope model.Scope
+	Root  string
 }
 
 // Place is what access to a thread depends on.

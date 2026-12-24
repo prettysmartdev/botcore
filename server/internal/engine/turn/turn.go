@@ -33,10 +33,9 @@ type Options struct {
 
 // Turns runs turns on a store.
 type Turns struct {
-	st store.Store
-	o  Options
-	// early remembers which steps may send early text.
-	early texts
+	st    store.Store
+	o     Options
+	early checks // of early text
 }
 
 // New checks the options.
@@ -53,7 +52,7 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Turns{st: st, o: o, early: texts{known: map[textKey]source{}}}, nil
+	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
 }
 
 // Runtime is what a runner declared about the runtime that will run a
@@ -399,9 +398,8 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return Outcome{}, fmt.Errorf("%w: the question of step %q is not JSON", model.ErrInvalid, key)
 	}
 	var out Outcome
-	var th model.Thread
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		out, th = Outcome{}, f.Thread()
+		out = Outcome{}
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
@@ -441,9 +439,6 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 	})
 	if err != nil {
 		return Outcome{}, err
-	}
-	if out.Run > 0 {
-		t.early.put(textKey{l, turnID, key}, source{thread: th, attempt: out.Run})
 	}
 	return out, nil
 }

@@ -256,8 +256,9 @@ func TestFailureBus(t *testing.T) {
 
 // TestPollBus has a runner at one instance and a reader at another, with nothing
 // between them but the database. The reader gets every stored event, looked up
-// once a second, and the text as it is stored and never early. The other tests
-// have the default bus: postgres on Postgres, and memory on SQLite.
+// once a second, and the text as it is stored and never early. One at the runner's
+// own instance gets it early too, as with any bus. The other tests have the default
+// bus: postgres on Postgres, and memory on SQLite.
 func TestPollBus(t *testing.T) {
 	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
 		t.Skip("two instances need Postgres")
@@ -272,10 +273,17 @@ func TestPollBus(t *testing.T) {
 	r := e.read(e.client(1), "other instance", client.Thread(th), client.Now(), func(ev core.Event) {
 		most.Store(max(most.Load(), int64(time.Since(ev.Time))))
 	})
-	until(ctx, t, "the reader", r.isLive)
+	near := e.read(c, "same instance", client.Thread(th), client.Now(), nil)
+	until(ctx, t, "the readers", func() bool { return r.isLive() && near.isLive() })
 	turn := must(c.Submit(ctx, th, client.Input{Text: "go"}))(t).Turn
-	until(ctx, t, "the end of the turn", func() bool { return r.ended() == 1 })
+	until(ctx, t, "the end of the turn", func() bool { return r.ended() == 1 && near.ended() == 1 })
 	r.check(ctx, t, c, []core.ThreadID{th}, 0)
+	near.check(ctx, t, c, []core.ThreadID{th}, 0)
+	near.mu.Lock()
+	if got := near.text[string(turn)+"/s0"]; got != written(0, chunks) || near.early == 0 {
+		t.Errorf("at the runner's instance, the text is %q, with %d early pieces", got, near.early)
+	}
+	near.mu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if got := r.text[string(turn)+"/s0"]; got != written(0, chunks) {
