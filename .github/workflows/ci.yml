@@ -66,7 +66,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -100,22 +100,30 @@ jobs:
       # other tests on Postgres.
       - run: make test-db GOTESTFLAGS=-race
 
-  # Everything again on SQLite, the failure tests included.
+  # Everything again on SQLite, the failure tests included. The conformance job
+  # has the suite on both.
   sqlite:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # the oldest that the package supports
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - run: npm ci
+        working-directory: ts
       - run: make test
       - run: make test-failure-sqlite
 
   failure:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -140,7 +148,7 @@ jobs:
 
   conformance:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -170,3 +178,4 @@ jobs:
         working-directory: ts
       # Every SDK in conformance/sdks.json, and every pair of them.
       - run: make conformance
+      - run: make conformance-sqlite

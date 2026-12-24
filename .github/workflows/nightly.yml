@@ -35,6 +35,7 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: "**/go.sum"
       - run: make test-failure FAILURE_TIMEOUT=140m
+      - run: make test-failure-sqlite FAILURE_TIMEOUT=140m
 
   conformance:
     runs-on: ubuntu-latest
@@ -69,3 +70,4 @@ jobs:
         working-directory: ts
       # Every SDK in conformance/sdks.json, and every pair of them.
       - run: make conformance CONFORMANCE_TIMEOUT=140m
+      - run: make conformance-sqlite CONFORMANCE_TIMEOUT=140m
