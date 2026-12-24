@@ -83,7 +83,9 @@ type OnJob func(ctx context.Context, tx Tx, j Job) error
 
 // Job is a job of an app's queue.
 type Job struct {
-	// ID is unique in the queue, and the same each time the job comes.
+	// ID is unique in the queue, and the same each time the job comes. The
+	// turn that a job becomes has a key made of the bridge's name, the queue
+	// and this.
 	ID   string
 	Kind string // for queues whose workers go by it
 	Data json.RawMessage
@@ -91,6 +93,8 @@ type Job struct {
 
 // BridgeInfo describes a bridge.
 type BridgeInfo struct {
+	// Name tells a bridge from the others of a deployment. It is a part of the
+	// turns' keys, so it must not change.
 	Name     string
 	SharesTx bool // Send joins the store's transaction
 }

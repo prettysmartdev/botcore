@@ -69,3 +69,15 @@ func TestStepFinal(t *testing.T) {
 		}
 	}
 }
+
+// No two jobs of different queues share a key, whatever their names are.
+func TestJobKey(t *testing.T) {
+	seen := map[string]bool{}
+	for _, j := range [][3]string{{"b", "q", "1"}, {"b", "q/1", ""}, {"b/q", "1", ""}, {"b", "q", "/1"}, {"b", "q%2F1", ""}, {"", "b/q", "1"}, {"b", "", "q/1"}} {
+		key := model.JobKey(j[0], j[1], j[2])
+		if seen[key] || !strings.HasPrefix(key, model.JobKeyPrefix) {
+			t.Errorf("job %q has the key %q, which is another's or not botcore's own", j, key)
+		}
+		seen[key] = true
+	}
+}

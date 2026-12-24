@@ -58,12 +58,12 @@ type Options struct {
 type Bridge struct {
 	Driver driver.Bridge
 	// Receive names the queues whose jobs become turns. The data of such a job
-	// is JSON, and its ID is the turn's key:
+	// is JSON:
 	//
 	//	{"thread_id": "...", "input": [{"role": "user", "text": "..."}]}
 	//
 	// With "mode": "steer" the input goes to the turn that is running, if its
-	// runtime can steer.
+	// runtime can steer. A job that comes twice is one turn.
 	Receive []string
 	// Send names the queues that the jobs of runners go to, which are those of
 	// Step.Send and Turn.Send in the SDK. A queue belongs to one bridge.

@@ -144,6 +144,7 @@ func TestErrors(t *testing.T) {
 	try("no thread", hello("", ""), submit.CodeInvalid)
 	try("no messages", submit.Input{Thread: thread}, submit.CodeInvalid)
 	try("botcore's own key", hello(thread, "child/x"), submit.CodeInvalid)
+	try("the key of a bridge's job", hello(thread, "job/b/q/1"), submit.CodeInvalid)
 	try("an unknown thread", hello("00000000-0000-4000-8000-000000000000", ""), submit.CodeNotFound)
 	_, err := a.s.Submit(t.Context(), tx, hello(thread, "a"))
 	a.ok(err)

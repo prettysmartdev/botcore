@@ -4,6 +4,7 @@ package model
 
 import (
 	"encoding/json"
+	"net/url"
 	"time"
 )
 
@@ -88,6 +89,16 @@ const RoleChild = "child"
 // ChildKeyPrefix and the child's thread id are the submit key of such a
 // turn. Clients can't use the prefix.
 const ChildKeyPrefix = "child/"
+
+// JobKeyPrefix starts the key of a turn that came from an app's job queue.
+const JobKeyPrefix = "job/"
+
+// JobKey is the key of the turn that a job becomes. A job's id is unique in its
+// queue only, so the bridge and the queue are in the key, escaped so that
+// neither can hold the slash that ends it.
+func JobKey(bridge, queue, id string) string {
+	return JobKeyPrefix + url.PathEscape(bridge) + "/" + url.PathEscape(queue) + "/" + id
+}
 
 // Message is one piece of input to a turn.
 type Message struct {

@@ -20,7 +20,7 @@ Authentication:
 
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.
-- Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` are botcore's own.
+- Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` or `job/` are botcore's own, and a submit with one is refused: a child's result and a job from an app's queue arrive under them.
 - Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal. The code travels as an `ErrorDetail` in the details of the Connect error.
 - `invalid` is input that a retry can't fix. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
 - A selector outside the grant is refused with an error, never quietly trimmed.

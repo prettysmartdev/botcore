@@ -60,6 +60,7 @@ func Run(t *testing.T, open Open) {
 		{"BothWaysInOrder", testBothWays},
 		{"FailedJobComesAgain", testFailedJob},
 		{"RepeatedJobIsOneTurn", testRepeatedJob},
+		{"SameIDInTwoQueues", testSameID},
 		{"RefusedJobIsNoTurn", testRefusedJob},
 		{"FailedSendIsRepeated", testFailedSend},
 		{"AnotherInstanceSends", testAnotherInstance},
@@ -223,6 +224,8 @@ func (t *suite) count(query string, args ...any) (n int) {
 	return n
 }
 
+func (t *suite) key(queue, id string) string { return model.JobKey(t.b.Info().Name, queue, id) }
+
 func (t *suite) turns() int { t.Helper(); return t.count(`SELECT count(*) FROM turns`) }
 
 // waiting counts the jobs in the outbox.
@@ -321,7 +324,7 @@ func sameJSON(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// Jobs of the app become turns in their order, with the job's ID as the key,
+// Jobs of the app become turns in their order, with the job's ID in the key,
 // and each turn sends the app a job.
 func testBothWays(t *suite) {
 	const n = 5
@@ -340,8 +343,8 @@ func testBothWays(t *suite) {
 	for i, id := range ids {
 		var key string
 		t.db.Row(t, []any{&key}, `SELECT key FROM turns WHERE n = $1`, i+1)
-		if key != id {
-			t.Errorf("turn %d has the key %q; want the ID of its job, %q", i+1, key, id)
+		if want := t.key("in", id); key != want {
+			t.Errorf("turn %d has the key %q; want that of its job, %q", i+1, key, want)
 		}
 		want, found := json.RawMessage(fmt.Sprintf(`[{"role":"user","text":"hello %d"}]`, i)), 0
 		for _, j := range back {
@@ -418,6 +421,30 @@ func testRepeatedJob(t *suite) {
 	}
 }
 
+// An ID is unique in one queue only. Two queues may have a job with the same
+// one for the same thread, and a client may use it as a key.
+func testSameID(t *suite) {
+	_, err := t.db.Store.Submit(t.ctx, t.thread, store.Submission{Key: "42"})
+	t.ok(err)
+	t.b.job = func(ctx context.Context, tx driver.Tx, j driver.Job, fn driver.OnJob) error {
+		j.ID = "42"
+		return fn(ctx, tx, j)
+	}
+	for _, q := range Queues[:2] {
+		t.put(q, t.data("from "+q))
+	}
+	t.run(t.instance())
+	t.eventually("the jobs have left their queues", func() bool { return len(t.jobs("in"))+len(t.jobs("other")) == 0 })
+	for _, q := range Queues[:2] {
+		if t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) != 1 {
+			t.Errorf("the job from the queue %q is no turn", q)
+		}
+	}
+	if n := t.turns(); n != 3 {
+		t.Errorf("%d turns; want the client's and one for each queue", n)
+	}
+}
+
 // A job that can't become a turn is refused, and other queues go on.
 func testRefusedJob(t *suite) {
 	bad := t.put("in", json.RawMessage(`{"thread_id":"`+t.thread+`","input":[]}`))
@@ -440,7 +467,7 @@ func testRefusedJob(t *suite) {
 	case <-t.ctx.Done():
 		t.Fatal("the bad job never came")
 	}
-	t.eventually("the good job is a turn", func() bool { return t.count(`SELECT count(*) FROM turns WHERE key = $1`, good) == 1 })
+	t.eventually("the good job is a turn", func() bool { return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key("other", good)) == 1 })
 	if n := t.turns(); n != 1 {
 		t.Errorf("%d turns; want none for the bad job", n)
 	}

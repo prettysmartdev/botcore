@@ -25,8 +25,9 @@ type BridgeOptions struct {
 	// Once there are grants, the one that the bridge submits under goes here.
 }
 
-// TurnJob is the data of a job that becomes a turn. The job's ID is the
-// turn's key, so a job that comes again adds nothing.
+// TurnJob is the data of a job that becomes a turn. The turn's key is made of
+// the job's ID and its queue (model.JobKey), so a job that comes again adds
+// nothing.
 type TurnJob struct {
 	Thread string          `json:"thread_id"`
 	Input  []model.Message `json:"input"`
@@ -44,12 +45,21 @@ type bridges struct {
 }
 
 func checkBridges(all []BridgeOptions) error {
+	receives := map[[2]string]bool{}
 	for _, b := range all {
 		if b.Bridge == nil {
 			return errors.New("a bridge is configured without its driver")
 		}
 		if len(b.Receive)+len(b.Send) == 0 {
 			return fmt.Errorf("the bridge %q has no queue to receive from or send to", b.Bridge.Info().Name)
+		}
+		for _, q := range b.Receive {
+			// The keys of the turns couldn't tell two such queues apart.
+			from := [2]string{b.Bridge.Info().Name, q}
+			if receives[from] {
+				return fmt.Errorf("the queue %q is received from twice by bridges with the name %q", q, from[0])
+			}
+			receives[from] = true
 		}
 	}
 	return nil
@@ -77,12 +87,15 @@ func (b *bridges) run(ctx context.Context) {
 }
 
 func (b *bridges) receive(ctx context.Context, from driver.Bridge, queue string) {
+	name := from.Info().Name
 	for ctx.Err() == nil {
-		err := from.Receive(ctx, queue, b.submit)
+		err := from.Receive(ctx, queue, func(ctx context.Context, tx driver.Tx, j driver.Job) error {
+			return b.submit(ctx, tx, name, queue, j)
+		})
 		if ctx.Err() != nil {
 			return
 		}
-		b.log.Error("bridge: receiving jobs stopped and starts again", "bridge", from.Info().Name, "queue", queue, "err", err)
+		b.log.Error("bridge: receiving jobs stopped and starts again", "bridge", name, "queue", queue, "err", err)
 		select {
 		case <-ctx.Done():
 		case <-time.After(b.retry):
@@ -90,8 +103,9 @@ func (b *bridges) receive(ctx context.Context, from driver.Bridge, queue string)
 	}
 }
 
-// submit is the driver.OnJob of every bridge.
-func (b *bridges) submit(ctx context.Context, tx driver.Tx, j driver.Job) error {
+// submit is the driver.OnJob of every bridge. Once there are grants, the
+// bridge's is checked here.
+func (b *bridges) submit(ctx context.Context, tx driver.Tx, bridge, queue string, j driver.Job) error {
 	if j.ID == "" {
 		return invalid("a job without an ID can't become a turn, because a repeat would be another turn")
 	}
@@ -99,7 +113,7 @@ func (b *bridges) submit(ctx context.Context, tx driver.Tx, j driver.Job) error 
 	if err := json.Unmarshal(j.Data, &in); err != nil {
 		return invalid("the data of job %q is not {\"thread_id\": ..., \"input\": [{\"role\": ..., \"text\": ...}]}: %v", j.ID, err)
 	}
-	if _, e := b.cmds.SubmitIn(ctx, Local(), tx, in.Thread, in.Input, j.ID, in.Mode); e != nil {
+	if _, e := b.cmds.submit(ctx, tx, in.Thread, in.Input, model.JobKey(bridge, queue, j.ID), in.Mode); e != nil {
 		return e
 	}
 	return nil

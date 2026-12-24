@@ -26,8 +26,8 @@ func submitted(s store.Submitted) Submitted {
 	return Submitted{Turn: s.Turn.ID, Created: s.Created, Steered: s.Steered}
 }
 
-// submission checks what a submit was given. Every way to submit goes
-// through it.
+// submission checks what a submit was given, but for its key. Every way to
+// submit goes through it.
 func submission(thread string, input []model.Message, key string, mode model.SubmitMode, maxQueued int) (store.Submission, *Error) {
 	if thread == "" {
 		return store.Submission{}, invalid("submit needs a thread")
@@ -38,13 +38,20 @@ func submission(thread string, input []model.Message, key string, mode model.Sub
 	if mode != model.SubmitQueue && mode != model.SubmitSteer {
 		return store.Submission{}, invalid("submit mode %q is not one botcore knows", mode)
 	}
-	if strings.HasPrefix(key, model.ChildKeyPrefix) {
-		// With such a key, a client could keep a child's result out.
-		e := invalid("submit key %q starts with %q, which is botcore's own", key, model.ChildKeyPrefix)
-		e.Fix = "use a key with another prefix"
-		return store.Submission{}, e
-	}
 	return store.Submission{Input: input, Key: key, Steer: mode == model.SubmitSteer, MaxQueued: maxQueued}, nil
+}
+
+// callersKey refuses the keys that botcore gives turns itself. With one, a
+// caller could keep a child's result or a job out.
+func callersKey(key string) *Error {
+	for _, prefix := range []string{model.ChildKeyPrefix, model.JobKeyPrefix} {
+		if strings.HasPrefix(key, prefix) {
+			e := invalid("submit key %q starts with %q, which is botcore's own", key, prefix)
+			e.Fix = "use a key with another prefix"
+			return e
+		}
+	}
+	return nil
 }
 
 // Submit queues a turn, or steers the running one if mode asks for it and
@@ -60,6 +67,14 @@ func (c *Commands) SubmitIn(ctx context.Context, id Identity, tx driver.Tx, thre
 	if e := c.check(id); e != nil {
 		return Submitted{}, e
 	}
+	if e := callersKey(key); e != nil {
+		return Submitted{}, e
+	}
+	return c.submit(ctx, tx, thread, input, key, mode)
+}
+
+// submit is SubmitIn for a caller that was checked, with any key.
+func (c *Commands) submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
 	in, e := submission(thread, input, key, mode, c.o.MaxQueued)
 	if e != nil {
 		return Submitted{}, e
@@ -120,6 +135,9 @@ func (j *Joined) Submit(ctx context.Context, id Identity, tx driver.Tx, thread s
 	}
 	if tx == nil {
 		return Submitted{}, invalid("submit needs the transaction to join")
+	}
+	if e := callersKey(key); e != nil {
+		return Submitted{}, e
 	}
 	in, e := submission(thread, input, key, mode, j.o.MaxQueued)
 	if e != nil {
