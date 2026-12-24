@@ -562,11 +562,15 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 
 func (r *runner) end(h *hold, end wire.End) (*wire.Assignment, error) {
 	next, err := h.calls.EndTurn(h.owned, end)
-	if errors.Is(err, core.ErrInvalid) && end.Status == wire.TurnDone {
-		// botcore won't store this result or one of the jobs, for example
-		// because of a zero character. The turn can still end, with the reason.
-		end.Status, end.Result, end.Error, end.Outbox = wire.TurnFailed, nil, "storing the turn's result: "+err.Error(), nil
-		next, err = h.calls.EndTurn(h.owned, end)
+	if errors.Is(err, core.ErrInvalid) && end.Status != wire.TurnCancelled {
+		// botcore won't store this result, one of the jobs or the error, for example
+		// because of a zero character or its size. The turn can still end, with the
+		// reason. Otherwise it would run again, only to end the same way.
+		why := end.Error
+		if end.Status == wire.TurnDone {
+			why = "storing the turn's result: " + err.Error()
+		}
+		next, err = h.calls.EndTurn(h.owned, wire.End{Turn: end.Turn, Status: wire.TurnFailed, Error: wire.ShortError(why)})
 	}
 	if errors.Is(err, core.ErrLeaseLost) {
 		h.lose(core.ErrLeaseLost)

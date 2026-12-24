@@ -856,6 +856,37 @@ func TestReconnectKeepsTurnsRunning(t *testing.T) {
 	wantDone(t, s)
 }
 
+// The same text is in the test of the SDK for TypeScript.
+var long, cut = strings.Repeat("é", 1000), strings.Repeat("é", 450) + "… (cut, it had 2000 bytes)"
+
+func tooLong(text string) error {
+	if len(text) > 1000 {
+		return &core.Error{Code: core.CodeInvalid, Message: "too long"}
+	}
+	return nil
+}
+
+func TestLongErrorEndsTheTurnOnce(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{End: func(e wire.End) (*wire.Assignment, error) { return nil, tooLong(e.Error) }},
+		func(context.Context, runtime.Turn) error { return errors.New(long) })
+	equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnFailed, Error: long}, {Turn: "turn", Status: wire.TurnFailed, Error: cut}})
+}
+
+func TestLongErrorOfAOnceStep(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{Commit: func(c wire.Commit) error { return tooLong(c.Result.Error) }}, func(ctx context.Context, turn runtime.Turn) error {
+		_, err := turn.Step(ctx, "pay", runtime.Once, func(context.Context, *runtime.Step) (any, error) { return nil, errors.New(long) })
+		var failed *runtime.StepError
+		if !errors.As(err, &failed) || failed.Message != cut {
+			t.Errorf("got %v", err)
+		}
+		return nil
+	})
+	if c := s.Commits(); len(c) != 1 || !c[0].Result.Failed || c[0].Result.Error != cut {
+		t.Errorf("stored %+v", c)
+	}
+	equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnDone}})
+}
+
 func TestRunRefusals(t *testing.T) {
 	s := wiretest.New(t, wiretest.Hooks{})
 	rt := runtime.Custom("fn", runtime.Capabilities{}, func(context.Context, runtime.Turn) error { return nil })

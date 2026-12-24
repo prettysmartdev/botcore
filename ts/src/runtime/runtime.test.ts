@@ -586,6 +586,26 @@ test("a turn fails", async (t) => {
   });
 });
 
+// The same text is in the test of the SDK for Go.
+const long = "é".repeat(1000);
+const cut = `${"é".repeat(450)}… (cut, it had 2000 bytes)`;
+const tooLong = (text = ""): undefined => {
+  if (Buffer.byteLength(text) > 1000) throw new BotcoreError("invalid", "too long");
+};
+
+test("an error that is too long for botcore is cut, and ends the turn once", async () => {
+  const s = await runTurn({ end: (e) => tooLong(e.error) }, () => Promise.reject(new Error(long)));
+  assert.deepEqual(s.ends, [{ turn: "turn", status: "failed", error: long }, { turn: "turn", status: "failed", error: cut }]);
+});
+
+test("the error of a once step that is too long for botcore is cut", async () => {
+  const s = await runTurn({ commit: (c) => tooLong("error" in c.result ? c.result.error : undefined) }, async (turn) => {
+    await assert.rejects(turn.step("pay", "once", () => Promise.reject(new Error(long))), { message: `step pay failed: ${cut}` });
+  });
+  assert.deepEqual(s.commits.map((c) => c.result), [{ error: cut }]);
+  assert.equal(s.ends[0]!.status, "done");
+});
+
 test("stopping the runner leaves an unfinished turn to another one", async () => {
   const running = new Gate();
   const box = new Box({ run: (turn) => (running.open(), untilStopped(turn.signal)) });

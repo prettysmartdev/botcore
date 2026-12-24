@@ -97,6 +97,22 @@ export function errorText(err: Error): string {
   return storableText(err.message || err.name);
 }
 
+/** How many bytes shortError leaves of a text. */
+const shortBytes = 900;
+
+/**
+ * Cuts the text of an error that botcore refused, which knows how much it stores and doesn't tell.
+ * The start says most, and an error that isn't stored at all makes the work run again. The SDK for
+ * Go cuts at the same byte.
+ */
+export function shortError(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= shortBytes) return text;
+  // As a stream, it leaves out the half of a character at the end.
+  const start = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, shortBytes), { stream: true });
+  return `${start}… (cut, it had ${bytes.length} bytes)`;
+}
+
 /** Replaces what a database can't store in a text: zero characters, and halves of a character. */
 export function storableText(text: string): string {
   return text.toWellFormed().replaceAll("\0", "\ufffd");

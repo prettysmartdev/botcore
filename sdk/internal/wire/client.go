@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 
@@ -213,4 +214,18 @@ func rawJSON(b []byte) json.RawMessage {
 // zero character.
 func ErrorText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
+}
+
+// shortError is how many bytes ShortError leaves of a text.
+const shortError = 900
+
+// ShortError cuts the text of an error that botcore refused, which knows how much
+// it stores and doesn't tell. The start says most, and an error that isn't stored
+// at all makes the work run again. The SDK for TypeScript cuts at the same byte.
+func ShortError(s string) string {
+	s = ErrorText(s)
+	if len(s) <= shortError {
+		return s
+	}
+	return fmt.Sprintf("%s… (cut, it had %d bytes)", strings.ToValidUTF8(s[:shortError], ""), len(s))
 }

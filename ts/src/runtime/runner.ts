@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, toError } from "../core/index.js";
+import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, shortError, toError } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 import { backoff, Bell, checkURL, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
 import type { Assignment, Deletion, End, Hello, LeaseState, Ref, RuntimeInfo, Save } from "../wire/index.js";
@@ -485,11 +485,12 @@ class Runner {
       try {
         return await h.calls.endTurn(h.owned.signal, end);
       } catch (err) {
-        if (!hasCode(err, "invalid") || end.status !== "done") throw err;
-        // botcore won't store this result or one of the jobs, for example because of a zero
-        // character. The turn can still end, with the reason.
-        const error = `storing the turn's result: ${errorText(toError(err))}`;
-        return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error });
+        if (!hasCode(err, "invalid") || end.status === "cancelled") throw err;
+        // botcore won't store this result, one of the jobs or the error, for example because of a
+        // zero character or its size. The turn can still end, with the reason. Otherwise it would
+        // run again, only to end the same way.
+        const why = end.status === "done" ? `storing the turn's result: ${errorText(toError(err))}` : (end.error ?? "");
+        return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
       }
     } catch (err) {
       if (hasCode(err, "lease_lost")) h.loseLease();
