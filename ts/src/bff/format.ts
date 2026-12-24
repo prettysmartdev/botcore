@@ -52,6 +52,9 @@ export function endFrame({ code, message }: Problem): string {
   return sse("end", encodeJSON({ code, message }));
 }
 
+/** The end of a stream whose browser has to log in. The status is what tells it from other refusals, as it does in an answer. */
+export const loggedOut = sse("end", encodeJSON({ code: "denied", message: "there is no login", status: 401 }));
+
 /** A comment, which every reader passes over. */
 export const heartbeat = ": ping\n\n";
 
