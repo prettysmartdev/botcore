@@ -142,6 +142,10 @@ type Store interface {
 	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
 	// OutboxRetry makes an entry that was not accepted due again after wait.
 	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
+	// OutboxReturn gives back an entry that was taken and then not sent: it is
+	// due at once, and that attempt doesn't count. If someone else has taken it
+	// since, it changes nothing.
+	OutboxReturn(ctx context.Context, e model.OutboxEntry) error
 
 	// Events reads a page of a thread's log after a sequence number, and
 	// where the log ends now. An unknown thread is model.ErrNotFound.

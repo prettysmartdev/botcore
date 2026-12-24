@@ -59,3 +59,13 @@ func (s *Store) OutboxRetry(ctx context.Context, id string, wait time.Duration) 
 		WHERE job_id = $1`, id, wait.Microseconds())
 	return dbErr(ctx, err)
 }
+
+// OutboxReturn implements store.Store.
+func (s *Store) OutboxReturn(ctx context.Context, e model.OutboxEntry) error {
+	if !isID(e.ID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE outbox SET sent_until = NULL, attempts = attempts - 1
+		WHERE job_id = $1 AND attempts = $2`, e.ID, e.Attempts)
+	return dbErr(ctx, err)
+}

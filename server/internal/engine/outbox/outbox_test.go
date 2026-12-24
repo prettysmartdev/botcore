@@ -89,6 +89,18 @@ func (m *memory) OutboxRetry(_ context.Context, id string, wait time.Duration) e
 	return nil
 }
 
+func (m *memory) OutboxReturn(_ context.Context, back model.OutboxEntry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.jobs {
+		if e.ID == back.ID && e.Attempts == back.Attempts {
+			e.Attempts--
+			e.due = time.Time{}
+		}
+	}
+	return nil
+}
+
 func start(t *testing.T, st outbox.Store, o outbox.Options) (b *outbox.Outbox, stop func()) {
 	t.Helper()
 	if o.Logger == nil {
@@ -168,38 +180,63 @@ func TestStored(t *testing.T) {
 	})
 }
 
-// One bridge that hangs doesn't hold up another, nor its own jobs for longer
-// than the redelivery time. When the outbox stops, what it took is due at
-// once for the next one.
+// A queue whose sends hang holds up no other, not even one of the same bridge,
+// and its own jobs for a while only. No job counts an attempt that it didn't
+// have. When the outbox stops, what it took is due at once for the next one.
 func TestSendThatHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &memory{}
-		m.add("slow", "s1", "s2")
-		m.add("fast", "f1")
-		var slow []string
-		_, stop := start(t, m, outbox.Options{Sweep: time.Second, Redelivery: 10 * time.Second, Targets: []outbox.Target{
-			{Queues: []string{"slow"}, Send: func(ctx context.Context, _ driver.Tx, _ string, j driver.Job) error {
-				slow = append(slow, j.ID)
-				<-ctx.Done()
-				return ctx.Err()
+		m.add("bad", "b1", "b2", "b3", "b4", "b5")
+		m.add("good", "g1")
+		began := time.Now()
+		var mu sync.Mutex
+		tries, sent := map[string]int{}, map[string]time.Duration{}
+		b, stop := start(t, m, outbox.Options{Sweep: time.Second, Retry: time.Second, Redelivery: 40 * time.Second, Targets: []outbox.Target{
+			{Queues: []string{"bad", "good"}, Send: func(ctx context.Context, _ driver.Tx, queue string, j driver.Job) error {
+				mu.Lock()
+				tries[j.ID]++
+				mu.Unlock()
+				if queue == "bad" {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				mu.Lock()
+				sent[j.ID] = time.Since(began)
+				mu.Unlock()
+				return nil
 			}},
-			{Queues: []string{"fast"}, Send: func(context.Context, driver.Tx, string, driver.Job) error { return nil }},
 		}})
-		time.Sleep(5 * time.Second)
-		synctest.Wait()
-		if len(m.jobs) != 2 {
-			t.Errorf("%d jobs are left; want the two that hang", len(m.jobs))
-		}
-		time.Sleep(6 * time.Second)
-		synctest.Wait()
-		if want := []string{"s1", "s2"}; !slices.Equal(slow, want) {
-			t.Errorf("sent %v in 11s; want %v", slow, want)
+		for i := range 20 { // while the other queue hangs all the time
+			synctest.Wait()
+			id := fmt.Sprint("late", i)
+			m.add("good", id)
+			at := time.Since(began)
+			b.Stored([]model.OutboxJob{{Queue: "good"}})
+			synctest.Wait()
+			mu.Lock()
+			if got, ok := sent[id]; !ok || got != at {
+				t.Errorf("%s was stored after %s and sent after %s", id, at, got)
+			}
+			mu.Unlock()
+			time.Sleep(7 * time.Second)
 		}
 		stop()
+		if len(m.jobs) != 5 || sent["g1"] != 0 {
+			t.Errorf("%d jobs are left, and g1 was sent after %s", len(m.jobs), sent["g1"])
+		}
+		busy := 0
 		for _, e := range m.jobs {
-			if e.ID == "s2" && e.due.After(time.Now()) {
-				t.Errorf("%s is due in %s although nobody sends it; want now", e.ID, time.Until(e.due))
+			if e.Attempts != tries[e.ID] {
+				t.Errorf("%s counts %d attempts and was sent %d times", e.ID, e.Attempts, tries[e.ID])
 			}
+			if time.Until(e.due) > time.Minute {
+				t.Errorf("%s is due in %s", e.ID, time.Until(e.due))
+			}
+			busy += tries[e.ID]
+		}
+		// Each send had 10s, and they came one after the other.
+		if busy < 13 || busy > 15 {
+			t.Errorf("%d sends hung in 140s; want one every 10s", busy)
 		}
 	})
 }

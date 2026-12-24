@@ -249,6 +249,15 @@ func testOutbox(t *suite) {
 	again = t.takeOutbox(long, 10, "mail")
 	t.equal([]any{len(again), again[0].ID, again[0].Attempts}, []any{1, e.ID, 3})
 
+	// One that is given back unsent is due at once, and wasn't tried. Only who
+	// took it last can do that.
+	t.ok(t.s.OutboxReturn(t.ctx, model.OutboxEntry{ID: e.ID, Attempts: 2}))
+	t.equal(len(t.takeOutbox(long, 10, "mail")), 0)
+	t.ok(t.s.OutboxReturn(t.ctx, again[0]))
+	again = t.takeOutbox(long, 10, "mail")
+	t.equal([]any{len(again), again[0].ID, again[0].Attempts}, []any{1, e.ID, 3})
+	t.ok(t.s.OutboxReturn(t.ctx, model.OutboxEntry{ID: "nonsense", Attempts: 1}))
+
 	// One that was accepted is gone. A repeat is no error, nor is nonsense.
 	for _, id := range []string{e.ID, e.ID, "nonsense", ""} {
 		t.ok(t.s.OutboxDone(t.ctx, id, nil))

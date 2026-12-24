@@ -26,7 +26,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 |---|---|---|
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
-| `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance has to send a job from the outbox before another one may. After a crash, the jobs it was about to send wait this long. |
+| `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and needs `BOTCORE_TOKEN` only if the program puts it on a port.
 

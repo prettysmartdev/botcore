@@ -41,7 +41,8 @@ type Options struct {
 	Queue driver.Queue
 	// Outbox is where the jobs in the outbox go.
 	Outbox []outbox.Target
-	// OutboxRedelivery is how long sending a job may take. 0 means a minute.
+	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
+	// means a minute.
 	OutboxRedelivery time.Duration
 	Logger           *slog.Logger
 }

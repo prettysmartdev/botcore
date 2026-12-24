@@ -111,7 +111,7 @@ func TestFailureKilledBeforeDelivery(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
 				e := newEnv(t, envOptions{jobs: true, leaseTTL: time.Second, env: []string{
-					"BOTCORE_OUTBOX_REDELIVERY=1s", "EXAMPLE_JOBS_DIR=" + dir, "EXAMPLE_JOBS_KILL=" + when,
+					"BOTCORE_OUTBOX_REDELIVERY=2s", "EXAMPLE_JOBS_DIR=" + dir, "EXAMPLE_JOBS_KILL=" + when,
 					fmt.Sprintf("EXAMPLE_JOBS_SHARES_TX=%v", shares)}})
 				ctx, c := testContext(t), e.client(0)
 				table := openTable(t, e.dsn, false)

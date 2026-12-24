@@ -72,6 +72,10 @@ type Bridge interface {
 	// If the bridge shares the store's transaction, tx is the one that
 	// removes the outbox entry, and Send writes through nothing else: then
 	// the job is stored exactly once. Else tx is nil.
+	//
+	// Send must end with ctx, which gives it a limited time, and it is called
+	// for several queues at once. With a tx it should be quick: on SQLite,
+	// everything botcore writes waits for it.
 	Send(ctx context.Context, tx Tx, queue string, j Job) error
 
 	Info() BridgeInfo

@@ -59,3 +59,12 @@ func (s *Store) OutboxRetry(ctx context.Context, id string, wait time.Duration) 
 		return err
 	})
 }
+
+// OutboxReturn implements store.Store.
+func (s *Store) OutboxReturn(ctx context.Context, e model.OutboxEntry) error {
+	return s.inTx(ctx, func(t *txn) error {
+		_, err := t.exec(ctx, `UPDATE outbox SET sent_until = NULL, attempts = attempts - 1
+			WHERE job_id = $1 AND attempts = $2`, ident(e.ID), e.Attempts)
+		return err
+	})
+}
