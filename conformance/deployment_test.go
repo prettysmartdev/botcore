@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -30,6 +31,7 @@ type settings struct {
 	lease    time.Duration
 	attempts int
 	env      []string
+	addr     string // where to try to listen first
 }
 
 // deployment is a botcore process with a database of its own. Scenarios share
@@ -57,13 +59,15 @@ func deploy(t *testing.T, s settings) *deployment {
 	if s.attempts == 0 {
 		s.attempts = 5
 	}
-	addr := freeAddr(t)
-	d.url = "http://" + addr
 	env := append(append(os.Environ(), "BOTCORE_DATABASE_URL="+url, "BOTCORE_TOKEN="+token), s.env...)
 	migrate := exec.Command(d.programs.botcore, "migrate")
 	migrate.Env = env
 	if out, err := migrate.CombinedOutput(); err != nil {
 		t.Fatalf("migrate: %v\n%s", err, out)
+	}
+	addr := s.addr
+	if addr == "" {
+		addr = freeAddr(t)
 	}
 	d.cmd = func() *exec.Cmd {
 		cmd := exec.Command(d.programs.botcore, "serve", "--listen", addr, "--lease-ttl", s.lease.String(),
@@ -71,7 +75,13 @@ func deploy(t *testing.T, s settings) *deployment {
 		cmd.Env = env
 		return cmd
 	}
-	d.start()
+	for tries := 1; !d.tryStart(); tries++ {
+		if tries == 10 {
+			t.Fatalf("ten addresses were taken, %s last", addr)
+		}
+		addr = freeAddr(t)
+	}
+	d.url = "http://" + addr
 	t.Cleanup(func() { d.process().kill() })
 	return d
 }
@@ -82,29 +92,71 @@ func (d *deployment) process() *process {
 	return d.run
 }
 
-func (d *deployment) start() {
+// tryStart starts botcore and waits until it serves. False if somebody else has
+// the address. That is not enough to know that somebody listens there: it could
+// be the botcore of another deployment, which takes the same calls and has
+// another database.
+func (d *deployment) tryStart() bool {
 	d.t.Helper()
-	p, err := startProcess(d.t, d.cmd(), filepath.Join(d.dir, "botcore.log"))
+	log := filepath.Join(d.dir, "botcore.log")
+	before, _ := os.ReadFile(log)
+	p, err := startProcess(d.t, d.cmd(), log)
 	if err != nil {
 		d.t.Fatal(err)
 	}
 	d.mu.Lock()
 	d.run = p
 	d.mu.Unlock()
-	addr := strings.TrimPrefix(d.url, "http://")
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if c, err := net.Dial("tcp", addr); err == nil {
-			_ = c.Close()
-			return
+	said := func(what string) bool {
+		now, _ := os.ReadFile(log)
+		return strings.Contains(string(now[min(len(before), len(now)):]), what)
+	}
+	deadline := time.After(20 * time.Second)
+	for !said("botcore is serving") {
+		select {
+		case <-p.dead:
+			if said("address already in use") {
+				return false
+			}
+			d.t.Fatalf("botcore ended with code %d instead of serving", p.code)
+		case <-deadline:
+			d.t.Fatal("botcore doesn't serve")
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	d.t.Fatalf("botcore doesn't listen on %s", addr)
+	return true
 }
 
 // restart kills botcore the way a crash does, and starts it again.
 func (d *deployment) restart() {
+	d.t.Helper()
 	d.process().kill()
 	d.start()
+}
+
+// start starts a botcore that was killed again, at the same address.
+func (d *deployment) start() {
+	d.t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !d.tryStart(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			d.t.Fatalf("somebody else has taken %s", d.url)
+		}
+	}
+}
+
+// A deployment has a botcore of its own, also if another one took its address
+// just before it.
+func TestConformanceOwnBotcore(t *testing.T) {
+	t.Parallel()
+	first := deploy(t, settings{})
+	second := deploy(t, settings{addr: strings.TrimPrefix(first.url, "http://")})
+	if first.url == second.url {
+		t.Errorf("both are at %s", first.url)
+	}
+	th := second.world(t).thread("root", "script")
+	if got := second.query(t.Context(), "id FROM threads", "id", th.id, ""); len(got) != 1 {
+		t.Errorf("%d rows of the thread in the database of its deployment; want 1", len(got))
+	}
 }
 
 var isID = regexp.MustCompile(`^[0-9a-f-]{36}$`)
@@ -148,14 +200,20 @@ func (d *deployment) query(ctx context.Context, what, where, id, rest string) []
 	return out
 }
 
+// freeAddr returns an address that nobody listens on. Its port is one that the
+// system gives to nobody by itself, so that it stays free while botcore is
+// restarted, unless another deployment happens to choose it too.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		addr := fmt.Sprintf("127.0.0.1:%d", 10000+rand.IntN(22000))
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			_ = ln.Close()
+			return addr
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("found no port that is free")
+	return ""
 }
 
 // process is a program under the suite's control.

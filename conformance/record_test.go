@@ -247,8 +247,8 @@ func (w *world) row(th *thread, n normaliser) threadRow {
 }
 
 // runtimeOf reads the thread's runtime. The thread has to be there: nothing
-// deletes one before its record is read. It wasn't once, for a reason nobody
-// found, so this says all that can tell why.
+// deletes one before its record is read. If it isn't, this says all that can tell
+// why. Once it was that another deployment's botcore had answered.
 func (w *world) runtimeOf(th *thread) string {
 	w.t.Helper()
 	const what = "runtime, CAST(root_id AS text), CAST(parent_id AS text), CAST(created_at AS text) FROM threads"
