@@ -89,19 +89,21 @@ func (id Identity) Watch(ctx context.Context) (context.Context, context.CancelFu
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
+		// The first look is at once: what let the caller in can be as old as the
+		// TTL already.
 		t := time.NewTicker(id.access.ttl)
 		defer t.Stop()
 		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
 			// Without an answer, nobody knows of a revocation. The call goes on,
 			// as it does while the database is away.
 			if tok, err := id.access.read(ctx, id.token); errors.Is(err, model.ErrNotFound) || err == nil && !tok.RevokedAt.IsZero() {
 				cancel(revoked())
 				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
 			}
 		}
 	}()
