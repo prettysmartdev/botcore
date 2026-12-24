@@ -376,8 +376,7 @@ type isWorkResponse_Message interface {
 }
 
 type WorkResponse_Assignment struct {
-	// Gives way to offer: once botcore offers turns, it is not sent or read any
-	// more.
+	// Not sent or read any more: see offer.
 	Assignment *Assignment `protobuf:"bytes,1,opt,name=assignment,proto3,oneof"`
 }
 
@@ -418,14 +417,15 @@ func (*WorkResponse_Offer) isWorkResponse_Message() {}
 // TurnOffer gives a runner a thread under a lease, and names the turn that
 // waits. The turn has not started and counts no attempt until the runner
 // accepts it with AcceptTurn. Its input and the thread's refs come with the
-// answer to that.
+// answer to that. If the runner doesn't accept, the turn is offered again.
 type TurnOffer struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Lease  *Lease                 `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
 	TurnId string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
 	// The thread's runtime.
 	Runtime string `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
-	// How long the lease lasts without a heartbeat or AcceptTurn.
+	// How long the lease lasts without AcceptTurn. After a claim that is at most
+	// 10 seconds, and no heartbeat extends it.
 	LeaseTtl      *durationpb.Duration `protobuf:"bytes,4,opt,name=lease_ttl,json=leaseTtl,proto3" json:"lease_ttl,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -617,13 +617,14 @@ func (x *AcceptTurnResponse) GetOffer() *TurnOffer {
 	return nil
 }
 
-// Assignment gives a runner a thread, under a lease, and the turn to run.
+// Assignment is a turn that the runner has accepted, with its thread, under a
+// lease.
 type Assignment struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Lease  *Lease                 `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
 	Thread *ThreadInfo            `protobuf:"bytes,2,opt,name=thread,proto3" json:"thread,omitempty"`
 	Turn   *TurnInfo              `protobuf:"bytes,3,opt,name=turn,proto3" json:"turn,omitempty"`
-	// How long the lease lasts without a heartbeat.
+	// How long the lease lasts without a heartbeat, from the call on.
 	LeaseTtl      *durationpb.Duration `protobuf:"bytes,4,opt,name=lease_ttl,json=leaseTtl,proto3" json:"lease_ttl,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -794,7 +795,8 @@ type TurnInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Input []*Message             `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
-	// 1 for the first run. It rises with each claim after a lost runner.
+	// 1 for the first run. It rises each time the turn is accepted after a lost
+	// runner.
 	Attempt       int32 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2362,15 +2364,11 @@ func (x *EndTurnRequest) GetOutbox() []*OutboxJob {
 
 type EndTurnResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The thread's next turn, under the same lease. Without one, the runner
-	// goes on holding the thread: it keeps renewing the lease, and gives the
-	// thread up with SaveRefs.
-	//
-	// Gives way to offer: once botcore offers turns, it is not sent or read any
-	// more.
+	// Not sent or read any more: see offer.
 	Next *Assignment `protobuf:"bytes,1,opt,name=next,proto3" json:"next,omitempty"`
 	// The thread's next turn, under the same lease, for the runner to accept.
-	// Without one, the runner goes on holding the thread, as above.
+	// Without one, the runner goes on holding the thread: it keeps renewing the
+	// lease, and gives the thread up with SaveRefs.
 	Offer         *TurnOffer `protobuf:"bytes,2,opt,name=offer,proto3" json:"offer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2526,16 +2524,12 @@ type LeaseState struct {
 	// The runner holds the thread between turns, and a turn is waiting. Ask
 	// for it with NextTurn.
 	Waiting bool `protobuf:"varint,4,opt,name=waiting,proto3" json:"waiting,omitempty"`
-	// The turn of the thread that is running under this lease, if there is
-	// one. A runner that holds the thread idle and doesn't know this turn was
-	// given it in an answer that never arrived: it asks with NextTurn, which
-	// returns the turn again.
-	//
-	// Once botcore offers turns, it is still sent, and the SDKs don't read it: an
-	// offer whose answer was lost has started nothing.
+	// The turn that the runner has accepted under this lease and that hasn't
+	// ended, if there is one. The SDKs don't read it.
 	RunningTurnId string `protobuf:"bytes,5,opt,name=running_turn_id,json=runningTurnId,proto3" json:"running_turn_id,omitempty"`
 	// The lease is not lost, and it was not extended either, because something
-	// else is writing to the thread. It ends when it would have. Send another
+	// else is writing to the thread, or because a turn waits that the runner was
+	// offered and hasn't accepted. The lease ends when it would have. Send another
 	// heartbeat soon.
 	NotRenewed    bool `protobuf:"varint,6,opt,name=not_renewed,json=notRenewed,proto3" json:"not_renewed,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2623,10 +2617,11 @@ type SaveRefsRequest struct {
 	// Give the thread up in the same transaction. A turn that is still
 	// running is then treated as one that lost its runner.
 	Release bool `protobuf:"varint,3,opt,name=release,proto3" json:"release,omitempty"`
-	// With release: a turn the runner was given under this lease and never
-	// began to run, because it was already stopping. The turn goes back to
-	// queued and its attempt is not counted, so a runtime that can't replay
-	// doesn't fail a turn it never saw.
+	// With release: a turn the runner has accepted under this lease, or may have
+	// accepted, and never began to run, because it had to stop. The turn goes back
+	// to queued and its attempt is not counted, so a runtime that can't replay
+	// doesn't fail a turn it never saw. A turn that was only offered needs no
+	// mention.
 	UnstartedTurnId string `protobuf:"bytes,4,opt,name=unstarted_turn_id,json=unstartedTurnId,proto3" json:"unstarted_turn_id,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -2742,14 +2737,8 @@ type NextTurnRequest struct {
 	// The runtime that would run the turn, as the runner announced it in Work.
 	RuntimeVersion string        `protobuf:"bytes,2,opt,name=runtime_version,json=runtimeVersion,proto3" json:"runtime_version,omitempty"`
 	Capabilities   *Capabilities `protobuf:"bytes,3,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	// The last turn the runner ran under this lease. botcore starts a waiting
-	// turn only if this is the newest turn the thread has started, so a request
-	// that arrives late, after the runner has moved on, starts nothing. If the
-	// newest started turn is another one and still running, it is returned: the
-	// answer that carried it was lost.
-	//
-	// Once botcore offers turns, it is not sent or read any more: an offer starts
-	// nothing, so a late request does no harm.
+	// Not sent or read any more. An offer starts nothing, so a late request does no
+	// harm.
 	LastTurnId    string `protobuf:"bytes,4,opt,name=last_turn_id,json=lastTurnId,proto3" json:"last_turn_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2815,11 +2804,7 @@ func (x *NextTurnRequest) GetLastTurnId() string {
 
 type NextTurnResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The turn to run, under the same lease. Without one, the runner goes on
-	// holding the thread.
-	//
-	// Gives way to offer: once botcore offers turns, it is not sent or read any
-	// more.
+	// Not sent or read any more: see offer.
 	Next *Assignment `protobuf:"bytes,1,opt,name=next,proto3" json:"next,omitempty"`
 	// The turn that waits, under the same lease, for the runner to accept.
 	// Without one, the runner goes on holding the thread.

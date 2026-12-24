@@ -15,7 +15,8 @@ import (
 type phase int
 
 const (
-	// busy: a turn runs, or the next one is being asked for.
+	// busy: a turn runs, or it is being accepted or ended, or the next one is
+	// being asked for.
 	busy phase = iota
 	// idle: the instance is open and waits for a turn.
 	idle
@@ -30,12 +31,11 @@ const (
 // with it, one thing after the other. The rest of the runner only signals it.
 type hold struct {
 	lease   wire.Lease
-	ttl     time.Duration
 	runtime wire.RuntimeInfo
 	calls   *wire.Held
 	log     *slog.Logger
 
-	// owned lasts as long as the lease can be trusted. Finished work is stored
+	// owned lasts until the thread is lost or given up. Finished work is stored
 	// under it, so that a cancel or a stopping runner doesn't throw it away.
 	owned context.Context
 	lose  context.CancelCauseFunc
@@ -44,7 +44,10 @@ type hold struct {
 	work context.Context
 
 	// expiry is the self-stop: it fires when the lease has gone unrenewed for
-	// two thirds of its length, before botcore would give it to someone else.
+	// two thirds of its length, before botcore would give it to someone else. It
+	// is for the runtime's code, which may do things that botcore can't refuse. So
+	// it is off while none runs and the hold only talks to botcore. Then botcore
+	// says whether the lease still stands.
 	expiry *time.Timer
 	undo   func() bool
 
@@ -55,38 +58,39 @@ type hold struct {
 	closed, before chan struct{}
 
 	mu        sync.Mutex
+	ttl       time.Duration
+	extended  time.Time // when the call was sent that extended the lease last
+	relied    bool      // the self-stop is on
 	phase     phase
 	waiting   bool // a wake arrived and hasn't been looked at
 	idleSince time.Time
 	turn      core.TurnID
 	cancel    context.CancelCauseFunc
-	// taken are the turns this hold ran or runs.
-	taken map[core.TurnID]bool
-	// stray is a turn that a heartbeat named as running here and that was not
-	// taken then: the answer that carried it never arrived.
-	stray core.TurnID
-	// unsure is set when a call that can start a turn failed, so that one may
-	// have started without this hold knowing.
-	unsure bool
+	// accepting is a turn that is being accepted, and cancelled the same if a
+	// notice says that it was cancelled: that can overtake the answer.
+	accepting, cancelled core.TurnID
 }
 
-// newHold takes on a thread. ctx ends when the runner stops, and grace when it
+// newHold takes on a thread that a turn was offered of. ctx ends when the runner stops, and grace when it
 // can't wait any longer for its instances.
-func newHold(ctx, grace context.Context, conn *wire.Conn, a wire.Assignment, log *slog.Logger) *hold {
+func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slog.Logger) *hold {
 	h := &hold{
-		lease: a.Lease, ttl: a.TTL, calls: conn.Held(a.Lease, a.TTL), log: log,
+		lease: o.Lease, ttl: o.TTL, calls: conn.Held(o.Lease, o.TTL), log: log,
 		wake: make(chan struct{}, 1), leave: make(chan struct{}), closed: make(chan struct{}),
-		taken: make(map[core.TurnID]bool),
 	}
 	h.owned, h.lose = context.WithCancelCause(grace)
 	work, stop := context.WithCancelCause(h.owned)
 	h.work = work
-	h.expiry = time.AfterFunc(h.trust(), func() {
+	h.expiry = time.AfterFunc(time.Hour, func() {
+		if !h.isRelied() {
+			return
+		}
 		if h.owned.Err() == nil {
 			log.Warn("the lease could not be renewed in time, stopping the work")
 		}
 		h.lose(core.ErrLeaseLost)
 	})
+	h.expiry.Stop()
 	h.undo = context.AfterFunc(ctx, func() {
 		if errors.Is(context.Cause(ctx), wire.ErrCrashed) {
 			h.lose(core.ErrLeaseLost)
@@ -97,13 +101,57 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, a wire.Assignment, log
 	return h
 }
 
-// trust is how long after a renewal the runner relies on the lease.
-func (h *hold) trust() time.Duration { return h.ttl * 2 / 3 }
+// left is for how long the runner relies on the lease now. Called with mu held.
+func (h *hold) left() time.Duration { return h.ttl*2/3 - time.Since(h.extended) }
 
 // renewed notes that a heartbeat sent at the given time worked. The lease
 // counts from when it was sent, as the answer may have taken a while.
 func (h *hold) renewed(sent time.Time) {
-	h.expiry.Reset(max(h.trust()-time.Since(sent), 0))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !sent.After(h.extended) {
+		return
+	}
+	h.extended = sent
+	if h.relied {
+		h.expiry.Reset(max(h.left(), 0))
+	}
+}
+
+// accepted notes that botcore has started a turn, with a call sent at the given
+// time, and turns the self-stop on.
+func (h *hold) accepted(ttl time.Duration, sent time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ttl, h.extended, h.relied = ttl, sent, true
+	h.expiry.Reset(max(h.left(), 0))
+}
+
+// rely turns the self-stop on, because the instance is about to be used again or
+// left open. If the lease was not extended for too long, it counts from the next
+// heartbeat that works: if the thread is lost, that one says so.
+func (h *hold) rely() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.relied = true
+	if left := h.left(); left > 0 {
+		h.expiry.Reset(left)
+	}
+}
+
+// unrely turns the self-stop off: from now on nothing runs, and only botcore says
+// whether the thread is lost.
+func (h *hold) unrely() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.relied = false
+	h.expiry.Stop()
+}
+
+func (h *hold) isRelied() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.relied
 }
 
 // release frees what the hold uses. It tells botcore nothing.
@@ -117,14 +165,28 @@ func (h *hold) setTurn(id core.TurnID, cancel context.CancelCauseFunc) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.turn, h.cancel = id, cancel
-	h.taken[id] = true
+	if id == h.cancelled {
+		cancel(core.ErrCancelled)
+	}
+	h.accepting, h.cancelled = "", ""
 }
 
-// cancelTurn cancels a turn if it is the one running.
+// setAccepting notes the turn that the hold tries to accept.
+func (h *hold) setAccepting(id core.TurnID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.accepting, h.cancelled = id, ""
+}
+
+// cancelTurn cancels a turn if it is the one running, or about to.
 func (h *hold) cancelTurn(id core.TurnID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if id != "" && id == h.turn {
+	switch {
+	case id == "":
+	case id == h.accepting:
+		h.cancelled = id
+	case id == h.turn:
 		h.cancel(core.ErrCancelled)
 	}
 }
@@ -163,43 +225,6 @@ func (h *hold) woke() {
 	}
 }
 
-// runs notes the turn that botcore says is running under the lease. If the hold
-// never got it, it has to ask for it.
-func (h *hold) runs(id core.TurnID) {
-	h.mu.Lock()
-	stray := id != "" && !h.taken[id]
-	if stray {
-		h.stray = id
-	}
-	h.mu.Unlock()
-	if stray {
-		h.woke()
-	}
-}
-
-// missed returns the turn that started here without the hold getting it, if it
-// knows of one.
-func (h *hold) missed() core.TurnID {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.taken[h.stray] {
-		return ""
-	}
-	return h.stray
-}
-
-func (h *hold) setUnsure(unsure bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.unsure = unsure
-}
-
-func (h *hold) isUnsure() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.unsure
-}
-
 // resume makes an idle hold busy, to ask for its next turn. It reports false if
 // the hold was told to leave first.
 func (h *hold) resume() bool {
@@ -224,6 +249,13 @@ func (h *hold) depart() bool {
 	return true
 }
 
+// every is how often the lease has to be renewed.
+func (h *hold) every() time.Duration {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ttl / 3
+}
+
 // renewable reports whether the lease should be in the next heartbeat.
 func (h *hold) renewable() bool {
 	h.mu.Lock()
@@ -234,8 +266,7 @@ func (h *hold) renewable() bool {
 // makeRoom gives the thread back that has been idle the longest, if the runner
 // holds as many as it may. So a full runner always has a slot for a thread that
 // needs one. Threads that are on their way out don't count: their slots are
-// about to be free. An idle thread that has a turn waiting, or that may have, is
-// left alone.
+// about to be free. An idle thread that has a turn waiting is left alone.
 func (r *runner) makeRoom() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -245,7 +276,7 @@ func (r *runner) makeRoom() {
 		h.mu.Lock()
 		if h.owned.Err() == nil && (h.phase == busy || h.phase == idle) {
 			count++
-			if h.phase == idle && !h.waiting && !h.unsure && (oldest == nil || h.idleSince.Before(oldest.idleSince)) {
+			if h.phase == idle && !h.waiting && (oldest == nil || h.idleSince.Before(oldest.idleSince)) {
 				h, oldest = oldest, h
 			}
 		}
@@ -327,15 +358,15 @@ func (r *runner) renewable() (holds []*hold, every time.Duration) {
 			continue
 		}
 		holds = append(holds, h)
-		if every == 0 || h.ttl/3 < every {
-			every = h.ttl / 3
+		if e := h.every(); every == 0 || e < every {
+			every = e
 		}
 	}
 	return holds, every
 }
 
 // beat sends one heartbeat. It reports false if a lease stands that was not
-// extended.
+// extended and that something here relies on.
 func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) (extended bool) {
 	leases := make([]wire.Lease, len(holds))
 	for i, h := range holds {
@@ -367,17 +398,17 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) (
 				h.lose(core.ErrLeaseLost)
 			}
 		default:
-			if s.NotRenewed {
-				h.log.Warn("the lease was not extended, because something else is writing to the thread")
-				extended = false
-			} else {
+			switch {
+			case !s.NotRenewed:
 				h.renewed(sent)
+			case h.isRelied():
+				h.log.Warn("the lease was not extended, because something else is writing to the thread or a turn has waited for too long")
+				extended = false
 			}
 			h.cancelTurn(s.Cancelled)
 			if s.Waiting {
 				h.woke()
 			}
-			h.runs(s.Running)
 		}
 	}
 	return extended

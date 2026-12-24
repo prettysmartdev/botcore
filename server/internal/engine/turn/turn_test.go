@@ -134,7 +134,8 @@ func TestLateWritesToAnEndedTurn(t *testing.T) {
 	r.commit(l, first, "finished", `1`)
 	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
-	r.equal(next.Turn.ID, second)
+	r.equal(next.Turn, second)
+	r.accept(l, full, second)
 
 	_, err = r.turns.Commit(r.ctx, l, first, "open", json.RawMessage(`1`), nil, []model.NewEvent{{Type: "x"}}, nil, nil)
 	r.is(err, model.ErrInvalid)
@@ -392,7 +393,7 @@ func TestSaveRefs(t *testing.T) {
 	r.equal(r.run(l, full, id).Refs, map[string]model.Ref{"a": {Value: "3", Seq: 1}, "b": {Value: "2", Seq: 1}})
 }
 
-func TestAdvanceStartsTheOldestTurn(t *testing.T) {
+func TestOldestTurnIsFirst(t *testing.T) {
 	r := newRig(t)
 	th := r.thread()
 	first := r.submit(th)
@@ -410,7 +411,7 @@ func TestAdvanceStartsTheOldestTurn(t *testing.T) {
 	r.equal(r.turnState(first).Status, model.TurnRunning)
 }
 
-func TestAdvanceWithNothingToDo(t *testing.T) {
+func TestOfferWithNothingToDo(t *testing.T) {
 	r := newRig(t)
 	th := r.thread()
 	r.db.Exec(r, `UPDATE threads SET ready_at = created_at WHERE id = $1`, th)
@@ -482,7 +483,7 @@ func TestVersionMismatch(t *testing.T) {
 	r.equal(r.run(r.claim(l.Thread, "r3"), full, id).Attempt, 2)
 }
 
-func TestAdvanceWithoutARuntimeSettlesCancels(t *testing.T) {
+func TestOfferWithoutARuntime(t *testing.T) {
 	r := newRig(t)
 	th := r.thread()
 	first, second, third := r.submit(th), r.submit(th), r.submit(th)
@@ -498,7 +499,7 @@ func TestAdvanceWithoutARuntimeSettlesCancels(t *testing.T) {
 	r.sameJSON(evs[0].Data, `{"status":"cancelled","error":"cancelled"}`)
 }
 
-func TestAdvanceSkipsCancelledTurns(t *testing.T) {
+func TestOfferSkipsCancelledTurns(t *testing.T) {
 	r := newRig(t)
 	th := r.thread()
 	first, second := r.submit(th), r.submit(th)
@@ -540,7 +541,7 @@ func TestCancelBehindAParkedTurn(t *testing.T) {
 	r.run(l, full, first)
 	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
-	r.equal(next.Turn.ID, third)
+	r.equal(next.Turn, third)
 }
 
 func TestCancelledTurnThatLostItsRunner(t *testing.T) {
@@ -587,6 +588,7 @@ func TestEndLeavesOtherTurnsChildren(t *testing.T) {
 	one := r.spawn(l, first, "a")
 	_, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
+	r.accept(l, full, second)
 	two := r.spawn(l, second, "a") // the same key in another turn is another child
 	if one == two {
 		t.Fatal("two turns share a child")
@@ -598,22 +600,25 @@ func TestEndLeavesOtherTurnsChildren(t *testing.T) {
 	r.equal(r.state(two).Settle, false)
 }
 
-func TestEndHandsOverTheNextTurn(t *testing.T) {
+// End offers the next turn and starts nothing. Its answer can get lost.
+func TestEndOffersTheNextTurn(t *testing.T) {
 	r := newRig(t)
 	l, first := r.running(full)
 	second, third := r.submit(l.Thread), r.submit(l.Thread)
 	r.cancel(second)
 	for range 2 { // the answer to the first call was lost
-		a, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "", nil)
+		o, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "", nil)
 		r.ok(err)
-		if a == nil {
-			t.Fatal("End handed over nothing")
-		}
-		r.equal(a.Turn.ID, third)
-		r.equal(a.Lease, l)
-		r.equal(a.Attempt, 1)
-		r.equal(a.Thread.LastSeq, int64(4))
+		r.equal(o, &turn.Offer{Lease: l, Turn: third, Runtime: runtimeName, TTL: time.Minute})
+		r.equal(r.turnState(third), turnState{Status: model.TurnQueued})
+		r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
+		r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded, model.EventTurnEnded)
 	}
+	a := r.accept(l, full, third)
+	r.equal([]any{a.Attempt, a.Thread.LastSeq}, []any{1, int64(4)})
+	// Even a repeat that comes now changes nothing.
+	r.end(l, first, model.TurnDone)
+	r.equal(r.state(l.Thread), threadState{Owned: true, Ready: true})
 	evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded, model.EventTurnEnded, model.EventTurnStarted)
 	r.equal(evs[1].TurnID, first)
 	r.sameJSON(evs[1].Data, `{"status":"done","result":{"r":1}}`)
@@ -621,7 +626,7 @@ func TestEndHandsOverTheNextTurn(t *testing.T) {
 	r.equal(evs[3].TurnID, third)
 	r.equal(r.turnState(second), cancelled)
 
-	// The runtime's abilities carried over: the next turn can park.
+	// It has the runtime's abilities: it can park.
 	r.equal(r.begin(l, third, "q", ask(`"?"`)), turn.Outcome{Parked: true})
 }
 

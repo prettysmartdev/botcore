@@ -192,9 +192,9 @@ func TestLostRunnerWithoutReplay(t *testing.T) {
 	wantDone(t, th.Wait(second))
 }
 
-// A turn that a stopping runner was given and never began runs elsewhere, also if
-// the runtime can't replay.
-func TestStopHandsBackATurnThatNeverBegan(t *testing.T) {
+// A turn that a stopping runner was offered runs elsewhere, also if the runtime
+// can't replay, and its log says nothing of the first runner.
+func TestStopLeavesAnOfferedTurn(t *testing.T) {
 	running := make(chan struct{}, 2)
 	rt := runtime.Custom("agent", runtime.Capabilities{}, func(ctx context.Context, tn runtime.Turn) error {
 		if tn.Input()[0].Text == "go" {
@@ -208,9 +208,53 @@ func TestStopHandsBackATurnThatNeverBegan(t *testing.T) {
 	<-running
 	th.Stop()
 	wantDone(t, th.Wait(first))
-	th.WaitEvent(second, "turn.requeued") // so its first start isn't left open in the log
 	th.StartRunner(rt)
 	wantDone(t, th.Wait(second))
+	if got := types(th, second); !slices.Equal(got, []string{"turn.started", "turn.ended"}) {
+		t.Errorf("the second turn has the events %q", got)
+	}
+}
+
+func types(th *runtimetest.Thread, turn core.TurnID) (types []string) {
+	for _, e := range th.Events() {
+		if e.Turn == turn {
+			types = append(types, e.Type)
+		}
+	}
+	return types
+}
+
+// slow is a runtime whose first instance opens only when it has to stop.
+type slow struct {
+	runtime.Runtime
+	opening chan struct{}
+	once    sync.Once
+}
+
+func (s *slow) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	first := false
+	s.once.Do(func() { first = true })
+	if first {
+		close(s.opening)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.Runtime.Open(ctx, th)
+}
+
+// A turn that a stopping runner has accepted and never began is handed back.
+func TestStopHandsBackATurnThatNeverBegan(t *testing.T) {
+	rt := &slow{Runtime: runtime.Custom("agent", runtime.Capabilities{}, func(context.Context, runtime.Turn) error { return nil }), opening: make(chan struct{})}
+	th := runtimetest.Start(t, rt, runtimetest.Config{})
+	turn := th.Submit("go")
+	<-rt.opening
+	th.Stop()
+	th.StartRunner(rt)
+	wantDone(t, th.Wait(turn))
+	// Its first start isn't left open in the log.
+	if got := types(th, turn); !slices.Equal(got, []string{"turn.started", "turn.requeued", "turn.started", "turn.ended"}) {
+		t.Errorf("the turn has the events %q", got)
+	}
 }
 
 // asker asks and gives the answer as its result.

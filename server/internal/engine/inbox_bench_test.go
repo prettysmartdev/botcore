@@ -16,12 +16,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// sent tells when a runner is given a turn.
-type sent chan *turn.Assignment
+// sent tells when a runner is offered a turn.
+type sent chan *turn.Offer
 
 func (s sent) Send(_ context.Context, w dispatch.Work) error {
-	if w.Assignment != nil {
-		s <- w.Assignment
+	if w.Offer != nil {
+		s <- w.Offer
 	}
 	return nil
 }
@@ -63,12 +63,15 @@ func BenchmarkAppsSubmit(b *testing.B) {
 					b.Fatal(err)
 				}
 				committed := time.Now()
-				a := <-got
+				o := <-got
 				took = append(took, time.Since(committed))
-				if _, err := e.Turns.End(ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil); err != nil {
+				if _, _, err := e.Accept(ctx, o.Lease, o.Turn, turn.Runtime{}); err != nil {
 					b.Fatal(err)
 				}
-				if _, err := e.Turns.SaveRefs(ctx, a.Lease, nil, true, ""); err != nil {
+				if _, err := e.Turns.End(ctx, o.Lease, o.Turn, model.TurnDone, nil, "", nil); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := e.Turns.SaveRefs(ctx, o.Lease, nil, true, ""); err != nil {
 					b.Fatal(err)
 				}
 			}

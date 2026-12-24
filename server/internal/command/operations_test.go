@@ -63,28 +63,30 @@ func TestEveryOperationChecksItsIdentity(t *testing.T) {
 // another runtime, another runner's lease. What that means differs from one to
 // the next, so each needs a case of its own. A new operation without one fails.
 var accessCases = map[string]string{
-	"Commands.CreateThread": "TestCreateWithinTheGrant",
-	"Commands.PutBot":       "TestBotAccess",
-	"Commands.GetBot":       "TestBotAccess",
-	"Commands.Submit":       "clientOps",
-	"Commands.ListEvents":   "clientOps",
-	"Commands.Subscribe":    "begins", // in subscribe_test.go, which clientOps calls
-	"Commands.Answer":       "clientOps",
-	"Commands.Cancel":       "clientOps",
-	"Commands.Delete":       "clientOps",
-	"Commands.Work":         "work", // which the tests of runner tokens call
-	"Commands.BeginStep":    "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.CommitStep":   "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.StreamText":   "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.EndTurn":      "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.NextTurn":     "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.SaveRefs":     "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.Heartbeat":    "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.DeletionDone": "TestRunnerTokenGetsOnlyItsOwn",
-	"Commands.SubmitIn":     "clientOps",
-	"Tokens.Create":         "TestTokenOperationsNeedAnAdmin",
-	"Tokens.List":           "TestTokenOperationsNeedAnAdmin",
-	"Tokens.Revoke":         "TestTokenOperationsNeedAnAdmin",
+	"Commands.CreateThread":  "TestCreateWithinTheGrant",
+	"Commands.PutBot":        "TestBotAccess",
+	"Commands.GetBot":        "TestBotAccess",
+	"Commands.Submit":        "clientOps",
+	"Commands.ListEvents":    "clientOps",
+	"Commands.Subscribe":     "begins", // in subscribe_test.go, which clientOps calls
+	"Commands.Answer":        "clientOps",
+	"Commands.Cancel":        "clientOps",
+	"Commands.Delete":        "clientOps",
+	"Commands.Work":          "work", // which the tests of runner tokens call
+	"Commands.AcceptTurn":    "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.WithdrawOffer": "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.BeginStep":     "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.CommitStep":    "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.StreamText":    "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.EndTurn":       "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.NextTurn":      "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.SaveRefs":      "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.Heartbeat":     "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.DeletionDone":  "TestRunnerTokenGetsOnlyItsOwn",
+	"Commands.SubmitIn":      "clientOps",
+	"Tokens.Create":          "TestTokenOperationsNeedAnAdmin",
+	"Tokens.List":            "TestTokenOperationsNeedAnAdmin",
+	"Tokens.Revoke":          "TestTokenOperationsNeedAnAdmin",
 }
 
 func TestEveryOperationHasAnAccessCase(t *testing.T) {

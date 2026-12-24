@@ -226,6 +226,11 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	return l, nil
 }
 
+// extendable is true for a row of threads whose lease Renew extends by $4: no
+// turn waits for the owner to accept it, or not for that long yet.
+const extendable = `(CASE WHEN idle THEN coalesce(ready_at > :now - $4, 1)
+	ELSE EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND status = 'running' AND epoch = threads.epoch) END)`
+
 // Renew implements store.Store. A lease that ran out is still renewed if
 // nobody else has claimed the thread.
 func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]store.LeaseState, error) {
@@ -237,9 +242,10 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	err := s.inTx(ctx, func(t *txn) error {
 		for i, l := range leases {
 			st := store.LeaseState{Thread: l.Thread}
-			err := t.get(ctx, []any{&st.Waiting}, `UPDATE threads SET lease_until = :now + $4
+			var extended bool
+			err := t.get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END
 				WHERE id = $1 AND epoch = $2 AND owner = $3
-				RETURNING idle AND coalesce(ready_at <= :now, 0)`, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
+				RETURNING idle AND coalesce(ready_at <= :now, 0), `+extendable, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
 			if errors.Is(err, sql.ErrNoRows) {
 				states[i] = store.LeaseState{Thread: l.Thread, Lost: true}
 				continue
@@ -247,6 +253,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			if err != nil {
 				return err
 			}
+			st.NotRenewed = !extended
 			var turn string
 			var epoch int64
 			var cancelled bool

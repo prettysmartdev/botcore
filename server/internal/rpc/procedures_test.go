@@ -51,13 +51,3 @@ func TestEveryProcedureNeedsAToken(t *testing.T) {
 		t.Errorf("found only %d procedures", n)
 	}
 }
-
-// AcceptTurn is in the schema before botcore can offer a turn. With a token it
-// says so, and doesn't look like a turn that is not to be run any more.
-func TestAcceptTurnIsUnimplemented(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
-	_, err := s.runtime.AcceptTurn(t.Context(), connect.NewRequest(&botcorev1.AcceptTurnRequest{TurnId: "t"}))
-	if connect.CodeOf(err) != connect.CodeUnimplemented {
-		t.Errorf("AcceptTurn: %v; want unimplemented", err)
-	}
-}

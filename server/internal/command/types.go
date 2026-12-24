@@ -25,6 +25,7 @@ type (
 	LeaseState   = store.LeaseState
 
 	Assignment  = turn.Assignment
+	Offer       = turn.Offer
 	RuntimeInfo = turn.Runtime
 	StepSpec    = turn.Spec
 	StepOutcome = turn.Outcome

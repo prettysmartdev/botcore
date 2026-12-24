@@ -132,11 +132,18 @@ type Queue interface {
 Name: Turn engine
 Purpose: run a turn exactly as far as its runtime allows, through any crash
 Description and Scope:
-- **Claim:** raises the epoch and counts the attempt. Past the attempt limit the turn is marked failed and the thread moves on.
+- **Claim:** raises the epoch and offers the turn to a runner. The lease of an offer lasts at most 10 seconds.
+- **Accept:** starts the turn, counts the attempt and gives the runner a whole lease. Nothing else starts a turn. Past the attempt limit the turn is marked failed and the thread moves on.
+  - A turn that no runner accepted goes back uncounted. The log says nothing of it, and it never fails for that. If the runner's stream ends, its offers go back at once. Otherwise, or if the instance died, they go back when their lease runs out.
+  - Such a turn is offered again without a limit, first to runners that haven't let it go. If there are none, botcore waits before each new offer, from a tenth of a second up to 10 seconds, so that a runner at another instance can have the turn. The log has a warning each time a lease ran out like that, and when an offer has come back with a broken stream more than once.
+  - A heartbeat doesn't extend the lease of an offer, so a runner that never accepts can't keep a turn from the others.
+  - A runner that dies after its accept was stored, and before it called the runtime, looks like one that began. So without replay that turn fails.
 - **Run:** the runner gets the turn, its journal and the refs. Each step commits its result, events and refs in one checked transaction.
-- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots, of which `MaxThreads` says how many there are.
-- **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn it was handed and never began goes back to the queue uncounted.
+- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn, is offered it and accepts it. The answer to the end of a turn can offer the next one too. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots, of which `MaxThreads` says how many there are.
+- **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn that it hasn't accepted goes back by itself. One that it accepted and never began goes back uncounted if the runner says so, and the log gets `turn.requeued`.
+- **End:** a runner repeats the end of a turn until botcore gives a definite answer, also past the end of its lease, and keeps the thread until then. So an outage of botcore or its database doesn't cost a finished result. It gives up in three cases: botcore refuses the end, botcore answers with nothing but internal errors for a minute, or the runner has to stop and its time for that is over. In the last case it doesn't release the thread.
 - **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result.
+  - Once somebody else has claimed the thread, a late result is lost, because the epoch check refuses it. If no runner is there for the thread, botcore itself claims it when the lease runs out. So the result of a runner that was cut off from a working botcore for longer than its lease is lost too.
 - **Self-stop:** a runner that can't renew in time stops its own work. The epoch check covers the case where it doesn't.
 
 | Effect | On a rerun | Used for |
@@ -326,7 +333,7 @@ Description and Scope:
 | A botcore instance | Nothing. Runners and readers reconnect to another. |
 | A reader or BFF | Nothing. It resumes from its cursor. |
 | A runner, replayable runtime | Up to a second of text. The current model call runs again and is paid for again. |
-| A runner, ACP | Up to a second of text, and the turn. The next turn starts from refs or the transcript. |
+| A runner, ACP | Up to a second of text, and the turn that it had accepted. The next turn starts from refs or the transcript. |
 | Postgres primary, synchronous standby | Nothing that was confirmed |
 | Postgres primary, asynchronous standby | The last commits. A forgotten `once` step can then run again. |
 | The SQLite host | About a second, with Litestream |

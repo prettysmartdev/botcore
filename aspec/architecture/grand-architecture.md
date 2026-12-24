@@ -52,7 +52,7 @@ Every change upholds these.
 ## The execution model
 Each part of the model has one place that decides it. The behaviour itself is specified in [`design.md`](design.md) and [`genai/agents.md`](../genai/agents.md).
 
-- **Ownership.** The store decides who owns a thread: a claim is one statement that raises the epoch and sets owner and lease. Lease times come from the database's clock, never from an instance's or a runner's. The queue says where to look and the bus says when; neither can give a thread to anyone.
+- **Ownership.** The store decides who owns a thread: a claim is one statement that raises the epoch and sets owner and lease. That offers the turn to a runner, and the runner's accept starts it. Lease times come from the database's clock, never from an instance's or a runner's. The queue says where to look and the bus says when; neither can give a thread to anyone.
 - **The log.** Only the lease holder appends. A submit, cancel or answer writes to `turns` or `signals`. When botcore itself must end a turn that no runner holds, such as one past its attempt limit or a parked one that is cancelled, the engine claims the thread first and writes as its owner, through the same fenced transaction.
 - **The journal.** The server decides what a step does on a rerun: `BeginStep` returns the stored result, permission to run, or "outcome unknown", from the step's row and its declared effect. The SDK does as it is told. `Ask`, `Spawn`, `Join` and `Steer` are steps too, so replay has one mechanism and not five.
 - **Capabilities.** A runtime declares Replay, Steer and Park. The engine chooses the fallback where one is false. Neither the engine nor the SDK's runtime part ever branches on a runtime's name or kind.
@@ -100,8 +100,8 @@ Values, storage and configuration. No network besides the database, no goroutine
 ### Layer 1: engine (`server/internal/engine`)
 Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.
 
-- `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
-- `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
+- `turn`: the life of a turn from claim to end: offer it, start it when a runner accepts, begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
+- `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends offers, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. With another driver, it hands that one the wakes and goes on sweeping.
 - `inbox`: moves what apps submitted in their own transactions to the queue, once it is committed.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
@@ -152,7 +152,7 @@ The Rust crate (planned) has the same parts as modules, under the same rules.
 
 - **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
 - **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`. If the handler has a method `InMemory() http.Handler`, it calls what that returns.
-- **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
+- **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, the self-stop when a lease can't be renewed, and holding on to a finished turn until its end is stored. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page, subscribe, and put and get bots. A client can be narrowed to a grant, and shares its connections with those made from it. A subscription resumes by itself.
 - **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
 - **Browser**: event types and the SSE reader. The rules by which early and stored text come together are in core, so the client and the browser have the same ones. It has no service token and no way to take one. Every other package throws on import in a browser build: its `browser` export is a stand-in that throws, and its first import is a check that throws where a bundler ignores that export.

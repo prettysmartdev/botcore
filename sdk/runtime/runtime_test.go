@@ -822,10 +822,11 @@ func TestTurnFailures(t *testing.T) {
 	t.Run("unknown runtime", func(t *testing.T) {
 		as := assignment("turn", longTTL)
 		as.Thread.Runtime = "else"
-		s := run(t, &agent{}, as, wiretest.Hooks{}, 1)
-		if e := s.Ends()[0]; e.Status != wire.TurnFailed || !strings.Contains(e.Error, `"else"`) {
-			t.Errorf("end: %+v", e)
-		}
+		s := run(t, &agent{}, as, wiretest.Hooks{}, 0)
+		// Another runner can have it. Nothing was started, so nothing is undone.
+		wiretest.Wait(t, "the thread to be given back", func() bool { return len(s.Saves()) == 1 })
+		equal(t, "saves", s.Saves(), []wire.Save{{Release: true}})
+		equal(t, "accepts", len(s.Accepts()), 0)
 	})
 	t.Run("result refused", func(t *testing.T) {
 		a := &agent{run: func(_ context.Context, tn runtime.Turn) error {

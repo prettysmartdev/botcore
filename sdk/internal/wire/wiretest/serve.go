@@ -22,11 +22,12 @@ import (
 type Backend interface {
 	// Work serves one runner's stream until it returns.
 	Work(ctx context.Context, h wire.Hello, send func(Notice) error) error
+	AcceptTurn(l wire.Lease, turn core.TurnID, rt wire.RuntimeInfo) (*wire.Assignment, *wire.Offer, error)
 	BeginStep(l wire.Lease, b wire.Begin) (wire.Outcome, error)
 	CommitStep(l wire.Lease, c wire.Commit) error
 	StreamText(l wire.Lease, turn core.TurnID, t Text) error
-	EndTurn(l wire.Lease, e wire.End) (*wire.Assignment, error)
-	NextTurn(l wire.Lease, n Next) (*wire.Assignment, error)
+	EndTurn(l wire.Lease, e wire.End) (*wire.Offer, error)
+	NextTurn(l wire.Lease, rt wire.RuntimeInfo) (*wire.Offer, error)
 	SaveRefs(l wire.Lease, s wire.Save) error
 	Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error)
 	DeletionDone(runner string, id int64, take string) error
@@ -38,7 +39,7 @@ type Backend interface {
 // Notice is something to send on a work stream. The first field that is set
 // counts. With none, it is a ping.
 type Notice struct {
-	Assign  *wire.Assignment
+	Offer   *wire.Offer
 	Cancel  *Cancel
 	Wake    core.ThreadID
 	Deleted *wire.Deletion
@@ -57,12 +58,6 @@ type Text struct {
 	Text   string
 	// Early says that the piece is only for live readers.
 	Early bool
-}
-
-// Next is a NextTurn: the last turn the runner ran, and the runtime.
-type Next struct {
-	Last    core.TurnID
-	Runtime wire.RuntimeInfo
 }
 
 // Serve serves a Backend until the test ends, and returns its URL.
@@ -153,8 +148,8 @@ func (s runtimeService) Work(ctx context.Context, req *connect.Request[botcorev1
 
 func toNotice(n Notice) *botcorev1.WorkResponse {
 	switch {
-	case n.Assign != nil:
-		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Assignment{Assignment: toAssignment(n.Assign)}}
+	case n.Offer != nil:
+		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Offer{Offer: toOffer(n.Offer)}}
 	case n.Cancel != nil:
 		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Cancel{
 			Cancel: &botcorev1.CancelNotice{ThreadId: string(n.Cancel.Thread), TurnId: string(n.Cancel.Turn)},
@@ -169,6 +164,12 @@ func toNotice(n Notice) *botcorev1.WorkResponse {
 	default:
 		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}
 	}
+}
+
+func (s runtimeService) AcceptTurn(_ context.Context, req *connect.Request[botcorev1.AcceptTurnRequest]) (*connect.Response[botcorev1.AcceptTurnResponse], error) {
+	rt := fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities())
+	a, next, err := s.b.AcceptTurn(fromLease(req.Msg.GetLease()), core.TurnID(req.Msg.GetTurnId()), rt)
+	return answer(&botcorev1.AcceptTurnResponse{Assignment: toAssignment(a), Offer: toOffer(next)}, err)
 }
 
 func (s runtimeService) BeginStep(_ context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
@@ -248,16 +249,12 @@ func (s runtimeService) EndTurn(_ context.Context, req *connect.Request[botcorev
 		e.Status = wire.TurnCancelled
 	}
 	next, err := s.b.EndTurn(fromLease(m.GetLease()), e)
-	return answer(&botcorev1.EndTurnResponse{Next: toAssignment(next)}, err)
+	return answer(&botcorev1.EndTurnResponse{Offer: toOffer(next)}, err)
 }
 
 func (s runtimeService) NextTurn(_ context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
-	n := Next{
-		Last:    core.TurnID(req.Msg.GetLastTurnId()),
-		Runtime: fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities()),
-	}
-	next, err := s.b.NextTurn(fromLease(req.Msg.GetLease()), n)
-	return answer(&botcorev1.NextTurnResponse{Next: toAssignment(next)}, err)
+	next, err := s.b.NextTurn(fromLease(req.Msg.GetLease()), fromRuntime("", req.Msg.GetRuntimeVersion(), req.Msg.GetCapabilities()))
+	return answer(&botcorev1.NextTurnResponse{Offer: toOffer(next)}, err)
 }
 
 func (s runtimeService) SaveRefs(_ context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
@@ -275,7 +272,7 @@ func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcor
 	for _, st := range states {
 		res.Leases = append(res.Leases, &botcorev1.LeaseState{
 			ThreadId: string(st.Thread), Lost: st.Lost, CancelledTurnId: string(st.Cancelled), Waiting: st.Waiting,
-			RunningTurnId: string(st.Running), NotRenewed: st.NotRenewed,
+			NotRenewed: st.NotRenewed,
 		})
 	}
 	return answer(res, err)
@@ -311,6 +308,17 @@ func toRefs(in map[string]wire.Ref) map[string]*botcorev1.Ref {
 	return refs
 }
 
+func toLease(l wire.Lease) *botcorev1.Lease {
+	return &botcorev1.Lease{ThreadId: string(l.Thread), Epoch: l.Epoch, RunnerId: l.RunnerID}
+}
+
+func toOffer(o *wire.Offer) *botcorev1.TurnOffer {
+	if o == nil {
+		return nil
+	}
+	return &botcorev1.TurnOffer{Lease: toLease(o.Lease), TurnId: string(o.Turn), Runtime: o.Runtime, LeaseTtl: durationpb.New(o.TTL)}
+}
+
 func toAssignment(a *wire.Assignment) *botcorev1.Assignment {
 	if a == nil {
 		return nil
@@ -320,7 +328,7 @@ func toAssignment(a *wire.Assignment) *botcorev1.Assignment {
 		input = append(input, &botcorev1.Message{Role: m.Role, Text: m.Text})
 	}
 	return &botcorev1.Assignment{
-		Lease: &botcorev1.Lease{ThreadId: string(a.Lease.Thread), Epoch: a.Lease.Epoch, RunnerId: a.Lease.RunnerID},
+		Lease: toLease(a.Lease),
 		Thread: &botcorev1.ThreadInfo{
 			Id: string(a.Thread.ID), Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: toRefs(a.Thread.Refs), LastSeq: a.Thread.LastSeq,
 		},

@@ -16,10 +16,10 @@ import (
 
 // Work is something to send to a runner. Exactly one field is set.
 type Work struct {
-	Assignment *turn.Assignment
-	Cancel     *Cancel
-	Wake       *Wake
-	Deleted    *model.Deletion
+	Offer   *turn.Offer
+	Cancel  *Cancel
+	Wake    *Wake
+	Deleted *model.Deletion
 }
 
 // Cancel says a running turn was cancelled.
@@ -33,7 +33,9 @@ type Wake struct{ Thread string }
 
 // RunnerConn sends work to one connected runner. The frontend that holds
 // the runner's stream implements it. Send never blocks: if the runner is
-// not taking messages, it fails. A Send that failed sent nothing.
+// not taking messages, it fails. A Send that failed sent nothing. If the stream
+// ends with an offer that the runner may not have got, the frontend withdraws
+// it.
 type RunnerConn interface {
 	Send(ctx context.Context, w Work) error
 }

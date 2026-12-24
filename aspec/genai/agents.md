@@ -95,7 +95,7 @@ In TypeScript:
 
 | Capability | If false | Custom | Open Responses | ACP | AX (planned) |
 |---|---|---|---|---|---|
-| Replay | A turn that loses its runner fails | Declared | Yes | No | No |
+| Replay | A turn that loses the runner that had accepted it fails | Declared | Yes | No | No |
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
 | Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No |
 

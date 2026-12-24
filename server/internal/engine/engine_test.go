@@ -104,6 +104,7 @@ type runner struct {
 	broken  atomic.Bool
 	gone    atomic.Bool // its stream has ended, so nothing can be sent
 	bare    bool        // its runtime can do nothing
+	rt      turn.Runtime
 	remove  func()
 }
 
@@ -127,8 +128,9 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 		caps = model.Capabilities{}
 	}
 	rn.gone.Store(false)
+	rn.rt = turn.Runtime{Version: version, Caps: caps}
 	remove := r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
-		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: caps}},
+		Runtimes: map[string]turn.Runtime{runtime: rn.rt},
 		Drop:     func() { rn.dropped.Add(1) }})
 	rn.remove = func() {
 		rn.gone.Store(true)
@@ -147,13 +149,31 @@ func (rn *runner) next() dispatch.Work {
 	}
 }
 
-func (rn *runner) assignment() *turn.Assignment {
+// offer is the next thing that the runner is sent, which must be a turn. The
+// runner doesn't answer.
+func (rn *runner) offer() *turn.Offer {
 	rn.Helper()
 	w := rn.next()
-	if w.Assignment == nil {
-		rn.Fatalf("runner %s was sent %+v; want an assignment", rn.id, w)
+	if w.Offer == nil {
+		rn.Fatalf("runner %s was sent %+v; want an offer", rn.id, w)
 	}
-	return w.Assignment
+	return w.Offer
+}
+
+// assignment is a turn that the runner was offered and has accepted.
+func (rn *runner) assignment() *turn.Assignment {
+	rn.Helper()
+	return rn.accept(rn.offer())
+}
+
+func (rn *runner) accept(o *turn.Offer) *turn.Assignment {
+	rn.Helper()
+	a, _, err := rn.e.Accept(rn.ctx, o.Lease, o.Turn, rn.rt)
+	rn.ok(err)
+	if a == nil {
+		rn.Fatalf("runner %s was refused turn %s", rn.id, o.Turn)
+	}
+	return a
 }
 
 func (rn *runner) idle() {
@@ -361,7 +381,7 @@ func TestEachCallOfALookHasItsTime(t *testing.T) {
 	rn := r.connect("r1", "agent", "v1", 1)
 	rn.broken.Store(true) // so that the turn is given back
 	r.submit("agent")
-	want := []string{"Peek", "Held", "Claim", "FencedTree", "Fenced"}
+	want := []string{"Peek", "Held", "Claim", "FencedTree", "Peek", "Fenced"}
 	r.eventually("the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -369,6 +389,9 @@ func TestEachCallOfALookHasItsTime(t *testing.T) {
 		t.Fatalf("the look called %q; want %q", got, want)
 	}
 	for i := range want {
+		if i == len(want)-1 { // one call with the look before it
+			break
+		}
 		if s.until[i].IsZero() || i > 0 && !s.until[i].After(s.until[i-1]) {
 			t.Errorf("%s may take until %s, and the call before it had less or as long", want[i], s.until[i])
 		}
@@ -606,9 +629,11 @@ func TestTurnsRunInOrder(t *testing.T) {
 					return
 				case w = <-rn.work:
 				}
-				for a := w.Assignment; a != nil; {
-					if a.Attempt != 1 {
-						t.Errorf("turn %s was given out %d times", a.Turn.ID, a.Attempt)
+				for o := w.Offer; o != nil; {
+					a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, rn.rt)
+					if err != nil || a == nil || a.Attempt != 1 {
+						t.Errorf("accepting turn %s gave %+v, %v; want its first attempt", o.Turn, a, err)
+						return
 					}
 					next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
 					if err != nil {
@@ -621,7 +646,7 @@ func TestTurnsRunInOrder(t *testing.T) {
 						}
 						r.e.Nudge(r.ctx)
 					}
-					a = next
+					o = next
 					left.Add(-1)
 				}
 			}
@@ -701,9 +726,9 @@ func TestHeldThreadWakesItsOwner(t *testing.T) {
 	if p, err := r.st.Peek(r.ctx, thread); err != nil || !p.Idle || p.Owner != "r1" {
 		t.Fatalf("the thread is %+v, %v; want it still idle with r1", p, err)
 	}
-	next, err := r.e.Turns.Next(r.ctx, a.Lease, a.Turn.ID, turn.Runtime{Version: "v1"})
+	next, err := r.e.Turns.Next(r.ctx, a.Lease, rn.rt)
 	r.ok(err)
-	if next == nil || next.Turn.ID != id || next.Lease != a.Lease {
+	if next == nil || next.Turn != id || next.Lease != a.Lease {
 		t.Fatalf("got %+v; want turn %s under the same lease", next, id)
 	}
 	other.idle()

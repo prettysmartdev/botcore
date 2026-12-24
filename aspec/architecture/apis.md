@@ -71,17 +71,21 @@ message Lease {
 }
 ```
 
-- `Work` announces the runner's runtimes, their versions, capabilities and free slots. Its stream carries a thread's first turn after a claim, cancels, wakes for threads the runner holds, and thread deletions.
-- `AcceptTurn` is planned, with the messages that offer a turn: only accepting a turn will start it and count the attempt. The schema has them, no botcore sends an offer yet, and the call answers "unimplemented".
+- `Work` announces the runner's runtimes, their versions, capabilities and free slots. Its stream carries offers of a thread's first turn after a claim, cancels, wakes for threads the runner holds, and thread deletions.
+- `AcceptTurn` starts a turn that was offered. Only this counts the attempt and writes `turn.started`. The answer has the turn, its thread and a whole lease.
+  - A repeat for the same lease and turn returns the same turn again and changes nothing, because an answer may have been lost.
+  - Without a turn in the answer, the offered one is not to be run any more, for example because it was cancelled. The answer may offer another one, under the same lease.
+  - `lease_lost` says that the offer is over. Nothing was counted.
+  - An offer that is not accepted lapses with its lease, after at most 10 seconds. No heartbeat extends it.
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
 - `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers of the instance that gets the call, after a check that the runner still holds the thread, and is `lease_lost` otherwise. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `BeginStep` with a spawn is `denied` if the runner's token doesn't allow the child's runtime. Nothing is stored, and the turn goes on. [`security.md`](security.md) has the rule.
-- `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
-- `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
-- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
-- `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds. A turn that it was given and never began goes back to the queue with that. The attempt doesn't count, and the log gets `turn.requeued`.
+- `EndTurn` stores the turn's status, result and any outbox jobs, and offers the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease. The SDKs repeat the call until botcore answers, with a success or a definite refusal, and don't release the thread before that. A repeat for a turn that has ended changes nothing.
+- `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. The answer is an offer and starts nothing, so a lost answer or a late request does no harm.
+- `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked or a turn waits that the runner hasn't accepted, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
+- `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds. A turn that it accepted and never began goes back to the queue with that. The attempt doesn't count, and the log gets `turn.requeued`.
 - A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice. Each notice has another `take`, and the answer names that of the last one: a runner whose notice was sent again since then, maybe to another runner, can't confirm for that one. So a clean-up that takes longer than `BOTCORE_DELETION_REDELIVERY` runs again, unless the runner that is at it gets the new notice too. The SDKs then confirm the newest. The time doubles with each notice, up to 32 times, so a clean-up that takes long is begun a few times and not again and again.
 
 ## Client service

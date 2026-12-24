@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -186,18 +187,14 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			ids, open = append(ids, l.Thread), append(open, l)
 		}
 	}
-	renewed := map[model.Lease]bool{}
-	standing := map[model.Lease]bool{} // not renewed, and not lost
-	waits := map[string]bool{}
+	known := map[model.Lease]leaseRow{} // those that are not lost
 	for try := 1; len(open) > 0; try++ {
 		done, err := s.renew(ctx, open, ttl)
 		if err != nil {
 			return nil, err
 		}
-		for l, waiting := range done {
-			renewed[l], waits[l.Thread] = true, waiting
-		}
-		open = slices.DeleteFunc(open, func(l model.Lease) bool { return renewed[l] })
+		maps.Copy(known, done)
+		open = slices.DeleteFunc(open, func(l model.Lease) bool { _, ok := done[l]; return ok })
 		if len(open) == 0 {
 			break
 		}
@@ -211,9 +208,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			open = append(open, l)
 		}
 		if try == renewTries {
-			for l, waiting := range left {
-				standing[l], waits[l.Thread] = true, waiting
-			}
+			maps.Copy(known, left)
 			break
 		}
 		if len(open) > 0 {
@@ -242,11 +237,12 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 
 	states := make([]store.LeaseState, len(leases))
 	for i, l := range leases {
-		states[i] = store.LeaseState{Thread: l.Thread, Lost: !renewed[l] && !standing[l], NotRenewed: standing[l]}
-		if states[i].Lost {
+		row, ok := known[l]
+		if !ok {
+			states[i] = store.LeaseState{Thread: l.Thread, Lost: true}
 			continue
 		}
-		states[i].Waiting = waits[l.Thread]
+		states[i] = store.LeaseState{Thread: l.Thread, NotRenewed: !row.extended, Waiting: row.waiting}
 		t := running[l.Thread]
 		if t.CancelRequested {
 			states[i].CancelledTurn = t.ID
@@ -258,21 +254,29 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	return states, nil
 }
 
-// renew extends those of the leases that match and whose thread isn't locked. It
-// returns them, and whether each has work waiting.
-func (s *Store) renew(ctx context.Context, leases []model.Lease, ttl time.Duration) (map[model.Lease]bool, error) {
+// leaseRow is what a heartbeat finds out about a lease that is not lost: whether
+// it was extended, and whether the thread is held idle and has work.
+type leaseRow struct{ extended, waiting bool }
+
+// renew extends those of the leases that match and whose thread isn't locked,
+// unless a turn waits for the owner to accept it. It returns all of these.
+func (s *Store) renew(ctx context.Context, leases []model.Lease, ttl time.Duration) (map[model.Lease]leaseRow, error) {
 	return s.collectLeases(ctx, leases, `
 		WITH held AS MATERIALIZED (
-			SELECT t.id FROM threads t `+joinLeases+` FOR UPDATE OF t SKIP LOCKED
+			SELECT t.id, CASE
+				WHEN t.idle THEN coalesce(t.ready_at > clock_timestamp() - $4::bigint * interval '1 microsecond', true)
+				ELSE EXISTS (SELECT FROM turns WHERE thread_id = t.id AND status = 'running' AND epoch = t.epoch) END AS extend
+			FROM threads t `+joinLeases+` FOR UPDATE OF t SKIP LOCKED
 		)
-		UPDATE threads SET lease_until = clock_timestamp() + $4::bigint * interval '1 microsecond'
-		WHERE id IN (SELECT id FROM held)
-		RETURNING id::text, epoch, owner, idle AND coalesce(ready_at <= clock_timestamp(), false)`, ttl.Microseconds())
+		UPDATE threads t SET lease_until = CASE WHEN held.extend
+			THEN clock_timestamp() + $4::bigint * interval '1 microsecond' ELSE t.lease_until END
+		FROM held WHERE t.id = held.id
+		RETURNING t.id::text, t.epoch, t.owner, held.extend, t.idle AND coalesce(t.ready_at <= clock_timestamp(), false)`, ttl.Microseconds())
 }
 
 // matching returns those of the leases that are not lost, as renew does.
-func (s *Store) matching(ctx context.Context, leases []model.Lease) (map[model.Lease]bool, error) {
-	return s.collectLeases(ctx, leases, `SELECT t.id::text, t.epoch, t.owner,
+func (s *Store) matching(ctx context.Context, leases []model.Lease) (map[model.Lease]leaseRow, error) {
+	return s.collectLeases(ctx, leases, `SELECT t.id::text, t.epoch, t.owner, false,
 		t.idle AND coalesce(t.ready_at <= clock_timestamp(), false) FROM threads t `+joinLeases)
 }
 
@@ -281,7 +285,7 @@ func (s *Store) matching(ctx context.Context, leases []model.Lease) (map[model.L
 const joinLeases = `JOIN unnest($1::text[]::uuid[], $2::bigint[], $3::text[]) AS l (id, epoch, owner)
 	ON t.id = l.id AND t.epoch = l.epoch AND t.owner = l.owner`
 
-func (s *Store) collectLeases(ctx context.Context, leases []model.Lease, query string, args ...any) (map[model.Lease]bool, error) {
+func (s *Store) collectLeases(ctx context.Context, leases []model.Lease, query string, args ...any) (map[model.Lease]leaseRow, error) {
 	ids, epochs, owners := make([]string, len(leases)), make([]int64, len(leases)), make([]string, len(leases))
 	for i, l := range leases {
 		ids[i], epochs[i], owners[i] = l.Thread, l.Epoch, l.Owner
@@ -290,11 +294,11 @@ func (s *Store) collectLeases(ctx context.Context, leases []model.Lease, query s
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
-	out := map[model.Lease]bool{}
+	out := map[model.Lease]leaseRow{}
 	var l model.Lease
-	var waiting bool
-	_, err = pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner, &waiting}, func() error {
-		out[l] = waiting
+	var row leaseRow
+	_, err = pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner, &row.extended, &row.waiting}, func() error {
+		out[l] = row
 		return nil
 	})
 	return out, dbErr(ctx, err)

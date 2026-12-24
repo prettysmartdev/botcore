@@ -121,7 +121,7 @@ func TestWarmThread(t *testing.T) {
 	b := &box{}
 	// What the calls of NextTurn return, one after the other.
 	answers := make(chan func() (*wire.Assignment, error), 1)
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func(wiretest.Next) (*wire.Assignment, error) {
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func() (*wire.Assignment, error) {
 		return (<-answers)()
 	}})
 	stop := start(t, s, b, warm)
@@ -144,8 +144,9 @@ func TestWarmThread(t *testing.T) {
 	b.await(t, "open th", "run t1", "run t2")
 	wake(nil, nil)
 	rt := wire.RuntimeInfo{Version: "v7", Replay: true, Steer: true}
-	equal(t, "calls of NextTurn", s.Nexts(), []wiretest.Next{
-		{Last: "t1", Runtime: rt}, {Last: "t1", Runtime: rt}, {Last: "t1", Runtime: rt}, {Last: "t2", Runtime: rt},
+	equal(t, "calls of NextTurn", s.Nexts(), []wire.RuntimeInfo{rt, rt, rt, rt})
+	equal(t, "accepts", s.Accepts(), []wiretest.Accept{
+		{Lease: next.Lease, Turn: "t1", Runtime: rt}, {Lease: next.Lease, Turn: "t2", Runtime: rt},
 	})
 
 	stop()
@@ -158,7 +159,7 @@ func TestWakeByHeartbeat(t *testing.T) {
 		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
 			return []wire.LeaseState{{Thread: l[0].Thread, Waiting: true}}, nil
 		},
-		Next: func(wiretest.Next) (*wire.Assignment, error) {
+		Next: func() (*wire.Assignment, error) {
 			next := on("th", 4, "t2", longTTL)
 			return &next, nil
 		},
@@ -169,62 +170,120 @@ func TestWakeByHeartbeat(t *testing.T) {
 	equal(t, "calls", b.noted()[:3], []string{"open th", "run t1", "run t2"})
 }
 
-// A turn that botcore started here, and whose assignment never arrived, is found
-// through the heartbeat: nobody else would ever run it.
-func TestTurnThatNeverArrived(t *testing.T) {
+// The runner goes on accepting for as long as nobody else has the thread, also
+// when the offer has run out long ago. Nothing runs meanwhile, so nothing is
+// stopped.
+func TestAcceptOutlastsTheOffer(t *testing.T) {
 	const ttl = 600 * time.Millisecond
-	next := on("th", 4, "t2", ttl)
-	naming := func(id *atomic.Value) func(l []wire.Lease) ([]wire.LeaseState, error) {
-		return func(l []wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: l[0].Thread, Running: id.Load().(core.TurnID)}}, nil
-		}
-	}
-	t.Run("a late duplicate started it", func(t *testing.T) {
-		b := &box{}
-		var running atomic.Value
-		running.Store(core.TurnID("t1")) // which has been run, so it's no reason to ask
-		s := wiretest.New(t, wiretest.Hooks{
-			Heartbeat: naming(&running),
-			Next:      func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
-		})
-		start(t, s, b, warm)
-		s.Assign(on("th", 4, "t1", ttl))
-		wiretest.Wait(t, "some heartbeats", func() bool { return s.Calls("Heartbeat") >= 3 })
-		equal(t, "calls of NextTurn", len(s.Nexts()), 0)
-		running.Store(core.TurnID("t2"))
-		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 2 })
-		b.await(t, "open th", "run t1", "run t2")
-		equal(t, "last turn", s.Nexts()[0].Last, core.TurnID("t1"))
-	})
-	// If the runner gives the thread up before it got the turn, it hands it back.
-	var running atomic.Value
-	running.Store(core.TurnID("t2"))
-	for name, tc := range map[string]struct {
-		hooks wiretest.Hooks
-		stop  bool
-	}{
-		"EndTurn failed": {
-			hooks: wiretest.Hooks{End: func(wire.End) (*wire.Assignment, error) { return nil, core.ErrInternal }},
-		},
-		"NextTurn failed and the runner stops": {
-			hooks: wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) { return nil, core.ErrInternal }},
-			stop:  true,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			b := &box{}
-			tc.hooks.Heartbeat = naming(&running)
-			s := wiretest.New(t, tc.hooks)
-			stop := start(t, s, b, warm)
-			s.Assign(on("th", 4, "t1", longTTL)) // no heartbeat is due during the test
-			if tc.stop {
-				s.Send(wiretest.Notice{Wake: "th"})
-				wiretest.Wait(t, "NextTurn", func() bool { return len(s.Nexts()) > 0 })
-				stop()
+	b := &box{}
+	var away atomic.Bool
+	away.Store(true)
+	s := wiretest.New(t, wiretest.Hooks{
+		SaveRefs: b.saves,
+		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+			if away.Load() {
+				return nil, wiretest.ErrUnreachable
 			}
-			b.await(t, "open th", "run t1", "pause th", "close th")
-			equal(t, "saves", s.Saves(), []wire.Save{{Refs: map[string]string{"snap": "th"}, Release: true, Unstarted: "t2"}})
+			return []wire.LeaseState{{Thread: l[0].Thread}}, nil
+		},
+		Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+			if away.Load() {
+				return nil, nil, wiretest.ErrUnreachable
+			}
+			as := on("th", 4, a.Turn, longTTL)
+			return &as, nil, nil
+		},
+	})
+	start(t, s, b, warm)
+	s.Assign(on("th", 4, "t1", ttl))
+	time.Sleep(3 * ttl)
+	equal(t, "calls while botcore is away", b.noted(), []string(nil))
+	away.Store(false)
+	b.await(t, "open th", "run t1")
+	wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+}
+
+// What a runner is told instead of the turn that it wants to accept.
+func TestAcceptedNothing(t *testing.T) {
+	t.Run("another turn", func(t *testing.T) {
+		b := &box{}
+		var s *wiretest.Server
+		s = wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+			if a.Turn == "t1" {
+				return nil, &wire.Offer{Lease: a.Lease, Turn: "t2", Runtime: "agent", TTL: longTTL}, nil
+			}
+			as := on("th", 4, a.Turn, longTTL)
+			return &as, nil, nil
+		}})
+		start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", longTTL))
+		b.await(t, "open th", "run t2")
+	})
+	t.Run("no turn", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) { return nil, nil, nil }})
+		start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", longTTL))
+		b.await(t, "save th map[] release=true") // without an instance, there is nothing to keep
+		equal(t, "saves", s.Saves(), []wire.Save{{Release: true}})
+	})
+	t.Run("no turn for a warm thread", func(t *testing.T) {
+		b := &box{}
+		next := on("th", 4, "t2", longTTL)
+		s := wiretest.New(t, wiretest.Hooks{
+			SaveRefs: b.saves,
+			End:      func(wire.End) (*wire.Assignment, error) { return &next, nil },
+			Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+				if a.Turn == "t2" {
+					return nil, nil, nil
+				}
+				as := on("th", 4, a.Turn, longTTL)
+				return &as, nil, nil
+			},
 		})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", longTTL))
+		wiretest.Wait(t, "both accepts", func() bool { return len(s.Accepts()) == 2 })
+		s.Send(wiretest.Notice{Wake: "th"}) // it is still there to be woken
+		wiretest.Wait(t, "NextTurn", func() bool { return len(s.Nexts()) > 0 })
+		stop()
+		b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
+	})
+	t.Run("the lease is lost", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) { return nil, nil, core.ErrLeaseLost }})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", longTTL))
+		wiretest.Wait(t, "the accept", func() bool { return len(s.Accepts()) == 1 })
+		stop()
+		equal(t, "calls", b.noted(), []string(nil))
+		equal(t, "saves", len(s.Saves()), 0)
+	})
+}
+
+// The notice of a cancel can overtake the answer to AcceptTurn.
+func TestCancelWhileAccepting(t *testing.T) {
+	b := &box{}
+	accepting, answer := make(chan struct{}), make(chan struct{})
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+		close(accepting)
+		<-answer
+		as := on("th", 4, a.Turn, longTTL)
+		return &as, nil, nil
+	}})
+	start(t, s, b)
+	s.Assign(on("th", 4, "t1", longTTL))
+	<-accepting
+	s.Cancel("th", "t1")
+	// The runner handles what the stream brings in order, so once it has asked for
+	// this one, it knows of the cancel.
+	s.Send(wiretest.Notice{Deleted: &wire.Deletion{ID: 7, Take: "a", Thread: "other", Runtime: "agent"}})
+	wiretest.Wait(t, "the deletion", func() bool { return len(s.Confirmed()) == 1 })
+	close(answer)
+	wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+	equal(t, "ends", s.Ends(), []wire.End{{Turn: "t1", Status: wire.TurnCancelled}})
+	if slices.Contains(b.noted(), "run t1") {
+		t.Errorf("a cancelled turn ran: %q", b.noted())
 	}
 }
 
@@ -268,7 +327,7 @@ func TestIdleTimeout(t *testing.T) {
 func TestIdleTimeoutOfZeroIsTheDefault(t *testing.T) {
 	b := &box{}
 	next := on("th", 4, "t2", longTTL)
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func(wiretest.Next) (*wire.Assignment, error) { return &next, nil }})
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func() (*wire.Assignment, error) { return &next, nil }})
 	start(t, s, b, func(c *runtime.Config) { c.IdleTimeout = 0 })
 	s.Assign(on("th", 4, "t1", longTTL))
 	wiretest.Wait(t, "the first turn to end", func() bool { return len(s.Ends()) == 1 })
@@ -405,8 +464,8 @@ func TestShutdownPausesEveryThread(t *testing.T) {
 	}
 }
 
-// A turn that the runner is given while it stops goes back to the queue, unless
-// RunTurn was called for it.
+// A runner that stops accepts nothing more. A turn that it may have accepted goes
+// back to the queue, unless RunTurn was called for it.
 func TestUnstartedTurnIsHandedBack(t *testing.T) {
 	check := func(t *testing.T, b *box, s *wiretest.Server, want core.TurnID) {
 		t.Helper()
@@ -419,7 +478,7 @@ func TestUnstartedTurnIsHandedBack(t *testing.T) {
 		}
 	}
 	next := on("th", 1, "t2", longTTL)
-	t.Run("from EndTurn", func(t *testing.T) {
+	t.Run("not one that was only offered", func(t *testing.T) {
 		running := make(chan struct{})
 		b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
 			close(running)
@@ -431,26 +490,32 @@ func TestUnstartedTurnIsHandedBack(t *testing.T) {
 		s.Assign(on("th", 1, "t1", longTTL))
 		<-running
 		stop()
-		check(t, b, s, "t2")
+		check(t, b, s, "")
+		equal(t, "calls of AcceptTurn", len(s.Accepts()), 1)
 	})
-	t.Run("from NextTurn", func(t *testing.T) {
+	t.Run("the answer to AcceptTurn is missing", func(t *testing.T) {
 		b := &box{}
-		asked, answer := make(chan struct{}), make(chan struct{})
-		s := wiretest.New(t, wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) {
-			close(asked)
-			<-answer
-			return &next, nil
+		s := wiretest.New(t, wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+			return nil, nil, wiretest.ErrUnreachable
 		}})
+		// Its release fails for a while too. Without it, the turn would count.
+		s.FailNext("SaveRefs", core.ErrInternal, wiretest.ErrUnreachable, wiretest.ErrUnreachable, wiretest.ErrUnreachable)
 		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", 300*time.Millisecond))
+		wiretest.Wait(t, "some tries", func() bool { return len(s.Accepts()) > 2 })
+		equal(t, "saves so far", len(s.Saves()), 0)
+		stop()
+		check(t, b, s, "t1")
+	})
+	t.Run("AcceptTurn is refused", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+			return nil, nil, core.ErrDenied
+		}})
+		start(t, s, b, warm)
 		s.Assign(on("th", 1, "t1", longTTL))
-		s.Send(wiretest.Notice{Wake: "th"})
-		<-asked
-		stopped := make(chan struct{})
-		go func() { stop(); close(stopped) }()
-		wiretest.Wait(t, "the runner to have left", func() bool { return s.Left() == 1 })
-		close(answer)
-		<-stopped
-		check(t, b, s, "t2")
+		wiretest.Wait(t, "the release", func() bool { return len(s.Saves()) == 1 })
+		check(t, b, s, "t1")
 	})
 	t.Run("while opening", func(t *testing.T) {
 		opening := make(chan struct{})
@@ -532,7 +597,7 @@ func TestNoPauseWithoutTheLease(t *testing.T) {
 	})
 	t.Run("lost, says NextTurn", func(t *testing.T) {
 		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) { return nil, core.ErrLeaseLost }})
+		s := wiretest.New(t, wiretest.Hooks{Next: func() (*wire.Assignment, error) { return nil, core.ErrLeaseLost }})
 		start(t, s, b, warm)
 		s.Assign(on("th", 1, "t1", longTTL))
 		s.Send(wiretest.Notice{Wake: "th"})
@@ -632,12 +697,91 @@ func TestSaveRefsRefused(t *testing.T) {
 	})
 }
 
-func TestEndTurnFailureGivesTheThreadUp(t *testing.T) {
-	b := &box{}
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, core.ErrInternal }})
+// The end of a turn is stored however long botcore was away, and the thread is not
+// given up before. After the end, the instance is as warm as ever.
+func TestEndTurnOutlastsTheLease(t *testing.T) {
+	const ttl = 900 * time.Millisecond
+	b := &box{run: func(_ context.Context, _ core.ThreadID, tn runtime.Turn) error {
+		tn.SetResult(string(tn.ID()))
+		return nil
+	}}
+	var away atomic.Bool
+	next := on("th", 1, "t2", ttl)
+	s := wiretest.New(t, wiretest.Hooks{
+		SaveRefs: b.saves,
+		End: func(e wire.End) (*wire.Assignment, error) {
+			switch {
+			case e.Turn == "t2":
+				return nil, nil
+			case away.Load():
+				return nil, wiretest.ErrUnreachable
+			}
+			b.note("stored " + string(e.Result))
+			return nil, nil
+		},
+		Next: func() (*wire.Assignment, error) { return &next, nil },
+		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+			if away.Load() {
+				return nil, wiretest.ErrUnreachable
+			}
+			return []wire.LeaseState{{Thread: l[0].Thread}}, nil
+		},
+	})
+	away.Store(true)
 	start(t, s, b, warm)
-	s.Assign(on("th", 1, "t1", longTTL))
-	b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
+	s.Assign(on("th", 1, "t1", ttl))
+	b.await(t, "open th", "run t1")
+	time.Sleep(3 * ttl)
+	b.await(t, "open th", "run t1")
+	if n := len(s.Ends()); n < 3 {
+		t.Errorf("the end was sent %d times in all that time", n)
+	}
+	away.Store(false)
+	b.await(t, "open th", "run t1", `stored "t1"`)
+	s.Send(wiretest.Notice{Wake: "th"})
+	b.await(t, "open th", "run t1", `stored "t1"`, "run t2")
+}
+
+// What ends the tries to store the end of a turn, and what the runner does then.
+func TestEndTurnThatCannotBeStored(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, core.ErrDenied }})
+		start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
+		equal(t, "calls of EndTurn", len(s.Ends()), 1)
+	})
+	t.Run("lost", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, core.ErrLeaseLost }})
+		start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		b.await(t, "open th", "run t1", "close th")
+	})
+	t.Run("lost, says a heartbeat", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{
+			SaveRefs: b.saves,
+			End:      func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable },
+			Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
+			},
+		})
+		start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", 600*time.Millisecond))
+		b.await(t, "open th", "run t1", "close th")
+	})
+	// An answer may still come through, so the thread is not given up.
+	t.Run("the runner runs out of time", func(t *testing.T) {
+		b := &box{}
+		s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable }})
+		stop := start(t, s, b, warm, func(c *runtime.Config) { c.PauseTimeout = 500 * time.Millisecond })
+		s.Assign(on("th", 1, "t1", longTTL))
+		wiretest.Wait(t, "the first try", func() bool { return len(s.Ends()) > 0 })
+		stop()
+		equal(t, "calls", b.noted(), []string{"open th", "run t1", "close th"})
+	})
 }
 
 func TestSteer(t *testing.T) {

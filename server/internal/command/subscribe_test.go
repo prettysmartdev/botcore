@@ -202,10 +202,7 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 	r.run()
 	in, _ := r.work(other, "same", 1, "agent")
 	r.submit(r.thread("agent", "other"))
-	a := r.got(in).Assignment
-	if a == nil {
-		t.Fatal("no assignment")
-	}
+	a := r.accept(other, r.got(in).Offer)
 	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", turn.Spec{Effect: model.EffectPure}); e != nil {
 		t.Fatal(e)
 	}

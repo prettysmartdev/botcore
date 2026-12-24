@@ -79,7 +79,11 @@ type Engine struct {
 	deletions chan struct{} // says to look for deletions now
 	cancels   chan struct{} // the same for running turns that were cancelled
 	waits     *waiting
+	offers    *offers
 }
+
+// ownerPrefix begins the name under which an instance owns threads.
+const ownerPrefix = "botcore/"
 
 // New checks the options and connects the parts. Nothing runs until Run.
 func New(st store.Store, o Options) (*Engine, error) {
@@ -109,11 +113,12 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	told.bus, told.cancelled = e.bus, e.childrenCancelled
+	e.offers = newOffers(func() { e.Nudge(context.Background()) })
 	id := make([]byte, 6)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
 	}
-	e.owner = "botcore/" + hex.EncodeToString(id)
+	e.owner = ownerPrefix + hex.EncodeToString(id)
 	e.q = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
 		Runners: e.Runners.IDs, Driver: o.Queue, Logger: o.Logger})
 	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
@@ -276,7 +281,7 @@ func (e *Engine) Nudge(ctx context.Context) {
 }
 
 // look is what the queue calls for a thread that may have work. It finds
-// a connected runner with a free slot, claims the thread for it and sends
+// a connected runner with a free slot, claims the thread for it and offers
 // it the turn. Where no runner is needed or none can be had, the engine
 // claims the thread itself to settle it.
 func (e *Engine) look(ctx context.Context, w driver.Wake) error {
@@ -300,10 +305,15 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if p.Owner != "" && p.LeaseExpired && !p.Idle {
 		// The owner let its lease run out. If it is connected here, its
 		// stream is dead or its process is stuck: stop sending it turns,
-		// each of which would wait a whole lease and cost an attempt. A
+		// each of which would wait for as long as its lease lasts. A
 		// runner that is alive dials in again. One that let go of an idle
 		// thread ran nothing, so that says nothing about it.
 		e.Runners.DropID(p.Owner)
+	}
+	if runner, again := e.offers.lapsed(w.Thread, p); runner != "" && (p.LeaseExpired || again) {
+		// One that gave the thread back once was probably stopping.
+		e.log.Warn("engine: a runner did not accept the turn that it was offered, so it is offered again",
+			"runner", runner, "thread", w.Thread, "turn", p.Head, "tenant", p.Tenant, "runtime", p.Runtime)
 	}
 	if p.Idle && !p.LeaseExpired {
 		// Its owner holds the thread between turns, and asks for the turn
@@ -326,7 +336,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		return err
 	}
-	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant) {
+	for _, rn := range e.offers.order(w.Thread, p.Head, e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) {
 		lease, err := e.claimFor(ctx, rn, w.Thread)
 		if err != nil {
 			return err
@@ -335,21 +345,23 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			continue
 		}
 		rt := rn.Runtimes[p.Runtime]
-		a, err := e.advance(ctx, *lease, &rt)
+		of, err := e.offer(ctx, *lease, &rt)
 		if err != nil {
 			if errors.Is(err, model.ErrLeaseLost) {
 				return nil
 			}
 			return err
 		}
-		if a != nil {
-			if err := rn.Conn.Send(ctx, dispatch.Work{Assignment: a}); err != nil {
-				// The runner never saw the turn, so it goes back. The runner
-				// goes first, or it would be given the turn again.
-				e.log.Warn("engine: sending a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+		if of != nil {
+			e.offers.made(of)
+			if err := rn.Conn.Send(ctx, dispatch.Work{Offer: of}); err != nil {
+				// The runner never saw the offer, so the thread goes back. The
+				// runner goes first, or it would be offered the turn again.
+				e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
 				e.Runners.Drop(rn)
-				if _, err := within(ctx, func(ctx context.Context) (int64, error) { return e.Turns.SaveRefs(ctx, *lease, nil, true, a.Turn.ID) }); err != nil && !errors.Is(err, model.ErrLeaseLost) {
-					return err // the lease runs out, and then it is a lost turn
+				// If this fails, the lease runs out soon.
+				if _, err := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Withdraw(ctx, *lease) }); err != nil {
+					return err
 				}
 			}
 		}
@@ -368,7 +380,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if err != nil || lease == nil {
 		return err
 	}
-	if _, err := e.advance(ctx, *lease, nil); err != nil && !errors.Is(err, model.ErrLeaseLost) {
+	if _, err := e.offer(ctx, *lease, nil); err != nil && !errors.Is(err, model.ErrLeaseLost) {
 		return err
 	}
 	return nil
@@ -389,12 +401,39 @@ func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread strin
 	return e.claim(ctx, thread, rn.ID)
 }
 
+// claim takes a thread for a short time. The runner that accepts the turn gets
+// a whole lease.
 func (e *Engine) claim(ctx context.Context, thread, owner string) (*model.Lease, error) {
-	return within(ctx, func(ctx context.Context) (*model.Lease, error) { return e.st.Claim(ctx, thread, owner, e.o.LeaseTTL) })
+	return within(ctx, func(ctx context.Context) (*model.Lease, error) {
+		return e.st.Claim(ctx, thread, owner, e.Turns.OfferTTL())
+	})
 }
 
-func (e *Engine) advance(ctx context.Context, l model.Lease, rt *turn.Runtime) (*turn.Assignment, error) {
-	return within(ctx, func(ctx context.Context) (*turn.Assignment, error) { return e.Turns.Advance(ctx, l, rt) })
+func (e *Engine) offer(ctx context.Context, l model.Lease, rt *turn.Runtime) (*turn.Offer, error) {
+	return within(ctx, func(ctx context.Context) (*turn.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+}
+
+// Accept starts a turn for the runner that it was offered to.
+func (e *Engine) Accept(ctx context.Context, l model.Lease, turnID string, rt turn.Runtime) (*turn.Assignment, *turn.Offer, error) {
+	a, next, err := e.Turns.Accept(ctx, l, turnID, rt)
+	if err == nil {
+		e.offers.accepted(l)
+	}
+	return a, next, err
+}
+
+// Withdraw takes a thread back from a runner whose stream has ended with an offer
+// that it may not have got, and has the thread looked at again. If the runner has
+// accepted the turn, it keeps the thread.
+func (e *Engine) Withdraw(ctx context.Context, l model.Lease) error {
+	if !e.offers.withdrawn(l) {
+		return nil
+	}
+	if err := e.Turns.Withdraw(ctx, l); err != nil {
+		return err
+	}
+	e.Nudge(ctx)
+	return nil
 }
 
 // within runs one call to the store with the time that it may take.

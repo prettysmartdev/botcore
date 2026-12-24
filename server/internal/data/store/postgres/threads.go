@@ -499,11 +499,16 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
-			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
-		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
+	err := s.pool.QueryRow(ctx, `SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
+			t.owner IS NOT NULL AND coalesce(t.lease_until < clock_timestamp(), false), t.idle,
+			coalesce(t.ready_at <= clock_timestamp(), false),
+			coalesce(h.id::text, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, false)
+		FROM threads t LEFT JOIN LATERAL (
+			SELECT id, runtime_version, epoch FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`
+		) h ON true
+		WHERE t.id = $1`, thread).
+		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready,
+			&p.Head, &p.RuntimeVersion, &p.Accepted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

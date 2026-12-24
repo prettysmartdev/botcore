@@ -27,8 +27,14 @@ func TestLostRunnersAreLogged(t *testing.T) {
 				t.Fatalf("claiming: %v, %v", l, err)
 			}
 		}
-		a, err := turns.Advance(r.ctx, *l, rt)
+		o, err := turns.Offer(r.ctx, *l, rt)
 		r.ok(err)
+		if o == nil {
+			return nil
+		}
+		a, _, err := turns.Accept(r.ctx, *l, o.Turn, *rt)
+		r.ok(err)
+		r.db.Exec(r, `UPDATE threads SET lease_until = $2 WHERE id = $1`, thread, r.db.Time(time.Now().Add(-time.Hour)))
 		return a
 	}
 	submit := func() string {

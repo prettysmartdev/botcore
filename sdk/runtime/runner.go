@@ -189,7 +189,7 @@ func (r *runner) run(ctx context.Context) error {
 	for try := 0; ; try++ {
 		err := r.conn.Work(ctx, r.hello, wire.Notices{
 			Opened:  func() { try = 0 },
-			Assign:  func(a wire.Assignment) { r.accept(ctx, a) },
+			Offer:   func(o wire.Offer) { r.offered(ctx, o) },
 			Cancel:  r.cancelled,
 			Wake:    r.woken,
 			Deleted: func(d wire.Deletion) { r.deleted(ctx, d) },
@@ -207,32 +207,33 @@ func (r *runner) run(ctx context.Context) error {
 	}
 }
 
-// accept takes on a thread and starts running its turns.
-func (r *runner) accept(ctx context.Context, a wire.Assignment) {
-	log := r.log.With("thread", a.Lease.Thread, "epoch", a.Lease.Epoch)
-	if a.TTL <= 0 {
-		log.Error("ignored an assignment without a lease length")
+// offered takes on a thread that a turn was offered of, and starts running its
+// turns.
+func (r *runner) offered(ctx context.Context, o wire.Offer) {
+	log := r.log.With("thread", o.Lease.Thread, "epoch", o.Lease.Epoch)
+	if o.TTL <= 0 {
+		log.Error("ignored an offer without a lease length")
 		return
 	}
 	r.mu.Lock()
-	old := r.held[a.Lease.Thread]
-	if old != nil && old.lease.Epoch >= a.Lease.Epoch {
+	old := r.held[o.Lease.Thread]
+	if old != nil && old.lease.Epoch >= o.Lease.Epoch {
 		r.mu.Unlock()
-		log.Warn("ignored an assignment that is not newer than the lease held")
+		log.Warn("ignored an offer that is not newer than the lease held")
 		return
 	}
-	h := newHold(ctx, r.grace, r.conn, a, log)
+	h := newHold(ctx, r.grace, r.conn, o, log)
 	if old != nil {
 		// A newer epoch means that the older one is over.
 		old.lose(core.ErrLeaseLost)
 		h.before = old.closed
 	}
 	for _, info := range r.hello.Runtimes {
-		if info.Name == a.Thread.Runtime {
+		if info.Name == o.Runtime {
 			h.runtime = info
 		}
 	}
-	r.held[a.Lease.Thread] = h
+	r.held[o.Lease.Thread] = h
 	r.mu.Unlock()
 
 	select {
@@ -242,7 +243,7 @@ func (r *runner) accept(ctx context.Context, a wire.Assignment) {
 	r.makeRoom()
 	r.wg.Go(func() {
 		defer r.drop(h)
-		r.serve(h, a)
+		r.serve(h, o)
 	})
 }
 
@@ -258,7 +259,7 @@ func (r *runner) drop(h *hold) {
 
 // serve runs a thread's turns, one after the other, and keeps the instance open
 // between them, until the thread is given up or lost.
-func (r *runner) serve(h *hold, a wire.Assignment) {
+func (r *runner) serve(h *hold, o wire.Offer) {
 	var s Session
 	defer func() {
 		if s != nil {
@@ -266,29 +267,62 @@ func (r *runner) serve(h *hold, a wire.Assignment) {
 		}
 	}()
 	for {
-		var next *wire.Assignment
-		var unstarted core.TurnID
-		var stay bool
-		s, next, unstarted, stay = r.turn(h, s, a)
-		if stay && next == nil && s != nil {
-			next = r.idle(h, a.Turn.ID)
+		a, next, unstarted, stay := r.accept(h, o)
+		if a != nil {
+			s, next, unstarted, stay = r.turn(h, s, *a)
 		}
-		if next != nil && h.work.Err() != nil {
-			next, unstarted = nil, next.Turn.ID
+		if stay && next == nil && s != nil {
+			next = r.idle(h)
 		}
 		if next == nil {
 			r.giveUp(h, s, unstarted)
 			return
 		}
-		a = *next
+		o = *next
 	}
 }
 
+// accept tells botcore that the turn is about to run here, and returns it. If the
+// turn is not to be run any more, it returns what botcore offers instead, if
+// anything, and whether the thread can stay here without a turn. unstarted is the
+// turn's id if botcore may have started it although it won't run here.
+//
+// Until botcore answers, nothing of the turn runs here. So this goes on for as
+// long as botcore doesn't say that the thread is lost.
+func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.Offer, unstarted core.TurnID, stay bool) {
+	if h.work.Err() != nil {
+		return nil, nil, "", false // the runner is stopping, so another one can have it
+	}
+	if h.runtime.Name == "" {
+		h.log.Error("ignored an offer of a turn for a runtime that this runner doesn't have, giving the thread back", "turn", o.Turn, "runtime", o.Runtime)
+		return nil, nil, "", false
+	}
+	h.unrely()
+	h.setAccepting(o.Turn)
+	a, next, sent, err := h.calls.AcceptTurn(h.work, o.Turn, h.runtime)
+	switch {
+	case errors.Is(err, core.ErrLeaseLost):
+		h.log.Info("the offered turn is not this runner's any more", "turn", o.Turn)
+		h.lose(core.ErrLeaseLost)
+		return nil, nil, "", false
+	case err != nil:
+		if h.work.Err() == nil {
+			h.log.Error("botcore refused to start the turn that it offered, letting go of the thread", "turn", o.Turn, "error", err)
+		}
+		return nil, nil, o.Turn, false
+	case a == nil:
+		return nil, next, "", true
+	}
+	h.calls = r.conn.Held(h.lease, a.TTL)
+	h.accepted(a.TTL, sent)
+	return a, nil, "", false
+}
+
 // turn runs one turn, on s or on a new instance if s is nil. It returns the
-// instance, the next turn if botcore handed one on, and whether the thread can
+// instance, the next turn if botcore offered one, and whether the thread can
 // stay here without one. unstarted is this turn's id if the runner stopped
 // before RunTurn was called for it.
-func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Assignment, unstarted core.TurnID, stay bool) {
+func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Offer, unstarted core.TurnID, stay bool) {
 	t := newTurn(h, a.Turn)
 	var err error
 	if s == nil {
@@ -302,26 +336,37 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 		unstarted = ""
 		err = guard(h.log, func() error { return s.RunTurn(t.ctx, t) })
 	}
+	// From here on nothing runs. A result can still be stored after the lease has
+	// run out, as long as nobody else has the thread, and only botcore knows that.
+	h.unrely()
 	end := t.conclude(err)
 	if end == nil {
 		return s, nil, unstarted, false
 	}
-	if next, err = r.end(h, *end); err != nil {
-		// Either the end was not stored, and the turn is as good as lost, or it
-		// was and only the answer is missing, perhaps with a next turn.
-		t.log.Warn("ending the turn failed, letting go of the thread", "error", err)
-		h.setUnsure(true)
-		return s, nil, "", false
+	next, err = r.end(h, *end)
+	switch {
+	case err == nil:
+		return s, next, "", true
+	case errors.Is(err, core.ErrLeaseLost):
+		t.log.Warn("the thread was lost before the turn's end was stored")
+		h.lose(core.ErrLeaseLost)
+	case h.owned.Err() != nil:
+		// The thread is not released: a call that is still on its way can store
+		// the end until somebody else has the thread.
+		t.log.Error("the turn's end is not stored, because the runner has to stop and botcore didn't answer", "error", err)
+	default:
+		t.log.Error("botcore refused the turn's end, so it is not stored. Letting go of the thread", "error", err)
 	}
-	return s, next, "", true
+	return s, nil, "", false
 }
 
-// idle waits until the thread has a turn to run after last, and returns it. It
+// idle waits until the thread has a turn to run, and returns its offer. It
 // returns nil if the thread should be given up instead, or is lost.
-func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
+func (r *runner) idle(h *hold) *wire.Offer {
 	if r.idleTimeout < 0 {
 		return nil
 	}
+	h.rely()
 	since := time.Now()
 	timeout := time.NewTimer(r.idleTimeout)
 	defer timeout.Stop()
@@ -344,10 +389,7 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 		if !h.resume() {
 			return nil
 		}
-		// Not under h.work: if the runner stops now, it has to know whether it was
-		// given a turn, to hand it back.
-		next, err := h.calls.NextTurn(h.owned, last, h.runtime)
-		h.setUnsure(err != nil)
+		next, err := h.calls.NextTurn(h.work, h.runtime)
 		again = nil
 		switch {
 		case next != nil:
@@ -356,8 +398,6 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 			h.lose(core.ErrLeaseLost)
 			return nil
 		case err != nil && h.work.Err() == nil:
-			// The turn may have started all the same, and then nobody wakes this
-			// hold for it any more.
 			h.log.Warn("asking for the next turn failed", "error", err)
 			again = time.After(wire.Backoff(failures, minReconnect, maxReconnect))
 			failures++
@@ -368,8 +408,7 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 }
 
 // giveUp pauses the instance, if there is one, and hands the thread back with
-// the refs, and with a turn that never began, if there is one: unstarted, or one
-// that the runner was given in an answer that never arrived. It does nothing if
+// the refs, and with a turn that never began, if there is one. It does nothing if
 // the thread is not this runner's any more.
 func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	if !h.depart() {
@@ -386,17 +425,13 @@ func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	defer limit.Stop()
 
 	// The rest of the time is for storing the refs.
+	h.rely()
 	refs := r.pause(h, s, until.Add(-min(5*time.Second, r.pauseTimeout/5)))
 	if h.owned.Err() != nil {
 		h.log.Warn("the thread was lost before it could be given up", "error", context.Cause(h.owned))
 		return
 	}
-	if unstarted == "" {
-		if h.isUnsure() {
-			r.beat(h.owned, []*hold{h}, h.ttl/3) // the answer names the turn
-		}
-		unstarted = h.missed()
-	}
+	h.unrely()
 	h.handedBack()
 	if unstarted != "" {
 		h.log.Info("handing back a turn that never began", "turn", unstarted)
@@ -560,7 +595,8 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 	})
 }
 
-func (r *runner) end(h *hold, end wire.End) (*wire.Assignment, error) {
+// end stores the end of a turn. That can take as long as botcore is away.
+func (r *runner) end(h *hold, end wire.End) (*wire.Offer, error) {
 	next, err := h.calls.EndTurn(h.owned, end)
 	if errors.Is(err, core.ErrInvalid) && end.Status != wire.TurnCancelled {
 		// botcore won't store this result, one of the jobs or the error, for example
@@ -571,9 +607,6 @@ func (r *runner) end(h *hold, end wire.End) (*wire.Assignment, error) {
 			why = "storing the turn's result: " + err.Error()
 		}
 		next, err = h.calls.EndTurn(h.owned, wire.End{Turn: end.Turn, Status: wire.TurnFailed, Error: wire.ShortError(why)})
-	}
-	if errors.Is(err, core.ErrLeaseLost) {
-		h.lose(core.ErrLeaseLost)
 	}
 	return next, err
 }

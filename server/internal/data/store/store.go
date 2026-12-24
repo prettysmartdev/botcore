@@ -312,6 +312,12 @@ type Store interface {
 	// for long: its own is left as it is and
 	// reported as NotRenewed. Where only one transaction writes at a time,
 	// all of them wait for that one.
+	//
+	// A lease is not extended while a turn waits for its owner to accept it: at
+	// all, if the thread was claimed for that turn, and for longer than ttl, if
+	// the owner holds the thread idle. Such a lease is reported as NotRenewed
+	// too. So an owner that is there and accepts nothing can't keep a turn from
+	// the others.
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
@@ -343,9 +349,6 @@ type Fenced interface {
 	// HeadTurn is the turn the thread should work on: the running or
 	// parked one if there is one, else the oldest queued. Nil if none.
 	HeadTurn(ctx context.Context) (*model.Turn, error)
-	// LastStarted is the id of the newest turn the thread has started,
-	// whatever became of it. Empty if none.
-	LastStarted(ctx context.Context) (string, error)
 	Turn(ctx context.Context, id string) (model.Turn, error)
 	// CancelledTurns lists the thread's queued turns that are
 	// cancel-requested, oldest first.
@@ -440,9 +443,15 @@ type Fenced interface {
 	// cancel-requested.
 	Settled(ctx context.Context) error
 
-	// Hold keeps the lease with nothing to run: the thread is idle, has no
-	// work until something makes it ready, and is not marked for settling.
-	Hold(ctx context.Context) error
+	// Idle reports whether the owner holds the thread idle.
+	Idle(ctx context.Context) (bool, error)
+	// Hold keeps the lease with no turn running: the thread is idle and not
+	// marked for settling. With ready, a turn waits for its owner to accept it,
+	// and has waited since the thread was held idle and ready, if it is already.
+	// Without, the thread has no work until something makes it ready.
+	Hold(ctx context.Context, ready bool) error
+	// Extend has the lease last for ttl from now.
+	Extend(ctx context.Context, ttl time.Duration) error
 	// Release gives the thread up: no owner, no lease, not idle. With
 	// ready, the thread stays claimable now. So it does without, if it has a
 	// turn that has not ended and is cancel-requested, or a parked turn with a
@@ -604,8 +613,13 @@ type Peeked struct {
 	Runtime string
 	// Epoch is the thread's.
 	Epoch int64
-	// The version the head turn started on, if it has started.
+	// Head is the head turn, if there is one, and RuntimeVersion the version it
+	// started on, if it has started.
+	Head           string
 	RuntimeVersion string
+	// Accepted says that the thread's epoch is the one that the head turn was
+	// last started under.
+	Accepted bool
 	// The thread is marked for settling: a cancel is waiting.
 	Settle bool
 	// The thread has an owner, whether or not the lease is still live.
@@ -633,7 +647,8 @@ type RuntimeVersion struct {
 type LeaseState struct {
 	Thread string
 	Lost   bool
-	// The lease still stands and was not extended: the thread was locked.
+	// The lease still stands and was not extended: the thread was locked, or
+	// a turn waits for the owner to accept it.
 	NotRenewed bool
 	// The running turn, if it is cancel-requested.
 	CancelledTurn string

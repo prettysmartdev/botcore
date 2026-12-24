@@ -397,10 +397,14 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
-		`SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < :lease, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
-		FROM threads WHERE id = $1`, ident(thread))
+	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready,
+		&p.Head, &p.RuntimeVersion, &p.Accepted},
+		`SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
+			t.owner IS NOT NULL AND coalesce(t.lease_until < :lease, 0), t.idle, coalesce(t.ready_at <= :now, 0),
+			coalesce(h.id, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, 0)
+		FROM threads t LEFT JOIN turns h ON h.id = (
+			SELECT id FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`)
+		WHERE t.id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

@@ -32,7 +32,7 @@ func TestJobsOverTheWire(t *testing.T) {
 	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
 		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
 	call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")})
-	a := want(t, work, (*botcorev1.WorkResponse).GetAssignment)
+	a := s.assigned(t, work, &botcorev1.Capabilities{Replay: true})
 	turn := a.GetTurn().GetId()
 	next := func(want ...string) {
 		t.Helper()

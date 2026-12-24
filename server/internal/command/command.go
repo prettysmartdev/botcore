@@ -262,7 +262,7 @@ type RunnerHello struct {
 }
 
 // Work registers a connected runner until ctx ends or its token is revoked.
-// Turns, cancels, wakes and deletions go to conn. A runner token gets only
+// Offers, cancels, wakes and deletions go to conn. A runner token gets only
 // those of the tenants it names, and may offer only the runtimes it names.
 func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn dispatch.RunnerConn) *Error {
 	if e := id.runs(); e != nil {
@@ -329,6 +329,32 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 		return invalid("%s declares park without replay; a parked turn resumes by running again from the top", who)
 	}
 	return nil
+}
+
+// AcceptTurn starts a turn that the runner was offered under the lease, and
+// returns it. A repeat returns the same. Without an assignment, the turn is not to
+// be run any more, and another one may be offered in its place.
+func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, turnID string, rt RuntimeInfo) (*turn.Assignment, *turn.Offer, *Error) {
+	if e := id.lease(&l); e != nil {
+		return nil, nil, e
+	}
+	if e := checkCaps("the runtime", rt.Caps); e != nil {
+		return nil, nil, e
+	}
+	a, next, err := c.eng.Accept(ctx, l, turnID, rt)
+	if err != nil {
+		return nil, nil, c.fail(ctx, "accept turn", err)
+	}
+	return id.own(a), id.ownOffer(next), nil
+}
+
+// WithdrawOffer takes back an offer that the runner may never have got, because
+// its stream has ended. If the runner has accepted the turn, it keeps it.
+func (c *Commands) WithdrawOffer(ctx context.Context, id Identity, l model.Lease) *Error {
+	if e := id.lease(&l); e != nil {
+		return e
+	}
+	return c.fail(ctx, "withdraw offer", c.eng.Withdraw(ctx, l))
 }
 
 // BeginStep records the intent to run a step, or returns its stored
@@ -403,9 +429,9 @@ type TurnEnd struct {
 	Outbox []model.OutboxJob
 }
 
-// EndTurn ends a turn and returns the thread's next one. Without one, the
+// EndTurn ends a turn and offers the thread's next one. Without one, the
 // runner goes on holding the thread.
-func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Assignment, *Error) {
+func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
@@ -414,21 +440,20 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 		return nil, c.fail(ctx, "end turn", err)
 	}
 	c.eng.JobsStored(te.Outbox)
-	return id.own(next), nil
+	return id.ownOffer(next), nil
 }
 
-// NextTurn returns the next turn of a thread the runner holds between
-// turns, after last, the last turn it ran. Without one, the runner goes on
-// holding the thread.
-func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, last string, rt RuntimeInfo) (*turn.Assignment, *Error) {
+// NextTurn offers the next turn of a thread the runner holds between turns.
+// Without one, the runner goes on holding the thread.
+func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt RuntimeInfo) (*turn.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, e
 	}
-	next, err := c.eng.Turns.Next(ctx, l, last, rt)
-	return id.own(next), c.fail(ctx, "next turn", err)
+	next, err := c.eng.Turns.Next(ctx, l, rt)
+	return id.ownOffer(next), c.fail(ctx, "next turn", err)
 }
 
 // DeletionDone confirms that a deleted thread's runtime has cleaned up. A

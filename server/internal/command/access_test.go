@@ -418,6 +418,21 @@ func (r *accessRig) got(in inbox) dispatch.Work {
 	}
 }
 
+// accept accepts a turn for the runner that was offered it.
+func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
+	r.Helper()
+	if o == nil {
+		r.Fatal("the runner was offered nothing")
+	}
+	a, next, e := r.app.Commands.AcceptTurn(r.Context(), id, o.Lease, o.Turn, testRuntime)
+	if e != nil || a == nil || next != nil || a.Lease != o.Lease || a.Turn.ID != o.Turn {
+		r.Fatalf("accepting %+v gave %+v, %+v, %v", o, a, next, e)
+	}
+	return a
+}
+
+var testRuntime = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+
 func (r *accessRig) nothing(what string, in inbox) {
 	r.Helper()
 	select {
@@ -469,25 +484,26 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 
 	mine := r.thread("agent", "acme", "eng")
 	r.submit(mine)
-	a := r.got(in).Assignment
-	if a == nil || a.Thread.ID != mine || a.Lease.Owner != "same" {
-		t.Fatalf("the runner was sent %+v; want its thread, and its own id in the lease", a)
+	o := r.got(in).Offer
+	if o == nil || o.Lease.Thread != mine || o.Lease.Owner != "same" {
+		t.Fatalf("the runner was sent %+v; want its thread, and its own id in the lease", o)
 	}
+	r.accept(acme, o)
 
 	// Another token's runner under the same id is another runner.
 	otherIn, _ := r.work(other, "same", 5, "agent")
-	var theirs *Assignment
+	var theirs *Offer
 	var deletion *model.Deletion
 	for theirs == nil || deletion == nil {
 		w := r.got(otherIn)
-		if w.Assignment != nil {
-			theirs = w.Assignment
+		if w.Offer != nil {
+			theirs = w.Offer
 		}
 		if w.Deleted != nil {
 			deletion = w.Deleted
 		}
 	}
-	if theirs.Thread.ID != foreign || deletion.Thread != gone {
+	if theirs.Lease.Thread != foreign || deletion.Thread != gone {
 		t.Fatalf("the other runner has %+v and %+v", theirs, deletion)
 	}
 	if r.app.eng.Runners.ByID(acme.owner("same")) == nil {
@@ -497,21 +513,31 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	// It has the other's lease, word for word, and can do nothing with it.
 	calls := func(id Identity, l model.Lease, turnID string) map[string]*Error {
 		out := map[string]*Error{}
+		_, _, out["accept"] = c.AcceptTurn(ctx, id, l, turnID, testRuntime)
 		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", turn.Spec{Effect: model.EffectPure})
 		_, out["text"] = c.StreamText(ctx, id, l, turnID, "k", 0, "x", false)
 		_, out["early text"] = c.StreamText(ctx, id, l, turnID, "k", 1, "y", true)
 		_, out["commit"] = c.CommitStep(ctx, id, l, turnID, "k", StepCommit{Value: json.RawMessage(`1`)})
 		_, out["refs"] = c.SaveRefs(ctx, id, l, map[string]string{"x": "y"}, false, "")
 		_, _, out["events"] = c.ListEvents(ctx, id, l.Thread, 0, 0, &l)
-		_, out["next"] = c.NextTurn(ctx, id, l, "", RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}})
+		_, out["next"] = c.NextTurn(ctx, id, l, testRuntime)
 		_, out["end"] = c.EndTurn(ctx, id, l, turnID, TurnEnd{Status: model.TurnDone})
 		return out
 	}
 	for name, e := range calls(acme, theirs.Lease, foreignTurn) {
 		code(t, name+" with another token's lease", e, CodeLeaseLost)
 	}
-	for name, e := range calls(r.identify(testToken, "read,write,decide;other"), theirs.Lease, foreignTurn) {
+	service := r.identify(testToken, "read,write,decide;other")
+	for name, e := range calls(service, theirs.Lease, foreignTurn) {
 		code(t, name+" by a service", e, CodeDenied)
+	}
+	// Neither can it have the offer taken back.
+	if e := c.WithdrawOffer(ctx, acme, theirs.Lease); e != nil {
+		t.Error(e)
+	}
+	code(t, "withdraw by a service", c.WithdrawOffer(ctx, service, theirs.Lease), CodeDenied)
+	if p, err := r.st.Peek(ctx, foreign); err != nil || p.Owner != other.owner("same") || p.Accepted {
+		t.Errorf("the thread is %+v, %v; want it still offered to the other runner", p, err)
 	}
 	states, e := c.Heartbeat(ctx, acme, "same", []model.Lease{theirs.Lease})
 	if e != nil || len(states) != 1 || !states[0].Lost {
@@ -538,11 +564,11 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	}
 
 	// It reads the events of its own thread alone.
-	if _, _, e := c.ListEvents(ctx, acme, mine, 0, 0, &a.Lease); e != nil {
+	if _, _, e := c.ListEvents(ctx, acme, mine, 0, 0, &o.Lease); e != nil {
 		t.Error(e)
 	}
 	for _, th := range []string{foreign, similar} {
-		_, _, e = c.ListEvents(ctx, acme, th, 0, 0, &a.Lease)
+		_, _, e = c.ListEvents(ctx, acme, th, 0, 0, &o.Lease)
 		code(t, "another tenant's events", e, CodeNotFound)
 	}
 
@@ -564,9 +590,20 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 		}
 	}
 	r.nothing("the other's wake", in)
-	next, e := c.NextTurn(ctx, other, theirs.Lease, foreignTurn, RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}})
+	next, e := c.NextTurn(ctx, other, theirs.Lease, testRuntime)
 	if e != nil || next == nil || next.Lease != theirs.Lease {
-		t.Errorf("the owner's next turn: %+v, %v; want its own lease back", next, e)
+		t.Fatalf("the owner's next turn: %+v, %v; want its own lease back", next, e)
+	}
+	r.accept(other, next)
+	// Every answer that offers a turn names the owner as the owner knows itself.
+	after := r.submit(foreign)
+	ended, e := c.EndTurn(ctx, other, next.Lease, next.Turn, TurnEnd{Status: model.TurnDone})
+	if e != nil || ended == nil || ended.Turn != after || ended.Lease != theirs.Lease {
+		t.Errorf("the end of the owner's turn: %+v, %v; want the next one under its own lease", ended, e)
+	}
+	_, instead, e := c.AcceptTurn(ctx, other, next.Lease, next.Turn, testRuntime)
+	if e != nil || instead == nil || instead.Turn != after || instead.Lease != theirs.Lease {
+		t.Errorf("accepting a turn that has ended: %+v, %v; want the next one under its own lease", instead, e)
 	}
 }
 
@@ -807,7 +844,7 @@ func TestTakeoverStaysWithinTheToken(t *testing.T) {
 			if err := f.EndTurn(ctx, head.ID, model.TurnDone, nil, ""); err != nil {
 				return err
 			}
-			return f.Hold(ctx)
+			return f.Hold(ctx, false)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -820,8 +857,8 @@ func TestTakeoverStaysWithinTheToken(t *testing.T) {
 	bothIn, _ := r.work(r.identify(bothToken), "both", 5, "agent")
 	got := map[string]bool{}
 	for len(got) < 2 {
-		if a := r.got(bothIn).Assignment; a != nil {
-			got[a.Thread.ID] = true
+		if o := r.got(bothIn).Offer; o != nil {
+			got[o.Lease.Thread] = true
 		}
 	}
 	if !got[thread] || !got[idle] {

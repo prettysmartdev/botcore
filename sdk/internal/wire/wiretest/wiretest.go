@@ -32,19 +32,29 @@ var ErrPlain = errors.New("something odd")
 
 // Hooks replace the default behaviour, one call each. A nil hook leaves it.
 type Hooks struct {
+	// Accept: by default the runner gets the turn that Assign or another hook
+	// gave out.
+	Accept func(Accept) (*wire.Assignment, *wire.Offer, error)
 	// Begin: by default a step runs, and once committed returns what was
 	// stored.
 	Begin func(wire.Begin) (wire.Outcome, error)
 	// Commit: by default a step is stored.
 	Commit func(wire.Commit) error
-	// End: by default there is no next turn.
+	// End: by default there is no next turn. One that it returns is offered.
 	End func(wire.End) (*wire.Assignment, error)
 	// Heartbeat: by default every lease is renewed.
 	Heartbeat func([]wire.Lease) ([]wire.LeaseState, error)
-	// Next: by default there is no turn.
-	Next func(Next) (*wire.Assignment, error)
+	// Next: by default there is no turn. One that it returns is offered.
+	Next func() (*wire.Assignment, error)
 	// SaveRefs: by default they are only recorded.
 	SaveRefs func(wire.Lease, wire.Save) error
+}
+
+// Accept is an AcceptTurn.
+type Accept struct {
+	Lease   wire.Lease
+	Turn    core.TurnID
+	Runtime wire.RuntimeInfo
 }
 
 // Server is the stand-in. The recorded calls are read through its methods.
@@ -58,6 +68,7 @@ type Server struct {
 	drop  chan struct{}
 
 	mu      sync.Mutex
+	given   map[core.TurnID]*wire.Assignment // offered
 	stored  map[string]wire.Result
 	fail    map[string][]error
 	calls   map[string]int
@@ -65,6 +76,7 @@ type Server struct {
 	hellos  []wire.Hello
 	leases  []wire.Lease
 	reads   []wire.Lease
+	accepts []Accept
 	begins  []wire.Begin
 	commits []wire.Commit
 	ends    []wire.End
@@ -73,7 +85,7 @@ type Server struct {
 	threads []wire.NewThread
 	submits []wire.Submit
 	bots    []wire.Bot
-	nexts   []Next
+	nexts   []wire.RuntimeInfo
 	saves   []wire.Save
 	deleted []string
 	targets []string
@@ -87,6 +99,7 @@ func New(t testing.TB, hooks Hooks) *Server {
 		hooks:  hooks,
 		work:   make(chan Notice, 16),
 		drop:   make(chan struct{}),
+		given:  make(map[core.TurnID]*wire.Assignment),
 		stored: make(map[string]wire.Result),
 		fail:   make(map[string][]error),
 		calls:  make(map[string]int),
@@ -121,8 +134,18 @@ func (s *Server) SetEvents(events []core.Event) {
 // Send sends a notice on the work stream.
 func (s *Server) Send(n Notice) { s.work <- n }
 
-// Assign sends an assignment on the work stream.
-func (s *Server) Assign(a wire.Assignment) { s.Send(Notice{Assign: &a}) }
+// Assign offers a turn on the work stream. The runner gets the assignment when it
+// accepts.
+func (s *Server) Assign(a wire.Assignment) { s.Send(Notice{Offer: s.offer(&a)}) }
+
+// offer notes a turn for when it is accepted. Nil stays nil.
+func (s *Server) offer(a *wire.Assignment) *wire.Offer {
+	if a == nil {
+		return nil
+	}
+	s.record(func() { s.given[a.Turn.ID] = a })
+	return &wire.Offer{Lease: a.Lease, Turn: a.Turn.ID, Runtime: a.Thread.Runtime, TTL: a.TTL}
+}
 
 // Cancel sends a cancel notice on the work stream.
 func (s *Server) Cancel(th core.ThreadID, turn core.TurnID) {
@@ -155,6 +178,7 @@ func (s *Server) Leases() []wire.Lease   { return recorded(s, &s.leases) }
 // without one.
 func (s *Server) Reads() []wire.Lease { return recorded(s, &s.reads) }
 
+func (s *Server) Accepts() []Accept      { return recorded(s, &s.accepts) }
 func (s *Server) Begins() []wire.Begin   { return recorded(s, &s.begins) }
 func (s *Server) Commits() []wire.Commit { return recorded(s, &s.commits) }
 func (s *Server) Ends() []wire.End       { return recorded(s, &s.ends) }
@@ -164,7 +188,9 @@ func (s *Server) Texts() []Text          { return recorded(s, &s.texts) }
 func (s *Server) Early() []Text             { return recorded(s, &s.early) }
 func (s *Server) Threads() []wire.NewThread { return recorded(s, &s.threads) }
 func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
-func (s *Server) Nexts() []Next             { return recorded(s, &s.nexts) }
+
+// Nexts returns the runtimes that asked for a next turn.
+func (s *Server) Nexts() []wire.RuntimeInfo { return recorded(s, &s.nexts) }
 func (s *Server) Saves() []wire.Save        { return recorded(s, &s.saves) }
 
 // Confirmed returns the ids and takes given to DeletionDone, such as "7/a".
@@ -224,6 +250,21 @@ func (s scripted) Work(ctx context.Context, h wire.Hello, send func(Notice) erro
 	}
 }
 
+func (s scripted) AcceptTurn(l wire.Lease, turn core.TurnID, rt wire.RuntimeInfo) (a *wire.Assignment, next *wire.Offer, err error) {
+	if err := s.enter("AcceptTurn"); err != nil {
+		return nil, nil, err
+	}
+	accept := Accept{Lease: l, Turn: turn, Runtime: rt}
+	s.record(func() {
+		s.accepts = append(s.accepts, accept)
+		a = s.given[turn]
+	})
+	if s.hooks.Accept != nil {
+		return s.hooks.Accept(accept)
+	}
+	return a, nil, nil
+}
+
 func (s scripted) BeginStep(l wire.Lease, b wire.Begin) (o wire.Outcome, err error) {
 	if err := s.enter("BeginStep"); err != nil {
 		return o, err
@@ -272,24 +313,26 @@ func (s scripted) StreamText(_ wire.Lease, _ core.TurnID, t Text) error {
 	return nil
 }
 
-func (s scripted) EndTurn(_ wire.Lease, e wire.End) (*wire.Assignment, error) {
+func (s scripted) EndTurn(_ wire.Lease, e wire.End) (*wire.Offer, error) {
 	if err := s.enter("EndTurn"); err != nil {
 		return nil, err
 	}
 	s.record(func() { s.ends = append(s.ends, e) })
 	if s.hooks.End != nil {
-		return s.hooks.End(e)
+		a, err := s.hooks.End(e)
+		return s.offer(a), err
 	}
 	return nil, nil
 }
 
-func (s scripted) NextTurn(_ wire.Lease, n Next) (*wire.Assignment, error) {
+func (s scripted) NextTurn(_ wire.Lease, rt wire.RuntimeInfo) (*wire.Offer, error) {
 	if err := s.enter("NextTurn"); err != nil {
 		return nil, err
 	}
-	s.record(func() { s.nexts = append(s.nexts, n) })
+	s.record(func() { s.nexts = append(s.nexts, rt) })
 	if s.hooks.Next != nil {
-		return s.hooks.Next(n)
+		a, err := s.hooks.Next()
+		return s.offer(a), err
 	}
 	return nil, nil
 }

@@ -72,8 +72,7 @@ type RuntimeServiceClient interface {
 	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
 	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
 	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
-	// Accepts a turn that was offered. Only this starts it. botcore doesn't offer
-	// turns yet, and until it does it answers "unimplemented".
+	// Accepts a turn that was offered. Only this starts it.
 	AcceptTurn(context.Context, *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error)
 	// Asks for the next turn of a thread the runner holds between turns.
 	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)
@@ -230,8 +229,7 @@ type RuntimeServiceHandler interface {
 	EndTurn(context.Context, *connect.Request[v1.EndTurnRequest]) (*connect.Response[v1.EndTurnResponse], error)
 	Heartbeat(context.Context, *connect.Request[v1.HeartbeatRequest]) (*connect.Response[v1.HeartbeatResponse], error)
 	SaveRefs(context.Context, *connect.Request[v1.SaveRefsRequest]) (*connect.Response[v1.SaveRefsResponse], error)
-	// Accepts a turn that was offered. Only this starts it. botcore doesn't offer
-	// turns yet, and until it does it answers "unimplemented".
+	// Accepts a turn that was offered. Only this starts it.
 	AcceptTurn(context.Context, *connect.Request[v1.AcceptTurnRequest]) (*connect.Response[v1.AcceptTurnResponse], error)
 	// Asks for the next turn of a thread the runner holds between turns.
 	NextTurn(context.Context, *connect.Request[v1.NextTurnRequest]) (*connect.Response[v1.NextTurnResponse], error)

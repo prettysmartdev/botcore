@@ -138,7 +138,7 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 		if !stream.Receive() {
 			t.Fatalf("the stream ended before the turn came: %v", stream.Err())
 		}
-		lease = stream.Msg().GetAssignment().GetLease()
+		lease = stream.Msg().GetOffer().GetLease()
 	}
 	list := func(id string, l *botcorev1.Lease) error {
 		_, err := cl.ListEvents(t.Context(), connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: id, Lease: l}))

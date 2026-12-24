@@ -54,11 +54,11 @@ type botcore struct {
 	runners  map[string]*runner
 	epoch    int64
 	owner    string // the runner that holds the thread, or empty
+	idle     bool   // it holds the thread between turns
 	expires  time.Time
 	refs     map[string]wire.Ref
 	events   []core.Event
 	turns    []*turn
-	newest   core.TurnID // the turn that started last
 	children []*child
 	jobs     []Job
 	deleted  bool
@@ -77,8 +77,9 @@ type turn struct {
 	id     core.TurnID
 	input  []core.Message
 	status string
-	// rt is the runtime that started the turn last.
+	// rt is the runtime that started the turn last, under epoch.
 	rt        wire.RuntimeInfo
+	epoch     int64
 	attempts  int
 	cancelled bool
 	woken     bool // what a parked turn waits for has arrived
@@ -179,6 +180,11 @@ func (b *botcore) head() *turn {
 	return nil
 }
 
+// accepted reports whether the runner that has the thread has accepted the turn.
+func (b *botcore) accepted(t *turn) bool {
+	return t.status == isRunning && b.owner != "" && t.epoch == b.epoch
+}
+
 func (b *botcore) append(turn core.TurnID, stepKey, typ, id string, data json.RawMessage) int64 {
 	seq := int64(len(b.events) + 1)
 	b.events = append(b.events, core.Event{
@@ -200,7 +206,7 @@ func (b *botcore) queue(input []core.Message) core.TurnID {
 }
 
 func (b *botcore) release() {
-	b.owner = ""
+	b.owner, b.idle = "", false
 	b.expiry.Stop()
 }
 
@@ -217,7 +223,7 @@ func (b *botcore) expire() {
 	})
 }
 
-// dispatch gives the thread to a runner if nobody holds it and there is
+// dispatch offers the thread's turn to a runner if nobody holds it and there is
 // something to run. If a runner holds it between turns, it is told to ask.
 func (b *botcore) dispatch() {
 	for !b.deleted {
@@ -226,29 +232,46 @@ func (b *botcore) dispatch() {
 			return
 		}
 		if b.owner != "" {
-			if t.status == queued {
+			if b.idle {
 				b.runners[b.owner].send(wiretest.Notice{Wake: threadID})
 			}
 			return
 		}
 		r := b.available(t)
+		var rt wire.RuntimeInfo
 		switch {
-		case t.cancelled:
-			b.end(t, End{Status: Cancelled, Error: "cancelled"})
-		case r == nil:
-			return
-		case t.status == isRunning && t.attempts >= maxAttempts:
-			b.end(t, End{Status: Failed, Error: fmt.Sprintf("the turn lost its runner %d times, which is the limit", t.attempts)})
-		case t.status == isRunning && !r.rt.Replay:
-			b.end(t, End{Status: Failed, Error: "the turn lost its runner and its runtime can't replay"})
-		default:
-			b.epoch++
-			b.owner = r.id
-			b.renew()
-			r.send(wiretest.Notice{Assign: b.start(t, *r.rt)})
+		case r != nil:
+			rt = *r.rt
+		case !t.cancelled:
 			return
 		}
+		if b.settle(t, rt) {
+			continue
+		}
+		b.epoch++
+		b.owner = r.id
+		b.renew()
+		r.send(wiretest.Notice{Offer: b.offer(t)})
+		return
 	}
+}
+
+// settle ends a turn that nobody has accepted if it must not run any more, and
+// reports whether it did.
+func (b *botcore) settle(t *turn, rt wire.RuntimeInfo) bool {
+	switch {
+	case b.accepted(t):
+		return false
+	case t.cancelled:
+		b.end(t, End{Status: Cancelled, Error: "cancelled"})
+	case t.status == isRunning && t.attempts >= maxAttempts:
+		b.end(t, End{Status: Failed, Error: fmt.Sprintf("the turn lost its runner %d times, which is the limit", t.attempts)})
+	case t.status == isRunning && !rt.Replay:
+		b.end(t, End{Status: Failed, Error: "the turn lost its runner and its runtime can't replay"})
+	default:
+		return false
+	}
+	return true
 }
 
 // available finds a runner for a turn. One that has started before resumes only
@@ -272,9 +295,17 @@ func (r *runner) send(n wiretest.Notice) {
 func (b *botcore) start(t *turn, rt wire.RuntimeInfo) *wire.Assignment {
 	t.status, t.rt, t.woken = isRunning, rt, false
 	t.attempts++
-	b.newest = t.id
+	t.epoch, b.idle = b.epoch, false
 	b.write(t, "", "turn.started", map[string]any{"attempt": t.attempts, "input": t.input})
 	return b.assignment(t)
+}
+
+func (b *botcore) offer(t *turn) *wire.Offer {
+	return &wire.Offer{Lease: b.lease(), Turn: t.id, Runtime: b.runtime, TTL: leaseTTL}
+}
+
+func (b *botcore) lease() wire.Lease {
+	return wire.Lease{Thread: threadID, Epoch: b.epoch, RunnerID: b.owner}
 }
 
 func (b *botcore) assignment(t *turn) *wire.Assignment {
@@ -283,7 +314,7 @@ func (b *botcore) assignment(t *turn) *wire.Assignment {
 		refs[k] = r
 	}
 	return &wire.Assignment{
-		Lease: wire.Lease{Thread: threadID, Epoch: b.epoch, RunnerID: b.owner},
+		Lease: b.lease(),
 		TTL:   leaseTTL,
 		Thread: wire.ThreadInfo{
 			ID: threadID, Scope: b.cfg.Scope, Runtime: b.runtime, Refs: refs, LastSeq: int64(len(b.events)),
@@ -292,20 +323,28 @@ func (b *botcore) assignment(t *turn) *wire.Assignment {
 	}
 }
 
-// next starts the turn after last under the lease that is held, or returns the
-// one that was started already, for a caller that didn't get the first answer. A
-// request that comes too late, when a later turn has started, starts nothing.
-func (b *botcore) next(last core.TurnID, rt wire.RuntimeInfo) *wire.Assignment {
-	t := b.head()
-	switch {
-	case t == nil:
+// next lets the runner hold the thread between turns, and offers it the turn that
+// waits, if there is one. If a turn runs, the request comes too late and changes
+// nothing.
+func (b *botcore) next(rt wire.RuntimeInfo) *wire.Offer {
+	t := b.settled(rt)
+	if t != nil && b.accepted(t) {
 		return nil
-	case t.status == queued && last == b.newest:
-		return b.start(t, rt)
-	case t.status == isRunning && t.id != last:
-		return b.assignment(t)
 	}
-	return nil
+	b.idle = true
+	if t == nil {
+		return nil
+	}
+	return b.offer(t)
+}
+
+// settled is head after settle.
+func (b *botcore) settled(rt wire.RuntimeInfo) *turn {
+	t := b.head()
+	for t != nil && b.settle(t, rt) {
+		t = b.head()
+	}
+	return t
 }
 
 func (b *botcore) end(t *turn, e End) {
@@ -416,7 +455,7 @@ func (b *botcore) submit(input []core.Message) (id core.TurnID) {
 
 func (b *botcore) steer(input []core.Message) (id core.TurnID, steered bool) {
 	b.update(func() {
-		if t := b.head(); t != nil && t.status == isRunning && t.rt.Steer {
+		if t := b.head(); t != nil && b.accepted(t) && t.rt.Steer {
 			t.steer = append(t.steer, input)
 			id, steered = t.id, true
 			return
@@ -433,7 +472,7 @@ func (b *botcore) cancel(id core.TurnID) {
 			return
 		}
 		t.cancelled = true
-		if t.status == isRunning && b.owner != "" {
+		if b.accepted(t) {
 			b.runners[b.owner].send(wiretest.Notice{Cancel: &wiretest.Cancel{Thread: threadID, Turn: id}})
 			return
 		}
@@ -539,6 +578,27 @@ func (b *botcore) Work(ctx context.Context, h wire.Hello, send func(wiretest.Not
 	}
 }
 
+func (b *botcore) AcceptTurn(l wire.Lease, id core.TurnID, rt wire.RuntimeInfo) (a *wire.Assignment, next *wire.Offer, err error) {
+	err = b.fenced(l, func() error {
+		t := b.settled(rt)
+		switch {
+		case t == nil || t.id != id:
+			next = b.next(rt)
+		case b.accepted(t): // a repeat
+			b.renew()
+			a = b.assignment(t)
+		case t.status != queued && t.rt.Version != rt.Version:
+			b.release()
+			return core.ErrLeaseLost
+		default:
+			b.renew()
+			a = b.start(t, rt)
+		}
+		return nil
+	})
+	return a, next, err
+}
+
 func (b *botcore) BeginStep(l wire.Lease, req wire.Begin) (o wire.Outcome, err error) {
 	err = b.fenced(l, func() (err error) { o, err = b.begin(req); return err })
 	return o, err
@@ -546,8 +606,8 @@ func (b *botcore) BeginStep(l wire.Lease, req wire.Begin) (o wire.Outcome, err e
 
 func (b *botcore) begin(req wire.Begin) (wire.Outcome, error) {
 	t := b.turn(req.Turn)
-	if t == nil || t.status != isRunning {
-		return wire.Outcome{}, invalid("turn %s is not running", req.Turn)
+	if t == nil || !b.accepted(t) {
+		return wire.Outcome{}, invalid("turn %s has not been accepted under this lease", req.Turn)
 	}
 	if req.Key == "" {
 		return wire.Outcome{}, invalid("a step needs a key")
@@ -725,8 +785,8 @@ func (b *botcore) CommitStep(l wire.Lease, c wire.Commit) error {
 		if s.State != begun {
 			return nil
 		}
-		if t.status != isRunning {
-			return invalid("turn %s is not running", c.Turn)
+		if !b.accepted(t) {
+			return invalid("turn %s has not been accepted under this lease", c.Turn)
 		}
 		if !c.Result.Failed && !json.Valid(c.Result.Value) {
 			return invalid("the result of step %q is not JSON", c.Key)
@@ -783,7 +843,7 @@ func reserved(typ string) bool {
 func (b *botcore) StreamText(l wire.Lease, id core.TurnID, text wiretest.Text) error {
 	return b.fenced(l, func() error {
 		t := b.turn(id)
-		if t == nil || t.status != isRunning || t.step(text.Key) == nil || t.step(text.Key).State != begun {
+		if t == nil || !b.accepted(t) || t.step(text.Key) == nil || t.step(text.Key).State != begun {
 			return invalid("text belongs to a step that has begun and not finished, in a running turn")
 		}
 		s := t.step(text.Key)
@@ -801,13 +861,13 @@ func (b *botcore) StreamText(l wire.Lease, id core.TurnID, text wiretest.Text) e
 	})
 }
 
-func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Assignment, err error) {
+func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Offer, err error) {
 	err = b.fenced(l, func() error {
 		t := b.turn(e.Turn)
 		switch {
 		case t == nil:
 			return core.ErrNotFound
-		case t.status == isRunning:
+		case b.accepted(t):
 			if err := checkJobs(e.Outbox); err != nil {
 				return err
 			}
@@ -815,9 +875,9 @@ func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Assignment, err 
 			status := map[wire.Status]string{wire.TurnDone: Done, wire.TurnFailed: Failed, wire.TurnCancelled: Cancelled}[e.Status]
 			b.end(t, End{Status: status, Result: nonEmpty(e.Result), Error: e.Error})
 		case !t.ended():
-			return invalid("turn %s is %s, not running", t.id, t.status)
+			return invalid("turn %s has not been accepted under this lease", t.id)
 		}
-		next = b.next(t.id, t.rt)
+		next = b.next(t.rt)
 		return nil
 	})
 	return next, err
@@ -830,8 +890,8 @@ func nonEmpty(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-func (b *botcore) NextTurn(l wire.Lease, n wiretest.Next) (next *wire.Assignment, err error) {
-	err = b.fenced(l, func() error { next = b.next(n.Last, n.Runtime); return nil })
+func (b *botcore) NextTurn(l wire.Lease, rt wire.RuntimeInfo) (next *wire.Offer, err error) {
+	err = b.fenced(l, func() error { next = b.next(rt); return nil })
 	return next, err
 }
 
@@ -842,7 +902,7 @@ func (b *botcore) SaveRefs(l wire.Lease, s wire.Save) error {
 		}
 		b.saveRefs(s.Refs)
 		if s.Release {
-			if t := b.turn(s.Unstarted); t != nil && t.status == isRunning && len(t.steps) == 0 {
+			if t := b.turn(s.Unstarted); t != nil && b.accepted(t) && len(t.steps) == 0 {
 				b.write(t, "", "turn.requeued", map[string]any{"attempt": t.attempts})
 				t.status = queued
 				t.attempts--
@@ -858,17 +918,15 @@ func (b *botcore) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 	for _, l := range leases {
 		st := wire.LeaseState{Thread: l.Thread}
 		err := b.fenced(l, func() error {
-			b.renew()
 			t := b.head()
-			if t == nil {
-				return nil
+			running := t != nil && b.accepted(t)
+			// Nobody waits for ever for a runner that doesn't accept.
+			if st.NotRenewed = !running && !b.idle; !st.NotRenewed {
+				b.renew()
 			}
-			st.Waiting = t.status == queued
-			if t.status == isRunning {
-				st.Running = t.id
-				if t.cancelled {
-					st.Cancelled = t.id
-				}
+			st.Waiting = t != nil && b.idle
+			if running && t.cancelled {
+				st.Cancelled = t.id
 			}
 			return nil
 		})

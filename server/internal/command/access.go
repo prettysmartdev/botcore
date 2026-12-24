@@ -208,7 +208,7 @@ type ownConn struct {
 }
 
 func (c ownConn) Send(ctx context.Context, w dispatch.Work) error {
-	w.Assignment = c.id.own(w.Assignment)
+	w.Offer = c.id.ownOffer(w.Offer)
 	return c.RunnerConn.Send(ctx, w)
 }
 
@@ -218,6 +218,15 @@ func (id Identity) own(a *Assignment) *Assignment {
 	}
 	out := *a
 	out.Lease.Owner = strings.TrimPrefix(a.Lease.Owner, id.prefix())
+	return &out
+}
+
+func (id Identity) ownOffer(o *Offer) *Offer {
+	if o == nil {
+		return nil
+	}
+	out := *o
+	out.Lease.Owner = strings.TrimPrefix(o.Lease.Owner, id.prefix())
 	return &out
 }
 

@@ -121,8 +121,7 @@ export type WorkResponse = Message<"botcore.v1.WorkResponse"> & {
    */
   message: {
     /**
-     * Gives way to offer: once botcore offers turns, it is not sent or read any
-     * more.
+     * Not sent or read any more: see offer.
      *
      * @generated from field: botcore.v1.Assignment assignment = 1;
      */
@@ -175,7 +174,7 @@ export const WorkResponseSchema: GenMessage<WorkResponse> = /*@__PURE__*/
  * TurnOffer gives a runner a thread under a lease, and names the turn that
  * waits. The turn has not started and counts no attempt until the runner
  * accepts it with AcceptTurn. Its input and the thread's refs come with the
- * answer to that.
+ * answer to that. If the runner doesn't accept, the turn is offered again.
  *
  * @generated from message botcore.v1.TurnOffer
  */
@@ -198,7 +197,8 @@ export type TurnOffer = Message<"botcore.v1.TurnOffer"> & {
   runtime: string;
 
   /**
-   * How long the lease lasts without a heartbeat or AcceptTurn.
+   * How long the lease lasts without AcceptTurn. After a claim that is at most
+   * 10 seconds, and no heartbeat extends it.
    *
    * @generated from field: google.protobuf.Duration lease_ttl = 4;
    */
@@ -280,7 +280,8 @@ export const AcceptTurnResponseSchema: GenMessage<AcceptTurnResponse> = /*@__PUR
   messageDesc(file_botcore_v1_runtime, 6);
 
 /**
- * Assignment gives a runner a thread, under a lease, and the turn to run.
+ * Assignment is a turn that the runner has accepted, with its thread, under a
+ * lease.
  *
  * @generated from message botcore.v1.Assignment
  */
@@ -301,7 +302,7 @@ export type Assignment = Message<"botcore.v1.Assignment"> & {
   turn?: TurnInfo | undefined;
 
   /**
-   * How long the lease lasts without a heartbeat.
+   * How long the lease lasts without a heartbeat, from the call on.
    *
    * @generated from field: google.protobuf.Duration lease_ttl = 4;
    */
@@ -388,7 +389,8 @@ export type TurnInfo = Message<"botcore.v1.TurnInfo"> & {
   input: Message$1[];
 
   /**
-   * 1 for the first run. It rises with each claim after a lost runner.
+   * 1 for the first run. It rises each time the turn is accepted after a lost
+   * runner.
    *
    * @generated from field: int32 attempt = 3;
    */
@@ -1110,12 +1112,7 @@ export const EndTurnRequestSchema: GenMessage<EndTurnRequest> = /*@__PURE__*/
  */
 export type EndTurnResponse = Message<"botcore.v1.EndTurnResponse"> & {
   /**
-   * The thread's next turn, under the same lease. Without one, the runner
-   * goes on holding the thread: it keeps renewing the lease, and gives the
-   * thread up with SaveRefs.
-   *
-   * Gives way to offer: once botcore offers turns, it is not sent or read any
-   * more.
+   * Not sent or read any more: see offer.
    *
    * @generated from field: botcore.v1.Assignment next = 1;
    */
@@ -1123,7 +1120,8 @@ export type EndTurnResponse = Message<"botcore.v1.EndTurnResponse"> & {
 
   /**
    * The thread's next turn, under the same lease, for the runner to accept.
-   * Without one, the runner goes on holding the thread, as above.
+   * Without one, the runner goes on holding the thread: it keeps renewing the
+   * lease, and gives the thread up with SaveRefs.
    *
    * @generated from field: botcore.v1.TurnOffer offer = 2;
    */
@@ -1208,13 +1206,8 @@ export type LeaseState = Message<"botcore.v1.LeaseState"> & {
   waiting: boolean;
 
   /**
-   * The turn of the thread that is running under this lease, if there is
-   * one. A runner that holds the thread idle and doesn't know this turn was
-   * given it in an answer that never arrived: it asks with NextTurn, which
-   * returns the turn again.
-   *
-   * Once botcore offers turns, it is still sent, and the SDKs don't read it: an
-   * offer whose answer was lost has started nothing.
+   * The turn that the runner has accepted under this lease and that hasn't
+   * ended, if there is one. The SDKs don't read it.
    *
    * @generated from field: string running_turn_id = 5;
    */
@@ -1222,7 +1215,8 @@ export type LeaseState = Message<"botcore.v1.LeaseState"> & {
 
   /**
    * The lease is not lost, and it was not extended either, because something
-   * else is writing to the thread. It ends when it would have. Send another
+   * else is writing to the thread, or because a turn waits that the runner was
+   * offered and hasn't accepted. The lease ends when it would have. Send another
    * heartbeat soon.
    *
    * @generated from field: bool not_renewed = 6;
@@ -1263,10 +1257,11 @@ export type SaveRefsRequest = Message<"botcore.v1.SaveRefsRequest"> & {
   release: boolean;
 
   /**
-   * With release: a turn the runner was given under this lease and never
-   * began to run, because it was already stopping. The turn goes back to
-   * queued and its attempt is not counted, so a runtime that can't replay
-   * doesn't fail a turn it never saw.
+   * With release: a turn the runner has accepted under this lease, or may have
+   * accepted, and never began to run, because it had to stop. The turn goes back
+   * to queued and its attempt is not counted, so a runtime that can't replay
+   * doesn't fail a turn it never saw. A turn that was only offered needs no
+   * mention.
    *
    * @generated from field: string unstarted_turn_id = 4;
    */
@@ -1322,14 +1317,8 @@ export type NextTurnRequest = Message<"botcore.v1.NextTurnRequest"> & {
   capabilities?: Capabilities | undefined;
 
   /**
-   * The last turn the runner ran under this lease. botcore starts a waiting
-   * turn only if this is the newest turn the thread has started, so a request
-   * that arrives late, after the runner has moved on, starts nothing. If the
-   * newest started turn is another one and still running, it is returned: the
-   * answer that carried it was lost.
-   *
-   * Once botcore offers turns, it is not sent or read any more: an offer starts
-   * nothing, so a late request does no harm.
+   * Not sent or read any more. An offer starts nothing, so a late request does no
+   * harm.
    *
    * @generated from field: string last_turn_id = 4;
    */
@@ -1348,11 +1337,7 @@ export const NextTurnRequestSchema: GenMessage<NextTurnRequest> = /*@__PURE__*/
  */
 export type NextTurnResponse = Message<"botcore.v1.NextTurnResponse"> & {
   /**
-   * The turn to run, under the same lease. Without one, the runner goes on
-   * holding the thread.
-   *
-   * Gives way to offer: once botcore offers turns, it is not sent or read any
-   * more.
+   * Not sent or read any more: see offer.
    *
    * @generated from field: botcore.v1.Assignment next = 1;
    */
@@ -1524,8 +1509,7 @@ export const RuntimeService: GenService<{
     output: typeof SaveRefsResponseSchema;
   },
   /**
-   * Accepts a turn that was offered. Only this starts it. botcore doesn't offer
-   * turns yet, and until it does it answers "unimplemented".
+   * Accepts a turn that was offered. Only this starts it.
    *
    * @generated from rpc botcore.v1.RuntimeService.AcceptTurn
    */

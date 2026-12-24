@@ -218,7 +218,9 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 	turn := s.submit(ctx, t, th.Msg.GetThreadId(), "go")
 	var a *botcorev1.Assignment
 	for a == nil && stream.Receive() {
-		a = stream.Msg().GetAssignment()
+		if o := stream.Msg().GetOffer(); o != nil {
+			a = s.accept(t, o, &botcorev1.Capabilities{Replay: true, Park: true})
+		}
 	}
 	if a.GetThread().GetRefs()["key"].GetValue() != secret {
 		t.Fatalf("the runner got refs %v", a.GetThread().GetRefs())
@@ -309,7 +311,9 @@ func TestInstancesTellEachOther(t *testing.T) {
 		if !stream.Receive() {
 			t.Fatal(stream.Err())
 		}
-		as = stream.Msg().GetAssignment()
+		if o := stream.Msg().GetOffer(); o != nil {
+			as = b.accept(t, o, nil)
+		}
 	}
 	if e, _ := nextEvent(t, in); e.GetType() != model.EventTurnStarted {
 		t.Fatalf("event %v", e)
@@ -372,10 +376,11 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 	}
-	work := b.workWith(t, "r", 1, &botcorev1.Capabilities{Replay: true, Park: true})
+	caps := &botcorev1.Capabilities{Replay: true, Park: true}
+	work := b.workWith(t, "r", 1, caps)
 	assigned := func(turn string) *botcorev1.Lease {
 		t.Helper()
-		a := want(t, work, func(m *botcorev1.WorkResponse) *botcorev1.Assignment { return m.GetAssignment() })
+		a := b.assigned(t, work, caps)
 		if a.GetTurn().GetId() != turn {
 			t.Fatalf("got turn %s; want %s", a.GetTurn().GetId(), turn)
 		}

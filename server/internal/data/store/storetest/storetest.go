@@ -79,6 +79,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OutboxTakers", testOutboxTakers},
 		{"Values", testValues},
 		{"HoldIdle", testHold},
+		{"Offered", testOffered},
 		{"HeldByMany", testHeldBy},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
@@ -758,14 +759,14 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true, Head: turn})
 	l := t.claim(thread, "w1", long)
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true, Head: turn})
 	t.end(l, turn, model.TurnCancelled) // or its cancel marks the thread again
-	t.submit(thread)
+	turn = t.submit(thread)
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -775,7 +776,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true, Head: turn})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -901,7 +902,10 @@ func testRenew(t *suite) {
 	t.release(lost, false)
 	queued := t.thread("acme")
 	t.submit(queued)
-	idle := t.claim(queued, "w1", short) // its turn has not started
+	offered := t.claim(queued, "w1", short) // its turn has not started
+	between := t.idle("w1")
+	_, err := t.s.Renew(t.ctx, []model.Lease{between}, short)
+	t.ok(err)
 	time.Sleep(10 * short)
 
 	running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
@@ -912,21 +916,23 @@ func testRenew(t *suite) {
 
 	stale := plain
 	stale.Epoch--
-	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, idle}, long)
+	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, offered, between}, long)
 	t.ok(err)
 	t.equal(states, []store.LeaseState{
 		{Thread: plain.Thread, RunningTurn: plainTurn},
 		{Thread: cancelled.Thread, CancelledTurn: turn, RunningTurn: turn},
 		{Thread: lost.Thread, Lost: true},
 		{Thread: plain.Thread, Lost: true},
-		{Thread: queued},
+		{Thread: queued, NotRenewed: true},
+		{Thread: between.Thread},
 	})
-	t.notClaimable(queued) // the lease had run out, and is live again
+	t.equal(t.peek(between.Thread).LeaseExpired, false) // it had run out, and is live again
+	t.claim(queued, "w2", long)
 
 	// A turn that an earlier owner left running doesn't run under this lease.
 	t.release(plain, true)
 	plain = t.claim(plain.Thread, "w2", long)
-	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread})
+	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread, NotRenewed: true})
 
 	states, err = t.s.Renew(t.ctx, nil, long)
 	t.ok(err)
@@ -994,7 +1000,8 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true,
+		Head: first, Accepted: true})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

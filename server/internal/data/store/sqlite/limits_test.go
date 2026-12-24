@@ -39,6 +39,16 @@ func TestClockIsSet(t *testing.T) {
 			t.Fatal(l, err)
 		}
 		leases[thread] = l
+		// A lease is renewed for a turn that its owner has accepted.
+		if err := s.Fenced(ctx, *l, func(f store.Fenced) error {
+			head, err := f.HeadTurn(ctx)
+			if err == nil {
+				_, err = f.StartTurn(ctx, head.ID, "", model.Capabilities{})
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	expired := func(thread string) bool {
 		t.Helper()

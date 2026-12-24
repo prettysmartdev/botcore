@@ -248,21 +248,26 @@ func (t *suite) eventually(what string, ok func() bool) {
 type worker struct{ c *command.Commands }
 
 func (w worker) Send(_ context.Context, work dispatch.Work) error {
-	if a := work.Assignment; a != nil {
-		go w.turns(a)
+	if o := work.Offer; o != nil {
+		go w.turns(o)
 	}
 	return nil
 }
 
 // turns runs a thread's turns. A failure shows as a job that never arrives.
-func (w worker) turns(a *turn.Assignment) {
+func (w worker) turns(o *turn.Offer) {
 	ctx := context.Background()
-	var lease model.Lease
-	for a != nil {
-		lease = a.Lease
+	lease := o.Lease
+	for o != nil {
+		a, next, e := w.c.AcceptTurn(ctx, command.Local(), lease, o.Turn, turn.Runtime{})
+		if e != nil {
+			return
+		}
+		if o = next; a == nil {
+			continue
+		}
 		data, _ := json.Marshal(a.Turn.Input)
-		var e *command.Error
-		if a, e = w.c.EndTurn(ctx, command.Local(), lease, a.Turn.ID, command.TurnEnd{Status: model.TurnDone,
+		if o, e = w.c.EndTurn(ctx, command.Local(), lease, a.Turn.ID, command.TurnEnd{Status: model.TurnDone,
 			Outbox: []model.OutboxJob{{Queue: "out", Kind: "done", Data: data}}}); e != nil {
 			return
 		}

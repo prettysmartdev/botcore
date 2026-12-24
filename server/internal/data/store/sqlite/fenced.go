@@ -72,18 +72,6 @@ func (f *fenced) HeadTurn(ctx context.Context) (*model.Turn, error) {
 	return &t, nil
 }
 
-// LastStarted implements store.Fenced. Turns start in the order of n, so
-// the highest one that started is the newest.
-func (f *fenced) LastStarted(ctx context.Context) (string, error) {
-	var id string
-	err := f.get(ctx, []any{&id}, `SELECT id FROM turns WHERE thread_id = $1 AND started_at IS NOT NULL
-		ORDER BY n DESC LIMIT 1`, f.thread.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
-}
-
 // Turn implements store.Fenced.
 func (f *fenced) Turn(ctx context.Context, id string) (model.Turn, error) {
 	t, err := f.getTurn(ctx, `SELECT `+turnCols+` FROM turns WHERE id = $1 AND thread_id = $2`, ident(id), f.thread.ID)
@@ -375,9 +363,24 @@ func (f *fenced) Settled(ctx context.Context) error {
 	return err
 }
 
+// Idle implements store.Fenced.
+func (f *fenced) Idle(ctx context.Context) (idle bool, err error) {
+	err = f.get(ctx, []any{&idle}, `SELECT idle FROM threads WHERE id = $1`, f.thread.ID)
+	return idle, err
+}
+
 // Hold implements store.Fenced.
-func (f *fenced) Hold(ctx context.Context) error {
-	_, err := f.exec(ctx, `UPDATE threads SET idle = 1, ready_at = NULL, settle = 0 WHERE id = $1`, f.thread.ID)
+func (f *fenced) Hold(ctx context.Context, ready bool) error {
+	_, err := f.exec(ctx, `UPDATE threads SET idle = 1, settle = 0,
+			ready_at = CASE WHEN $2 THEN coalesce(CASE WHEN idle THEN ready_at END, :now) END
+		WHERE id = $1`, f.thread.ID, ready)
+	return err
+}
+
+// Extend implements store.Fenced.
+func (f *fenced) Extend(ctx context.Context, ttl time.Duration) error {
+	f.clock.leases(ttl)
+	_, err := f.exec(ctx, `UPDATE threads SET lease_until = :now + $2 WHERE id = $1`, f.thread.ID, ttl.Microseconds())
 	return err
 }
 

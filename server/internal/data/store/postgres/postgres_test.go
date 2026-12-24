@@ -63,7 +63,7 @@ func TestMigrateFromVersion1(t *testing.T) {
 		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
 			return err
 		}
-		return f.Hold(ctx)
+		return f.Hold(ctx, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
