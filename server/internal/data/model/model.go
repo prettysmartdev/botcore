@@ -214,6 +214,16 @@ type OutboxJob struct {
 	Data  json.RawMessage
 }
 
+// OutboxEntry is a stored job that nobody has accepted yet.
+type OutboxEntry struct {
+	// ID is the job's own, and the same on every delivery.
+	ID       string
+	Thread   string
+	Turn     string
+	Attempts int // how many times it was taken, this one included
+	OutboxJob
+}
+
 // ChildResult is what a parent hears of one child: the outcome of the turn
 // the spawn gave it.
 type ChildResult struct {

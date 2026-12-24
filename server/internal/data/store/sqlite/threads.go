@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -70,6 +71,28 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	})
 	if err != nil {
 		return store.Submitted{}, err
+	}
+	return out, nil
+}
+
+// SubmitIn implements store.Store.
+func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
+	outer, ok := tx.Driver().(*sql.Tx)
+	if !ok {
+		return store.Submitted{}, fmt.Errorf("%w: the transaction is a %T, and on SQLite it must be a *sql.Tx", model.ErrInvalid, tx.Driver())
+	}
+	var out store.Submitted
+	err := s.savepoint(ctx, outer, func(t *txn) (err error) {
+		// The caller's transaction may not have the write lock yet. This takes
+		// it, before a read could fix what the transaction sees.
+		if _, err := t.exec(ctx, `UPDATE threads SET id = id WHERE id = $1`, ident(thread)); err != nil {
+			return err
+		}
+		out, err = t.submit(ctx, thread, in)
+		return err
+	})
+	if err != nil {
+		return store.Submitted{}, dbErr(ctx, err)
 	}
 	return out, nil
 }
@@ -357,9 +380,9 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.RuntimeVersion},
+	err := s.reader().get(ctx, []any{&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
 		`SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, `+headVersion+`
+			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
 		FROM threads WHERE id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, notFound("thread", thread)

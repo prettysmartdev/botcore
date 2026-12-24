@@ -260,21 +260,51 @@ func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([
 	// Also when fn panics. After a commit it does nothing.
 	defer func() { _ = tx.Rollback() }()
 	t := &txn{conn: conn{q: tx}}
-	if err := fn(t); err != nil {
+	if err := s.run(ctx, t, driverTx{tx}, shared, fn); err != nil {
 		return nil, err
+	}
+	return t.wakes, tx.Commit()
+}
+
+// run calls fn, checks that nothing failed in it, and sends the wakes if the
+// queue shares the transaction.
+func (s *Store) run(ctx context.Context, t *txn, tx driverTx, shared bool, fn func(*txn) error) error {
+	if err := fn(t); err != nil {
+		return err
 	}
 	if t.failed != nil {
 		// SQLite would commit what came before the failure.
-		return nil, fmt.Errorf("a failed statement was ignored: %w", t.failed)
+		return fmt.Errorf("a failed statement was ignored: %w", t.failed)
 	}
 	if shared {
 		for _, w := range t.wakes {
-			if err := s.queue.Wake(ctx, driverTx{tx}, w); err != nil {
-				return nil, fmt.Errorf("wake thread %s: %w", w.Thread, err)
+			if err := s.queue.Wake(ctx, tx, w); err != nil {
+				return fmt.Errorf("wake thread %s: %w", w.Thread, err)
 			}
 		}
 	}
-	return t.wakes, tx.Commit()
+	return nil
+}
+
+// savepoint runs fn as a part of a transaction that the caller began. If fn
+// fails, what it did is undone and the transaction can go on.
+func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT botcore`); err != nil {
+		return err
+	}
+	done := false
+	defer func() { // also when fn panics
+		if !done {
+			_, _ = tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO botcore; RELEASE botcore`)
+		}
+	}()
+	shared := s.queue != nil && s.queue.Info().SharesTx
+	if err := s.run(ctx, &txn{conn: conn{q: tx}}, driverTx{tx}, shared, fn); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `RELEASE botcore`)
+	done = err == nil
+	return err
 }
 
 // newID returns a random UUID, version 4.

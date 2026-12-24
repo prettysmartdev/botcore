@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,44 @@ func TestQueryPlans(t *testing.T) {
 		}
 		if !strings.Contains(plan.String(), tc.index) {
 			t.Errorf("%s\ndoesn't use %s:\n%s", tc.query, tc.index, plan.String())
+		}
+	}
+}
+
+// An upgrade keeps the jobs in the outbox, and gives each an id.
+func TestMigrateFromVersion2(t *testing.T) {
+	ctx := t.Context()
+	s, err := open(ctx, filepath.Join(t.TempDir(), "botcore.db"), true, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	first, err := os.ReadFile("../../schema/migrations/sqlite/0002_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const thread, turn = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	if _, err := s.write.ExecContext(ctx, string(first)+`;
+		CREATE TABLE botcore_schema (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
+		INSERT INTO botcore_schema VALUES (2, 0);
+		INSERT INTO threads (id, tenant, scope, runtime, root_id, labels, created_at) VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', '{}', 0);
+		INSERT INTO outbox (id, thread_id, turn_id, queue, kind, data, created_at)
+			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, thread, false); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
+	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
+		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
+	}
+	for _, j := range jobs {
+		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(j.ID) {
+			t.Errorf("the id %q is not a UUID", j.ID)
 		}
 	}
 }

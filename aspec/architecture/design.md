@@ -75,7 +75,7 @@ Description and Scope:
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread. On SQLite also with a row id in commit order, which is never used again. |
 | `refs`, `bots` | Opaque refs and shared definitions |
-| `outbox` | Jobs to send after the commit, for anything that can't join it |
+| `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.

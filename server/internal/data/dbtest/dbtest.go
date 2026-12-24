@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ type DB struct {
 	// Exactly one is set.
 	pool *pgxpool.Pool
 	file *sql.DB
+	app  *sql.DB // the same file, as a program that shares it has it open
 }
 
 // Open returns a database with botcore's tables and nothing in them.
@@ -67,7 +69,13 @@ func SQLite(t testing.TB) *DB {
 			t.Error(err)
 		}
 	})
-	return &DB{Store: s, URL: "sqlite:" + path, file: s.DB()}
+	// As package submit says to.
+	app, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	return &DB{Store: s, URL: "sqlite:" + path, file: s.DB(), app: app}
 }
 
 // Postgres returns an empty Postgres schema in the database that
@@ -163,12 +171,53 @@ func (d *DB) Row(t testing.TB, dst []any, query string, args ...any) {
 	}
 }
 
+// InTx runs fn in a transaction of a program that shares the database, on a
+// connection that is not the store's. It commits if fn returns nil.
+func (d *DB) InTx(ctx context.Context, fn func(driver.Tx) error) error {
+	if d.pool != nil {
+		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error { return fn(appTx{tx}) })
+	}
+	tx, err := d.app.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // after a commit it does nothing
+	if err := fn(appTx{tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type appTx struct{ tx any }
+
+func (t appTx) Driver() any { return t.tx }
+
 // Time is a point in time as an argument for a column that holds one.
 func (d *DB) Time(at time.Time) any {
 	if d.pool != nil {
 		return at
 	}
 	return at.UnixMicro()
+}
+
+// ErrNoRow is what RowTx returns if the query has no row.
+var ErrNoRow = errors.New("no row")
+
+// RowTx reads the first row of a query in a transaction into dst.
+func RowTx(ctx context.Context, tx driver.Tx, dst []any, query string, args ...any) error {
+	var err error
+	switch tx := tx.Driver().(type) {
+	case pgx.Tx:
+		err = tx.QueryRow(ctx, query, args...).Scan(dst...)
+	case *sql.Tx:
+		err = tx.QueryRowContext(ctx, query, args...).Scan(dst...)
+	default:
+		err = fmt.Errorf("the store's transaction is a %T; want a pgx.Tx or a *sql.Tx", tx)
+	}
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+		return ErrNoRow
+	}
+	return err
 }
 
 // ExecTx runs a statement in a transaction of the store, as a queue driver

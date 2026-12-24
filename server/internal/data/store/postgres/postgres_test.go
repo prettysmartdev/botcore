@@ -35,7 +35,9 @@ func TestMigrateFromVersion1(t *testing.T) {
 		INSERT INTO threads (id, tenant, scope, runtime, root_id, epoch, owner, lease_until, ready_at, next_turn)
 			VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', 3, 'w1', clock_timestamp() + interval '1 minute', clock_timestamp(), 2);
 		INSERT INTO turns (id, thread_id, n, input, status, attempts) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 'running', 1);
-		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel')`); err != nil {
+		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel');
+		INSERT INTO outbox (thread_id, turn_id, queue, kind, data)
+			VALUES ('`+thread+`', '`+turn+`', 'mail', 'a', '1'), ('`+thread+`', '`+turn+`', 'mail', 'b', NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Check(ctx); err == nil {
@@ -58,6 +60,10 @@ func TestMigrateFromVersion1(t *testing.T) {
 	}
 	if n, err := s.Held(ctx, "w1"); err != nil || n != 1 {
 		t.Fatalf("w1 holds %d threads, %v; want 1", n, err)
+	}
+	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
+	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
+		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
 	}
 }
 

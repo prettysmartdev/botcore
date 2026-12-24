@@ -96,11 +96,7 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 			return err
 		}
 		if shared {
-			for _, w := range t.wakes {
-				if err := s.queue.Wake(ctx, driverTx{tx}, w); err != nil {
-					return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-				}
-			}
+			return s.sendWakes(ctx, t)
 		}
 		return nil
 	})
@@ -111,6 +107,16 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 		for _, w := range t.wakes {
 			// The work is committed. If this fails, the sweep finds it.
 			_ = s.queue.Wake(ctx, nil, w)
+		}
+	}
+	return nil
+}
+
+// sendWakes wakes a queue that shares the transaction.
+func (s *Store) sendWakes(ctx context.Context, t *txn) error {
+	for _, w := range t.wakes {
+		if err := s.queue.Wake(ctx, driverTx{t.Tx}, w); err != nil {
+			return fmt.Errorf("wake thread %s: %w", w.Thread, err)
 		}
 	}
 	return nil

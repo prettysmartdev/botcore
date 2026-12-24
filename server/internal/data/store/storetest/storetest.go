@@ -58,6 +58,15 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
 		{"WakeInTheTransaction", testWakeInTx},
+		{"ReadyLater", testReadyLater},
+		{"SubmitIn", testSubmitIn},
+		{"SubmitInFails", testSubmitInFails},
+		{"SubmitInRace", testSubmitInRace},
+		{"SubmitInWakes", testSubmitInWakes},
+		{"Outbox", testOutbox},
+		{"OutboxOutlivesTheThread", testOutboxOutlives},
+		{"OutboxInTheTransaction", testOutboxInTx},
+		{"OutboxTakers", testOutboxTakers},
 		{"HoldIdle", testHold},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
@@ -681,12 +690,12 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Settle: true})
+	t.equal(p, store.Peeked{Runtime: "r1", Settle: true, Ready: true})
 	l := t.claim(thread, "w1", long)
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1"})
+	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", Ready: true})
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -696,7 +705,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true})
+	t.equal(p, store.Peeked{Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true, Ready: true})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -872,7 +881,7 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1"})
+	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Ready: true})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

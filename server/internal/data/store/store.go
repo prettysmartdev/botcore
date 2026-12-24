@@ -81,6 +81,17 @@ type Store interface {
 	// not ended and steer signals that nobody took, it is model.ErrBusy.
 	Submit(ctx context.Context, thread string, s Submission) (Submitted, error)
 
+	// SubmitIn is Submit in a transaction on the same database that the
+	// caller began and ends itself. If it fails, the transaction is as it was
+	// before the call and can go on, unless the database cut it off. What tx
+	// holds must be what the implementation works with, or it is
+	// model.ErrInvalid.
+	//
+	// The thread stays locked until the caller's transaction ends. The queue
+	// is woken only if it shares transactions: nobody here learns of the
+	// commit, so without that the sweep finds the turn.
+	SubmitIn(ctx context.Context, tx driver.Tx, thread string, s Submission) (Submitted, error)
+
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
 	// exist on that thread, else model.ErrNotFound. Only the first answer
@@ -115,6 +126,19 @@ type Store interface {
 	TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error)
 	// DeletionDone removes a deletion. One that is gone is no error.
 	DeletionDone(ctx context.Context, id int64) error
+
+	// TakeOutbox lists the queues' outbox entries that are due, oldest first,
+	// and marks them taken for the redelivery time, so that nobody else sends
+	// them meanwhile. One that is still there after that is due again. As
+	// with TakeDeletions, no two calls take the same one.
+	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
+	// OutboxDone removes an entry that was accepted. With send, it calls that
+	// in the same transaction, after the removal, and if send fails the entry
+	// stays. If the entry is gone, send isn't called and there is no error.
+	// send writes through its transaction only; see the rule on nesting.
+	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
+	// OutboxRetry makes an entry that was not accepted due again after wait.
+	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
 
 	// Events reads a page of a thread's log after a sequence number, and
 	// where the log ends now. An unknown thread is model.ErrNotFound.
@@ -217,7 +241,8 @@ type Fenced interface {
 	SaveRefs(ctx context.Context, refs map[string]string) error
 	// Refs are the bot's default refs overlaid with the thread's.
 	Refs(ctx context.Context) (map[string]model.Ref, error)
-	// Outbox stores jobs to send after the commit.
+	// Outbox stores jobs to send after the commit, and gives each its id.
+	// They outlive the thread.
 	Outbox(ctx context.Context, turn string, jobs []model.OutboxJob) error
 
 	// TakeAnswer returns the stored answer to the question (turn, key) and
@@ -333,6 +358,9 @@ type Peeked struct {
 	LeaseExpired bool
 	// The owner holds the thread and runs no turn.
 	Idle bool
+	// The thread has something to do now. Without it, a wake was a repeat, or
+	// came too late or too early.
+	Ready bool
 }
 
 // RuntimeVersion names a runtime, at one version, that an instance can

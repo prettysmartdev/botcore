@@ -273,8 +273,8 @@ func (f *fenced) Outbox(ctx context.Context, turn string, jobs []model.OutboxJob
 		return err
 	}
 	for _, j := range jobs {
-		if _, err := f.exec(ctx, `INSERT INTO outbox (thread_id, turn_id, queue, kind, data, created_at)
-			VALUES ($1, $2, $3, $4, $5, :now)`, f.thread.ID, turn, j.Queue, j.Kind, raw(j.Data)); err != nil {
+		if _, err := f.exec(ctx, `INSERT INTO outbox (job_id, thread_id, turn_id, queue, kind, data, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, :now)`, newID(), f.thread.ID, turn, j.Queue, j.Kind, raw(j.Data)); err != nil {
 			return err
 		}
 	}

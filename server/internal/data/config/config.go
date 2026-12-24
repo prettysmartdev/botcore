@@ -31,6 +31,10 @@ type Config struct {
 	DeletionRedelivery time.Duration
 }
 
+// DefaultMaxQueued is the default of MaxQueued. A program that submits in its
+// own transaction uses it without the other settings.
+const DefaultMaxQueued = 100
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -66,7 +70,7 @@ func Settings() []Setting {
 		{Name: "max-attempts", Env: "BOTCORE_MAX_ATTEMPTS", Default: "5",
 			Help: "how many runners may be lost on one turn before it is failed",
 			set:  positive(func(c *Config) *int { return &c.MaxAttempts })},
-		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: "100",
+		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: strconv.Itoa(DefaultMaxQueued),
 			Help: "how many unfinished turns one thread may hold",
 			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
 		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),

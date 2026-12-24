@@ -53,16 +53,19 @@ func migrateSQLite(ctx context.Context, db *sql.DB) error {
 	return tx.Commit()
 }
 
+// SQLiteQuerier is a database or a transaction that can read.
+type SQLiteQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // CheckSQLite returns a VersionError if the database is not at Version.
-func CheckSQLite(ctx context.Context, db *sql.DB) error {
+func CheckSQLite(ctx context.Context, db SQLiteQuerier) error {
 	return checkVersion(installedSQLite(ctx, db))
 }
 
 // installedSQLite returns the version of the database, or 0 for an empty
 // one.
-func installedSQLite(ctx context.Context, q interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}) (int, error) {
+func installedSQLite(ctx context.Context, q SQLiteQuerier) (int, error) {
 	var exists bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema
 		WHERE type = 'table' AND name = 'botcore_schema')`).Scan(&exists); err != nil || !exists {
