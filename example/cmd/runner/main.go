@@ -3,6 +3,8 @@
 //
 // EXAMPLE_CRASH_RATE makes it kill itself at the agent's marked points
 // with that probability, for the failure tests.
+// EXAMPLE_CRASH_AFTER_CHARGE_RATE sets the probability for the point
+// right after the charge.
 package main
 
 import (
@@ -23,9 +25,16 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	svc := &fakes.Client{URL: os.Getenv("EXAMPLE_SERVICES_URL")}
 	var hooks agent.Hooks
-	if rate, _ := strconv.ParseFloat(os.Getenv("EXAMPLE_CRASH_RATE"), 64); rate > 0 {
+	rate, _ := strconv.ParseFloat(os.Getenv("EXAMPLE_CRASH_RATE"), 64)
+	// The window that matters most: the charge is made and not yet stored.
+	afterCharge, _ := strconv.ParseFloat(os.Getenv("EXAMPLE_CRASH_AFTER_CHARGE_RATE"), 64)
+	if rate > 0 || afterCharge > 0 {
 		hooks.At = func(point string) {
-			if rand.Float64() < rate {
+			r := rate
+			if point == "after-charge" && afterCharge > 0 {
+				r = afterCharge
+			}
+			if rand.Float64() < r {
 				log.Warn("crashing on purpose", "at", point)
 				// Die the way a killed process does: no cleanup, no commit.
 				_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)

@@ -240,7 +240,8 @@ func (e *env) startRunner(instance int, crashRate float64) *proc {
 	n := len(e.runners)
 	p := &proc{name: fmt.Sprintf("runner-%d", n), path: runner, log: filepath.Join(e.dir, fmt.Sprintf("runner-%d.log", n)),
 		env: []string{"BOTCORE_URL=" + e.urls[instance%len(e.urls)], "BOTCORE_TOKEN=" + token,
-			"EXAMPLE_SERVICES_URL=" + e.svcURL, fmt.Sprintf("EXAMPLE_CRASH_RATE=%g", crashRate)}}
+			"EXAMPLE_SERVICES_URL=" + e.svcURL, fmt.Sprintf("EXAMPLE_CRASH_RATE=%g", crashRate),
+			fmt.Sprintf("EXAMPLE_CRASH_AFTER_CHARGE_RATE=%g", 5*crashRate)}}
 	p.run(e.t)
 	e.runners = append(e.runners, p)
 	return p
