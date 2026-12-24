@@ -153,6 +153,21 @@ ORDER BY age DESC;
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
 - `1651471459` is the class of botcore's advisory lock, in the form with two keys. The second key is the id of its `events` table. An app must not take locks of that class.
 
+Log lines to know. botcore logs to stderr, one line each, with the cause of trouble in `err`. A token itself is never in the log, only its id:
+
+| Line contains | Means |
+|---|---|
+| `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
+| `there is no token, so every call is refused` | At the start: no `BOTCORE_TOKEN`, and none in the database that isn't revoked |
+| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. Between the last two, open calls get 3 seconds. |
+| `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
+| `a token was refused` | With the address and why: `wrong`, `unknown`, `revoked` or `too many wrong ones`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
+| `another one takes it over` | A turn lost its runner and goes on with another one |
+| `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
+| `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
+| `the database is lost`, `the database is back` | One line each per outage. Everything else that fails only because of the outage is counted in the second one. |
+| `the tokens of open streams can't be checked`, `are checked again` | Between the two, a revoked token still has the streams it opened |
+
 Monitoring (planned, #16; today botcore has its log, and the query above):
 - One OpenTelemetry trace per turn, with a span per step and links to child turns.
 - Numbers that show trouble first:

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Options struct {
 	// HoldLimit is how long a question may hold a runtime that can't park.
 	// Then the ask fails.
 	HoldLimit time.Duration
+	Logger    *slog.Logger
 }
 
 // Turns runs turns on a store.
@@ -47,6 +49,9 @@ func New(st store.Store, o Options) (*Turns, error) {
 	}
 	if o.HoldLimit <= 0 {
 		o.HoldLimit = 15 * time.Minute
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
 	}
 	return &Turns{st: st, o: o, early: texts{known: map[textKey]source{}}}, nil
 }
@@ -75,48 +80,67 @@ type Assignment struct {
 // settles and releases.
 func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assignment, error) {
 	var out *Assignment
+	var lost *model.Turn // that a runner was lost on
+	var th model.Thread
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
-		a, err := t.advance(ctx, f, l, rt)
-		out = a
+		th = f.Thread()
+		a, was, err := t.advance(ctx, f, l, rt)
+		out, lost = a, was
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	if lost != nil {
+		attrs := []any{"thread", th.ID, "turn", lost.ID, "tenant", th.Scope.Tenant(), "runtime", th.Runtime, "attempts", lost.Attempts}
+		if out != nil && out.Turn.ID == lost.ID {
+			t.o.Logger.Warn("turn: a turn lost its runner, and another one takes it over", append(attrs, "runner", l.Owner)...)
+		} else {
+			t.o.Logger.Warn("turn: a turn lost its runner for the last time and has failed", append(attrs, "max_attempts", t.o.MaxAttempts)...)
+		}
+	}
 	return out, nil
 }
 
-func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (*Assignment, error) {
+// advance also returns the turn that a runner was lost on, if that was the
+// reason to go on with it or to fail it.
+func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (_ *Assignment, lost *model.Turn, _ error) {
 	if err := t.endCancelled(ctx, f); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for {
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if head == nil {
-			return nil, f.Release(ctx, false)
+			return nil, lost, f.Release(ctx, false)
 		}
 		lostRunner := head.Status == model.TurnRunning
 		switch {
 		case head.CancelRequested:
 			err = t.end(ctx, f, *head, model.TurnCancelled, nil, "cancelled")
 		case lostRunner && head.Attempts >= t.o.MaxAttempts:
+			lost = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				fmt.Sprintf("the turn lost its runner %d times, which is the limit", head.Attempts))
 		case rt == nil || (head.RuntimeVersion != "" && head.RuntimeVersion != rt.Version):
 			// Nobody here can run it. Give it up and leave it ready, for an
 			// instance that has a runner for it.
-			return nil, f.Release(ctx, true)
+			return nil, lost, f.Release(ctx, true)
 		case lostRunner && !rt.Caps.Replay:
+			lost = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				"the turn lost its runner and its runtime can't replay")
 		default:
-			return t.start(ctx, f, l, *head, *rt)
+			if lostRunner {
+				lost = head
+			}
+			a, err := t.start(ctx, f, l, *head, *rt)
+			return a, lost, err
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 }

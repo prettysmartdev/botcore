@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -77,8 +79,17 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
+	life, end := context.WithCancel(context.Background())
+	made := false
+	defer func() {
+		if !made {
+			end()
+		}
+	}()
+	o.Logger = watchOutages(life, st, o.Logger)
 	access := NewAccess(st, cfg.Token, o.Logger)
 	access.limits = cfg.Limits.OrDefault()
+	access.life = life
 	if o.TokenTTL > 0 {
 		access.ttl = o.TokenTTL
 	}
@@ -100,8 +111,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
-	var end context.CancelFunc
-	access.life, end = context.WithCancel(context.Background())
+	made = true
 	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, end: end}, nil
 }
 
@@ -219,6 +229,22 @@ func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
 	return nil
 }
 
+// stopTimeout is how long open calls have to end when an instance stops.
+const stopTimeout = 3 * time.Second
+
+// warnWithoutToken says that nobody will get in, if that is so. Without it, all
+// that shows is that every caller is refused.
+func (a *App) warnWithoutToken(ctx context.Context, cfg Config) {
+	if cfg.Token != "" {
+		return
+	}
+	all, err := a.Access.st.Tokens(ctx)
+	if err != nil || slices.ContainsFunc(all, func(t model.Token) bool { return t.RevokedAt.IsZero() }) {
+		return
+	}
+	a.log.Warn("there is no token, so every call is refused; create one with \"botcore token create\"")
+}
+
 // Serve runs an instance until ctx ends.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
 	// HTTP/1.1 and HTTP/2 on one port: with TLS if there is a certificate, else
@@ -254,6 +280,7 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 		// Notice a runner whose host vanished without closing its stream.
 		HTTP2:       &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
 		BaseContext: func(net.Listener) context.Context { return ctx }}
+	app.warnWithoutToken(ctx, cfg)
 	log.Info("botcore is serving", "listen", ln.Addr().String(), "tls", secure != nil)
 
 	errs := make(chan error, 2)
@@ -269,8 +296,12 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 	case err = <-errs:
 	case <-ctx.Done():
 	}
+	log.Info("botcore is stopping", "at_most", stopTimeout)
+	defer func(began time.Time) {
+		log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
+	}(time.Now())
 	// Streams end with the base context; give open calls a moment.
-	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 	defer cancel()
 	_ = srv.Shutdown(stop)
 	return err

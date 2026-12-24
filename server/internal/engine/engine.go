@@ -73,6 +73,7 @@ type Engine struct {
 	owner string // this instance, as the owner of threads it settles itself
 
 	deletions chan struct{} // says to look for deletions now
+	waits     *waiting
 }
 
 // New checks the options and connects the parts. Nothing runs until Run.
@@ -92,11 +93,11 @@ func New(st store.Store, o Options) (*Engine, error) {
 	told := &announced{Store: st}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
-		HoldLimit: o.AskHoldLimit})
+		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1),
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), waits: newWaiting(),
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, Logger: o.Logger})}
 	var n store.Notifier
 	if told.Store != nil { // tests of the options have none
@@ -123,7 +124,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Logger: o.Logger})
-	st.SetQueue(e.q)
+	st.SetQueue(noting{e.q, e.waits})
 	return e, nil
 }
 
@@ -137,6 +138,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.in.Run(ctx) })
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
+	wg.Go(func() { e.reportWaiting(ctx) })
 	defer wg.Wait()
 	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)

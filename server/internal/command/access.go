@@ -122,6 +122,17 @@ func (id Identity) stream() (leave func(), e *Error) {
 	}, nil
 }
 
+// tokenName names the caller's token in the log.
+func (id Identity) tokenName() string {
+	switch {
+	case id.access == nil:
+		return "none, in this process"
+	case id.token == "":
+		return "BOTCORE_TOKEN"
+	}
+	return id.token
+}
+
 // can refuses a caller that doesn't have the verb for anything. It says so
 // before the thread is looked at, so the answer tells nothing about that.
 func (id Identity) can(v Verb) *Error {
@@ -255,6 +266,8 @@ type Access struct {
 	// bootstrap token is empty.
 	streams map[string]int
 	tries   *tries
+	// refused logs the tokens that weren't let in.
+	refused *refusals
 }
 
 type cached struct {
@@ -268,6 +281,7 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries()}
+	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
 		a.bootstrap = h[:]
@@ -346,11 +360,13 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	// Someone else's guesses from the same address, such as a proxy's, don't keep
 	// out a token whose id this instance knows. Its secret can't be guessed.
 	if a.tries.tooMany(from) && !(stored && a.knows(name)) {
+		a.refused.add(from, "too many wrong ones", "")
 		return Identity{}, &Error{Code: CodeUnavailable,
 			Message: "too many calls with a wrong token came from this address; try again in a second"}
 	}
-	wrong := func() (Identity, *Error) {
+	wrong := func(why string) (Identity, *Error) {
 		a.tries.wrong(from)
+		a.refused.add(from, why, name)
 		return Identity{}, refused
 	}
 	sum := sha256.Sum256([]byte(token))
@@ -358,19 +374,21 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 		return Identity{kind: model.TokenAdmin, access: a}, nil
 	}
 	if !stored {
-		return wrong()
+		name = "" // who knows what it is
+		return wrong("wrong")
 	}
 	t, err := a.find(ctx, name)
 	if errors.Is(err, model.ErrNotFound) {
-		return wrong()
+		return wrong("unknown")
 	}
 	if err != nil {
 		return Identity{}, errorFrom(ctx, a.log, "read token", err)
 	}
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(t.Hash)) != 1 {
-		return wrong()
+		return wrong("wrong")
 	}
 	if !t.RevokedAt.IsZero() {
+		a.refused.add(from, "revoked", name)
 		return Identity{}, revoked()
 	}
 	return Identity{kind: t.Kind, grant: t.Grant, serves: t.Serves, token: t.ID, access: a}, nil

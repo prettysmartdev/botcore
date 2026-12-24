@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -281,9 +283,16 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
 		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Drop: drop})
 	defer remove()
+	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
+	began := time.Now()
+	log.InfoContext(ctx, "a runner has connected", "runtimes", slices.Sorted(maps.Keys(h.Runtimes)), "tenants", tenants, "max_turns", h.MaxTurns)
 	<-ctx.Done()
+	left := []any{"after", time.Since(began).Round(time.Millisecond)}
 	var why *Error
-	errors.As(context.Cause(ctx), &why) // the token was revoked, or nothing is wrong
+	if errors.As(context.Cause(ctx), &why) { // the token was revoked, or nothing is wrong
+		left = append(left, "why", why.Message)
+	}
+	log.InfoContext(ctx, "a runner has left", left...)
 	return why
 }
 

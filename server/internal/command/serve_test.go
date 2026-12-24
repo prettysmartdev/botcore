@@ -258,3 +258,64 @@ func TestServeWarnsOfAStaticToken(t *testing.T) {
 		t.Errorf("without one, it is\n%s", log)
 	}
 }
+
+func TestServeLogsItsStartAndItsEnd(t *testing.T) {
+	const none = "every call is refused"
+	_, out, stop := serving(t, nil)
+	stop()
+	log := out.String()
+	at := func(text string) int { return strings.Index(log, text) }
+	if at(none) < 0 || at("botcore is serving") < 0 || at("botcore is stopping") < at("botcore is serving") || at("botcore has stopped") < at("botcore is stopping") {
+		t.Errorf("the log is\n%s", log)
+	}
+	if _, out, _ = serving(t, map[string]string{"BOTCORE_TOKEN": testToken}); strings.Contains(out.String(), none) {
+		t.Errorf("with a token in the environment, the log is\n%s", out)
+	}
+}
+
+// A token in the database is enough, but not one that was revoked.
+func TestWarningWithoutTokens(t *testing.T) {
+	r := newAccessRig(t)
+	out := &output{}
+	r.app.log = out.log()
+	warns := func() bool {
+		before := len(out.String())
+		r.app.warnWithoutToken(t.Context(), Config{})
+		return len(out.String()) > before
+	}
+	if !warns() {
+		t.Error("no warning without any token")
+	}
+	id, _ := r.create(NewToken{Kind: "admin"})
+	if warns() {
+		t.Error("a warning though there is a token")
+	}
+	if _, e := r.tok.Revoke(t.Context(), Local(), id); e != nil {
+		t.Fatal(e)
+	}
+	if !warns() {
+		t.Error("no warning with only a revoked token")
+	}
+}
+
+func TestRunnersAreLogged(t *testing.T) {
+	r := newAccessRig(t)
+	out := &output{}
+	r.app.Commands.log = out.log()
+	id, token := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	_, done := r.work(r.identify(token), "r1", 3, "agent")
+	log := out.await(t, "a runner has connected")
+	for _, want := range []string{"runner=r1", "token=" + id, "runtimes=[agent]", "tenants=[acme]", "max_turns=3"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the line doesn't have %q: %s", want, log)
+		}
+	}
+	if _, e := r.tok.Revoke(t.Context(), Local(), id); e != nil {
+		t.Fatal(e)
+	}
+	<-done
+	log = out.await(t, "a runner has left")
+	if !strings.Contains(log, `why="the token was revoked"`) || strings.Contains(log, token) {
+		t.Errorf("the log is\n%s", log)
+	}
+}

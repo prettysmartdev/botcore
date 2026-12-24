@@ -150,3 +150,52 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 		t.Errorf("%d ids are remembered", len(a.missing))
 	}
 }
+
+func TestRefusedTokensAreLogged(t *testing.T) {
+	r := newAccessRig(t)
+	out := &output{}
+	a := NewAccess(r.st, testToken, out.log())
+	now := time.Now()
+	a.refused.now = func() time.Time { return now }
+	id, gone := r.create(NewToken{Kind: "admin"})
+	if _, e := r.tok.Revoke(t.Context(), Local(), id); e != nil {
+		t.Fatal(e)
+	}
+	unknownID, unknown := newToken()
+	const guess = "a guess of somebody"
+	round := func() {
+		for range 3 {
+			for _, token := range []string{gone, unknown, guess, ""} {
+				_, e := a.Identify(t.Context(), Credentials{Token: token, From: "10.0.0.1:1", Version: ProtocolVersion})
+				code(t, "a bad token", e, CodeUnauthenticated)
+			}
+		}
+	}
+	round()
+	log := out.String()
+	for _, want := range []string{"why=revoked from=10.0.0.1 token=" + id + "\n", "why=unknown from=10.0.0.1 token=" + unknownID + "\n", "why=wrong from=10.0.0.1\n"} {
+		if strings.Count(log, want) != 1 {
+			t.Errorf("the log has not one line with %q:\n%s", want, log)
+		}
+	}
+	if n := strings.Count(log, "\n"); n != 3 {
+		t.Errorf("%d lines; want one for each reason:\n%s", n, log)
+	}
+	now = now.Add(refusalsEvery)
+	round()
+	log = out.String()
+	if strings.Count(log, "\n") != 6 || strings.Count(log, "more_since_last_line=2") != 3 {
+		t.Errorf("after a minute, the log is\n%s", log)
+	}
+	for _, token := range []string{gone, unknown, guess} {
+		if strings.Contains(log, token) {
+			t.Error("the log has a token")
+		}
+	}
+	for i := range 3 * refusalsOf {
+		a.refused.add(fmt.Sprintf("10.1.%d.%d:1", i/256, i%256), "wrong", "")
+	}
+	if n := len(a.refused.seen); n > refusalsOf+3 {
+		t.Errorf("%d addresses are remembered", n)
+	}
+}
