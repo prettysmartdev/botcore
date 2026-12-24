@@ -25,7 +25,10 @@ CREATE TABLE feed (
     pos_offset bigint NOT NULL DEFAULT 0,
     -- The cluster whose transaction ids the positions are made of. In another
     -- one, feeds can't be read until the generation is raised.
-    cluster    text NOT NULL
+    cluster    text NOT NULL,
+    -- How many deletes there were, so that whoever keeps events in memory
+    -- learns of the next one.
+    deletes    bigint NOT NULL DEFAULT 0
 );
 INSERT INTO feed (generation, cluster) VALUES (extract(epoch FROM clock_timestamp())::bigint, botcore_cluster());
 

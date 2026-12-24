@@ -389,6 +389,15 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 // threads locked. The parent is locked last, which is the common order:
 // deepest first.
 func remove(ctx context.Context, t *txn, top string, ids []string) error {
+	if err := removeRows(ctx, t, top, ids); err != nil {
+		return err
+	}
+	// Last, because deletes wait for each other from here to the commit.
+	_, err := t.Exec(ctx, `UPDATE feed SET deletes = deletes + 1`)
+	return err
+}
+
+func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 	parent, err := parentOf(ctx, t, top)
 	if err != nil {
 		return err

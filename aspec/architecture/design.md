@@ -74,7 +74,7 @@ Description and Scope:
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
-| `feed` | One row: the store generation and the cluster it was raised in |
+| `feed` | One row: the store generation, the cluster it was raised in and the number of deletes |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
@@ -196,7 +196,7 @@ Description and Scope:
 - Order within a thread always holds. Across threads it is roughly by time.
 - Nothing stored is lost. After a restart from an older cursor an event can repeat. Its thread and number make it easy to drop.
 - A slow reader loses only its early text, and catches up from the log.
-- **Deleted threads.** Their events are gone from every feed, read or not. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
+- **Deleted threads.** Their events are gone from every feed, read or not. An instance also drops what it keeps of them in memory: at once if the bus tells it, else with its next poll, because the store counts deletes. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
 - **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
 - **Text takes two paths.** Small batches go to live readers over the bus at once, and the text so far is committed at least once a second. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
   - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.

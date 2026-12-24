@@ -306,6 +306,9 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 			}
 			return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, len(children))
 		}
+		if _, err := t.exec(ctx, `UPDATE feed SET deletes = deletes + 1`); err != nil {
+			return err
+		}
 		return t.remove(ctx, thread, ids)
 	})
 }

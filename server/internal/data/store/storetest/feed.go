@@ -387,7 +387,23 @@ func testFeedDelete(t *suite) {
 	gone, stays := t.under("acme"), t.under("acme")
 	t.write(gone, "gone")
 	t.write(stays, "stays")
+	deletes := func() int64 {
+		t.Helper()
+		p, err := t.s.Tail(t.ctx, model.Position{}, 0)
+		t.ok(err)
+		return p.Deletes
+	}
+	before := deletes()
 	t.ok(t.s.Delete(t.ctx, gone, false))
+	if deletes() == before {
+		t.Error("a page doesn't tell that a thread was deleted")
+	}
+	before = deletes()
+	t.is(t.s.Delete(t.ctx, gone, false), model.ErrNotFound)
+	t.ok(t.s.Delete(t.ctx, t.under("acme"), true))
+	if deletes() != before+1 {
+		t.Errorf("%d deletes after one more than %d", deletes(), before)
+	}
 	t.write(stays, "later")
 	got, _ := t.follow(t.tail(1), model.Position{}, 2)
 	t.equal(types(got), []string{"stays", "later"})

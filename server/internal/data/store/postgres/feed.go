@@ -34,11 +34,11 @@ import (
 func feedPage(from string) string {
 	return `WITH h AS MATERIALIZED (
 			SELECT generation, pg_snapshot_xmin(pg_current_snapshot())::text::bigint + pos_offset AS horizon,
-				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest,
+				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest, deletes,
 				cluster <> botcore_cluster() AS moved
 			FROM feed
 		)
-		SELECT h.generation, h.horizon, h.newest, h.moved, coalesce((SELECT max(pos) FROM events), 0) AS last,
+		SELECT h.generation, h.horizon, h.newest, h.moved, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 'epoch'),
 			coalesce(e.scope, ''), coalesce(e.root, ''), coalesce(e.covered, false)
@@ -106,7 +106,7 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	var scope string
 	var moved, covered bool
 	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty

@@ -48,6 +48,9 @@ type Page struct {
 	// Waiting says that there are events after End, which can't be read yet
 	// because a transaction that began before them is still open.
 	Waiting bool
+	// Deletes is how many times threads were deleted. When it changes, events
+	// that were read before may be those of a thread that is gone.
+	Deletes int64
 }
 
 // Fed is an event in a feed, and what a selector asks about its thread.

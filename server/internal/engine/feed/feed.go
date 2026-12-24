@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -108,7 +110,11 @@ type Feed struct {
 	readers    index
 	texts      map[stepKey]*step
 	swept      time.Time
-	serial     uint64
+	// deletes is the store's count when threads that are gone were last dropped
+	// from here. gone are those, for as long as text of them may still come.
+	deletes int64
+	gone    map[string]time.Time
+	serial  uint64
 }
 
 // item is an event, read once for all readers.
@@ -161,7 +167,7 @@ func New(st store.Store, o Options) *Feed {
 		o.Logger = slog.Default()
 	}
 	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), slots: make(chan struct{}, o.CatchUps), readers: newIndex(), texts: map[stepKey]*step{}}
+		started: make(chan struct{}, 1), slots: make(chan struct{}, o.CatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
 }
 
 func poke(c chan struct{}) {
@@ -173,7 +179,7 @@ func poke(c chan struct{}) {
 
 // Heard takes a message of the bus.
 func (f *Feed) Heard(m bus.Message) {
-	if m.Stored {
+	if m.Stored || m.Deleted {
 		poke(f.news)
 	}
 	if m.Deleted {
@@ -290,12 +296,99 @@ func (f *Feed) wanted() bool {
 	if f.readers.len() > 0 || time.Since(f.emptySince) < linger {
 		return true
 	}
-	f.active, f.recent, f.bytes, f.texts = false, nil, 0, map[stepKey]*step{}
+	f.active, f.recent, f.bytes, f.texts, f.gone = false, nil, 0, map[stepKey]*step{}, map[string]time.Time{}
 	return false
 }
 
-// next reads the next page and gives it to the readers.
+// next reads the next page, gives it to the readers, and lets go of threads
+// that were deleted.
 func (f *Feed) next(ctx context.Context) (store.Page, error) {
+	p, err := f.advance(ctx)
+	if err != nil {
+		return p, err
+	}
+	f.mu.Lock()
+	same := f.deletes == p.Deletes
+	f.mu.Unlock()
+	if same {
+		return p, nil
+	}
+	poke(f.deleted) // the bus may have said nothing
+	return p, f.forget(ctx, p.Deletes)
+}
+
+// forget drops what is kept of threads that are gone, and what waits for a
+// reader. deletes is the store's count from before.
+func (f *Feed) forget(ctx context.Context, deletes int64) error {
+	kept := map[string]bool{}
+	f.mu.Lock()
+	for _, it := range f.recent {
+		kept[it.ThreadID] = true
+	}
+	for k := range f.texts {
+		kept[k.thread] = true
+	}
+	f.readers.each(func(r *reader) {
+		for _, it := range r.queue {
+			kept[it.ThreadID] = true
+		}
+	})
+	f.mu.Unlock()
+	gone, err := f.missing(ctx, slices.Collect(maps.Keys(kept)))
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletes = deletes
+	if len(gone) == 0 {
+		return nil
+	}
+	now := time.Now()
+	for _, id := range gone {
+		f.gone[id] = now
+	}
+	// drop leaves out the events of threads that are gone, and counts the bytes
+	// of the others.
+	drop := func(items []*item) ([]*item, int) {
+		bytes := 0
+		items = slices.DeleteFunc(items, func(it *item) bool {
+			_, ok := f.gone[it.ThreadID]
+			if !ok {
+				bytes += len(it.Data)
+			}
+			return ok
+		})
+		return items, bytes
+	}
+	f.recent, f.bytes = drop(f.recent)
+	f.readers.each(func(r *reader) { r.queue, r.bytes = drop(r.queue) })
+	maps.DeleteFunc(f.texts, func(k stepKey, _ *step) bool { _, ok := f.gone[k.thread]; return ok })
+	return nil
+}
+
+// missing returns those of the threads that aren't there.
+func (f *Feed) missing(ctx context.Context, ids []string) ([]string, error) {
+	var gone []string
+	for some := range slices.Chunk(ids, 1000) {
+		threads, err := f.st.Threads(ctx, some)
+		if err != nil {
+			return gone, err
+		}
+		there := map[string]bool{}
+		for _, th := range threads {
+			there[th.ID] = true
+		}
+		for _, id := range some {
+			if !there[id] {
+				gone = append(gone, id)
+			}
+		}
+	}
+	return gone, nil
+}
+
+func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	f.mu.Lock()
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
@@ -378,30 +471,15 @@ func (f *Feed) watchDeleted(ctx context.Context) {
 		f.mu.Lock()
 		ids := f.readers.named()
 		f.mu.Unlock()
-		const batch = 1000
-		for len(ids) > 0 {
-			some := ids[:min(len(ids), batch)]
-			ids = ids[len(some):]
-			there, err := f.st.Threads(ctx, some)
-			if err != nil {
-				if ctx.Err() == nil {
-					f.failed("feed: looking for deleted threads", err)
-				}
-				break
-			}
-			gone := map[string]bool{}
-			for _, id := range some {
-				gone[id] = true
-			}
-			for _, th := range there {
-				delete(gone, th.ID)
-			}
-			f.mu.Lock()
-			for id := range gone {
-				f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
-			}
-			f.mu.Unlock()
+		gone, err := f.missing(ctx, ids)
+		if err != nil && ctx.Err() == nil {
+			f.failed("feed: looking for deleted threads", err)
 		}
+		f.mu.Lock()
+		for _, id := range gone {
+			f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
+		}
+		f.mu.Unlock()
 		pause(ctx, 10*readGap) // deletions come in crowds
 	}
 }

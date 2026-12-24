@@ -15,14 +15,14 @@ import (
 // so what a read sees is everything up to the highest number that was ever
 // used, and later ones are higher.
 
-// feedEnd is the generation and the highest number.
-const feedEnd = `SELECT generation, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS last FROM feed`
+// feedEnd is the generation, the number of deletes and the highest number.
+const feedEnd = `SELECT generation, deletes, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS last FROM feed`
 
 // feedPage is a statement that reads a page. from is a query of the row_ids to
 // look at, as r, in order and up to the limit, and covered says which of them
 // are asked for.
 func feedPage(from, covered string) string {
-	return `SELECT h.generation, h.last, coalesce(e.row_id, 0), coalesce(e.thread_id, ''), coalesce(e.seq, 0), coalesce(e.turn_id, ''),
+	return `SELECT h.generation, h.deletes, h.last, coalesce(e.row_id, 0), coalesce(e.thread_id, ''), coalesce(e.seq, 0), coalesce(e.turn_id, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), CASE WHEN ` + covered + ` THEN e.data END,
 			coalesce(e.created_at, 0), coalesce(t.scope, ''), coalesce(t.root_id, ''), coalesce(` + covered + `, 0)
 		FROM (` + feedEnd + `) h LEFT JOIN (` + from + `) r
@@ -50,7 +50,7 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	var created int64
 	var covered bool
 	read := 0
-	err := s.reader().each(ctx, []any{&p.Generation, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
+	err := s.reader().each(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
 		fromJSON{&e.Data}, &created, &scope, &e.Root, &covered}, func() {
 		if e.Seq == 0 {
 			return // the page is empty

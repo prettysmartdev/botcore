@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"maps"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -15,6 +16,9 @@ func (f *Feed) text(t *bus.Text) {
 	defer f.mu.Unlock()
 	if !f.active || t.Text == "" {
 		return
+	}
+	if _, ok := f.gone[t.Thread]; ok {
+		return // its runner hasn't heard yet
 	}
 	k := stepKey{t.Thread, t.Turn, t.Step}
 	s := f.texts[k]
@@ -85,6 +89,7 @@ func (f *Feed) sweepTexts() {
 		return
 	}
 	f.swept = time.Now()
+	maps.DeleteFunc(f.gone, func(_ string, at time.Time) bool { return time.Since(at) > time.Minute })
 	for k, s := range f.texts {
 		if time.Since(s.used) > time.Minute {
 			delete(f.texts, k)

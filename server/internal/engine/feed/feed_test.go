@@ -59,6 +59,18 @@ func newRig(t *testing.T, o feed.Options) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{T: t, db: db, st: &spy{Store: db.Store}, leases: map[string]model.Lease{}}
+	r.run(o)
+	return r
+}
+
+// another is an instance on the same database.
+func (r *rig) another(o feed.Options) *rig {
+	b := &rig{T: r.T, db: r.db, st: &spy{Store: r.db.Store}}
+	b.run(o)
+	return b
+}
+
+func (r *rig) run(o feed.Options) {
 	if o.Poll == 0 {
 		o.Poll = 20 * time.Millisecond
 	}
@@ -66,8 +78,7 @@ func newRig(t *testing.T, o feed.Options) *rig {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.feed.Run(ctx); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return r
+	r.Cleanup(func() { cancel(); <-done })
 }
 
 func (r *rig) ok(err error) {
@@ -378,6 +389,47 @@ func TestDeletedThread(t *testing.T) {
 	r.add(b, ev("goes on"))
 	r.events(under, "goes on")
 	r.ends(r.follow(model.Selector{Thread: a}, feed.Start{}), model.ErrNotFound)
+}
+
+// What is kept in memory of a deleted thread goes too: on the instance that
+// deleted it, and with the next poll on another that nobody told.
+func TestDeletedThreadIsForgotten(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	rigs := []*rig{r, r.another(feed.Options{})}
+	gone, stays := r.thread("acme"), r.thread("acme")
+	var readers []*sink
+	var before []feed.Start
+	for _, on := range rigs {
+		s := on.follow(acme, feed.Start{})
+		on.live(s)
+		readers, before = append(readers, s), append(before, s.place())
+	}
+	r.add(gone, ev("gone"))
+	r.add(stays, ev("stays"))
+	for i, on := range rigs {
+		s := readers[i]
+		on.until(s, "events are missing", func() bool { return len(s.got) == 2 })
+		on.early(gone, "k", 1, 0, "hi")
+		on.early(stays, "k", 1, 0, "hi")
+		on.until(s, "text is missing", func() bool { return s.texts[gone+"k"] == "hi" && s.texts[stays+"k"] == "hi" })
+	}
+	r.ok(r.db.Store.Delete(t.Context(), gone, false))
+	r.feed.Heard(bus.Message{Deleted: true})
+	for i, on := range rigs {
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			on.early(gone, "k", 1, 2, "!") // its runner hasn't heard yet
+			s := on.follow(acme, before[i])
+			on.until(s, "text is missing", func() bool { return s.texts[stays+"k"] == "hi" })
+			s.stop()
+			on.ends(s, context.Canceled)
+			if len(s.got) == 1 && s.got[0] == "stays" && s.texts[gone+"k"] == "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("instance %d still has events %v and text %q", i, s.got, s.texts[gone+"k"])
+			}
+		}
+	}
 }
 
 func TestEarlyText(t *testing.T) {

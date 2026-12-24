@@ -4,7 +4,8 @@
 
 CREATE TABLE feed (
     one        INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
-    generation INTEGER NOT NULL
+    generation INTEGER NOT NULL,
+    deletes    INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 INSERT INTO feed (generation) VALUES (CAST(strftime('%s', 'now') AS INTEGER));
 
