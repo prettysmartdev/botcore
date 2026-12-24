@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -148,6 +149,12 @@ func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input
 	}
 	if mode != model.SubmitQueue && mode != model.SubmitSteer {
 		return Submitted{}, invalid("submit mode %q is not one botcore knows", mode)
+	}
+	if strings.HasPrefix(key, model.ChildKeyPrefix) {
+		// With such a key, a client could keep a child's result out.
+		e := invalid("submit key %q starts with %q, which is botcore's own", key, model.ChildKeyPrefix)
+		e.Fix = "use a key with another prefix"
+		return Submitted{}, e
 	}
 	s, err := c.st.Submit(ctx, thread, store.Submission{Input: input, Key: key,
 		Steer: mode == model.SubmitSteer, MaxQueued: c.o.MaxQueued})

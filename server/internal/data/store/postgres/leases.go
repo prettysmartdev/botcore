@@ -138,15 +138,15 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	}
 
 	// A second statement, so it sees a cancel the first one waited for.
-	rows, err = s.pool.Query(ctx, `SELECT thread_id::text, id::text FROM turns
-		WHERE thread_id = ANY ($1::text[]::uuid[]) AND status = 'running' AND cancel_requested`, ids)
+	rows, err = s.pool.Query(ctx, `SELECT thread_id::text, id::text, epoch, cancel_requested FROM turns
+		WHERE thread_id = ANY ($1::text[]::uuid[]) AND status = 'running'`, ids)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
-	cancelled := map[string]string{}
-	var thread, turn string
-	if _, err := pgx.ForEachRow(rows, []any{&thread, &turn}, func() error {
-		cancelled[thread] = turn
+	running := map[string]model.Turn{}
+	var t model.Turn
+	if _, err := pgx.ForEachRow(rows, []any{&t.ThreadID, &t.ID, &t.Epoch, &t.CancelRequested}, func() error {
+		running[t.ThreadID] = t
 		return nil
 	}); err != nil {
 		return nil, dbErr(ctx, err)
@@ -155,8 +155,16 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	states := make([]store.LeaseState, len(leases))
 	for i, l := range leases {
 		states[i] = store.LeaseState{Thread: l.Thread, Lost: !renewed[l]}
-		if renewed[l] {
-			states[i].CancelledTurn, states[i].Waiting = cancelled[l.Thread], waits[l.Thread]
+		if !renewed[l] {
+			continue
+		}
+		states[i].Waiting = waits[l.Thread]
+		t := running[l.Thread]
+		if t.CancelRequested {
+			states[i].CancelledTurn = t.ID
+		}
+		if t.Epoch == l.Epoch {
+			states[i].RunningTurn = t.ID
 		}
 	}
 	return states, nil

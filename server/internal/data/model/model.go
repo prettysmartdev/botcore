@@ -85,6 +85,10 @@ const (
 // parent that can't park. The text is a ChildResult as JSON.
 const RoleChild = "child"
 
+// ChildKeyPrefix and the child's thread id are the submit key of such a
+// turn. Clients can't use the prefix.
+const ChildKeyPrefix = "child/"
+
 // Message is one piece of input to a turn.
 type Message struct {
 	Role string `json:"role"`

@@ -21,6 +21,8 @@ ALTER TABLE signals
     ADD COLUMN cancelled boolean NOT NULL DEFAULT false;
 -- A submit key is used once per thread, by a turn or by a steer signal.
 CREATE UNIQUE INDEX signals_steer_key ON signals (thread_id, key) WHERE kind = 'steer' AND key <> '';
+-- Steer input that nobody took, which counts as queued.
+CREATE INDEX signals_steer_unused ON signals (thread_id) WHERE kind = 'steer' AND used_at IS NULL;
 
 -- Deleted threads whose runtime has not confirmed that it cleaned up. The
 -- thread is gone, so there is no foreign key.
@@ -32,7 +34,9 @@ CREATE TABLE deletions (
     -- The bot's refs overlaid with the thread's: {"key":{"value":v,"seq":n}}
     refs       jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    -- Until when a runner has time to confirm. Null if it was never sent.
+    -- Not to be sent before this: until then the runner that had the thread
+    -- may still use what the refs name, or the runner it was sent to has
+    -- time to confirm. Null if there is nothing to wait for.
     sent_until timestamptz
 );
 CREATE INDEX deletions_runtime ON deletions (runtime, id);

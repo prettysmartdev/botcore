@@ -297,8 +297,11 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 }
 
 // remove deletes the threads, which are top and all below it, leaves a
-// deletion for each, and tells top's parent. The caller has the threads locked. The parent is
-// locked last, which is the common order: deepest first.
+// deletion for each, and tells top's parent. A runner with a live lease
+// hears of the delete with its next heartbeat and may use what the refs name
+// until then, so the deletion waits for the lease's end. The caller has the
+// threads locked. The parent is locked last, which is the common order:
+// deepest first.
 func remove(ctx context.Context, t *txn, top string, ids []string) error {
 	parent, err := parentOf(ctx, t, top)
 	if err != nil {
@@ -309,12 +312,13 @@ func remove(ctx context.Context, t *txn, top string, ids []string) error {
 		top).Scan(&unfinished); err != nil {
 		return err
 	}
-	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, scope, refs)
+	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, scope, refs, sent_until)
 		SELECT t.id, t.runtime, t.scope,
 			coalesce((SELECT jsonb_object_agg(d.key, jsonb_build_object('value', d.value, 'seq', 0))
 				FROM bots b, jsonb_each_text(b.refs) d WHERE b.name = t.bot_name AND b.version = t.bot_version), '{}')
 			|| coalesce((SELECT jsonb_object_agg(r.key, jsonb_build_object('value', r.value, 'seq', r.seq))
-				FROM refs r WHERE r.thread_id = t.id), '{}')
+				FROM refs r WHERE r.thread_id = t.id), '{}'),
+			t.lease_until -- null without an owner
 		FROM threads t WHERE t.id = ANY ($1::text[]::uuid[])
 		ORDER BY t.depth DESC, t.id`, ids); err != nil {
 		return err

@@ -65,6 +65,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Deletions", testDeletions},
 		{"StepAge", testStepAge},
 		{"UnstartTurn", testUnstartTurn},
+		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
@@ -726,7 +727,7 @@ func testReadyEngine(t *suite) {
 }
 
 func testRenew(t *suite) {
-	plain, _ := t.running("acme", "w1")
+	plain, plainTurn := t.running("acme", "w1")
 	cancelled, turn := t.running("acme", "w1")
 	lost, _ := t.running("acme", "w1")
 	t.release(lost, false)
@@ -746,13 +747,18 @@ func testRenew(t *suite) {
 	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, idle}, long)
 	t.ok(err)
 	t.equal(states, []store.LeaseState{
-		{Thread: plain.Thread},
-		{Thread: cancelled.Thread, CancelledTurn: turn},
+		{Thread: plain.Thread, RunningTurn: plainTurn},
+		{Thread: cancelled.Thread, CancelledTurn: turn, RunningTurn: turn},
 		{Thread: lost.Thread, Lost: true},
 		{Thread: plain.Thread, Lost: true},
 		{Thread: queued},
 	})
 	t.notClaimable(queued) // the lease had run out, and is live again
+
+	// A turn that an earlier owner left running doesn't run under this lease.
+	t.release(plain, true)
+	plain = t.claim(plain.Thread, "w2", long)
+	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread})
 
 	states, err = t.s.Renew(t.ctx, nil, long)
 	t.ok(err)

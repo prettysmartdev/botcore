@@ -191,11 +191,11 @@ func parentOf(ctx context.Context, t *txn, child string) (parent, error) {
 // reportChild queues a turn that brings a child's result to its parent. It
 // locks the parent, so the caller must hold only deeper threads.
 func reportChild(ctx context.Context, t *txn, parent string, r model.ChildResult) error {
-	key := "child/" + r.ThreadID
+	key := model.ChildKeyPrefix + r.ThreadID
 	if _, err := lockThread(ctx, t, parent); err != nil {
 		return err
 	}
-	// A client may have used the key. That must not stop the child.
+	// A key that was used must not stop the child from ending.
 	if _, seen, err := submitted(ctx, t, parent, key); err != nil || seen {
 		return err
 	}

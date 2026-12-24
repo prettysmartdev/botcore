@@ -94,7 +94,7 @@ func testHold(t *suite) {
 	t.equal(last(), turn)
 	t.equal(t.peek(l.Thread).Idle, false)
 	t.equal(len(t.held("w1")), 0)
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
 
 	// A cancel is work too, and Hold clears it.
 	t.end(l, turn, model.TurnDone)
@@ -294,7 +294,14 @@ func testChildTurn(t *suite) {
 	t.sameJSON(r.Result, `{"n":1}`)
 	t.end(l, head.ID, model.TurnDone)
 
-	// Only the turn the spawn gave the child is its result.
+	// Only the turn the spawn gave the child is its result. Another can end
+	// before it, if it was cancelled in the queue.
+	second := t.submit(ids[1])
+	cl := t.claim(ids[1], "w2", long)
+	t.end(cl, second, model.TurnCancelled)
+	t.fenced(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
+	t.release(cl, true)
+	t.equal(t.head(l), (*model.Turn)(nil))
 	t.submit(ids[0])
 	t.endChild(ids[0], model.TurnDone, `2`, "")
 	t.equal(t.head(l), (*model.Turn)(nil))
@@ -450,7 +457,8 @@ func testDeletions(t *suite) {
 	t.is(t.s.Delete(t.ctx, th.ID, false), model.ErrHasChildren)
 	t.equal(len(take(long, 10, "r1", "r2")), 0) // refused, so nothing is written
 
-	t.ok(t.s.Delete(t.ctx, th.ID, true)) // although a runner holds it
+	t.release(l, true)
+	t.ok(t.s.Delete(t.ctx, th.ID, true))
 	t.equal(t.renew(l), store.LeaseState{Thread: th.ID, Lost: true})
 	t.equal(len(take(long, 10, "r3")), 0)
 	t.equal(len(take(long, 10)), 0)
@@ -576,4 +584,32 @@ func testUnstartTurn(t *suite) {
 	unstart(l, turn)
 	got = t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts}, []any{model.TurnRunning, 2})
+}
+
+// A runner that still has the thread's instance hears of the delete with a
+// heartbeat, so nobody cleans up before its lease would have ended.
+func testDeletionWaitsForTheLease(t *suite) {
+	const lease = 300 * time.Millisecond
+	thread := t.thread("acme")
+	t.submit(thread)
+	start := time.Now()
+	t.claim(thread, "w1", lease)
+	free := t.thread("acme")
+	t.ok(t.s.Delete(t.ctx, thread, false))
+	t.ok(t.s.Delete(t.ctx, free, false))
+	seen := []string{}
+	for len(seen) < 2 {
+		ds, err := t.s.TakeDeletions(t.ctx, []string{"r1"}, long, 10)
+		t.ok(err)
+		for _, d := range ds {
+			if d.Thread == thread && time.Since(start) < lease {
+				t.Fatalf("the deletion came %s after a claim for %s", time.Since(start), lease)
+			}
+			seen = append(seen, d.Thread)
+		}
+		if time.Since(start) > 15*time.Second {
+			t.Fatalf("only %v came", seen)
+		}
+		time.Sleep(short)
+	}
 }

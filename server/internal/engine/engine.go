@@ -217,11 +217,12 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if err != nil {
 		return err
 	}
-	if p.Owner != "" && p.LeaseExpired {
+	if p.Owner != "" && p.LeaseExpired && !p.Idle {
 		// The owner let its lease run out. If it is connected here, its
 		// stream is dead or its process is stuck: stop sending it turns,
 		// each of which would wait a whole lease and cost an attempt. A
-		// runner that is alive dials in again.
+		// runner that is alive dials in again. One that let go of an idle
+		// thread ran nothing, so that says nothing about it.
 		e.Runners.DropID(p.Owner)
 	}
 	if p.Idle && !p.LeaseExpired {
@@ -251,10 +252,13 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		if a != nil {
 			if err := rn.Conn.Send(ctx, dispatch.Work{Assignment: a}); err != nil {
-				// The turn is started and nobody runs it. The lease runs
-				// out and the next claim takes it over.
+				// The runner never saw the turn, so it goes back. The runner
+				// goes first, or it would be given the turn again.
 				e.log.Warn("engine: sending a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
-				e.Runners.DropID(rn.ID)
+				e.Runners.Drop(rn)
+				if _, err := e.Turns.SaveRefs(ctx, *lease, nil, true, a.Turn.ID); err != nil && !errors.Is(err, model.ErrLeaseLost) {
+					return err // the lease runs out, and then it is a lost turn
+				}
 			}
 		}
 		// More may be ready now.
