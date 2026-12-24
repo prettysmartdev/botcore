@@ -6,8 +6,8 @@ Build tools: make, go, npm, cargo, buf
 ## Workflows:
 
 Developer Loop:
-- `make generate` after a change in `proto/`.
-- `make build` builds everything.
+- `make generate` after a change in `proto/`. It needs `make tools` once, and npm for the TypeScript generator.
+- `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
 - `make dev` runs botcore on SQLite with the memory bus and an example runner. It needs no containers.
 
 Local testing:
