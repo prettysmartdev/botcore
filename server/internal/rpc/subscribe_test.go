@@ -174,7 +174,7 @@ func TestSubscribeRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.Receive() || connect.CodeOf(bare.Err()) != connect.CodePermissionDenied {
+	if bare.Receive() || connect.CodeOf(bare.Err()) != connect.CodeUnauthenticated {
 		t.Errorf("without a token: %v", bare.Err())
 	}
 }

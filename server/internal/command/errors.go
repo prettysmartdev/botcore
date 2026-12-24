@@ -22,6 +22,9 @@ const (
 	CodeInvalid
 	CodeLimitExceeded
 	CodeHasChildren
+	// CodeUnauthenticated is CodeDenied for a call without a token that lets it
+	// in. SDKs see no difference. HTTP does: it is 401 and not 403.
+	CodeUnauthenticated
 	// CodeUnavailable is not botcore's own failure: the call was cut short
 	// or the database could not be reached, and a retry may work.
 	CodeUnavailable
@@ -37,9 +40,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Denied builds the error for a call without a token that lets it in.
-func Denied(msg string) *Error {
-	return &Error{Code: CodeDenied, Message: msg,
+// Unauthenticated builds the error for a call without a token that lets it in.
+func Unauthenticated(msg string) *Error {
+	return &Error{Code: CodeUnauthenticated, Message: msg,
 		Fix: "send a token as \"Authorization: Bearer <token>\""}
 }
 

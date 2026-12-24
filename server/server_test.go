@@ -120,8 +120,8 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			}))
 			defer hs.Close()
 			for _, header := range [][]string{nil, {"Authorization", "Bearer "}, {"Authorization", "Bearer guess"}, {"X-Real-IP", "pipe"}} {
-				if err := create(t.Context(), hs.Client(), hs.URL, header...); connect.CodeOf(err) != connect.CodePermissionDenied {
-					t.Errorf("over the network with %q: %v, want it denied", header, err)
+				if err := create(t.Context(), hs.Client(), hs.URL, header...); connect.CodeOf(err) != connect.CodeUnauthenticated {
+					t.Errorf("over the network with %q: %v, want it unauthenticated", header, err)
 				}
 			}
 			err := create(t.Context(), hs.Client(), hs.URL, "Authorization", "Bearer secret")
@@ -135,8 +135,8 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Botcore-Protocol-Version", "2")
 			s.Handler().ServeHTTP(w, r)
-			if w.Code != http.StatusForbidden {
-				t.Errorf("from nowhere: status %d", w.Code)
+			if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("from nowhere: status %d with %v", w.Code, w.Header())
 			}
 		})
 	}

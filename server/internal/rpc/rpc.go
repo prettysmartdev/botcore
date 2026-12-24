@@ -73,6 +73,7 @@ var codes = map[command.Code]struct {
 	command.CodeLeaseLost:          {connect.CodeAborted, botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST},
 	command.CodeBusy:               {connect.CodeResourceExhausted, botcorev1.ErrorCode_ERROR_CODE_BUSY},
 	command.CodeDenied:             {connect.CodePermissionDenied, botcorev1.ErrorCode_ERROR_CODE_DENIED},
+	command.CodeUnauthenticated:    {connect.CodeUnauthenticated, botcorev1.ErrorCode_ERROR_CODE_DENIED},
 	command.CodeNotFound:           {connect.CodeNotFound, botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND},
 	command.CodeUnsupportedVersion: {connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION},
 	command.CodeInvalid:            {connect.CodeInvalidArgument, botcorev1.ErrorCode_ERROR_CODE_INVALID},
@@ -94,6 +95,9 @@ func toConnect(e *command.Error) error {
 		c = codes[command.CodeInternal]
 	}
 	ce := connect.NewError(c.connect, e)
+	if e.Code == command.CodeUnauthenticated {
+		ce.Meta().Set("WWW-Authenticate", "Bearer") // which HTTP wants with a 401
+	}
 	if d, err := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: c.proto, Message: e.Message, Fix: e.Fix}); err == nil {
 		ce.AddDetail(d)
 	}

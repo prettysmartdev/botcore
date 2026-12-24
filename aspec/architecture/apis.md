@@ -25,7 +25,7 @@ Authentication:
   - What can't be read is `invalid`. A grant that isn't within the token's is `denied`. So is any grant with a runner token.
   - Without the header, the token's own grant applies. An admin token with the header is held to it, like a service token.
 - What a refusal looks like: a verb that is missing is `denied`. A thread outside of the scope is `not found`, like one that doesn't exist. A create and an `Under` selector outside of the scope are `denied`, because the caller named the scope itself.
-- An error in the token is `denied`, and so is a revoked one. A stream that its token opened ends with `denied` too. A runner or a reader then stops instead of connecting again.
+- An error in the token is `denied`, and so are a missing and a revoked one. Over HTTP these are status 401 (`unauthenticated`), and every other `denied` is 403. SDKs go by the code in the `ErrorDetail`, which is the same. A stream that its token opened ends with `denied` too. A runner or a reader then stops instead of connecting again.
 
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.

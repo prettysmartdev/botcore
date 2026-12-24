@@ -104,7 +104,7 @@ func TestIdentify(t *testing.T) {
 		"bct_" + id + other[len("bct_")+12:], "bct_%%%%%%%%%%%%_x", "bct_\x00aaaaaaaaaaa_x"}
 	for _, token := range wrong {
 		got, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
-		code(t, fmt.Sprintf("token %q", token), e, CodeDenied)
+		code(t, fmt.Sprintf("token %q", token), e, CodeUnauthenticated)
 		if got.kind != "" {
 			t.Errorf("token %q gave an identity", token)
 		}
@@ -127,7 +127,7 @@ func TestIdentify(t *testing.T) {
 	bare := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
 	for _, token := range []string{"", testToken} {
 		_, e := bare.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
-		code(t, "no bootstrap token", e, CodeDenied)
+		code(t, "no bootstrap token", e, CodeUnauthenticated)
 	}
 	if _, e := bare.Identify(t.Context(), Credentials{Token: admin, Version: ProtocolVersion}); e != nil {
 		t.Error(e)
@@ -647,7 +647,7 @@ func TestRevokedToken(t *testing.T) {
 	for _, done := range ended {
 		select {
 		case e := <-done:
-			code(t, "a connected runner", e, CodeDenied)
+			code(t, "a connected runner", e, CodeUnauthenticated)
 			if e != nil && !strings.Contains(e.Message, "revoked") {
 				t.Errorf("it was told %v", e)
 			}
@@ -658,7 +658,7 @@ func TestRevokedToken(t *testing.T) {
 	time.Sleep(2 * r.app.Access.ttl)
 	for _, token := range []string{service, runner, admin} {
 		_, e := r.app.Access.Identify(ctx, Credentials{Token: token, Version: ProtocolVersion})
-		code(t, "a revoked token", e, CodeDenied)
+		code(t, "a revoked token", e, CodeUnauthenticated)
 	}
 	select {
 	case e := <-going:
@@ -763,7 +763,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 			t.Fatal("a call went on with a revoked token")
 		}
 		var e *Error
-		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeDenied {
+		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeUnauthenticated {
 			t.Fatalf("the call ended with %v", context.Cause(ctx))
 		}
 	}

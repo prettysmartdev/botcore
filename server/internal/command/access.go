@@ -183,10 +183,11 @@ func (id Identity) own(a *Assignment) *Assignment {
 	return &out
 }
 
-func nobody() *Error { return Denied("the call carries no identity") }
+// nobody refuses a call that Access never saw. No frontend lets one get here.
+func nobody() *Error { return &Error{Code: CodeDenied, Message: "the call carries no identity"} }
 
 func revoked() *Error {
-	return &Error{Code: CodeDenied, Message: "the token was revoked", Fix: "use another token"}
+	return &Error{Code: CodeUnauthenticated, Message: "the token was revoked", Fix: "use another token"}
 }
 
 // tokenTTL is how long an instance goes on with what it read about a token. So
@@ -285,7 +286,7 @@ func (id Identity) narrowTo(grants []string) (Identity, *Error) {
 }
 
 func (a *Access) identify(ctx context.Context, token string) (Identity, *Error) {
-	wrong := Denied("the token is missing or wrong")
+	wrong := Unauthenticated("the token is missing or wrong")
 	if token == "" {
 		return Identity{}, wrong
 	}

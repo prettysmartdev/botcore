@@ -58,7 +58,7 @@ func TestErrorFrom(t *testing.T) {
 		{model.ErrUnavailable, CodeUnavailable},
 		{context.Canceled, CodeUnavailable},
 		{context.DeadlineExceeded, CodeUnavailable},
-		{Denied("no"), CodeDenied},
+		{Unauthenticated("no"), CodeUnauthenticated},
 	} {
 		code(t, tc.err.Error(), errorFrom(ctx, log, "op", tc.err), tc.want)
 		code(t, "wrapped "+tc.err.Error(), errorFrom(ctx, log, "op", fmt.Errorf("why: %w", tc.err)), tc.want)
