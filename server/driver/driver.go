@@ -13,7 +13,9 @@ import (
 type Queue interface {
 	// Wake records that a thread may have work at or after w.At, in the
 	// store's transaction where the driver can join it. Where it can't,
-	// tx is nil and the call comes after the commit.
+	// tx is nil and the call comes after the commit. A driver that is given
+	// a tx writes to the store's database through nothing else: SQLite lets
+	// one transaction write at a time, so another would wait for this one.
 	Wake(ctx context.Context, tx Tx, w Wake) error
 
 	// Run calls next on at most n goroutines until ctx ends. next returns

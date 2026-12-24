@@ -12,11 +12,23 @@
 //   - One writer per log. Submit, Answer, Cancel and Delete never append
 //     to events.
 //   - Lock order. A transaction that touches several threads locks the
-//     deepest first, and threads of one depth in id order.
-//   - Time. Leases and ready times use the database's clock.
+//     deepest first, and threads of one depth in id order. Where only one
+//     transaction writes at a time, there is no order to keep.
+//   - No nesting. While a function given to Fenced or FencedTree runs, it
+//     uses the Fenced it was given and calls no method of Store: where only
+//     one transaction writes at a time, that would wait for itself.
+//   - All or nothing. A statement that fails fails its transaction, even if
+//     the function that ran it returns nil.
+//   - Time. Leases and ready times use the database's clock. For a database
+//     in a file, that is the clock of the one host that has it.
 //   - Outages. A failure to reach the database, a connection it closed, a
-//     serialisation failure or a deadlock is returned wrapped in
-//     model.ErrUnavailable, so callers know a retry may work.
+//     lock it waited for too long, a serialisation failure or a deadlock is
+//     returned wrapped in model.ErrUnavailable, so callers know a retry may
+//     work.
+//   - Values. What one database can't store, every implementation refuses
+//     with model.ErrInvalid: text with a zero byte or that is not UTF-8, JSON
+//     that is not valid, and keys that are too long to index. How long that
+//     is differs, and 2600 bytes always fit.
 //   - Waking. An operation that makes a thread ready calls the queue's
 //     Wake, in the transaction if the driver shares it and after the
 //     commit if not. A failed Wake after a commit is ignored: the sweep
@@ -97,8 +109,9 @@ type Store interface {
 
 	// TakeDeletions lists the runtimes' deletions that are due and were
 	// never taken, or were taken longer than their redelivery time ago,
-	// oldest first. It marks them taken for that long. Rows that another
-	// transaction is taking are skipped.
+	// oldest first. It marks them taken for that long. No two calls take the
+	// same one: rows that another transaction is taking are skipped, or
+	// waited for and then found taken.
 	TakeDeletions(ctx context.Context, runtimes []string, redelivery time.Duration, limit int) ([]model.Deletion, error)
 	// DeletionDone removes a deletion. One that is gone is no error.
 	DeletionDone(ctx context.Context, id int64) error
@@ -122,7 +135,8 @@ type Store interface {
 	// Threads held idle under a live lease by one of the runners, and with
 	// work. They are not claimable: the owner has to be told.
 	//
-	// Rows another transaction is claiming are skipped, not waited for.
+	// It never waits for another transaction. A thread that one is claiming
+	// may be listed or skipped: the list is a hint, and the claim decides.
 	Ready(ctx context.Context, runtimes []RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)
 
 	// Peek reads what the dispatcher needs to pick a runner, without a
@@ -131,8 +145,9 @@ type Store interface {
 
 	// Claim takes the thread for owner if it is claimable: it raises the
 	// epoch, sets the owner and the lease, and clears the settle and idle
-	// marks, in one statement that skips a locked row. It returns nil if the thread
-	// is not claimable or another transaction has it.
+	// marks, in one statement. It returns nil if the thread is not claimable.
+	// If another transaction has the thread, it returns nil too, or waits for
+	// that transaction's end and then decides.
 	Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error)
 
 	// Renew extends each lease that still matches, and reports for each
@@ -144,8 +159,8 @@ type Store interface {
 	// too.
 	Held(ctx context.Context, owner string) (int, error)
 
-	// Fenced runs fn in one transaction under the lease. If fn returns an
-	// error, nothing is stored.
+	// Fenced runs fn in one transaction under the lease, once at most. If fn
+	// returns an error, nothing is stored.
 	Fenced(ctx context.Context, l model.Lease, fn func(Fenced) error) error
 
 	// FencedTree is Fenced, and it locks the thread's children before the
