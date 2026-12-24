@@ -144,7 +144,7 @@ The Rust crate has the same parts as modules, under the same rules.
 - **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page and subscribe.
 - **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
-- **Browser**: event types and the SSE reader. It has no service token and no way to take one. Every other package throws on import in a browser build.
+- **Browser**: event types and the SSE reader. It has no service token and no way to take one. Every other package throws on import in a browser build: its `browser` export is a stand-in that throws, and its first import is a check that throws where a bundler ignores that export.
 
 A change to the SDK is finished when it exists in every language and the conformance suite covers it.
 
@@ -155,7 +155,8 @@ A change to the SDK is finished when it exists in every language and the conform
 - `conformance/`: drives each SDK as a separate process against a real botcore, kills it at chosen points and compares what was stored. It imports neither side: it starts them as programs, so it cannot depend on how either is built.
 
 ## Enforcing the structure
-- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. CI runs it with the linters.
+- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. For the npm package, where a layer is a directory in `ts/src/`, `ts/scripts/layers.mjs` does the same. CI runs both with the linters.
+- Each SDK has a `runtimetest` (`/runtimetest` in TypeScript), which runs a runtime against a stand-in for botcore, for people who write one. It uses the public API of `runtime`, and nothing but tests may import it.
 - Tests follow the same tables. The one exception is a shared suite (`storetest`, `queuetest`, `bridgetest`), which only tests may import.
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
 - A stand-in driver that shares no transaction, can't delay, and repeats or loses wakes runs through the queue suite. It keeps the contract honest while there is one built-in driver.
