@@ -181,4 +181,12 @@ func TestOptions(t *testing.T) {
 	if _, err := server.New(t.Context(), server.Options{DatabaseURL: file, Getenv: bad}); err == nil || errors.Is(err, context.Canceled) {
 		t.Errorf("with a bad setting: %v", err)
 	}
+
+	if err := server.Migrate(t.Context(), server.Options{DatabaseURL: file}); err != nil {
+		t.Fatal(err)
+	}
+	o := server.Options{DatabaseURL: file, Bridges: []server.Bridge{{Send: []string{"out"}}}}
+	if _, err := server.New(t.Context(), o); err == nil || !strings.Contains(err.Error(), "bridge") {
+		t.Errorf("with a bridge that has no driver: %v", err)
+	}
 }
