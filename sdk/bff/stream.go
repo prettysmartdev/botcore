@@ -5,30 +5,32 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-// writeLimit is how much longer than the stream's age a write to a browser that
+// writeLimit is how long after the end of a stream a write to a browser that
 // takes nothing can last.
 const writeLimit = 15 * time.Second
 
 // stream answers GET /events. It returns an error if nothing was written yet, so
 // that the answer can be one.
-func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Client, g core.Grant) error {
+func (h *Handler) stream(w http.ResponseWriter, r *http.Request, who session, s *openStream) error {
 	q, err := query(r)
 	if err != nil {
 		return err
 	}
-	sel, err := selector(q["thread"], q["tree"], q["under"], g)
+	sel, err := selector(q["thread"], q["tree"], q["under"], who.grant)
 	if err != nil {
 		return err
 	}
 	// The header wins, because a browser's EventSource repeats its first URL.
 	last := strings.ToValidUTF8(r.Header.Get("Last-Event-ID"), "\uFFFD")
-	from := client.After(cmp.Or(last, q.Get("cursor")))
+	place := cmp.Or(last, q.Get("cursor"))
+	from := client.After(place)
 	switch q.Get("start") {
 	case "", "now":
 	case "beginning":
@@ -41,6 +43,8 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 
 	ctx, stop := context.WithCancel(r.Context())
 	defer stop()
+	whole := !q.Has("thread") && !q.Has("tree") && !q.Has("under")
+	go h.watch(ctx, r, who, s, whole)
 	type said struct {
 		client.Update
 		err error
@@ -50,7 +54,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 	updates := make(chan said)
 	go func() {
 		defer close(updates)
-		for u, err := range c.Subscribe(sel, from).Updates(ctx) {
+		for u, err := range who.client.Subscribe(sel, from).Updates(ctx) {
 			select {
 			case updates <- said{u, err}:
 			case <-ctx.Done():
@@ -72,7 +76,20 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 	// them.
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(end.Add(writeLimit))
-	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	// Someone else has to shorten the time of a write that waits for the browser.
+	var cutting sync.WaitGroup
+	cutting.Go(func() {
+		select {
+		case <-s.over:
+			_ = rc.SetWriteDeadline(earlier(time.Now(), end).Add(writeLimit))
+		case <-ctx.Done():
+		}
+	})
+	defer func() {
+		stop()
+		cutting.Wait()
+		_ = rc.SetWriteDeadline(time.Time{}) // the connection may have another request
+	}()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no") // nginx would hold the events back
@@ -94,6 +111,10 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 	quiet := time.NewTimer(h.cfg.Heartbeat)
 	defer quiet.Stop()
 	for next := first; ; {
+		if s.isOver() {
+			send(s.last(place))
+			return nil
+		}
 		b, err := frame(next.Update)
 		if next.err != nil || err != nil {
 			if ctx.Err() == nil {
@@ -106,6 +127,7 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 		if !send(b) {
 			return nil
 		}
+		place = cmp.Or(next.Cursor, place)
 		quiet.Reset(h.cfg.Heartbeat)
 		for waiting := true; waiting; {
 			select {
@@ -119,6 +141,9 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 					return nil
 				}
 				quiet.Reset(h.cfg.Heartbeat)
+			case <-s.over:
+				send(s.last(place))
+				return nil
 			case <-old.C:
 				return nil
 			case <-ctx.Done():
@@ -126,6 +151,13 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, c *client.Clien
 			}
 		}
 	}
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // selector covers all that the parameters name. Without any, it is the scope of
