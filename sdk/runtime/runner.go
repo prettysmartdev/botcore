@@ -545,9 +545,9 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 func (r *runner) end(h *hold, end wire.End) (*wire.Assignment, error) {
 	next, err := h.calls.EndTurn(h.owned, end)
 	if errors.Is(err, core.ErrInvalid) && end.Status == wire.TurnDone {
-		// botcore won't store this result, for example because it is too big.
-		// The turn can still end, with the reason.
-		end.Status, end.Result, end.Error = wire.TurnFailed, nil, "storing the turn's result: "+err.Error()
+		// botcore won't store this result or one of the jobs, for example
+		// because of a zero character. The turn can still end, with the reason.
+		end.Status, end.Result, end.Error, end.Outbox = wire.TurnFailed, nil, "storing the turn's result: "+err.Error(), nil
 		next, err = h.calls.EndTurn(h.owned, end)
 	}
 	if errors.Is(err, core.ErrLeaseLost) {

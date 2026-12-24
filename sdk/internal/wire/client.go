@@ -192,8 +192,8 @@ func rawJSON(b []byte) json.RawMessage {
 	return b
 }
 
-// ErrorText makes free text, such as another program's error message, safe to
-// store: a protobuf string has to be valid UTF-8, and a database refuses the
+// ErrorText makes free text, such as another program's error message or a
+// step's text, safe to store: a protobuf string has to be valid UTF-8, and a database refuses the
 // zero character.
 func ErrorText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")

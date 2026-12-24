@@ -307,6 +307,40 @@ func TestOnceFailureIsStoredAndReplayed(t *testing.T) {
 	wantDone(t, s)
 }
 
+// The work of a step is done when botcore refuses to store what came of it. A
+// Once step then stores that, instead of leaving its outcome unknown.
+func TestRefusedResult(t *testing.T) {
+	refuse := wiretest.Hooks{Commit: func(c wire.Commit) error {
+		if !c.Result.Failed {
+			return &core.Error{Code: core.CodeInvalid, Message: "a zero byte"}
+		}
+		return nil
+	}}
+	s := runTurn(t, refuse, func(ctx context.Context, tn runtime.Turn) error {
+		step := func(e runtime.Effect) error {
+			_, err := tn.Step(ctx, fmt.Sprint("s", e), e, func(_ context.Context, s *runtime.Step) (any, error) {
+				s.Send("mail", "", 1)
+				return "a\x00b", nil
+			})
+			return err
+		}
+		if err := step(runtime.Idempotent); !errors.Is(err, core.ErrInvalid) {
+			t.Errorf("an idempotent step: %v", err)
+		}
+		for range 2 {
+			var se *runtime.StepError
+			if err := step(runtime.Once); !errors.As(err, &se) || !strings.Contains(se.Message, "the work was done") {
+				t.Errorf("a once step: %v", err)
+			}
+		}
+		return nil
+	})
+	if c := s.Commits(); len(c) != 1 || !strings.HasSuffix(c[0].Result.Error, "a zero byte") || c[0].Outbox != nil {
+		t.Errorf("commits %+v; want one failure without jobs", c)
+	}
+	wantDone(t, s)
+}
+
 func TestOtherFailuresAreNotStored(t *testing.T) {
 	boom := errors.New("boom")
 	s := runTurn(t, wiretest.Hooks{}, func(ctx context.Context, tn runtime.Turn) error {
@@ -711,14 +745,18 @@ func TestTurnFailures(t *testing.T) {
 		}
 	})
 	t.Run("result refused", func(t *testing.T) {
-		a := &agent{run: func(_ context.Context, tn runtime.Turn) error { tn.SetResult("big"); return nil }}
+		a := &agent{run: func(_ context.Context, tn runtime.Turn) error {
+			tn.SetResult("big")
+			tn.Send("mail", "", 1)
+			return nil
+		}}
 		s := run(t, a, assignment("turn", longTTL), wiretest.Hooks{End: func(e wire.End) (*wire.Assignment, error) {
 			if e.Status == wire.TurnDone {
 				return nil, &core.Error{Code: core.CodeInvalid, Message: "too big"}
 			}
 			return nil, nil
 		}}, 2)
-		if e := s.Ends()[1]; e.Status != wire.TurnFailed || !strings.Contains(e.Error, "too big") || e.Result != nil {
+		if e := s.Ends()[1]; e.Status != wire.TurnFailed || !strings.Contains(e.Error, "too big") || e.Result != nil || e.Outbox != nil {
 			t.Errorf("end: %+v", e)
 		}
 	})
