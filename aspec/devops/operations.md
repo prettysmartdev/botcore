@@ -132,7 +132,11 @@ Logical replicas on Postgres:
 - Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
 - To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
 - Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
-- A physical standby is a copy of everything, and none of this applies to it.
+
+Standbys on Postgres:
+- A physical standby is a copy of everything, and none of the above applies to it. It is for failover only, never for reads: it shows neither the locks of those who store events nor all that is committed, so its readers would skip events.
+- botcore refuses a server that is in recovery: `botcore serve` and `botcore migrate` don't start on it, every new connection checks it, and a read of a feed checks it again. Don't put a load balancer that sends reads to replicas in front of the database.
+- `BOTCORE_DATABASE_URL` can name several hosts, `postgres://user@one,two/botcore`. Each connection then goes to the one that is the primary, also after a failover.
 
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.

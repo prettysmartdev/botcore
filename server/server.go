@@ -97,8 +97,8 @@ var (
 	// ErrSchemaTooNew: a newer version of botcore has migrated the database.
 	// Migrate doesn't help. The program needs a version that is at least as new.
 	ErrSchemaTooNew = command.ErrSchemaTooNew
-	// ErrUnreachable: the database could not be reached or opened, or was lost
-	// meanwhile. The same call may work later.
+	// ErrUnreachable: the database could not be reached or opened, was lost
+	// meanwhile, or is a standby now. The same call may work later.
 	ErrUnreachable = command.ErrUnreachable
 	// ErrConfig: an option or a setting is wrong, or the database knows no such
 	// user, password or database name. Trying again doesn't help.

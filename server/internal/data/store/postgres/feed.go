@@ -104,7 +104,7 @@ var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
 	), writers AS MATERIALIZED (
 		SELECT i.id FROM b w LEFT JOIN b i ON i.tx = w.tx AND i.locktype = 'transactionid' WHERE w.locktype = 'advisory'
 	)
-	SELECT f.generation, least(a.xmax,
+	SELECT f.generation, pg_is_in_recovery(), least(a.xmax,
 		(SELECT min(a.xmax + ((id - a.xmax + 2147483648) & 4294967295) - 2147483648) FROM writers),
 		CASE WHEN EXISTS (SELECT FROM writers WHERE id IS NULL) THEN (
 			SELECT min(x::text::bigint) FROM pg_snapshot_xip(a.snapshot) x
@@ -123,10 +123,10 @@ func feedPage(from string) string {
 	return `WITH h AS MATERIALIZED (
 			SELECT generation, $4::bigint + pos_offset AS horizon,
 				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest, deletes,
-				cluster <> botcore_cluster() AS moved, history, botcore_history('events') AS history_now
+				cluster <> botcore_cluster() AS moved, pg_is_in_recovery() AS replays, history, botcore_history('events') AS history_now
 			FROM feed
 		)
-		SELECT h.generation, h.horizon, h.newest, h.moved, h.history, h.history_now, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
+		SELECT h.generation, h.horizon, h.newest, h.moved, h.replays, h.history, h.history_now, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 'epoch'),
 			coalesce(e.scope, ''), coalesce(e.root, ''), coalesce(e.covered, false)
@@ -220,8 +220,12 @@ func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store
 	var raised string
 	for try := 1; ; try++ {
 		var h horizon
-		if err := pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &h.id); err != nil {
+		var replays bool
+		if err := pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &replays, &h.id); err != nil {
 			return store.Page{}, dbErr(ctx, err)
+		}
+		if replays {
+			return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 		}
 		p, err := fn(pool, h)
 		var other *otherHistory
@@ -265,9 +269,9 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 	var e store.Fed
 	var data []byte
 	var scope, was, is string
-	var moved, covered bool
+	var moved, replays, covered bool
 	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &was, &is, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &was, &is, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty
@@ -283,6 +287,8 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 		return store.Page{}, dbErr(ctx, err)
 	}
 	switch {
+	case replays: // another server than the one that gave the horizon
+		return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 	case p.Generation != h.generation:
 		return store.Page{}, errAgain
 	case moved:

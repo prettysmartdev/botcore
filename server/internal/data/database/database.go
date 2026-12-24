@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
@@ -160,6 +161,7 @@ func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
 	// asks every five minutes.
 	cfg.ConnConfig.DialFunc = (&net.Dialer{Timeout: cfg.ConnConfig.ConnectTimeout,
 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 5 * time.Second, Count: 3}}).DialContext
+	postgres.Primary(cfg.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(caller, cfg)
 	if err != nil {
 		return nil, config.Invalid(fmt.Errorf("the database URL is not usable: %w", err))
@@ -177,6 +179,11 @@ func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
 // such user, password or database, waiting doesn't help: the URL is wrong. ctx
 // is the caller's. If it is done, that is the reason.
 func refused(ctx context.Context, err error) error {
+	var fix *model.FixError
+	if errors.As(err, &fix) {
+		// Not a server for botcore. A standby can become one.
+		return marked(errors.Is(err, postgres.ErrStandby), fmt.Errorf("%w; %s", fix, fix.Fix))
+	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "28") || pg.Code == "3D000") {
 		return config.Invalid(fmt.Errorf("the database refused the connection: %w", err))
