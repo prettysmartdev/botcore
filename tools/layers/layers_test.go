@@ -38,6 +38,10 @@ func TestCheck(t *testing.T) {
 		{"cli not proto", "server/internal/cli", "proto/gen/botcore/v1", false, false},
 		{"cli not store", "server/internal/cli", "server/internal/data/store", false, false},
 
+		{"submit uses command", "server/submit", "server/internal/command", true, true},
+		{"submit not database", "server/submit", "server/internal/data/database", false, true},
+		{"submit not rpc", "server/submit", "server/internal/rpc", false, false},
+
 		{"main uses rpc", "server/cmd/botcore", "server/internal/rpc", true, true},
 		{"main not postgres", "server/cmd/botcore", "server/internal/data/store/postgres", false, false},
 		{"main not engine", "server/cmd/botcore", "server/internal/engine", false, false},

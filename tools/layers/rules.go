@@ -63,6 +63,12 @@ var rules = []rule{
 		// End-to-end tests build a real server on the layers below.
 		tests: []string{l0, l1},
 	},
+	{
+		layer: "L3 submit",
+		pkgs:  []string{"server/submit"},
+		may:   []string{driver, model, l2},
+		tests: []string{l0},
+	},
 	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
 	{
 		layer: "L4 entry",

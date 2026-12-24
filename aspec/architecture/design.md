@@ -222,6 +222,7 @@ type Bridge interface {
 
 - **App to botcore:** a job becomes a turn, with the job's ID as the turn's key. A repeated delivery changes nothing.
 - **botcore to app:** a step or a finished turn queues a job in the same commit as its events.
+- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout`, and everything botcore writes waits for it.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 
