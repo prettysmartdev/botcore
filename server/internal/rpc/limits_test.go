@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -120,18 +119,7 @@ func TestFieldLimitsOverTheWire(t *testing.T) {
 	_, err = s.runtime.CommitStep(t.Context(), connect.NewRequest(&botcorev1.CommitStepRequest{Events: []*botcorev1.NewEvent{{Data: make([]byte, 11)}}}))
 	refused(err, "events[0].data")
 	_, failure := s.subscribe(t.Context(), t, &botcorev1.SubscribeRequest{Selector: under("a", "b", "c")})
-	refused(eventually(t, failure), "selector.under.tiers")
-}
-
-// eventually waits for a stream to fail.
-func eventually(t *testing.T, failure func() error) error {
-	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if err := failure(); err != nil {
-			return err
-		}
-	}
-	return errors.New("the stream didn't end")
+	refused(failure(), "selector.under.tiers")
 }
 
 // A caller that doesn't finish its request is let go. A stream lasts longer
@@ -147,7 +135,7 @@ func TestRequestTime(t *testing.T) {
 			s.client = botcorev1connect.NewClientServiceClient(hc, s.url, with(http.Header{"Authorization": {"Bearer " + token}}))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			in, failure := s.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})
+			in, _ := s.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})
 			for !next(t, in).GetCheckpoint().GetLive() {
 			}
 			began := time.Now()
@@ -171,7 +159,7 @@ func TestRequestTime(t *testing.T) {
 			go s.runner(ctx, t, "r", 1)
 			s.submit(ctx, t, th, "hi")
 			if e, _ := nextEvent(t, in); e.GetThreadId() != th {
-				t.Errorf("event %v, %v", e, failure())
+				t.Errorf("event %v", e)
 			}
 		})
 	}
