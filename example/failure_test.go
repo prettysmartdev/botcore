@@ -63,12 +63,29 @@ func (s scriptedSession) Close() error {
 type localRunner struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	net    *severable
 }
 
-// lose makes the runner go away with its turns unfinished: it stops
-// renewing its leases and tells botcore nothing. It doesn't wait, because a
-// step may still block.
-func (r *localRunner) lose() { r.cancel() }
+// lose makes the runner go away with its turns unfinished. Its network is cut
+// first, so it can't renew its leases or give them up. It doesn't wait, because
+// a step may still block.
+func (r *localRunner) lose() {
+	r.net.cut()
+	r.cancel()
+}
+
+// severable is a network that can be cut for good.
+type severable struct {
+	next http.RoundTripper
+	gone context.Context
+	cut  context.CancelFunc
+}
+
+func (s *severable) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	context.AfterFunc(s.gone, cancel) // also ends the open stream
+	return s.next.RoundTrip(req.WithContext(ctx))
+}
 
 // stop also waits until the runner has returned.
 func (r *localRunner) stop() {
@@ -85,13 +102,18 @@ func (e *env) local(instance int, id string, hc *http.Client, maxTurns int, rts 
 		e.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &localRunner{cancel: cancel, done: make(chan struct{})}
+	net := &severable{next: http.DefaultTransport}
+	net.gone, net.cut = context.WithCancel(context.Background())
+	if hc != nil {
+		net.next = hc.Transport
+	}
+	r := &localRunner{cancel: cancel, done: make(chan struct{}), net: net}
 	go func() {
 		defer close(r.done)
 		defer f.Close()
 		if err := runtime.Run(ctx, runtime.Config{
 			URL: e.urls[instance%len(e.urls)], Token: token, RunnerID: id, Runtimes: rts,
-			MaxTurns: maxTurns, HTTPClient: hc, Logger: slog.New(slog.NewTextHandler(f, nil)),
+			MaxTurns: maxTurns, HTTPClient: &http.Client{Transport: net}, Logger: slog.New(slog.NewTextHandler(f, nil)),
 		}); err != nil {
 			e.t.Errorf("runner %s: %v", id, err)
 		}

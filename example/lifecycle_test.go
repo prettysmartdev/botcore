@@ -117,7 +117,7 @@ func TestChildResultsAsTurns(t *testing.T) {
 // A question holds a runner that can't park until it is answered, cancelled or
 // too old.
 func TestHeldQuestion(t *testing.T) {
-	e := newEnv(t, envOptions{leaseTTL: time.Minute, env: []string{"BOTCORE_ASK_HOLD_LIMIT=2s"}})
+	e := newEnv(t, envOptions{leaseTTL: time.Minute, env: []string{"BOTCORE_ASK_HOLD_LIMIT=4s"}})
 	ctx := testContext(t)
 	c := e.client(0)
 	e.probeRunner("a", probeOptions{caps: "", maxTurns: 6})
