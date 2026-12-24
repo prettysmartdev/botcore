@@ -1,0 +1,500 @@
+package bff_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/sdk/bff"
+	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+// botcore is a stand-in that notes each call as a line, and answers with fail if
+// that is set.
+type botcore struct {
+	botcorev1connect.UnimplementedClientServiceHandler
+	mu     sync.Mutex
+	calls  []string
+	grants []string
+	fail   error
+	// subscribe is what a subscription says. Without it, it is live and stays so.
+	subscribe func(ctx context.Context, send func(*botcorev1.SubscribeResponse)) error
+	left      chan struct{} // gets a value when a subscription ends
+}
+
+func note[T any](b *botcore, req *connect.Request[T], format string, args ...any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, fmt.Sprintf(format, args...))
+	b.grants = append(b.grants, req.Header().Get("Botcore-Grant"))
+	return b.fail
+}
+
+func (b *botcore) Submit(_ context.Context, r *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
+	var in []string
+	for _, m := range r.Msg.GetInput() {
+		in = append(in, m.GetRole()+": "+m.GetText())
+	}
+	steer := r.Msg.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER
+	err := note(b, r, "submit %q %q key=%q steer=%t", r.Msg.GetThreadId(), in, r.Msg.GetKey(), steer)
+	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: "u", Created: true, Steered: steer}), err
+}
+
+func (b *botcore) Answer(_ context.Context, r *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
+	err := note(b, r, "answer %q %q %q %s", r.Msg.GetThreadId(), r.Msg.GetTurnId(), r.Msg.GetKey(), r.Msg.GetAnswer())
+	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: true}), err
+}
+
+func (b *botcore) Cancel(_ context.Context, r *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
+	err := note(b, r, "cancel thread=%q tree=%q turn=%q", r.Msg.GetThreadId(), r.Msg.GetTreeId(), r.Msg.GetTurnId())
+	return connect.NewResponse(&botcorev1.CancelResponse{}), err
+}
+
+func (b *botcore) ListEvents(_ context.Context, r *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
+	err := note(b, r, "events %q after=%d limit=%d", r.Msg.GetThreadId(), r.Msg.GetAfterSeq(), r.Msg.GetLimit())
+	return connect.NewResponse(&botcorev1.ListEventsResponse{Events: []*botcorev1.Event{stored(2, "x", ` 1 `)}, LastSeq: 3}), err
+}
+
+func (b *botcore) Subscribe(ctx context.Context, r *connect.Request[botcorev1.SubscribeRequest], s *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+	defer func() {
+		select {
+		case b.left <- struct{}{}:
+		default:
+		}
+	}()
+	parts := r.Msg.GetSelector().GetAnyOf().GetSelectors()
+	if parts == nil {
+		parts = []*botcorev1.Selector{r.Msg.GetSelector()}
+	}
+	var sel []string
+	for _, p := range parts {
+		sel = append(sel, fmt.Sprintf("thread=%q tree=%q under=%q", p.GetThreadId(), p.GetTreeId(), p.GetUnder().GetTiers()))
+	}
+	if err := note(b, r, "subscribe %s cursor=%q beginning=%t", strings.Join(sel, " or "), r.Msg.GetCursor(),
+		r.Msg.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING); err != nil {
+		return err
+	}
+	send := func(m *botcorev1.SubscribeResponse) { _ = s.Send(m) }
+	if b.subscribe != nil {
+		return b.subscribe(ctx, send)
+	}
+	send(live("1.1"))
+	<-ctx.Done()
+	return nil
+}
+
+func (b *botcore) noted() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.calls)
+}
+
+func stored(seq int64, typ, data string) *botcorev1.Event {
+	return &botcorev1.Event{ThreadId: "t", Seq: seq, TurnId: "u", Type: typ, Data: []byte(data), Time: timestamppb.New(time.Unix(0, 0))}
+}
+
+func live(cursor string) *botcorev1.SubscribeResponse {
+	return &botcorev1.SubscribeResponse{Cursor: cursor, Message: &botcorev1.SubscribeResponse_Checkpoint{Checkpoint: &botcorev1.Checkpoint{Live: true}}}
+}
+
+func refusal(code botcorev1.ErrorCode, message string) error {
+	e := connect.NewError(connect.CodeFailedPrecondition, errors.New(message))
+	d, err := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code, Message: message, Fix: "a fix for developers"})
+	if err != nil {
+		panic(err)
+	}
+	e.AddDetail(d)
+	return e
+}
+
+func newHandler(t testing.TB, b *botcore, change func(*bff.Config)) *bff.Handler {
+	t.Helper()
+	b.left = make(chan struct{}, 16)
+	_, service := botcorev1connect.NewClientServiceHandler(b)
+	cfg := bff.Config{
+		Client: client.New(client.Config{Handler: service}),
+		Path:   "/bc/",
+		Login: func(r *http.Request) (*core.Grant, error) {
+			if r.Header.Get("Cookie") != "user=1" {
+				return nil, nil
+			}
+			return &core.Grant{Scope: core.Scope{"acme", "u 1"}, Verbs: []core.Verb{core.Read, core.Write}}, nil
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	}
+	if change != nil {
+		change(&cfg)
+	}
+	h, err := bff.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// request is one of a user's browser. headers are names and values in turn.
+func request(method, path, body string, headers ...string) *http.Request {
+	r := httptest.NewRequest(method, "/bc"+path, strings.NewReader(body))
+	r.Header.Set("Cookie", "user=1")
+	if method == http.MethodPost {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	return r
+}
+
+func send(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func want(t *testing.T, w *httptest.ResponseRecorder, status int, body string) {
+	t.Helper()
+	if w.Code != status || w.Body.String() != body {
+		t.Errorf("%d %s\nwant %d %s", w.Code, w.Body, status, body)
+	}
+	if got := w.Header(); got.Get("Content-Type") != "application/json" || got.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers %v", got)
+	}
+}
+
+func equal(t *testing.T, what string, got, want any) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s:\n got %q\nwant %q", what, got, want)
+	}
+}
+
+func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
+	b := &botcore{}
+	h := newHandler(t, b, nil)
+	want(t, send(h, request("POST", "/threads/t%2F%201/submit", `{"text":"hi","key":"k","mode":"steer","scope":["other"],"role":"system"}`)),
+		200, `{"turn":"u","created":true,"steered":true}`)
+	want(t, send(h, request("POST", "/threads/t/submit", `{"text":"hé","key":null}`, "Content-Type", "Application/JSON; charset=utf-8")),
+		200, `{"turn":"u","created":true,"steered":false}`)
+	// An answer goes on as it is.
+	want(t, send(h, request("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer": {"b": 1.50, "a": null} }`)), 200, `{"accepted":true}`)
+	want(t, send(h, request("POST", "/threads/t/answer", `{"answer":null}`)), 200, `{"accepted":true}`)
+	want(t, send(h, request("POST", "/threads/t/cancel", `{}`)), 200, `{}`)
+	want(t, send(h, request("POST", "/threads/t/cancel", ` {"tree": true} `)), 200, `{}`)
+	want(t, send(h, request("POST", "/turns/u/cancel", `{}`)), 200, `{}`)
+	want(t, send(h, request("GET", "/threads/t/events?after=1&limit=99999999999999999999", "")), 200,
+		`{"events":[{"thread":"t","seq":2,"turn":"u","type":"x","data":1,"time":"1970-01-01T00:00:00.000Z"}],"last_seq":3}`)
+	equal(t, "calls", b.noted(), []string{
+		`submit "t/ 1" ["user: hi"] key="k" steer=true`,
+		`submit "t" ["user: hé"] key="" steer=false`,
+		`answer "t" "u" "q" {"b":1.50,"a":null}`,
+		`answer "t" "" "" null`,
+		`cancel thread="t" tree="" turn=""`,
+		`cancel thread="" tree="t" turn=""`,
+		`cancel thread="" tree="" turn="u"`,
+		`events "t" after=1 limit=2147483647`,
+	})
+	for _, g := range b.grants {
+		equal(t, "grant", g, "read,write;acme/u%201")
+	}
+}
+
+func TestWhatIsWrongWithARequest(t *testing.T) {
+	b := &botcore{}
+	h := newHandler(t, b, nil)
+	for _, tc := range []struct {
+		status             int
+		code, method, path string
+		body               string
+		headers            []string
+	}{
+		{404, "not_found", "GET", "/threads/t", "", nil},
+		{404, "not_found", "GET", "/threads//events", "", nil},
+		{404, "not_found", "GET", "events", "", nil},
+		{404, "not_found", "GET", "/events/", "", nil},
+		{404, "not_found", "GET", "/nothing", "", []string{"Cookie", ""}},
+		{405, "not_found", "GET", "/threads/t/submit", "", nil},
+		{405, "not_found", "HEAD", "/events", "", nil},
+		{405, "not_found", "POST", "/events", "{}", []string{"Cookie", ""}},
+		{401, "denied", "GET", "/events", "", []string{"Cookie", ""}},
+		{401, "denied", "POST", "/threads/t/submit", "", []string{"Cookie", "", "Content-Type", "text/plain"}},
+		{400, "invalid", "GET", "/threads/%ff/events", "", nil},
+		{400, "invalid", "GET", "/threads/t/events?after=-1", "", nil},
+		{400, "invalid", "GET", "/threads/t/events?limit=x", "", nil},
+		{400, "invalid", "GET", "/events?start=then", "", nil},
+		{400, "invalid", "GET", "/events?under=a/%25zz", "", nil},
+		// Without what can't be read it would be the whole scope of the grant.
+		{400, "invalid", "GET", "/events?thread=%zz", "", nil},
+		{415, "invalid", "POST", "/threads/t/submit", `{"text":"x"}`, []string{"Content-Type", "text/plain"}},
+		{415, "invalid", "POST", "/threads/t/submit", `text=x`, []string{"Content-Type", "application/x-www-form-urlencoded"}},
+		{415, "invalid", "POST", "/turns/u/cancel", "", []string{"Content-Type", ""}},
+		{400, "invalid", "POST", "/threads/t/submit", "", nil},
+		{400, "invalid", "POST", "/threads/t/submit", `{"text":"x"} {}`, nil},
+		{400, "invalid", "POST", "/threads/t/submit", "[]", nil},
+		{400, "invalid", "POST", "/threads/t/submit", "null", nil},
+		{400, "invalid", "POST", "/threads/t/submit", "{}", nil},
+		{400, "invalid", "POST", "/threads/t/submit", `{"Text":"x"}`, nil}, // names are exact
+		{400, "invalid", "POST", "/threads/t/submit", `{"text":1}`, nil},
+		{400, "invalid", "POST", "/threads/t/submit", `{"text":"x","key":1}`, nil},
+		{400, "invalid", "POST", "/threads/t/submit", `{"text":"x","mode":"interrupt"}`, nil},
+		{400, "invalid", "POST", "/threads/t/answer", `{"turn":"u","key":"q"}`, nil},
+		{400, "invalid", "POST", "/threads/t/cancel", `{"tree":"yes"}`, nil},
+		{413, "invalid", "POST", "/threads/t/submit", `{"text":"` + strings.Repeat("x", 1<<20) + `"}`, nil},
+	} {
+		w := send(h, request(tc.method, tc.path, tc.body, tc.headers...))
+		if w.Code != tc.status || !strings.HasPrefix(w.Body.String(), `{"error":{"code":"`+tc.code+`","message":"`) {
+			t.Errorf("%s %s %.40s: %d %s; want %d %s", tc.method, tc.path, tc.body, w.Code, w.Body, tc.status, tc.code)
+		}
+		if allow := w.Header().Get("Allow"); (allow != "") != (tc.status == 405) {
+			t.Errorf("%s %s: Allow is %q", tc.method, tc.path, allow)
+		}
+	}
+	equal(t, "botcore was asked", b.noted(), []string(nil))
+}
+
+// botcore holds a call to the grant, and what it says has a status. So a user
+// can't leave the scope, or answer with the verb write alone.
+func TestErrorsOfBotcore(t *testing.T) {
+	b := &botcore{}
+	h := newHandler(t, b, nil)
+	for code, tc := range map[botcorev1.ErrorCode]struct {
+		status int
+		code   string
+	}{
+		botcorev1.ErrorCode_ERROR_CODE_INVALID:        {400, "invalid"},
+		botcorev1.ErrorCode_ERROR_CODE_DENIED:         {403, "denied"},
+		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:      {404, "not_found"},
+		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:   {409, "has_children"},
+		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED: {409, "limit_exceeded"},
+		botcorev1.ErrorCode_ERROR_CODE_BUSY:           {429, "busy"},
+	} {
+		b.fail = refusal(code, "what <it> is")
+		body := `{"error":{"code":"` + tc.code + `","message":"what \u003cit\u003e is"}}`
+		for _, r := range []*http.Request{
+			request("GET", "/events", ""), request("GET", "/threads/t/events", ""), request("POST", "/threads/t/submit", `{"text":"x"}`),
+			request("POST", "/threads/t/answer", `{"answer":1}`), request("POST", "/turns/u/cancel", `{}`),
+		} {
+			want(t, send(h, r), tc.status, body)
+		}
+	}
+	var log strings.Builder
+	h = newHandler(t, b, func(c *bff.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	submit := func() *httptest.ResponseRecorder {
+		return send(h, request("POST", "/threads/t/submit", `{"text":"x"}`))
+	}
+	b.fail = connect.NewError(connect.CodeUnknown, errors.New("a secret"))
+	want(t, submit(), 500, `{"error":{"code":"internal","message":"internal error"}}`)
+	b.fail = connect.NewError(connect.CodeUnavailable, errors.New("stopping"))
+	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"botcore can't be reached"}}`)
+	if !strings.Contains(log.String(), "a secret") || !strings.Contains(log.String(), "stopping") {
+		t.Errorf("the log says %s", &log)
+	}
+}
+
+func TestLoginThatFails(t *testing.T) {
+	b := &botcore{}
+	// Whatever the app's error is, it isn't the browser's business.
+	h := newHandler(t, b, func(c *bff.Config) {
+		c.Login = func(*http.Request) (*core.Grant, error) { return &core.Grant{}, core.ErrNotFound }
+	})
+	want(t, send(h, request("GET", "/events", "")), 500, `{"error":{"code":"internal","message":"internal error"}}`)
+	if _, err := h.Client(request("GET", "/", "")); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("Client: %v", err)
+	}
+	equal(t, "botcore was asked", b.noted(), []string(nil))
+}
+
+func TestClientOfTheAppsOwnEndpoints(t *testing.T) {
+	b := &botcore{}
+	h := newHandler(t, b, nil)
+	if _, err := h.Client(request("GET", "/", "", "Cookie", "")); !errors.Is(err, core.ErrDenied) {
+		t.Errorf("without a login: %v", err)
+	}
+	c, err := h.Client(request("GET", "/", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CancelTurn(t.Context(), "u"); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "grants", b.grants, []string{"read,write;acme/u%201"})
+}
+
+func TestNewRefuses(t *testing.T) {
+	c := client.New(client.Config{})
+	login := func(*http.Request) (*core.Grant, error) { return nil, nil }
+	for _, cfg := range []bff.Config{{Login: login}, {Client: c}, {Client: c, Login: login, Path: "bc"}} {
+		if _, err := bff.New(cfg); err == nil {
+			t.Errorf("%+v is accepted", cfg)
+		}
+	}
+}
+
+func TestStream(t *testing.T) {
+	b := &botcore{subscribe: func(_ context.Context, send func(*botcorev1.SubscribeResponse)) error {
+		send(live("1.1"))
+		send(&botcorev1.SubscribeResponse{Message: &botcorev1.SubscribeResponse_EarlyText{
+			EarlyText: &botcorev1.EarlyText{ThreadId: "t", TurnId: "u", StepKey: "k", Attempt: 1, Text: "hé"}}})
+		send(&botcorev1.SubscribeResponse{Cursor: "1.2", Message: &botcorev1.SubscribeResponse_Event{Event: stored(4, "step.retried", `{"attempt": 2}`)}})
+		send(&botcorev1.SubscribeResponse{Cursor: "2.1", Message: &botcorev1.SubscribeResponse_Reload{Reload: &botcorev1.Reload{}}})
+		return refusal(botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND, "there is no thread")
+	}}
+	h := newHandler(t, b, nil)
+	w := send(h, request("GET", "/events", ""))
+	equal(t, "headers", w.Header(), http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-store"}, "X-Accel-Buffering": {"no"}})
+	equal(t, "stream", w.Body.String(), "id: 1.1\nevent: checkpoint\ndata: {\"live\":true}\n\n"+
+		"event: text\ndata: {\"thread\":\"t\",\"turn\":\"u\",\"step_key\":\"k\",\"attempt\":1,\"offset\":0,\"text\":\"hé\"}\n\n"+
+		"id: 1.2\nevent: void\ndata: {\"thread\":\"t\",\"seq\":4,\"turn\":\"u\",\"type\":\"step.retried\",\"data\":{\"attempt\":2},\"time\":\"1970-01-01T00:00:00.000Z\"}\n\n"+
+		"id: 2.1\nevent: reload\ndata: {}\n\n"+
+		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no thread\"}\n\n")
+}
+
+func TestWhatAStreamCovers(t *testing.T) {
+	b := &botcore{fail: refusal(botcorev1.ErrorCode_ERROR_CODE_DENIED, "no")}
+	h := newHandler(t, b, nil)
+	const own = `subscribe thread="" tree="" under=["acme" "u 1"]`
+	for _, tc := range []struct{ path, lastID, want string }{
+		{"/events", "", own + ` cursor="" beginning=false`},
+		{"/events?start=beginning", "", own + ` cursor="" beginning=true`},
+		{"/events?start=beginning&cursor=9.9", "", own + ` cursor="9.9" beginning=false`},
+		{"/events?cursor=9.9", "9.10", own + ` cursor="9.10" beginning=false`},
+		{"/events?under=acme%2F%25C3%25A9%252F", "", `subscribe thread="" tree="" under=["acme" "é/"] cursor="" beginning=false`},
+		{"/events?tree=c&under=x&thread=a&thread=b", "", `subscribe thread="a" tree="" under=[] or thread="b" tree="" under=[] or ` +
+			`thread="" tree="c" under=[] or thread="" tree="" under=["x"] cursor="" beginning=false`},
+	} {
+		want(t, send(h, request("GET", tc.path, "", "Last-Event-ID", tc.lastID)), 403, `{"error":{"code":"denied","message":"no"}}`)
+		calls := b.noted()
+		equal(t, tc.path, calls[len(calls)-1], tc.want)
+	}
+}
+
+// With the defaults, a stream gets a heartbeat after 15 quiet seconds and is
+// closed after 10 minutes. The clock is not a real one.
+func TestQuietStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &botcore{subscribe: func(ctx context.Context, send func(*botcorev1.SubscribeResponse)) error {
+			for {
+				send(live("1.1"))
+				select {
+				case <-time.After(40 * time.Second):
+				case <-ctx.Done():
+					return nil
+				}
+			}
+		}}
+		h := newHandler(t, b, nil)
+		start := time.Now()
+		w := send(h, request("GET", "/events", ""))
+		if took := time.Since(start); took != 10*time.Minute {
+			t.Errorf("the stream lasted %v", took)
+		}
+		const place, ping = "id: 1.1\nevent: checkpoint\ndata: {\"live\":true}\n\n", ": ping\n\n"
+		// At the very end, a last place may or may not get through.
+		if got, want := w.Body.String(), strings.Repeat(place+ping+ping, 15); got != want && got != want+place {
+			t.Errorf("got %q", got)
+		}
+		<-b.left
+		time.Sleep(5 * time.Minute) // until the idle connections are closed
+	})
+}
+
+// slow is a browser that takes nothing after the first events.
+type slow struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (s *slow) SetWriteDeadline(t time.Time) error { s.deadline = t; return nil }
+func (s *slow) Write(p []byte) (int, error) {
+	if s.Body.Len() == 0 {
+		return s.ResponseRecorder.Write(p)
+	}
+	time.Sleep(time.Until(s.deadline))
+	return 0, context.DeadlineExceeded
+}
+
+func TestBrowserThatTakesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &botcore{}
+		h := newHandler(t, b, func(c *bff.Config) { c.MaxStreamAge = time.Minute })
+		start := time.Now()
+		w := &slow{ResponseRecorder: httptest.NewRecorder()}
+		h.ServeHTTP(w, request("GET", "/events", ""))
+		if took := time.Since(start); took > 2*time.Minute {
+			t.Errorf("the stream lasted %v", took)
+		}
+		if !w.deadline.IsZero() {
+			t.Error("the connection's next answer has the deadline of the stream")
+		}
+		<-b.left
+		time.Sleep(5 * time.Minute)
+	})
+}
+
+// Over a real connection: the timeouts of the server don't end a stream, and a
+// browser that leaves ends its subscription.
+func TestStreamOverHTTP(t *testing.T) {
+	more := make(chan struct{})
+	b := &botcore{subscribe: func(ctx context.Context, send func(*botcorev1.SubscribeResponse)) error {
+		send(live("1.1"))
+		select {
+		case <-more:
+		case <-ctx.Done():
+		}
+		send(live("1.2"))
+		<-ctx.Done()
+		return nil
+	}}
+	srv := httptest.NewUnstartedServer(newHandler(t, b, nil))
+	srv.Config.ReadTimeout, srv.Config.WriteTimeout = time.Second, time.Second
+	srv.Start()
+	defer srv.Close()
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/bc/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Cookie", "user=1")
+	res, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body := bufio.NewReader(res.Body)
+	read := func(cursor string) {
+		t.Helper()
+		want := "id: " + cursor + "\nevent: checkpoint\ndata: {\"live\":true}\n\n"
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(body, got); err != nil || string(got) != want {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+	read("1.1")
+	time.Sleep(1500 * time.Millisecond) // longer than the timeouts
+	close(more)
+	read("1.2")
+	leave()
+	select {
+	case <-b.left:
+	case <-time.After(10 * time.Second):
+		t.Error("the subscription goes on without its browser")
+	}
+}

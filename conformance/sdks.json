@@ -1,8 +1,9 @@
 {
   "go": {
     "dir": "runners/go",
-    "build": ["go", "build", "-o", "{bin}", "."],
-    "run": ["{bin}"]
+    "build": ["go", "build", "-o", "{bin}/", ".", "./client"],
+    "run": ["{bin}/go"],
+    "client": ["{bin}/client"]
   },
   "ts": {
     "dir": "../ts",

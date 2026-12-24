@@ -1,0 +1,221 @@
+// Package bff is the backend of a front end, on the app's own origin. It turns
+// the app's login into a grant, takes input from browsers, and sends them events
+// as server-sent events. A browser that reconnects carries on where it stopped.
+//
+//	h, err := bff.New(bff.Config{
+//		Client: client.New(client.Config{URL: "http://localhost:8080", Token: token}),
+//		Path:   "/botcore",
+//		Login: func(r *http.Request) (*core.Grant, error) {
+//			user, err := sessionOf(r)
+//			if user == nil || err != nil {
+//				return nil, err
+//			}
+//			return &core.Grant{Scope: core.Scope{"acme", user.Team}, Verbs: []core.Verb{core.Read, core.Write}}, nil
+//		},
+//	})
+//	mux.Handle("/botcore/", h)
+//
+// The requests and the bytes of the events are the same as those of the BFF for
+// TypeScript, so @botcore/sdk/browser reads them. They are specified in
+// aspec/architecture/apis.md of the repository.
+package bff
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+// Config is what a Handler needs from its app. Client and Login are required.
+type Config struct {
+	// Client makes the calls to botcore. Give it a service token whose grant is
+	// the most that any user of the app may do, because botcore holds every
+	// grant from Login to that.
+	Client *client.Client
+	// Login turns the app's own login into a grant: what the user who sent the
+	// request may do. Without a login it returns nil, and the request is
+	// refused. An error is logged and isn't shown to the browser. Login is called
+	// for each request. Don't take the grant, or a part of it, from what a
+	// browser can choose.
+	Login func(*http.Request) (*core.Grant, error)
+	// Path is the prefix of the paths, such as "/botcore". It is empty by
+	// default, which is also right behind http.StripPrefix.
+	Path string
+	// MaxStreamAge is how long a stream of events lasts before the browser has
+	// to come back and Login is asked again. Nothing is lost then. The default is
+	// 10 minutes.
+	MaxStreamAge time.Duration
+	// Heartbeat is how long a stream may be quiet before the browser gets a sign
+	// of life. The default is 15 seconds. Browsers give up after 45.
+	Heartbeat time.Duration
+	// Logger is slog.Default() unless set.
+	Logger *slog.Logger
+}
+
+// Handler answers the requests of browsers. It keeps nothing between them, so
+// any number of processes can serve the same front end.
+//
+// A stream of events needs a ResponseWriter that http.ResponseController can
+// flush. Middleware that wraps it has to have an Unwrap method. The read and
+// write timeouts of an http.Server don't apply to streams.
+type Handler struct {
+	cfg Config
+	log *slog.Logger
+}
+
+// New returns a Handler. It is an error if something is missing in cfg.
+func New(cfg Config) (*Handler, error) {
+	cfg.Path = strings.TrimRight(cfg.Path, "/")
+	switch {
+	case cfg.Client == nil:
+		return nil, errors.New("bff: Config.Client is missing")
+	case cfg.Login == nil:
+		return nil, errors.New("bff: Config.Login is missing")
+	case cfg.Path != "" && cfg.Path[0] != '/':
+		return nil, fmt.Errorf("bff: Config.Path is %q; it has to begin with a slash", cfg.Path)
+	}
+	if cfg.MaxStreamAge <= 0 {
+		cfg.MaxStreamAge = 10 * time.Minute
+	}
+	if cfg.Heartbeat <= 0 {
+		cfg.Heartbeat = 15 * time.Second
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &Handler{cfg: cfg, log: cfg.Logger}, nil
+}
+
+// Client returns a client that may do what the user who sent the request may. It
+// is for the app's own endpoints, for example to create a thread. Without a
+// login, the error is core.ErrDenied.
+func (h *Handler) Client(r *http.Request) (*client.Client, error) {
+	c, _, err := h.login(r)
+	return c, err
+}
+
+var errNoLogin = &core.Error{Code: core.CodeDenied, Message: "there is no login"}
+
+func (h *Handler) login(r *http.Request) (*client.Client, core.Grant, error) {
+	g, err := h.cfg.Login(r)
+	if err != nil {
+		return nil, core.Grant{}, fmt.Errorf("the login: %w", err)
+	}
+	if g == nil {
+		return nil, core.Grant{}, errNoLogin
+	}
+	return h.cfg.Client.WithGrant(*g), *g, nil
+}
+
+// refusal is what a browser is told about an error: a status, and the code and
+// message in the body.
+type refusal struct {
+	status        int
+	code, message string
+}
+
+func (e *refusal) Error() string { return e.message }
+
+func invalid(format string, args ...any) error {
+	return &refusal{http.StatusBadRequest, "invalid", fmt.Sprintf(format, args...)}
+}
+
+// refuse says what a browser is told about an error, and logs what it isn't
+// told.
+func (h *Handler) refuse(r *http.Request, err error) *refusal {
+	var known *refusal
+	if errors.As(err, &known) {
+		return known
+	}
+	if r.Context().Err() != nil {
+		// The browser has gone, and nobody reads this.
+		return &refusal{http.StatusServiceUnavailable, "unavailable", "the request was given up"}
+	}
+	var e *core.Error
+	if errors.As(err, &e) && e.Code != core.CodeInternal {
+		status := http.StatusConflict
+		switch e.Code {
+		case core.CodeInvalid:
+			status = http.StatusBadRequest
+		case core.CodeDenied:
+			status = http.StatusForbidden
+		case core.CodeNotFound:
+			status = http.StatusNotFound
+		case core.CodeBusy:
+			status = http.StatusTooManyRequests
+		}
+		// The fix is for developers.
+		return &refusal{status, string(e.Code), (&core.Error{Code: e.Code, Message: e.Message}).Error()}
+	}
+	h.log.Error("a request of a browser failed", "err", err)
+	if client.IsUnreachable(err) {
+		return &refusal{http.StatusServiceUnavailable, "unavailable", "botcore can't be reached"}
+	}
+	return internalError
+}
+
+var internalError = &refusal{http.StatusInternalServerError, "internal", "internal error"}
+
+// ServeHTTP answers a request.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := h.serve(w, r); err != nil {
+		no := h.refuse(r, err)
+		body, _ := json.Marshal(map[string]problem{"error": {no.code, no.message}}) // two strings always work
+		reply(w, no.status, body)
+	}
+}
+
+// serve returns an error if nothing was written yet.
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
+	path, _ := strings.CutPrefix(r.URL.EscapedPath(), h.cfg.Path)
+	parts, id := strings.Split(path, "/"), ""
+	if len(parts) == 4 && parts[2] != "" {
+		id, parts[2] = parts[2], "{id}"
+	}
+	to, ok := routes[strings.Join(parts, "/")]
+	if !ok || len(parts) == 4 && id == "" {
+		return &refusal{http.StatusNotFound, "not_found", "there is no such path"}
+	}
+	if r.Method != to.method {
+		w.Header().Set("Allow", to.method)
+		return &refusal{http.StatusMethodNotAllowed, "not_found", "this path takes " + to.method}
+	}
+	c, grant, err := h.login(r)
+	switch {
+	case err == errNoLogin:
+		return &refusal{http.StatusUnauthorized, "denied", errNoLogin.Message}
+	case err != nil:
+		// Whatever it is, it is the app's fault and not the browser's.
+		h.log.Error("a browser's login failed", "err", err)
+		return internalError
+	case to.call == nil:
+		return h.stream(w, r, c, grant)
+	}
+	if id, err = unescape(id); err != nil {
+		return err
+	}
+	answer, err := to.call(w, r, c, id)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	reply(w, http.StatusOK, body)
+	return nil
+}
+
+func reply(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}

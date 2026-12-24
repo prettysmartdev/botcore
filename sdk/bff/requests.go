@@ -1,0 +1,210 @@
+package bff
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/sdk/core"
+)
+
+const maxBody = 1 << 20
+
+// call makes a call to botcore, and returns what is sent as JSON. id is the
+// thread or the turn in the path.
+type call func(w http.ResponseWriter, r *http.Request, c *client.Client, id string) (any, error)
+
+type route struct {
+	method string
+	call   call // nil for the stream
+}
+
+// routes has every path below the prefix.
+var routes = map[string]route{
+	"/events":              {http.MethodGet, nil},
+	"/threads/{id}/events": {http.MethodGet, page},
+	"/threads/{id}/submit": {http.MethodPost, submit},
+	"/threads/{id}/answer": {http.MethodPost, answer},
+	"/threads/{id}/cancel": {http.MethodPost, cancelThread},
+	"/turns/{id}/cancel":   {http.MethodPost, cancelTurn},
+}
+
+func unescape(part string) (string, error) {
+	s, err := url.PathUnescape(part)
+	if err != nil || !utf8.ValidString(s) {
+		return "", invalid("%s is not percent-encoded text", part)
+	}
+	return s, nil
+}
+
+// query reads the parameters. One that can't be read is refused and not left
+// out, because without its selector a stream would cover more.
+func query(r *http.Request) (url.Values, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, invalid("the query can't be read: %v", err)
+	}
+	for _, values := range q {
+		for i := range values {
+			values[i] = strings.ToValidUTF8(values[i], "\uFFFD")
+		}
+	}
+	return q, nil
+}
+
+func page(_ http.ResponseWriter, r *http.Request, c *client.Client, thread string) (any, error) {
+	q, err := query(r)
+	if err != nil {
+		return nil, err
+	}
+	number := func(name string) (int64, error) {
+		value := q.Get(name)
+		if strings.Trim(value, "0123456789") != "" {
+			return 0, invalid("%s is a whole number", name)
+		}
+		n, _ := strconv.ParseInt(value, 10, 64) // the largest one if it is too large
+		return n, nil
+	}
+	after, err := number("after")
+	if err != nil {
+		return nil, err
+	}
+	limit, err := number("limit")
+	if err != nil {
+		return nil, err
+	}
+	got, err := c.Events(r.Context(), core.ThreadID(thread), after, int(min(limit, 1<<31-1)))
+	if err != nil {
+		return nil, err
+	}
+	out := struct {
+		Events  []event `json:"events"`
+		LastSeq int64   `json:"last_seq"`
+	}{make([]event, 0, len(got.Events)), got.LastSeq}
+	for _, e := range got.Events {
+		out.Events = append(out.Events, toEvent(e))
+	}
+	return out, nil
+}
+
+func submit(w http.ResponseWriter, r *http.Request, c *client.Client, thread string) (any, error) {
+	b, err := read(w, r)
+	if err != nil {
+		return nil, err
+	}
+	var in client.Input // a browser doesn't choose a role
+	var mode string
+	if in.Text, err = b.text("text"); err != nil {
+		return nil, err
+	}
+	if in.Text == "" {
+		return nil, invalid("text is missing or empty")
+	}
+	if mode, err = b.text("mode"); err != nil {
+		return nil, err
+	}
+	switch mode {
+	case "", "queue":
+	case "steer":
+		in.Mode = client.Steer
+	default:
+		return nil, invalid("mode is queue or steer")
+	}
+	if in.Key, err = b.text("key"); err != nil {
+		return nil, err
+	}
+	got, err := c.Submit(r.Context(), core.ThreadID(thread), in)
+	return struct {
+		Turn    core.TurnID `json:"turn"`
+		Created bool        `json:"created"`
+		Steered bool        `json:"steered"`
+	}(got), err
+}
+
+func answer(w http.ResponseWriter, r *http.Request, c *client.Client, thread string) (any, error) {
+	b, err := read(w, r)
+	if err != nil {
+		return nil, err
+	}
+	if b["answer"] == nil {
+		return nil, invalid("answer is missing")
+	}
+	turn, err := b.text("turn")
+	if err != nil {
+		return nil, err
+	}
+	key, err := b.text("key")
+	if err != nil {
+		return nil, err
+	}
+	accepted, err := c.Answer(r.Context(), core.ThreadID(thread), core.TurnID(turn), key, b["answer"])
+	return map[string]bool{"accepted": accepted}, err
+}
+
+func cancelThread(w http.ResponseWriter, r *http.Request, c *client.Client, thread string) (any, error) {
+	b, err := read(w, r)
+	if err != nil {
+		return nil, err
+	}
+	cancel := c.CancelThread
+	switch string(b["tree"]) {
+	case "", "false":
+	case "true":
+		cancel = c.CancelTree
+	default:
+		return nil, invalid("tree is true or false")
+	}
+	return struct{}{}, cancel(r.Context(), core.ThreadID(thread))
+}
+
+func cancelTurn(w http.ResponseWriter, r *http.Request, c *client.Client, turn string) (any, error) {
+	if _, err := read(w, r); err != nil {
+		return nil, err
+	}
+	return struct{}{}, c.CancelTurn(r.Context(), core.TurnID(turn))
+}
+
+// body is a JSON object. It isn't read into a struct, because encoding/json
+// takes names in any case.
+type body map[string]json.RawMessage
+
+func read(w http.ResponseWriter, r *http.Request) (body, error) {
+	// A form or a script of another site can send other types with the user's
+	// cookie, but not this one.
+	declared, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	if !strings.EqualFold(strings.TrimSpace(declared), "application/json") {
+		return nil, &refusal{http.StatusUnsupportedMediaType, "invalid", "the body has to be declared as application/json"}
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	var large *http.MaxBytesError
+	switch {
+	case errors.As(err, &large):
+		return nil, &refusal{http.StatusRequestEntityTooLarge, "invalid", "the body is too large"}
+	case err != nil:
+		return nil, invalid("the body can't be read")
+	}
+	raw = bytes.ToValidUTF8(raw, []byte("\uFFFD"))
+	if !json.Valid(raw) {
+		return nil, invalid("the body is not JSON")
+	}
+	var b body
+	if json.Unmarshal(raw, &b) != nil || b == nil {
+		return nil, invalid("the body is not a JSON object")
+	}
+	return b, nil
+}
+
+// text reads a field that is a string, or empty if it is missing or null.
+func (b body) text(name string) (s string, err error) {
+	if raw := b[name]; raw != nil && json.Unmarshal(raw, &s) != nil {
+		return "", invalid("%s is not a string", name)
+	}
+	return s, nil
+}

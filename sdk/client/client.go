@@ -216,3 +216,7 @@ func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, err
 	got, err := c.conn.GetBot(ctx, name, version)
 	return Bot(got), err
 }
+
+// IsUnreachable reports whether err says that botcore couldn't be reached or that
+// the connection broke. It isn't known whether botcore handled the call.
+func IsUnreachable(err error) bool { return wire.IsTransport(err) }
