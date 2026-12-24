@@ -146,6 +146,7 @@ A stream goes on for only as long as the login it was opened with. The BFF asks 
 - **A failure** is any error, also one of botcore's type, a grant that can't be one, or no answer within 10 seconds, or within the interval if that is shorter. To end a stream at once, the function returns no login instead of an error.
 - **Cost.** The first check comes after a random part of the interval, so that streams that began together are spread. There is never more than one call at a time for a stream: while one hangs, the next checks count as failed without a call.
 - **Closing at once.** With the grant, the function can return a key that says whose login it is, such as the id of the session or of the user: `LoginWithKey` in Go, and the field `key` in TypeScript. On logout the app first ends the session in its store, and then calls `Handler.CloseStreams(key)` or `bff.closeStreams(key)`. That closes the connections of the key's streams, also of one that is just being opened. A browser comes back once and gets the 401, or a new stream if it has another login of the same user.
+- **How many.** A login can have 100 open streams at a time in one process, or another number that the app sets, or any: `MaxStreamsPerLogin` in Go and `maxStreamsPerLogin` in TypeScript. One more is refused with 429 and the code `busy`, and the browser comes back later. It counts by the key, so without a key nothing is limited: the BFF can't tell logins apart then, and their grants can be the same.
 - **Several processes.** That call reaches only the streams of its own process. The checks end the others. An app that needs it faster sends the key to all of its processes, over its own pub/sub, and each makes the call.
 
 How long a stream sends events after the login has ended, with the defaults:
@@ -199,7 +200,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 | 404 | `not_found` | Also a path that isn't in the table, and 405 for a wrong method |
 | 409 | `has_children`, `limit_exceeded` and other codes | |
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
-| 429 | `busy` | |
+| 429 | `busy` | The thread or the tenant has too much waiting, or the login has too many open streams |
 | 500 | `internal` | The same if the app's function fails with an error that isn't botcore's. |
 | 503 | `unavailable` | botcore is `unavailable`, or the BFF can't reach it. For a browser that is the same. |
 

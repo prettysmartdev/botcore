@@ -29,6 +29,7 @@ type config struct {
 	HeartbeatMS    int    `json:"heartbeat_ms"`
 	MaxStreamAgeMS int    `json:"max_stream_age_ms"`
 	LoginRecheckMS int    `json:"login_recheck_ms"`
+	MaxStreams     int    `json:"max_streams_per_login"`
 }
 
 type grant struct {
@@ -151,7 +152,7 @@ func run() error {
 		recheck = -1
 	}
 	h, err := bff.New(bff.Config{
-		Client: root, LoginWithKey: p.login, Path: "/bff", LoginRecheck: recheck,
+		Client: root, LoginWithKey: p.login, Path: "/bff", LoginRecheck: recheck, MaxStreamsPerLogin: cfg.MaxStreams,
 		Heartbeat: time.Duration(cfg.HeartbeatMS) * time.Millisecond, MaxStreamAge: time.Duration(cfg.MaxStreamAgeMS) * time.Millisecond,
 	})
 	if err != nil {

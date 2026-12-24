@@ -557,7 +557,7 @@ function withLogins(t: TestContext, config: Partial<Config> = {}) {
       await settle();
     }
   };
-  return { bff, logins, open, pass, settle };
+  return { bff, client, logins, open, pass, settle };
 }
 
 test("a stream ends when its login does", async (t) => {
@@ -667,6 +667,38 @@ test("closeStreams closes the streams of a login at once, and no others", async 
   await settle();
   for (const stream of anns) assert.deepEqual(stream, { text: checkpoint, ended: true });
   assert.ok(others.every((s) => !s.ended));
+});
+
+test("one login can't take every connection, and others don't notice", async (t) => {
+  const { bff, client, logins, open, settle } = withLogins(t, { maxStreamsPerLogin: 2 });
+  const as = (key: string | undefined) => void (logins.say = async () => ({ ...own, key }));
+  const full = async (one = bff) => {
+    const response = await one.handle(new Request("http://app/events"));
+    assert.ok(response.headers.get("Retry-After"));
+    assert.equal(await refused(Promise.resolve(response), 429, "busy"), "this login has too many open streams");
+  };
+  as("ann");
+  const anns = [await open(), await open()];
+  await full();
+  await full(); // the refused one isn't counted
+  as("bob");
+  const others = [await open()];
+  as(undefined); // nobody knows whose these are
+  others.push(await open(), await open(), await open());
+  assert.ok([...anns, ...others].every((s) => !s.ended));
+  // Each that ends makes room for another.
+  bff.closeStreams("ann");
+  await settle();
+  as("ann");
+  const again = [await open(), await open()];
+  await full();
+  assert.ok([...again, ...others].every((s) => !s.ended));
+
+  for (const [most, streams] of [[undefined, 100], [0, 100], [-1, 150]] as const) {
+    const other = new Bff({ client, login: () => ({ ...own, key: "ann" }), logger: silent, maxStreamsPerLogin: most });
+    for (let i = 0; i < streams; i++) assert.equal((await other.handle(new Request("http://app/events"))).status, 200);
+    if (most !== -1) await full(other);
+  }
 });
 
 // The login may have been read just before the app ended it.

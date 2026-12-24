@@ -72,6 +72,12 @@ type Config struct {
 	// after three checks in a row that failed. The default is 30 seconds. Below 0
 	// nothing is asked before the stream is MaxStreamAge old.
 	LoginRecheck time.Duration
+	// MaxStreamsPerLogin is how many streams of events one login can have open at a
+	// time in this process. One more is refused with the status 429. The default is
+	// 100, which is a lot of tabs, and below 0 there is no limit. It counts by the
+	// key from LoginWithKey. Without a key, logins can't be told apart, and
+	// nothing is limited.
+	MaxStreamsPerLogin int
 	// Path is the prefix of the paths, such as "/botcore". It is empty by
 	// default, which is also right behind http.StripPrefix.
 	Path string
@@ -108,6 +114,7 @@ type Handler struct {
 
 	mu      sync.Mutex
 	streams map[*openStream]struct{}
+	perKey  map[string]int // how many of the streams have a key
 }
 
 // New returns a Handler. It is an error if something is missing in cfg.
@@ -132,6 +139,9 @@ func New(cfg Config) (*Handler, error) {
 	if cfg.LoginRecheck == 0 {
 		cfg.LoginRecheck = 30 * time.Second
 	}
+	if cfg.MaxStreamsPerLogin == 0 {
+		cfg.MaxStreamsPerLogin = 100
+	}
 	if cfg.MaxStreamAge <= 0 {
 		cfg.MaxStreamAge = 10 * time.Minute
 	}
@@ -145,7 +155,7 @@ func New(cfg Config) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{cfg: cfg, log: cfg.Logger, origins: origins, streams: map[*openStream]struct{}{}}, nil
+	return &Handler{cfg: cfg, log: cfg.Logger, origins: origins, streams: map[*openStream]struct{}{}, perKey: map[string]int{}}, nil
 }
 
 // Client returns a client that may do what the user who sent the request may. It
@@ -331,7 +341,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) error {
 		h.log.Error("a browser's login failed", "err", err)
 		return internalError
 	case to.call == nil:
-		h.name(s, who.key)
+		if !h.name(s, who.key) {
+			return &refusal{http.StatusTooManyRequests, "busy", "this login has too many open streams"}
+		}
 		return h.stream(w, r, who, s)
 	}
 	if id, err = unescape(id); err != nil {

@@ -243,6 +243,38 @@ func TestConformanceBFFCloseStreams(t *testing.T) {
 	})
 }
 
+// One login can't take every connection of a BFF.
+func TestConformanceBFFStreamsOfALogin(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{streams: 2})
+		read := &grant{Scope: []string{"acme", "eng"}, Verbs: []string{"read"}}
+		open := func(login grant) *eventStream {
+			stream := c.listen(login, "", "")
+			stream.await("its place", func(e sse) bool { return e.data == `{"live":true}` })
+			return stream
+		}
+		c.setLogin("ann", read, 0)
+		c.setLogin("bob", read, 0)
+		first := open(grant{Session: "ann"})
+		open(grant{Session: "ann"})
+		if got, _ := c.request(&grant{Session: "ann"}, "GET", "/events", "", ""); got != "429 busy" {
+			t.Errorf("the third stream of a login: %s", got)
+		}
+		open(grant{Session: "bob"})
+		for range 3 {
+			open(*read) // without a key
+		}
+		first.cancel()
+		w.until("room for another stream", func() bool {
+			got, _ := c.request(&grant{Session: "ann"}, "GET", "/events", "", "")
+			return got == "200"
+		})
+	})
+}
+
 // failing has logins for which the app's function fails, with an error of the
 // SDK and with another one.
 var failing = map[string]*grant{

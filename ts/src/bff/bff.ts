@@ -47,6 +47,13 @@ export interface Config<C = undefined> {
    * old.
    */
   loginRecheck?: number | undefined;
+  /**
+   * How many streams of events one login can have open at a time in this process. One more is
+   * refused with the status 429. The default is 100, which is a lot of tabs, and below 0 there is no
+   * limit. It counts by the `key` from `login`. Without a key, logins can't be told apart, and
+   * nothing is limited.
+   */
+  maxStreamsPerLogin?: number | undefined;
   /** The prefix of the paths, such as "/botcore". It is empty by default. */
   path?: string | undefined;
   /**
@@ -120,12 +127,13 @@ export class Bff<C = undefined> {
   readonly #path: string;
   readonly #log: Logger;
   readonly #origins: ReadonlySet<string>;
-  readonly #streams = new OpenStreams();
+  readonly #streams: OpenStreams;
 
   constructor(config: Config<C>) {
     this.#config = config;
     this.#path = (config.path ?? "").replace(/\/+$/, "");
     this.#log = config.logger ?? defaultLogger;
+    this.#streams = new OpenStreams(config.maxStreamsPerLogin || 100);
     this.#origins = allowed(config.allowedOrigins);
   }
 
@@ -232,7 +240,9 @@ export class Bff<C = undefined> {
 
   async #stream(request: Request, context: C, search: string, stream: OpenStream): Promise<Response> {
     const { client, grant } = await this.#admit(request, context);
-    this.#streams.name(stream, grant.key);
+    if (!this.#streams.name(stream, grant.key)) {
+      throw new Refusal(429, { code: "busy", message: "this login has too many open streams" });
+    }
     const query = parameters(search);
     return eventStream(client, selector(query, grant), stream, {
       cursor: request.headers.get("Last-Event-ID") || query.get("cursor") || "",

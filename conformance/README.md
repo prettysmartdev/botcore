@@ -191,7 +191,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 - `CONFORMANCE_CONFIG` holds the configuration as JSON, and there are no arguments:
 
   ```json
-  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000 }
+  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000, "max_streams_per_login": 0 }
   ```
 
 - stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.
@@ -239,7 +239,7 @@ A subscription follows on its own and prints a line for each thing it says, unde
 
 ### The BFF
 
-The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream. It asks for the login of an open stream again every `login_recheck_ms`, and not at all if that is 0.
+The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream. It asks for the login of an open stream again every `login_recheck_ms`, and not at all if that is 0. `max_streams_per_login` is how many open streams a login can have, or 0 for the SDK's default.
 
 Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. A grant that can't be one, such as `{}`, goes to the BFF as it is. It can also be `{"session":"ann"}`: the login is then what the command `login` has set for that name, and the name is its key. A session that was never set has no login. The others have no key. No real app may let a browser choose its grant.
 

@@ -98,6 +98,7 @@ type clientOptions struct {
 	heartbeat time.Duration // the default is 15 seconds
 	streamAge time.Duration // the default is 10 minutes
 	recheck   time.Duration // the default is not to check the login of an open stream
+	streams   int           // how many a login can have; the default is the SDK's
 }
 
 // client starts a client. name is new for each in the world.
@@ -114,7 +115,7 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": token,
-		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds()})))
+		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams})))
 	cmd.Stdout = c
 	var err error
 	if c.in, err = cmd.StdinPipe(); err != nil {

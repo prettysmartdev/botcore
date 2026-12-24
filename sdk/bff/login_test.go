@@ -284,6 +284,71 @@ func TestCloseStreams(t *testing.T) {
 	})
 }
 
+// One login can't take every connection, and others don't notice.
+func TestStreamsOfALogin(t *testing.T) {
+	const refused = `{"error":{"code":"busy","message":"this login has too many open streams"}}`
+	as := func(l *logins, key string) {
+		l.set(func(context.Context) (*core.Grant, string, error) {
+			return &core.Grant{Scope: core.Scope{"acme"}, Verbs: []core.Verb{core.Read, core.Write}}, key, nil
+		})
+	}
+	withLogins(t, func(c *bff.Config) { c.MaxStreamsPerLogin = 2 }, func(t *testing.T, l *logins, h *bff.Handler) {
+		as(l, "ann")
+		one, two := openStream(h, "/events"), openStream(h, "/events")
+		synctest.Wait()
+		for range 2 { // the refused one isn't counted
+			w := send(h, request("GET", "/events", ""))
+			want(t, w, 429, refused)
+			if got := w.Header().Get("Retry-After"); got == "" {
+				t.Error("the refusal has no Retry-After")
+			}
+		}
+		if w := send(h, request("GET", "/threads/t/events", "")); w.Code != 200 {
+			t.Errorf("another request of the login: %d %s", w.Code, w.Body)
+		}
+		as(l, "bob")
+		bob := openStream(h, "/events")
+		synctest.Wait()
+		as(l, "") // nobody knows whose these are
+		all := []*opened{one, two, bob, openStream(h, "/events"), openStream(h, "/events"), openStream(h, "/events")}
+		synctest.Wait()
+		for i, s := range all {
+			if !s.goesOn() {
+				t.Errorf("stream %d ended: %d %q", i, s.w.Code, s.said())
+			}
+		}
+		// Each that ends makes room for another.
+		h.CloseStreams("ann")
+		one.ended()
+		two.ended()
+		as(l, "ann")
+		one, two = openStream(h, "/events"), openStream(h, "/events")
+		synctest.Wait()
+		if !one.goesOn() || !two.goesOn() {
+			t.Error("the login got no new streams")
+		}
+		want(t, send(h, request("GET", "/events", "")), 429, refused)
+	})
+	for most, open := range map[int]int{0: 100, -1: 150} {
+		withLogins(t, func(c *bff.Config) { c.MaxStreamsPerLogin = most }, func(t *testing.T, l *logins, h *bff.Handler) {
+			as(l, "ann")
+			var all []*opened
+			for range open {
+				all = append(all, openStream(h, "/events"))
+			}
+			synctest.Wait()
+			for _, s := range all {
+				if !s.goesOn() {
+					t.Fatalf("with the limit %d, a stream ended: %d %q", most, s.w.Code, s.said())
+				}
+			}
+			if most == 0 {
+				want(t, send(h, request("GET", "/events", "")), 429, refused)
+			}
+		})
+	}
+}
+
 // The login may have been read just before the app ended it.
 func TestCloseStreamsWhileOneOpens(t *testing.T) {
 	withLogins(t, nil, func(t *testing.T, l *logins, h *bff.Handler) {

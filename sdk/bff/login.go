@@ -44,9 +44,10 @@ const (
 // openStream is a stream, from before its login is known until it is over.
 type openStream struct {
 	// These are guarded by Handler.mu.
-	key    string
-	known  bool     // whether key is
-	missed []string // keys that were closed while this one's wasn't known
+	key     string
+	known   bool     // whether key is
+	missed  []string // keys that were closed while this one's wasn't known
+	counted bool     // whether it is in Handler.perKey
 
 	once sync.Once
 	why  ending        // read it after over is closed
@@ -94,21 +95,36 @@ func (h *Handler) open() *openStream {
 }
 
 // name says whose stream it is. A login that was closed since open can have been
-// read before the app ended it.
-func (h *Handler) name(s *openStream, key string) {
+// read before the app ended it. It is false if the login has all the streams that
+// it can have.
+func (h *Handler) name(s *openStream, key string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if most := h.cfg.MaxStreamsPerLogin; key != "" && most > 0 {
+		if h.perKey[key] >= most {
+			return false
+		}
+		h.perKey[key]++
+		s.counted = true
+	}
 	s.key, s.known = key, true
 	if slices.Contains(s.missed, key) {
 		s.end(closed)
 	}
 	s.missed = nil
+	return true
 }
 
 func (h *Handler) forget(s *openStream) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.streams, s)
+	if s.counted {
+		s.counted = false
+		if h.perKey[s.key]--; h.perKey[s.key] == 0 {
+			delete(h.perKey, s.key)
+		}
+	}
 }
 
 // CloseStreams closes the open streams of a login at once: those for which
