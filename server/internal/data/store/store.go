@@ -174,6 +174,12 @@ type Fenced interface {
 	// thread is no longer idle. It returns the attempts so far, this one
 	// included.
 	StartTurn(ctx context.Context, turn, runtimeVersion string, caps model.Capabilities) (int, error)
+	// UnstartTurn undoes the start of a turn that runs under this lease and
+	// has no journal row: it is queued again and the attempt doesn't count.
+	// If that was its only one, the turn is as if it had never started, and
+	// any runtime version can have it. For every other turn it changes
+	// nothing.
+	UnstartTurn(ctx context.Context, turn string) error
 	// ParkTurn sets a running turn parked and its attempts to zero.
 	ParkTurn(ctx context.Context, turn string) error
 	// EndTurn stores the turn's final status, result and error.

@@ -198,7 +198,7 @@ func (rn *runner) finish(a *turn.Assignment) {
 // release gives a thread up.
 func (rn *runner) release(a *turn.Assignment) {
 	rn.Helper()
-	_, err := rn.e.Turns.SaveRefs(rn.ctx, a.Lease, nil, true)
+	_, err := rn.e.Turns.SaveRefs(rn.ctx, a.Lease, nil, true, "")
 	rn.ok(err)
 	rn.e.Nudge(rn.ctx)
 }
@@ -558,7 +558,7 @@ func TestDeletionReachesOneRunner(t *testing.T) {
 	rn, other := r.connect("r1", "agent", "v1", 5), r.connect("r2", "something-else", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
-	_, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, false)
+	_, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, false, "")
 	r.ok(err)
 	r.ok(r.e.Delete(r.ctx, thread, false)) // which its runner holds
 	d := rn.deletion()

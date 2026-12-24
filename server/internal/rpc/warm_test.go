@@ -215,3 +215,25 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 		t.Fatalf("got %v; want both threads, with their refs", got)
 	}
 }
+
+// A turn that is handed back before it began is given out again, though its
+// runtime can't replay.
+func TestUnstartedTurnOverTheWire(t *testing.T) {
+	s := newServer(t, command.Config{}, command.AppOptions{})
+	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+	turn := call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
+	work := s.work(t, "r1", &botcorev1.Capabilities{})
+	for range 2 {
+		a := want(t, work, (*botcorev1.WorkResponse).GetAssignment)
+		if a.GetTurn().GetId() != turn || a.GetTurn().GetAttempt() != 1 {
+			t.Fatalf("got %v; want the first attempt of turn %s", a, turn)
+		}
+		back := &botcorev1.SaveRefsRequest{Lease: a.GetLease(), UnstartedTurnId: turn}
+		if _, err := s.runtime.SaveRefs(t.Context(), connect.NewRequest(back)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("without release: %v; want it refused", err)
+		}
+		back.Release = true
+		call(t, s.runtime.SaveRefs, back)
+	}
+}

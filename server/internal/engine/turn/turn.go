@@ -662,11 +662,16 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 // SaveRefs stores refs outside a step. With release, it gives the thread up
 // in the same transaction. The thread stays ready if it has a turn to run,
 // and one that is still running is then a turn that lost its runner.
-func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool) (int64, error) {
+// unstarted names a turn that the runner was given and never began. If that
+// turn has no step, it is queued again and its attempt doesn't count.
+func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, error) {
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
 		last = f.Thread().LastSeq
 		if err := f.SaveRefs(ctx, refs); err != nil || !release {
+			return err
+		}
+		if err := f.UnstartTurn(ctx, unstarted); err != nil {
 			return err
 		}
 		head, err := f.HeadTurn(ctx)

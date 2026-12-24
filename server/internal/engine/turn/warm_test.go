@@ -23,7 +23,7 @@ func (r *rig) steer(thread, text, key string) store.Submitted {
 
 func (r *rig) release(l model.Lease, refs map[string]string) {
 	r.Helper()
-	_, err := r.turns.SaveRefs(r.ctx, l, refs, true)
+	_, err := r.turns.SaveRefs(r.ctx, l, refs, true, "")
 	r.ok(err)
 }
 
@@ -153,11 +153,11 @@ func TestCancelWhenTheIdleOwnerDied(t *testing.T) {
 func TestReleaseAnIdleThread(t *testing.T) {
 	r := newRig(t)
 	l, _ := r.idle(full)
-	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "s1"}, true)
+	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "s1"}, true, "")
 	r.ok(err)
 	r.equal(last, int64(2))
 	r.free(l.Thread, false)
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "late"}, true)
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "late"}, true, "")
 	r.is(err, model.ErrLeaseLost)
 
 	// With a turn waiting, anybody can have it, with the refs.
@@ -173,7 +173,7 @@ func TestReleaseAnIdleThread(t *testing.T) {
 
 	// A bad ref keeps the thread.
 	l = r.claim(l.Thread, "r3")
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)}, true)
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)}, true, "")
 	r.is(err, model.ErrInvalid)
 	r.equal(r.state(l.Thread).Owned, true)
 }
@@ -195,6 +195,52 @@ func TestReleaseARunningTurn(t *testing.T) {
 	r.equal(r.turnState(id).Attempts, 1) // it was not started again
 }
 
+// A runner that was given a turn while it was stopping hands it back. The
+// turn never ran, so it runs elsewhere, whatever its runtime can do.
+func TestReleaseAnUnstartedTurn(t *testing.T) {
+	r := newRig(t)
+	handBack := func(l model.Lease, id string) {
+		t.Helper()
+		_, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "s1"}, true, id)
+		r.ok(err)
+		r.free(l.Thread, true)
+	}
+	l, id := r.running(bare)
+	later := r.submit(l.Thread)
+	handBack(l, id)
+	r.equal(r.turnState(id), turnState{Status: model.TurnQueued})
+	other := &turn.Runtime{Version: "v2"} // no code of v1 has seen it
+	now := r.claim(l.Thread, "r2")
+	a := r.run(now, other, id)
+	r.equal([]any{a.Attempt, a.Refs["snap"].Value}, []any{1, "s1"})
+	r.log(l.Thread, model.EventTurnStarted, model.EventTurnStarted)
+	next, err := r.turns.End(r.ctx, now, id, model.TurnDone, nil, "")
+	r.ok(err)
+	r.equal(next.Turn.ID, later)
+
+	// With a step, it did run.
+	l, id = r.running(bare)
+	r.begin(l, id, "k", effect(model.EffectPure))
+	handBack(l, id)
+	r.equal(r.turnState(id).Status, model.TurnRunning)
+	if a := r.advance(r.claim(l.Thread, "r2"), bare); a != nil {
+		t.Fatalf("got %+v; want nothing to run", a)
+	}
+	r.equal(r.turnState(id).Status, model.TurnFailed)
+
+	// So did a turn the runner didn't name, or named wrong.
+	l, id = r.running(full)
+	handBack(l, "nonsense")
+	r.equal(r.run(r.claim(l.Thread, "r2"), full, id).Attempt, 2)
+
+	// A cancel that came first still counts.
+	l, id = r.running(bare)
+	r.cancel(id)
+	handBack(l, id)
+	r.settle(r.claim(l.Thread, "engine"), nil)
+	r.equal(r.turnState(id), cancelled)
+}
+
 // A crash skips Pause, so the refs that were there stand.
 func TestCrashLeavesTheLastCommittedRefs(t *testing.T) {
 	r := newRig(t)
@@ -210,7 +256,7 @@ func TestCrashLeavesTheLastCommittedRefs(t *testing.T) {
 	now := r.claim(l.Thread, "r2")
 	r.equal(r.run(now, full, id).Refs, map[string]model.Ref{"snap": {Value: "committed", Seq: 2}})
 	r.begin(now, id, "k", effect(model.EffectPure))
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "late"}, true)
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "late"}, true, "")
 	r.is(err, model.ErrLeaseLost)
 	_, err = r.turns.Commit(r.ctx, l, id, "k", json.RawMessage(`1`), nil, nil, map[string]string{"snap": "late"}, nil)
 	r.is(err, model.ErrLeaseLost)

@@ -293,7 +293,7 @@ func (s *runtimeServer) SaveRefs(ctx context.Context, req *connect.Request[botco
 	if err != nil {
 		return nil, err
 	}
-	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), req.Msg.GetRelease())
+	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs(), req.Msg.GetRelease(), req.Msg.GetUnstartedTurnId())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

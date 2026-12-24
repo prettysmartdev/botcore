@@ -132,12 +132,12 @@ func TestText(t *testing.T) {
 func TestSaveRefs(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
-	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "1", "b": "2"}, false)
+	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "1", "b": "2"}, false, "")
 	r.ok(err)
 	r.equal(last, int64(1))
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "3"}, false)
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"a": "3"}, false, "")
 	r.ok(err)
-	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"c": "ok", "big": strings.Repeat("x", model.MaxRefBytes+1)}, false)
+	_, err = r.turns.SaveRefs(r.ctx, l, map[string]string{"c": "ok", "big": strings.Repeat("x", model.MaxRefBytes+1)}, false, "")
 	r.is(err, model.ErrInvalid)
 
 	l = r.lose(l.Thread, "r2")

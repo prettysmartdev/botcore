@@ -525,3 +525,55 @@ func testStepAge(t *suite) {
 	t.ok(err)
 	t.equal(first, false)
 }
+
+func testUnstartTurn(t *suite) {
+	unstart := func(l model.Lease, turn string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) { t.ok(f.UnstartTurn(t.ctx, turn)) })
+	}
+	started := func(l model.Lease) (id string) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			id, err = f.LastStarted(t.ctx)
+			t.ok(err)
+		})
+		return id
+	}
+
+	// The only attempt leaves no trace.
+	l, turn := t.running("acme", "w1")
+	unstart(l, turn)
+	got := t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion, got.Epoch}, []any{model.TurnQueued, 0, "", int64(0)})
+	t.equal(started(l), "")
+	unstart(l, turn) // it is queued, so this changes nothing
+	t.equal(t.turn(l, turn), got)
+
+	// A second one leaves the first, which some version ran.
+	t.start(l, turn)
+	version := t.turn(l, turn).RuntimeVersion
+	t.release(l, true)
+	l = t.claim(l.Thread, "w2", long)
+	unstart(l, turn) // it was started under another lease
+	t.equal(t.turn(l, turn).Status, model.TurnRunning)
+	t.start(l, turn)
+	unstart(l, turn)
+	got = t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 1, version})
+	t.equal(started(l), turn)
+
+	// A journal row, a turn of another thread, and ids of nothing.
+	t.start(l, turn)
+	other, _ := t.running("acme", "w1")
+	unstart(other, turn)
+	unstart(l, "")
+	unstart(l, "nonsense")
+	unstart(l, "00000000-0000-0000-0000-000000000000")
+	t.fenced(l, func(f store.Fenced) {
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "k", Kind: model.KindStep, State: model.StepBegun}))
+	})
+	unstart(l, turn)
+	got = t.turn(l, turn)
+	t.equal([]any{got.Status, got.Attempts}, []any{model.TurnRunning, 2})
+}
