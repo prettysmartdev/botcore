@@ -1,6 +1,6 @@
 # Local Development
 
-Development: local, with Postgres and NATS in containers
+Development: local, with Postgres in a container
 Build tools: make, go, npm, cargo, buf
 
 ## Workflows:
@@ -12,7 +12,7 @@ Developer Loop:
 
 Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
-- `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases. NATS joins it with the bus.
+- `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases.
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
 - Tests use scripted model endpoints and a small test agent for ACP. They need no API keys.
 - Test storage behaviour against real databases, not mocks.

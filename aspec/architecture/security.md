@@ -31,7 +31,7 @@ RBAC:
 - Asking for a scope doesn't entitle anyone to it. A selector outside the grant is refused with an error, because a trimmed stream would look like nothing happened.
 - Labels filter. They never grant access.
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
-- NATS permissions per tenant are a second barrier where more than botcore can reach the bus.
+- The bus is in botcore's process or in its database, so nothing besides botcore can reach it.
 
 ## Data
 

@@ -203,9 +203,9 @@ Description and Scope:
 |---|---|
 | Memory | One process |
 | Polling, no bus | Any number of instances. Text arrives in chunks of about a second. |
-| NATS core | Low delay across instances. Subjects are `bc.ev.<root>.<thread>.<tiers>`. |
-| Postgres `NOTIFY` | Low delay with nothing extra to run, at modest load |
+| Postgres `NOTIFY` | Low delay across instances, with nothing extra to run. Notifications are sent in small batches, outside the transaction that commits the events. |
 
+- A bus outside the database, such as NATS, is deferred indefinitely.
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
 - Reconnecting readers are spread out in time, and catch-up reads are limited, so an outage doesn't flood the database.
 

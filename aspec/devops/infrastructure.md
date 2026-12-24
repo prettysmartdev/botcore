@@ -10,7 +10,7 @@ Automation: the user's own
 |---|---|
 | Single binary | A Go program with botcore embedded, and SQLite |
 | One host | `botcore`, SQLite or Postgres, and runners |
-| Many hosts | Several `botcore` instances behind a load balancer, Postgres, runners, and NATS where early text must cross instances quickly |
+| Many hosts | Several `botcore` instances behind a load balancer, Postgres and runners. The Postgres `NOTIFY` bus carries wake-ups and early text across instances. |
 
 Best practices:
 - botcore instances are stateless and interchangeable. No sticky sessions are needed.
@@ -26,4 +26,3 @@ Best practices:
 Security and RBAC:
 - Only botcore can reach the database.
 - Runners need outbound access to botcore, and no inbound port.
-- Restrict NATS subjects by tenant where anything besides botcore can reach it.

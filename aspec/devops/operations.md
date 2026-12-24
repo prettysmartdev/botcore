@@ -13,7 +13,7 @@ Environment variables:
 | Variable | Read by | Meaning |
 |---|---|---|
 | `BOTCORE_DATABASE_URL` | Server | Postgres URL (`postgres://…`) or SQLite file (`sqlite:PATH`) |
-| `BOTCORE_BUS` | Server | `memory`, `poll`, `postgres`, or a NATS URL |
+| `BOTCORE_BUS` | Server | `memory`, `poll` or `postgres` |
 | `BOTCORE_LISTEN` | Server | Address to listen on |
 | `BOTCORE_URL` | Runners, clients | Where botcore is |
 | `BOTCORE_TOKEN` | Runners, clients | The token to send |
