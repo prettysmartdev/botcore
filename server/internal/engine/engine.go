@@ -1,0 +1,174 @@
+// Package engine owns the mechanics of botcore: the turn engine, the
+// queue and the dispatcher, and their goroutines. It knows nothing about
+// who is calling or over what, and trusts the command layer to have
+// checked access.
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+)
+
+// Options configure an engine.
+type Options struct {
+	LeaseTTL      time.Duration
+	SweepInterval time.Duration
+	Workers       int
+	MaxAttempts   int
+	Tree          model.TreeLimits
+	// Queue replaces the built-in queue. It is for drivers and tests.
+	Queue  func(builtin driver.Queue) driver.Queue
+	Logger *slog.Logger
+}
+
+// Engine is one instance's mechanics.
+type Engine struct {
+	Turns   *turn.Turns
+	Runners *dispatch.Registry
+
+	st    store.Store
+	q     driver.Queue
+	o     Options
+	log   *slog.Logger
+	owner string // this instance, as the owner of threads it settles itself
+}
+
+// New checks the options and connects the parts. Nothing runs until Run.
+func New(st store.Store, o Options) (*Engine, error) {
+	if o.Workers < 1 {
+		return nil, fmt.Errorf("engine: workers must be at least 1")
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree})
+	if err != nil {
+		return nil, err
+	}
+	id := make([]byte, 6)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger,
+		owner: "botcore/" + hex.EncodeToString(id)}
+	var q driver.Queue = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.Runners.Runtimes, Logger: o.Logger})
+	if o.Queue != nil {
+		q = o.Queue(q)
+	}
+	e.q = q
+	st.SetQueue(q)
+	return e, nil
+}
+
+// Run looks at ready threads until ctx ends.
+func (e *Engine) Run(ctx context.Context) error {
+	return e.q.Run(ctx, e.o.Workers, e.look)
+}
+
+// Nudge makes the queue look now. It is for moments the store can't see,
+// such as a runner connecting.
+func (e *Engine) Nudge(ctx context.Context) {
+	_ = e.q.Wake(ctx, nil, driver.Wake{})
+}
+
+// look is what the queue calls for a thread that may have work. It finds
+// a connected runner with a free slot, claims the thread for it and sends
+// it the turn. Where no runner is needed or none can be had, the engine
+// claims the thread itself to settle it.
+func (e *Engine) look(ctx context.Context, w driver.Wake) error {
+	if w.Thread == "" {
+		return nil
+	}
+	p, err := e.st.Peek(ctx, w.Thread)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, rn := range e.Runners.For(p.Runtime, p.RuntimeVersion) {
+		lease, err := e.claimFor(ctx, rn, w.Thread)
+		if err != nil {
+			return err
+		}
+		if lease == nil {
+			continue
+		}
+		rt := rn.Runtimes[p.Runtime]
+		a, err := e.Turns.Advance(ctx, *lease, &rt)
+		if err != nil {
+			if errors.Is(err, model.ErrLeaseLost) {
+				return nil
+			}
+			return err
+		}
+		if a != nil {
+			if err := rn.Conn.Send(ctx, dispatch.Work{Assignment: a}); err != nil {
+				// The turn is started and nobody runs it. The lease runs
+				// out and the next claim takes it over.
+				e.log.Warn("engine: sending a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+			}
+		}
+		// More may be ready now.
+		e.Nudge(ctx)
+		return nil
+	}
+	if !p.Settle && !p.Owned {
+		// It only needs a runner, and none here has room.
+		return nil
+	}
+	// A cancel is waiting, or a runner's lease ran out. Take the thread as
+	// this instance: end what must end, and clear the dead owner so the
+	// thread is an ordinary ready one again.
+	lease, err := e.st.Claim(ctx, w.Thread, e.owner, e.o.LeaseTTL)
+	if err != nil || lease == nil {
+		return err
+	}
+	if _, err := e.Turns.Advance(ctx, *lease, nil); err != nil && !errors.Is(err, model.ErrLeaseLost) {
+		return err
+	}
+	return nil
+}
+
+// claimFor claims a thread for a runner if the runner has a free slot.
+// Nil means it has none, or the thread is not claimable.
+func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string) (*model.Lease, error) {
+	rn.Claiming.Lock()
+	defer rn.Claiming.Unlock()
+	held, err := e.st.Held(ctx, rn.ID)
+	if err != nil {
+		return nil, err
+	}
+	if held >= rn.MaxTurns {
+		return nil, nil
+	}
+	return e.st.Claim(ctx, thread, rn.ID, e.o.LeaseTTL)
+}
+
+// Cancel marks turns as cancelled and tells the runners connected here
+// that run them. A runner connected elsewhere hears it with its next
+// heartbeat.
+func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
+	running, err := e.st.Cancel(ctx, target)
+	if err != nil {
+		return err
+	}
+	for _, r := range running {
+		for _, rn := range e.Runners.ByID(r.Owner) {
+			_ = rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
+		}
+	}
+	return nil
+}

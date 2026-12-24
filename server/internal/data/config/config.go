@@ -1,0 +1,144 @@
+// Package config defines every setting once, with its name, environment
+// variable, flag, default and whether it is secret, and the one function
+// that resolves them. It takes the environment as a value.
+package config
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"strconv"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+)
+
+// Config is the resolved configuration of one botcore instance.
+type Config struct {
+	DatabaseURL   string
+	Listen        string
+	Token         string
+	LeaseTTL      time.Duration
+	SweepInterval time.Duration
+	Workers       int
+	MaxAttempts   int
+	MaxQueued     int
+	Tree          model.TreeLimits
+}
+
+// Setting is one setting. A secret is read from the environment only, so
+// it doesn't show up in a process list.
+type Setting struct {
+	Name    string // the flag, such as "lease-ttl"
+	Env     string // the environment variable
+	Default string
+	Secret  bool
+	Help    string
+	set     func(*Config, string) error
+}
+
+// Settings lists every setting, in the order help shows them.
+func Settings() []Setting {
+	return []Setting{
+		{Name: "database-url", Env: "BOTCORE_DATABASE_URL", Secret: true,
+			Help: "Postgres URL",
+			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
+		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
+			Help: "address to listen on",
+			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
+		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true,
+			Help: "the service token every call must carry",
+			set:  func(c *Config, v string) error { c.Token = v; return nil }},
+		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",
+			Help: "how long a runner's lease lasts without a heartbeat",
+			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},
+		{Name: "sweep-interval", Env: "BOTCORE_SWEEP_INTERVAL", Default: "1s",
+			Help: "how often to look for ready threads without being woken",
+			set:  duration(func(c *Config) *time.Duration { return &c.SweepInterval }, 10*time.Millisecond)},
+		{Name: "workers", Env: "BOTCORE_WORKERS", Default: "8",
+			Help: "how many threads this instance looks at in parallel",
+			set:  positive(func(c *Config) *int { return &c.Workers })},
+		{Name: "max-attempts", Env: "BOTCORE_MAX_ATTEMPTS", Default: "5",
+			Help: "how many runners may be lost on one turn before it is failed",
+			set:  positive(func(c *Config) *int { return &c.MaxAttempts })},
+		{Name: "max-queued", Env: "BOTCORE_MAX_QUEUED", Default: "100",
+			Help: "how many unfinished turns one thread may hold",
+			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
+		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),
+			Help: "levels in a tree of threads, the root included",
+			set:  positive(func(c *Config) *int { return &c.Tree.Depth })},
+		{Name: "tree-children", Env: "BOTCORE_TREE_CHILDREN", Default: strconv.Itoa(model.DefaultTreeLimits.Children),
+			Help: "children per parent thread",
+			set:  positive(func(c *Config) *int { return &c.Tree.Children })},
+		{Name: "tree-threads", Env: "BOTCORE_TREE_THREADS", Default: strconv.Itoa(model.DefaultTreeLimits.Threads),
+			Help: "threads per tree",
+			set:  positive(func(c *Config) *int { return &c.Tree.Threads })},
+	}
+}
+
+func duration(field func(*Config) *time.Duration, min time.Duration) func(*Config, string) error {
+	return func(c *Config, v string) error {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return err
+		}
+		if d < min {
+			return fmt.Errorf("must be at least %s", min)
+		}
+		*field(c) = d
+		return nil
+	}
+}
+
+func positive(field func(*Config) *int) func(*Config, string) error {
+	return func(c *Config, v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return err
+		}
+		if n < 1 {
+			return fmt.Errorf("must be at least 1")
+		}
+		*field(c) = n
+		return nil
+	}
+}
+
+// Resolve reads the settings from flags, then the environment, then the
+// defaults. A flag wins over the environment. It returns the arguments
+// that are not flags.
+func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
+	var c Config
+	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	flags := map[string]*string{}
+	for _, s := range Settings() {
+		if !s.Secret {
+			flags[s.Name] = fs.String(s.Name, "", s.Help)
+		}
+	}
+	if err := fs.Parse(args); err != nil {
+		return c, nil, err
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	for _, s := range Settings() {
+		v, from := s.Default, "the default of "+s.Name
+		if e := getenv(s.Env); e != "" {
+			v, from = e, s.Env
+		}
+		if given[s.Name] {
+			v, from = *flags[s.Name], "--"+s.Name
+		}
+		if v == "" {
+			continue
+		}
+		if err := s.set(&c, v); err != nil {
+			if s.Secret {
+				return c, nil, fmt.Errorf("%s: %v", from, err)
+			}
+			return c, nil, fmt.Errorf("%s: %q: %v", from, v, err)
+		}
+	}
+	return c, fs.Args(), nil
+}

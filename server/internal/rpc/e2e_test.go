@@ -1,0 +1,325 @@
+package rpc_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5/pgxpool"
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
+	"github.com/prettysmartdev/botcore/server/internal/rpc"
+)
+
+const token = "test-token"
+
+// server is a real botcore instance on a fresh Postgres schema, behind an
+// HTTP test server.
+type server struct {
+	url     string
+	runtime botcorev1connect.RuntimeServiceClient
+	client  botcorev1connect.ClientServiceClient
+}
+
+func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
+	t.Helper()
+	dsn := os.Getenv("BOTCORE_TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
+			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
+		}
+		t.Skip("BOTCORE_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	name := "rpc_" + hex.EncodeToString(b)
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+name); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc.ConnConfig.RuntimeParams["search_path"] = name
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Token = token
+	if cfg.LeaseTTL == 0 {
+		cfg.LeaseTTL = 5 * time.Second
+	}
+	if cfg.SweepInterval == 0 {
+		cfg.SweepInterval = 50 * time.Millisecond
+	}
+	if cfg.Workers == 0 {
+		cfg.Workers = 8
+	}
+	if cfg.MaxAttempts == 0 {
+		cfg.MaxAttempts = 5
+	}
+	if cfg.MaxQueued == 0 {
+		cfg.MaxQueued = 100
+	}
+	if cfg.Tree == (model.TreeLimits{}) {
+		cfg.Tree = model.DefaultTreeLimits
+	}
+	app, err := command.NewApp(postgres.New(pool), cfg, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = app.Run(ctx) }()
+	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
+	hs.Config.BaseContext = nil
+	hs.Start()
+	t.Cleanup(func() {
+		cancel()
+		hs.CloseClientConnections()
+		hs.Close()
+		<-done
+		pool.Close()
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+name+" CASCADE")
+		admin.Close()
+	})
+	auth := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			req.Header().Set("Authorization", "Bearer "+token)
+			return next(ctx, req)
+		}
+	}))
+	return &server{
+		url:     hs.URL,
+		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, hs.URL, auth),
+		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, hs.URL, auth),
+	}
+}
+
+// runner is the smallest runner: each turn is one pure step and an end.
+func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int) {
+	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: id, MaxTurns: int32(slots),
+		Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1",
+			Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}}})
+	req.Header().Set("Authorization", "Bearer "+token)
+	stream, err := s.runtime.Work(ctx, req)
+	if err != nil {
+		if ctx.Err() == nil {
+			t.Errorf("work: %v", err)
+		}
+		return
+	}
+	defer stream.Close()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for stream.Receive() {
+		a := stream.Msg().GetAssignment()
+		if a == nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for a != nil && ctx.Err() == nil {
+				next, err := s.runTurn(ctx, a)
+				if err != nil {
+					if ctx.Err() == nil {
+						t.Errorf("turn %s: %v", a.GetTurn().GetId(), err)
+					}
+					return
+				}
+				a = next
+			}
+		}()
+	}
+}
+
+func (s *server) runTurn(ctx context.Context, a *botcorev1.Assignment) (*botcorev1.Assignment, error) {
+	begin, err := s.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{
+		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "echo",
+		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}}))
+	if err != nil {
+		return nil, err
+	}
+	if begin.Msg.GetRun() != nil {
+		text := a.GetTurn().GetInput()[0].GetText()
+		_, err = s.runtime.CommitStep(ctx, connect.NewRequest(&botcorev1.CommitStepRequest{
+			Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "echo",
+			Result: &botcorev1.StepResult{Result: &botcorev1.StepResult_Value{Value: []byte(`"ok"`)}},
+			Events: []*botcorev1.NewEvent{{Type: "message", Data: []byte(fmt.Sprintf("%q", text))}}}))
+		if err != nil {
+			return nil, err
+		}
+	}
+	end, err := s.runtime.EndTurn(ctx, connect.NewRequest(&botcorev1.EndTurnRequest{
+		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Status: botcorev1.TurnStatus_TURN_STATUS_DONE}))
+	if err != nil {
+		return nil, err
+	}
+	return end.Msg.GetNext(), nil
+}
+
+// events reads a thread's whole log and checks its numbers have no gaps.
+func (s *server) events(ctx context.Context, t *testing.T, thread string) []*botcorev1.Event {
+	t.Helper()
+	var all []*botcorev1.Event
+	for {
+		res, err := s.client.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{
+			ThreadId: thread, AfterSeq: int64(len(all))}))
+		if err != nil {
+			t.Fatalf("list events: %v", err)
+		}
+		all = append(all, res.Msg.GetEvents()...)
+		if int64(len(all)) >= res.Msg.GetLastSeq() {
+			break
+		}
+	}
+	for i, e := range all {
+		if e.GetSeq() != int64(i+1) {
+			t.Fatalf("thread %s: event %d has number %d", thread, i+1, e.GetSeq())
+		}
+	}
+	return all
+}
+
+func ended(evs []*botcorev1.Event) int {
+	n := 0
+	for _, e := range evs {
+		if e.GetType() == model.EventTurnEnded {
+			n++
+		}
+	}
+	return n
+}
+
+// dropWakes is a queue that loses every wake.
+type dropWakes struct{ driver.Queue }
+
+func (dropWakes) Wake(context.Context, driver.Tx, driver.Wake) error { return nil }
+
+// With every wake deleted, the sweep over ready threads still finishes
+// every turn, in order.
+func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
+	s := newServer(t, command.Config{}, command.AppOptions{
+		Queue: func(q driver.Queue) driver.Queue { return dropWakes{q} }})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for i := range 3 {
+		go s.runner(ctx, t, fmt.Sprintf("runner-%d", i), 4)
+	}
+	const threads, turns = 20, 3
+	var ids []string
+	for i := range threads {
+		th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{
+			Scope: []string{fmt.Sprintf("tenant-%d", i%4)}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, th.Msg.GetThreadId())
+		for n := range turns {
+			_, err := s.client.Submit(ctx, connect.NewRequest(&botcorev1.SubmitRequest{
+				ThreadId: th.Msg.GetThreadId(), Key: fmt.Sprint(n),
+				Input: []*botcorev1.Message{{Role: "user", Text: fmt.Sprint(n)}}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, id := range ids {
+		var evs []*botcorev1.Event
+		for {
+			if evs = s.events(ctx, t, id); ended(evs) == turns {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("thread %s: %d of %d turns ended", id, ended(evs), turns)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		n := 0
+		for _, e := range evs {
+			if e.GetType() == "message" {
+				if want := fmt.Sprintf("%q", fmt.Sprint(n)); string(e.GetData()) != want {
+					t.Fatalf("thread %s: turn %d ran out of order: got %s", id, n, e.GetData())
+				}
+				n++
+			}
+		}
+	}
+}
+
+// Every failure a caller can see carries a code.
+func TestErrorsCarryCodes(t *testing.T) {
+	s := newServer(t, command.Config{}, command.AppOptions{})
+	ctx := context.Background()
+	code := func(err error) botcorev1.ErrorCode {
+		var ce *connect.Error
+		if !errors.As(err, &ce) {
+			t.Fatalf("not a connect error: %v", err)
+		}
+		for _, d := range ce.Details() {
+			if v, err := d.Value(); err == nil {
+				if ed, ok := v.(*botcorev1.ErrorDetail); ok {
+					return ed.GetCode()
+				}
+			}
+		}
+		return botcorev1.ErrorCode_ERROR_CODE_UNSPECIFIED
+	}
+	// No token.
+	bare := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url)
+	_, err := bare.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"}))
+	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_DENIED {
+		t.Errorf("no token: got %v", got)
+	}
+	// A protocol version from the future.
+	req := connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"})
+	req.Header().Set(rpc.VersionHeader, "99")
+	_, err = s.client.ListEvents(ctx, req)
+	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
+		t.Errorf("version: got %v", got)
+	}
+	_, err = s.client.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "00000000-0000-0000-0000-000000000000"}))
+	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Errorf("unknown thread: got %v", got)
+	}
+	_, err = s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{}))
+	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_INVALID {
+		t.Errorf("no scope: got %v", got)
+	}
+	// A write under a lease nobody holds.
+	th, err := s.client.CreateThread(ctx, connect.NewRequest(&botcorev1.CreateThreadRequest{
+		Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
+		Lease: &botcorev1.Lease{ThreadId: th.Msg.GetThreadId(), Epoch: 7, RunnerId: "ghost"},
+		Refs:  map[string]string{"k": "v"}}))
+	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST {
+		t.Errorf("stale lease: got %v", got)
+	}
+}

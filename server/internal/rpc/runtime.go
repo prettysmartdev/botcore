@@ -1,0 +1,258 @@
+package rpc
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"connectrpc.com/connect"
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"google.golang.org/protobuf/types/known/durationpb"
+)
+
+type runtimeServer struct {
+	cmds   *command.Commands
+	access *command.Access
+	ping   time.Duration
+}
+
+func leaseIn(l *botcorev1.Lease) model.Lease {
+	return model.Lease{Thread: l.GetThreadId(), Epoch: l.GetEpoch(), Owner: l.GetRunnerId()}
+}
+
+func assignmentOut(a *command.Assignment) *botcorev1.Assignment {
+	if a == nil {
+		return nil
+	}
+	refs := make(map[string]*botcorev1.Ref, len(a.Refs))
+	for k, r := range a.Refs {
+		refs[k] = &botcorev1.Ref{Value: r.Value, Seq: r.Seq}
+	}
+	return &botcorev1.Assignment{
+		Lease: &botcorev1.Lease{ThreadId: a.Lease.Thread, Epoch: a.Lease.Epoch, RunnerId: a.Lease.Owner},
+		Thread: &botcorev1.ThreadInfo{
+			Id: a.Thread.ID, Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refs,
+			LastSeq: a.Thread.LastSeq, ParentId: a.Thread.ParentID, RootId: a.Thread.RootID, Labels: a.Thread.Labels,
+		},
+		Turn:     &botcorev1.TurnInfo{Id: a.Turn.ID, Input: messagesOut(a.Turn.Input), Attempt: int32(a.Attempt)},
+		LeaseTtl: durationpb.New(a.TTL),
+	}
+}
+
+// conn is a runner's Work stream as the dispatcher sees it. Send only
+// queues: one goroutine writes to the stream.
+type conn struct {
+	out chan *botcorev1.WorkResponse
+}
+
+func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
+	var msg *botcorev1.WorkResponse
+	switch {
+	case w.Assignment != nil:
+		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Assignment{Assignment: assignmentOut(w.Assignment)}}
+	case w.Cancel != nil:
+		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Cancel{
+			Cancel: &botcorev1.CancelNotice{ThreadId: w.Cancel.Thread, TurnId: w.Cancel.Turn}}}
+	default:
+		return nil
+	}
+	select {
+	case c.out <- msg:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return errors.New("the runner's stream is not taking messages")
+	}
+}
+
+func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1.WorkRequest], stream *connect.ServerStream[botcorev1.WorkResponse]) error {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return err
+	}
+	hello := command.RunnerHello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns()), Runtimes: map[string]command.RuntimeInfo{}}
+	for _, rt := range req.Msg.GetRuntimes() {
+		c := rt.GetCapabilities()
+		hello.Runtimes[rt.GetName()] = command.RuntimeInfo{Version: rt.GetVersion(),
+			Caps: model.Capabilities{Replay: c.GetReplay(), Steer: c.GetSteer(), Park: c.GetPark()}}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := &conn{out: make(chan *botcorev1.WorkResponse, 16)}
+	done := make(chan *command.Error, 1)
+	go func() { done <- s.cmds.Work(ctx, id, hello, c) }()
+
+	// The first message tells the runner it is connected.
+	if err := stream.Send(&botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}); err != nil {
+		cancel()
+		<-done
+		return err
+	}
+	t := time.NewTicker(s.ping)
+	defer t.Stop()
+	for {
+		var msg *botcorev1.WorkResponse
+		select {
+		case cerr := <-done:
+			if cerr != nil {
+				return toConnect(cerr)
+			}
+			return ctxErr(ctx)
+		case msg = <-c.out:
+		case <-t.C:
+			msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Ping{Ping: &botcorev1.Ping{}}}
+		}
+		if err := stream.Send(msg); err != nil {
+			cancel()
+			<-done
+			return err
+		}
+	}
+}
+
+func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	m := req.Msg
+	var spec command.StepSpec
+	switch st := m.GetStep().(type) {
+	case *botcorev1.BeginStepRequest_Effect:
+		switch st.Effect {
+		case botcorev1.Effect_EFFECT_PURE:
+			spec.Effect = model.EffectPure
+		case botcorev1.Effect_EFFECT_IDEMPOTENT:
+			spec.Effect = model.EffectIdempotent
+		case botcorev1.Effect_EFFECT_ONCE:
+			spec.Effect = model.EffectOnce
+		}
+	case *botcorev1.BeginStepRequest_Ask:
+		spec.Ask = &command.AskSpec{Question: st.Ask.GetQuestion()}
+	case *botcorev1.BeginStepRequest_Spawn:
+		spec.Spawn = &command.SpawnSpec{Runtime: st.Spawn.GetRuntime(), Input: messagesIn(st.Spawn.GetInput()), Refs: st.Spawn.GetRefs()}
+	case *botcorev1.BeginStepRequest_Join:
+		spec.Join = &command.JoinSpec{Threads: st.Join.GetThreadIds()}
+	}
+	out, cerr := s.cmds.BeginStep(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetKey(), spec)
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	res := &botcorev1.BeginStepResponse{}
+	switch {
+	case out.Done != nil:
+		r := &botcorev1.StepResult{}
+		if out.Done.State == model.StepFailed {
+			r.Result = &botcorev1.StepResult_Error{Error: &botcorev1.StepError{Message: out.Done.Error}}
+		} else {
+			r.Result = &botcorev1.StepResult_Value{Value: out.Done.Value}
+		}
+		res.Outcome = &botcorev1.BeginStepResponse_Done{Done: r}
+	case out.Unknown:
+		res.Outcome = &botcorev1.BeginStepResponse_Unknown{Unknown: &botcorev1.StepUnknown{}}
+	case out.Parked:
+		res.Outcome = &botcorev1.BeginStepResponse_Parked{Parked: &botcorev1.StepParked{}}
+	case out.Wait > 0:
+		res.Outcome = &botcorev1.BeginStepResponse_Wait{Wait: &botcorev1.StepWait{RetryAfter: durationpb.New(out.Wait)}}
+	default:
+		res.Outcome = &botcorev1.BeginStepResponse_Run{Run: &botcorev1.StepRun{Attempt: int32(out.Run)}}
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (s *runtimeServer) CommitStep(ctx context.Context, req *connect.Request[botcorev1.CommitStepRequest]) (*connect.Response[botcorev1.CommitStepResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	m := req.Msg
+	sc := command.StepCommit{Refs: m.GetRefs()}
+	switch r := m.GetResult().GetResult().(type) {
+	case *botcorev1.StepResult_Error:
+		msg := r.Error.GetMessage()
+		sc.Failure = &msg
+	case *botcorev1.StepResult_Value:
+		sc.Value = r.Value
+	}
+	for _, e := range m.GetEvents() {
+		sc.Events = append(sc.Events, model.NewEvent{Type: e.GetType(), ID: e.GetId(), Data: e.GetData()})
+	}
+	for _, j := range m.GetOutbox() {
+		sc.Outbox = append(sc.Outbox, model.OutboxJob{Queue: j.GetQueue(), Kind: j.GetKind(), Data: j.GetData()})
+	}
+	last, cerr := s.cmds.CommitStep(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetKey(), sc)
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.CommitStepResponse{LastSeq: last}), nil
+}
+
+func (s *runtimeServer) StreamText(ctx context.Context, req *connect.Request[botcorev1.StreamTextRequest]) (*connect.Response[botcorev1.StreamTextResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	m := req.Msg
+	last, cerr := s.cmds.StreamText(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetStepKey(), m.GetOffset(), m.GetText())
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.StreamTextResponse{LastSeq: last}), nil
+}
+
+func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcorev1.EndTurnRequest]) (*connect.Response[botcorev1.EndTurnResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	m := req.Msg
+	var status model.TurnStatus
+	switch m.GetStatus() {
+	case botcorev1.TurnStatus_TURN_STATUS_DONE:
+		status = model.TurnDone
+	case botcorev1.TurnStatus_TURN_STATUS_FAILED:
+		status = model.TurnFailed
+	case botcorev1.TurnStatus_TURN_STATUS_CANCELLED:
+		status = model.TurnCancelled
+	}
+	next, cerr := s.cmds.EndTurn(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), status, m.GetResult(), m.GetError())
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.EndTurnResponse{Next: assignmentOut(next)}), nil
+}
+
+func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botcorev1.HeartbeatRequest]) (*connect.Response[botcorev1.HeartbeatResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	leases := make([]model.Lease, 0, len(req.Msg.GetLeases()))
+	for _, l := range req.Msg.GetLeases() {
+		leases = append(leases, leaseIn(l))
+	}
+	states, cerr := s.cmds.Heartbeat(ctx, id, req.Msg.GetRunnerId(), leases)
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	out := &botcorev1.HeartbeatResponse{}
+	for _, st := range states {
+		out.Leases = append(out.Leases, &botcorev1.LeaseState{ThreadId: st.Thread, Lost: st.Lost, CancelledTurnId: st.CancelledTurn})
+	}
+	return connect.NewResponse(out), nil
+}
+
+func (s *runtimeServer) SaveRefs(ctx context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
+	id, err := identify(s.access, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	last, cerr := s.cmds.SaveRefs(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetRefs())
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.SaveRefsResponse{LastSeq: last}), nil
+}
