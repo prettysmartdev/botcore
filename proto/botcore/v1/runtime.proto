@@ -233,9 +233,14 @@ message NewEvent {
   bytes data = 3;
 }
 
-// OutboxJob is something to send after the commit.
+// OutboxJob is a job for an app's own queue. It is sent after the commit that
+// stores it, again and again until the queue accepts it, each time with the
+// same id, which botcore makes.
 message OutboxJob {
+  // A queue that botcore has a bridge for. A job for any other waits until
+  // there is one.
   string queue = 1;
+  // For queues whose workers go by it. It may be empty.
   string kind = 2;
   // JSON.
   bytes data = 3;
@@ -267,6 +272,9 @@ message EndTurnRequest {
   // JSON. What a parent's Join receives.
   bytes result = 4;
   string error = 5;
+  // Jobs to send once the end is stored. A repeat for a turn that has ended
+  // adds none.
+  repeated OutboxJob outbox = 6;
 }
 
 message EndTurnResponse {

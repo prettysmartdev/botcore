@@ -1786,11 +1786,16 @@ func (x *NewEvent) GetData() []byte {
 	return nil
 }
 
-// OutboxJob is something to send after the commit.
+// OutboxJob is a job for an app's own queue. It is sent after the commit that
+// stores it, again and again until the queue accepts it, each time with the
+// same id, which botcore makes.
 type OutboxJob struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Queue string                 `protobuf:"bytes,1,opt,name=queue,proto3" json:"queue,omitempty"`
-	Kind  string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	// A queue that botcore has a bridge for. A job for any other waits until
+	// there is one.
+	Queue string `protobuf:"bytes,1,opt,name=queue,proto3" json:"queue,omitempty"`
+	// For queues whose workers go by it. It may be empty.
+	Kind string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	// JSON.
 	Data          []byte `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2021,8 +2026,11 @@ type EndTurnRequest struct {
 	// DONE, FAILED or CANCELLED.
 	Status TurnStatus `protobuf:"varint,3,opt,name=status,proto3,enum=botcore.v1.TurnStatus" json:"status,omitempty"`
 	// JSON. What a parent's Join receives.
-	Result        []byte `protobuf:"bytes,4,opt,name=result,proto3" json:"result,omitempty"`
-	Error         string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	Result []byte `protobuf:"bytes,4,opt,name=result,proto3" json:"result,omitempty"`
+	Error  string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	// Jobs to send once the end is stored. A repeat for a turn that has ended
+	// adds none.
+	Outbox        []*OutboxJob `protobuf:"bytes,6,rep,name=outbox,proto3" json:"outbox,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2090,6 +2098,13 @@ func (x *EndTurnRequest) GetError() string {
 		return x.Error
 	}
 	return ""
+}
+
+func (x *EndTurnRequest) GetOutbox() []*OutboxJob {
+	if x != nil {
+		return x.Outbox
+	}
+	return nil
 }
 
 type EndTurnResponse struct {
@@ -2793,13 +2808,14 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x03R\x06offset\x12\x12\n" +
 	"\x04text\x18\x05 \x01(\tR\x04text\"/\n" +
 	"\x12StreamTextResponse\x12\x19\n" +
-	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xb0\x01\n" +
+	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xdf\x01\n" +
 	"\x0eEndTurnRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12.\n" +
 	"\x06status\x18\x03 \x01(\x0e2\x16.botcore.v1.TurnStatusR\x06status\x12\x16\n" +
 	"\x06result\x18\x04 \x01(\fR\x06result\x12\x14\n" +
-	"\x05error\x18\x05 \x01(\tR\x05error\"=\n" +
+	"\x05error\x18\x05 \x01(\tR\x05error\x12-\n" +
+	"\x06outbox\x18\x06 \x03(\v2\x15.botcore.v1.OutboxJobR\x06outbox\"=\n" +
 	"\x0fEndTurnResponse\x12*\n" +
 	"\x04next\x18\x01 \x01(\v2\x16.botcore.v1.AssignmentR\x04next\"Z\n" +
 	"\x10HeartbeatRequest\x12\x1b\n" +
@@ -2961,39 +2977,40 @@ var file_botcore_v1_runtime_proto_depIdxs = []int32{
 	47, // 35: botcore.v1.StreamTextRequest.lease:type_name -> botcore.v1.Lease
 	47, // 36: botcore.v1.EndTurnRequest.lease:type_name -> botcore.v1.Lease
 	50, // 37: botcore.v1.EndTurnRequest.status:type_name -> botcore.v1.TurnStatus
-	5,  // 38: botcore.v1.EndTurnResponse.next:type_name -> botcore.v1.Assignment
-	47, // 39: botcore.v1.HeartbeatRequest.leases:type_name -> botcore.v1.Lease
-	34, // 40: botcore.v1.HeartbeatResponse.leases:type_name -> botcore.v1.LeaseState
-	47, // 41: botcore.v1.SaveRefsRequest.lease:type_name -> botcore.v1.Lease
-	46, // 42: botcore.v1.SaveRefsRequest.refs:type_name -> botcore.v1.SaveRefsRequest.RefsEntry
-	47, // 43: botcore.v1.NextTurnRequest.lease:type_name -> botcore.v1.Lease
-	1,  // 44: botcore.v1.NextTurnRequest.capabilities:type_name -> botcore.v1.Capabilities
-	5,  // 45: botcore.v1.NextTurnResponse.next:type_name -> botcore.v1.Assignment
-	51, // 46: botcore.v1.ThreadInfo.RefsEntry.value:type_name -> botcore.v1.Ref
-	51, // 47: botcore.v1.DeletedNotice.RefsEntry.value:type_name -> botcore.v1.Ref
-	3,  // 48: botcore.v1.RuntimeService.Work:input_type -> botcore.v1.WorkRequest
-	12, // 49: botcore.v1.RuntimeService.BeginStep:input_type -> botcore.v1.BeginStepRequest
-	24, // 50: botcore.v1.RuntimeService.CommitStep:input_type -> botcore.v1.CommitStepRequest
-	28, // 51: botcore.v1.RuntimeService.StreamText:input_type -> botcore.v1.StreamTextRequest
-	30, // 52: botcore.v1.RuntimeService.EndTurn:input_type -> botcore.v1.EndTurnRequest
-	32, // 53: botcore.v1.RuntimeService.Heartbeat:input_type -> botcore.v1.HeartbeatRequest
-	35, // 54: botcore.v1.RuntimeService.SaveRefs:input_type -> botcore.v1.SaveRefsRequest
-	37, // 55: botcore.v1.RuntimeService.NextTurn:input_type -> botcore.v1.NextTurnRequest
-	39, // 56: botcore.v1.RuntimeService.DeletionDone:input_type -> botcore.v1.DeletionDoneRequest
-	4,  // 57: botcore.v1.RuntimeService.Work:output_type -> botcore.v1.WorkResponse
-	17, // 58: botcore.v1.RuntimeService.BeginStep:output_type -> botcore.v1.BeginStepResponse
-	27, // 59: botcore.v1.RuntimeService.CommitStep:output_type -> botcore.v1.CommitStepResponse
-	29, // 60: botcore.v1.RuntimeService.StreamText:output_type -> botcore.v1.StreamTextResponse
-	31, // 61: botcore.v1.RuntimeService.EndTurn:output_type -> botcore.v1.EndTurnResponse
-	33, // 62: botcore.v1.RuntimeService.Heartbeat:output_type -> botcore.v1.HeartbeatResponse
-	36, // 63: botcore.v1.RuntimeService.SaveRefs:output_type -> botcore.v1.SaveRefsResponse
-	38, // 64: botcore.v1.RuntimeService.NextTurn:output_type -> botcore.v1.NextTurnResponse
-	40, // 65: botcore.v1.RuntimeService.DeletionDone:output_type -> botcore.v1.DeletionDoneResponse
-	57, // [57:66] is the sub-list for method output_type
-	48, // [48:57] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	26, // 38: botcore.v1.EndTurnRequest.outbox:type_name -> botcore.v1.OutboxJob
+	5,  // 39: botcore.v1.EndTurnResponse.next:type_name -> botcore.v1.Assignment
+	47, // 40: botcore.v1.HeartbeatRequest.leases:type_name -> botcore.v1.Lease
+	34, // 41: botcore.v1.HeartbeatResponse.leases:type_name -> botcore.v1.LeaseState
+	47, // 42: botcore.v1.SaveRefsRequest.lease:type_name -> botcore.v1.Lease
+	46, // 43: botcore.v1.SaveRefsRequest.refs:type_name -> botcore.v1.SaveRefsRequest.RefsEntry
+	47, // 44: botcore.v1.NextTurnRequest.lease:type_name -> botcore.v1.Lease
+	1,  // 45: botcore.v1.NextTurnRequest.capabilities:type_name -> botcore.v1.Capabilities
+	5,  // 46: botcore.v1.NextTurnResponse.next:type_name -> botcore.v1.Assignment
+	51, // 47: botcore.v1.ThreadInfo.RefsEntry.value:type_name -> botcore.v1.Ref
+	51, // 48: botcore.v1.DeletedNotice.RefsEntry.value:type_name -> botcore.v1.Ref
+	3,  // 49: botcore.v1.RuntimeService.Work:input_type -> botcore.v1.WorkRequest
+	12, // 50: botcore.v1.RuntimeService.BeginStep:input_type -> botcore.v1.BeginStepRequest
+	24, // 51: botcore.v1.RuntimeService.CommitStep:input_type -> botcore.v1.CommitStepRequest
+	28, // 52: botcore.v1.RuntimeService.StreamText:input_type -> botcore.v1.StreamTextRequest
+	30, // 53: botcore.v1.RuntimeService.EndTurn:input_type -> botcore.v1.EndTurnRequest
+	32, // 54: botcore.v1.RuntimeService.Heartbeat:input_type -> botcore.v1.HeartbeatRequest
+	35, // 55: botcore.v1.RuntimeService.SaveRefs:input_type -> botcore.v1.SaveRefsRequest
+	37, // 56: botcore.v1.RuntimeService.NextTurn:input_type -> botcore.v1.NextTurnRequest
+	39, // 57: botcore.v1.RuntimeService.DeletionDone:input_type -> botcore.v1.DeletionDoneRequest
+	4,  // 58: botcore.v1.RuntimeService.Work:output_type -> botcore.v1.WorkResponse
+	17, // 59: botcore.v1.RuntimeService.BeginStep:output_type -> botcore.v1.BeginStepResponse
+	27, // 60: botcore.v1.RuntimeService.CommitStep:output_type -> botcore.v1.CommitStepResponse
+	29, // 61: botcore.v1.RuntimeService.StreamText:output_type -> botcore.v1.StreamTextResponse
+	31, // 62: botcore.v1.RuntimeService.EndTurn:output_type -> botcore.v1.EndTurnResponse
+	33, // 63: botcore.v1.RuntimeService.Heartbeat:output_type -> botcore.v1.HeartbeatResponse
+	36, // 64: botcore.v1.RuntimeService.SaveRefs:output_type -> botcore.v1.SaveRefsResponse
+	38, // 65: botcore.v1.RuntimeService.NextTurn:output_type -> botcore.v1.NextTurnResponse
+	40, // 66: botcore.v1.RuntimeService.DeletionDone:output_type -> botcore.v1.DeletionDoneResponse
+	58, // [58:67] is the sub-list for method output_type
+	49, // [49:58] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_runtime_proto_init() }
