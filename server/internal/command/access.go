@@ -239,6 +239,8 @@ const tokenTTL = 5 * time.Second
 const (
 	missTTL  = time.Second
 	missesOf = 1024
+	// looksAtOnce is how many ids that the instance hasn't seen are read at once.
+	looksAtOnce = 8
 )
 
 // Access turns the token and the grant of a call into an Identity.
@@ -266,6 +268,10 @@ type Access struct {
 	// bootstrap token is empty.
 	streams map[string]int
 	tries   *tries
+	// holdBack is how long a refusal waits if its address had too many.
+	holdBack time.Duration
+	// looking has room for the reads of unknown ids that may go on at once.
+	looking chan struct{}
 	// refused logs the tokens that weren't let in.
 	refused *refusals
 }
@@ -280,7 +286,8 @@ type cached struct {
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
-		missing: map[string]time.Time{}, tries: newTries()}
+		missing: map[string]time.Time{}, tries: newTries(),
+		holdBack: refusalWait, looking: make(chan struct{}, looksAtOnce)}
 	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
@@ -357,16 +364,18 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 		return Identity{}, refused
 	}
 	name, stored := tokenID(token)
-	// Someone else's guesses from the same address, such as a proxy's, don't keep
-	// out a token whose id this instance knows. Its secret can't be guessed.
-	if a.tries.tooMany(from) && !(stored && a.knows(name)) {
-		a.refused.add(from, "too many wrong ones", "")
-		return Identity{}, &Error{Code: CodeUnavailable,
-			Message: "too many calls with a wrong token came from this address; try again in a second"}
-	}
+	// Only an answer that turns out as a refusal is held back, and never a look
+	// at a token: everyone behind a proxy has one address, so a right token has to
+	// get in whatever others there send. If it didn't, runners would lose their
+	// leases after a failover, on an instance that hasn't seen their tokens yet.
 	wrong := func(why string) (Identity, *Error) {
-		a.tries.wrong(from)
 		a.refused.add(from, why, name)
+		if a.tries.wrong(from) {
+			select {
+			case <-time.After(a.holdBack):
+			case <-ctx.Done():
+			}
+		}
 		return Identity{}, refused
 	}
 	sum := sha256.Sum256([]byte(token))
@@ -394,27 +403,46 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	return Identity{kind: t.Kind, grant: t.Grant, serves: t.Serves, token: t.ID, access: a}, nil
 }
 
-// find is read, unless that was less than the TTL ago.
+// find is read, unless that was less than the TTL ago. Few reads of ids that this
+// instance has not seen go on at once, so that made-up ones can't take all
+// connections to the database. The others wait. What is known doesn't.
 func (a *Access) find(ctx context.Context, id string) (model.Token, error) {
-	a.mu.Lock()
-	c, ok := a.tokens[id]
-	missed, miss := a.missing[id]
-	a.mu.Unlock()
-	if ok && time.Since(c.read) < a.ttl {
-		return c.token, nil
+	t, known, err, done := a.remembered(id)
+	if done {
+		return t, err
 	}
-	if miss && time.Since(missed) < missTTL {
-		return model.Token{}, model.ErrNotFound
+	if !known {
+		select {
+		case a.looking <- struct{}{}:
+			defer func() { <-a.looking }()
+		case <-ctx.Done():
+			return model.Token{}, ctx.Err()
+		}
+		// Another call may have found out meanwhile.
+		if t, _, err, done := a.remembered(id); done {
+			return t, err
+		}
+		// A read that hangs must not keep its place.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, tokenTTL)
+		defer cancel()
 	}
 	return a.read(ctx, id)
 }
 
-// knows reports whether this instance has ever read the token with the id.
-func (a *Access) knows(id string) bool {
+// remembered returns what is known about an id: whether there ever was a token
+// with it, and if done, the answer without a read.
+func (a *Access) remembered(id string) (t model.Token, known bool, err error, done bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, ok := a.tokens[id]
-	return ok
+	c, known := a.tokens[id]
+	if known && time.Since(c.read) < a.ttl {
+		return c.token, true, nil, true
+	}
+	if missed, ok := a.missing[id]; ok && time.Since(missed) < missTTL {
+		return model.Token{}, known, model.ErrNotFound, true
+	}
+	return model.Token{}, known, nil, false
 }
 
 func (a *Access) read(ctx context.Context, id string) (model.Token, error) {

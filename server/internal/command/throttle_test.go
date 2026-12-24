@@ -1,25 +1,28 @@
 package command
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 func TestTries(t *testing.T) {
 	now := time.Unix(1000, 0)
 	tr := newTries()
 	tr.now = func() time.Time { return now }
-	// use tries until the address has to wait, and returns how often.
+	// use tries until an answer is held back, and returns how many were not.
 	use := func(remote string) (n int) {
-		for ; !tr.tooMany(remote) && n < 1000; n++ {
-			tr.wrong(remote)
+		for !tr.wrong(remote) && n < 1000 {
+			n++
 		}
 		return n
 	}
@@ -64,52 +67,134 @@ func TestTries(t *testing.T) {
 	}
 }
 
-func TestWrongTokensHaveToWait(t *testing.T) {
+// Everyone behind a proxy has one address. A flood of wrong tokens from there
+// holds back its own answers, and no right token, also not one that the instance
+// has never seen, as after a failover.
+func TestWrongTokensDontKeepOutRightOnes(t *testing.T) {
 	r := newAccessRig(t)
-	st := &asked{Store: r.st}
-	a := NewAccess(st, testToken, slog.New(slog.DiscardHandler))
+	a := NewAccess(r.st, testToken, slog.New(slog.DiscardHandler))
+	a.holdBack = time.Hour
 	now := time.Now()
 	a.tries.now = func() time.Time { return now }
-	_, known := r.create(NewToken{Kind: "admin"})
-	_, unknown := r.create(NewToken{Kind: "admin"})
-	try := func(token, from string) *Error {
-		_, e := a.Identify(t.Context(), Credentials{Token: token, From: from, Version: ProtocolVersion})
+	const proxy = "10.0.0.1:1"
+	try := func(ctx context.Context, token, from string) *Error {
+		_, e := a.Identify(ctx, Credentials{Token: token, From: from, Version: ProtocolVersion})
 		return e
 	}
-	if e := try(known, "10.0.0.1:1"); e != nil {
-		t.Fatal(e)
-	}
-	// Calls without a token are no guesses.
+	// Calls without a token are not counted.
 	for range 2 * triesAtOnce {
-		code(t, "no token", try("", "10.0.0.1:1"), CodeUnauthenticated)
+		code(t, "no token", try(t.Context(), "", proxy), CodeUnauthenticated)
+	}
+	guess := func(i int) string {
+		if i%2 == 0 {
+			_, token := newToken()
+			return token
+		}
+		return fmt.Sprint("guess ", i)
 	}
 	for i := range triesAtOnce {
-		guess := fmt.Sprint("guess ", i)
-		if i%2 == 0 {
-			_, guess = newToken()
+		code(t, "a guess", try(t.Context(), guess(i), proxy), CodeUnauthenticated)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	held := make(chan *Error, 50)
+	for i := range cap(held) {
+		go func() { held <- try(ctx, guess(i), proxy) }()
+	}
+	// Each of these would hang for an hour if it were held back.
+	for range 3 {
+		_, unseen := r.create(NewToken{Kind: "admin"})
+		for name, token := range map[string]string{"the static token": testToken, "a token that was never seen": unseen} {
+			if e := try(t.Context(), token, proxy); e != nil {
+				t.Errorf("%s: %v", name, e)
+			}
 		}
-		code(t, "a guess", try(guess, "10.0.0.1:1"), CodeUnauthenticated)
 	}
-	reads := st.one.Load()
-	_, guess := newToken()
-	for name, token := range map[string]string{"one more guess": "x", "one in the right form": guess,
-		"the right one": testToken, "one that nobody has shown yet": unknown} {
-		code(t, name, try(token, "10.0.0.1:2"), CodeUnavailable)
+	code(t, "a guess from another address", try(t.Context(), "x", "10.0.0.2:1"), CodeUnauthenticated)
+	select {
+	case e := <-held:
+		t.Fatalf("one guess too many was answered at once: %v", e)
+	default:
 	}
-	if n := st.one.Load() - reads; n != 0 {
-		t.Errorf("the database was asked %d times for callers that have to wait", n)
-	}
-	if e := try(known, "10.0.0.1:1"); e != nil {
-		t.Errorf("a token that was good before: %v", e)
-	}
-	if e := try(testToken, "10.0.0.2:1"); e != nil {
-		t.Errorf("another address: %v", e)
+	cancel()
+	for range cap(held) {
+		<-held
 	}
 	now = now.Add(time.Second)
-	for _, token := range []string{testToken, unknown} {
-		if e := try(token, "10.0.0.1:1"); e != nil {
-			t.Errorf("a second later: %v", e)
+	code(t, "a guess a second later", try(t.Context(), "x", proxy), CodeUnauthenticated)
+}
+
+// slow is a store that answers about unknown tokens only when it is told to.
+type slow struct {
+	store.Store
+	unknown   map[string]bool // the ids to be slow with
+	answer    chan struct{}
+	now, most atomic.Int64
+}
+
+func (s *slow) Token(ctx context.Context, id string) (model.Token, error) {
+	if s.unknown[id] {
+		n := s.now.Add(1)
+		defer s.now.Add(-1)
+		for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
 		}
+		select {
+		case <-s.answer:
+		case <-ctx.Done():
+			return model.Token{}, ctx.Err()
+		}
+	}
+	return s.Store.Token(ctx, id)
+}
+
+// Made-up ids take only a few reads at once. Tokens that are known go past them,
+// and one that isn't waits for its turn and gets in.
+func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
+	r := newAccessRig(t)
+	st := &slow{Store: r.st, unknown: map[string]bool{}, answer: make(chan struct{})}
+	a := NewAccess(st, testToken, slog.New(slog.DiscardHandler))
+	a.holdBack = 0
+	a.ttl = 0 // a known token is read again each time
+	_, known := r.create(NewToken{Kind: "admin"})
+	_, unseen := r.create(NewToken{Kind: "admin"})
+	try := func(token string) *Error {
+		_, e := a.Identify(t.Context(), Credentials{Token: token, From: "10.0.0.1:1", Version: ProtocolVersion})
+		return e
+	}
+	if e := try(known); e != nil {
+		t.Fatal(e)
+	}
+	made := make([]string, 5*looksAtOnce)
+	for i := range made {
+		var id string
+		id, made[i] = newToken()
+		st.unknown[id] = true
+	}
+	wrong := make(chan *Error, len(made))
+	for _, token := range made {
+		go func() { wrong <- try(token) }()
+	}
+	for began := time.Now(); st.now.Load() < looksAtOnce; time.Sleep(time.Millisecond) {
+		if time.Since(began) > 30*time.Second {
+			t.Fatalf("only %d reads go on", st.now.Load())
+		}
+	}
+	for name, token := range map[string]string{"the static token": testToken, "a known token": known} {
+		if e := try(token); e != nil {
+			t.Errorf("%s: %v", name, e)
+		}
+	}
+	right := make(chan *Error, 1)
+	go func() { right <- try(unseen) }()
+	close(st.answer)
+	if e := <-right; e != nil {
+		t.Errorf("a token that was not seen before: %v", e)
+	}
+	for range made {
+		code(t, "a made-up token", <-wrong, CodeUnauthenticated)
+	}
+	if n := st.most.Load(); n != looksAtOnce {
+		t.Errorf("%d reads at once; want %d", n, looksAtOnce)
 	}
 }
 
@@ -119,8 +204,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
 	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
-	now := time.Now()
-	a.tries.now = func() time.Time { now = now.Add(time.Second); return now } // nobody has to wait
+	a.holdBack = 0
 	id, token := newToken()
 	try := func() *Error {
 		_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})

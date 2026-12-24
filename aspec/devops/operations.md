@@ -175,7 +175,7 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `there is no token, so every call is refused` | At the start: no `BOTCORE_TOKEN`, and none in the database that isn't revoked |
 | `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. Between the last two, open calls get 3 seconds. |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
-| `a token was refused` | With the address and why: `wrong`, `unknown`, `revoked` or `too many wrong ones`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
+| `a token was refused` | With the address and why: `wrong`, `unknown` or `revoked`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
 | `another one takes it over` | A turn lost its runner and goes on with another one |
 | `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
 | `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |

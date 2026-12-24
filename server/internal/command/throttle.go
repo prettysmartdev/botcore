@@ -7,13 +7,15 @@ import (
 	"time"
 )
 
-// The most wrong tokens that one address may try: some at once, for the runners
-// of a host that all start with a wrong one, and a few every second from then
-// on. Botcore's own tokens can't be guessed at any speed. The one that an
-// operator chose for BOTCORE_TOKEN might be.
+// An address may send some wrong tokens at once, for the runners of a host that
+// all start with a wrong one, and a few every second from then on. The answers to
+// more are held back, which slows down a caller that waits for them. Nothing is
+// ever held back from a right token. So this is no protection against guessing:
+// that is what the length of the tokens is for.
 const (
 	triesAtOnce    = 30
 	triesPerSecond = 5
+	refusalWait    = time.Second
 	// triesFrom is how many addresses are told apart. The rest share one count,
 	// so that nobody can fill the memory by changing addresses.
 	triesFrom = 1024
@@ -41,15 +43,8 @@ func (t *tries) used(key string) float64 {
 	return math.Max(0, b.used-t.now().Sub(b.at).Seconds()*triesPerSecond)
 }
 
-// tooMany reports whether an address has to wait before it may try again.
-func (t *tries) tooMany(remote string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.used(t.key(remote)) > triesAtOnce-1
-}
-
-// wrong counts a wrong token.
-func (t *tries) wrong(remote string) {
+// wrong counts a wrong token, and reports whether its address has sent too many.
+func (t *tries) wrong(remote string) (tooMany bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	key := t.key(remote)
@@ -61,7 +56,9 @@ func (t *tries) wrong(remote string) {
 		}
 		key = t.key(remote)
 	}
-	t.from[key] = tried{used: math.Min(t.used(key)+1, triesAtOnce), at: t.now()}
+	used := t.used(key)
+	t.from[key] = tried{used: math.Min(used+1, triesAtOnce), at: t.now()}
+	return used > triesAtOnce-1
 }
 
 // others is the key of the addresses for which there was no room.

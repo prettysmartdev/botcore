@@ -1,11 +1,13 @@
 package rpc_test
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,14 +159,17 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	}
 }
 
-// Wrong tokens slow down the address that they come from, and no other.
+// A flood of wrong tokens keeps no right one out that comes from the same address,
+// also none that the instance has not seen yet.
 func TestWrongTokensOverTheWire(t *testing.T) {
 	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Token = token
-	app, err := command.NewApp(dbtest.Open(t).Store, cfg, command.AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	db := dbtest.Open(t)
+	cfg.DatabaseURL, cfg.Token = db.URL, token
+	var out bytes.Buffer
+	app, err := command.NewApp(db.Store, cfg, command.AppOptions{Logger: slog.New(slog.NewTextHandler(&out, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,12 +184,30 @@ func TestWrongTokensOverTheWire(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	for n := 0; call("wrong", "10.0.0.1:1") != http.StatusServiceUnavailable; n++ {
-		if n > 100000 {
-			t.Fatal("the address never has to wait")
+	tokens, err := command.OpenTokens(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokens.Close()
+	_, unseen, cerr := tokens.Create(t.Context(), command.Local(), command.NewToken{Kind: "admin"})
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	var flood sync.WaitGroup
+	for range 200 {
+		flood.Go(func() {
+			if got := call("wrong", "10.0.0.1:1"); got != http.StatusUnauthorized {
+				t.Errorf("a wrong token: %d", got)
+			}
+		})
+	}
+	flood.Wait()
+	for name, right := range map[string]string{"the static token": token, "a stored token": unseen} {
+		if got := call(right, "10.0.0.1:2"); got != http.StatusOK {
+			t.Errorf("%s from the same address: %d", name, got)
 		}
 	}
-	if got := call(token, "10.0.0.2:1"); got != http.StatusOK {
-		t.Errorf("the right token from another address: %d", got)
+	if !strings.Contains(out.String(), "from=10.0.0.1") {
+		t.Errorf("the log doesn't have the address:\n%s", &out)
 	}
 }
