@@ -2315,9 +2315,14 @@ type SaveRefsRequest struct {
 	Refs  map[string]string      `protobuf:"bytes,2,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Give the thread up in the same transaction. A turn that is still
 	// running is then treated as one that lost its runner.
-	Release       bool `protobuf:"varint,3,opt,name=release,proto3" json:"release,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Release bool `protobuf:"varint,3,opt,name=release,proto3" json:"release,omitempty"`
+	// With release: a turn the runner was given under this lease and never
+	// began to run, because it was already stopping. The turn goes back to
+	// queued and its attempt is not counted, so a runtime that can't replay
+	// doesn't fail a turn it never saw.
+	UnstartedTurnId string `protobuf:"bytes,4,opt,name=unstarted_turn_id,json=unstartedTurnId,proto3" json:"unstarted_turn_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SaveRefsRequest) Reset() {
@@ -2369,6 +2374,13 @@ func (x *SaveRefsRequest) GetRelease() bool {
 		return x.Release
 	}
 	return false
+}
+
+func (x *SaveRefsRequest) GetUnstartedTurnId() string {
+	if x != nil {
+		return x.UnstartedTurnId
+	}
+	return ""
 }
 
 type SaveRefsResponse struct {
@@ -2788,11 +2800,12 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x12\n" +
 	"\x04lost\x18\x02 \x01(\bR\x04lost\x12*\n" +
 	"\x11cancelled_turn_id\x18\x03 \x01(\tR\x0fcancelledTurnId\x12\x18\n" +
-	"\awaiting\x18\x04 \x01(\bR\awaiting\"\xc8\x01\n" +
+	"\awaiting\x18\x04 \x01(\bR\awaiting\"\xf4\x01\n" +
 	"\x0fSaveRefsRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x129\n" +
 	"\x04refs\x18\x02 \x03(\v2%.botcore.v1.SaveRefsRequest.RefsEntryR\x04refs\x12\x18\n" +
-	"\arelease\x18\x03 \x01(\bR\arelease\x1a7\n" +
+	"\arelease\x18\x03 \x01(\bR\arelease\x12*\n" +
+	"\x11unstarted_turn_id\x18\x04 \x01(\tR\x0funstartedTurnId\x1a7\n" +
 	"\tRefsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"-\n" +

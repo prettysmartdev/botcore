@@ -304,6 +304,11 @@ message SaveRefsRequest {
   // Give the thread up in the same transaction. A turn that is still
   // running is then treated as one that lost its runner.
   bool release = 3;
+  // With release: a turn the runner was given under this lease and never
+  // began to run, because it was already stopping. The turn goes back to
+  // queued and its attempt is not counted, so a runtime that can't replay
+  // doesn't fail a turn it never saw.
+  string unstarted_turn_id = 4;
 }
 
 message SaveRefsResponse {
