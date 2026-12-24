@@ -101,6 +101,7 @@ type clientOptions struct {
 	recheck   time.Duration // the default is not to check the login of an open stream
 	streams   int           // how many a login can have; the default is the SDK's
 	token     string        // the default is the right one
+	slow      bool          // its answers come late; see slowRelay
 }
 
 // client starts a client. name is new for each in the world.
@@ -113,7 +114,11 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 		o.streamAge = 10 * time.Minute
 	}
 	o.token = cmp.Or(o.token, token)
-	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: w.relay(o.token),
+	way := w.relay
+	if o.slow {
+		way = w.slowRelay
+	}
+	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: way(o.token),
 		ready: make(chan struct{}), replies: map[int]chan returned{}, follows: map[string][]followed{}}
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
@@ -385,6 +390,62 @@ func (w *world) relay(token string) *relay {
 	go func() { _ = srv.Serve(ln) }()
 	w.t.Cleanup(func() { _ = srv.Close() })
 	return r
+}
+
+// slowRelay passes on the bytes as they are, those of botcore a second late. So
+// botcore has answered long before the client can know, and if botcore resets the
+// connection meanwhile, that is all the client sees. The suite can't cut it or
+// have it fail.
+func (w *world) slowRelay(string) *relay {
+	w.t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go w.passSlowly(client.(*net.TCPConn))
+		}
+	}()
+	return &relay{url: "http://" + ln.Addr().String()}
+}
+
+func (w *world) passSlowly(client *net.TCPConn) {
+	defer client.Close()
+	botcore, err := net.Dial("tcp", strings.TrimPrefix(w.d.url, "http://"))
+	if err != nil {
+		return
+	}
+	defer botcore.Close()
+	go func() {
+		part := make([]byte, 64<<10)
+		for {
+			n, err := botcore.Read(part)
+			select {
+			case <-time.After(time.Second):
+			case <-w.ctx.Done():
+			}
+			if _, failed := client.Write(part[:n]); failed != nil {
+				err = failed
+			}
+			if err == io.EOF {
+				_ = client.CloseWrite() // it may still be sending
+				return
+			}
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+		}
+	}()
+	if _, err := io.Copy(botcore, client); err != nil {
+		_ = client.SetLinger(0) // so that the Close is a reset too
+	}
 }
 
 func (r *relay) track(c net.Conn, state http.ConnState) {

@@ -57,7 +57,9 @@ func TestConformanceSizeLimits(t *testing.T) {
 	})
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		c := w.client(s, "c", clientOptions{})
+		// The client must get the answer also if it comes late: a reset would look
+		// like a botcore that can't be reached.
+		c := w.client(s, "c", clientOptions{slow: true})
 		th := w.thread("root", "script")
 		// Over the limit of the input, over that of a request, and far over it.
 		for _, size := range []int{20001, 100001, 20 << 20} {

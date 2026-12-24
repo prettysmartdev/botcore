@@ -1,12 +1,14 @@
 package rpc
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,23 +28,106 @@ type edge struct {
 
 func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn := http.NewResponseController(w)
+	b := &body{ReadCloser: r.Body, conn: conn, quota: quota{most: e.limits.Request}}
 	if r.Body != nil && r.Body != http.NoBody {
 		// Also for a caller that is refused, because net/http reads some of what
 		// is left before it answers. A writer that knows no deadline has no
 		// connection that could hang.
 		_ = conn.SetReadDeadline(time.Now().Add(e.limits.RequestTime))
-		r.Body = &body{ReadCloser: r.Body, conn: conn, quota: quota{most: e.limits.Request}}
 	}
 	id, cerr := identify(r, e.access)
 	if cerr == nil && r.ContentLength > int64(e.limits.Request) {
 		cerr = command.RequestTooBig(e.limits.Request)
 	}
 	if cerr != nil {
-		// If this can't be written, the caller has gone.
+		e.refuse(w, r, b, cerr)
+		return
+	}
+	// The handler's request is a copy. Go 1.26's net/http looks at the body of
+	// its own one to tell how much of it is left, and can't with another in there:
+	// it would wait for the rest before it answers, and keep the connection after.
+	let := r.WithContext(context.WithValue(r.Context(), callerKey{}, id))
+	if r.Body != nil && r.Body != http.NoBody {
+		let.Body = b
+	}
+	e.next.ServeHTTP(&gate{w, b}, let)
+	if b.over() {
+		clear(w.Header())
+		e.refuse(w, r, b, command.RequestTooBig(e.limits.Request))
+	}
+}
+
+const (
+	// net/http reads this much of a body that nobody wanted, and answers then.
+	unreadMost = 256 << 10
+	// How much of a refused request is read and thrown away after the answer: so
+	// many times the limit, but at least dropLeast, and for no longer than dropTime.
+	dropTimes = 4
+	dropLeast = 32 << 20
+	dropTime  = 5 * time.Second
+)
+
+// refuse answers a request of which the body may still be coming. If the
+// connection of HTTP/1.1 were closed then, what comes would reset it, and the
+// caller could lose the answer and take botcore for unreachable. So the whole
+// answer goes out first, for a caller that reads while it sends, and then the
+// rest of the body is read and dropped, for one that reads after it. HTTP/2 can
+// end one request without the connection.
+func (e *edge) refuse(w http.ResponseWriter, r *http.Request, b *body, cerr *command.Error) {
+	// If an answer can't be written, the caller has gone.
+	small := r.ContentLength >= 0 && r.ContentLength <= unreadMost && !b.over()
+	if r.ProtoMajor != 1 || small || b.conn.EnableFullDuplex() != nil {
 		_ = e.errs.Write(w, r, toConnect(cerr))
 		return
 	}
-	e.next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, id)))
+	a := &answer{ResponseWriter: w, status: http.StatusOK}
+	_ = e.errs.Write(a, r, toConnect(cerr))
+	// With its length, the caller knows that it has all of it.
+	w.Header().Set("Content-Length", strconv.Itoa(a.Len()))
+	w.Header().Set("Connection", "close")
+	w.WriteHeader(a.status)
+	_, _ = w.Write(a.Bytes())
+	if b.conn.Flush() != nil || b.conn.SetReadDeadline(time.Now().Add(dropTime)) != nil {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, b.ReadCloser, max(dropTimes*int64(e.limits.Request), dropLeast))
+}
+
+// answer keeps an answer until its length is known.
+type answer struct {
+	http.ResponseWriter
+	bytes.Buffer
+	status int
+}
+
+func (a *answer) WriteHeader(status int)      { a.status = status }
+func (a *answer) Write(p []byte) (int, error) { return a.Buffer.Write(p) }
+
+// gate drops what the handler answers to a request that was too big, because
+// the edge answers it. The handler reads the one message before it answers, so
+// nothing has gone out by then.
+type gate struct {
+	http.ResponseWriter
+	body *body
+}
+
+func (g *gate) WriteHeader(status int) {
+	if !g.body.over() {
+		g.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (g *gate) Write(p []byte) (int, error) {
+	if g.body.over() {
+		return len(p), nil
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gate) Flush() {
+	if !g.body.over() {
+		_ = g.body.conn.Flush()
+	}
 }
 
 type callerKey struct{}
@@ -72,6 +157,8 @@ func identify(r *http.Request, access *command.Access) (command.Identity, *comma
 // big to say how much it was.
 type quota struct{ most, read int }
 
+func (q *quota) over() bool { return q.read > q.most }
+
 // from reads up to one byte more than is allowed, and that one is an error.
 // Connect passes an error of its own type on as it is.
 func (q *quota) from(r io.Reader, p []byte) (int, error) {
@@ -83,7 +170,7 @@ func (q *quota) from(r io.Reader, p []byte) (int, error) {
 		p = p[:left+1]
 	}
 	n, err := r.Read(p)
-	if q.read += n; q.read > q.most {
+	if q.read += n; q.over() {
 		return n - 1, toConnect(command.RequestTooBig(q.most))
 	}
 	return n, err
@@ -107,6 +194,14 @@ func (b *body) Read(p []byte) (int, error) {
 		err = connect.NewError(connect.CodeDeadlineExceeded, errors.New("sending the request took too long"))
 	}
 	return n, err
+}
+
+// Close leaves a body that was too big open, for refuse to read the rest.
+func (b *body) Close() error {
+	if b.over() {
+		return nil
+	}
+	return b.ReadCloser.Close()
 }
 
 // unpacking makes the handlers unpack gzip up to a limit, and stop there.

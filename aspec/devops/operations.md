@@ -61,7 +61,8 @@ What one call may carry has limits too. botcore checks them before it does anyth
 
 - Streams are counted at each instance, so with several a token can have that many at each. All readers of a BFF share its one service token: raise the limit if more people than that read at once.
 - The rows without a variable can't be set.
-- botcore looks at the token before it reads a request's body. A caller without a good one can make it read at most 256 KiB.
+- botcore looks at the token before it reads a request's body. What a caller without a good one sends is thrown away as it comes.
+- A caller that sends too much, or has no good token, gets the answer at once, while it still sends. Over HTTP/1.1 botcore then reads the rest and throws it away, so that a caller that reads only after it has sent everything gets the answer too: up to four times `BOTCORE_MAX_REQUEST_BYTES`, but at least 32 MiB, and for at most 5 seconds. After that it closes the connection, and a caller that hasn't read the answer by then may see a reset instead, which the SDKs report as a botcore that can't be reached.
 - An embedded botcore has the same limits for its calls in memory. They don't hold for jobs that a bridge receives and for `server/submit`, whose input comes from the app's own transactions. The limits on headers and on the time for them are those of the HTTP server that the program itself starts.
 
 botcore needs Postgres 15 or later, and refuses an older server when it starts.
