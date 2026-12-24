@@ -50,9 +50,8 @@ func UnsupportedVersion(got string) *Error {
 		Fix:     "upgrade botcore first, then the runners and clients"}
 }
 
-// ProtocolVersion is the protocol this server speaks. There is no previous
-// version to accept yet.
-const ProtocolVersion = "1"
+// ProtocolVersion is the protocol this server speaks.
+const ProtocolVersion = "2"
 
 // errorFrom turns an error from the layers below into one a caller may
 // see. What it doesn't know becomes an internal error, which is logged in
@@ -72,7 +71,12 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 	case errors.Is(err, model.ErrBusy):
 		return &Error{Code: CodeBusy, Message: err.Error(), Fix: "try again when earlier turns have finished"}
 	case errors.Is(err, model.ErrInvalid):
-		return &Error{Code: CodeInvalid, Message: err.Error()}
+		e := &Error{Code: CodeInvalid, Message: err.Error()}
+		var fix *model.FixError
+		if errors.As(err, &fix) {
+			e.Fix = fix.Fix
+		}
+		return e
 	case errors.Is(err, model.ErrLimit):
 		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
 	case errors.Is(err, model.ErrHasChildren):

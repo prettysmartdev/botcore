@@ -42,7 +42,10 @@ func NewAccess(token string) (*Access, error) {
 }
 
 // Identify checks a token and a protocol version. An empty version means
-// the current one.
+// the current one. The rule is to accept the previous version too, but
+// version 1 can't be served: its EndTurn gave the thread up, and a runner
+// that counts on that would hold every thread it ever ran until the lease
+// runs out.
 func (a *Access) Identify(token, version string) (Identity, *Error) {
 	if version != "" && version != ProtocolVersion {
 		return Identity{}, UnsupportedVersion(version)
@@ -121,23 +124,62 @@ func (c *Commands) CreateThread(ctx context.Context, id Identity, scope []string
 	return th.ID, nil
 }
 
-// Submit queues a turn. A repeat with the same key returns the first turn
-// and false.
-func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input []model.Message, key string) (string, bool, *Error) {
+// Submitted says where submitted input went.
+type Submitted struct {
+	// The new turn, or with Steered, the running turn that gets the input.
+	Turn string
+	// False when the key had been used and nothing was added.
+	Created bool
+	Steered bool
+}
+
+// Submit queues a turn, or steers the running one if mode asks for it and
+// the turn can be steered. A repeat with the same key adds nothing and
+// returns where the first input went.
+func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
 	if e := c.check(id); e != nil {
-		return "", false, e
+		return Submitted{}, e
 	}
 	if thread == "" {
-		return "", false, invalid("submit needs a thread")
+		return Submitted{}, invalid("submit needs a thread")
 	}
 	if len(input) == 0 {
-		return "", false, invalid("submit needs at least one message")
+		return Submitted{}, invalid("submit needs at least one message")
 	}
-	t, created, err := c.st.Submit(ctx, thread, input, key, c.o.MaxQueued)
+	if mode != model.SubmitQueue && mode != model.SubmitSteer {
+		return Submitted{}, invalid("submit mode %q is not one botcore knows", mode)
+	}
+	s, err := c.st.Submit(ctx, thread, store.Submission{Input: input, Key: key,
+		Steer: mode == model.SubmitSteer, MaxQueued: c.o.MaxQueued})
 	if err != nil {
-		return "", false, c.fail(ctx, "submit", err)
+		return Submitted{}, c.fail(ctx, "submit", err)
 	}
-	return t.ID, created, nil
+	return Submitted{Turn: s.Turn.ID, Created: s.Created, Steered: s.Steered}, nil
+}
+
+// PutBot stores a new version of a bot. If the newest version is the same,
+// it stores nothing and returns that one and false.
+func (c *Commands) PutBot(ctx context.Context, id Identity, name, runtime string, refs map[string]string) (model.Bot, bool, *Error) {
+	if e := c.check(id); e != nil {
+		return model.Bot{}, false, e
+	}
+	if name == "" || runtime == "" {
+		return model.Bot{}, false, invalid("a bot needs a name and a runtime")
+	}
+	b, created, err := c.st.PutBot(ctx, name, runtime, refs)
+	return b, created, c.fail(ctx, "put bot", err)
+}
+
+// GetBot reads a version of a bot. 0 is the newest.
+func (c *Commands) GetBot(ctx context.Context, id Identity, name string, version int) (model.Bot, *Error) {
+	if e := c.check(id); e != nil {
+		return model.Bot{}, e
+	}
+	if name == "" || version < 0 {
+		return model.Bot{}, invalid("reading a bot needs its name and a version, or 0 for the newest")
+	}
+	b, err := c.st.GetBot(ctx, name, version)
+	return b, c.fail(ctx, "get bot", err)
 }
 
 // Answer stores the answer to a question. Only the first answer stands.
@@ -183,7 +225,7 @@ func (c *Commands) Delete(ctx context.Context, id Identity, thread string, tree 
 	if thread == "" {
 		return invalid("delete needs a thread")
 	}
-	return c.fail(ctx, "delete", c.st.Delete(ctx, thread, tree))
+	return c.fail(ctx, "delete", c.eng.Delete(ctx, thread, tree))
 }
 
 // ListEvents reads a page of a thread's log, and where the log ends.
@@ -216,8 +258,8 @@ type RunnerHello struct {
 	MaxTurns int
 }
 
-// Work registers a connected runner until ctx ends. Turns and cancels go
-// to conn.
+// Work registers a connected runner until ctx ends. Turns, cancels, wakes
+// and deletions go to conn.
 func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn dispatch.RunnerConn) *Error {
 	if e := c.check(id); e != nil {
 		return e
@@ -232,8 +274,8 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 		if name == "" {
 			return invalid("a runtime needs a name")
 		}
-		if rt.Caps.Park && !rt.Caps.Replay {
-			return invalid("runtime %q declares park without replay; a parked turn resumes by running again from the top", name)
+		if e := checkCaps(fmt.Sprintf("runtime %q", name), rt.Caps); e != nil {
+			return e
 		}
 	}
 	if h.MaxTurns < 1 {
@@ -241,10 +283,16 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	}
 	ctx, drop := context.WithCancel(ctx)
 	defer drop()
-	remove := c.eng.Runners.Add(&dispatch.Runner{ID: h.RunnerID, Runtimes: h.Runtimes, MaxTurns: h.MaxTurns, Conn: conn, Drop: drop})
+	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: h.RunnerID, Runtimes: h.Runtimes, MaxTurns: h.MaxTurns, Conn: conn, Drop: drop})
 	defer remove()
-	c.eng.Nudge(ctx)
 	<-ctx.Done()
+	return nil
+}
+
+func checkCaps(who string, caps model.Capabilities) *Error {
+	if caps.Park && !caps.Replay {
+		return invalid("%s declares park without replay; a parked turn resumes by running again from the top", who)
+	}
 	return nil
 }
 
@@ -312,7 +360,8 @@ func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, t
 	return last, c.fail(ctx, "stream text", err)
 }
 
-// EndTurn ends a turn and returns the thread's next one, if it has one.
+// EndTurn ends a turn and returns the thread's next one. Without one, the
+// runner goes on holding the thread.
 func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string) (*turn.Assignment, *Error) {
 	if e := c.check(id); e != nil {
 		return nil, e
@@ -321,17 +370,40 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 		return nil, e
 	}
 	next, err := c.eng.Turns.End(ctx, l, turnID, status, result, errMsg)
-	if err != nil {
-		return nil, c.fail(ctx, "end turn", err)
-	}
-	if next == nil {
-		c.eng.Nudge(ctx)
-	}
-	return next, nil
+	return next, c.fail(ctx, "end turn", err)
 }
 
-// Heartbeat renews a runner's leases and reports lost ones and cancelled
-// turns.
+// NextTurn returns the next turn of a thread the runner holds between
+// turns, after last, the last turn it ran. Without one, the runner goes on
+// holding the thread.
+func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, last string, rt RuntimeInfo) (*turn.Assignment, *Error) {
+	if e := c.check(id); e != nil {
+		return nil, e
+	}
+	if e := checkLease(l); e != nil {
+		return nil, e
+	}
+	if e := checkCaps("the runtime", rt.Caps); e != nil {
+		return nil, e
+	}
+	next, err := c.eng.Turns.Next(ctx, l, last, rt)
+	return next, c.fail(ctx, "next turn", err)
+}
+
+// DeletionDone confirms that a deleted thread's runtime has cleaned up. A
+// repeat changes nothing.
+func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64) *Error {
+	if e := c.check(id); e != nil {
+		return e
+	}
+	if runner == "" || deletion < 1 {
+		return invalid("a confirmation names the runner and the deletion")
+	}
+	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion))
+}
+
+// Heartbeat renews a runner's leases and reports lost ones, cancelled
+// turns, and idle threads that have a turn waiting.
 func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, leases []model.Lease) ([]store.LeaseState, *Error) {
 	if e := c.check(id); e != nil {
 		return nil, e
@@ -348,14 +420,22 @@ func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, le
 	return states, c.fail(ctx, "heartbeat", err)
 }
 
-// SaveRefs stores refs outside a step, under the lease.
-func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, refs map[string]string) (int64, *Error) {
+// SaveRefs stores refs outside a step, under the lease. With release, it
+// gives the thread up in the same transaction.
+func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, refs map[string]string, release bool) (int64, *Error) {
 	if e := c.check(id); e != nil {
 		return 0, e
 	}
 	if e := checkLease(l); e != nil {
 		return 0, e
 	}
-	last, err := c.eng.Turns.SaveRefs(ctx, l, refs)
-	return last, c.fail(ctx, "save refs", err)
+	last, err := c.eng.Turns.SaveRefs(ctx, l, refs, release)
+	if err != nil {
+		return 0, c.fail(ctx, "save refs", err)
+	}
+	if release {
+		// The runner's slot is free again.
+		c.eng.Nudge(ctx)
+	}
+	return last, nil
 }

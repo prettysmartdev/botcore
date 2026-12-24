@@ -139,6 +139,7 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 		if a == nil {
 			continue
 		}
+		lease := a.GetLease()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -151,6 +152,11 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 					return
 				}
 				a = next
+			}
+			// It keeps nothing warm.
+			if _, err := s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
+				Lease: lease, Release: true})); err != nil && ctx.Err() == nil {
+				t.Errorf("release: %v", err)
 			}
 		}()
 	}
@@ -295,12 +301,27 @@ func TestErrorsCarryCodes(t *testing.T) {
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_DENIED {
 		t.Errorf("no token: got %v", got)
 	}
-	// A protocol version from the future.
-	req := connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"})
-	req.Header().Set(rpc.VersionHeader, "99")
-	_, err = s.client.ListEvents(ctx, req)
-	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-		t.Errorf("version: got %v", got)
+	// The previous protocol version, which can't be served, and one from
+	// the future.
+	for _, version := range []string{"1", "99"} {
+		req := connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"})
+		req.Header().Set(rpc.VersionHeader, version)
+		_, err = s.client.ListEvents(ctx, req)
+		if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
+			t.Errorf("version %s: got %v", version, got)
+		}
+		dial := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "old", MaxTurns: 1,
+			Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
+		dial.Header().Set("Authorization", "Bearer "+token)
+		dial.Header().Set(rpc.VersionHeader, version)
+		stream, err := s.runtime.Work(ctx, dial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stream.Receive() || code(stream.Err()) != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
+			t.Errorf("work with version %s: got %v", version, stream.Err())
+		}
+		_ = stream.Close()
 	}
 	_, err = s.client.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "00000000-0000-0000-0000-000000000000"}))
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND {

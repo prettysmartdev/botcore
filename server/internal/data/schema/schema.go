@@ -16,7 +16,7 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 1
+const Version = 2
 
 //go:embed migrations/*.sql
 var files embed.FS
@@ -104,8 +104,12 @@ func mismatch(found int) error {
 
 // installed returns the version of the database, or 0 for an empty one.
 func installed(ctx context.Context, conn Querier) (int, error) {
+	// A plain read of the catalog, which sees a table that was committed
+	// while the transaction waited for the lock. to_regclass may not.
 	var exists bool
-	if err := conn.QueryRow(ctx, `SELECT to_regclass('botcore_schema') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = 'botcore_schema' AND n.nspname = ANY (current_schemas(false)))`).Scan(&exists); err != nil || !exists {
 		return 0, err
 	}
 	var v int

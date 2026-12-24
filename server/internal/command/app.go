@@ -54,7 +54,8 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	}
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
-		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, Queue: o.Queue, Logger: o.Logger,
+		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
+		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err

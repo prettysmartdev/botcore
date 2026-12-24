@@ -50,6 +50,23 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
+// queueTurn stores a queued turn, makes its thread ready and wakes it. It
+// locks the thread, as makeThreadReady does.
+func (t *txn) queueTurn(ctx context.Context, thread string, input []model.Message, key string) (model.Turn, error) {
+	var n int64
+	var tenant string
+	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
+		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
+		return model.Turn{}, err
+	}
+	turn, err := insertTurn(ctx, t, thread, n, input, key)
+	if err != nil {
+		return model.Turn{}, err
+	}
+	t.wake(thread, tenant)
+	return turn, nil
+}
+
 // makeThreadReady makes a thread ready and wakes it. It locks the thread,
 // so a caller that holds others must hold only deeper ones.
 func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
@@ -166,12 +183,12 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 }
 
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
 
 func scanTurn(row pgx.Row) (model.Turn, error) {
 	var t model.Turn
 	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
 	return t, err
 }
 
@@ -195,16 +212,26 @@ func insertTurn(ctx context.Context, t *txn, thread string, n int64, input []mod
 		VALUES ($1, $2, $3, $4) RETURNING `+turnCols, thread, n, nullable(key), input))
 }
 
+// checkRefs refuses values over the limit.
+func checkRefs(refs map[string]string) error {
+	for k, v := range refs {
+		if len(v) > model.MaxRefBytes {
+			return fmt.Errorf("%w: ref %q has %d bytes, and the most is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
+		}
+	}
+	return nil
+}
+
 // saveRefs stores refs at the log's current position.
 func saveRefs(ctx context.Context, t *txn, thread string, refs map[string]string) error {
 	if len(refs) == 0 {
 		return nil
 	}
+	if err := checkRefs(refs); err != nil {
+		return err
+	}
 	var keys, values []string
 	for k, v := range refs {
-		if len(v) > model.MaxRefBytes {
-			return fmt.Errorf("%w: ref %q has %d bytes, and the most is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
-		}
 		keys, values = append(keys, k), append(values, v)
 	}
 	_, err := t.Exec(ctx, `INSERT INTO refs (thread_id, key, value, seq)

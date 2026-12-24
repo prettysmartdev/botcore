@@ -27,14 +27,15 @@ type source struct {
 	err      error
 	looks    int
 	runtimes []store.RuntimeVersion
+	runners  []string
 	limits   [2]int
 }
 
-func (s *source) Ready(_ context.Context, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
+func (s *source) Ready(_ context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.looks++
-	s.runtimes, s.limits = runtimes, [2]int{limit, perTenant}
+	s.runtimes, s.runners, s.limits = runtimes, runners, [2]int{limit, perTenant}
 	var out []driver.Wake
 	for _, id := range s.ready {
 		out = append(out, driver.Wake{Thread: id})
@@ -232,10 +233,11 @@ func TestOptionsReachTheSource(t *testing.T) {
 		src := &source{}
 		runtimes := []store.RuntimeVersion{{Name: "agent", Version: "v1"}}
 		q, _ := start(t, src, queue.Options{Batch: 7, PerTenant: 2,
-			Runtimes: func(context.Context) []store.RuntimeVersion { return runtimes }}, 0, nothing)
+			Runtimes: func(context.Context) []store.RuntimeVersion { return runtimes },
+			Runners:  func() []string { return []string{"r1"} }}, 0, nothing)
 		src.looked(t, 1)
-		if !slices.Equal(src.runtimes, runtimes) || src.limits != [2]int{7, 2} {
-			t.Fatalf("the source was asked for %v with limits %v", src.runtimes, src.limits)
+		if !slices.Equal(src.runtimes, runtimes) || !slices.Equal(src.runners, []string{"r1"}) || src.limits != [2]int{7, 2} {
+			t.Fatalf("the source was asked for %v and runners %v with limits %v", src.runtimes, src.runners, src.limits)
 		}
 		runtimes = nil // it asks each time
 		wake(t, q)

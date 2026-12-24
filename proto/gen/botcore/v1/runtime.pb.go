@@ -2423,8 +2423,14 @@ type NextTurnRequest struct {
 	// The runtime that would run the turn, as the runner announced it in Work.
 	RuntimeVersion string        `protobuf:"bytes,2,opt,name=runtime_version,json=runtimeVersion,proto3" json:"runtime_version,omitempty"`
 	Capabilities   *Capabilities `protobuf:"bytes,3,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The last turn the runner ran under this lease. botcore starts a waiting
+	// turn only if this is the newest turn the thread has started, so a request
+	// that arrives late, after the runner has moved on, starts nothing. If the
+	// newest started turn is another one and still running, it is returned: the
+	// answer that carried it was lost.
+	LastTurnId    string `protobuf:"bytes,4,opt,name=last_turn_id,json=lastTurnId,proto3" json:"last_turn_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *NextTurnRequest) Reset() {
@@ -2476,6 +2482,13 @@ func (x *NextTurnRequest) GetCapabilities() *Capabilities {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *NextTurnRequest) GetLastTurnId() string {
+	if x != nil {
+		return x.LastTurnId
+	}
+	return ""
 }
 
 type NextTurnResponse struct {
@@ -2784,11 +2797,13 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"-\n" +
 	"\x10SaveRefsResponse\x12\x19\n" +
-	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xa1\x01\n" +
+	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xc3\x01\n" +
 	"\x0fNextTurnRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x12'\n" +
 	"\x0fruntime_version\x18\x02 \x01(\tR\x0eruntimeVersion\x12<\n" +
-	"\fcapabilities\x18\x03 \x01(\v2\x18.botcore.v1.CapabilitiesR\fcapabilities\">\n" +
+	"\fcapabilities\x18\x03 \x01(\v2\x18.botcore.v1.CapabilitiesR\fcapabilities\x12 \n" +
+	"\flast_turn_id\x18\x04 \x01(\tR\n" +
+	"lastTurnId\">\n" +
 	"\x10NextTurnResponse\x12*\n" +
 	"\x04next\x18\x01 \x01(\v2\x16.botcore.v1.AssignmentR\x04next\"B\n" +
 	"\x13DeletionDoneRequest\x12\x1b\n" +

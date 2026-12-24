@@ -20,14 +20,8 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// BotWriter is what the store under test must also implement. Nothing in
-// Store writes a bot yet, so the suite needs a way to put one there.
-type BotWriter interface {
-	PutBot(ctx context.Context, name string, version int, runtime string, refs map[string]string) error
-}
-
-// Run runs the suite. open returns a store with nothing in it, which is
-// also a BotWriter, and cleans up after the test it is given.
+// Run runs the suite. open returns a store with nothing in it, and cleans up
+// after the test it is given.
 func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	for _, tc := range []struct {
 		name string
@@ -59,6 +53,17 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
+		{"HoldIdle", testHold},
+		{"IdleOwnerDies", testIdleOwnerDies},
+		{"Steer", testSteer},
+		{"SteerQueues", testSteerQueues},
+		{"SteerCancelled", testSteerCancelled},
+		{"ChildResultAsTurn", testChildTurn},
+		{"Orphans", testOrphans},
+		{"Bots", testBots},
+		{"SpawnBot", testSpawnBot},
+		{"Deletions", testDeletions},
+		{"StepAge", testStepAge},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
@@ -82,6 +87,12 @@ type suite struct {
 const (
 	long  = time.Minute
 	short = time.Millisecond
+)
+
+// full is a runtime that can do everything, and bare one that can't.
+var (
+	full = model.Capabilities{Replay: true, Steer: true, Park: true}
+	bare = model.Capabilities{}
 )
 
 func (t *suite) ok(err error) {
@@ -122,11 +133,16 @@ func (t *suite) thread(tenant string) string {
 	return th.ID
 }
 
+func (t *suite) send(thread string, in store.Submission) store.Submitted {
+	t.Helper()
+	out, err := t.s.Submit(t.ctx, thread, in)
+	t.ok(err)
+	return out
+}
+
 func (t *suite) submit(thread string) string {
 	t.Helper()
-	turn, _, err := t.s.Submit(t.ctx, thread, nil, "", 0)
-	t.ok(err)
-	return turn.ID
+	return t.send(thread, store.Submission{}).Turn.ID
 }
 
 func (t *suite) claim(thread, owner string, ttl time.Duration) model.Lease {
@@ -166,7 +182,7 @@ func (t *suite) running(tenant, owner string) (model.Lease, string) {
 func (t *suite) start(l model.Lease, turn string) {
 	t.Helper()
 	t.fenced(l, func(f store.Fenced) {
-		_, err := f.StartTurn(t.ctx, turn, "v1", true)
+		_, err := f.StartTurn(t.ctx, turn, "v1", full)
 		t.ok(err)
 	})
 }
@@ -206,7 +222,7 @@ func (t *suite) ready(limit, perTenant int, runtimes ...string) []driver.Wake {
 		name, version, _ := strings.Cut(r, "@")
 		offered = append(offered, store.RuntimeVersion{Name: name, Version: version})
 	}
-	w, err := t.s.Ready(t.ctx, offered, limit, perTenant)
+	w, err := t.s.Ready(t.ctx, offered, nil, limit, perTenant)
 	t.ok(err)
 	return w
 }
@@ -260,35 +276,30 @@ func testCreateThread(t *suite) {
 func testSubmit(t *suite) {
 	thread := t.thread("acme")
 	input := []model.Message{{Role: "user", Text: "hi"}}
-	a, created, err := t.s.Submit(t.ctx, thread, input, "a", 0)
-	t.ok(err)
-	t.equal(created, true)
+	sent := t.send(thread, store.Submission{Input: input, Key: "a"})
+	a := sent.Turn
+	t.equal(sent, store.Submitted{Turn: a, Created: true})
 	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, N: a.N, Key: "a", Input: input, Status: model.TurnQueued})
 
-	b, _, err := t.s.Submit(t.ctx, thread, nil, "", 0)
-	t.ok(err)
-	c, _, err := t.s.Submit(t.ctx, thread, nil, "", 0) // no key never matches no key
-	t.ok(err)
+	b := t.send(thread, store.Submission{}).Turn
+	c := t.send(thread, store.Submission{}).Turn // no key never matches no key
 	if !(a.N < b.N && b.N < c.N) {
 		t.Fatalf("turn numbers %d, %d, %d are not in order", a.N, b.N, c.N)
 	}
 
-	again, created, err := t.s.Submit(t.ctx, thread, nil, "a", 1) // a repeat is never busy
-	t.ok(err)
-	t.equal(created, false)
-	t.equal(again, a)
+	t.equal(t.send(thread, store.Submission{Key: "a", MaxQueued: 1}), store.Submitted{Turn: a}) // a repeat is never busy
 
 	// The same key at once from many callers gives one turn.
 	var mu sync.Mutex
 	ids := map[string]int{}
 	t.parallel(8, func(int) error {
-		turn, created, err := t.s.Submit(t.ctx, thread, nil, "race", 0)
+		sent, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "race"})
 		mu.Lock()
 		defer mu.Unlock()
-		if created {
-			ids[turn.ID]++
+		if sent.Created {
+			ids[sent.Turn.ID]++
 		} else {
-			ids[turn.ID] += 0
+			ids[sent.Turn.ID] += 0
 		}
 		return err
 	})
@@ -315,10 +326,10 @@ func testSubmit(t *suite) {
 func testSubmitBusy(t *suite) {
 	thread := t.thread("acme")
 	for range 2 {
-		_, _, err := t.s.Submit(t.ctx, thread, nil, "", 2)
+		_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 		t.ok(err)
 	}
-	_, _, err := t.s.Submit(t.ctx, thread, nil, "", 2)
+	_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 	t.is(err, model.ErrBusy)
 
 	// A turn that ended makes room.
@@ -328,7 +339,7 @@ func testSubmitBusy(t *suite) {
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))
 	})
-	_, _, err = t.s.Submit(t.ctx, thread, nil, "", 2)
+	_, err = t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 	t.ok(err)
 }
 
@@ -336,7 +347,7 @@ func testUnknownIDs(t *suite) {
 	l, turn := t.running("acme", "w1")
 	_, foreign := t.running("acme", "w1")
 	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "nonsense", "", "x' OR 1=1 --"} {
-		_, _, err := t.s.Submit(t.ctx, id, nil, "", 0)
+		_, err := t.s.Submit(t.ctx, id, store.Submission{})
 		t.is(err, model.ErrNotFound)
 		_, err = t.s.Answer(t.ctx, id, turn, "k", json.RawMessage(`1`))
 		t.is(err, model.ErrNotFound)
@@ -370,7 +381,7 @@ func testUnknownIDs(t *suite) {
 		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
 			_, err := f.Turn(t.ctx, id)
 			t.is(err, model.ErrNotFound)
-			_, err = f.StartTurn(t.ctx, id, "v1", true)
+			_, err = f.StartTurn(t.ctx, id, "v1", full)
 			t.is(err, model.ErrNotFound)
 			t.is(f.ParkTurn(t.ctx, id), model.ErrNotFound)
 			t.is(f.EndTurn(t.ctx, id, model.TurnDone, nil, ""), model.ErrNotFound)
@@ -381,6 +392,11 @@ func testUnknownIDs(t *suite) {
 			t.is(err, model.ErrNotFound)
 			t.is(f.Outbox(t.ctx, id, nil), model.ErrNotFound)
 			_, _, err = f.TakeAnswer(t.ctx, id, "k")
+			t.is(err, model.ErrNotFound)
+			_, err = f.TakeSteer(t.ctx, id)
+			t.is(err, model.ErrNotFound)
+			t.is(f.RequeueSteer(t.ctx, id), model.ErrNotFound)
+			_, err = f.StepAge(t.ctx, id, "k")
 			t.is(err, model.ErrNotFound)
 			_, err = f.Spawn(t.ctx, store.NewChild{Turn: id, Key: "k", Runtime: "r1"})
 			t.is(err, model.ErrNotFound)
@@ -405,7 +421,7 @@ func testBadValues(t *suite) {
 		}
 	}
 	for _, key := range []string{"zero\x00byte", "not utf-8 \xff", incompressible()} {
-		_, _, err := t.s.Submit(t.ctx, l.Thread, nil, key, 0)
+		_, err := t.s.Submit(t.ctx, l.Thread, store.Submission{Key: key})
 		refused(err)
 	}
 	_, err := t.s.Claim(t.ctx, l.Thread, "zero\x00byte", long)
@@ -632,7 +648,7 @@ func (t *suite) park(tenant, version string) string {
 	thread := t.thread(tenant)
 	turn := t.submit(thread)
 	t.fenced(t.claim(thread, "w1", long), func(f store.Fenced) {
-		_, err := f.StartTurn(t.ctx, turn, version, true)
+		_, err := f.StartTurn(t.ctx, turn, version, full)
 		t.ok(err)
 		t.ok(f.ParkTurn(t.ctx, turn))
 		t.ok(f.Release(t.ctx, true))
@@ -748,22 +764,23 @@ func testTurnLifecycle(t *suite) {
 	l := t.claim(thread, "w1", long)
 	t.fenced(l, func(f store.Fenced) {
 		t.is(f.ParkTurn(t.ctx, first), model.ErrInvalid) // not running
-		n, err := f.StartTurn(t.ctx, first, "v1", true)
+		n, err := f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
 		t.equal(n, 1)
-		n, err = f.StartTurn(t.ctx, first, "v1", true)
+		n, err = f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
 		t.equal(n, 2)
 	})
 	turn := t.turn(l, first)
-	t.equal([]any{turn.Status, turn.Attempts, turn.RuntimeVersion, turn.CanPark}, []any{model.TurnRunning, 2, "v1", true})
+	t.equal([]any{turn.Status, turn.Attempts, turn.RuntimeVersion, turn.CanPark, turn.CanSteer, turn.Epoch},
+		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
 	t.equal(p, store.Peeked{Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1"})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
-		_, err := f.StartTurn(t.ctx, second, "v1", true)
+		_, err := f.StartTurn(t.ctx, second, "v1", full)
 		return err
 	}), model.ErrInvalid)
 
@@ -772,13 +789,13 @@ func testTurnLifecycle(t *suite) {
 		head, err := f.HeadTurn(t.ctx) // a parked turn stays ahead of the queue
 		t.ok(err)
 		t.equal([]any{head.ID, head.Status, head.Attempts}, []any{first, model.TurnParked, 0})
-		n, err := f.StartTurn(t.ctx, first, "v1", true)
+		n, err := f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
 		t.equal(n, 1)
 		t.is(f.EndTurn(t.ctx, first, model.TurnParked, nil, ""), model.ErrInvalid)
 		t.ok(f.EndTurn(t.ctx, first, model.TurnFailed, json.RawMessage(`{"a":1}`), "it broke"))
 		t.is(f.EndTurn(t.ctx, first, model.TurnDone, nil, ""), model.ErrInvalid)
-		_, err = f.StartTurn(t.ctx, first, "v1", true)
+		_, err = f.StartTurn(t.ctx, first, "v1", full)
 		t.is(err, model.ErrInvalid)
 		t.ok(f.EndTurn(t.ctx, second, model.TurnCancelled, nil, ""))
 		head, err = f.HeadTurn(t.ctx)
@@ -990,7 +1007,7 @@ func testCancelTree(t *suite) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		midTurn = head.ID
-		_, err = f.StartTurn(t.ctx, midTurn, "v1", true)
+		_, err = f.StartTurn(t.ctx, midTurn, "v1", full)
 		t.ok(err)
 	})
 	leaf := t.spawn(midLease, midTurn, "leaf")
@@ -1095,17 +1112,13 @@ func testCancelChildren(t *suite) {
 }
 
 func testRefs(t *suite) {
-	bots, ok := t.s.(BotWriter)
-	if !ok {
-		t.Fatal("the store under test must implement storetest.BotWriter")
-	}
-	t.ok(bots.PutBot(t.ctx, "helper", 1, "r-old", map[string]string{"model": "old"}))
-	t.ok(bots.PutBot(t.ctx, "helper", 2, "r-new", map[string]string{"model": "m", "skills": "s"}))
+	t.bot("helper", "r-old", map[string]string{"model": "old"})
+	t.bot("helper", "r-new", map[string]string{"model": "m", "skills": "s"})
 	th, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Bot: "helper"})
 	t.ok(err)
 	t.equal(th.Runtime, "r-new")
 	// The thread keeps the version it started with.
-	t.ok(bots.PutBot(t.ctx, "helper", 3, "r3", map[string]string{"model": "newest"}))
+	t.bot("helper", "r3", map[string]string{"model": "newest"})
 
 	turn := t.submit(th.ID)
 	l := t.claim(th.ID, "w1", long)
@@ -1250,7 +1263,7 @@ func testWake(t *suite) {
 	woken("CreateThread")
 	turn := t.submit(thread) // stored, although the wake fails
 	woken("Submit", thread)
-	_, _, err := t.s.Submit(t.ctx, thread, nil, "", 1)
+	_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 1})
 	t.is(err, model.ErrBusy)
 	woken("a refused Submit")
 	l := t.claim(thread, "w1", long)
