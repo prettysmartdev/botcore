@@ -255,17 +255,17 @@ func (r *runner) serve(h *hold, a wire.Assignment) {
 	}()
 	for {
 		var next *wire.Assignment
+		var unstarted core.TurnID
 		var stay bool
-		s, next, stay = r.turn(h, s, a)
+		s, next, unstarted, stay = r.turn(h, s, a)
 		if stay && next == nil && s != nil {
 			next = r.idle(h, a.Turn.ID)
 		}
 		if next != nil && h.work.Err() != nil {
-			h.log.Info("giving the thread up with a turn still to run", "next", next.Turn.ID)
-			next = nil
+			next, unstarted = nil, next.Turn.ID
 		}
 		if next == nil {
-			r.giveUp(h, s)
+			r.giveUp(h, s, unstarted)
 			return
 		}
 		a = *next
@@ -274,8 +274,9 @@ func (r *runner) serve(h *hold, a wire.Assignment) {
 
 // turn runs one turn, on s or on a new instance if s is nil. It returns the
 // instance, the next turn if botcore handed one on, and whether the thread can
-// stay here without one.
-func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Assignment, stay bool) {
+// stay here without one. unstarted is this turn's id if the runner stopped
+// before RunTurn was called for it.
+func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Assignment, unstarted core.TurnID, stay bool) {
 	t := newTurn(r.conn, h, a.Turn)
 	var err error
 	if s == nil {
@@ -284,18 +285,20 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	if err == nil && t.ctx.Err() != nil {
 		err = context.Cause(t.ctx)
 	}
+	unstarted = a.Turn.ID
 	if err == nil {
+		unstarted = ""
 		err = guard(h.log, func() error { return s.RunTurn(t.ctx, t) })
 	}
 	end := t.conclude(err)
 	if end == nil {
-		return s, nil, false
+		return s, nil, unstarted, false
 	}
 	if next, err = r.end(h, *end); err != nil {
 		t.log.Warn("ending the turn failed, letting go of the thread", "error", err)
-		return s, nil, false
+		return s, nil, "", false
 	}
-	return s, next, true
+	return s, next, "", true
 }
 
 // idle waits until the thread has a turn to run after last, and returns it. It
@@ -323,7 +326,9 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 		if !h.resume() {
 			return nil
 		}
-		next, err := h.calls.NextTurn(h.work, last, h.runtime)
+		// Not under h.work: if the runner stops now, it has to know whether it was
+		// given a turn, to hand it back.
+		next, err := h.calls.NextTurn(h.owned, last, h.runtime)
 		switch {
 		case next != nil:
 			return next
@@ -338,8 +343,9 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 }
 
 // giveUp pauses the instance, if there is one, and hands the thread back with
-// the refs. It does nothing if the thread is not this runner's any more.
-func (r *runner) giveUp(h *hold, s Session) {
+// the refs, and with a turn that never began, if there is one. It does nothing if
+// the thread is not this runner's any more.
+func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	if !h.depart() {
 		return
 	}
@@ -360,10 +366,15 @@ func (r *runner) giveUp(h *hold, s Session) {
 		return
 	}
 	h.handedBack()
-	err := h.calls.SaveRefs(h.owned, refs, true)
+	if unstarted != "" {
+		h.log.Info("handing back a turn that never began", "turn", unstarted)
+	}
+	save := wire.Save{Refs: refs, Release: true, Unstarted: unstarted}
+	err := h.calls.SaveRefs(h.owned, save)
 	if errors.Is(err, core.ErrInvalid) && len(refs) > 0 {
 		h.log.Error("botcore refused the refs from Pause, giving the thread up without them", "error", err)
-		err = h.calls.SaveRefs(h.owned, nil, true)
+		save.Refs = nil
+		err = h.calls.SaveRefs(h.owned, save)
 	}
 	switch {
 	case errors.Is(err, core.ErrLeaseLost):

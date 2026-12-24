@@ -785,13 +785,17 @@ func (b *botcore) NextTurn(l wire.Lease, n wiretest.Next) (next *wire.Assignment
 	return next, err
 }
 
-func (b *botcore) SaveRefs(l wire.Lease, s wiretest.Save) error {
+func (b *botcore) SaveRefs(l wire.Lease, s wire.Save) error {
 	return b.fenced(l, func() error {
 		if err := checkRefs(s.Refs); err != nil {
 			return err
 		}
 		b.saveRefs(s.Refs)
 		if s.Release {
+			if t := b.turn(s.Unstarted); t != nil && t.status == isRunning && len(t.steps) == 0 {
+				t.status = queued
+				t.attempts--
+			}
 			b.release()
 		}
 		return nil
