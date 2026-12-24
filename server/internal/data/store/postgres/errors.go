@@ -51,6 +51,11 @@ func refusedValue(err error) string {
 	return ""
 }
 
+// IsOutage reports whether err, from a call under ctx, means that the database
+// could not be reached or was lost. It is for package database, whose calls are
+// not the store's.
+func IsOutage(ctx context.Context, err error) bool { return ctx.Err() == nil && isOutage(err) }
+
 // isOutage reports whether err means that the database could not be
 // reached, closed the connection, or gave the transaction up because of
 // others. The same work may succeed later.

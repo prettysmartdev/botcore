@@ -14,6 +14,7 @@ Initial configuration:
 - To try botcore on one machine, set the same `BOTCORE_TOKEN` for `botcore serve`, the runner and the client instead. For the server it is an admin token.
 - For a single binary, embed the server module in a Go program instead. No tokens or ports are needed:
   - Call `server.Migrate`, then `server.New`, and keep `Run` going for as long as the program works.
+  - If one of the two fails, `errors.Is` tells why: `server.ErrNotMigrated`, `ErrSchemaTooNew`, `ErrUnreachable`, which may pass, or `ErrConfig`.
   - Set `Handler` in the configuration of the SDK's runtime and client to the server's `Handler()`, in place of a URL and a token.
   - To stop, stop the runner first and botcore after it. If the process is killed instead, its turns go on after the next start, once the old leases have run out (`BOTCORE_LEASE_TTL`, 30 seconds by default).
   - [`example/cmd/embedded`](../../example/cmd/embedded) is a complete program.

@@ -27,6 +27,22 @@ func ResolveConfig(args []string, getenv func(string) string) (Config, []string,
 	return config.Resolve(args, getenv)
 }
 
+// What is wrong when botcore can't start, for errors.Is.
+var (
+	// ErrNotMigrated: botcore's tables are not there, or older than this build.
+	ErrNotMigrated = schema.ErrNotMigrated
+	// ErrSchemaTooNew: botcore's tables are newer than this build.
+	ErrSchemaTooNew = schema.ErrNewer
+	// ErrUnreachable: the database could not be reached or opened.
+	ErrUnreachable = database.ErrUnreachable
+	// ErrConfig: a setting or an option is wrong.
+	ErrConfig = config.ErrInvalid
+)
+
+// SchemaError has the version of the tables that ErrNotMigrated and
+// ErrSchemaTooNew are about.
+type SchemaError = schema.VersionError
+
 // App is one botcore instance without a frontend: the operations, the
 // access check and the engine behind them.
 type App struct {
@@ -89,7 +105,7 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 	app, err := NewApp(db.Store, cfg, o)
 	if err != nil {
 		db.Close()
-		return nil, err
+		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	app.db = db
 	return app, nil
@@ -100,11 +116,25 @@ func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
 		return nil, err
 	}
 	db, err := database.Open(ctx, cfg.DatabaseURL)
+	return db, withFix(err)
+}
+
+// withFix adds to a VersionError what to do about it.
+func withFix(err error) error {
 	var version *schema.VersionError
-	if errors.As(err, &version) {
-		return nil, fmt.Errorf("%w; run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it", err)
+	if !errors.As(err, &version) {
+		return err
 	}
-	return db, err
+	return fmt.Errorf("%w; %s", err, versionFix(version))
+}
+
+// versionFix is what to do about tables of another version. If they are newer,
+// "botcore migrate" of this build would only fail.
+func versionFix(e *schema.VersionError) string {
+	if errors.Is(e, schema.ErrNewer) {
+		return "use a botcore that is at least as new as the one that migrated the database, because a schema never goes back"
+	}
+	return "run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it"
 }
 
 // Close closes the database that OpenApp opened. No operation may be
@@ -132,7 +162,7 @@ type Frontend func(*Commands, *Access) http.Handler
 // checkDatabase refuses a configuration that names no database.
 func checkDatabase(cfg Config) error {
 	if cfg.DatabaseURL == "" {
-		return errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db")
+		return config.Invalid(errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db"))
 	}
 	return nil
 }
@@ -143,7 +173,7 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 		return err
 	}
 	if err := database.Migrate(ctx, cfg.DatabaseURL); err != nil {
-		return err
+		return withFix(err)
 	}
 	fmt.Fprintf(out, "schema is at version %d\n", schema.Version)
 	return nil

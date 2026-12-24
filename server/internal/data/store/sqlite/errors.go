@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -49,6 +50,13 @@ func code(err error) int {
 // in the middle of its work.
 func isCut(err error) bool {
 	return code(err) == sqlite3.SQLITE_INTERRUPT || errors.Is(err, sql.ErrTxDone)
+}
+
+// IsOutage reports whether err, from a call under ctx, means that the file could
+// not be opened, read or written. It is for package database, whose calls are
+// not the store's.
+func IsOutage(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (isOutage(err) || errors.Is(err, fs.ErrPermission))
 }
 
 // isOutage reports whether err means that another process kept the file

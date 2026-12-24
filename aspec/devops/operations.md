@@ -54,7 +54,7 @@ Version upgrades/downgrades:
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
 Database migrations:
-- `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know.
+- `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
 - An instance checks the version only when it starts. Stop the instances of the old version, migrate, and start the new ones. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 

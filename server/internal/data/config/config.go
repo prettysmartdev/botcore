@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -151,10 +152,28 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 	}
 }
 
+// ErrInvalid is what every error about the configuration is, for errors.Is.
+var ErrInvalid = errors.New("bad configuration")
+
+// Invalid makes err an ErrInvalid. Its text stays the same.
+func Invalid(err error) error { return invalid{err} }
+
+type invalid struct{ error }
+
+func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags.
+// that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
+	c, rest, err := resolve(args, getenv)
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		err = Invalid(err)
+	}
+	return c, rest, err
+}
+
+func resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	var c Config
 	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

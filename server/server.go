@@ -88,6 +88,27 @@ const (
 	Decide = command.VerbDecide
 )
 
+// What an error of Migrate and New is about, for errors.Is. Any other error is
+// a failure that botcore has no name for.
+var (
+	// ErrNotMigrated: botcore's tables are not in the database, or older than
+	// this version of botcore. Migrate brings them to it.
+	ErrNotMigrated = command.ErrNotMigrated
+	// ErrSchemaTooNew: a newer version of botcore has migrated the database.
+	// Migrate doesn't help. The program needs a version that is at least as new.
+	ErrSchemaTooNew = command.ErrSchemaTooNew
+	// ErrUnreachable: the database could not be reached or opened, or was lost
+	// meanwhile. The same call may work later.
+	ErrUnreachable = command.ErrUnreachable
+	// ErrConfig: an option or a setting is wrong, or the database knows no such
+	// user, password or database name. Trying again doesn't help.
+	ErrConfig = command.ErrConfig
+)
+
+// SchemaError is behind ErrNotMigrated and ErrSchemaTooNew, for errors.As. Found
+// is the version of the tables, or 0 if there are none.
+type SchemaError = command.SchemaError
+
 func (o Options) config() (command.Config, error) {
 	getenv := o.Getenv
 	if getenv == nil {
@@ -125,8 +146,9 @@ type Server struct {
 }
 
 // New opens the database and returns an instance on it. It refuses a database
-// that Migrate has not brought to this version. The caller must call Run, which
-// also closes the database.
+// that Migrate has not brought to this version. ErrNotMigrated and the errors
+// beside it say what is wrong. The caller must call Run, which also closes the
+// database.
 func New(ctx context.Context, o Options) (*Server, error) {
 	cfg, err := o.config()
 	if err != nil {

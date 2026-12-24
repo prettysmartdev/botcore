@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
@@ -25,6 +27,23 @@ import (
 
 // connectTimeout is how long opening may take.
 const connectTimeout = 10 * time.Second
+
+// ErrUnreachable is what an error is, for errors.Is, if the database could not
+// be reached or opened, or was lost meanwhile. The same call may work later.
+var ErrUnreachable = errors.New("can't reach the database")
+
+// unreachable makes err an ErrUnreachable. Its text stays the same.
+type unreachable struct{ error }
+
+func (e unreachable) Unwrap() []error { return []error{e.error, ErrUnreachable} }
+
+// marked makes err an ErrUnreachable if it is an outage.
+func marked(outage bool, err error) error {
+	if outage {
+		return unreachable{err}
+	}
+	return err
+}
 
 // Database is an open store. The caller closes it.
 type Database struct {
@@ -36,7 +55,8 @@ type Database struct {
 func (d *Database) Close() { d.close() }
 
 // Open connects to the database. One that is not at schema.Version is a
-// schema.VersionError.
+// schema.VersionError, one that can't be reached is ErrUnreachable, and a URL
+// that can't work is config.ErrInvalid.
 func Open(ctx context.Context, url string) (*Database, error) {
 	path, isFile, err := sqliteFile(url)
 	if err != nil {
@@ -48,11 +68,11 @@ func Open(ctx context.Context, url string) (*Database, error) {
 			return nil, fmt.Errorf("there is no file %s: %w", path, &schema.VersionError{})
 		}
 		if err != nil {
-			return nil, fmt.Errorf("can't open %s: %w", path, err)
+			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
 		if err := schema.CheckSQLite(ctx, s.DB()); err != nil {
 			_ = s.Close()
-			return nil, err
+			return nil, marked(sqlite.IsOutage(ctx, err), err)
 		}
 		return &Database{Store: s, close: func() { _ = s.Close() }}, nil
 	}
@@ -62,7 +82,7 @@ func Open(ctx context.Context, url string) (*Database, error) {
 	}
 	if err := schema.CheckPostgres(ctx, pool); err != nil {
 		pool.Close()
-		return nil, err
+		return nil, marked(postgres.IsOutage(ctx, err), err)
 	}
 	s := postgres.New(pool)
 	return &Database{Store: s, close: func() { s.Close(); pool.Close() }}, nil
@@ -78,16 +98,18 @@ func Migrate(ctx context.Context, url string) error {
 	if isFile {
 		s, err := sqlite.Open(ctx, path, true)
 		if err != nil {
-			return fmt.Errorf("can't open %s: %w", path, err)
+			return marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
-		return errors.Join(schema.MigrateSQLite(ctx, s.DB()), s.Close())
+		err = errors.Join(schema.MigrateSQLite(ctx, s.DB()), s.Close())
+		return marked(sqlite.IsOutage(ctx, err), err)
 	}
 	pool, err := connect(ctx, url)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	return schema.MigratePostgres(ctx, pool)
+	err = schema.MigratePostgres(ctx, pool)
+	return marked(postgres.IsOutage(ctx, err), err)
 }
 
 // sqliteFile returns the path in a SQLite URL, or false for a Postgres one.
@@ -98,33 +120,44 @@ func sqliteFile(url string) (path string, ok bool, err error) {
 	}
 	path, ok = strings.CutPrefix(url, "sqlite:")
 	if !ok {
-		return "", false, errors.New("the database must be a Postgres URL, such as postgres://localhost/botcore, " +
-			"or a SQLite file, such as sqlite:botcore.db")
+		return "", false, config.Invalid(errors.New("the database must be a Postgres URL, such as postgres://localhost/botcore, " +
+			"or a SQLite file, such as sqlite:botcore.db"))
 	}
 	path = strings.TrimPrefix(path, "//")
 	if path == "" || strings.HasPrefix(path, ":memory:") {
-		return "", false, errors.New("a SQLite database needs a file, such as sqlite:botcore.db")
+		return "", false, config.Invalid(errors.New("a SQLite database needs a file, such as sqlite:botcore.db"))
 	}
 	return path, true, nil
 }
 
-func connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
+func connect(caller context.Context, url string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
-		return nil, fmt.Errorf("the database URL is not usable: %w", err)
+		return nil, config.Invalid(fmt.Errorf("the database URL is not usable: %w", err))
 	}
 	if !strings.Contains(url, "pool_max_conns") {
 		cfg.MaxConns++ // the store keeps one free of transactions
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(caller, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("the database URL is not usable: %w", err)
+		return nil, config.Invalid(fmt.Errorf("the database URL is not usable: %w", err))
 	}
-	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	ctx, cancel := context.WithTimeout(caller, connectTimeout)
 	defer cancel()
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("can't reach the database: %w", err)
+		return nil, refused(caller, err)
 	}
 	return pool, nil
+}
+
+// refused says why there is no connection. If the server is there but knows no
+// such user, password or database, waiting doesn't help: the URL is wrong. ctx
+// is the caller's. If it is done, that is the reason.
+func refused(ctx context.Context, err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && (strings.HasPrefix(pg.Code, "28") || pg.Code == "3D000") {
+		return config.Invalid(fmt.Errorf("the database refused the connection: %w", err))
+	}
+	return marked(ctx.Err() == nil, fmt.Errorf("can't reach the database: %w", err))
 }

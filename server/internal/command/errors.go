@@ -67,7 +67,7 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return ce
 	case errors.As(err, &version):
 		return &Error{Code: CodeUnsupportedVersion, Message: version.Error(),
-			Fix: "run \"botcore migrate\", and build with the same version of botcore everywhere; on Postgres, botcore's tables must also be on the search_path"}
+			Fix: versionFix(version) + "; on Postgres, botcore's tables must also be on the search_path"}
 	case errors.Is(err, model.ErrLeaseLost):
 		return &Error{Code: CodeLeaseLost, Message: err.Error(),
 			Fix: "stop the work and drop the instance; another owner has the thread or it was deleted"}

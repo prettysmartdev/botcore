@@ -2,11 +2,14 @@ package database_test
 
 import (
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -80,6 +83,33 @@ func TestBadURLs(t *testing.T) {
 		}
 		if err := database.Migrate(t.Context(), url); err == nil {
 			t.Errorf("%q was migrated", url)
+		}
+	}
+}
+
+// A Postgres that is there but knows no such database or user is a wrong URL.
+// Only one that doesn't answer may work later.
+func TestWhyThereIsNoConnection(t *testing.T) {
+	dbtest.Postgres(t) // or skip
+	good, err := url.Parse(os.Getenv("BOTCORE_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, user, port := *good, *good, *good
+	name.Path = "/botcore_no_such_database"
+	user.User = url.User("botcore_no_such_user")
+	port.Host = net.JoinHostPort(good.Hostname(), "1")
+	for what, tc := range map[string]struct {
+		url  string
+		want error
+	}{
+		"database": {name.String(), config.ErrInvalid},
+		"user":     {user.String(), config.ErrInvalid},
+		"port":     {port.String(), database.ErrUnreachable},
+	} {
+		_, err := database.Open(t.Context(), tc.url)
+		if errors.Is(err, config.ErrInvalid) != (tc.want == config.ErrInvalid) || !errors.Is(err, tc.want) {
+			t.Errorf("another %s: %v; want it to be %q", what, err, tc.want)
 		}
 	}
 }

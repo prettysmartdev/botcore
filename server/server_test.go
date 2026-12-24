@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
+	_ "modernc.org/sqlite"
 )
 
 func open(t *testing.T, env map[string]string) *server.Server {
@@ -198,4 +200,80 @@ func TestOptions(t *testing.T) {
 	if _, err := server.New(t.Context(), o); err == nil || !strings.Contains(err.Error(), "bridge") {
 		t.Errorf("with a bridge that has no driver: %v", err)
 	}
+}
+
+// A program can tell what is wrong without reading the text, and the text says
+// the right thing to do.
+func TestStartErrors(t *testing.T) {
+	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrUnreachable, server.ErrConfig}
+	check := func(what string, err, want error, says string) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: no error", what)
+			return
+		}
+		for _, kind := range kinds {
+			if errors.Is(err, kind) != (kind == want) {
+				t.Errorf("%s: %q is %q: %v", what, err, kind, kind != want)
+			}
+		}
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %q doesn't say %q", what, err, says)
+		}
+	}
+	both := func(what string, o server.Options, want error, says string) {
+		t.Helper()
+		_, err := server.New(t.Context(), o)
+		check("New "+what, err, want, says)
+		check("Migrate "+what, server.Migrate(t.Context(), o), want, says)
+	}
+	setting := func(name, value string) func(string) string {
+		return func(k string) string { return map[string]string{name: value}[k] }
+	}
+
+	file := filepath.Join(t.TempDir(), "botcore.db")
+	o := server.Options{DatabaseURL: "sqlite:" + file}
+	_, err := server.New(t.Context(), o)
+	check("before Migrate", err, server.ErrNotMigrated, "server.Migrate")
+	both("without a database", server.Options{}, server.ErrConfig, "BOTCORE_DATABASE_URL")
+	both("with another database", server.Options{DatabaseURL: "mysql://h/db"}, server.ErrConfig, "Postgres URL")
+	both("with a bad setting", server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_WORKERS", "0")}, server.ErrConfig, "BOTCORE_WORKERS")
+	both("without a server", server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"}, server.ErrUnreachable, "can't reach the database")
+	err = server.Migrate(t.Context(), server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "no", "x.db")})
+	check("Migrate without the directory", err, server.ErrUnreachable, "x.db")
+
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_BUS", "postgres")})
+	check("with a bus that the database lacks", err, server.ErrConfig, "bus")
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Bridges: []server.Bridge{{Send: []string{"out"}}}})
+	check("with a bridge that has no driver", err, server.ErrConfig, "bridge")
+
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO botcore_schema (version, applied_at) VALUES (99, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	both("on a newer schema", o, server.ErrSchemaTooNew, "at least as new")
+	if _, err := server.New(t.Context(), o); strings.Contains(err.Error(), "botcore migrate") {
+		t.Errorf("on a newer schema: %q tells to migrate, which fails", err)
+	}
+	var version *server.SchemaError
+	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 99 {
+		t.Errorf("on a newer schema: %v; want a SchemaError that has found 99", err)
+	}
+	if _, err := db.Exec(`DELETE FROM botcore_schema WHERE version > 3`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.New(t.Context(), o)
+	check("on an older schema", err, server.ErrNotMigrated, "botcore migrate")
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = server.Migrate(gone, server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"})
+	check("Migrate after the context ended", err, context.Canceled, "canceled")
 }
