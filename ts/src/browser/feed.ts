@@ -70,7 +70,10 @@ export class RequestError extends Error {
     /** The code of botcore's error, such as "not_found" or "denied". It is empty if the answer had none. */
     readonly code: string,
     message: string,
-    /** The HTTP status, or 200 if a feed was ended. 401 says that there is no login, also if it ended while the feed was open. */
+    /**
+     * The HTTP status. For an open feed that the backend ended, it is the one that a request would
+     * get, so 401 says that there is no login, also if it ended while the feed was open.
+     */
     readonly status: number,
     /** How long the backend asks to wait at least before the next try, in milliseconds. 0 if it doesn't say. */
     readonly retryAfter = 0,
@@ -84,6 +87,13 @@ export class RequestError extends Error {
    */
   get retryable(): boolean {
     return this.status === 408 || this.status === 429 || this.status >= 500;
+  }
+}
+
+/** Carries the reason out of the reading of a stream that the backend ended. */
+class EndOfFeed extends Error {
+  constructor(readonly why: RequestError) {
+    super(why.message, { cause: why });
   }
 }
 
@@ -164,6 +174,7 @@ export class Feed implements AsyncIterable<Update> {
     const { signal, start } = this.#options;
     this.#enter({ state: "connecting" });
     let tries = 0; // since something came
+    let ends = 0; // how often the backend ended the feed for now, since the last event
     for (let attempt = 0; ; attempt++) {
       const scope = new Scope(signal);
       let silence: ReturnType<typeof timer> | undefined;
@@ -183,21 +194,25 @@ export class Feed implements AsyncIterable<Update> {
         this.#enter({ state: "open" });
         reading = false;
         for await (const { name, data, id } of parse(response.body!, waiting)) {
-          attempt = -1;
-          tries = 0;
           reading = true;
           if (id !== undefined) this.#cursor = id;
           const update = this.#read(name, data);
           reading = false;
+          attempt = -1;
+          tries = 0;
+          if (update?.type === "event") ends = 0;
           if (update) yield update;
         }
         failed = new Error("the connection ended");
       } catch (err) {
         if (signal?.aborted) throw signal.reason;
-        // An event that can't be read, or the end of the feed, would only come again. What the
+        // An event that can't be read, or a refusal for good, would only come again. What the
         // page's own function throws isn't the connection's fault.
-        if (reading || (err instanceof RequestError && !err.retryable)) throw err;
-        failed = err;
+        const ended = err instanceof EndOfFeed;
+        if (ended ? !err.why.retryable : reading || (err instanceof RequestError && !err.retryable)) throw ended ? err.why : err;
+        failed = ended ? err.why : err;
+        // It may end each time right after it began, and has to wait longer each time.
+        if (ended) attempt = ends++;
       } finally {
         waiting(false);
         scope.end(undefined);
@@ -224,8 +239,8 @@ export class Feed implements AsyncIterable<Update> {
         this.#seen.clear();
         return { type: "reload", cursor: this.#cursor };
       case "end": {
-        const { code, message, status = 200 } = JSON.parse(data) as { code: string; message: string; status?: number };
-        throw new RequestError(code, message, status);
+        const end = JSON.parse(data) as { code: string; message: string; status?: number; retry_after?: number };
+        throw new EndOfFeed(new RequestError(end.code, end.message, end.status ?? 200, (end.retry_after ?? 0) * 1_000));
       }
       default:
         return undefined; // from a newer BFF

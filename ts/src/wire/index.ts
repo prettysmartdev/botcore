@@ -18,7 +18,7 @@ import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
-import { fromConnect, isPassing, TransportError } from "./errors.js";
+import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
 import type * as t from "./types.js";
 import { checkURL } from "./url.js";
 
@@ -271,9 +271,10 @@ export class Conn {
 
   /**
    * Gives the updates of a subscription until the signal ends, whose reason it then throws. When
-   * the connection breaks or botcore is unavailable, it goes on from the last cursor, for as long as it takes. Only if the
-   * very first connection can't be made, it gives up after a few seconds. The reader can take
-   * its time.
+   * the connection breaks, or botcore is unavailable or busy when it connects again, it goes on
+   * from the last cursor, for as long as it takes. Only if the very first connection can't be
+   * made, it gives up after a few seconds, or at once if botcore is busy. The reader can take its
+   * time.
    */
   async *subscribe(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
     const begun = now();
@@ -287,7 +288,7 @@ export class Conn {
           yield u;
         }
       } catch (err) {
-        if (!isPassing(err) || (first && now() - begun > clientRetryFor)) throw err;
+        if (!isRetryable(err) || (first && (!isPassing(err) || now() - begun > clientRetryFor))) throw err;
       }
       await sleep(readerDelay(Math.max(attempt, 0)), signal);
     }

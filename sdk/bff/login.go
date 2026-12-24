@@ -82,8 +82,7 @@ func (s *openStream) last(place string) []byte {
 	return b
 }
 
-// noLogin is the end of a stream whose browser has to log in. The status is what
-// tells it from other refusals, as it does in an answer.
+// noLogin is the end of a stream whose browser has to log in.
 var noLogin = problem{Code: string(errNoLogin.Code), Message: errNoLogin.Message, Status: http.StatusUnauthorized}
 
 func (h *Handler) open() *openStream {

@@ -639,7 +639,16 @@ func TestStream(t *testing.T) {
 		"event: text\ndata: {\"thread\":\"t\",\"turn\":\"u\",\"step_key\":\"k\",\"attempt\":1,\"offset\":0,\"text\":\"hé\"}\n\n"+
 		"id: 1.2\nevent: void\ndata: {\"thread\":\"t\",\"seq\":4,\"turn\":\"u\",\"type\":\"step.retried\",\"data\":{\"attempt\":2},\"time\":\"1970-01-01T00:00:00.000Z\"}\n\n"+
 		"id: 2.1\nevent: reload\ndata: {}\n\n"+
-		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no such thing, or this login may not see it\"}\n\n")
+		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no such thing, or this login may not see it\",\"status\":404}\n\n")
+
+	// What can go away by itself says so, and when to come back.
+	for status, want := range map[int]string{
+		503: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":503,\"retry_after\":1}\n\n",
+		429: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":429,\"retry_after\":1}\n\n",
+		500: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":500}\n\n",
+	} {
+		equal(t, "the end", string(bff.EndFrame(status, "c", "m")), want)
+	}
 }
 
 func TestWhatAStreamCovers(t *testing.T) {

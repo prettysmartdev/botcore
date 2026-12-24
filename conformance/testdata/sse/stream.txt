@@ -41,5 +41,5 @@ event: reload
 data: {}
 
 event: end
-data: {"code":"not_found","message":"there is no thread \"\u003cth\u003e\""}
+data: {"code":"not_found","message":"there is no thread \"\u003cth\u003e\"","status":404}
 

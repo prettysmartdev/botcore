@@ -1,7 +1,7 @@
 import type { Client, Grant, Selector } from "../client/index.js";
 import { BotcoreError, decodeExactJSON, defaultLogger, encodeJSON, onAbort } from "../core/index.js";
 import type { ErrorCode, Logger } from "../core/index.js";
-import { eventJSON } from "./format.js";
+import { eventJSON, retryAfter } from "./format.js";
 import type { Problem } from "./format.js";
 import { OpenStreams, watch } from "./login.js";
 import type { Login, OpenStream } from "./login.js";
@@ -250,7 +250,7 @@ export class Bff<C = undefined> {
       signal: request.signal,
       maxAge: positive(this.#config.maxStreamAge, 10 * 60_000),
       heartbeat: positive(this.#config.heartbeat, 15_000),
-      problem: (err) => this.#refusal(err).problem,
+      refusal: (err) => this.#refusal(err),
       opened: (signal) => {
         onAbort(signal, () => this.#streams.forget(stream));
         void watch(stream, signal, {
@@ -297,8 +297,8 @@ function check({ scope, verbs: may }: Grant): void {
 const dots = (segment: string) => /^(?:\.|%2e){1,2}$/i.test(segment);
 
 function json(body: string, status = 200, headers: Record<string, string> = {}): Response {
-  // In seconds. Many readers wait longer, each a random time.
-  const later: Record<string, string> = status === 429 || status === 503 ? { "Retry-After": "1" } : {};
+  const seconds = retryAfter(status);
+  const later: Record<string, string> = seconds ? { "Retry-After": String(seconds) } : {};
   return new Response(body, {
     status,
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...later, ...headers },

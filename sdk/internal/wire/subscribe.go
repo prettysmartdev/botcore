@@ -86,9 +86,10 @@ func ReaderDelay(try int, random func() float64) time.Duration {
 }
 
 // Subscribe hands updates to fn until it returns false, which is no error, or
-// ctx ends. When the connection breaks or botcore is unavailable, it goes on from
-// the last cursor, for as long as it takes. Only if the very first connection can't be made, it gives up
-// after a few seconds. fn can take its time.
+// ctx ends. When the connection breaks, or botcore is unavailable or busy when it
+// connects again, it goes on from the last cursor, for as long as it takes. Only if
+// the very first connection can't be made, it gives up after a few seconds, or at
+// once if botcore is busy. fn can take its time.
 func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool) error {
 	if c.err != nil {
 		return c.err
@@ -109,7 +110,7 @@ func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool)
 			return nil
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
-		case !isPassing(err), first && time.Since(begun) > clientRetryFor:
+		case !IsRetryable(err), first && (!isPassing(err) || time.Since(begun) > clientRetryFor):
 			return err
 		}
 		if err := Sleep(ctx, ReaderDelay(max(try, 0), rand.Float64)); err != nil {

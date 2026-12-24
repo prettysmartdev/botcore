@@ -171,6 +171,21 @@ test("a subscription goes on from its last cursor, however its connection ends",
   assert.equal(s.subscribes.at(-1)!.cursor, "2.2");
 });
 
+// All readers of an instance that stops come to the next one at once, which can have too many
+// streams for a moment.
+test("a subscription goes on when botcore is busy or unavailable on a reconnect", async () => {
+  const { c, s } = await setup(scripted(
+    async function* () { yield stored("1.1", 1); },
+    async function* () { throw new BotcoreError("busy", "too many streams"); },
+    async function* () { throw new BotcoreError("unavailable", "no database"); },
+    async function* () { yield stored("1.2", 2); },
+  ));
+  const got: Update[] = [];
+  for await (const u of c.subscribe({ thread: "th" })) if (got.push(u) === 2) break;
+  assert.deepEqual(got, [stored("1.1", 1), stored("1.2", 2)]);
+  assert.deepEqual(s.subscribes.map((r) => r.cursor), ["", "1.1", "1.1", "1.1"]);
+});
+
 test("a refusal and the end of the signal end a subscription", async () => {
   const { c, s } = await setup();
   const drain = async (updates: AsyncIterable<Update>, each = () => {}) => {
@@ -179,6 +194,10 @@ test("a refusal and the end of the signal end a subscription", async () => {
   s.failNext("subscribe", new BotcoreError("not_found", "there is no thread"));
   await assert.rejects(drain(c.subscribe({ thread: "th" })), { code: "not_found" });
   assert.equal(s.calls("subscribe"), 1);
+  // The first call is the app's to repeat.
+  s.failNext("subscribe", new BotcoreError("busy", "too many streams"));
+  await assert.rejects(drain(c.subscribe({ thread: "th" })), { code: "busy" });
+  assert.equal(s.calls("subscribe"), 2);
 
   const stop = new AbortController();
   const why = new Error("enough");

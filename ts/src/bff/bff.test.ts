@@ -379,7 +379,7 @@ test("a stream has what the subscription says", async () => {
     await response.text(),
     `id: 1.1\nevent: checkpoint\ndata: {"live":true}\n\n` +
       `event: text\ndata: {"thread":"t","turn":"u","step_key":"k","attempt":1,"offset":0,"text":"hé"}\n\n` +
-      `event: end\ndata: {"code":"not_found","message":"there is no such thing, or this login may not see it"}\n\n`,
+      `event: end\ndata: {"code":"not_found","message":"there is no such thing, or this login may not see it","status":404}\n\n`,
   );
   assert.deepEqual(s.subscribes, [
     { selector: { anyOf: [{ thread: "a" }, { tree: "b" }, { under: ["acme", "u 1"] }] }, cursor: "9.10", beginning: false },

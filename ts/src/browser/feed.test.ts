@@ -130,10 +130,10 @@ test("after a reload everything counts anew", async () => {
 });
 
 test("what ends a feed", async () => {
-  const gone = `event: end\ndata: {"code":"not_found","message":"there is no thread"}\n\n`;
+  const gone = `event: end\ndata: {"code":"not_found","message":"there is no thread","status":404}\n\n`;
   const json = (status: number, error: unknown) => Response.json({ error }, { status });
   for (const [answer, want] of [
-    [gone, { name: "RequestError", code: "not_found", message: "there is no thread", status: 200 }],
+    [gone, { name: "RequestError", code: "not_found", message: "there is no thread", status: 404 }],
     [`event: end\ndata: {"code":"denied","message":"there is no login","status":401}\n\n`, { code: "denied", status: 401 }],
     [json(401, { code: "denied", message: "there is no login" }), { code: "denied", status: 401 }],
     [new Response("<h1>Log in</h1>", { headers: { "Content-Type": "text/html" } }), { name: "RequestError", code: "", status: 200 }],
@@ -245,6 +245,25 @@ test("a feed ends at once when no retry heals the refusal", async (t) => {
       assert.equal(f.asked.length, 2);
     });
   }
+});
+
+test("a feed that the backend ended for now comes back, and waits longer each time", async (t) => {
+  const end = (status: number, more = "") => `event: end\ndata: {"code":"x","message":"no","status":${status}${more}}\n\n`;
+  const f = watched(t, [
+    event("1.1", 1) + end(500), live("1.1") + end(500), live("1.1") + end(503, `,"retry_after":1`),
+    event("1.2", 2) + end(429, `,"retry_after":1`), end(403),
+  ]);
+  await settle();
+  assert.deepEqual(f.states.splice(0), ["connecting", "open", "reconnecting 1 500"]);
+  assert.deepEqual(await f.pass(500, 1), ["open", "reconnecting 1 500"]);
+  assert.deepEqual(await f.pass(1_000, 1), ["open", "reconnecting 1 503"]);
+  // What the backend asked for, and then the time for the third end in a row.
+  assert.deepEqual(await f.pass(1_000 + 2_000, 1), ["open", "reconnecting 1 429"]);
+  // An event came in between.
+  assert.deepEqual(await f.pass(1_000 + 500, 1), ["open", "closed 403"]);
+  await f.done;
+  assert.ok(f.end() instanceof RequestError);
+  assert.deepEqual(f.got, ["1 x", "checkpoint", "checkpoint", "2 x"]);
 });
 
 test("a page that leaves its loop closes the feed", async () => {

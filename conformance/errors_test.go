@@ -70,7 +70,7 @@ func TestConformanceErrorCodes(t *testing.T) {
 		}
 
 		// What is safe to repeat goes on by itself while the database is away.
-		away := tests[len(tests)-2].err
+		busy, away := tests[2].err, tests[len(tests)-2].err
 		c.relay.fail(away, 2)
 		same(t, "the log", c.do("events", op{"thread": th.id}), op{"events": []op{}, "last_seq": 0})
 		if n := c.relay.left(); n != 0 {
@@ -79,12 +79,27 @@ func TestConformanceErrorCodes(t *testing.T) {
 		c.follow("all", nil, op{"selector": op{"thread": th.id}})
 		live := func(u updated) bool { return u.Type == "checkpoint" && u.Live }
 		c.awaitUpdate("all", "its place", live)
-		c.relay.fail(away, 2)
-		c.relay.cut()
-		w.until("the reader to try again", func() bool { return c.relay.left() == 0 })
+		browser := c.listen(*login, "thread="+th.id, "")
+		browser.await("its place", func(e sse) bool { return e.name == "checkpoint" && strings.Contains(e.data, "true") })
 		w.start(s, "a", options{})
-		th.end(th.run(), "done")
-		c.awaitUpdate("all", "the new turn", func(u updated) bool { return u.Type == "event" })
+		// A reader comes back too when the token has too many streams for a moment, as
+		// after a restart of botcore.
+		for _, refusal := range []error{away, busy} {
+			c.relay.fail(refusal, 4)
+			c.relay.cut()
+			w.until("the readers to try again", func() bool { return c.relay.left() == 0 })
+			turn := th.run()
+			th.end(turn, "done")
+			c.awaitUpdate("all", "the new turn", func(u updated) bool { return u.Type == "event" && strings.Contains(string(u.Event), turn) })
+			browser.await("the new turn", func(e sse) bool { return strings.Contains(e.data, turn) })
+		}
+
+		// The first call is the caller's to repeat.
+		c.relay.fail(busy, 1)
+		c.follow("first", nil, op{"selector": op{"thread": th.id}})
+		if got := c.awaitEnd("first"); got != "busy" {
+			t.Errorf("a first subscribe while botcore is busy ended with %q", got)
+		}
 		c.stop()
 	})
 }

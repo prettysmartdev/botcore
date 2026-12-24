@@ -31,6 +31,9 @@ export interface Problem {
   message: string;
 }
 
+/** How many seconds a browser is asked to wait after a status, or 0. Many readers wait longer, each a random time. */
+export const retryAfter = (status: number) => (status === 429 || status === 503 ? 1 : 0);
+
 /** One server-sent event for an update of a subscription. */
 export function frame(u: Update): string {
   switch (u.type) {
@@ -47,13 +50,17 @@ export function frame(u: Update): string {
   }
 }
 
-/** The last server-sent event of a subscription that ended with an error. */
-export function endFrame({ code, message }: Problem): string {
-  return sse("end", encodeJSON({ code, message }));
+/**
+ * The last server-sent event of a stream that ended with an error. It says what the answer to a
+ * request would, so that a browser knows whether to come back.
+ */
+export function endFrame({ code, message }: Problem, status: number): string {
+  const later = retryAfter(status);
+  return sse("end", encodeJSON({ code, message, status, ...(later && { retry_after: later }) }));
 }
 
-/** The end of a stream whose browser has to log in. The status is what tells it from other refusals, as it does in an answer. */
-export const loggedOut = sse("end", encodeJSON({ code: "denied", message: "there is no login", status: 401 }));
+/** The end of a stream whose browser has to log in. */
+export const loggedOut = endFrame({ code: "denied", message: "there is no login" }, 401);
 
 /** A comment, which every reader passes over. */
 export const heartbeat = ": ping\n\n";

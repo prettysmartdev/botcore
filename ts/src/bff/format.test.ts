@@ -39,16 +39,22 @@ test("every update is one server-sent event", () => {
   );
   assert.equal(frame({ type: "checkpoint", cursor: "7.14", live: true }), `id: 7.14\nevent: checkpoint\ndata: {"live":true}\n\n`);
   assert.equal(frame({ type: "reload", cursor: "8.1" }), `id: 8.1\nevent: reload\ndata: {}\n\n`);
-  assert.equal(endFrame({ message: "gone", code: "not_found" }), `event: end\ndata: {"code":"not_found","message":"gone"}\n\n`);
+  const end = (status: number) => endFrame({ message: "gone", code: "x" }, status);
+  assert.equal(end(404), `event: end\ndata: {"code":"x","message":"gone","status":404}\n\n`);
+  // What can go away by itself says when to come back.
+  assert.equal(end(500), `event: end\ndata: {"code":"x","message":"gone","status":500}\n\n`);
+  for (const status of [429, 503]) {
+    assert.equal(end(status), `event: end\ndata: {"code":"x","message":"gone","status":${status},"retry_after":1}\n\n`);
+  }
 });
 
 // Every language's BFF reads this file and has to write the other one.
 test("the stream that all languages share", () => {
   const read = (name: string) => readFileSync(new URL(`../../../conformance/testdata/sse/${name}`, import.meta.url), "utf8");
-  type Line = Record<string, unknown> & { cursor: string; event?: Record<string, unknown>; text?: Record<string, unknown>; checkpoint?: { live: boolean }; end?: Problem };
+  type Line = Record<string, unknown> & { cursor: string; event?: Record<string, unknown>; text?: Record<string, unknown>; checkpoint?: { live: boolean }; end?: Problem & { status: number } };
   const frames = read("updates.jsonl").trim().split("\n").map((line) => {
     const { cursor, event, text, checkpoint, end } = JSON.parse(line) as Line;
-    if (end) return endFrame(end);
+    if (end) return endFrame(end, end.status);
     if (text) return frame({ type: "text", text: { ...text, stepKey: text.step_key } as unknown as EarlyText });
     if (checkpoint) return frame({ type: "checkpoint", cursor, live: checkpoint.live });
     if (!event) return frame({ type: "reload", cursor });

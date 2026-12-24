@@ -23,7 +23,7 @@ interface Options {
   maxAge: number;
   heartbeat: number;
   /** What to tell the browser about an error. */
-  problem(err: unknown): Problem;
+  refusal(err: unknown): { status: number; problem: Problem };
   /** Called once, before botcore is asked. The signal ends with the stream, whatever ends it. */
   opened(signal: AbortSignal): void;
 }
@@ -89,7 +89,10 @@ export async function eventStream(client: Client, selector: Selector, stream: Op
           return;
         }
       } catch (err) {
-        if (!stop.signal.aborted) end = endFrame(o.problem(err));
+        if (!stop.signal.aborted) {
+          const { problem, status } = o.refusal(err);
+          end = endFrame(problem, status);
+        }
       }
       done();
       end ||= last();
