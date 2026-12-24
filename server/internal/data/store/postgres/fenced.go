@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -31,7 +32,7 @@ var _ store.Fenced = (*fenced)(nil)
 
 // Fenced implements store.Store.
 func (s *Store) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
-	return s.fenced(ctx, l, false, fn)
+	return s.fenced(ctx, l, false, 0, fn)
 }
 
 // FencedTree implements store.Store. fn runs at most once: starting over
@@ -39,15 +40,24 @@ func (s *Store) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced)
 // before it.
 //
 // Locking a thread gives the transaction an id. From then on it holds every feed
-// up, so it mustn't wait for the next thread. If it can't have all of them in a
+// up, so it shouldn't wait for the next thread. If it can't have all of them in a
 // moment, it lets go of everything, and waitForTree waits in its place.
+//
+// But where others want the same threads all the time, somebody else has them
+// again by the next try. So each try waits longer, and after treeTries one keeps
+// its place in the line for as long as any other transaction would. The feeds
+// wait for that one: late events do less harm than a result that isn't stored
+// before the lease is over.
 func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
-	for {
-		err := s.fenced(ctx, l, true, fn)
+	until := time.Now().Add(s.treeTries)
+	for wait := s.brief; ; wait *= 2 {
+		err := s.fenced(ctx, l, true, max(min(wait, time.Until(until)), 0), fn)
 		if errors.Is(err, errHeld) {
-			err = s.waitForTree(ctx, l)
-			if err == nil {
-				continue
+			err = errGrew // start over
+			if left := time.Until(until); left > 0 {
+				if e := s.waitForTree(ctx, l, left); e != nil {
+					err = e
+				}
 			}
 		}
 		if !errors.Is(err, errGrew) {
@@ -59,13 +69,28 @@ func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fen
 // errHeld says that another transaction has a thread that FencedTree needs.
 var errHeld = errors.New("a thread of the tree is locked")
 
-// waitForTree waits until nobody has the thread or a child of it locked, in a
-// transaction that stores no events. No feed waits for that one.
-func (s *Store) waitForTree(ctx context.Context, l model.Lease) error {
-	return s.inTx(ctx, func(t *txn) error {
+// waitForTree waits until nobody has the thread or a child of it locked, or for
+// about as long as it is told to, in a transaction that stores no events. No feed
+// waits for that one.
+func (s *Store) waitForTree(ctx context.Context, l model.Lease, most time.Duration) error {
+	err := s.inTx(ctx, func(t *txn) error {
+		if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, max(most.Milliseconds(), 1))); err != nil {
+			return err
+		}
 		_, _, err := lockOwn(ctx, t, l, true)
 		return err
 	})
+	if waitedTooLong(ctx, err) {
+		return nil
+	}
+	return err
+}
+
+// waitedTooLong reports whether the server ended a statement because of a limit
+// on waiting for locks or on the statement.
+func waitedTooLong(ctx context.Context, err error) bool {
+	var pg *pgconn.PgError
+	return ctx.Err() == nil && errors.As(err, &pg) && (isLockTimeout(err) || pg.Code == "57014")
 }
 
 // lockOwn locks the lease's thread and, with tree, its children before it.
@@ -90,17 +115,19 @@ func lockOwn(ctx context.Context, t *txn, l model.Lease, tree bool) (model.Threa
 	return thread, children, err
 }
 
-func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(store.Fenced) error) error {
+// fenced is one try of Fenced or FencedTree. It gives up with errHeld if it can't
+// have the threads of a tree in about the time brief. 0 is no such limit.
+func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, brief time.Duration, fn func(store.Fenced) error) error {
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
 	begin := s.begins.feed
-	if tree {
-		begin = s.begins.tree
+	if brief > 0 {
+		begin += ";\n	" + limitLocks(brief)
 	}
 	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: begin}, func(t *txn) error {
 		thread, children, err := lockOwn(ctx, t, l, tree)
-		if tree && isLockTimeout(err) {
+		if brief > 0 && waitedTooLong(ctx, err) {
 			return errHeld
 		}
 		if err != nil {
@@ -108,13 +135,19 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 		}
 		if tree {
 			// Another call of the same owner may have spawned a child
-			// before we had the thread. Now none can. What follows may wait
-			// for a lock as long as any other transaction.
+			// before we had the thread. Now none can. What follows may take
+			// as long as in any other transaction.
 			var grew bool
+			limit := `current_setting('statement_timeout')`
+			if brief > 0 {
+				limit = `current_setting('botcore.statement_timeout')`
+			}
 			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads
 				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[])),
-				set_config('lock_timeout', current_setting('botcore.lock_timeout'), true)`,
-				l.Thread, children).Scan(&grew, nil); err != nil {
+				set_config('statement_timeout', `+limit+`, true)`, l.Thread, children).Scan(&grew, nil); err != nil {
+				if brief > 0 && waitedTooLong(ctx, err) {
+					return errHeld
+				}
 				return err
 			}
 			if grew {

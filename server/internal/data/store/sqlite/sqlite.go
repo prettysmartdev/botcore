@@ -148,6 +148,10 @@ func (s *Store) DB() *sql.DB { return s.write }
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 
+// SetLease implements store.Store. A process that never gave out a lease must
+// know it too when the clock is set.
+func (s *Store) SetLease(ttl time.Duration) { s.clock.leases(ttl) }
+
 // querier is a database or a transaction.
 type querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)

@@ -94,6 +94,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if o.DeletionRedelivery <= 0 {
 		o.DeletionRedelivery = time.Minute
 	}
+	st.SetLease(o.LeaseTTL)
 	told := &announced{Store: st}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,

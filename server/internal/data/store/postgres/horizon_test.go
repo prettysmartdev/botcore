@@ -368,29 +368,122 @@ func (m *movedLog) awaitLock(id int64) {
 	}
 }
 
+// children gives the first thread some, and returns them in their order.
+func (m *movedLog) children(n int) (ids []string) {
+	m.Helper()
+	ctx := m.Context()
+	if err := m.db.Store.Fenced(ctx, m.threads[0], func(f store.Fenced) error {
+		turn, err := f.HeadTurn(ctx)
+		if err != nil {
+			return err
+		}
+		for i := range n {
+			c, err := f.Spawn(ctx, store.NewChild{Turn: turn.ID, Key: fmt.Sprint(i), Runtime: "r"})
+			if err != nil {
+				return err
+			}
+			ids = append(ids, c.ID)
+		}
+		return nil
+	}); err != nil {
+		m.Fatal(err)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// A write to a tree gets its turn although others always wait for a child of it
+// and have it for longer than a first try waits. Otherwise the result of a turn
+// could be lost.
+func TestTreeWriteGetsItsTurn(t *testing.T) {
+	m := newMovedLog(t)
+	child := m.children(1)[0]
+	cfg := m.db.Pool().Config()
+	const writers = 3
+	cfg.MaxConns = writers
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop.Store(true)
+	var busy atomic.Int64
+	for range writers {
+		wg.Go(func() {
+			for !stop.Load() {
+				if _, err := pool.Exec(context.Background(), fmt.Sprintf(`BEGIN; SELECT FROM threads WHERE id = '%s' FOR UPDATE;
+					SELECT pg_sleep(1.5); COMMIT`, child)); err != nil {
+					t.Error(err)
+					return
+				}
+				busy.Add(1)
+			}
+		})
+	}
+	for busy.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.db.Store.SetLease(30 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second) // less than the lease
+	defer cancel()
+	began := time.Now()
+	calls := 0
+	if err := m.db.Store.FencedTree(ctx, m.threads[0], func(store.Fenced) error { calls++; return nil }); err != nil || calls != 1 {
+		t.Errorf("the write: %v after %d calls and %s; want it done by one", err, calls, time.Since(began))
+	}
+}
+
+// One try to lock a tree takes about as long as it may, and not as long for each
+// thread. Meanwhile it holds the feeds up.
+func TestTryForATreeIsShort(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	st := postgres.New(m.db.Pool())
+	t.Cleanup(st.Close)
+	st.SetLease(time.Hour)
+	st.SetBrief(2 * time.Second)
+	// They get free one after the other, each within what one lock may take.
+	cfg := m.db.Pool().Config()
+	const children = 8
+	cfg.MaxConns = children
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for i, id := range m.children(children) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, id); err != nil {
+			t.Fatal(err)
+		}
+		timer := time.AfterFunc(time.Duration(i+1)*time.Second, func() { _ = tx.Rollback(context.Background()) })
+		defer timer.Stop()
+	}
+	var held time.Duration
+	if err := st.FencedTree(ctx, m.threads[0], func(store.Fenced) error {
+		return m.db.Pool().QueryRow(ctx, `SELECT clock_timestamp() - max(a.xact_start) FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+			WHERE l.locktype = 'advisory' AND l.granted AND l.objid = 'events'::regclass AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held > 4*time.Second {
+		t.Errorf("a try held the feeds up for %s; want about 2s", held)
+	}
+}
+
 // A write to a tree that waits for one of its threads holds no feed up, whether
 // that is its own thread or a child after another one that it already had.
 func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
 	m := newMovedLog(t)
 	ctx, st, parent := t.Context(), m.db.Store, m.threads[0]
-	var children []string
-	if err := st.Fenced(ctx, parent, func(f store.Fenced) error {
-		turn, err := f.HeadTurn(ctx)
-		if err != nil {
-			return err
-		}
-		for _, key := range []string{"a", "b"} {
-			c, err := f.Spawn(ctx, store.NewChild{Turn: turn.ID, Key: key, Runtime: "r"})
-			if err != nil {
-				return err
-			}
-			children = append(children, c.ID)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(children)
+	st.SetLease(time.Hour) // the test is done long before the write has to insist
+	children := m.children(2)
 	stored := 2
 	for _, held := range []string{parent.Thread, children[1]} {
 		holder, id := open(t, m.db.Pool(), fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, held))

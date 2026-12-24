@@ -50,6 +50,9 @@ type Store struct {
 	// submitWait is how long a submit waits for others.
 	submitWait time.Duration
 	begins     begins
+	// A write to a tree first waits for brief for the locks of its threads, then
+	// longer, and after treeTries as long as it takes. See FencedTree.
+	brief, treeTries time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
@@ -57,7 +60,7 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s := &Store{pool: pool, submitWait: 10 * time.Second, brief: briefly, treeTries: 3 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
 	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
@@ -109,6 +112,10 @@ func catchUps(pool *pgxpool.Pool) int { return max(int(pool.Config().MaxConns)/2
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+
+// SetLease implements store.Store. A write to a tree that couldn't be made must
+// be tried again before the lease is over, so it leaves most of that time.
+func (s *Store) SetLease(ttl time.Duration) { s.treeTries = ttl / 10 }
 
 // querier is a pool or a transaction.
 type querier interface {

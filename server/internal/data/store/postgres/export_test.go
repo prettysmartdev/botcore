@@ -10,6 +10,9 @@ import (
 // SetSubmitWait is for tests that don't want to wait as long as a program does.
 func (s *Store) SetSubmitWait(d time.Duration) { s.submitWait = d }
 
+// SetBrief is for a test in which a try to lock a tree lasts long enough to see.
+func (s *Store) SetBrief(d time.Duration) { s.brief = d }
+
 // LockFeed is for a test that does what it does in another order.
 var LockFeed = lockFeed
 

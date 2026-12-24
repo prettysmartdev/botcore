@@ -71,6 +71,10 @@ type Store interface {
 	// before any other method. Without it, nothing is woken.
 	SetQueue(q driver.Queue)
 
+	// SetLease says how long the leases last that Claim and Renew give out, here
+	// and in the other instances. It is called before any other method.
+	SetLease(ttl time.Duration)
+
 	// CreateThread stores a root thread. With Bot set and Runtime empty,
 	// the newest version of that bot gives the runtime; an unknown bot is
 	// model.ErrNotFound.
