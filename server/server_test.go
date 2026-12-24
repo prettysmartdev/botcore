@@ -116,7 +116,7 @@ func create(ctx context.Context, hc *http.Client, url string, header ...string) 
 // A caller in memory needs no token. The same handler on a port lets nobody in
 // without one, whatever the caller says about where it is.
 func TestOnlyMemoryNeedsNoToken(t *testing.T) {
-	for name, token := range map[string]string{"no token set": "", "a token set": "secret"} {
+	for name, token := range map[string]string{"no token set": "", "a token set": "a secret of the app"} {
 		t.Run(name, func(t *testing.T) {
 			s := open(t, map[string]string{"BOTCORE_TOKEN": token})
 			stop := run(t, s)
@@ -147,7 +147,7 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 					t.Errorf("over the network with %q: %v, want it unauthenticated", header, err)
 				}
 			}
-			err := create(t.Context(), hs.Client(), hs.URL, "Authorization", "Bearer secret")
+			err := create(t.Context(), hs.Client(), hs.URL, "Authorization", "Bearer a secret of the app")
 			if (err == nil) != (token != "") {
 				t.Errorf("over the network with the token: %v", err)
 			}

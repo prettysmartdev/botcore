@@ -57,7 +57,7 @@ func caller(ctx context.Context) command.Identity {
 // request's headers.
 func identify(r *http.Request, access *command.Access) (command.Identity, *command.Error) {
 	h := r.Header
-	c := command.Credentials{Grants: h.Values(GrantHeader), Version: h.Get(VersionHeader)}
+	c := command.Credentials{From: r.RemoteAddr, Grants: h.Values(GrantHeader), Version: h.Get(VersionHeader)}
 	if auth := h.Get("Authorization"); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		c.Token = auth[7:]
 	}

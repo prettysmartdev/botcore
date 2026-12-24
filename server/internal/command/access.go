@@ -221,6 +221,15 @@ func revoked() *Error {
 // this is how long a revoked token can still work.
 const tokenTTL = 5 * time.Second
 
+// An instance remembers for missTTL that there is no token with an id, so that
+// a caller which repeats one costs no more than a read per second. A token that
+// is created right after a call with its id works after that at the latest. Only
+// so many ids are remembered, because a caller can make up any number of them.
+const (
+	missTTL  = time.Second
+	missesOf = 1024
+)
+
 // Access turns the token and the grant of a call into an Identity.
 type Access struct {
 	st store.Store
@@ -233,6 +242,8 @@ type Access struct {
 	ttl    time.Duration
 	mu     sync.Mutex
 	tokens map[string]cached // those that were found, by id
+	// missing are ids that no token has, with when the database said so.
+	missing map[string]time.Time
 	// watched are the calls that last, by their token's id. While there are any,
 	// one goroutine looks after all of them until stop. Each new one wakes it.
 	watched map[string]map[*func()]struct{}
@@ -241,6 +252,7 @@ type Access struct {
 	// streams counts the calls that last, by their token's id. That of the
 	// bootstrap token is empty.
 	streams map[string]int
+	tries   *tries
 }
 
 type cached struct {
@@ -252,7 +264,8 @@ type cached struct {
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, ttl: tokenTTL, tokens: map[string]cached{},
-		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{}}
+		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
+		missing: map[string]time.Time{}, tries: newTries()}
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
 		a.bootstrap = h[:]
@@ -267,6 +280,8 @@ func (a *Access) Limits() Limits { return a.limits }
 // Credentials are what a call carries.
 type Credentials struct {
 	Token string
+	// From is the address that the call came from.
+	From string
 	// Grants are the values of the grant header: none, or one that narrows the
 	// call.
 	Grants []string
@@ -283,7 +298,7 @@ func (a *Access) Identify(ctx context.Context, c Credentials) (Identity, *Error)
 	if e := checkVersion(c.Version); e != nil {
 		return Identity{}, e
 	}
-	id, e := a.identify(ctx, c.Token)
+	id, e := a.identify(ctx, c.Token, c.From)
 	if e != nil {
 		return Identity{}, e
 	}
@@ -320,28 +335,38 @@ func (id Identity) narrowTo(grants []string) (Identity, *Error) {
 	return Identity{}, invalid("the call carries %d grants, and it can carry one", len(grants))
 }
 
-func (a *Access) identify(ctx context.Context, token string) (Identity, *Error) {
-	wrong := Unauthenticated("the token is missing or wrong")
+func (a *Access) identify(ctx context.Context, token, from string) (Identity, *Error) {
+	refused := Unauthenticated("the token is missing or wrong")
 	if token == "" {
-		return Identity{}, wrong
+		return Identity{}, refused
+	}
+	name, stored := tokenID(token)
+	// Someone else's guesses from the same address, such as a proxy's, don't keep
+	// out a token whose id this instance knows. Its secret can't be guessed.
+	if a.tries.tooMany(from) && !(stored && a.knows(name)) {
+		return Identity{}, &Error{Code: CodeUnavailable,
+			Message: "too many calls with a wrong token came from this address; try again in a second"}
+	}
+	wrong := func() (Identity, *Error) {
+		a.tries.wrong(from)
+		return Identity{}, refused
 	}
 	sum := sha256.Sum256([]byte(token))
 	if a.bootstrap != nil && subtle.ConstantTimeCompare(sum[:], a.bootstrap) == 1 {
 		return Identity{kind: model.TokenAdmin, access: a}, nil
 	}
-	name, ok := tokenID(token)
-	if !ok {
-		return Identity{}, wrong
+	if !stored {
+		return wrong()
 	}
 	t, err := a.find(ctx, name)
 	if errors.Is(err, model.ErrNotFound) {
-		return Identity{}, wrong
+		return wrong()
 	}
 	if err != nil {
 		return Identity{}, errorFrom(ctx, a.log, "read token", err)
 	}
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(t.Hash)) != 1 {
-		return Identity{}, wrong
+		return wrong()
 	}
 	if !t.RevokedAt.IsZero() {
 		return Identity{}, revoked()
@@ -353,17 +378,32 @@ func (a *Access) identify(ctx context.Context, token string) (Identity, *Error) 
 func (a *Access) find(ctx context.Context, id string) (model.Token, error) {
 	a.mu.Lock()
 	c, ok := a.tokens[id]
+	missed, miss := a.missing[id]
 	a.mu.Unlock()
 	if ok && time.Since(c.read) < a.ttl {
 		return c.token, nil
 	}
+	if miss && time.Since(missed) < missTTL {
+		return model.Token{}, model.ErrNotFound
+	}
 	return a.read(ctx, id)
+}
+
+// knows reports whether this instance has ever read the token with the id.
+func (a *Access) knows(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.tokens[id]
+	return ok
 }
 
 func (a *Access) read(ctx context.Context, id string) (model.Token, error) {
 	c := cached{read: time.Now()} // before the database looks, so that the TTL counts from there
 	var err error
 	if c.token, err = a.st.Token(ctx, id); err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			a.miss(id, c.read)
+		}
 		return model.Token{}, err
 	}
 	a.mu.Lock()
@@ -372,7 +412,19 @@ func (a *Access) read(ctx context.Context, id string) (model.Token, error) {
 	if old, ok := a.tokens[id]; !ok || old.read.Before(c.read) {
 		a.tokens[id] = c
 	}
+	delete(a.missing, id)
 	return c.token, nil
+}
+
+func (a *Access) miss(id string, at time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.missing) >= missesOf {
+		maps.DeleteFunc(a.missing, func(_ string, at time.Time) bool { return time.Since(at) >= missTTL })
+	}
+	if len(a.missing) < missesOf {
+		a.missing[id] = at
+	}
 }
 
 // watch calls revoked once if the token is found to be no good, until leave.

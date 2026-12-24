@@ -247,3 +247,14 @@ func TestServeLimitsHeaders(t *testing.T) {
 		t.Errorf("100 KiB of headers: %d", got)
 	}
 }
+
+func TestServeWarnsOfAStaticToken(t *testing.T) {
+	_, out, _ := serving(t, map[string]string{"BOTCORE_TOKEN": testToken})
+	if log := out.String(); strings.Count(log, "BOTCORE_TOKEN is set") != 1 || strings.Contains(log, testToken) {
+		t.Errorf("with a token in the environment, the log is\n%s", log)
+	}
+	_, out, _ = serving(t, nil)
+	if log := out.String(); strings.Contains(log, "BOTCORE_TOKEN is set") {
+		t.Errorf("without one, it is\n%s", log)
+	}
+}

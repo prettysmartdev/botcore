@@ -20,7 +20,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
-const token = "test-token"
+const token = "token-of-the-tests"
 
 // server is a real botcore instance on a database of its own, behind an
 // HTTP test server.

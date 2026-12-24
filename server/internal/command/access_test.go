@@ -98,7 +98,7 @@ func TestIdentify(t *testing.T) {
 			t.Errorf("a %s token: kind %q, %v", want, got.kind, e)
 		}
 	}
-	wrong := []string{"", "wrong", testToken + " ", "righ", service + "x", service[:len(service)-1], strings.ToUpper(service),
+	wrong := []string{"", "wrong", testToken + " ", testToken[:len(testToken)-1], service + "x", service[:len(service)-1], strings.ToUpper(service),
 		"bct_" + id + "_", "bct_" + id, "bct__x", "bct_" + strings.Repeat("a", 12) + "_x", strings.TrimPrefix(service, "bct_"),
 		// The id of one with the secret of another.
 		"bct_" + id + other[len("bct_")+12:], "bct_%%%%%%%%%%%%_x", "bct_\x00aaaaaaaaaaa_x"}

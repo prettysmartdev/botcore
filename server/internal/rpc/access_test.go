@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,5 +154,37 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the stream went on with a revoked token")
+	}
+}
+
+// Wrong tokens slow down the address that they come from, and no other.
+func TestWrongTokensOverTheWire(t *testing.T) {
+	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Token = token
+	app, err := command.NewApp(dbtest.Open(t).Store, cfg, command.AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := rpc.NewHandler(app.Commands, app.Access, rpc.Options{})
+	call := func(token, from string) int {
+		r := httptest.NewRequest("POST", botcorev1connect.ClientServiceCreateThreadProcedure, strings.NewReader(`{"scope":["acme"],"runtime":"r"}`))
+		r.RemoteAddr = from
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set(rpc.VersionHeader, command.ProtocolVersion)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for n := 0; call("wrong", "10.0.0.1:1") != http.StatusServiceUnavailable; n++ {
+		if n > 100000 {
+			t.Fatal("the address never has to wait")
+		}
+	}
+	if got := call(token, "10.0.0.2:1"); got != http.StatusOK {
+		t.Errorf("the right token from another address: %d", got)
 	}
 }

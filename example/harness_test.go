@@ -25,7 +25,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 )
 
-const token = "example-token"
+const token = "token-of-the-examples"
 
 var (
 	buildOnce sync.Once

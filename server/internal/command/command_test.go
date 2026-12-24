@@ -18,7 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-const testToken = "right"
+const testToken = "the right admin token"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()

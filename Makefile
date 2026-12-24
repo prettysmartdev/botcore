@@ -70,7 +70,7 @@ endef
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
 dev: export BOTCORE_DATABASE_URL ?= sqlite:$(CURDIR)/botcore.db
 dev: export BOTCORE_LISTEN ?= 127.0.0.1:8080
-dev: export BOTCORE_TOKEN ?= dev
+dev: export BOTCORE_TOKEN ?= dev-token-for-this-machine
 dev:
 	@cd example && go build -o ../bin/embedded ./cmd/embedded && exec ../bin/embedded
 

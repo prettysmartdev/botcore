@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestDefaults(t *testing.T) {
 
 func TestEverySettingFromTheEnvironment(t *testing.T) {
 	got, _, err := config.Resolve(nil, env(
-		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret",
+		"BOTCORE_DATABASE_URL", "postgres://db", "BOTCORE_LISTEN", ":1", "BOTCORE_TOKEN", "s3cret of 16 byte",
 		"BOTCORE_LEASE_TTL", "2m", "BOTCORE_SWEEP_INTERVAL", "50ms", "BOTCORE_WORKERS", "2",
 		"BOTCORE_MAX_ATTEMPTS", "3", "BOTCORE_MAX_QUEUED", "4", "BOTCORE_MAX_TENANT_TURNS", "11", "BOTCORE_TREE_DEPTH", "5",
 		"BOTCORE_TREE_CHILDREN", "6", "BOTCORE_TREE_THREADS", "7",
@@ -49,7 +50,7 @@ func TestEverySettingFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret", LeaseTTL: 2 * time.Minute,
+	want := config.Config{DatabaseURL: "postgres://db", Listen: ":1", Token: "s3cret of 16 byte", LeaseTTL: 2 * time.Minute,
 		SweepInterval: 50 * time.Millisecond, Workers: 2, MaxAttempts: 3, MaxQueued: 4, MaxTenantTurns: 11,
 		Tree: model.TreeLimits{Depth: 5, Children: 6, Threads: 7}, AskHoldLimit: 8 * time.Minute,
 		DeletionRedelivery: 9 * time.Second, OutboxRedelivery: 10 * time.Second, Bus: "poll", PollInterval: 11 * time.Second,
@@ -138,5 +139,16 @@ func TestEmptyFlag(t *testing.T) {
 		if err == nil && got != defaults() {
 			t.Errorf("--%s= was accepted and gave %+v; want an error or the default", s.Name, got)
 		}
+	}
+}
+
+func TestShortToken(t *testing.T) {
+	const short = "fifteen bytes.."
+	_, _, err := config.Resolve(nil, env("BOTCORE_TOKEN", short))
+	if !errors.Is(err, config.ErrInvalid) || !strings.Contains(err.Error(), "BOTCORE_TOKEN") || !strings.Contains(err.Error(), "16 bytes") || strings.Contains(err.Error(), short) {
+		t.Errorf("a token of %d bytes: %v; want an error that names the variable and the limit, and not the token", len(short), err)
+	}
+	if got, _, err := config.Resolve(nil, env("BOTCORE_TOKEN", short+".")); err != nil || got.Token != short+"." {
+		t.Errorf("a token of 16 bytes: %+v, %v", got, err)
 	}
 }

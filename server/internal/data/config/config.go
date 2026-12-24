@@ -57,6 +57,9 @@ const (
 // DatabaseEnv is the one setting that every command needs.
 const DatabaseEnv = "BOTCORE_DATABASE_URL"
 
+// MinToken is how long the admin token in the environment must be at least.
+const MinToken = 16
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -88,7 +91,13 @@ func Settings() []Setting {
 			set:  func(c *Config, v string) error { c.TLSKey = v; return nil }},
 		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true, EmptyIsNone: true,
 			Help: "an admin token besides those of \"botcore token\"",
-			set:  func(c *Config, v string) error { c.Token = v; return nil }},
+			set: func(c *Config, v string) error {
+				if len(v) < MinToken {
+					return fmt.Errorf("the token is shorter than %d bytes, so it could be guessed; use a long random one, such as \"openssl rand -hex 24\" prints, or none", MinToken)
+				}
+				c.Token = v
+				return nil
+			}},
 		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",
 			Help: "how long a runner's lease lasts without a heartbeat",
 			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},

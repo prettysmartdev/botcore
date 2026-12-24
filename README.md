@@ -50,12 +50,12 @@ To run botcore as a service, with Go and Node 22 to build everything:
 
 ```sh
 make build
-export BOTCORE_DATABASE_URL=sqlite:botcore.db BOTCORE_TOKEN=dev
+export BOTCORE_DATABASE_URL=sqlite:botcore.db BOTCORE_TOKEN=token-for-trying-it-out
 bin/botcore migrate
 bin/botcore serve
 ```
 
-`BOTCORE_TOKEN` is an admin token for trying it out. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
+`BOTCORE_TOKEN` is an admin token for trying it out, of at least 16 bytes. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
 
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 
@@ -123,7 +123,7 @@ await run({
 With `bin/botcore serve` from above in one terminal, start one of the two in another:
 
 ```sh
-export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=dev
+export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=token-for-trying-it-out
 (cd example && go run ./cmd/minimal)   # or: node ts/dist/e2e/minimal.js
 ```
 

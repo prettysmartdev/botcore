@@ -55,6 +55,7 @@ type App struct {
 	Access   *Access
 	eng      *engine.Engine
 	bridges  *bridges
+	log      *slog.Logger
 	db       *database.Database // nil if the caller opened the store
 }
 
@@ -98,7 +99,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in}, nil
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
@@ -114,6 +115,9 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	app.db = db
+	if cfg.Token != "" {
+		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
+	}
 	return app, nil
 }
 
