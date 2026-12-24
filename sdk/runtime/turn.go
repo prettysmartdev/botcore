@@ -35,7 +35,7 @@ type turn struct {
 	cancel context.CancelCauseFunc
 
 	mu        sync.Mutex
-	onceBegun map[string]bool
+	began     map[string]bool // the steps that ran here
 	result    any
 	hasResult bool
 	jobs      []wire.Job
@@ -43,7 +43,7 @@ type turn struct {
 }
 
 func newTurn(conn *wire.Conn, h *hold, info wire.TurnInfo) *turn {
-	t := &turn{conn: conn, hold: h, info: info, log: h.log.With("turn", info.ID), onceBegun: make(map[string]bool)}
+	t := &turn{conn: conn, hold: h, info: info, log: h.log.With("turn", info.ID), began: make(map[string]bool)}
 	t.ctx, t.cancel = context.WithCancelCause(h.work)
 	h.setTurn(info.ID, t.cancel)
 	return t
@@ -312,14 +312,16 @@ func joinKey(ids []core.ThreadID) string {
 func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error) {
 	ctx, done := t.bind(ctx)
 	defer done()
-	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e)})
+	// Only here it is known whether this is a second run of the step or the
+	// answer to the first call got lost.
+	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e), Rerun: t.hasBegun(key)})
 	if err != nil {
 		return nil, err
 	}
 	if o.Decision != wire.Run {
 		return t.settle(key, o)
 	}
-	if e == Once && !t.beginOnce(key) {
+	if again := t.setBegun(key); again && e == Once {
 		return nil, outcomeUnknown(key)
 	}
 
@@ -355,17 +357,19 @@ func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (jso
 	return value, nil
 }
 
-// beginOnce reports whether this run may start the work of a Once step. botcore
-// allows a repeated BeginStep under the same lease, because it can't tell a
-// lost answer from a second call. Here the difference is known.
-func (t *turn) beginOnce(key string) bool {
+// hasBegun reports whether this turn has run the step before, here.
+func (t *turn) hasBegun(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.onceBegun[key] {
-		return false
-	}
-	t.onceBegun[key] = true
-	return true
+	return t.began[key]
+}
+
+func (t *turn) setBegun(key string) (again bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	again = t.began[key]
+	t.began[key] = true
+	return again
 }
 
 func (t *turn) stepFailed(s *Step, e Effect, err error) error {

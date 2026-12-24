@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -107,6 +109,19 @@ func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	default:
 		return t.next.RoundTrip(req)
 	}
+	if method == "StreamText" {
+		all, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(all)), nil }
+		req.Body, _ = req.GetBody()
+		if early(all) {
+			return t.next.RoundTrip(req)
+		}
+	}
 	t.p.at("before", method)
 	res, err := t.next.RoundTrip(req)
 	if err == nil {
@@ -115,6 +130,11 @@ func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return res, err
 }
+
+// early reports whether a StreamText carries text for live readers only. When
+// those are sent depends on time, and nothing depends on whether they arrive.
+// The mark is the last field of the message, number 6, and true.
+func early(message []byte) bool { return bytes.HasSuffix(message, []byte{6 << 3, 1}) }
 
 // watched is the agent, with a note of which step is under way. It changes
 // nothing about the runtime.

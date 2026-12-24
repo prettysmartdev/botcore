@@ -181,6 +181,21 @@ type Store interface {
 	// where the log ends now. An unknown thread is model.ErrNotFound.
 	Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error)
 
+	Feeds
+
+	// Threads reads the threads with these ids, without a lock. Those that
+	// aren't there are left out.
+	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
+
+	// TextStep reads, without a lock, the thread and the attempt of a step that
+	// may produce text: it has begun under this lease and not finished, in a
+	// running turn. Else it is model.ErrLeaseLost or model.ErrInvalid.
+	TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error)
+
+	// Notifier is how instances on this database can reach each other through
+	// it. Nil if the database has no way.
+	Notifier() Notifier
+
 	// Ready lists threads to look at in three groups, each of at most limit.
 	//
 	// Runnable threads: the runtime is in runtimes for the thread's tenant,

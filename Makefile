@@ -63,7 +63,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite conformance conformance-sqlite test-all postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -156,6 +156,12 @@ conformance: $(NEEDS_POSTGRES) $(NPM_INSTALLED)
 # The same scenarios and the same records.
 conformance-sqlite: $(NPM_INSTALLED)
 	cd conformance && $(WITH_SQLITE) go test . -run '$(CONFORMANCE_TESTS)' -count=1 -timeout $(CONFORMANCE_TIMEOUT) $(GOTESTFLAGS)
+
+# The time from storing an event to a live reader, while LOAD_TURNS turns run.
+# With 1000 or more, it fails if the promised limit isn't kept.
+LOAD_TURNS ?= 1000
+test-load: $(NEEDS_POSTGRES)
+	cd example && BOTCORE_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
 
 test-all: test test-db test-failure test-failure-sqlite conformance conformance-sqlite
 

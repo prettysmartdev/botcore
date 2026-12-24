@@ -66,7 +66,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
-		OutboxRedelivery: cfg.OutboxRedelivery, Logger: o.Logger,
+		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -149,6 +149,22 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 	return nil
 }
 
+// RaiseGeneration makes every cursor that readers have an old one. It works on
+// the database itself, whether instances run or not.
+func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
+	db, err := openDatabase(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	generation, err := db.Store.RaiseGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "the store generation is %d\n", generation)
+	return nil
+}
+
 // Serve runs an instance until ctx ends.
 func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error {
 	app, err := OpenApp(ctx, cfg, AppOptions{Logger: log})
@@ -211,6 +227,7 @@ func Catalogue() []CLICommand {
 			Help: "create a token and print it, once; --runtime and --tenant can be repeated"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
+		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}
 }
 

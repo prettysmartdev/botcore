@@ -1,6 +1,7 @@
 name: Nightly
 
-# The failure tests and the conformance suite with many more rounds than a pull request runs.
+# The failure tests and the conformance suite with many more rounds than a pull
+# request runs, and the load test at its full size.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -71,3 +72,29 @@ jobs:
       # Every SDK in conformance/sdks.json, and every pair of them.
       - run: make conformance CONFORMANCE_TIMEOUT=140m
       - run: make conformance-sqlite CONFORMANCE_TIMEOUT=140m
+
+  # On a runner of its own: it measures time, so nothing else may run beside it.
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: botcore_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d botcore_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      BOTCORE_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/botcore_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make test-load

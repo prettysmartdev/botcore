@@ -91,6 +91,14 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
+		{"FeedSelectors", testFeedSelectors},
+		{"FeedLateCommit", testFeedLateCommit},
+		{"FeedOrderInThread", testFeedOrderInThread},
+		{"FeedGeneration", testFeedGeneration},
+		{"FeedDelete", testFeedDelete},
+		{"ThreadsAndTextStep", testThreadsAndTextStep},
+		{"Notifier", testNotifier},
+		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
@@ -110,6 +118,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	t.Run("Migrate", func(t *testing.T) {
 		t.Parallel()
 		testMigrate(t, open(t))
+	})
+	t.Run("Upgrade", func(t *testing.T) {
+		t.Parallel()
+		testUpgrade(t, open(t))
 	})
 }
 

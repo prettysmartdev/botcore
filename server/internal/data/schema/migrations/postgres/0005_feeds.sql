@@ -1,0 +1,37 @@
+-- Feeds: the log across threads, in an order that skips nothing.
+
+-- One row: what every reader and writer of the feed agrees on.
+CREATE TABLE feed (
+    one        boolean PRIMARY KEY DEFAULT true CHECK (one),
+    -- Every cursor starts with this. It is raised when old cursors may no
+    -- longer be trusted. It starts at the time in seconds and is raised at
+    -- least to that, so that a database which was restored from an old copy
+    -- doesn't use a number again.
+    generation bigint NOT NULL,
+    -- Added to transaction ids to make positions. A dump that is restored into
+    -- another cluster holds positions from the old one, and transaction ids
+    -- start again. Raising the generation sets this so that they go on.
+    pos_offset bigint NOT NULL DEFAULT 0
+);
+INSERT INTO feed (generation) VALUES (extract(epoch FROM clock_timestamp())::bigint);
+
+-- The position of an event is the id of the transaction that stored it, or the
+-- position of the event before it in the thread's log if that is higher: a
+-- transaction can get its id first and the thread's lock second. So positions
+-- never fall within a thread. What is there already comes before the rest.
+ALTER TABLE events
+    ADD COLUMN pos    bigint NOT NULL DEFAULT 0,
+    -- The thread's, so that a feed of one tenant can be read in feed order.
+    ADD COLUMN tenant text;
+UPDATE events e SET tenant = t.tenant FROM threads t WHERE t.id = e.thread_id;
+ALTER TABLE events
+    ALTER COLUMN pos DROP DEFAULT,
+    ALTER COLUMN tenant SET NOT NULL;
+CREATE INDEX events_feed ON events (pos, thread_id, seq);
+CREATE INDEX events_tenant_feed ON events (tenant, pos, thread_id, seq);
+
+-- The position of the thread's last event.
+ALTER TABLE threads ADD COLUMN log_pos bigint NOT NULL DEFAULT 0;
+
+-- How many bytes of text the step has stored in this attempt.
+ALTER TABLE steps ADD COLUMN text_end bigint NOT NULL DEFAULT 0;

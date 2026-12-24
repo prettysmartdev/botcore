@@ -13,7 +13,7 @@ Environment variables:
 | Variable | Read by | Meaning |
 |---|---|---|
 | `BOTCORE_DATABASE_URL` | Server | Postgres URL (`postgres://…`) or SQLite file (`sqlite:PATH`) |
-| `BOTCORE_BUS` | Server | `memory`, `poll` or `postgres` |
+| `BOTCORE_BUS` | Server | `memory`, `poll` or `postgres`. By default `postgres` on Postgres and `memory` on SQLite. |
 | `BOTCORE_LISTEN` | Server | Address to listen on |
 | `BOTCORE_URL` | Runners, clients | Where botcore is |
 | `BOTCORE_TOKEN` | Runners, clients | The token to send |
@@ -21,7 +21,7 @@ Environment variables:
 
 A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs.
 
-Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. These are the limits, and what matters for runtimes and bridges:
+Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. These are the limits, and what matters for runtimes, bridges and live readers:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -30,6 +30,9 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
+| `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing |
+
+Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, plus up to 3 for live readers and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool.
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
 
@@ -41,7 +44,7 @@ Secrets:
 
 Tokens:
 - `botcore token create`, `list` and `revoke` work on the database and need no running instance. See [`uxui/cli.md`](../uxui/cli.md).
-- A revoked token is refused by every instance within 5 seconds, and runners that are connected with it are cut off within that time.
+- A revoked token is refused by every instance within 5 seconds, and the runners and live readers that are connected with it are cut off within that time.
 - To replace a token, create the new one, give it to the service or runner, and revoke the old one. A runner that restarts with a new token is a new owner, so stop the old one first: it then gives its threads up.
 - Give instances no `BOTCORE_TOKEN` in production once there is an admin token, because it can't be revoked.
 
@@ -56,7 +59,7 @@ Database migrations:
 
 Backup and restore:
 - The database is the only thing to back up.
-- After restoring a logical dump into a new cluster, or a failover that lost commits, raise the store generation. Readers then reload their threads instead of trusting old cursors.
+- After restoring a logical dump into a new cluster, or a failover that lost commits, raise the store generation with `botcore generation raise`. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. The same goes for a SQLite file that was replaced by an older copy.
 
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.

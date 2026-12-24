@@ -865,7 +865,10 @@ type BeginStepRequest struct {
 	//	*BeginStepRequest_Spawn
 	//	*BeginStepRequest_Join
 	//	*BeginStepRequest_Steer
-	Step          isBeginStepRequest_Step `protobuf_oneof:"step"`
+	Step isBeginStepRequest_Step `protobuf_oneof:"step"`
+	// The runner ran this step before, under the same lease and in the same
+	// turn, and that failed. The text it sent then is void.
+	Rerun         bool `protobuf:"varint,9,opt,name=rerun,proto3" json:"rerun,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -971,6 +974,13 @@ func (x *BeginStepRequest) GetSteer() *SteerSpec {
 		}
 	}
 	return nil
+}
+
+func (x *BeginStepRequest) GetRerun() bool {
+	if x != nil {
+		return x.Rerun
+	}
+	return false
 }
 
 type isBeginStepRequest_Step interface {
@@ -1897,15 +1907,21 @@ func (x *CommitStepResponse) GetLastSeq() int64 {
 	return 0
 }
 
-// StreamTextRequest stores the text a step has produced since offset.
+// StreamTextRequest carries text that a step has produced, from offset on. A
+// runner sends small pieces early, as they come, and stores the text so far at
+// least once a second and before it commits the step. What it stores goes on
+// where the last stored piece ended. A repeat of what is stored changes nothing.
 type StreamTextRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Lease   *Lease                 `protobuf:"bytes,1,opt,name=lease,proto3" json:"lease,omitempty"`
 	TurnId  string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
 	StepKey string                 `protobuf:"bytes,3,opt,name=step_key,json=stepKey,proto3" json:"step_key,omitempty"`
 	// Where this piece starts in the step's text, in bytes.
-	Offset        int64  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
-	Text          string `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`
+	Offset int64  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
+	Text   string `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`
+	// Pass the piece on to live readers and don't store it. It may get lost, so
+	// the runner stores the same text later and doesn't send this one again.
+	Early         bool `protobuf:"varint,6,opt,name=early,proto3" json:"early,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1975,9 +1991,17 @@ func (x *StreamTextRequest) GetText() string {
 	return ""
 }
 
+func (x *StreamTextRequest) GetEarly() bool {
+	if x != nil {
+		return x.Early
+	}
+	return false
+}
+
 type StreamTextResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	LastSeq       int64                  `protobuf:"varint,1,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Not set for early text.
+	LastSeq       int64 `protobuf:"varint,1,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2744,7 +2768,7 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x04refs\x18\x05 \x03(\v2#.botcore.v1.DeletedNotice.RefsEntryR\x04refs\x1aH\n" +
 	"\tRefsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12%\n" +
-	"\x05value\x18\x02 \x01(\v2\x0f.botcore.v1.RefR\x05value:\x028\x01\"\xcf\x02\n" +
+	"\x05value\x18\x02 \x01(\v2\x0f.botcore.v1.RefR\x05value:\x028\x01\"\xe5\x02\n" +
 	"\x10BeginStepRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x10\n" +
@@ -2753,7 +2777,8 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x03ask\x18\x05 \x01(\v2\x13.botcore.v1.AskSpecH\x00R\x03ask\x12-\n" +
 	"\x05spawn\x18\x06 \x01(\v2\x15.botcore.v1.SpawnSpecH\x00R\x05spawn\x12*\n" +
 	"\x04join\x18\a \x01(\v2\x14.botcore.v1.JoinSpecH\x00R\x04join\x12-\n" +
-	"\x05steer\x18\b \x01(\v2\x15.botcore.v1.SteerSpecH\x00R\x05steerB\x06\n" +
+	"\x05steer\x18\b \x01(\v2\x15.botcore.v1.SteerSpecH\x00R\x05steer\x12\x14\n" +
+	"\x05rerun\x18\t \x01(\bR\x05rerunB\x06\n" +
 	"\x04step\"%\n" +
 	"\aAskSpec\x12\x1a\n" +
 	"\bquestion\x18\x01 \x01(\fR\bquestion\"\xd0\x01\n" +
@@ -2811,13 +2836,14 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\"/\n" +
 	"\x12CommitStepResponse\x12\x19\n" +
-	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\x9c\x01\n" +
+	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xb2\x01\n" +
 	"\x11StreamTextRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x19\n" +
 	"\bstep_key\x18\x03 \x01(\tR\astepKey\x12\x16\n" +
 	"\x06offset\x18\x04 \x01(\x03R\x06offset\x12\x12\n" +
-	"\x04text\x18\x05 \x01(\tR\x04text\"/\n" +
+	"\x04text\x18\x05 \x01(\tR\x04text\x12\x14\n" +
+	"\x05early\x18\x06 \x01(\bR\x05early\"/\n" +
 	"\x12StreamTextResponse\x12\x19\n" +
 	"\blast_seq\x18\x01 \x01(\x03R\alastSeq\"\xdf\x01\n" +
 	"\x0eEndTurnRequest\x12'\n" +

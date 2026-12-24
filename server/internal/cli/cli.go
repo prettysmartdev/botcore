@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -32,20 +33,13 @@ func Run(ctx context.Context, e Env) int {
 		}
 		return 0
 	}
-	name, args := e.Args[0], e.Args[1:]
-	if name == "token" && len(args) > 0 {
-		if args[0] == "-h" || args[0] == "--help" {
-			usage(e.Stdout)
-			return 0
-		}
-		name, args = name+" "+args[0], args[1:]
+	if e.Args[0] == "token" && len(e.Args) > 1 && (e.Args[1] == "-h" || e.Args[1] == "--help") {
+		usage(e.Stdout)
+		return 0
 	}
-	known := false
-	for _, c := range command.Catalogue() {
-		known = known || c.Name == name
-	}
-	if !known {
-		fmt.Fprintf(e.Stderr, "botcore: unknown command %q\n\n", name)
+	name, args := find(e.Args)
+	if name == "" {
+		fmt.Fprintf(e.Stderr, "botcore: unknown command %q\n\n", e.Args[0])
 		usage(e.Stderr)
 		return 2
 	}
@@ -70,6 +64,8 @@ func Run(ctx context.Context, e Env) int {
 		err = command.Serve(ctx, cfg, e.Frontend, log)
 	case "migrate":
 		err = command.Migrate(ctx, cfg, e.Stdout)
+	case "generation raise":
+		err = command.RaiseGeneration(ctx, cfg, e.Stdout)
 	}
 	if err != nil {
 		return failed(e, name, err)
@@ -95,6 +91,18 @@ func synopsis(name string) string {
 		}
 	}
 	return name
+}
+
+// find splits the arguments into a command of the catalogue, whose name can be
+// several words, and the rest.
+func find(args []string) (name string, rest []string) {
+	for _, c := range command.Catalogue() {
+		words := strings.Fields(c.Name)
+		if len(args) >= len(words) && slices.Equal(args[:len(words)], words) {
+			return c.Name, args[len(words):]
+		}
+	}
+	return "", nil
 }
 
 func usage(w io.Writer) {

@@ -222,6 +222,12 @@ var clientOps = []struct {
 		_, _, e := c.ListEvents(ctx, id, thread, 0, 0)
 		return e
 	}},
+	{"subscribe to a thread", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
+		return begins(ctx, c, id, model.Selector{Thread: thread})
+	}},
+	{"subscribe to a tree", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
+		return begins(ctx, c, id, model.Selector{Tree: thread})
+	}},
 	{"answer", VerbDecide, func(ctx context.Context, c *Commands, id Identity, thread, turn string) *Error {
 		_, e := c.Answer(ctx, id, thread, turn, "q", json.RawMessage(`1`))
 		return e
@@ -495,7 +501,8 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	calls := func(id Identity, l model.Lease, turnID string) map[string]*Error {
 		out := map[string]*Error{}
 		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", turn.Spec{Effect: model.EffectPure})
-		_, out["text"] = c.StreamText(ctx, id, l, turnID, "k", 0, "x")
+		_, out["text"] = c.StreamText(ctx, id, l, turnID, "k", 0, "x", false)
+		_, out["early text"] = c.StreamText(ctx, id, l, turnID, "k", 1, "y", true)
 		_, out["commit"] = c.CommitStep(ctx, id, l, turnID, "k", StepCommit{Value: json.RawMessage(`1`)})
 		_, out["refs"] = c.SaveRefs(ctx, id, l, map[string]string{"x": "y"}, false, "")
 		_, out["next"] = c.NextTurn(ctx, id, l, "", RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}})

@@ -64,7 +64,8 @@ func Open(ctx context.Context, url string) (*Database, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Database{Store: postgres.New(pool), close: pool.Close}, nil
+	s := postgres.New(pool)
+	return &Database{Store: s, close: func() { s.Close(); pool.Close() }}, nil
 }
 
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that
