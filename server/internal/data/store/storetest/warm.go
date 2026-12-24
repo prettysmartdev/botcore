@@ -487,6 +487,24 @@ func testDeletionTakes(t *suite) {
 	}
 }
 
+// A deletion that is sent again is left alone for longer each time, up to a limit.
+func testDeletionBackoff(t *suite) {
+	t.ok(t.s.Delete(t.ctx, t.thread("acme"), false))
+	for i, times := range []int64{1, 2, 4, 8, 16, 32, 32, 32} {
+		d, err := t.s.TakeDeletions(t.ctx, offers("r1"), time.Hour, 10)
+		t.ok(err)
+		t.equal(len(d), 1)
+		until, due := time.Now().Add(time.Duration(times)*time.Hour), 0
+		for _, off := range []time.Duration{-time.Minute, time.Minute} {
+			t.db.Row(t, []any{&due}, `SELECT count(*) FROM deletions WHERE sent_until < $1`, t.db.Time(until.Add(off)))
+			if (due == 1) != (off > 0) {
+				t.Fatalf("sending %d: it isn't left alone for %d hours", i+1, times)
+			}
+		}
+		t.db.Exec(t, `UPDATE deletions SET sent_until = $1`, t.db.Time(time.Now().Add(-time.Minute)))
+	}
+}
+
 func testDeletions(t *suite) {
 	take := func(redelivery time.Duration, limit int, runtimes ...string) []model.Deletion {
 		t.Helper()

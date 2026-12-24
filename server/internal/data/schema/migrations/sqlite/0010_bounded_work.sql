@@ -7,6 +7,8 @@ CREATE INDEX threads_runnable ON threads (runtime, tenant, ready_at)
 -- Names the last time that the deletion was handed out. Only a confirmation
 -- that has it counts.
 ALTER TABLE deletions ADD COLUMN take TEXT;
+-- How often it was handed out. Each time it is left alone for longer.
+ALTER TABLE deletions ADD COLUMN takes INTEGER NOT NULL DEFAULT 0;
 
 -- What became no turn of its own is forgotten after a while, also that of
 -- threads that live on.

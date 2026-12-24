@@ -19,12 +19,12 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersi
 		return t.each(ctx, []any{&d.ID, &d.Take, &d.Thread, &d.Runtime, &scope, fromJSON{&d.Refs}}, func() {
 			d.Scope = model.ParseScope(scope)
 			out = append(out, d)
-		}, `UPDATE deletions SET take = lower(hex(randomblob(16))), sent_until = :now + $2
+		}, `UPDATE deletions SET take = lower(hex(randomblob(16))), takes = takes + 1, sent_until = :now + ($2 << min(takes, $4))
 			WHERE id IN (SELECT id FROM deletions
 				WHERE `+offered+` AND (sent_until IS NULL OR sent_until < :now)
 				ORDER BY id LIMIT $3)
 			RETURNING id, take, thread_id, runtime, scope, refs`,
-			list(runtimes), redelivery.Microseconds(), max(limit, 0))
+			list(runtimes), redelivery.Microseconds(), max(limit, 0), store.MaxDoublings)
 	})
 	if err != nil {
 		return nil, err

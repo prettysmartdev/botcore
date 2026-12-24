@@ -91,6 +91,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SpawnBot", testSpawnBot},
 		{"Deletions", testDeletions},
 		{"DeletionTakes", testDeletionTakes},
+		{"DeletionBackoff", testDeletionBackoff},
 		{"StepAge", testStepAge},
 		{"ReadyForTenants", testReadyTenants},
 		{"DeletionsForTenants", testDeletionsTenants},

@@ -22,13 +22,13 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersi
 			ORDER BY id LIMIT $3
 			FOR UPDATE SKIP LOCKED
 		), taken AS (
-			UPDATE deletions SET take = gen_random_uuid()::text,
-				sent_until = clock_timestamp() + $2::bigint * interval '1 microsecond'
+			UPDATE deletions SET take = gen_random_uuid()::text, takes = takes + 1,
+				sent_until = clock_timestamp() + ($2::bigint << least(takes, $5)) * interval '1 microsecond'
 			WHERE id IN (SELECT id FROM due)
 			RETURNING id, take, thread_id, runtime, scope, refs
 		)
 		SELECT id, take, thread_id::text, runtime, scope, refs FROM taken ORDER BY id`,
-		names, redelivery.Microseconds(), max(limit, 0), tenants)
+		names, redelivery.Microseconds(), max(limit, 0), tenants, store.MaxDoublings)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}

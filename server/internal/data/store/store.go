@@ -215,7 +215,9 @@ type Store interface {
 	// TakeDeletions lists the runtimes' deletions that are due and were never
 	// taken, or were taken longer than their redelivery time ago, oldest
 	// first. Each runtime stands for its tenant's deletions, whatever the
-	// version. It marks them taken for that long. No two calls take the same
+	// version. It marks them taken for that long, and twice as long each further
+	// time, up to 1<<MaxDoublings as long: a clean-up may take longer than
+	// expected, and must not be begun again and again. No two calls take the same
 	// one: rows that another transaction is taking are skipped, or waited for
 	// and then found taken. Each time gives the deletion another Take.
 	TakeDeletions(ctx context.Context, runtimes []RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error)
@@ -480,6 +482,9 @@ type NewChild struct {
 // ErrNoWriteLock is for a transaction of an app on SQLite that began without the
 // write lock and couldn't get it later.
 var ErrNoWriteLock = fmt.Errorf("%w: the transaction began without SQLite's write lock, and somebody else has it or has written since", model.ErrUnavailable)
+
+// MaxDoublings is how often the redelivery time of a deletion doubles.
+const MaxDoublings = 5
 
 // callTimeout is longer than a call waits for a lock.
 const callTimeout = 15 * time.Second
