@@ -225,7 +225,7 @@ Description and Scope:
 - A bus outside the database, such as NATS, is deferred indefinitely.
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
 - **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload stays under 7,900 bytes, and longer text is cut. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
-- Reconnecting readers are spread out in time, and catch-up reads are limited, so an outage doesn't flood the database.
+- Reconnecting readers are spread out in time, over a second from their first attempt on, and catch-up reads are limited, so an outage doesn't flood the database.
 
 ### Component 9:
 Name: Bridges

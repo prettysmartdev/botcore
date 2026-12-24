@@ -11,7 +11,7 @@ import { createClient } from "@connectrpc/connect";
 import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 
-import { backoff, BotcoreError, decodeJSON, formatGrant, now, Scope, sleep, timer } from "../core/index.js";
+import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
 import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
@@ -42,9 +42,6 @@ const clientRetryFor = 5_000;
 const attemptTimeout = 10_000;
 const minBackoff = 50;
 const maxBackoff = 1_000;
-// How long to wait before a subscription connects again.
-const minReconnect = 100;
-const maxReconnect = 5_000;
 // How long a stream may say nothing before the connection counts as dead. botcore
 // sends something well within it.
 const silenceLimit = 60_000;
@@ -282,7 +279,7 @@ export class Conn {
       } catch (err) {
         if (!(err instanceof TransportError) || (first && now() - begun > clientRetryFor)) throw err;
       }
-      await sleep(backoff(Math.max(attempt, 0), minReconnect, maxReconnect), signal);
+      await sleep(readerDelay(Math.max(attempt, 0)), signal);
     }
   }
 

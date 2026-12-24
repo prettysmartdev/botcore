@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -106,6 +107,20 @@ func TestSubscribeEnds(t *testing.T) {
 	// Nothing to talk to.
 	if err := wire.New(wire.Options{URL: "http://127.0.0.1:1"}).Subscribe(t.Context(), wire.Subscribe{}, all); !wire.IsTransport(err) {
 		t.Errorf("without a botcore: %v", err)
+	}
+}
+
+// Readers that lost their connection at the same moment come back spread over the
+// whole of a second, and over more if that fails. The same numbers are in the
+// test of the SDK for TypeScript.
+func TestReaderDelay(t *testing.T) {
+	for try, limit := range map[int]time.Duration{0: time.Second, 1: 2 * time.Second, 2: 4 * time.Second, 3: 5 * time.Second, 4: 5 * time.Second, 1000: 5 * time.Second} {
+		for _, random := range []float64{0, 0.25, 0.5, 0.75} {
+			want := time.Duration(random * float64(limit))
+			if got := wire.ReaderDelay(try, func() float64 { return random }); got != want {
+				t.Errorf("attempt %d with %v waits %v, want %v", try, random, got, want)
+			}
+		}
 	}
 }
 

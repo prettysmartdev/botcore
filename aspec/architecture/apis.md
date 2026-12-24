@@ -108,7 +108,7 @@ message Lease {
   1. A lower attempt than its own is ignored. A higher one empties the text first.
   2. Bytes that it has already are skipped, and the rest is added.
   3. An early piece that starts after the end of the text is ignored. A stored one replaces the text: the reader joined in the middle and hasn't read what is before.
-- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment and subscribes again. The SDK does all of this.
+- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment, with the same limits as [a browser](#bff-server-sent-events), and subscribes again. The SDK does all of this.
 - Subscribers never get refs. No event that botcore writes has any.
 
 ## BFF
@@ -200,7 +200,7 @@ data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","
 - **`data` of a stored event** is the text that botcore sent, with only two changes: white space between tokens is taken out, and those last five characters are escaped if they aren't yet. Numbers, the order of fields and other escapes stay as they are. That is what Go's `json.Marshal` makes of a `json.RawMessage`.
 - **Heartbeat.** After 15 seconds in which the BFF has sent nothing, it sends the comment `: ping` and an empty line, so that no proxy closes the connection. A reader that hears nothing for 45 seconds takes the connection for dead.
 - **Ending without `end`.** The connection can close at any time, and the browser comes back with its last id. The BFF itself closes each stream after 10 minutes, so that the app's login is asked again: that is how long someone who has logged out goes on reading at most. The app can set another time.
-- **Coming back.** After a broken connection, a status of 408, 429 or 5xx, the reader waits a random time that doubles from 0.1 up to 5 seconds. Any other status ends it.
+- **Coming back.** After a broken connection, a status of 408, 429 or 5xx, the reader waits and tries again. The wait is random, from 0 up to a limit of 1 second that doubles with each failed attempt up to 5, so that the readers of an instance that stops don't all come back at once. Any other status ends it.
 - **Later versions** can add names, fields and types. A reader passes over an `event:` that it doesn't know and keeps its id.
 - Refs are never in the stream: no event that botcore writes has any.
 

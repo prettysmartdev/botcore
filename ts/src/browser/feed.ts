@@ -1,4 +1,4 @@
-import { backoff, decodeJSON, Scope, sleep, Texts, timer } from "../core/index.js";
+import { decodeJSON, readerDelay, Scope, sleep, Texts, timer } from "../core/index.js";
 import type { EarlyText, Event as LogEvent, StepText } from "../core/index.js";
 import { parse } from "./sse.js";
 
@@ -57,8 +57,6 @@ export class RequestError extends Error {
 
 // The BFF sends a heartbeat every 15 seconds.
 const silenceLimit = 45_000;
-const minBackoff = 100;
-const maxBackoff = 5_000;
 
 /**
  * Reads the events of a BFF. When the connection breaks, it connects again and goes on where it
@@ -135,7 +133,7 @@ export class Feed implements AsyncIterable<Update> {
         waiting(false);
         scope.end(undefined);
       }
-      await sleep(backoff(Math.max(attempt, 0), minBackoff, maxBackoff), signal ?? never);
+      await sleep(readerDelay(Math.max(attempt, 0)), signal ?? never);
     }
   }
 
@@ -184,7 +182,7 @@ export async function readEvents(url: string, { after = 0, ...options }: Request
     } catch (err) {
       if (options.signal?.aborted) throw options.signal.reason;
       if (err instanceof RequestError && !passing(err)) throw err;
-      await sleep(backoff(attempt++, minBackoff, maxBackoff), options.signal ?? never);
+      await sleep(readerDelay(attempt++), options.signal ?? never);
       continue;
     }
     attempt = 0;

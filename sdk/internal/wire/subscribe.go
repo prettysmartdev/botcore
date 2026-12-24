@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"time"
 
 	"connectrpc.com/connect"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	minReconnect = 100 * time.Millisecond
+	minReconnect = time.Second
 	maxReconnect = 5 * time.Second
 )
 
@@ -70,6 +71,20 @@ type Update struct {
 	Live   bool
 }
 
+// ReaderDelay returns how long a reader waits before it connects again, after
+// failed attempt number try, counted from 0. It is anywhere between nothing and a
+// limit that doubles from minReconnect up to maxReconnect: when an instance
+// stops, all its readers come at once, and have to be spread out from their first
+// attempt on. random gives numbers from 0 up to 1. The SDK for TypeScript and
+// /browser have the same numbers.
+func ReaderDelay(try int, random func() float64) time.Duration {
+	limit := maxReconnect
+	if try < 16 {
+		limit = min(minReconnect<<try, maxReconnect)
+	}
+	return time.Duration(random() * float64(limit))
+}
+
 // Subscribe hands updates to fn until it returns false, which is no error, or
 // ctx ends. When the connection breaks, it goes on from the last cursor, for as
 // long as it takes. Only if the very first connection can't be made, it gives up
@@ -94,7 +109,7 @@ func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool)
 		case !IsTransport(err), first && time.Since(begun) > clientRetryFor:
 			return err
 		}
-		if err := Sleep(ctx, Backoff(max(try, 0), minReconnect, maxReconnect)); err != nil {
+		if err := Sleep(ctx, ReaderDelay(max(try, 0), rand.Float64)); err != nil {
 			return err
 		}
 	}
