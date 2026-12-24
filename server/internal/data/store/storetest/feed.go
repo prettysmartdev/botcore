@@ -42,8 +42,7 @@ func (t *suite) append(l model.Lease, types ...string) {
 }
 
 // follow reads a feed from a position until it holds want events, and checks
-// that no thread's events are out of order. The transactions of other tests on
-// the same database can hold a feed up for a while.
+// that no thread's events are out of order.
 func (t *suite) follow(read func(model.Position) (store.Page, error), after model.Position, want int) ([]store.Fed, model.Position) {
 	t.Helper()
 	var all []store.Fed

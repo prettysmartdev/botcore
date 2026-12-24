@@ -249,8 +249,7 @@ func (r *rig) followWith(sel model.Selector, start feed.Start, s *sink) *sink {
 	return s
 }
 
-// until waits for something about a reader. Other tests on the same cluster
-// can hold a feed up for a while.
+// until waits for something about a reader.
 func (r *rig) until(s *sink, what string, ok func() bool) {
 	r.Helper()
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {

@@ -57,8 +57,8 @@ func frame(t *testing.T, m *botcorev1.SubscribeResponse) string {
 }
 
 // replay reads a thread from its start through botcore's own API. On Postgres a
-// stream holds an event back while an older transaction is open, of anyone in
-// the whole cluster. So it reads until every event is there, and from then on
+// stream holds an event back while an older transaction that stores events is
+// open. So it reads until every event is there, and from then on
 // each stream has them all.
 func (th *thread) replay() (all []*botcorev1.SubscribeResponse) {
 	th.w.t.Helper()

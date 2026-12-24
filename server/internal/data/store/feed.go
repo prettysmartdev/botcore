@@ -13,7 +13,7 @@ import (
 // The positions of a thread's events rise with their numbers. An event that
 // a transaction stores while a reader has already read past it would be
 // missed, so a page ends where that can't happen any more: on Postgres, at the
-// oldest transaction that is open. Nothing at or before a page's End will
+// oldest open transaction that may store events. Nothing at or before a page's End will
 // ever be added.
 //
 // The events of a deleted thread are gone from the feed too, and nothing takes
@@ -46,7 +46,8 @@ type Page struct {
 	// More says that the limit ended the page, and not End.
 	More bool
 	// Waiting says that there are events after End, which can't be read yet
-	// because a transaction that began before them is still open.
+	// because a transaction that began before them, and may store events too,
+	// was still open.
 	Waiting bool
 	// Stored is how far End has to come until everything can be read that was
 	// stored when the page was. It is End unless Waiting.

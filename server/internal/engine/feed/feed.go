@@ -257,11 +257,12 @@ func (f *Feed) follow(ctx context.Context) {
 			next = min(wait, f.o.Poll)
 			now := time.Now()
 			if stalled.IsZero() || at != p.End {
-				stalled, at = now, p.End
+				// What held it up has ended, and now it is another one.
+				stalled, at, wait, next = now, p.End, readGap, readGap
 			} else if now.Sub(stalled) > stalledAfter && now.Sub(warned) > time.Minute {
 				warned = now
 				f.log.Warn("feed: a transaction that has been open for a while holds up stored events for all live readers; "+
-					"pg_stat_activity shows it as the one with the oldest backend_xid", "for", now.Sub(stalled).Round(time.Second))
+					"it stores events itself, and pg_locks shows it as a holder of an advisory lock whose classid is 1651471459", "for", now.Sub(stalled).Round(time.Second))
 			}
 		default:
 			failures, wait, stalled = 0, 0, time.Time{}

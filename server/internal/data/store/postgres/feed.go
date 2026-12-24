@@ -9,31 +9,99 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // The feed is in the order of positions, which follow transaction ids. What
-// is before the horizon is fixed: every transaction with a lower id has ended,
-// and what it stored is visible to the statement that computed the horizon.
+// is before the horizon is fixed: every transaction that stored events there, or
+// still could, has ended, and what it stored is visible to the page. See
+// horizonQuery.
 //
 // Another cluster counts transactions from somewhere else. So a database that
 // was moved gives no page until RaiseGeneration, whatever the ids are by then.
 // Events can be stored meanwhile: raising makes every cursor an old one, and
 // what comes after it has higher positions than all that is there.
+
+// lockClass is the first key of the feed's advisory lock, which says that it is
+// botcore's. The second is the oid of the events table: whoever stores in the
+// same table finds the same lock, whatever its search_path is, and nobody else
+// does. A lock belongs to one database.
+const lockClass = 0x626f7463 // "botc"
+
+// beginFeed begins a transaction that may store events. It takes the feed's
+// lock, which no other botcore waits for, before anything can give the
+// transaction an id, and the database refuses events from one that didn't do
+// that. It lasts until the transaction ends, so a pooler can sit in between.
+// All of it is one message, and costs no round trip more than BEGIN does.
+var beginFeed = fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
+	SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
+		set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
+
+// inFeedTx is inTx for a transaction that may store events.
+func (s *Store) inFeedTx(ctx context.Context, fn func(*txn) error) error {
+	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: beginFeed}, fn)
+}
+
+// horizonQuery finds the transaction id up to which the feed can be read. A
+// writer is a transaction that has the feed's lock. This statement
 //
-// Postgres counts every transaction in the whole cluster that has written
-// something or taken a row lock, those of other databases too. So one that
-// stays open holds the feeds up, whatever it does.
+//	(a) takes xmax from its snapshot, which Postgres makes before it runs it,
+//	(b) then reads the table of locks once: the writers, and their ids,
+//
+// and the horizon is xmax or the lowest id of a writer. The page is read after
+// that, in (c) a statement of its own with a newer snapshot. Then a writer whose
+// id is below the horizon has ended, and (c) sees its events:
+//
+//   - Its id is below xmax, so it had the id at (a), and the lock before that.
+//     One that still waited for the lock at (b) gets a higher id.
+//   - If it had ended at (b), then (c) sees what it stored: a transaction becomes
+//     visible first and lets go of its locks second.
+//   - Otherwise (b) found its lock, and so its id, and the horizon isn't above it.
+//
+// There is one gap in the last point. A transaction has its id a moment before
+// the lock on that id, which is where (b) finds it. So a writer without an id
+// may have one. Then it is one of those that were running at (a) and have no
+// such lock, and the horizon isn't above the lowest of these that still runs. A
+// writer that has no id at all will get xmax or a higher one.
+//
+// An event's position can be above its writer's id and never below it, so the
+// same holds for positions. pg_locks shows all locks to every role, unlike
+// pg_stat_activity, and has the low 32 bits of the ids. Those of transactions
+// that run are less than 2^31 away from xmax.
+//
+// The generation makes sure that (a), (b) and (c) are of one: a page
+// of another generation is read again.
+var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
+		SELECT pg_current_snapshot() AS snapshot, pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS xmax
+	), b AS MATERIALIZED (
+		SELECT locktype, virtualtransaction AS tx, transactionid::text::bigint AS id FROM pg_locks
+		WHERE granted AND (locktype = 'transactionid' AND mode = 'ExclusiveLock'
+			OR locktype = 'advisory' AND classid = %d AND objid = 'events'::regclass AND objsubid = 2
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))
+	), writers AS MATERIALIZED (
+		SELECT i.id FROM b w LEFT JOIN b i ON i.tx = w.tx AND i.locktype = 'transactionid' WHERE w.locktype = 'advisory'
+	)
+	SELECT f.generation, least(a.xmax,
+		(SELECT min(a.xmax + ((id - a.xmax + 2147483648) & 4294967295) - 2147483648) FROM writers),
+		CASE WHEN EXISTS (SELECT FROM writers WHERE id IS NULL) THEN (
+			SELECT min(x::text::bigint) FROM pg_snapshot_xip(a.snapshot) x
+			WHERE NOT EXISTS (SELECT FROM b WHERE b.locktype = 'transactionid' AND b.id = x::text::bigint & 4294967295)
+				AND pg_xact_status(x) = 'in progress')
+		END)
+	FROM a, feed f`, lockClass)
 
 // feedPage is a statement that reads a page. from gives the rows, as a query
 // of eventCols that ends with ORDER BY and LIMIT and may use h.horizon. The
+// first three parameters are the position to read after, and the fourth is what
+// horizonQuery found. The
 // limit is written into the statement at :limit, because the planner reads the
 // whole log if it doesn't know how small it is.
 func feedPage(from string) string {
 	return `WITH h AS MATERIALIZED (
-			SELECT generation, pg_snapshot_xmin(pg_current_snapshot())::text::bigint + pos_offset AS horizon,
+			SELECT generation, $4::bigint + pos_offset AS horizon,
 				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest, deletes,
 				cluster <> botcore_cluster() AS moved
 			FROM feed
@@ -65,9 +133,9 @@ var (
 
 	// The limit is on the tenant's events, so a scope with few of them in a
 	// tenant with many costs no more per page than any other.
-	// $5 and $6 are a model.Scope's PathRange, compared byte by byte.
-	scopePage = feedPage(`SELECT ` + eventCols(`t.scope ~>=~ $5::text AND t.scope ~<~ $6::text`) + ` FROM (
-			SELECT * FROM events e WHERE e.tenant = $4::text AND ` + afterPosition + ` ` + feedOrder + `
+	// $6 and $7 are a model.Scope's PathRange, compared byte by byte.
+	scopePage = feedPage(`SELECT ` + eventCols(`t.scope ~>=~ $6::text AND t.scope ~<~ $7::text`) + ` FROM (
+			SELECT * FROM events e WHERE e.tenant = $5::text AND ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
 	// Each thread is read on its own along its log. Where the reader stopped
@@ -77,7 +145,7 @@ var (
 				AND e.seq > CASE WHEN t.id = $2::uuid THEN $3::bigint ELSE 0 END
 			ORDER BY e.seq LIMIT :limit
 		) e
-		WHERE (t.id = ANY ($4::text[]::uuid[]) OR t.root_id = ANY ($5::text[]::uuid[])) AND t.log_pos >= $1::bigint
+		WHERE (t.id = ANY ($5::text[]::uuid[]) OR t.root_id = ANY ($6::text[]::uuid[])) AND t.log_pos >= $1::bigint
 		` + feedOrder)
 )
 
@@ -85,17 +153,40 @@ var (
 // before every other id.
 const noThread = "00000000-0000-0000-0000-000000000000"
 
-func (s *Store) page(ctx context.Context, query string, after model.Position, limit int, args ...any) (store.Page, error) {
+// errAgain says that the generation was raised while a page was being read.
+var errAgain = errors.New("the generation was raised meanwhile")
+
+// horizon is how far the feed can be read, in the generation it was found in.
+type horizon struct{ generation, id int64 }
+
+// read finds the horizon and calls fn to read pages up to it.
+func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store.Page, error)) (store.Page, error) {
+	pool, err := s.feeds()
+	if err != nil {
+		return store.Page{}, err
+	}
+	for try := 1; ; try++ {
+		var h horizon
+		if err := pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &h.id); err != nil {
+			return store.Page{}, dbErr(ctx, err)
+		}
+		p, err := fn(pool, h)
+		if !errors.Is(err, errAgain) {
+			return p, err
+		}
+		if try == 5 {
+			return store.Page{}, fmt.Errorf("%w: %w, again and again", model.ErrUnavailable, err)
+		}
+	}
+}
+
+func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, after model.Position, limit int, args ...any) (store.Page, error) {
 	thread := after.Thread
 	if thread == "" {
 		thread = noThread
 	}
 	query = strings.ReplaceAll(query, ":limit", strconv.Itoa(max(limit, 0)))
-	pool, err := s.feeds()
-	if err != nil {
-		return store.Page{}, err
-	}
-	rows, err := pool.Query(ctx, query, append([]any{after.N, thread, after.Seq}, args...)...)
+	rows, err := pool.Query(ctx, query, append([]any{after.N, thread, after.Seq, h.id}, args...)...)
 	if err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
@@ -121,7 +212,11 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	}); err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
-	if last >= newest && !moved {
+	switch {
+	case p.Generation != h.generation:
+		return store.Page{}, errAgain
+	case moved:
+	case last >= newest:
 		// The cluster has no name that could be read, or says the old one. New
 		// transactions will come past these events, so it has to be written down.
 		moved = true
@@ -145,7 +240,9 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 
 // Tail implements store.Feeds.
 func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
-	return s.page(ctx, tailPage, after, limit)
+	return s.read(ctx, func(pool *pgxpool.Pool, h horizon) (store.Page, error) {
+		return page(ctx, pool, h, tailPage, after, limit)
+	})
 }
 
 // Feed implements store.Feeds. The parts of a selector are read in a
@@ -154,23 +251,25 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 	threads, trees, scopes := store.SplitSelector(sel)
 	isNot := func(id string) bool { return !isID(id) }
 	threads, trees = slices.DeleteFunc(threads, isNot), slices.DeleteFunc(trees, isNot)
-	var pages []store.Page
-	if len(threads)+len(trees) > 0 || len(scopes) == 0 {
-		p, err := s.page(ctx, threadsPage, after, limit, threads, trees)
-		if err != nil {
-			return store.Page{}, err
+	return s.read(ctx, func(pool *pgxpool.Pool, h horizon) (store.Page, error) {
+		var pages []store.Page
+		if len(threads)+len(trees) > 0 || len(scopes) == 0 {
+			p, err := page(ctx, pool, h, threadsPage, after, limit, threads, trees)
+			if err != nil {
+				return store.Page{}, err
+			}
+			pages = append(pages, p)
 		}
-		pages = append(pages, p)
-	}
-	for _, scope := range scopes {
-		from, to := scope.PathRange()
-		p, err := s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
-		if err != nil {
-			return store.Page{}, err
+		for _, scope := range scopes {
+			from, to := scope.PathRange()
+			p, err := page(ctx, pool, h, scopePage, after, limit, scope.Tenant(), from, to)
+			if err != nil {
+				return store.Page{}, err
+			}
+			pages = append(pages, p)
 		}
-		pages = append(pages, p)
-	}
-	return store.MergePages(pages), nil
+		return store.MergePages(pages), nil
+	})
 }
 
 // RaiseGeneration implements store.Feeds.

@@ -1,0 +1,337 @@
+//go:build unix
+
+package postgres_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
+)
+
+// clusters makes Postgres clusters of a test's own, for what can't be done to
+// one that others use. They listen on a socket in their directory only.
+type clusters struct {
+	*testing.T
+	bin, dir string
+	as       *syscall.Credential // Postgres doesn't run as root
+}
+
+// newClusters skips the test where Postgres's programs aren't installed.
+func newClusters(t *testing.T) *clusters {
+	if os.Getenv("BOTCORE_TEST_DATABASE_URL") == "" {
+		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
+	}
+	// Those of the newest version that is there.
+	found, _ := filepath.Glob("/usr/lib/postgresql/*/bin/initdb")
+	slices.SortFunc(found, func(a, b string) int { return len(a) - len(b) + strings.Compare(a, b) })
+	if p, err := exec.LookPath("initdb"); err == nil {
+		found = append(found, p)
+	}
+	if len(found) == 0 {
+		t.Skip("this test needs initdb, pg_ctl and pg_basebackup")
+	}
+	c := &clusters{T: t, bin: filepath.Dir(found[len(found)-1])}
+	var err error
+	if c.dir, err = os.MkdirTemp("", "botcore-pg"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(c.dir) })
+	if os.Geteuid() == 0 {
+		u, err := user.Lookup("postgres")
+		if err != nil {
+			t.Skip("Postgres doesn't run as root, and there is no user postgres")
+		}
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		c.as = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+		if err := os.Chown(c.dir, uid, gid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+// run runs a program as the user that owns the clusters.
+func (c *clusters) run(name string, args ...string) {
+	c.Helper()
+	if name != "cp" {
+		name = filepath.Join(c.bin, name)
+	}
+	cmd := exec.Command(name, args...)
+	cmd.Dir, cmd.SysProcAttr = c.dir, &syscall.SysProcAttr{Credential: c.as}
+	// A file, because a server that pg_ctl starts would keep a pipe open.
+	log, err := os.CreateTemp(c.dir, "out")
+	if err != nil {
+		c.Fatal(err)
+	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Run(); err != nil {
+		out, _ := os.ReadFile(log.Name())
+		server, _ := os.ReadFile(filepath.Join(c.dir, "log"))
+		c.Fatalf("%s %s: %v\n%s\n%s", name, strings.Join(args, " "), err, out, server[max(0, len(server)-4000):])
+	}
+}
+
+// mkdir makes a directory for them if it isn't there.
+func (c *clusters) mkdir(path string) {
+	c.Helper()
+	err := os.MkdirAll(path, 0o700)
+	if err == nil && c.as != nil {
+		err = os.Chown(path, int(c.as.Uid), int(c.as.Gid))
+	}
+	if err != nil {
+		c.Fatal(err)
+	}
+}
+
+// cluster is one of them.
+type cluster struct {
+	*clusters
+	data string
+}
+
+// init makes a cluster and starts it.
+func (c *clusters) init(name string, settings ...string) *cluster {
+	c.Helper()
+	p := &cluster{c, filepath.Join(c.dir, name)}
+	c.run("initdb", "-D", p.data, "-U", "postgres", "-A", "trust", "--no-sync", "-E", "UTF8", "--locale=C")
+	// Nothing in the background may flush the log before a test does.
+	p.set(append([]string{"listen_addresses = ''", "wal_level = replica", "wal_writer_delay = 10s", "autovacuum = off"}, settings...)...)
+	c.Cleanup(p.kill)
+	return p
+}
+
+// copied is a cluster on a directory that is there.
+func (c *clusters) copied(name string) *cluster {
+	p := &cluster{c, filepath.Join(c.dir, name)}
+	c.Cleanup(p.kill)
+	return p
+}
+
+func (p *cluster) set(settings ...string) {
+	p.Helper()
+	f, err := os.OpenFile(filepath.Join(p.data, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		p.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(strings.Join(settings, "\n") + "\n"); err != nil {
+		p.Fatal(err)
+	}
+}
+
+func (p *cluster) start() *cluster {
+	p.Helper()
+	p.mkdir(p.socket())
+	p.set(fmt.Sprintf("unix_socket_directories = '%s'", p.socket()))
+	p.run("pg_ctl", "-D", p.data, "-l", filepath.Join(p.dir, "log"), "-w", "start")
+	return p
+}
+
+// socket is the directory of the socket, which isn't in that of the data so that
+// a copy doesn't have it.
+func (p *cluster) socket() string { return p.data + ".socket" }
+
+func (p *cluster) stop(mode string) {
+	p.Helper()
+	p.run("pg_ctl", "-D", p.data, "-m", mode, "-w", "stop")
+}
+
+func (p *cluster) kill() {
+	pid, err := os.ReadFile(filepath.Join(p.data, "postmaster.pid"))
+	if err != nil {
+		return // it was stopped
+	}
+	first, _, _ := bytes.Cut(pid, []byte("\n"))
+	if n, err := strconv.Atoi(string(first)); err == nil && n > 1 {
+		_ = syscall.Kill(n, syscall.SIGQUIT)
+		for range 500 {
+			if syscall.Kill(n, 0) != nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func (p *cluster) pool(role, database string) *pgxpool.Pool {
+	p.Helper()
+	cfg, err := pgxpool.ParseConfig(fmt.Sprintf("host=%s user=%s database=%s", p.socket(), role, database))
+	if err != nil {
+		p.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		p.Fatal(err)
+	}
+	p.Cleanup(pool.Close)
+	return pool
+}
+
+func (p *cluster) exec(pool *pgxpool.Pool, sql string) {
+	p.Helper()
+	if _, err := pool.Exec(p.Context(), sql); err != nil {
+		p.Fatalf("%s: %v", sql, err)
+	}
+}
+
+// instance is a botcore on a database, with a thread to write to.
+type instance struct {
+	*cluster
+	pool  *pgxpool.Pool
+	st    *postgres.Store
+	lease model.Lease
+}
+
+func (p *cluster) instance(role, database string) *instance {
+	p.Helper()
+	pool := p.pool(role, database)
+	st := postgres.New(pool)
+	p.Cleanup(st.Close)
+	return &instance{cluster: p, pool: pool, st: st}
+}
+
+// install makes botcore's tables and a thread.
+func (i *instance) install() *instance {
+	i.Helper()
+	ctx := i.Context()
+	if err := schema.MigratePostgres(ctx, i.pool); err != nil {
+		i.Fatal(err)
+	}
+	th, err := i.st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		i.Fatal(err)
+	}
+	if _, err := i.st.Submit(ctx, th.ID, store.Submission{}); err != nil {
+		i.Fatal(err)
+	}
+	l, err := i.st.Claim(ctx, th.ID, "w", time.Hour)
+	if err != nil || l == nil {
+		i.Fatal(l, err)
+	}
+	i.lease = *l
+	return i
+}
+
+// at is the same botcore on another cluster.
+func (i *instance) at(p *cluster) *instance {
+	i.Helper()
+	other := p.instance("postgres", i.pool.Config().ConnConfig.Database)
+	other.lease = i.lease
+	return other
+}
+
+func (i *instance) add(types ...string) {
+	i.Helper()
+	for _, typ := range types {
+		if err := i.st.Fenced(i.Context(), i.lease, func(f store.Fenced) error {
+			_, err := f.Append(i.Context(), "", "", model.NewEvent{Type: typ})
+			return err
+		}); err != nil {
+			i.Fatal(err)
+		}
+	}
+}
+
+func (i *instance) tail(after model.Position) store.Page {
+	i.Helper()
+	p, err := i.st.Tail(i.Context(), after, 100)
+	if err != nil {
+		i.Fatal(err)
+	}
+	return p
+}
+
+func (i *instance) wants(p store.Page, types ...string) {
+	i.Helper()
+	var got []string
+	for _, e := range p.Events {
+		got = append(got, e.Type)
+	}
+	if !slices.Equal(got, types) {
+		i.Errorf("events %v; want %v", got, types)
+	}
+}
+
+// Two roles without any privilege, on a cluster whose transaction ids have gone
+// around once before and do it again in the middle of the test. pg_locks has
+// only their low 32 bits.
+func TestPlainRolesAndIDsThatWrap(t *testing.T) {
+	c := newClusters(t)
+	p := c.init("first", "max_prepared_transactions = 5")
+	const near = 1<<32 - 400
+	p.start()
+	c.run("vacuumdb", "-h", p.socket(), "-U", "postgres", "--all", "--freeze")
+	p.stop("fast")
+	c.run("pg_resetwal", "-D", p.data, "-e", "3", "-x", strconv.Itoa(near))
+	// The status of the ids just before, which pg_resetwal leaves to its caller.
+	segment := filepath.Join(p.data, "pg_xact", fmt.Sprintf("%04X", near/(32*8192*4)))
+	if err := os.WriteFile(segment, make([]byte, 32*8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c.as != nil {
+		if err := os.Chown(segment, int(c.as.Uid), int(c.as.Gid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.start()
+	admin := p.pool("postgres", "postgres")
+	p.exec(admin, `CREATE ROLE owner LOGIN`)
+	p.exec(admin, `CREATE ROLE other LOGIN`)
+	p.exec(admin, `CREATE DATABASE app OWNER owner`)
+	b := p.instance("owner", "app").install()
+	p.exec(b.pool, `GRANT ALL ON SCHEMA public TO other`)
+	p.exec(b.pool, `GRANT ALL ON ALL TABLES IN SCHEMA public TO other`)
+	second := p.instance("other", "app")
+	second.lease = b.lease
+
+	open(t, admin, `CREATE TABLE elsewhere (i int)`)
+	b.add("1")
+	start := second.tail(model.Position{})
+	second.wants(start, "1")
+	if start.End.N>>32 != 3 {
+		t.Fatalf("at %d; want epoch 3", start.End.N)
+	}
+	// A writer of the one role holds readers of the other up.
+	writer, id := open(t, b.pool, lockFeed)
+	for next := id; next < 4<<32+10; {
+		if err := admin.QueryRow(t.Context(), `SELECT pg_current_xact_id()::text::bigint`).Scan(&next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second.add("2")
+	if held := second.tail(start.End); len(held.Events) != 0 || !held.Waiting || held.End.N != id {
+		t.Errorf("%d events up to %d, waiting %v; want none up to %d", len(held.Events), held.End.N, held.Waiting, id)
+	}
+	// It does so as well once it is prepared, and nobody is connected.
+	if _, err := writer.Exec(t.Context(), `PREPARE TRANSACTION 'writer'`); err != nil {
+		t.Fatal(err)
+	}
+	if held := second.tail(start.End); len(held.Events) != 0 || held.End.N != id {
+		t.Errorf("%d events up to %d while the writer is prepared; want none up to %d", len(held.Events), held.End.N, id)
+	}
+	p.exec(b.pool, `ROLLBACK PREPARED 'writer'`)
+	after := second.tail(start.End)
+	second.wants(after, "2")
+	if after.End.N>>32 != 4 || after.Waiting {
+		t.Errorf("the feed is at %d, waiting %v; want epoch 4", after.End.N, after.Waiting)
+	}
+}

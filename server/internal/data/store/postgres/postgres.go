@@ -131,9 +131,13 @@ func (t driverTx) Driver() any { return t.tx }
 // inTx runs fn in one transaction and sends its wakes: as the last thing
 // before the commit if the queue shares the transaction, else after it.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
+	return s.inTxOf(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+}
+
+func (s *Store) inTxOf(ctx context.Context, o pgx.TxOptions, fn func(*txn) error) error {
 	t := &txn{}
 	shared := s.queue != nil && s.queue.Info().SharesTx
-	err := s.begin(ctx, func(tx pgx.Tx) error {
+	err := s.begin(ctx, o, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
@@ -159,14 +163,14 @@ func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 }
 
 // begin runs fn in a transaction when there is a place for one.
-func (s *Store) begin(ctx context.Context, fn func(pgx.Tx) error) error {
+func (s *Store) begin(ctx context.Context, o pgx.TxOptions, fn func(pgx.Tx) error) error {
 	select {
 	case s.txs <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	defer func() { <-s.txs }()
-	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+	return pgx.BeginTxFunc(ctx, s.pool, o, fn)
 }
 
 // sendWakes wakes a queue that shares the transaction.
