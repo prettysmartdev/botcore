@@ -79,13 +79,26 @@ func testHold(t *suite) {
 	t.equal(len(t.held("w2")), 0)
 	t.equal(t.held("w2", "w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	last := func() (id string) {
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			id, err = f.LastStarted(t.ctx)
+			t.ok(err)
+		})
+		return id
+	}
+	if last() == turn {
+		t.Fatal("a queued turn counts as started")
+	}
 	t.start(l, turn)
+	t.equal(last(), turn)
 	t.equal(t.peek(l.Thread).Idle, false)
 	t.equal(len(t.held("w1")), 0)
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
 
 	// A cancel is work too, and Hold clears it.
 	t.end(l, turn, model.TurnDone)
+	t.equal(last(), turn)
 	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
 	turn = t.submit(l.Thread)
 	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})

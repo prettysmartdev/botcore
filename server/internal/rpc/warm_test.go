@@ -164,11 +164,11 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 	if st := beat(); st.GetWaiting() || st.GetLost() {
 		t.Fatalf("the idle thread is %v", st)
 	}
-	nextTurn := func() *botcorev1.Assignment {
+	nextTurn := func(last string) *botcorev1.Assignment {
 		t.Helper()
-		return call(t, s.runtime.NextTurn, &botcorev1.NextTurnRequest{Lease: a.GetLease(), RuntimeVersion: "1", Capabilities: caps}).GetNext()
+		return call(t, s.runtime.NextTurn, &botcorev1.NextTurnRequest{Lease: a.GetLease(), RuntimeVersion: "1", Capabilities: caps, LastTurnId: last}).GetNext()
 	}
-	if next := nextTurn(); next != nil {
+	if next := nextTurn(a.GetTurn().GetId()); next != nil {
 		t.Fatalf("got %v; want nothing yet", next)
 	}
 	end(ca, `{"n":1}`)
@@ -178,7 +178,13 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 	if st := beat(); !st.GetWaiting() {
 		t.Fatalf("the heartbeat says %v; want a turn waiting", st)
 	}
-	next := nextTurn()
+	if late := nextTurn(""); late != nil || !beat().GetWaiting() {
+		t.Fatalf("got %v; want nothing started and the turn still waiting", late)
+	}
+	next := nextTurn(a.GetTurn().GetId())
+	if again := nextTurn(a.GetTurn().GetId()); again.GetTurn().GetId() != next.GetTurn().GetId() {
+		t.Fatalf("a repeat gave %v; want the running turn", again)
+	}
 	if in := next.GetTurn().GetInput(); len(in) != 1 || in[0].GetRole() != "child" || !strings.Contains(in[0].GetText(), child.Thread) {
 		t.Fatalf("got %v; want the child's result", next)
 	}

@@ -249,7 +249,7 @@ func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botco
 		return nil, err
 	}
 	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
-	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), rt)
+	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetLastTurnId(), rt)
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

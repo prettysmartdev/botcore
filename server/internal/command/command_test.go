@@ -67,7 +67,7 @@ func TestIdentify(t *testing.T) {
 			t.Errorf("token %q gave an identity", token)
 		}
 	}
-	for _, version := range []string{"0", "2", "1.0"} {
+	for _, version := range []string{"0", "1", "3", "2.0"} {
 		id, e := a.Identify(testToken, version)
 		code(t, "version "+version, e, CodeUnsupportedVersion)
 		if id.ok || e != nil && !strings.Contains(e.Message, version) {
@@ -182,7 +182,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		add("version -1 of a bot", e)
 		add("deletion done without a runner", c.DeletionDone(ctx, id, "", 1))
 		add("deletion done without an id", c.DeletionDone(ctx, id, "r", 0))
-		_, e = c.NextTurn(ctx, id, lease, RuntimeInfo{Caps: model.Capabilities{Park: true}})
+		_, e = c.NextTurn(ctx, id, lease, "t", RuntimeInfo{Caps: model.Capabilities{Park: true}})
 		add("next turn: park without replay", e)
 		_, e = c.Answer(ctx, id, "t", "u", "k", json.RawMessage(`{`))
 		add("answer that is not JSON", e)
@@ -211,7 +211,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("end with "+name, e)
 			_, e = c.SaveRefs(ctx, id, l, nil, true)
 			add("refs with "+name, e)
-			_, e = c.NextTurn(ctx, id, l, RuntimeInfo{})
+			_, e = c.NextTurn(ctx, id, l, "t", RuntimeInfo{})
 			add("next turn with "+name, e)
 			_, e = c.Heartbeat(ctx, id, l.Owner, []model.Lease{l})
 			add("heartbeat with "+name, e)

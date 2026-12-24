@@ -50,9 +50,8 @@ func UnsupportedVersion(got string) *Error {
 		Fix:     "upgrade botcore first, then the runners and clients"}
 }
 
-// ProtocolVersion is the protocol this server speaks. There is no previous
-// version to accept yet.
-const ProtocolVersion = "1"
+// ProtocolVersion is the protocol this server speaks.
+const ProtocolVersion = "2"
 
 // errorFrom turns an error from the layers below into one a caller may
 // see. What it doesn't know becomes an internal error, which is logged in

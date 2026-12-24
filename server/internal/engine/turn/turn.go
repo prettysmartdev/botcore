@@ -218,7 +218,7 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 		// ended ran on holds. A repeat can arrive after the runner has
 		// given up on it, and then nobody would run what it starts.
 		rt := Runtime{Version: cur.RuntimeVersion, Caps: model.Capabilities{Park: cur.CanPark, Steer: cur.CanSteer}}
-		out, err = t.next(ctx, f, l, rt, ends)
+		out, err = t.next(ctx, f, l, turnID, rt, ends)
 		return err
 	})
 	if err != nil {
@@ -229,12 +229,21 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 
 // Next starts the next turn of a thread that its runner holds between
 // turns, and returns it. Without one, the runner goes on holding the
-// thread. A repeat while the turn already runs under this lease returns it
-// again.
-func (t *Turns) Next(ctx context.Context, l model.Lease, rt Runtime) (*Assignment, error) {
+// thread.
+//
+// last is the last turn the runner ran. A queued turn starts only if that is
+// the newest turn the thread has started. So a request that arrives after
+// the runner has moved on doesn't start a turn whose answer nobody reads. If
+// the newest is another one that runs under this lease, the answer that
+// carried it was lost, and it is returned again.
+func (t *Turns) Next(ctx context.Context, l model.Lease, last string, rt Runtime) (*Assignment, error) {
 	var out *Assignment
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) (err error) {
-		out, err = t.next(ctx, f, l, rt, true)
+		newest, err := f.LastStarted(ctx)
+		if err != nil {
+			return err
+		}
+		out, err = t.next(ctx, f, l, last, rt, last != "" && last == newest)
 		return err
 	})
 	if err != nil {
@@ -244,9 +253,9 @@ func (t *Turns) Next(ctx context.Context, l model.Lease, rt Runtime) (*Assignmen
 }
 
 // next ends queued turns that were cancelled and finds the turn the owner
-// should run now. It starts a queued one if start is set. Nil means the
-// owner has nothing to run.
-func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt Runtime, start bool) (*Assignment, error) {
+// should run now, after last. It starts a queued one if start is set. Nil
+// means the owner has nothing to run, or nothing to start with this call.
+func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, last string, rt Runtime, start bool) (*Assignment, error) {
 	if err := t.endCancelled(ctx, f); err != nil {
 		return nil, err
 	}
@@ -256,7 +265,7 @@ func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt Runt
 		return nil, err
 	case head == nil:
 		return nil, f.Hold(ctx)
-	case head.Status == model.TurnRunning && head.Epoch == l.Epoch && head.RuntimeVersion == rt.Version:
+	case head.Status == model.TurnRunning && head.ID != last && head.Epoch == l.Epoch && head.RuntimeVersion == rt.Version:
 		// A repeat: the turn was started, and the answer was lost.
 		return t.assignment(ctx, f, l, *head, head.Attempts, f.Thread().LastSeq)
 	case head.Status != model.TurnQueued || !start:

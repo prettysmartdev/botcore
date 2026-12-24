@@ -200,7 +200,7 @@ func TestStaleLeaseStoresNothing(t *testing.T) {
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, true)
 		r.is(err, model.ErrLeaseLost)
-		_, err = r.turns.Next(r.ctx, stale, *full)
+		_, err = r.turns.Next(r.ctx, stale, id, *full)
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.Advance(r.ctx, stale, full)
 		r.is(err, model.ErrLeaseLost)

@@ -29,8 +29,8 @@ func (r *rig) release(l model.Lease, refs map[string]string) {
 
 func TestNext(t *testing.T) {
 	r := newRig(t)
-	l := r.idle(full)
-	if a := r.next(l, full); a != nil {
+	l, last := r.idle(full)
+	if a := r.next(l, last, full); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
 	r.held(l)
@@ -38,7 +38,7 @@ func TestNext(t *testing.T) {
 	first, second := r.submit(l.Thread), r.submit(l.Thread)
 	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
 	for range 2 { // the answer to the first call was lost
-		a := r.next(l, bare)
+		a := r.next(l, last, bare)
 		if a == nil {
 			t.Fatal("got nothing; want the first turn")
 		}
@@ -58,17 +58,19 @@ func TestNext(t *testing.T) {
 func TestNextLeavesStartedTurnsAlone(t *testing.T) {
 	r := newRig(t)
 	v2 := &turn.Runtime{Version: "v2", Caps: full.Caps}
-	none := func(l model.Lease, rt *turn.Runtime) {
+	none := func(l model.Lease, last string, rt *turn.Runtime) {
 		t.Helper()
-		if a := r.next(l, rt); a != nil {
+		if a := r.next(l, last, rt); a != nil {
 			t.Fatalf("got %+v; want nothing", a)
 		}
 	}
 	l, id := r.running(full)
-	none(l, v2)                // running on another version
+	none(l, "", v2)            // running on another version
+	none(l, id, full)          // the runner knows it already
 	l = r.lose(l.Thread, "r2") // claimed, and not started under this lease
-	none(l, full)              //
-	r.release(l, nil)          //
+	none(l, "", full)
+	none(l, id, full)
+	r.release(l, nil)
 	r.settle(r.claim(l.Thread, "r3"), v2)
 	l = r.claim(l.Thread, "r4")
 	r.equal(r.run(l, full, id).Attempt, 2)
@@ -76,7 +78,8 @@ func TestNextLeavesStartedTurnsAlone(t *testing.T) {
 	r.begin(l, id, "q", ask(`"?"`)) // parked
 	r.submit(l.Thread)
 	l = r.claim(l.Thread, "r5")
-	none(l, full)
+	none(l, "", full)
+	none(l, id, full)
 	r.equal(r.turnState(id).Status, model.TurnParked)
 }
 
@@ -90,18 +93,46 @@ func TestLateEndStartsNothing(t *testing.T) {
 	r.end(l, first, model.TurnDone)
 	r.equal(r.turnState(second).Status, model.TurnQueued)
 	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true}) // the owner is still told
-	r.equal(r.next(l, full).Turn.ID, second)
+	r.equal(r.next(l, first, full).Turn.ID, second)
+}
+
+// A NextTurn that arrives after the runner has moved on starts nothing, and
+// neither does one that doesn't know the thread's last turn.
+func TestLateNextStartsNothing(t *testing.T) {
+	r := newRig(t)
+	l, first := r.idle(full)
+	second := r.submit(l.Thread)
+	r.equal(r.next(l, first, full).Turn.ID, second)
+	r.end(l, second, model.TurnDone)
+
+	third, dropped := r.submit(l.Thread), r.submit(l.Thread)
+	r.cancel(dropped)
+	for _, last := range []string{first, "", third, "nonsense"} {
+		if a := r.next(l, last, full); a != nil {
+			t.Fatalf("last turn %q: got %+v; want nothing", last, a)
+		}
+		r.equal(r.turnState(third), turnState{Status: model.TurnQueued})
+		r.equal(r.turnState(dropped), cancelled)
+		states, err := r.turns.Renew(r.ctx, []model.Lease{l}) // the owner is still told
+		r.ok(err)
+		r.equal(states, []store.LeaseState{{Thread: l.Thread, Waiting: true}})
+	}
+	// The turn that ended without a start is not the newest one.
+	r.equal(r.next(l, second, full).Turn.ID, third)
+	// Now that it runs, whoever doesn't know it has missed an answer.
+	r.equal(r.next(l, first, full).Turn.ID, third)
+	r.equal(r.turnState(third).Attempts, 1)
 }
 
 func TestNextEndsCancelledTurns(t *testing.T) {
 	r := newRig(t)
-	l := r.idle(full)
+	l, last := r.idle(full)
 	id := r.submit(l.Thread)
 	r.cancel(id)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
 	r.equal(states, []store.LeaseState{{Thread: l.Thread, Waiting: true}})
-	if a := r.next(l, full); a != nil {
+	if a := r.next(l, last, full); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
 	r.equal(r.turnState(id), cancelled)
@@ -111,7 +142,7 @@ func TestNextEndsCancelledTurns(t *testing.T) {
 // The same with an owner that died while it held the thread.
 func TestCancelWhenTheIdleOwnerDied(t *testing.T) {
 	r := newRig(t)
-	l := r.idle(full)
+	l, _ := r.idle(full)
 	id := r.submit(l.Thread)
 	r.cancel(id)
 	r.settle(r.lose(l.Thread, "engine"), nil)
@@ -121,7 +152,7 @@ func TestCancelWhenTheIdleOwnerDied(t *testing.T) {
 
 func TestReleaseAnIdleThread(t *testing.T) {
 	r := newRig(t)
-	l := r.idle(full)
+	l, _ := r.idle(full)
 	last, err := r.turns.SaveRefs(r.ctx, l, map[string]string{"snap": "s1"}, true)
 	r.ok(err)
 	r.equal(last, int64(2))
@@ -377,7 +408,7 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	// The other child was not cancelled, and reports later.
 	r.equal(r.state(slow), threadState{Ready: true})
 	r.finish(slow, model.TurnFailed, "", "it broke")
-	expect(r.next(l, bare), slow, fmt.Sprintf(`{"thread_id":%q,"status":"failed","error":"it broke"}`, slow))
+	expect(r.next(l, a.Turn.ID, bare), slow, fmt.Sprintf(`{"thread_id":%q,"status":"failed","error":"it broke"}`, slow))
 	r.equal(r.count(`SELECT count(*) FROM signals WHERE kind = 'child_done'`), 0)
 }
 

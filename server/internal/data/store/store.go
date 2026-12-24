@@ -161,6 +161,9 @@ type Fenced interface {
 	// HeadTurn is the turn the thread should work on: the running or
 	// parked one if there is one, else the oldest queued. Nil if none.
 	HeadTurn(ctx context.Context) (*model.Turn, error)
+	// LastStarted is the id of the newest turn the thread has started,
+	// whatever became of it. Empty if none.
+	LastStarted(ctx context.Context) (string, error)
 	Turn(ctx context.Context, id string) (model.Turn, error)
 	// CancelledTurns lists the thread's queued turns that are
 	// cancel-requested, oldest first.

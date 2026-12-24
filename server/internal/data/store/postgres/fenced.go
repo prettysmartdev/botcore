@@ -104,6 +104,18 @@ func (f *fenced) HeadTurn(ctx context.Context) (*model.Turn, error) {
 	return &t, nil
 }
 
+// LastStarted implements store.Fenced. Turns start in the order of n, so
+// the highest one that started is the newest.
+func (f *fenced) LastStarted(ctx context.Context) (string, error) {
+	var id string
+	err := f.QueryRow(ctx, `SELECT id::text FROM turns WHERE thread_id = $1 AND started_at IS NOT NULL
+		ORDER BY n DESC LIMIT 1`, f.thread.ID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // Turn implements store.Fenced.
 func (f *fenced) Turn(ctx context.Context, id string) (model.Turn, error) {
 	if !isID(id) {

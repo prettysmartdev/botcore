@@ -42,7 +42,10 @@ func NewAccess(token string) (*Access, error) {
 }
 
 // Identify checks a token and a protocol version. An empty version means
-// the current one.
+// the current one. The rule is to accept the previous version too, but
+// version 1 can't be served: its EndTurn gave the thread up, and a runner
+// that counts on that would hold every thread it ever ran until the lease
+// runs out.
 func (a *Access) Identify(token, version string) (Identity, *Error) {
 	if version != "" && version != ProtocolVersion {
 		return Identity{}, UnsupportedVersion(version)
@@ -371,8 +374,9 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 }
 
 // NextTurn returns the next turn of a thread the runner holds between
-// turns. Without one, the runner goes on holding the thread.
-func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt RuntimeInfo) (*turn.Assignment, *Error) {
+// turns, after last, the last turn it ran. Without one, the runner goes on
+// holding the thread.
+func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, last string, rt RuntimeInfo) (*turn.Assignment, *Error) {
 	if e := c.check(id); e != nil {
 		return nil, e
 	}
@@ -382,7 +386,7 @@ func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt 
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, e
 	}
-	next, err := c.eng.Turns.Next(ctx, l, rt)
+	next, err := c.eng.Turns.Next(ctx, l, last, rt)
 	return next, c.fail(ctx, "next turn", err)
 }
 

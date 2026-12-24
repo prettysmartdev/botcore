@@ -319,12 +319,12 @@ func (r *rig) end(l model.Lease, turnID string, status model.TurnStatus) {
 	}
 }
 
-// idle is a new thread that r1 holds with nothing to run.
-func (r *rig) idle(rt *turn.Runtime) model.Lease {
+// idle is a new thread that r1 holds with nothing to run, and its last turn.
+func (r *rig) idle(rt *turn.Runtime) (l model.Lease, last string) {
 	r.Helper()
-	l, id := r.running(rt)
-	r.end(l, id, model.TurnDone)
-	return l
+	l, last = r.running(rt)
+	r.end(l, last, model.TurnDone)
+	return l, last
 }
 
 // expire lets a thread's lease run out.
@@ -336,9 +336,9 @@ func (r *rig) expire(thread string) {
 	r.equal(tag.RowsAffected(), int64(1))
 }
 
-func (r *rig) next(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+func (r *rig) next(l model.Lease, last string, rt *turn.Runtime) *turn.Assignment {
 	r.Helper()
-	a, err := r.turns.Next(r.ctx, l, *rt)
+	a, err := r.turns.Next(r.ctx, l, last, *rt)
 	r.ok(err)
 	return a
 }

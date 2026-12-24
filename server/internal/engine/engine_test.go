@@ -468,7 +468,7 @@ func TestHeldThreadWakesItsOwner(t *testing.T) {
 	if p, err := r.st.Peek(r.ctx, thread); err != nil || !p.Idle || p.Owner != "r1" {
 		t.Fatalf("the thread is %+v, %v; want it still idle with r1", p, err)
 	}
-	next, err := r.e.Turns.Next(r.ctx, a.Lease, turn.Runtime{Version: "v1"})
+	next, err := r.e.Turns.Next(r.ctx, a.Lease, a.Turn.ID, turn.Runtime{Version: "v1"})
 	r.ok(err)
 	if next == nil || next.Turn.ID != id || next.Lease != a.Lease {
 		t.Fatalf("got %+v; want turn %s under the same lease", next, id)
