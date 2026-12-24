@@ -21,7 +21,8 @@ export class TurnRun implements Turn {
   readonly #conn: Conn;
   readonly #hold: Hold;
   readonly #input: Message[];
-  readonly #onceBegun = new Set<string>();
+  /** The steps that ran here. */
+  readonly #began = new Set<string>();
   #result: { value: unknown } | undefined;
   readonly #jobs: Job[] = [];
   #jobFailure: Error | undefined; // the first job that couldn't be encoded
@@ -134,9 +135,9 @@ export class TurnRun implements Turn {
     }
   }
 
-  async #begin(signal: AbortSignal, key: string, step: Begin["step"]): Promise<Outcome> {
+  async #begin(signal: AbortSignal, key: string, step: Begin["step"], rerun = false): Promise<Outcome> {
     signal.throwIfAborted();
-    return this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step }));
+    return this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
   }
 
   /** Turns an outcome that needs no work by the runner into a result. */
@@ -228,14 +229,12 @@ export class TurnRun implements Turn {
   }
 
   async #runStep(signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>): Promise<string> {
-    const o = await this.#begin(signal, key, { kind: "step", effect });
+    // Only here it is known whether this is a second run of the step or the answer to the
+    // first call got lost.
+    const o = await this.#begin(signal, key, { kind: "step", effect }, this.#began.has(key));
     if (o.decision !== "run") return this.#settle(key, o);
-    // botcore allows a repeated beginStep under the same lease, because it can't tell a
-    // lost answer from a second call. Here the difference is known.
-    if (effect === "once") {
-      if (this.#onceBegun.has(key)) throw outcomeUnknown(key);
-      this.#onceBegun.add(key);
-    }
+    if (effect === "once" && this.#began.has(key)) throw outcomeUnknown(key);
+    this.#began.add(key);
 
     const step = new StepRun(this, key, o.attempt, signal);
     let value: string;

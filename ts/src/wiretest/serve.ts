@@ -232,7 +232,7 @@ function fromBegin(req: pb.BeginStepRequest): t.Begin {
         return { kind: "step", effect: pb.Effect[req.step.value ?? 0]!.toLowerCase() as t.Effect };
     }
   };
-  return { turn: req.turnId, key: req.key, step: step() };
+  return { turn: req.turnId, key: req.key, step: step(), ...(req.rerun && { rerun: true }) };
 }
 
 function toDuration(ms: number) {

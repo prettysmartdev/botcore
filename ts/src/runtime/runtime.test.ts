@@ -132,6 +132,21 @@ test("text is sent while the step runs", async () => {
   assert.deepEqual(s.ends, [done]);
 });
 
+test("botcore learns that a step runs again in one turn", async () => {
+  // The text of the first run doesn't count then.
+  const box = new Box({
+    run: async (turn) => {
+      await assert.rejects(turn.step("s1", "pure", () => { throw new Error("try again"); }));
+      await turn.step("s1", "pure", () => 1);
+    },
+  });
+  const { s } = await start(box);
+  s.assign(on("th", 4, "turn"));
+  await box.closed();
+  assert.deepEqual(s.begins.map((b) => b.rerun), [undefined, true]);
+  assert.deepEqual(s.ends, [done]);
+});
+
 test("the outcomes of a step", async () => {
   const hooks: Hooks = {
     begin: ({ key }) => {

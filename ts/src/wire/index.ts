@@ -218,12 +218,13 @@ export class Held {
   }
 
   /** Records the intent to run a step, or returns its stored result. */
-  async beginStep(signal: AbortSignal, { turn, key, step }: t.Begin): Promise<t.Outcome> {
+  async beginStep(signal: AbortSignal, { turn, key, step, rerun = false }: t.Begin): Promise<t.Outcome> {
     const { outcome } = await repeat(signal, this.#limit, this.#calls.beginStep, {
       lease: this.#lease,
       turnId: turn,
       key,
       step: toStep(step),
+      rerun,
     });
     switch (outcome.case) {
       case "run":
