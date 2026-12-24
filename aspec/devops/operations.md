@@ -96,7 +96,7 @@ How exact the limits are:
 - `busy` says to try again later. Callers should wait between attempts. If a tenant is busy for long, it needs more runners or a higher limit.
 
 Version upgrades/downgrades:
-- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A turn that was running goes on if its lease has not run out meanwhile. Else it is taken over from its journal, or fails if its runtime can't replay. An upgrade without downtime is planned (#17).
+- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A turn that was running goes on if its runner is back within 5 seconds of the start, or if its lease has not run out yet. Else it is taken over from its journal, or fails if its runtime can't replay. An upgrade without downtime is planned (#17).
 - If `botcore migrate` has nothing to do for the new version, the instances can be replaced one after the other. Whether it has shows only when it runs, so plan for the downtime.
 - Upgrade botcore first, then the runners.
 - Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.

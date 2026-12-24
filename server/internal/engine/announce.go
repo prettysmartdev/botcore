@@ -21,6 +21,15 @@ type announced struct {
 	store.Store
 	bus       bus.Bus
 	cancelled func() // says that a running turn was cancelled
+	// asked hears whether the store answers.
+	asked func(error)
+}
+
+// Ready is what an instance asks all the time, so it tells of an outage.
+func (s *announced) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	wakes, err := s.Store.Ready(ctx, runtimes, runners, limit, perTenant)
+	s.asked(err)
+	return wakes, err
 }
 
 func (s *announced) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {

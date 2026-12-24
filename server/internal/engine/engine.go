@@ -80,6 +80,7 @@ type Engine struct {
 	cancels   chan struct{} // the same for running turns that were cancelled
 	waits     *waiting
 	offers    *offers
+	outage    *outage
 }
 
 // ownerPrefix begins the name under which an instance owns threads.
@@ -100,20 +101,22 @@ func New(st store.Store, o Options) (*Engine, error) {
 		o.DeletionRedelivery = time.Minute
 	}
 	st.SetLease(o.LeaseTTL)
-	told := &announced{Store: st}
+	outage := newOutage(o.LeaseTTL, o.SweepInterval, nil)
+	told := &announced{Store: st, asked: outage.asked}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
 		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(),
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
 	told.bus, told.cancelled = e.bus, e.childrenCancelled
-	e.offers = newOffers(func() { e.Nudge(context.Background()) })
+	outage.over = func() { e.Nudge(context.Background()) }
+	e.offers = newOffers(outage.over)
 	id := make([]byte, 6)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
@@ -152,6 +155,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.reportWaiting(ctx) })
 	defer wg.Wait()
 	defer cancel()
+	defer e.outage.stop()
 	return e.q.Run(ctx, e.o.Workers, e.look)
 }
 
@@ -300,6 +304,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if !p.Ready {
 		// A driver may repeat a wake or deliver it late or early. The owner of
 		// an idle thread must not hear of it then.
+		return nil
+	}
+	if p.Owned && p.LeaseExpired && !e.outage.settled() {
+		// The database was away, or this instance, and maybe for the owner too.
+		// If the owner is alive, it is about to store what it has done.
 		return nil
 	}
 	if p.Owner != "" && p.LeaseExpired && !p.Idle {

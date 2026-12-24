@@ -1,13 +1,19 @@
 package engine_test
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
@@ -156,4 +162,105 @@ func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
 	}
 	rn.end(a) // it is still this runner's
 	other.idle()
+}
+
+// After a start, the leases that have run out are left alone for a moment: their
+// runners may be alive, and hold results that they had nobody to give to.
+func TestStartWaitsForRunners(t *testing.T) {
+	t.Parallel()
+	db := dbtest.Open(t)
+	ctx := t.Context()
+	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := db.Store.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := db.Store.Claim(ctx, th.ID, "r0", time.Minute)
+	if err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	if err := db.Store.Fenced(ctx, *l, func(f store.Fenced) error {
+		_, err := f.StartTurn(ctx, sent.Turn.ID, "v1", model.Capabilities{Replay: true})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, th.ID, db.Time(time.Now().Add(-time.Hour)))
+
+	e, err := engine.New(db.Store, engine.Options{LeaseTTL: 2 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
+		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() { done <- e.Run(ctx) }()
+	r := &rig{T: t, ctx: ctx, db: db, st: db.Store, e: e}
+	rn := r.connect("r1", "agent", "v1", 5)
+	_, fresh := r.submit("agent")
+	if a := rn.assignment(); a.Turn.ID != fresh { // nobody waits for this one
+		t.Fatalf("got turn %s; want %s", a.Turn.ID, fresh)
+	}
+	if o := rn.offer(); o.Turn != sent.Turn.ID || time.Since(began) < 2*time.Second {
+		t.Fatalf("got turn %s after %s; want %s after a lease's time", o.Turn, time.Since(began), sent.Turn.ID)
+	}
+}
+
+// away is a database that can be gone for a while.
+type away struct {
+	store.Store
+	gone atomic.Bool
+}
+
+var errGone = errors.New("the database is gone")
+
+func (a *away) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	if a.gone.Load() {
+		return nil, errGone
+	}
+	return a.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (a *away) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	if a.gone.Load() {
+		return errGone
+	}
+	return a.Store.FencedTree(ctx, l, fn)
+}
+
+// The database is away for longer than a lease, while a runner holds a finished
+// result. The runner gets through before another one is given the turn, which
+// would fail, because the runtime can't replay.
+func TestResultAfterAnOutage(t *testing.T) {
+	const lease = 4 * time.Second
+	db := &away{}
+	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = lease }, func(st store.Store) store.Store { db.Store = st; return db })
+	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	r.attach(rn, "agent", "v1", 5)
+	thread, id := r.submit("agent")
+	a := rn.assignment()
+	other := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	r.attach(other, "agent", "v1", 5)
+
+	db.gone.Store(true)
+	r.eventually("the lease to run out", func() bool {
+		p, err := r.st.Peek(r.ctx, thread)
+		r.ok(err)
+		return p.LeaseExpired
+	})
+	if _, err := r.e.Turns.End(r.ctx, a.Lease, id, model.TurnDone, nil, "", nil); !errors.Is(err, errGone) {
+		t.Fatalf("got %v; want the outage", err)
+	}
+	db.gone.Store(false)
+	time.Sleep(time.Second) // a runner's longest pause between two tries
+	rn.end(a)
+	other.idle()
+	evs, _, err := r.st.Events(r.ctx, thread, 0, 10)
+	r.ok(err)
+	if len(evs) != 2 || evs[1].Type != model.EventTurnEnded || !strings.Contains(string(evs[1].Data), `"done"`) {
+		t.Fatalf("the log is %+v; want the turn done", evs)
+	}
 }
