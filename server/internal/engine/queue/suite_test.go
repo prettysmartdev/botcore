@@ -9,20 +9,19 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
-	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/driver/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
-	"github.com/prettysmartdev/botcore/server/internal/engine/queue/queuetest"
 )
 
 func TestBuiltin(t *testing.T) {
-	queuetest.Run(t, func(*testing.T, *dbtest.DB) driver.Queue { return nil })
+	queuetest.Run(t, func(*testing.T, string) driver.Queue { return nil })
 }
 
 func TestThrowaway(t *testing.T) {
 	for _, m := range queuetest.Modes {
 		t.Run(m.Name, func(t *testing.T) {
 			t.Parallel()
-			queuetest.Run(t, func(t *testing.T, _ *dbtest.DB) driver.Queue { return queuetest.NewThrowaway(t, m) })
+			queuetest.Run(t, func(t *testing.T, _ string) driver.Queue { return queuetest.NewThrowaway(t, m) })
 		})
 	}
 }

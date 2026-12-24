@@ -39,7 +39,7 @@ type DB struct {
 	// Exactly one is set.
 	pool *pgxpool.Pool
 	file *sql.DB
-	app  *sql.DB // the same file, as a program that shares it has it open
+	app  *Conn // the same database, as a program that shares it has it open
 }
 
 // Open returns a database with botcore's tables and nothing in them.
@@ -69,12 +69,11 @@ func SQLite(t testing.TB) *DB {
 			t.Error(err)
 		}
 	})
-	// As package submit says to.
-	app, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(10000)")
+	app, err := Dial(t.Context(), "sqlite:"+path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = app.Close() })
+	t.Cleanup(app.Close)
 	return &DB{Store: s, URL: "sqlite:" + path, file: s.DB(), app: app}
 }
 
@@ -115,7 +114,7 @@ func Postgres(t testing.TB) *DB {
 			t.Error(err)
 		}
 	})
-	return &DB{Store: postgres.New(pool), URL: url, pool: pool}
+	return &DB{Store: postgres.New(pool), URL: url, pool: pool, app: &Conn{pool: pool}}
 }
 
 // Pool is the pool under a Postgres database, for the tests of that store.
@@ -171,13 +170,46 @@ func (d *DB) Row(t testing.TB, dst []any, query string, args ...any) {
 	}
 }
 
-// InTx runs fn in a transaction of a program that shares the database, on a
-// connection that is not the store's. It commits if fn returns nil.
-func (d *DB) InTx(ctx context.Context, fn func(driver.Tx) error) error {
-	if d.pool != nil {
-		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error { return fn(appTx{tx}) })
+// InTx is Conn.InTx for a program that shares the database.
+func (d *DB) InTx(ctx context.Context, fn func(driver.Tx) error) error { return d.app.InTx(ctx, fn) }
+
+// Conn is a database as a program that shares it with botcore has it open.
+type Conn struct {
+	// Exactly one is set.
+	pool *pgxpool.Pool
+	file *sql.DB
+}
+
+// Dial opens the database that a DB's URL names. The caller closes it.
+func Dial(ctx context.Context, url string) (*Conn, error) {
+	if path, ok := strings.CutPrefix(url, "sqlite:"); ok {
+		// As package submit says to.
+		file, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(10000)")
+		return &Conn{file: file}, err
 	}
-	tx, err := d.app.BeginTx(ctx, nil)
+	pool, err := pgxpool.New(ctx, url)
+	return &Conn{pool: pool}, err
+}
+
+// Close closes it.
+func (c *Conn) Close() {
+	if c.pool != nil {
+		c.pool.Close()
+	} else {
+		_ = c.file.Close()
+	}
+}
+
+// Postgres reports whether it is a Postgres.
+func (c *Conn) Postgres() bool { return c.pool != nil }
+
+// InTx runs fn in a transaction that is not the store's. It commits if fn
+// returns nil.
+func (c *Conn) InTx(ctx context.Context, fn func(driver.Tx) error) error {
+	if c.pool != nil {
+		return pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error { return fn(appTx{tx}) })
+	}
+	tx, err := c.file.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

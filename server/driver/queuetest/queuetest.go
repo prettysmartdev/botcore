@@ -1,7 +1,15 @@
 // Package queuetest is the queue suite: what botcore needs of every
-// driver.Queue, with the sweep behind it that the engine always adds. It runs
-// on a real store. A driver may lose, repeat and delay wakes, and the suite
-// passes all the same.
+// driver.Queue, with the sweep behind it that the engine always adds. A driver
+// may lose, repeat and delay wakes, and the suite passes all the same. The
+// module of a driver runs it from a test:
+//
+//	func TestQueue(t *testing.T) {
+//		queuetest.Run(t, func(t *testing.T, databaseURL string) driver.Queue { ... })
+//	}
+//
+// Each test has a real store with a database of its own: a schema in the
+// Postgres that BOTCORE_TEST_DATABASE_URL names, or a SQLite file if that is
+// not set. Only tests may import this package.
 package queuetest
 
 import (
@@ -24,10 +32,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 )
 
-// Open builds the driver to test, for one instance on the database. Nil means
-// the built-in queue. The driver may make tables of its own, which another
-// instance may have made before.
-type Open func(t *testing.T, db *dbtest.DB) driver.Queue
+// Open builds the driver to test, for one instance on the database that the URL
+// names, in the form that BOTCORE_DATABASE_URL has. The database already has
+// botcore's tables. The driver may make tables of its own there, which another
+// instance may have made before. Open can skip a test on a database that the
+// driver doesn't support. Nil means the built-in queue.
+type Open func(t *testing.T, databaseURL string) driver.Queue
 
 // Run runs the suite.
 func Run(t *testing.T, open Open) {
@@ -84,7 +94,7 @@ func (t *suite) queue(st store.Store) driver.Queue {
 	builtin := queue.New(st, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler),
 		Runtimes: func(context.Context) []store.RuntimeVersion { return []store.RuntimeVersion{{Name: runtimeName}} }})
 	var q driver.Queue = builtin
-	if d := t.open(t.T, t.db); d != nil {
+	if d := t.open(t.T, t.db.URL); d != nil {
 		q = queue.NewSwept(d, builtin)
 	}
 	st.SetQueue(q)
