@@ -66,6 +66,8 @@ Backup and restore:
 |---|---|
 | A dump was restored into another cluster | Yes |
 | A dump was restored into the same cluster | By itself |
+| The database was copied in its cluster with `CREATE DATABASE ... TEMPLATE` | By itself, in the copy |
+| The database got a new name | No |
 | A dump of the rows alone was restored into tables that are there | Yes. `pg_restore` needs `--disable-triggers` for it. |
 | Logical replication moved the database to another cluster | Yes, after the switch |
 | `pg_upgrade` | Yes |

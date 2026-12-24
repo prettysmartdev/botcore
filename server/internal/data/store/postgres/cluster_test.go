@@ -421,6 +421,34 @@ func TestCrashesAndCopiesAreNoticed(t *testing.T) {
 	r.raised("a dump", now)
 }
 
+// A database that is made from another one is a copy that goes its own way.
+func TestCopiesInTheClusterAreNoticed(t *testing.T) {
+	c := newClusters(t)
+	p := c.init("first").start()
+	admin := p.pool("postgres", "postgres")
+	p.exec(admin, `CREATE DATABASE app`)
+	b := p.instance("postgres", "app").install()
+	b.add("1")
+	old := b.tail(model.Position{})
+	// Nobody may be connected to a database that is copied or gets a new name.
+	b.st.Close()
+	b.pool.Close()
+	p.exec(admin, `CREATE DATABASE copy TEMPLATE app`)
+	b = b.at(p)
+	b.add("2")
+	b.notRaised("the original of a copy", old)
+	other := p.instance("postgres", "copy")
+	other.lease = b.lease
+	last := other.raised("a copy", old)
+
+	other.st.Close()
+	other.pool.Close()
+	p.exec(admin, `ALTER DATABASE copy RENAME TO renamed`)
+	renamed := p.instance("postgres", "renamed")
+	renamed.lease = b.lease
+	renamed.notRaised("a new name", last)
+}
+
 // Two roles without any privilege, on a cluster whose transaction ids have gone
 // around once before and do it again in the middle of the test. pg_locks has
 // only their low 32 bits.

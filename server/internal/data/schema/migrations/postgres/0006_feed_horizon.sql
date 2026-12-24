@@ -7,6 +7,8 @@
 --     down, so also from the copy of a running server's disk. Before version 15
 --     the time isn't always there, so it isn't used.
 --   table: a dump that is restored makes the table anew.
+--   database: a copy with CREATE DATABASE ... TEMPLATE is another one, and all of
+--     the above is the same in it. A new name changes nothing.
 -- "timeline ?" means that this role or server doesn't tell. Like
 -- botcore_cluster(), it runs as the role that made it.
 CREATE FUNCTION botcore_history(log regclass) RETURNS text
@@ -28,7 +30,8 @@ BEGIN
     IF current_setting('server_version_num')::int >= 150000 THEN
         since := extract(epoch FROM pg_stat_get_bgwriter_stat_reset_time())::text;
     END IF;
-    RETURN format('timeline %s, statistics %s, table %s', coalesce(timeline, '?'), coalesce(since, '?'), log::oid);
+    RETURN format('timeline %s, statistics %s, table %s, database %s', coalesce(timeline, '?'), coalesce(since, '?'), log::oid,
+        (SELECT oid FROM pg_database WHERE datname = current_database()));
 END $$;
 
 -- The history that the generation belongs to. In another one it is raised.
