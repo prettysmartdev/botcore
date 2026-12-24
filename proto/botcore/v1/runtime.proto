@@ -1,0 +1,267 @@
+syntax = "proto3";
+
+package botcore.v1;
+
+import "botcore/v1/common.proto";
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1";
+
+// RuntimeService is what a runner talks to.
+service RuntimeService {
+  // The runner dials in and says what it can run.
+  rpc Work(WorkRequest) returns (stream WorkResponse);
+  // The rest is unary, so any botcore instance can answer.
+  rpc BeginStep(BeginStepRequest) returns (BeginStepResponse);
+  rpc CommitStep(CommitStepRequest) returns (CommitStepResponse);
+  rpc StreamText(StreamTextRequest) returns (StreamTextResponse);
+  rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
+}
+
+// Capabilities are what a runtime declares. botcore falls back where one is
+// false.
+message Capabilities {
+  // A turn that lost its runner can run again from the top.
+  bool replay = 1;
+  // Input can reach a running turn.
+  bool steer = 2;
+  // A turn can stop at a question or a join and resume later, anywhere.
+  bool park = 3;
+}
+
+message RuntimeInfo {
+  string name = 1;
+  // A crashed or parked turn resumes only on the version that started it.
+  string version = 2;
+  Capabilities capabilities = 3;
+}
+
+message WorkRequest {
+  // Chosen by the runner, new for each process.
+  string runner_id = 1;
+  repeated RuntimeInfo runtimes = 2;
+  // How many threads the runner will hold at once.
+  int32 max_turns = 3;
+}
+
+message WorkResponse {
+  oneof message {
+    Assignment assignment = 1;
+    CancelNotice cancel = 2;
+    // Sent when there is nothing else to say, so both ends notice a dead
+    // connection.
+    Ping ping = 3;
+  }
+}
+
+// Assignment gives a runner a thread, under a lease, and the turn to run.
+message Assignment {
+  Lease lease = 1;
+  ThreadInfo thread = 2;
+  TurnInfo turn = 3;
+  // How long the lease lasts without a heartbeat.
+  google.protobuf.Duration lease_ttl = 4;
+}
+
+message ThreadInfo {
+  string id = 1;
+  // The tiers of the thread's scope. The first is the tenant.
+  repeated string scope = 2;
+  string runtime = 3;
+  // The bot's refs, overlaid with the thread's.
+  map<string, Ref> refs = 4;
+  // Where the log ends now.
+  int64 last_seq = 5;
+  string parent_id = 6;
+  string root_id = 7;
+  map<string, string> labels = 8;
+}
+
+message TurnInfo {
+  string id = 1;
+  repeated Message input = 2;
+  // 1 for the first run. It rises with each claim after a lost runner.
+  int32 attempt = 3;
+}
+
+// CancelNotice says a running turn was cancelled. The same news comes with
+// the next heartbeat.
+message CancelNotice {
+  string thread_id = 1;
+  string turn_id = 2;
+}
+
+message Ping {}
+
+enum Effect {
+  EFFECT_UNSPECIFIED = 0;
+  // Repeated on a rerun.
+  EFFECT_PURE = 1;
+  // Repeated on a rerun, with the same key.
+  EFFECT_IDEMPOTENT = 2;
+  // Never repeated. A rerun gets "outcome unknown".
+  EFFECT_ONCE = 3;
+}
+
+// BeginStepRequest records the intent to run a step, or asks for the stored
+// result of one. Ask, Spawn and Join are steps too.
+message BeginStepRequest {
+  Lease lease = 1;
+  string turn_id = 2;
+  // Stable within the turn.
+  string key = 3;
+  oneof step {
+    // A step whose work the runner does, between BeginStep and CommitStep.
+    Effect effect = 4;
+    AskSpec ask = 5;
+    SpawnSpec spawn = 6;
+    JoinSpec join = 7;
+  }
+}
+
+message AskSpec {
+  // JSON. Stored as the "question" event.
+  bytes question = 1;
+}
+
+message SpawnSpec {
+  string runtime = 1;
+  repeated Message input = 2;
+  // The only refs the child gets, besides its bot's.
+  map<string, string> refs = 3;
+}
+
+message JoinSpec {
+  repeated string thread_ids = 1;
+}
+
+message BeginStepResponse {
+  oneof outcome {
+    // Do the work, then call CommitStep.
+    StepRun run = 1;
+    // The step is finished. This is its stored result.
+    StepResult done = 2;
+    // A once step began earlier and never reported back.
+    StepUnknown unknown = 3;
+    // The turn is parked and the lease released. Drop the instance.
+    StepParked parked = 4;
+    // The runtime can't park. Keep the lease and ask again.
+    StepWait wait = 5;
+  }
+}
+
+message StepRun {
+  // 1 the first time.
+  int32 attempt = 1;
+}
+
+message StepResult {
+  oneof result {
+    // JSON.
+    bytes value = 1;
+    // The step failed, and fails the same way on every rerun.
+    StepError error = 2;
+  }
+}
+
+message StepError {
+  string message = 1;
+}
+
+message StepUnknown {}
+
+message StepParked {}
+
+message StepWait {
+  google.protobuf.Duration retry_after = 1;
+}
+
+// CommitStepRequest stores a step's result, events, refs and outbox jobs in
+// one transaction. A repeat for a finished step changes nothing.
+message CommitStepRequest {
+  Lease lease = 1;
+  string turn_id = 2;
+  string key = 3;
+  StepResult result = 4;
+  repeated NewEvent events = 5;
+  map<string, string> refs = 6;
+  repeated OutboxJob outbox = 7;
+}
+
+message NewEvent {
+  string type = 1;
+  string id = 2;
+  // JSON.
+  bytes data = 3;
+}
+
+// OutboxJob is something to send after the commit.
+message OutboxJob {
+  string queue = 1;
+  string kind = 2;
+  // JSON.
+  bytes data = 3;
+}
+
+message CommitStepResponse {
+  int64 last_seq = 1;
+}
+
+// StreamTextRequest stores the text a step has produced since offset.
+message StreamTextRequest {
+  Lease lease = 1;
+  string turn_id = 2;
+  string step_key = 3;
+  // Where this piece starts in the step's text, in bytes.
+  int64 offset = 4;
+  string text = 5;
+}
+
+message StreamTextResponse {
+  int64 last_seq = 1;
+}
+
+message EndTurnRequest {
+  Lease lease = 1;
+  string turn_id = 2;
+  // DONE, FAILED or CANCELLED.
+  TurnStatus status = 3;
+  // JSON. What a parent's Join receives.
+  bytes result = 4;
+  string error = 5;
+}
+
+message EndTurnResponse {
+  // The thread's next turn, under the same lease. Without one, the lease
+  // is released.
+  Assignment next = 1;
+}
+
+message HeartbeatRequest {
+  string runner_id = 1;
+  repeated Lease leases = 2;
+}
+
+message HeartbeatResponse {
+  repeated LeaseState leases = 1;
+}
+
+message LeaseState {
+  string thread_id = 1;
+  // The lease is gone. Stop the work and drop the instance.
+  bool lost = 2;
+  // Set when the running turn was cancelled.
+  string cancelled_turn_id = 3;
+}
+
+// SaveRefsRequest stores refs outside a step, under the lease.
+message SaveRefsRequest {
+  Lease lease = 1;
+  map<string, string> refs = 2;
+}
+
+message SaveRefsResponse {
+  int64 last_seq = 1;
+}

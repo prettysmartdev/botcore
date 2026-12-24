@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package botcore.v1;
+
+import "botcore/v1/common.proto";
+
+option go_package = "github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1";
+
+// ClientService is what apps and services talk to. None of its calls
+// appends to a thread's events. Only the lease holder does that.
+service ClientService {
+  rpc CreateThread(CreateThreadRequest) returns (CreateThreadResponse);
+  rpc Submit(SubmitRequest) returns (SubmitResponse);
+  rpc Answer(AnswerRequest) returns (AnswerResponse);
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
+}
+
+message CreateThreadRequest {
+  // The tiers of the scope. The first is the tenant.
+  repeated string scope = 1;
+  map<string, string> labels = 2;
+  oneof agent {
+    string runtime = 3;
+    string bot = 4;
+  }
+}
+
+message CreateThreadResponse {
+  string thread_id = 1;
+}
+
+message SubmitRequest {
+  string thread_id = 1;
+  repeated Message input = 2;
+  // A repeat with the same key is a no-op that returns the first turn.
+  string key = 3;
+}
+
+message SubmitResponse {
+  string turn_id = 1;
+  // False when the key had been used and nothing was added.
+  bool created = 2;
+}
+
+message AnswerRequest {
+  string thread_id = 1;
+  string turn_id = 2;
+  // The key in the "question" event.
+  string key = 3;
+  // JSON.
+  bytes answer = 4;
+}
+
+message AnswerResponse {
+  // False when the question already had an answer. The first one stands.
+  bool accepted = 1;
+}
+
+message CancelRequest {
+  oneof target {
+    string turn_id = 1;
+    // Every unfinished turn of the thread.
+    string thread_id = 2;
+    // Every unfinished turn of the thread and of all threads below it.
+    string tree_id = 3;
+  }
+}
+
+message CancelResponse {}
+
+message DeleteRequest {
+  string thread_id = 1;
+  // Also delete every thread below it. Without this, a thread that has
+  // children is refused.
+  bool tree = 2;
+}
+
+message DeleteResponse {}
+
+message ListEventsRequest {
+  string thread_id = 1;
+  // Events after this number. 0 reads from the start.
+  int64 after_seq = 2;
+  // At most this many. 0 means the server's default.
+  int32 limit = 3;
+}
+
+message ListEventsResponse {
+  repeated Event events = 1;
+  // Where the log ends now.
+  int64 last_seq = 2;
+}
