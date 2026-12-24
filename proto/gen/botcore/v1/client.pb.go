@@ -814,7 +814,8 @@ type Bot struct {
 	Name    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Version int32                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
 	Runtime string                 `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
-	// Opaque, at most 4 KB per value. A thread's own refs win over these.
+	// Opaque, at most 4 KB per value. A thread's own refs win over these. Only an
+	// administrator is told them.
 	Refs          map[string]string `protobuf:"bytes,4,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -879,7 +880,8 @@ func (x *Bot) GetRefs() map[string]string {
 }
 
 // PutBotRequest stores a new version of a bot. If the newest version has the
-// same runtime and refs, nothing is stored and that version is returned.
+// same runtime and refs, nothing is stored and that version is returned. Only an
+// administrator can.
 type PutBotRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`

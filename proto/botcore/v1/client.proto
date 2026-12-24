@@ -8,6 +8,12 @@ option go_package = "github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botc
 
 // ClientService is what apps and services talk to. None of its calls
 // appends to a thread's events. Only the lease holder does that.
+//
+// A call can carry a grant in the header Botcore-Grant, such as
+// "read,write;acme/eng": verbs, a semicolon, and the tiers of a scope, each of
+// them percent-encoded. It narrows what the token allows. One that asks for more
+// is refused with ERROR_CODE_DENIED, and so is a call without its verb. A thread
+// outside of the grant is ERROR_CODE_NOT_FOUND.
 service ClientService {
   rpc CreateThread(CreateThreadRequest) returns (CreateThreadResponse);
   rpc Submit(SubmitRequest) returns (SubmitResponse);
@@ -117,12 +123,14 @@ message Bot {
   string name = 1;
   int32 version = 2;
   string runtime = 3;
-  // Opaque, at most 4 KB per value. A thread's own refs win over these.
+  // Opaque, at most 4 KB per value. A thread's own refs win over these. Only an
+  // administrator is told them.
   map<string, string> refs = 4;
 }
 
 // PutBotRequest stores a new version of a bot. If the newest version has the
-// same runtime and refs, nothing is stored and that version is returned.
+// same runtime and refs, nothing is stored and that version is returned. Only an
+// administrator can.
 message PutBotRequest {
   string name = 1;
   string runtime = 2;
