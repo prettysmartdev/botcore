@@ -10,7 +10,6 @@ import type { Runtime, Turn } from "../runtime/index.js";
 import type { TestThread } from "../runtimetest/index.js";
 import { echo, noProblems, ofType, own, run, serve, start } from "./helpers.test.js";
 import type { Tool, ToolCall } from "./index.js";
-import { quote } from "./loop.js";
 import { noResult } from "./items.js";
 
 /** Waits until the signal ends, and throws its reason. */
@@ -80,18 +79,6 @@ test("a call that can't be run, or whose tool fails, is reported to the model", 
 });
 
 // The right side is what Go's %q gives.
-test("names are quoted as in Go", () => {
-  for (const [s, want] of [
-    ["pay", `"pay"`],
-    [`a"b\\c`, String.raw`"a\"b\\c"`],
-    ["\0\x07\b\t\n\v\f\r\x1b\x7f", String.raw`"\x00\a\b\t\n\v\f\r\x1b\x7f"`],
-    ["é😀 <&>", `"é😀 <&>"`],
-    ["\u00a0\u200b\ue000\u{e0001}", String.raw`"\u00a0\u200b\ue000\U000e0001"`],
-  ] as const) {
-    assert.equal(quote(s), want);
-  }
-});
-
 test("approval", async (t) => {
   const refused = "The call was not approved, so the tool did not run.";
   const unreadable = `${refused} Reason: the answer could not be read as an approval.`;

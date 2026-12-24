@@ -32,6 +32,11 @@ const escapes: Record<string, string> = {
  *   them without a word.
  */
 export function encodeJSON(value: unknown): string {
+  return encodePlainJSON(value).replace(/[<>&\u2028\u2029]/g, (c) => escapes[c]!);
+}
+
+/** encodeJSON for a reader of text, such as a model: it escapes only what JSON itself asks for. */
+export function encodePlainJSON(value: unknown): string {
   let text: string | undefined;
   try {
     text = JSON.stringify(value === undefined ? null : value, function (this: unknown, key: string, now: unknown) {
@@ -45,9 +50,7 @@ export function encodeJSON(value: unknown): string {
   if (text === undefined) throw unsupported(typeof value);
   // JSON.stringify writes \ud800 to \udfff only for half of a surrogate pair,
   // which no database takes.
-  return text
-    .replace(/\\(?:u[dD][89a-fA-F][0-9a-fA-F]{2}|.)/g, (m) => (m.length > 2 ? "\ufffd" : m))
-    .replace(/[<>&\u2028\u2029]/g, (c) => escapes[c]!);
+  return text.replace(/\\(?:u[dD][89a-fA-F][0-9a-fA-F]{2}|.)/g, (m) => (m.length > 2 ? "\ufffd" : m));
 }
 
 function replace(original: unknown, value: unknown): unknown {

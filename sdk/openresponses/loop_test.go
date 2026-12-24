@@ -93,7 +93,7 @@ func TestOutputIsPlainJSON(t *testing.T) {
 		"<a> & b": "<a> & b", 1.5: "1.5", nil: "null",
 		struct {
 			Page string `json:"page"`
-		}{"<a> & é"}: `{"page":"<a> & é"}`,
+		}{"<a> & é \u2028 \\u2029"}: "{\"page\":\"<a> & é \u2028 \\\\u2029\"}",
 	} {
 		if got, err := encodeOutput(v); err != nil || got.Output != want {
 			t.Errorf("%v is written as %q (%v), want %q", v, got.Output, err, want)

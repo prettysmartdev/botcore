@@ -1,4 +1,4 @@
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, errorText, hasCode, toError } from "../core/index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, encodePlainJSON, errorText, hasCode, quote, toError } from "../core/index.js";
 import type { Effect, Runtime, Session, Step, Turn } from "../runtime/index.js";
 import { clean, request } from "./client.js";
 import type { Response } from "./client.js";
@@ -215,7 +215,7 @@ async function runTool(tool: Tool, call: ToolCall, signal: AbortSignal): Promise
 function encodeOutput(value: unknown): ToolResult {
   if (typeof value === "string") return { output: clean(value) };
   try {
-    return { output: encodeJSON(value) };
+    return { output: encodePlainJSON(value) };
   } catch (err) {
     return { output: clean(`The tool ran, but its result can't be shown: ${errorText(toError(err))}`), error: true };
   }
@@ -238,18 +238,4 @@ function isJSON(text: string): boolean {
   } catch {
     return false;
   }
-}
-
-const shortEscapes: Record<string, string> = {
-  '"': '\\"', "\\": "\\\\", "\x07": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v",
-};
-
-/** Quotes a name as Go's %q does, because what the model is told has to be the same in every SDK. */
-export function quote(s: string): string {
-  const inner = s.toWellFormed().replace(/["\\]|[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu, (c) => {
-    const code = c.codePointAt(0)!;
-    const hex = (digits: number) => code.toString(16).padStart(digits, "0");
-    return shortEscapes[c] ?? (code < 0x80 ? `\\x${hex(2)}` : code < 0x10000 ? `\\u${hex(4)}` : `\\U${hex(8)}`);
-  });
-  return `"${inner}"`;
 }

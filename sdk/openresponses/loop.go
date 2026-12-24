@@ -272,13 +272,17 @@ func encodeOutput(v any) (toolResult, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	// The model reads this text, and the SDK of another language writes the same:
-	// <, > and & stay as they are.
+	// only what JSON itself asks for is escaped.
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
 		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + err.Error()), Error: true}, nil
 	}
-	return toolResult{Output: strings.TrimSuffix(b.String(), "\n")}, nil
+	return toolResult{Output: lineSeparators.Replace(strings.TrimSuffix(b.String(), "\n"))}, nil
 }
+
+// lineSeparators takes back the two escapes that an Encoder can't be told to
+// leave out. A backslash that is escaped itself is passed over.
+var lineSeparators = strings.NewReplacer(`\\`, `\\`, `\u2028`, "\u2028", `\u2029`, "\u2029")
 
 // clean replaces NUL characters, which botcore's database can't store. A tool
 // that has done its work must not lose its result to one.

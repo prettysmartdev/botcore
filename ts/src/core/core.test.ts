@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, hasCode } from "./index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON, hasCode, quote } from "./index.js";
 
 test("an error matches by its code, also through its causes", () => {
   const err = new Error("begin step", { cause: new BotcoreError("busy", "queue full", "retry later") });
@@ -31,6 +31,22 @@ test("values are encoded as the Go SDK does", () => {
     [{ bytes: new Uint8Array([1, 2, 255]), buffer: Buffer.from("hi") }, `{"bytes":"AQL/","buffer":"aGk="}`],
   ] as const) {
     assert.equal(encodeJSON(value), want);
+  }
+});
+
+test("plain JSON escapes only what JSON asks for", () => {
+  assert.equal(encodePlainJSON(["<&>\u2028", "\\u2028\u0001", "\ud800"]), String.raw`["<&>` + "\u2028" + String.raw`","\\u2028\u0001","` + "\ufffd" + `"]`);
+});
+
+test("names are quoted as in Go", () => {
+  for (const [s, want] of [
+    ["pay", `"pay"`],
+    [`a"b\\c`, String.raw`"a\"b\\c"`],
+    ["\0\x07\b\t\n\v\f\r\x1b\x7f", String.raw`"\x00\a\b\t\n\v\f\r\x1b\x7f"`],
+    ["é😀 <&>", `"é😀 <&>"`],
+    ["\u00a0\u200b\ue000\u{e0001}", String.raw`"\u00a0\u200b\ue000\U000e0001"`],
+  ] as const) {
+    assert.equal(quote(s), want);
   }
 });
 

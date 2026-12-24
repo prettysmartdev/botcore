@@ -1,6 +1,7 @@
 export { BotcoreError, errorText, findCause, hasCode, toError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
-export { decodeExactJSON, decodeJSON, encodeJSON } from "./json.js";
+export { decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON } from "./json.js";
+export { quote } from "./quote.js";
 export { defaultLogger, Log } from "./log.js";
 export type { Logger } from "./log.js";
 

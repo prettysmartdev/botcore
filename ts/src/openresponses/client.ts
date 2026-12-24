@@ -1,4 +1,4 @@
-import { decodeExactJSON, encodeJSON, errorText, toError } from "../core/index.js";
+import { decodeExactJSON, encodeJSON, encodePlainJSON, errorText, toError } from "../core/index.js";
 import type { Endpoint } from "./config.js";
 import { failure, fields, listField, stringField } from "./items.js";
 import type { Raw } from "./items.js";
@@ -178,7 +178,7 @@ function readError(value: unknown): ErrorFields {
     // What can't be read stays empty.
   }
   if (typeof of.error === "object" && of.error !== null && !Array.isArray(of.error)) return readError(of.error);
-  const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : encodeJSON(v));
+  const str = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : encodePlainJSON(v));
   return {
     type: str(of.type),
     code: str(of.code),
