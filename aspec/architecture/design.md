@@ -4,6 +4,8 @@ Pattern: stateless service in front of one database, with agent execution in ext
 
 ## Design Principles
 
+Where two of these pull apart, the priorities in `foundation.md` decide, in their strict order.
+
 ### Principle 1: The database is the source of truth
 Description:
 - Threads, turns, steps, signals, events, refs and bots live in the database. The bus, warm instances and connected readers can all be thrown away and rebuilt.
