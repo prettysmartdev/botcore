@@ -92,11 +92,12 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	}
 }
 
-// A store that writes without a break leaves the lock free for a share of the
-// time, which is when another process can get it.
+// A store that writes without a break while others use the file leaves the lock
+// free for a share of the time, which is when another process can get it.
 func TestRest(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	s.shared = time.Now().Add(time.Hour)
 	var held time.Duration
 	began := time.Now()
 	for range 60 {
@@ -122,6 +123,63 @@ func TestRest(t *testing.T) {
 	defer cancel()
 	if err := s.inTx(short, func(*txn) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a caller that gives up during a break: %v; want context.DeadlineExceeded", err)
+	}
+}
+
+// A store that has the file to itself takes a break only once in a while, and
+// does as TestRest says as soon as somebody else writes or has the lock.
+func TestRestAlone(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "botcore.db")
+	s := openTest(t, path, 10*time.Second)
+	write := func() {
+		t.Helper()
+		if _, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// at says for how long the store had the lock, and whether it takes a break
+	// before the next write.
+	at := func(held time.Duration) (rested bool) {
+		t.Helper()
+		s.held, s.freed = held, time.Now()
+		write()
+		return s.held < held
+	}
+	alone := func() { s.shared = time.Time{} }
+	write()
+	alone()
+	at(restAfter) // it asks SQLite for the first time
+	alone()
+	if at(aloneAfter / 2) {
+		t.Error("it rested, and nobody else uses the file")
+	}
+	alone()
+	start := time.Now()
+	if !at(aloneAfter) || time.Since(start) < aloneBreak {
+		t.Errorf("a break of %s after %s; want one of %s, in case somebody waits", time.Since(start), aloneAfter, aloneBreak)
+	}
+
+	other := openTest(t, path, 10*time.Second)
+	if _, err := other.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	alone()
+	if !at(aloneAfter / 2) {
+		t.Error("no rest after somebody else's commit")
+	}
+
+	alone()
+	s.held = 0
+	tx, err := other.write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(200*time.Millisecond, func() { _ = tx.Rollback() })
+	defer timer.Stop()
+	write() // it waits for the other one, who changes nothing
+	if !at(aloneAfter / 2) {
+		t.Error("no rest after somebody else had the lock")
 	}
 }
 

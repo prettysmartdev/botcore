@@ -31,6 +31,7 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -43,9 +44,17 @@ const (
 	// readers is how many reads run at once.
 	readers = 8
 	// A store that has held the write lock for restAfter, without a break,
-	// leaves it free for a restShare of the time that it held it.
+	// leaves it free for a restShare of the time that it held it, if others
+	// write to the file too. It takes that for true for sharedFor after it saw a
+	// sign of them.
 	restAfter = 20 * time.Millisecond
 	restShare = 4
+	sharedFor = 10 * time.Second
+	// Without a sign, somebody could still be waiting for a first turn. So it
+	// takes one break after aloneAfter that is longer than SQLite ever sleeps
+	// before it asks for a lock again, which is 100 ms.
+	aloneAfter = 2 * time.Second
+	aloneBreak = 110 * time.Millisecond
 )
 
 // Store implements store.Store on a file. The tables must be there already;
@@ -54,6 +63,7 @@ type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
 	queue driver.Queue
+	busy  time.Duration // how long a transaction waits for one of another process
 	// submitWait is how long a submit or a cancel moves what the thread has in the
 	// inbox.
 	submitWait time.Duration
@@ -64,6 +74,10 @@ type Store struct {
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break
 	freed time.Time     // when the last one ended
+	// shared is until when others are taken to write to the file, and version is
+	// what SQLite last said about their commits.
+	shared  time.Time
+	version int64
 }
 
 var _ store.Store = (*Store)(nil)
@@ -104,7 +118,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read, submitWait: 10 * time.Second}
+	s := &Store{write: write, read: read, busy: busy, submitWait: 10 * time.Second}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -283,10 +297,10 @@ func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake,
 		return nil, err
 	}
 	defer func() { _ = c.Close() }() // gives it to the next writer
-	if err := s.rest(ctx); err != nil {
+	if err := s.rest(ctx, c); err != nil {
 		return nil, err
 	}
-	tx, err := c.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -303,17 +317,56 @@ func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake,
 	return t.wakes, tx.Commit()
 }
 
+// begin begins a transaction. While nobody else seems to use the file, it asks
+// for the lock without waiting first, because that tells whether somebody has it.
+func (s *Store) begin(ctx context.Context, c *sql.Conn) (*sql.Tx, error) {
+	if time.Now().Before(s.shared) {
+		return c.BeginTx(ctx, nil)
+	}
+	if _, err := c.ExecContext(ctx, `PRAGMA busy_timeout = 0`); err != nil {
+		return nil, err
+	}
+	tx, err := c.BeginTx(ctx, nil)
+	if _, err := c.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA busy_timeout = %d`, s.busy.Milliseconds())); err != nil {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		return nil, err
+	}
+	if code(err) != sqlite3.SQLITE_BUSY {
+		return tx, err
+	}
+	s.shared = time.Now().Add(sharedFor)
+	return c.BeginTx(ctx, nil)
+}
+
 // rest leaves the write lock free for a while if this store had it for long
 // without a break. Without that, writers that queue here take the lock again
 // within microseconds, and another process, or a program that shares the file,
-// can wait for all of its timeout although no transaction is long. The caller
-// has the connection that writes.
-func (s *Store) rest(ctx context.Context) error {
-	wait := s.held/restShare - time.Since(s.freed)
-	if wait > 0 {
-		if s.held < restAfter {
-			return nil // too short to be worth a timer
+// can wait for all of its timeout although no transaction is long. While nobody
+// else seems to use the file, there is little of that. The caller has the
+// connection that writes, which is c.
+func (s *Store) rest(ctx context.Context, c *sql.Conn) error {
+	since := time.Since(s.freed)
+	if since >= max(s.held/restShare, aloneBreak) {
+		s.held = 0
+		return nil
+	}
+	if s.held < restAfter {
+		return nil // too short to be worth a timer
+	}
+	others, err := s.others(ctx, c)
+	if err != nil {
+		return err
+	}
+	wait := s.held/restShare - since
+	if !others {
+		if s.held < aloneAfter {
+			return nil
 		}
+		wait = aloneBreak - since
+	}
+	if wait > 0 {
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -322,6 +375,25 @@ func (s *Store) rest(ctx context.Context) error {
 	}
 	s.held = 0
 	return nil
+}
+
+// others reports whether somebody else has written to the file, or had it
+// locked, not long ago.
+func (s *Store) others(ctx context.Context, c *sql.Conn) (bool, error) {
+	if time.Now().Before(s.shared) {
+		return true, nil
+	}
+	// It changes when another connection commits a change, and not with those of
+	// this one.
+	var version int64
+	if err := c.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
+		return false, err
+	}
+	if s.version != 0 && version != s.version {
+		s.shared = time.Now().Add(sharedFor)
+	}
+	s.version = version
+	return time.Now().Before(s.shared), nil
 }
 
 // run calls fn and checks that nothing failed in it.

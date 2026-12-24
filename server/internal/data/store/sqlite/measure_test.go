@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -43,4 +45,39 @@ func TestMeasureReady(t *testing.T) {
 		}
 		t.Logf("%d tenants: one look takes %v on average", tenants, time.Since(start)/looks)
 	}
+}
+
+// BenchmarkWrite is how many turns a store takes from 8 callers, while nobody
+// else uses the file:
+//
+//	go test ./internal/data/store/sqlite -run '^$' -bench Write -benchtime 5s
+func BenchmarkWrite(b *testing.B) {
+	ctx := b.Context()
+	s, err := open(ctx, filepath.Join(b.TempDir(), "botcore.db"), true, time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
+		b.Fatal(err)
+	}
+	threads := make(chan string, 8)
+	for range cap(threads) {
+		th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+		if err != nil {
+			b.Fatal(err)
+		}
+		threads <- th.ID
+	}
+	b.SetParallelism(2) // times 4 processors
+	b.RunParallel(func(pb *testing.PB) {
+		thread := <-threads
+		for pb.Next() {
+			if _, err := s.Submit(ctx, thread, store.Submission{}); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "writes/s")
 }

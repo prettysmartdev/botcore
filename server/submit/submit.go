@@ -123,11 +123,14 @@
 // needs them, also one that only touches the program's own tables.
 //
 // SQLite's lock has no queue. A transaction that waits looks again every 100 ms
-// at the latest, and gets the lock if it is free just then. botcore leaves it
-// free for about a fifth of the time even when it writes without a break. A
-// program that writes a lot in many short transactions has to leave such gaps
-// too, or put the writes in fewer transactions. Otherwise botcore and other
-// programs can wait until their time is up, although no transaction is long.
+// at the latest, and gets the lock if it is free just then. While others write to
+// the file, botcore leaves it free for about a fifth of the time even when it
+// writes without a break. While it seems to have the file to itself, that is a
+// tenth of a second every two seconds, so the first transaction after a while
+// can wait that long. A program that writes a lot in many short transactions has
+// to leave such gaps too, or put the writes in fewer transactions. Otherwise
+// botcore and other programs can wait until their time is up, although no
+// transaction is long.
 //
 // While the program's transaction is open, everything botcore writes waits for
 // it, for up to 10 seconds, and then fails as if the database were away. So a
