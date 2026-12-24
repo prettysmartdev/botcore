@@ -41,9 +41,9 @@
 //
 // The transaction is a pgx.Tx. Another library has to give access to one, and
 // a *sql.Tx on Postgres will not do. Any isolation level works. Above read
-// committed, a submit that meets another write to the thread fails with
-// CodeUnavailable, and the limit on a tenant's turns is only roughly kept,
-// because the transaction doesn't see what others committed since it began.
+// committed, a submit fails with CodeUnavailable if another write to the thread,
+// or another submit for the tenant, was committed since the transaction began.
+// Run the transaction again then. Read committed has none of that.
 //
 // botcore's tables are found with the transaction's search_path. If they are
 // in a schema that isn't on it, or if a schema before theirs has tables of the

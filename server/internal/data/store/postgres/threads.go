@@ -95,19 +95,22 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 }
 
 // lockTenant makes submits for the tenant wait for each other until their
-// transactions end, so that each counts the turns of those before it. The key
-// has the table in it, because several installations can share a database, and
-// not the schema's name, which a program's own search_path may not start with.
+// transactions end, so that each counts the turns of those before it. It changes
+// a row, which an advisory lock wouldn't: under an isolation level above read
+// committed, a transaction doesn't see what was submitted since it began, and
+// then the database refuses the change.
 func lockTenant(ctx context.Context, t *txn, tenant string) error {
-	_, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock(
-		hashtextextended('botcore tenant ' || 'threads'::regclass::oid::text || ' ' || $1::text, 0))`, tenant)
+	_, err := t.Exec(ctx, `INSERT INTO tenant_submits (tenant) VALUES ($1)
+		ON CONFLICT (tenant) DO UPDATE SET n = tenant_submits.n + 1`, tenant)
 	return err
 }
 
 // checkTenant refuses one more turn for a tenant that has as many open ones as
-// it may. The caller has the tenant locked. Those who end turns, and botcore
-// where it stores turns itself, don't lock it. So the count can be too high by
-// what is about to end, and never too low by a submit.
+// it may. The caller has the tenant locked, so it sees the turns of every submit
+// that was let in, whatever its isolation level. Those who end turns, and
+// botcore where it stores turns itself, don't lock it. So the count can be too
+// high by turns that have just ended, and too low by turns that botcore has just
+// stored, such as those of children.
 func checkTenant(ctx context.Context, t *txn, tenant string, most int) error {
 	if most <= 0 {
 		return nil

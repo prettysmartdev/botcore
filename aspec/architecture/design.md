@@ -74,6 +74,7 @@ Description and Scope:
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
+| `tenant_submits` | Postgres only: a row per tenant that its submits lock |
 | `feed` | One row: the store generation, the cluster it was raised in and the number of deletes |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
@@ -140,7 +141,7 @@ Description and Scope:
 - **Questions:** `Ask` stores the question as an event and parks the turn, so nothing is held while a person thinks. The answer needs the `decide` verb. A runtime that can't park holds its runner instead, and the question fails after a limit.
 - **Steer:** steer input is a signal for the running turn. A journaled step takes it, so a rerun reads the same input at the same place. What no step took before the turn ended becomes the next turns.
 - **Limits:** each thread has a maximum queue length, and each tenant a maximum number of running and waiting turns. Past those, a submit fails with a "busy" error.
-  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. On Postgres, submits for one tenant take a lock first and hold it until they commit, so each counts what the ones before it stored and no two take the last place. Ending a turn takes no such lock.
+  - The tenant's limit is on turns that have not ended: queued, running and parked. A submit counts them in its own transaction, from an index, and stops counting at the limit. On Postgres, submits for one tenant change a row of the tenant's first and so wait for each other's commits. Each counts what the ones before it stored, and no two take the last place. One in an app's transaction with an older snapshot (repeatable read) fails as unavailable. Ending a turn takes no such lock.
   - The turns that botcore stores by itself count, but are never refused: a spawned child, a child's result, and steer input that no step took. A spawn is part of a turn that was let in, and failing it would fail work that is half done. The tree limits bound it.
   - A program that submits in its own transaction holds up other submits for the tenant until it commits. Those wait in line without a connection, and one of each tenant asks the database now and then. After 10 seconds they fail as unavailable.
 

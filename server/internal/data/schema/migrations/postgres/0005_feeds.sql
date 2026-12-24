@@ -32,6 +32,14 @@ CREATE TABLE feed (
 );
 INSERT INTO feed (generation, cluster) VALUES (extract(epoch FROM clock_timestamp())::bigint, botcore_cluster());
 
+-- One row for each tenant that submits. Every submit that counts the tenant's
+-- turns changes it first, so they come one after the other, and one whose
+-- snapshot is older than the last of them fails instead of counting wrong.
+CREATE TABLE tenant_submits (
+    tenant text PRIMARY KEY,
+    n      bigint NOT NULL DEFAULT 1
+);
+
 -- The position of an event is the id of the transaction that stored it, or the
 -- position of the event before it in the thread's log if that is higher: a
 -- transaction can get its id first and the thread's lock second. So positions

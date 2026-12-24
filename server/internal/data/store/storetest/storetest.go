@@ -88,6 +88,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"PathRange", testPathRange},
 		{"TenantLimit", testTenantLimit},
 		{"TenantLimitUnderLoad", testTenantLimitRace},
+		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},

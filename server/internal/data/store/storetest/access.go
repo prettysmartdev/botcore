@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -272,6 +273,39 @@ func testTenantLimit(t *suite) {
 	t.ok(err)
 	t.ok(t.s.Delete(t.ctx, b, false))
 	t.send(a, in)
+}
+
+// A transaction that doesn't see the turns of later submits doesn't get past the
+// limit because of that.
+func testTenantLimitSnapshot(t *suite) {
+	if !t.concurrent() {
+		t.Skip("nothing is stored while a transaction is open")
+	}
+	in := store.Submission{MaxTenant: 1}
+	try := func(tenant string, meanwhile func()) error {
+		thread := t.thread(tenant)
+		return t.db.InSnapshot(t.ctx, func(tx driver.Tx) error {
+			var n int
+			t.ok(dbtest.RowTx(t.ctx, tx, []any{&n}, `SELECT count(*) FROM turns`)) // takes the snapshot
+			meanwhile()
+			_, err := t.s.SubmitIn(t.ctx, tx, thread, in)
+			return err
+		})
+	}
+	open := func(tenant string) (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM turns WHERE tenant = $1 AND status = 'queued'`, tenant)
+		return n
+	}
+	// The tenant's first submit, and one after another.
+	for range 2 {
+		var other string
+		t.is(try("acme", func() { other = t.thread("acme"); t.send(other, in) }), model.ErrUnavailable)
+		t.equal(open("acme"), 1)
+		t.is(try("acme", func() {}), model.ErrBusy)
+		t.ok(t.s.Delete(t.ctx, other, false))
+	}
+	t.ok(try("acme", func() { t.send(t.thread("other"), in) }))
+	t.equal(open("acme"), 1)
 }
 
 // However many submits there are at once, no more than the limit get in, while

@@ -116,9 +116,9 @@ type Store interface {
 	//
 	// The thread stays locked until the caller's transaction ends, and with
 	// MaxTenant set, other submits for the tenant that have it set wait too. If
-	// the transaction has an isolation level above read committed, it counts the
-	// tenant's turns as of its snapshot. The queue
-	// is woken only if it shares transactions: nobody here learns of the
+	// one of those was committed after the snapshot of a transaction with an
+	// isolation level above read committed, it is model.ErrUnavailable, because
+	// that transaction can't count its turn. The queue is woken only if it shares transactions: nobody here learns of the
 	// commit, so without that the sweep finds the turn.
 	SubmitIn(ctx context.Context, tx driver.Tx, thread string, s Submission) (Submitted, error)
 

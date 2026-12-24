@@ -175,6 +175,15 @@ func (d *DB) Row(t testing.TB, dst []any, query string, args ...any) {
 // InTx is Conn.InTx for a program that shares the database.
 func (d *DB) InTx(ctx context.Context, fn func(driver.Tx) error) error { return d.app.InTx(ctx, fn) }
 
+// InSnapshot is InTx with the isolation level repeatable read. SQLite has only
+// that.
+func (d *DB) InSnapshot(ctx context.Context, fn func(driver.Tx) error) error {
+	if d.pool == nil {
+		return d.InTx(ctx, fn)
+	}
+	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error { return fn(appTx{tx}) })
+}
+
 // Conn is a database as a program that shares it with botcore has it open.
 type Conn struct {
 	// Exactly one is set.
