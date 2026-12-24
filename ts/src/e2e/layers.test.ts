@@ -18,6 +18,9 @@ test("the check of the layers", () => {
     ["runtime/a.ts", `const c = await import("@connectrpc/connect");`, /runtime may not use this package/],
     ["acp/a.ts", `import { TurnRun } from "../runtime/turn.js";`, /only the public API of runtime/],
     ["acp/a.ts", `import { openResponses } from "../openresponses/index.js";`, /acp may not import openresponses/],
+    ["bff/a.ts", `import { Conn } from "../wire/index.js";`, /bff may not import wire/],
+    ["browser/a.ts", `import type { Client } from "../client/index.js";`, /browser may not import client/],
+    ["browser/a.ts", `import { Buffer } from "node:buffer";`, /a browser doesn't have it/],
     ["acp/index.ts", `import { run } from "../runtime/index.js";\n${guard}`, /the first import has to be/],
     ["other/a.ts", ``, /no rule/],
   ] as const) {

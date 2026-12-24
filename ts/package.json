@@ -2,7 +2,7 @@
   "name": "@botcore/sdk",
   "version": "0.0.0",
   "private": true,
-  "description": "The botcore SDK for TypeScript: write runners that botcore sends turns to.",
+  "description": "The botcore SDK for TypeScript: write runners that botcore sends turns to, submit input, and follow the output from a backend or a browser.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -40,6 +40,20 @@
       "types": "./dist/acp/index.d.ts",
       "browser": "./dist/browser/acp.js",
       "default": "./dist/acp/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "browser": "./dist/browser/client.js",
+      "default": "./dist/client/index.js"
+    },
+    "./bff": {
+      "types": "./dist/bff/index.d.ts",
+      "browser": "./dist/browser/bff.js",
+      "default": "./dist/bff/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
     }
   },
   "scripts": {
