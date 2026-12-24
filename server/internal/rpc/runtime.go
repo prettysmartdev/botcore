@@ -331,7 +331,7 @@ func (s *runtimeServer) Heartbeat(ctx context.Context, req *connect.Request[botc
 	out := &botcorev1.HeartbeatResponse{}
 	for _, st := range states {
 		out.Leases = append(out.Leases, &botcorev1.LeaseState{ThreadId: st.Thread, Lost: st.Lost, CancelledTurnId: st.CancelledTurn,
-			Waiting: st.Waiting, RunningTurnId: st.RunningTurn})
+			Waiting: st.Waiting, RunningTurnId: st.RunningTurn, NotRenewed: st.NotRenewed})
 	}
 	return connect.NewResponse(out), nil
 }

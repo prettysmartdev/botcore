@@ -26,9 +26,10 @@
 // # Keep the transaction short
 //
 // The thread is locked from Submit to the end of the transaction. Until then
-// botcore can't store anything for it, a runner's heartbeat included, and a
-// transaction that outlasts the runner's lease costs the runner its turn. So
-// submit last, then commit. A program that submits to several threads in one
+// botcore can't store anything for it or extend the lease of the runner that
+// has it. A transaction that lasts for half of a lease (BOTCORE_LEASE_TTL)
+// can cost that runner the turn it is running. On Postgres this is about the
+// one thread, and the runner's others go on. So submit last, then commit. A program that submits to several threads in one
 // transaction should do so in one order everywhere, or two of them can
 // deadlock. The database then ends one with CodeUnavailable.
 //

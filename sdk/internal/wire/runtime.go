@@ -195,6 +195,8 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 type LeaseState struct {
 	Thread core.ThreadID
 	Lost   bool
+	// NotRenewed says that the lease stands but was not extended.
+	NotRenewed bool
 	// Cancelled is the running turn, if it was cancelled.
 	Cancelled core.TurnID
 	// Waiting says that a turn waits for a thread held between turns.
@@ -218,11 +220,12 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 	states := make([]LeaseState, 0, len(res.GetLeases()))
 	for _, s := range res.GetLeases() {
 		states = append(states, LeaseState{
-			Thread:    core.ThreadID(s.GetThreadId()),
-			Lost:      s.GetLost(),
-			Cancelled: core.TurnID(s.GetCancelledTurnId()),
-			Waiting:   s.GetWaiting(),
-			Running:   core.TurnID(s.GetRunningTurnId()),
+			Thread:     core.ThreadID(s.GetThreadId()),
+			Lost:       s.GetLost(),
+			NotRenewed: s.GetNotRenewed(),
+			Cancelled:  core.TurnID(s.GetCancelledTurnId()),
+			Waiting:    s.GetWaiting(),
+			Running:    core.TurnID(s.GetRunningTurnId()),
 		})
 	}
 	return states, nil

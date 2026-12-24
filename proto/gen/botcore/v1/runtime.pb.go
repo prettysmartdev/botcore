@@ -2265,6 +2265,10 @@ type LeaseState struct {
 	// given it in an answer that never arrived: it asks with NextTurn, which
 	// returns the turn again.
 	RunningTurnId string `protobuf:"bytes,5,opt,name=running_turn_id,json=runningTurnId,proto3" json:"running_turn_id,omitempty"`
+	// The lease is not lost, and it was not extended either, because something
+	// else is writing to the thread. It ends when it would have. Send another
+	// heartbeat soon.
+	NotRenewed    bool `protobuf:"varint,6,opt,name=not_renewed,json=notRenewed,proto3" json:"not_renewed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2332,6 +2336,13 @@ func (x *LeaseState) GetRunningTurnId() string {
 		return x.RunningTurnId
 	}
 	return ""
+}
+
+func (x *LeaseState) GetNotRenewed() bool {
+	if x != nil {
+		return x.NotRenewed
+	}
+	return false
 }
 
 // SaveRefsRequest stores refs outside a step, under the lease. A runner
@@ -2822,14 +2833,16 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\trunner_id\x18\x01 \x01(\tR\brunnerId\x12)\n" +
 	"\x06leases\x18\x02 \x03(\v2\x11.botcore.v1.LeaseR\x06leases\"C\n" +
 	"\x11HeartbeatResponse\x12.\n" +
-	"\x06leases\x18\x01 \x03(\v2\x16.botcore.v1.LeaseStateR\x06leases\"\xab\x01\n" +
+	"\x06leases\x18\x01 \x03(\v2\x16.botcore.v1.LeaseStateR\x06leases\"\xcc\x01\n" +
 	"\n" +
 	"LeaseState\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x12\n" +
 	"\x04lost\x18\x02 \x01(\bR\x04lost\x12*\n" +
 	"\x11cancelled_turn_id\x18\x03 \x01(\tR\x0fcancelledTurnId\x12\x18\n" +
 	"\awaiting\x18\x04 \x01(\bR\awaiting\x12&\n" +
-	"\x0frunning_turn_id\x18\x05 \x01(\tR\rrunningTurnId\"\xf4\x01\n" +
+	"\x0frunning_turn_id\x18\x05 \x01(\tR\rrunningTurnId\x12\x1f\n" +
+	"\vnot_renewed\x18\x06 \x01(\bR\n" +
+	"notRenewed\"\xf4\x01\n" +
 	"\x0fSaveRefsRequest\x12'\n" +
 	"\x05lease\x18\x01 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\x129\n" +
 	"\x04refs\x18\x02 \x03(\v2%.botcore.v1.SaveRefsRequest.RefsEntryR\x04refs\x12\x18\n" +

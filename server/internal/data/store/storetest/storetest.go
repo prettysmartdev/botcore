@@ -44,6 +44,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ReadyMatchesVersions", testReadyVersions},
 		{"ReadyForTheEngine", testReadyEngine},
 		{"Renew", testRenew},
+		{"RenewBesideALock", testRenewBesideALock},
 		{"TurnLifecycle", testTurnLifecycle},
 		{"Journal", testJournal},
 		{"EventPages", testEventPages},
@@ -862,6 +863,49 @@ func testRenew(t *suite) {
 	states, err = t.s.Renew(t.ctx, nil, long)
 	t.ok(err)
 	t.equal(len(states), 0)
+}
+
+// An app's transaction has one of a runner's threads locked. The runner's other
+// leases are extended, during it where the database can do that and else after
+// it, and none is reported as lost.
+func testRenewBesideALock(t *suite) {
+	locked, _ := t.running("acme", "w1")
+	free, _ := t.running("acme", "w1")
+	leases := []model.Lease{locked, free}
+	type answer struct {
+		states []store.LeaseState
+		err    error
+	}
+	answers := make(chan answer, 1)
+	var got answer
+	during := false
+	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
+		if _, err := t.s.SubmitIn(t.ctx, tx, locked.Thread, store.Submission{}); err != nil {
+			return err
+		}
+		go func() {
+			states, err := t.s.Renew(t.ctx, leases, long)
+			answers <- answer{states, err}
+		}()
+		wait := 300 * time.Millisecond // SQLite waits for the transaction
+		if t.db.Pool() != nil {
+			wait = 20 * time.Second
+		}
+		select {
+		case got = <-answers:
+			during = true
+		case <-time.After(wait):
+		}
+		return nil
+	}))
+	if !during {
+		got = <-answers
+	}
+	t.ok(got.err)
+	t.equal([]bool{got.states[0].Lost, got.states[1].Lost, got.states[1].NotRenewed}, []bool{false, false, false})
+	t.equal(got.states[0].NotRenewed, during)
+	t.equal(during, t.db.Pool() != nil)
+	t.equal(t.renew(locked).NotRenewed, false) // it goes on once the transaction is over
 }
 
 func testTurnLifecycle(t *suite) {

@@ -271,7 +271,7 @@ func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcor
 	for _, st := range states {
 		res.Leases = append(res.Leases, &botcorev1.LeaseState{
 			ThreadId: string(st.Thread), Lost: st.Lost, CancelledTurnId: string(st.Cancelled), Waiting: st.Waiting,
-			RunningTurnId: string(st.Running),
+			RunningTurnId: string(st.Running), NotRenewed: st.NotRenewed,
 		})
 	}
 	return answer(res, err)

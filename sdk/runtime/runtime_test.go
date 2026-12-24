@@ -624,6 +624,40 @@ func TestSelfStop(t *testing.T) {
 	}
 }
 
+// A heartbeat that could not extend the lease is no loss: the next one comes
+// soon enough. But the runner doesn't count on it either.
+func TestLeaseNotRenewed(t *testing.T) {
+	const ttl = 1200 * time.Millisecond
+	run := func(t *testing.T, renewed func(beat int32) bool, run func(context.Context, runtime.Turn) error) *wiretest.Server {
+		var beats atomic.Int32
+		s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+			return []wire.LeaseState{{Thread: l[0].Thread, NotRenewed: !renewed(beats.Add(1))}}, nil
+		}})
+		start(t, s, &agent{run: run})
+		s.Assign(assignment("turn", ttl))
+		return s
+	}
+	t.Run("once in a while", func(t *testing.T) {
+		s := run(t, func(beat int32) bool { return beat%2 == 0 }, func(ctx context.Context, _ runtime.Turn) error {
+			select {
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case <-time.After(2 * ttl):
+				return nil
+			}
+		})
+		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+		wantDone(t, s)
+	})
+	t.Run("never", func(t *testing.T) {
+		cause := make(chan error, 1)
+		run(t, func(int32) bool { return false }, untilStopped(cause))
+		if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
+			t.Errorf("cause %v", err)
+		}
+	})
+}
+
 func TestNextTurnUsesTheSameInstance(t *testing.T) {
 	hooks := wiretest.Hooks{End: func(e wire.End) (*wire.Assignment, error) {
 		if e.Turn == "t3" {

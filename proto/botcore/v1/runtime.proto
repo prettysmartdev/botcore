@@ -307,6 +307,10 @@ message LeaseState {
   // given it in an answer that never arrived: it asks with NextTurn, which
   // returns the turn again.
   string running_turn_id = 5;
+  // The lease is not lost, and it was not extended either, because something
+  // else is writing to the thread. It ends when it would have. Send another
+  // heartbeat soon.
+  bool not_renewed = 6;
 }
 
 // SaveRefsRequest stores refs outside a step, under the lease. A runner

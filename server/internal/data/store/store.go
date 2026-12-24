@@ -179,7 +179,11 @@ type Store interface {
 
 	// Renew extends each lease that still matches, and reports for each
 	// whether it is lost, whether its running turn is cancel-requested, and
-	// whether the thread is held idle and has work.
+	// whether the thread is held idle and has work. A thread that another
+	// transaction has locked, such as one of SubmitIn, doesn't keep the other
+	// leases from being extended for long: its own is left as it is and
+	// reported as NotRenewed. Where only one transaction writes at a time,
+	// all of them wait for that one.
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
@@ -377,6 +381,8 @@ type RuntimeVersion struct {
 type LeaseState struct {
 	Thread string
 	Lost   bool
+	// The lease still stands and was not extended: the thread was locked.
+	NotRenewed bool
 	// The running turn, if it is cancel-requested.
 	CancelledTurn string
 	// The thread is held idle and has work.
