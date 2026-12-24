@@ -67,7 +67,8 @@ type Bridge struct {
 	// refused, as one for a thread that isn't there. Nil means everything.
 	Grant *Grant
 	// Send names the queues that the jobs of runners go to, which are those of
-	// Step.Send and Turn.Send in the SDK. A queue belongs to one bridge.
+	// Step.Send and Turn.Send in the SDK. A queue belongs to one bridge, and
+	// none is in Receive and in Send.
 	Send []string
 }
 

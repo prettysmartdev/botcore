@@ -82,6 +82,8 @@ func TestCheckBridges(t *testing.T) {
 		"a queue to receive from twice": {{Bridge: q, Receive: []string{"in"}}, {Bridge: q, Receive: []string{"in"}}},
 		"a grant without a scope":       {{Bridge: q, Receive: []string{"in"}, Grant: &Grant{Verbs: []Verb{VerbWrite}}}},
 		"a grant that can't submit":     {{Bridge: q, Receive: []string{"in"}, Grant: &Grant{Scope: model.Scope{"a"}, Verbs: []Verb{VerbRead}}}},
+		"a queue for both ways":         {{Bridge: q, Receive: []string{"in", "both"}, Send: []string{"both"}}},
+		"both ways over two bridges":    {{Bridge: q, Receive: []string{"both"}}, {Bridge: q, Send: []string{"both"}}},
 		"a queue twice":                 {{Bridge: q, Send: []string{"out"}}, {Bridge: q, Send: []string{"out"}}},
 	} {
 		if build(all...) == nil {
