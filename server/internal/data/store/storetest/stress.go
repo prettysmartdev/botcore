@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -344,4 +345,41 @@ func stressTreeLimit(t *suite) {
 			}
 		})
 	}
+}
+
+// stressShared keeps the store writing without a break, in short transactions,
+// while programs that share the database want one of their own. Each gets its
+// turn before its wait for a lock runs out.
+func stressShared(t *suite) {
+	const writers, programs = 4, 10
+	leases := make([]model.Lease, writers)
+	for i := range leases {
+		id := t.thread("acme")
+		_, err := t.s.Submit(t.ctx, id, store.Submission{})
+		t.ok(err)
+		l, err := t.s.Claim(t.ctx, id, "w", long)
+		t.ok(err)
+		leases[i] = *l
+	}
+	var waiting atomic.Int64
+	waiting.Store(programs)
+	t.parallel(writers+programs, func(w int) error {
+		if w >= writers {
+			defer waiting.Add(-1)
+			time.Sleep(50 * time.Millisecond) // the writers are at it
+			if err := t.db.InTx(t.ctx, func(driver.Tx) error { return nil }); err != nil {
+				return fmt.Errorf("a program that shares the database: %w", err)
+			}
+			return nil
+		}
+		for waiting.Load() > 0 {
+			if err := t.s.Fenced(t.ctx, leases[w], func(store.Fenced) error {
+				time.Sleep(10 * time.Millisecond)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

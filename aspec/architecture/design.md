@@ -92,7 +92,7 @@ Description and Scope:
 | | Postgres | SQLite |
 |---|---|---|
 | Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
-| Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. |
+| Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. The lock has no queue, so a process that writes without a break leaves it free for about a fifth of the time. |
 | JSON comes back | With its keys sorted, without repeated ones, and with numbers and spaces rewritten | As the text that was stored |
 | Clock | The database server's | The host's |
 | Hosts | Many | One, and any number of botcore processes on it |
@@ -250,7 +250,7 @@ type Bridge interface {
 - **botcore to app:** a step or a finished turn stores a job in the same commit as its events. Every job goes through the outbox, also where the bridge can join the transaction: otherwise an app's queue that is broken would fail the turn's own commit. A turn that botcore ends by itself, such as a cancelled one that no runner holds, sends no job.
 - **Delivery:** a job is sent right after the commit, or with the next sweep, and again with the same ID until the queue accepts it. The wait between attempts doubles up to a minute, without a limit on their number. Where the bridge shares the transaction, the job arrives exactly once. Elsewhere it can arrive twice, after a crash or a send that took over 15 seconds, and the ID tells. Jobs mostly arrive in order, but one that failed doesn't hold up the others. Queues never wait for each other: one whose sends hang holds up only itself.
 - A job for a queue that no bridge sends to waits in the outbox, and is logged.
-- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout`, and everything botcore writes waits for it.
+- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. Everything botcore writes waits for such a transaction, and a program that writes without a break must leave gaps as botcore does.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 
