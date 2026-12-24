@@ -332,6 +332,9 @@ func (r *runner) terminate() {
 	if code := r.exit(); code != 0 {
 		r.w.t.Errorf("runner %s ended with code %d after SIGTERM, want 0", r.id, code)
 	}
+	// botcore learns a moment later that the stream has ended. Until then it can
+	// still give the runner a turn, which counts as an attempt.
+	time.Sleep(time.Second)
 }
 
 // exit waits until the runner has ended by itself, and returns its code.
