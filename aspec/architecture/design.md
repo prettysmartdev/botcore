@@ -74,7 +74,7 @@ Description and Scope:
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
-| `feed` | One row: the store generation |
+| `feed` | One row: the store generation and the cluster it was raised in |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
@@ -202,7 +202,10 @@ Description and Scope:
   - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.
   - Only the store decides what is stored: it refuses a gap, and leaves out what it has.
 - Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. A number is never used twice, also after a restore, because it is at least the time in seconds at which it was raised.
-  - Restoring a dump into another Postgres cluster starts transaction ids over. Raising the generation also shifts the positions that follow, so new events come after old ones. Until then botcore refuses to read feeds and says why.
+  - Another Postgres cluster counts transactions from somewhere else. So the generation is stored with the cluster's system identifier, and in a cluster with another one botcore refuses to read feeds, and says why, until the generation is raised. That also shifts the positions that follow, so new events come after old ones. Turns run and events are stored meanwhile.
+  - A cluster made by `pg_upgrade` has a new identifier too. Its transaction ids go on, but botcore can't tell it from a restored dump, so it asks for a raise as well.
+  - A standby that is promoted, and a cluster restored to a point in time, keep the identifier. botcore can't see that commits were lost there. It only notices a cursor that is ahead of the log, so the operator has to raise the generation.
+  - If the role that migrates may not read the identifier (`pg_control_system()`), botcore only notices a move when the log is ahead of the cluster's transaction ids. It records that, so it doesn't pass by itself.
 
 ### Component 8:
 Name: Message bus

@@ -1,5 +1,16 @@
 -- Feeds: the log across threads, in an order that skips nothing.
 
+-- Names the cluster that the database is in, or gives an empty text where that
+-- can't be read. It runs as the role that made it, so all roles get the same.
+CREATE FUNCTION botcore_cluster() RETURNS text
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    IF has_function_privilege('pg_control_system()', 'execute') THEN
+        RETURN (SELECT system_identifier::text FROM pg_control_system());
+    END IF;
+    RETURN '';
+END $$;
+
 -- One row: what every reader and writer of the feed agrees on.
 CREATE TABLE feed (
     one        boolean PRIMARY KEY DEFAULT true CHECK (one),
@@ -11,9 +22,12 @@ CREATE TABLE feed (
     -- Added to transaction ids to make positions. A dump that is restored into
     -- another cluster holds positions from the old one, and transaction ids
     -- start again. Raising the generation sets this so that they go on.
-    pos_offset bigint NOT NULL DEFAULT 0
+    pos_offset bigint NOT NULL DEFAULT 0,
+    -- The cluster whose transaction ids the positions are made of. In another
+    -- one, feeds can't be read until the generation is raised.
+    cluster    text NOT NULL
 );
-INSERT INTO feed (generation) VALUES (extract(epoch FROM clock_timestamp())::bigint);
+INSERT INTO feed (generation, cluster) VALUES (extract(epoch FROM clock_timestamp())::bigint, botcore_cluster());
 
 -- The position of an event is the id of the transaction that stored it, or the
 -- position of the event before it in the thread's log if that is higher: a

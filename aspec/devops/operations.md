@@ -59,7 +59,20 @@ Database migrations:
 
 Backup and restore:
 - The database is the only thing to back up.
-- After restoring a logical dump into a new cluster, or a failover that lost commits, raise the store generation with `botcore generation raise`. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. The same goes for a SQLite file that was replaced by an older copy.
+- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload.
+
+| What happened | Raise? |
+|---|---|
+| A dump was restored, into another cluster or the same one | Yes |
+| Logical replication moved the database to another cluster | Yes, after the switch |
+| `pg_upgrade` | Yes |
+| Restore to a point in time, or of a disk snapshot | Yes |
+| A standby was promoted, and may have lacked commits (asynchronous replication) | Yes |
+| A standby was promoted that had every commit (synchronous replication) | No |
+| Postgres restarted or crashed and came back on the same disk | No |
+| A SQLite file was replaced by an older copy | Yes |
+
+- When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. botcore can't notice the other cases: without a raise, readers can miss events silently.
 
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.

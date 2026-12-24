@@ -18,6 +18,11 @@ import (
 // is before the horizon is fixed: every transaction with a lower id has ended,
 // and what it stored is visible to the statement that computed the horizon.
 //
+// Another cluster counts transactions from somewhere else. So a database that
+// was moved gives no page until RaiseGeneration, whatever the ids are by then.
+// Events can be stored meanwhile: raising makes every cursor an old one, and
+// what comes after it has higher positions than all that is there.
+//
 // Postgres counts every transaction in the whole cluster that has written
 // something or taken a row lock, those of other databases too. So one that
 // stays open holds the feeds up, whatever it does.
@@ -29,10 +34,11 @@ import (
 func feedPage(from string) string {
 	return `WITH h AS MATERIALIZED (
 			SELECT generation, pg_snapshot_xmin(pg_current_snapshot())::text::bigint + pos_offset AS horizon,
-				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest
+				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest,
+				cluster <> botcore_cluster() AS moved
 			FROM feed
 		)
-		SELECT h.generation, h.horizon, h.newest, coalesce((SELECT max(pos) FROM events), 0) AS last,
+		SELECT h.generation, h.horizon, h.newest, h.moved, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 'epoch'),
 			coalesce(e.scope, ''), coalesce(e.root, ''), coalesce(e.covered, false)
@@ -98,9 +104,9 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	var e store.Fed
 	var data []byte
 	var scope string
-	var covered bool
+	var moved, covered bool
 	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty
@@ -115,9 +121,17 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	}); err != nil {
 		return store.Page{}, dbErr(ctx, err)
 	}
-	if last >= newest {
+	if last >= newest && !moved {
+		// The cluster has no name that could be read, or says the old one. New
+		// transactions will come past these events, so it has to be written down.
+		moved = true
+		if _, err := pool.Exec(ctx, `UPDATE feed SET cluster = 'another' WHERE generation = $1`, p.Generation); err != nil {
+			return store.Page{}, dbErr(ctx, err)
+		}
+	}
+	if moved {
 		return store.Page{}, &model.FixError{
-			Err: errors.New("the log holds events from a later time than this database's: it was restored into another cluster"),
+			Err: errors.New("the database was moved to another Postgres cluster, where the places in its log mean nothing"),
 			Fix: "run \"botcore generation raise\" on this database once"}
 	}
 	p.More = limit > 0 && read >= limit
@@ -168,6 +182,7 @@ func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 			return err
 		}
 		return t.QueryRow(ctx, `UPDATE feed SET
+				cluster = botcore_cluster(),
 				generation = greatest(generation + 1, extract(epoch FROM clock_timestamp())::bigint),
 				pos_offset = greatest(pos_offset, coalesce((SELECT max(pos) FROM events), 0) + 1 - pg_current_xact_id()::text::bigint)
 			RETURNING generation`).Scan(&generation)
