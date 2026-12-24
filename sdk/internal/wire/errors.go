@@ -26,12 +26,21 @@ func IsTransport(err error) bool {
 	return errors.As(err, &t)
 }
 
+// IsRetryable reports whether err is one that can go away by itself: botcore
+// can't be reached, is unavailable or is busy.
+func IsRetryable(err error) bool { return isPassing(err) || errors.Is(err, core.ErrBusy) }
+
+// isPassing reports whether a call that is safe to repeat is repeated after err.
+// Busy isn't among them: it can last, and the caller has to know.
+func isPassing(err error) bool { return IsTransport(err) || errors.Is(err, core.ErrUnavailable) }
+
 // fromConnect turns an error from a call into a *core.Error, a TransportError
 // or, if ctx has ended, the reason it did.
 func fromConnect(ctx context.Context, err error) error {
 	var ce *connect.Error
 	if errors.As(err, &ce) {
-		if e := fromDetail(ce); e != nil {
+		// With ctx, the call that botcore did for it is cut short too.
+		if e := fromDetail(ce); e != nil && (e.Code != core.CodeUnavailable || ctx.Err() == nil) {
 			return e
 		}
 	}
@@ -99,6 +108,8 @@ func fromCode(c botcorev1.ErrorCode) core.Code {
 		return core.CodeLimitExceeded
 	case botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:
 		return core.CodeHasChildren
+	case botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE:
+		return core.CodeUnavailable
 	default:
 		return core.CodeInternal
 	}

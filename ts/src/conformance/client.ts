@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
 import type { Login } from "@botcore/sdk/bff";
-import { BotcoreError, Client, Texts } from "@botcore/sdk/client";
+import { BotcoreError, Client, isRetryable, isUnreachable, Texts } from "@botcore/sdk/client";
 import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
 
 /** The JSON in CONFORMANCE_CONFIG. */
@@ -99,7 +99,7 @@ const selector = ({ any_of, ...one }: Selected): Selector => (any_of ? { anyOf: 
 
 const problem = (err: unknown) => {
   console.error(err);
-  return err instanceof BotcoreError ? { code: err.code } : { code: "" };
+  return { code: err instanceof BotcoreError ? err.code : "", retryable: isRetryable(err), unreachable: isUnreachable(err) };
 };
 
 async function follow(name: string, subscription: Subscription): Promise<void> {

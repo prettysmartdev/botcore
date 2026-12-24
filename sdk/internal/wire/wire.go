@@ -141,7 +141,7 @@ func once[Req, Res any](ctx context.Context, call unary[Req, Res], req *Req) (*R
 }
 
 // repeat makes a call that is safe to repeat. It tries again after transport
-// errors, for about as long as limit, and gives up early when ctx ends.
+// errors and while botcore is unavailable, for about as long as limit, and gives up early when ctx ends.
 func repeat[Req, Res any](ctx context.Context, limit time.Duration, call unary[Req, Res], req *Req) (*Res, error) {
 	deadline := time.Now().Add(limit)
 	for try := 0; ; try++ {
@@ -155,7 +155,7 @@ func repeat[Req, Res any](ctx context.Context, limit time.Duration, call unary[R
 		// try again, and the end of ctx isn't.
 		err = fromConnect(ctx, err)
 		wait := Backoff(try, minBackoff, maxBackoff)
-		if !IsTransport(err) || time.Now().Add(wait).After(deadline) {
+		if !isPassing(err) || time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
 		if err := Sleep(ctx, wait); err != nil {

@@ -85,7 +85,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 func TestRepeatsOnTransportErrors(t *testing.T) {
 	s := wiretest.New(t, wiretest.Hooks{})
 	h := dial(s).Held(wire.Lease{Thread: "th", Epoch: 3, RunnerID: "r"}, 5*time.Second)
-	s.FailNext("BeginStep", wiretest.ErrUnreachable, wiretest.ErrUnreachable)
+	s.FailNext("BeginStep", wiretest.ErrUnreachable, core.ErrUnavailable)
 	o, err := h.BeginStep(t.Context(), wire.Begin{Turn: "turn", Key: "k", Effect: wire.Pure})
 	if err != nil || o.Decision != wire.Run {
 		t.Fatalf("got %v, %v", o, err)

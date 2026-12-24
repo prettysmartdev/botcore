@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"connectrpc.com/connect"
 )
 
 // client is a conformance client of one language: a program that makes the
@@ -45,7 +47,9 @@ type returned struct {
 }
 
 type failure struct {
-	Code string `json:"code"`
+	Code        string `json:"code"`
+	Retryable   bool   `json:"retryable"`
+	Unreachable bool   `json:"unreachable"`
 }
 
 // followed is one thing that a subscription said.
@@ -302,12 +306,38 @@ func (c *client) stop() {
 	}
 }
 
-// relay is a client's way to botcore, which the suite can cut.
+// relay is a client's way to botcore, which the suite can cut, or answer itself.
 type relay struct {
 	url string
 
 	mu    sync.Mutex
 	conns map[net.Conn]bool
+	fault error // what the next calls get instead of an answer of botcore
+	times int   // how many calls
+}
+
+// fail has the next calls fail with err, as botcore writes an error.
+func (r *relay) fail(err error, times int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fault, r.times = err, times
+}
+
+// left is how many calls of the last fail are still to come.
+func (r *relay) left() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.times
+}
+
+func (r *relay) takeFault() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.times == 0 {
+		return nil
+	}
+	r.times--
+	return r.fault
 }
 
 func (w *world) relay() *relay {
@@ -338,6 +368,10 @@ func (w *world) relay() *relay {
 		}
 		if got := req.Header.Get(versionHeader); got != protocolVersion {
 			w.complain("the client sent %s with protocol version %q", req.URL.Path, got)
+		}
+		if err := r.takeFault(); err != nil {
+			_ = connect.NewErrorWriter().Write(rw, req, err)
+			return
 		}
 		// Without this, Go's HTTP/1 server is done with the request's body when the
 		// answer begins, which can cut a stream short.
@@ -397,6 +431,10 @@ func (c *client) request(login *grant, method, path, contentType, body string) (
 	}
 	if answer, err = io.ReadAll(res.Body); err != nil {
 		c.w.t.Fatal(err)
+	}
+	later := res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable
+	if got := res.Header.Get("Retry-After"); (got != "") != later {
+		c.w.t.Errorf("%s %s: %d with Retry-After %q", method, path, res.StatusCode, got)
 	}
 	if got := res.Header.Get("Content-Type"); got != "application/json" {
 		c.w.t.Errorf("%s %s has the type %q", method, path, got)

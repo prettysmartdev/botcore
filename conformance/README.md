@@ -201,7 +201,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 
 ### Commands
 
-`{"id": 1, "op": "submit", "grant": {"scope": ["acme"], "verbs": ["write"]}, ...}` is answered with `{"id": 1, "ok": <result>}` or `{"id": 1, "error": {"code": "denied"}}`. The code is the one of the SDK's typed error. It is empty for any other error, such as a broken connection.
+`{"id": 1, "op": "submit", "grant": {"scope": ["acme"], "verbs": ["write"]}, ...}` is answered with `{"id": 1, "ok": <result>}` or `{"id": 1, "error": {"code": "denied", "retryable": false, "unreachable": false}}`. The code is the one of the SDK's typed error. It is empty for any other error, such as a broken connection. `retryable` and `unreachable` are what the SDK's own two tests say of the error (`isRetryable` and `isUnreachable`).
 
 The call is made with the token given in the configuration. With `grant`, it is made with a client that was narrowed to it (`withGrant`), and without one, with a client that has none. The program checks nothing itself. Fields that a table marks with `?` may be missing.
 
@@ -233,7 +233,7 @@ A subscription follows on its own and prints a line for each thing it says, unde
 - `{"sub": "all", "update": {"type": "text", "text": {...}, "step": {...}}}`, which has no cursor
 - `{"sub": "all", "update": {"type": "checkpoint", "cursor": "", "live": true}}`
 - `{"sub": "all", "update": {"type": "reload", "cursor": ""}}`
-- `{"sub": "all", "end": {}}` when it has ended because of `unsubscribe`, and `{"sub": "all", "end": {"error": {"code": ""}}}` for any other reason. A refusal can also be the answer to `subscribe` itself, if the SDK finds it before it connects.
+- `{"sub": "all", "end": {}}` when it has ended because of `unsubscribe`, and `{"sub": "all", "end": {"error": {...}}}` for any other reason. A refusal can also be the answer to `subscribe` itself, if the SDK finds it before it connects.
 
 `text` is the piece of early text. `step` is there if the update changed the text of a step, and is what the SDK's own helper (`Texts`) returns for the update: all of the step's text so far. Both have `thread`, `turn`, `step_key`, `attempt`, `offset` and `text`. The program feeds one such helper per subscription with every update.
 

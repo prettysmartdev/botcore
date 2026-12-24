@@ -30,8 +30,10 @@ Authentication:
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.
 - Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` or `job/` are botcore's own, and a submit with one is refused: a child's result and a job from an app's queue arrive under them.
-- Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal. The code travels as an `ErrorDetail` in the details of the Connect error.
+- Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal, unavailable. The code travels as an `ErrorDetail` in the details of the Connect error.
 - `invalid` is input that a retry can't fix. A part of a message that is over its limit is `invalid` too, and the error names the field and the limit: [`operations.md`](../devops/operations.md) lists all of them. `busy` means that the thread's queue is full or that the tenant has as many running and waiting turns as it may, or, for `Work` and `Subscribe`, that the token has as many streams open as it may. It can work later, and a runner dials in again by itself. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
+- `unavailable` comes from a botcore that was reached and can't do its work right now, for example because it can't reach its database, or because so many wrong tokens came from an address that it checks no more for a moment. It isn't known whether the call took effect. That is another thing than a botcore that can't be reached: there the connection fails, or something on the way answers without an `ErrorDetail`, and the SDK's error has no code. `client.IsUnreachable` in Go and `isUnreachable` in TypeScript test for that.
+- **Trying again.** `client.IsRetryable` in Go and `isRetryable` in TypeScript say whether the same call can work later without a change. They are true for `busy`, for `unavailable` and for a botcore that can't be reached, and false for every other error. They don't say that a retry does no harm: only after `busy` is it sure that nothing happened, so a submit is repeated with its key. While botcore is unavailable or can't be reached, the SDKs repeat what is safe to repeat by themselves for a few seconds, and a subscription goes on from its cursor.
 - A selector that isn't all within the grant is refused with an error, never quietly trimmed. [`security.md`](security.md) has the rules.
 
 ## Runtime service
@@ -111,7 +113,7 @@ message Lease {
   1. A lower attempt than its own is ignored. A higher one empties the text first.
   2. Bytes that it has already are skipped, and the rest is added.
   3. An early piece that starts after the end of the text is ignored. A stored one replaces the text: the reader joined in the middle and hasn't read what is before.
-- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment, with the same limits as [a browser](#bff-server-sent-events), and subscribes again. The SDK does all of this.
+- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and the connection breaks if the instance stops. After any broken connection the reader waits a random moment, with the same limits as [a browser](#bff-server-sent-events), and subscribes again. The SDK does all of this.
 - Subscribers never get refs. No event that botcore writes has any.
 
 ## BFF
@@ -191,7 +193,9 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
 | 429 | `busy` | |
 | 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails with an error that isn't botcore's. |
-| 503 | `unavailable` | The BFF can't reach botcore. No other part has this code. |
+| 503 | `unavailable` | botcore is `unavailable`, or the BFF can't reach it. For a browser that is the same. |
+
+An answer with the status 429 or 503 has the header `Retry-After: 1`, in seconds. Many readers should wait longer, each a random time, as [below](#bff-server-sent-events).
 
 ### BFF: server-sent events
 

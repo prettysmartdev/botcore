@@ -220,6 +220,8 @@ func (h *Handler) refuse(r *http.Request, err error) *refusal {
 			status = http.StatusNotFound
 		case core.CodeBusy:
 			status = http.StatusTooManyRequests
+		case core.CodeUnavailable:
+			status = http.StatusServiceUnavailable
 		}
 		// The fix is for developers.
 		return &refusal{status, string(e.Code), (&core.Error{Code: e.Code, Message: e.Message}).Error()}
@@ -303,6 +305,9 @@ func dots(segment string) bool {
 }
 
 func reply(w http.ResponseWriter, status int, body []byte) {
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1") // seconds; many readers wait longer, each a random time
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

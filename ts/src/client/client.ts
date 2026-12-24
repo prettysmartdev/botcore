@@ -118,10 +118,10 @@ export interface Bot {
  * Makes calls to botcore. It doesn't connect until the first one.
  *
  * What botcore refuses is a {@link BotcoreError}, which {@link hasCode} tests for. After a
- * connection error, a call is tried again for a few seconds if repeating it does no harm.
+ * connection error, and while botcore is `unavailable`, a call is tried again for a few seconds if repeating it does no harm.
  * `create`, `submit` without a key, `answer` and `delete` are tried once: if one of them fails
- * with a connection error, which {@link isUnreachable} tests for, botcore may or may not have
- * handled it.
+ * with `unavailable` or with a connection error, which {@link isUnreachable} tests for, botcore may
+ * or may not have handled it. {@link isRetryable} says whether trying again later can help.
  */
 export class Client {
   readonly #conn: Conn;

@@ -36,10 +36,10 @@ type Config struct {
 
 // Client makes calls to botcore. It is safe for concurrent use.
 //
-// After a connection error, a call is tried again for a few seconds if
-// repeating it does no harm. Create, Submit without a key, Answer and Delete are
-// tried once: if one of them returns a connection error, botcore may or may not
-// have handled it.
+// After a connection error, and while botcore is unavailable, a call is tried
+// again for a few seconds if repeating it does no harm. Create, Submit without a key, Answer and Delete are
+// tried once: if one of them returns a connection error or core.ErrUnavailable,
+// botcore may or may not have handled it.
 type Client struct{ conn *wire.Conn }
 
 // New returns a Client. It doesn't connect until the first call.
@@ -239,5 +239,16 @@ func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, err
 }
 
 // IsUnreachable reports whether err says that botcore couldn't be reached or that
-// the connection broke. It isn't known whether botcore handled the call.
+// the connection broke. It isn't known whether botcore handled the call. If
+// botcore was reached and its database was not, that is core.ErrUnavailable
+// instead.
 func IsUnreachable(err error) bool { return wire.IsTransport(err) }
+
+// IsRetryable reports whether the same call can work later without a change:
+// botcore can't be reached, is unavailable or is busy. Wait before you try
+// again, longer each time. For every other error, a retry fails the same way.
+//
+// It doesn't say that a retry does no harm. Unless the error is core.ErrBusy,
+// the call may have taken effect, so repeat a Submit only with the same Key, and
+// look first before you repeat a Create, an Answer or a Delete.
+func IsRetryable(err error) bool { return wire.IsRetryable(err) }

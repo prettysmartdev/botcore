@@ -64,16 +64,15 @@ var codes = map[command.Code]struct {
 	command.CodeInvalid:            {connect.CodeInvalidArgument, botcorev1.ErrorCode_ERROR_CODE_INVALID},
 	command.CodeLimitExceeded:      {connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED},
 	command.CodeHasChildren:        {connect.CodeFailedPrecondition, botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN},
+	command.CodeUnavailable:        {connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE},
 }
 
 // toConnect encodes a command error. The code every SDK shares travels as
-// an ErrorDetail. An unavailable error has none: it is the transport's.
+// an ErrorDetail. That is also what tells an unavailable database from a
+// botcore that can't be reached: a proxy's or the transport's error has none.
 func toConnect(e *command.Error) error {
 	if e == nil {
 		return nil
-	}
-	if e.Code == command.CodeUnavailable {
-		return connect.NewError(connect.CodeUnavailable, e)
 	}
 	c, ok := codes[e.Code]
 	if !ok {

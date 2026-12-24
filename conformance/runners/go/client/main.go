@@ -317,10 +317,11 @@ func (p *program) run(c command) {
 func problem(err error) any {
 	slog.Info("an error", "err", err)
 	var e *core.Error
+	code := core.Code("")
 	if errors.As(err, &e) {
-		return object{"code": e.Code}
+		code = e.Code
 	}
-	return object{"code": ""}
+	return object{"code": code, "retryable": client.IsRetryable(err), "unreachable": client.IsUnreachable(err)}
 }
 
 func (p *program) do(cl *client.Client, c command) (any, error) {

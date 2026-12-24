@@ -17,6 +17,7 @@ const (
 	CodeLimitExceeded      Code = "limit_exceeded"
 	CodeHasChildren        Code = "has_children"
 	CodeInternal           Code = "internal"
+	CodeUnavailable        Code = "unavailable"
 	CodeCancelled          Code = "cancelled"
 )
 
@@ -76,6 +77,10 @@ var (
 	ErrHasChildren = &Error{Code: CodeHasChildren, Message: "the thread has children"}
 	// ErrInternal: botcore failed. The detail is in its log.
 	ErrInternal = &Error{Code: CodeInternal, Message: "internal error"}
+	// ErrUnavailable: botcore was reached, but can't do its work right now, for
+	// example because it can't reach its database. Try again later. It isn't
+	// known whether the call took effect.
+	ErrUnavailable = &Error{Code: CodeUnavailable, Message: "unavailable"}
 	// ErrCancelled: the turn was cancelled. It is the cause of the turn's
 	// context when that happens.
 	ErrCancelled = &Error{Code: CodeCancelled, Message: "the turn was cancelled"}

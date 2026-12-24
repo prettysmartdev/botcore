@@ -49,6 +49,9 @@ const (
 	ErrorCode_ERROR_CODE_HAS_CHILDREN ErrorCode = 10
 	// botcore failed. The detail is in its log.
 	ErrorCode_ERROR_CODE_INTERNAL ErrorCode = 11
+	// botcore was reached, but can't reach its database right now, or the call
+	// was cut short. Try again later. It isn't known whether the call took effect.
+	ErrorCode_ERROR_CODE_UNAVAILABLE ErrorCode = 12
 )
 
 // Enum value maps for ErrorCode.
@@ -66,6 +69,7 @@ var (
 		9:  "ERROR_CODE_LIMIT_EXCEEDED",
 		10: "ERROR_CODE_HAS_CHILDREN",
 		11: "ERROR_CODE_INTERNAL",
+		12: "ERROR_CODE_UNAVAILABLE",
 	}
 	ErrorCode_value = map[string]int32{
 		"ERROR_CODE_UNSPECIFIED":         0,
@@ -80,6 +84,7 @@ var (
 		"ERROR_CODE_LIMIT_EXCEEDED":      9,
 		"ERROR_CODE_HAS_CHILDREN":        10,
 		"ERROR_CODE_INTERNAL":            11,
+		"ERROR_CODE_UNAVAILABLE":         12,
 	}
 )
 
@@ -540,7 +545,7 @@ const file_botcore_v1_common_proto_rawDesc = "" +
 	"\vErrorDetail\x12)\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x15.botcore.v1.ErrorCodeR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x10\n" +
-	"\x03fix\x18\x03 \x01(\tR\x03fix*\xd0\x02\n" +
+	"\x03fix\x18\x03 \x01(\tR\x03fix*\xec\x02\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15ERROR_CODE_LEASE_LOST\x10\x01\x12\x15\n" +
@@ -554,7 +559,8 @@ const file_botcore_v1_common_proto_rawDesc = "" +
 	"\x19ERROR_CODE_LIMIT_EXCEEDED\x10\t\x12\x1b\n" +
 	"\x17ERROR_CODE_HAS_CHILDREN\x10\n" +
 	"\x12\x17\n" +
-	"\x13ERROR_CODE_INTERNAL\x10\v*\xbb\x01\n" +
+	"\x13ERROR_CODE_INTERNAL\x10\v\x12\x1a\n" +
+	"\x16ERROR_CODE_UNAVAILABLE\x10\f*\xbb\x01\n" +
 	"\n" +
 	"TurnStatus\x12\x1b\n" +
 	"\x17TURN_STATUS_UNSPECIFIED\x10\x00\x12\x16\n" +

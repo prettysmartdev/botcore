@@ -113,6 +113,7 @@ func toError(err error) error {
 		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED:      core.CodeLimitExceeded,
 		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:        core.CodeHasChildren,
 		botcorev1.ErrorCode_ERROR_CODE_INTERNAL:            core.CodeInternal,
+		botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE:         core.CodeUnavailable,
 	} {
 		if known == e.Code {
 			code = c

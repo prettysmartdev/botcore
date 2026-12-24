@@ -16,6 +16,8 @@
  * - `limit_exceeded`: a tree limit is reached.
  * - `has_children`: a thread with children can only be deleted as a tree.
  * - `internal`: botcore failed. The detail is in its log.
+ * - `unavailable`: botcore was reached, but can't do its work right now, for example because it
+ *   can't reach its database. Try again later. It isn't known whether the call took effect.
  * - `cancelled`: the turn was cancelled. Only the SDK uses this one: it is the
  *   reason of the turn's signal when that happens.
  */
@@ -31,6 +33,7 @@ export type ErrorCode =
   | "limit_exceeded"
   | "has_children"
   | "internal"
+  | "unavailable"
   | "cancelled";
 
 /** A failure botcore reports. Test for one with {@link hasCode}. */

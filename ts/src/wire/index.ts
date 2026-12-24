@@ -18,10 +18,10 @@ import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
-import { fromConnect, TransportError } from "./errors.js";
+import { fromConnect, isPassing, TransportError } from "./errors.js";
 import type * as t from "./types.js";
 
-export { isUnreachable, TransportError } from "./errors.js";
+export { isRetryable, isUnreachable, TransportError } from "./errors.js";
 export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 
@@ -268,7 +268,7 @@ export class Conn {
 
   /**
    * Gives the updates of a subscription until the signal ends, whose reason it then throws. When
-   * the connection breaks, it goes on from the last cursor, for as long as it takes. Only if the
+   * the connection breaks or botcore is unavailable, it goes on from the last cursor, for as long as it takes. Only if the
    * very first connection can't be made, it gives up after a few seconds. The reader can take
    * its time.
    */
@@ -284,7 +284,7 @@ export class Conn {
           yield u;
         }
       } catch (err) {
-        if (!(err instanceof TransportError) || (first && now() - begun > clientRetryFor)) throw err;
+        if (!isPassing(err) || (first && now() - begun > clientRetryFor)) throw err;
       }
       await sleep(readerDelay(Math.max(attempt, 0)), signal);
     }
@@ -458,8 +458,8 @@ export class Held {
 }
 
 /**
- * Makes a call that is safe to repeat. It tries again after transport errors, for
- * about as long as limit, and gives up early when the signal ends.
+ * Makes a call that is safe to repeat. It tries again after transport errors and while
+ * botcore is unavailable, for about as long as limit, and gives up early when the signal ends.
  */
 async function repeat<I, O>(
   signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
@@ -476,7 +476,7 @@ async function repeat<I, O>(
       // again, and the end of the signal isn't.
       const err = fromConnect(signal, thrown);
       const wait = backoff(attempt, minBackoff, maxBackoff);
-      if (!(err instanceof TransportError) || now() + wait > deadline) throw err;
+      if (!isPassing(err) || now() + wait > deadline) throw err;
       await sleep(wait, signal);
     }
   }

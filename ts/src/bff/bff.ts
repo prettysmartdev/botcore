@@ -67,7 +67,7 @@ class Refusal extends Error {
 
 const invalid = (message: string, status = 400) => new Refusal(status, { code: "invalid", message });
 
-const statuses: Record<string, number> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500 };
+const statuses: Record<string, number> = { invalid: 400, denied: 403, not_found: 404, busy: 429, internal: 500, unavailable: 503 };
 
 type Call = (client: Client, id: string, request: Request, url: URL) => Promise<Response>;
 
@@ -240,7 +240,9 @@ function check({ scope, verbs: may }: Grant): void {
 }
 
 function json(body: string, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers } });
+  // In seconds. Many readers wait longer, each a random time.
+  const later: Record<string, string> = status === 429 || status === 503 ? { "Retry-After": "1" } : {};
+  return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...later, ...headers } });
 }
 
 function unescape(part: string): string {

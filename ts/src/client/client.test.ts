@@ -5,7 +5,7 @@ import { BotcoreError } from "../core/index.js";
 import type { Event } from "../core/index.js";
 import { Server, unreachable } from "../wiretest/index.js";
 import type { Hooks, Method } from "../wiretest/index.js";
-import { Client, isUnreachable, Texts } from "./index.js";
+import { Client, isRetryable, isUnreachable, Texts } from "./index.js";
 import type { Grant, Selector, Update } from "./index.js";
 
 const closing: (() => unknown)[] = [];
@@ -197,6 +197,29 @@ test("botcore that can't be reached is told from one that refuses", async () => 
   assert.ok(isUnreachable(new Error("ordering", { cause: broken })));
   assert.ok(!isUnreachable(refused));
   assert.ok(!isUnreachable(undefined));
+});
+
+// The same table is in the test of the SDK for Go.
+test("which errors can go away by themselves", async () => {
+  const { c, s } = await setup();
+  const submit = (signal?: AbortSignal) => c.submit("th", "hi", { signal }).then(() => assert.fail(), (err: unknown) => err);
+  const call = (err: Error) => (s.failNext("submit", err), submit());
+  const codes = ["lease_lost", "parked", "denied", "not_found", "unsupported_version", "outcome_unknown", "invalid", "limit_exceeded", "has_children", "internal"] as const;
+  const tests: [name: string, err: unknown, retryable: boolean, unreachable: boolean][] = [
+    ["no error", undefined, false, false],
+    ["another error", new Error("x"), false, false],
+    ["the caller's own end", await submit(AbortSignal.abort()), false, false],
+    ["unreachable", await call(unreachable), true, true],
+    ["unavailable", await call(new BotcoreError("unavailable")), true, false],
+    ["busy", await call(new BotcoreError("busy")), true, false],
+  ];
+  for (const code of codes) tests.push([code, await call(new BotcoreError(code)), false, false]);
+  for (const [name, err, retryable, noBotcore] of tests) {
+    for (const e of [err, new Error("ordering", { cause: err })]) {
+      assert.equal(isRetryable(e), retryable, name);
+      assert.equal(isUnreachable(e), noBotcore, name);
+    }
+  }
 });
 
 test("texts of a subscription", async () => {

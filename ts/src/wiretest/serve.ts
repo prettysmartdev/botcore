@@ -127,6 +127,7 @@ const codes: Partial<Record<ErrorCode, Wire>> = {
   limit_exceeded: Wire.LIMIT_EXCEEDED,
   has_children: Wire.HAS_CHILDREN,
   internal: Wire.INTERNAL,
+  unavailable: Wire.UNAVAILABLE,
 };
 
 function toConnect(err: unknown): unknown {

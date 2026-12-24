@@ -61,7 +61,7 @@ test("every request has the headers", async () => {
 
 test("a call is repeated after transport errors", async () => {
   const { s, c } = await dial();
-  s.failNext("beginStep", unreachable, unreachable);
+  s.failNext("beginStep", unreachable, new BotcoreError("unavailable"));
   const o = await c.held(lease, 5000).beginStep(never, { turn: "turn", key: "k", step: { kind: "step", effect: "pure" } });
   assert.deepEqual(o, { decision: "run", attempt: 1 });
   assert.equal(s.calls("beginStep"), 3);
