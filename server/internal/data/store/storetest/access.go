@@ -3,6 +3,7 @@ package storetest
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -121,6 +122,14 @@ func testTokens(t *suite) {
 			t.Fatalf("there is a token %q", id)
 		}
 	}
+	good := func(want ...string) {
+		t.Helper()
+		got, err := t.s.GoodTokens(t.ctx, []string{"b", "nope", "c", ""})
+		t.ok(err)
+		slices.Sort(got)
+		t.equal(got, want)
+	}
+	good("b", "c")
 	_, err := t.s.RevokeToken(t.ctx, "nope")
 	t.is(err, model.ErrNotFound)
 	first, err := t.s.RevokeToken(t.ctx, "b")
@@ -128,6 +137,7 @@ func testTokens(t *suite) {
 	if first.RevokedAt.IsZero() {
 		t.Fatal("the token wasn't revoked")
 	}
+	good("c")
 	time.Sleep(2 * short)
 	again, err := t.s.RevokeToken(t.ctx, "b")
 	t.ok(err)

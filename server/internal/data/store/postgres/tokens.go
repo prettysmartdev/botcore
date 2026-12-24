@@ -67,3 +67,13 @@ func (s *Store) Tokens(ctx context.Context) ([]model.Token, error) {
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Token, error) { return scanToken(row) })
 	return out, dbErr(ctx, err)
 }
+
+// GoodTokens implements store.Store.
+func (s *Store) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM tokens WHERE id = ANY ($1::text[]) AND revoked_at IS NULL`, ids)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return out, dbErr(ctx, err)
+}

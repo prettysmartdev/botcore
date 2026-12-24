@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -88,25 +90,8 @@ func (id Identity) Watch(ctx context.Context) (context.Context, context.CancelFu
 		return context.WithCancel(ctx)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	go func() {
-		// The first look is at once: what let the caller in can be as old as the
-		// TTL already.
-		t := time.NewTicker(id.access.ttl)
-		defer t.Stop()
-		for {
-			// Without an answer, nobody knows of a revocation. The call goes on,
-			// as it does while the database is away.
-			if tok, err := id.access.read(ctx, id.token); errors.Is(err, model.ErrNotFound) || err == nil && !tok.RevokedAt.IsZero() {
-				cancel(revoked())
-				return
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	}()
+	leave := id.access.watch(id.token, func() { cancel(revoked()) })
+	context.AfterFunc(ctx, leave)
 	return ctx, func() { cancel(context.Canceled) }
 }
 
@@ -219,6 +204,11 @@ type Access struct {
 	ttl    time.Duration
 	mu     sync.Mutex
 	tokens map[string]cached // those that were found, by id
+	// watched are the calls that last, by their token's id. While there are any,
+	// one goroutine looks after all of them until stop. Each new one wakes it.
+	watched map[string]map[*func()]struct{}
+	stop    context.CancelFunc
+	added   chan struct{}
 }
 
 type cached struct {
@@ -229,7 +219,8 @@ type cached struct {
 // NewAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, log: log, ttl: tokenTTL, tokens: map[string]cached{}}
+	a := &Access{st: st, log: log, ttl: tokenTTL, tokens: map[string]cached{},
+		watched: map[string]map[*func()]struct{}{}}
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
 		a.bootstrap = h[:]
@@ -345,6 +336,88 @@ func (a *Access) read(ctx context.Context, id string) (model.Token, error) {
 		a.tokens[id] = c
 	}
 	return c.token, nil
+}
+
+// watch calls revoked once if the token is found to be no good, until leave.
+func (a *Access) watch(token string, revoked func()) (leave func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.watched) == 0 {
+		var ctx context.Context
+		ctx, a.stop = context.WithCancel(context.Background())
+		a.added = make(chan struct{}, 1)
+		go a.lookAfter(ctx, a.added)
+	}
+	calls := a.watched[token]
+	if calls == nil {
+		calls = map[*func()]struct{}{}
+		a.watched[token] = calls
+	}
+	me := &revoked
+	calls[me] = struct{}{}
+	select {
+	case a.added <- struct{}{}:
+	default:
+	}
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if _, ok := calls[me]; !ok {
+			return
+		}
+		delete(calls, me)
+		if len(calls) == 0 {
+			delete(a.watched, token)
+		}
+		if len(a.watched) == 0 {
+			a.stop()
+		}
+	}
+}
+
+// lookAfter reads all watched tokens at once: every TTL, and when a call is
+// added, because what let that one in can be as old as the TTL already. Without
+// an answer, nobody knows of a revocation. The calls go on, as they do while the
+// database is away.
+func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
+	t := time.NewTicker(a.ttl)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-added:
+		}
+		a.mu.Lock()
+		ids := slices.Collect(maps.Keys(a.watched))
+		a.mu.Unlock()
+		look, cancel := context.WithTimeout(ctx, tokenTTL)
+		found, err := a.st.GoodTokens(look, ids)
+		cancel()
+		if err != nil {
+			continue
+		}
+		good := map[string]bool{}
+		for _, id := range found {
+			good[id] = true
+		}
+		var ended []func()
+		a.mu.Lock()
+		for _, id := range ids {
+			if good[id] {
+				continue
+			}
+			delete(a.tokens, id) // so that the next call finds out too
+			for call := range a.watched[id] {
+				ended = append(ended, *call)
+			}
+		}
+		a.mu.Unlock()
+		for _, end := range ended {
+			end()
+		}
+	}
 }
 
 // A token is "bct_", its id, "_" and its secret. The id finds the row and is no

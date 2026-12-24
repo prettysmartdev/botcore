@@ -78,3 +78,9 @@ func (s *Store) Tokens(ctx context.Context) ([]model.Token, error) {
 	out, err := s.reader().tokens(ctx, `SELECT `+tokenCols+` FROM tokens ORDER BY created_at, id`)
 	return out, dbErr(ctx, err)
 }
+
+// GoodTokens implements store.Store.
+func (s *Store) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	out, err := s.reader().texts(ctx, `SELECT id FROM tokens WHERE id IN (SELECT value FROM json_each($1)) AND revoked_at IS NULL`, list(ids))
+	return out, dbErr(ctx, err)
+}

@@ -86,6 +86,10 @@ type Store interface {
 	// time of the first.
 	RevokeToken(ctx context.Context, id string) (model.Token, error)
 
+	// GoodTokens returns those of the ids whose tokens are there and not
+	// revoked.
+	GoodTokens(ctx context.Context, ids []string) ([]string, error)
+
 	// Locate reads what access to a thread depends on. It names the thread by
 	// its id, or if thread is empty, by one of its turns. Neither value ever
 	// changes and ids are never used again, so what it returns stays true.

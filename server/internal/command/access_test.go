@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -675,6 +676,12 @@ type failing struct {
 }
 
 func (f failing) Token(context.Context, string) (model.Token, error) { return model.Token{}, f.err }
+func (f failing) GoodTokens(context.Context, []string) ([]string, error) {
+	if errors.Is(f.err, model.ErrNotFound) {
+		return nil, nil
+	}
+	return nil, f.err
+}
 
 // While the database is away, nobody new gets in, that is no refusal, and a
 // call that lasts goes on.
@@ -696,12 +703,76 @@ func TestTokensDuringAnOutage(t *testing.T) {
 
 	// A token whose row is gone is no good either.
 	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
-	gone, cancelGone := (Identity{token: "x", access: &Access{st: without, ttl: time.Millisecond, tokens: map[string]cached{}}}).Watch(t.Context())
+	gone, cancelGone := (Identity{token: "x", access: NewAccess(without, "", slog.Default())}).Watch(t.Context())
 	defer cancelGone()
 	select {
 	case <-gone.Done():
 	case <-time.After(10 * time.Second):
 		t.Error("the call went on without its token")
+	}
+}
+
+// asked counts the reads of tokens.
+type asked struct {
+	store.Store
+	one, many atomic.Int64
+}
+
+func (s *asked) Token(ctx context.Context, id string) (model.Token, error) {
+	s.one.Add(1)
+	return s.Store.Token(ctx, id)
+}
+
+func (s *asked) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	s.many.Add(1)
+	return s.Store.GoodTokens(ctx, ids)
+}
+
+// However many calls last, one read per TTL finds the revoked tokens of all.
+func TestWatchesShareTheirReads(t *testing.T) {
+	r := newAccessRig(t)
+	st := &asked{Store: r.st}
+	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
+	a.ttl = 200 * time.Millisecond
+	watch := func(token string, n int) (calls []context.Context) {
+		id, e := a.Identify(t.Context(), Credentials{Token: token})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for range n {
+			ctx, cancel := id.Watch(t.Context())
+			t.Cleanup(cancel)
+			calls = append(calls, ctx)
+		}
+		return calls
+	}
+	bad, badToken := r.create(NewToken{Kind: "admin"})
+	_, goodToken := r.create(NewToken{Kind: "admin"})
+	ends, stays := watch(badToken, 200), watch(goodToken, 200)
+	time.Sleep(a.ttl / 2)
+	one, many, began := st.one.Load(), st.many.Load(), time.Now()
+	time.Sleep(5 * a.ttl)
+	if n, most := st.many.Load()-many, int64(time.Since(began)/a.ttl)+2; n == 0 || n > most || st.one.Load() != one {
+		t.Errorf("%d reads of all tokens and %d of one while 400 calls went on; want at most %d and none", n, st.one.Load()-one, most)
+	}
+	if _, e := r.tok.Revoke(t.Context(), Local(), bad); e != nil {
+		t.Fatal(e)
+	}
+	for _, ctx := range ends {
+		select {
+		case <-ctx.Done():
+		case <-time.After(30 * time.Second):
+			t.Fatal("a call went on with a revoked token")
+		}
+		var e *Error
+		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeDenied {
+			t.Fatalf("the call ended with %v", context.Cause(ctx))
+		}
+	}
+	for _, ctx := range stays {
+		if ctx.Err() != nil {
+			t.Fatal("a call with a good token ended")
+		}
 	}
 }
 
