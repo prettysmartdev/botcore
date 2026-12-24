@@ -169,3 +169,54 @@ export interface Save {
    */
   unstarted: string;
 }
+
+/** A thread to create. */
+export interface NewThread {
+  scope: string[];
+  labels: Record<string, string>;
+  /** Empty, or the runtime or the bot. The schema carries one of them. */
+  runtime: string;
+  bot: string;
+}
+
+/** Input for a thread. */
+export interface Submit {
+  thread: string;
+  input: Message[];
+  key: string;
+  /** Sends the input to the running turn, if there is one that can take it. Otherwise it is queued. */
+  steer: boolean;
+}
+
+/** Where the input went. */
+export interface Submitted {
+  turn: string;
+  created: boolean;
+  steered: boolean;
+}
+
+/** One version of a shared definition that threads can start from. */
+export interface Bot {
+  name: string;
+  version: number;
+  runtime: string;
+  refs: Record<string, string>;
+}
+
+/**
+ * Which threads a subscription covers. It is a rule and not a list: a thread that is created
+ * later is covered at once.
+ *
+ * - `thread`: one thread.
+ * - `tree`: the root of a tree and every thread below it.
+ * - `under`: every thread at or below a path of tiers. The first is the tenant, and there must be one.
+ * - `anyOf`: every thread that one of the selectors covers, as one stream.
+ */
+export type Selector = { thread: string } | { tree: string } | { under: string[] } | { anyOf: Selector[] };
+
+/** What to follow, and from where: after the cursor, or without one from the first event or from now on. */
+export interface Subscribe {
+  selector: Selector;
+  cursor: string;
+  beginning: boolean;
+}

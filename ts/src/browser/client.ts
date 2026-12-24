@@ -1,0 +1,9 @@
+// See runtime.ts.
+import { refuse } from "../core/server.js";
+
+export const BotcoreError = undefined;
+export const Client = undefined;
+export const Texts = undefined;
+export const hasCode = undefined;
+
+refuse("client");
