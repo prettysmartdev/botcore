@@ -53,7 +53,7 @@ bin/botcore migrate
 bin/botcore serve
 ```
 
-[`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. It also runs the Open Responses runtime against a scripted endpoint, killed at every step, and the ACP runtime against a small test agent. `make test-all` runs everything against Postgres 16.
+[`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. It also runs the Open Responses runtime against a scripted endpoint, killed at every step, and the ACP runtime against a small test agent. [`conformance/`](conformance) drives each SDK as a separate process, kills it at every step boundary and compares what was stored. `make test-all` runs everything against Postgres 16.
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
