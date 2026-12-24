@@ -199,6 +199,8 @@ type LeaseState struct {
 	Cancelled core.TurnID
 	// Waiting says that a turn waits for a thread held between turns.
 	Waiting bool
+	// Running is the turn that runs under the lease, if there is one.
+	Running core.TurnID
 }
 
 // Heartbeat renews leases. It keeps trying for about as long as limit.
@@ -220,6 +222,7 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 			Lost:      s.GetLost(),
 			Cancelled: core.TurnID(s.GetCancelledTurnId()),
 			Waiting:   s.GetWaiting(),
+			Running:   core.TurnID(s.GetRunningTurnId()),
 		})
 	}
 	return states, nil

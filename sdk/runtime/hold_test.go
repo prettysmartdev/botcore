@@ -137,8 +137,9 @@ func TestWarmThread(t *testing.T) {
 	s.Send(wiretest.Notice{Wake: "a thread it doesn't hold"})
 	wake(nil, nil)
 	wake(nil, core.ErrInternal)
+	// It asks again without another wake.
 	next := on("th", 4, "t2", longTTL)
-	wake(&next, nil)
+	answers <- func() (*wire.Assignment, error) { return &next, nil }
 	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 2 })
 	b.await(t, "open th", "run t1", "run t2")
 	wake(nil, nil)
@@ -166,6 +167,90 @@ func TestWakeByHeartbeat(t *testing.T) {
 	s.Assign(on("th", 4, "t1", 600*time.Millisecond))
 	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) >= 2 })
 	equal(t, "calls", b.noted()[:3], []string{"open th", "run t1", "run t2"})
+}
+
+// A turn that botcore started here, and whose assignment never arrived, is found
+// through the heartbeat: nobody else would ever run it.
+func TestTurnThatNeverArrived(t *testing.T) {
+	const ttl = 600 * time.Millisecond
+	next := on("th", 4, "t2", ttl)
+	naming := func(id *atomic.Value) func(l []wire.Lease) ([]wire.LeaseState, error) {
+		return func(l []wire.Lease) ([]wire.LeaseState, error) {
+			return []wire.LeaseState{{Thread: l[0].Thread, Running: id.Load().(core.TurnID)}}, nil
+		}
+	}
+	t.Run("a late duplicate started it", func(t *testing.T) {
+		b := &box{}
+		var running atomic.Value
+		running.Store(core.TurnID("t1")) // which has been run, so it's no reason to ask
+		s := wiretest.New(t, wiretest.Hooks{
+			Heartbeat: naming(&running),
+			Next:      func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
+		})
+		start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", ttl))
+		wiretest.Wait(t, "some heartbeats", func() bool { return s.Calls("Heartbeat") >= 3 })
+		equal(t, "calls of NextTurn", len(s.Nexts()), 0)
+		running.Store(core.TurnID("t2"))
+		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 2 })
+		b.await(t, "open th", "run t1", "run t2")
+		equal(t, "last turn", s.Nexts()[0].Last, core.TurnID("t1"))
+	})
+	// If the runner gives the thread up before it got the turn, it hands it back.
+	var running atomic.Value
+	running.Store(core.TurnID("t2"))
+	for name, tc := range map[string]struct {
+		hooks wiretest.Hooks
+		stop  bool
+	}{
+		"EndTurn failed": {
+			hooks: wiretest.Hooks{End: func(wire.End) (*wire.Assignment, error) { return nil, core.ErrInternal }},
+		},
+		"NextTurn failed and the runner stops": {
+			hooks: wiretest.Hooks{Next: func(wiretest.Next) (*wire.Assignment, error) { return nil, core.ErrInternal }},
+			stop:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &box{}
+			tc.hooks.Heartbeat = naming(&running)
+			s := wiretest.New(t, tc.hooks)
+			stop := start(t, s, b, warm)
+			s.Assign(on("th", 4, "t1", longTTL)) // no heartbeat is due during the test
+			if tc.stop {
+				s.Send(wiretest.Notice{Wake: "th"})
+				wiretest.Wait(t, "NextTurn", func() bool { return len(s.Nexts()) > 0 })
+				stop()
+			}
+			b.await(t, "open th", "run t1", "pause th", "close th")
+			equal(t, "saves", s.Saves(), []wire.Save{{Refs: map[string]string{"snap": "th"}, Release: true, Unstarted: "t2"}})
+		})
+	}
+}
+
+// A thread that comes back to the runner while its last instance still closes
+// waits for that.
+func TestReclaimedThreadWaitsForItsOldInstance(t *testing.T) {
+	replaced, release := make(chan struct{}), make(chan struct{})
+	b := &box{run: func(ctx context.Context, _ core.ThreadID, tn runtime.Turn) error {
+		if tn.ID() == "t1" {
+			<-ctx.Done()
+			close(replaced)
+			<-release
+		}
+		return nil
+	}}
+	s := wiretest.New(t, wiretest.Hooks{})
+	start(t, s, b, warm)
+	s.Assign(on("th", 1, "t1", longTTL))
+	b.await(t, "open th", "run t1")
+	s.Assign(on("th", 2, "t2", longTTL))
+	<-replaced
+	time.Sleep(100 * time.Millisecond) // for an Open that doesn't wait
+	b.await(t, "open th", "run t1")
+	close(release)
+	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 1 })
+	b.await(t, "open th", "run t1", "close th", "open th", "run t2")
 }
 
 func TestIdleTimeout(t *testing.T) {

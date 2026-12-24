@@ -60,6 +60,14 @@ type hold struct {
 	idleSince time.Time
 	turn      core.TurnID
 	cancel    context.CancelCauseFunc
+	// taken are the turns this hold ran or runs.
+	taken map[core.TurnID]bool
+	// stray is a turn that a heartbeat named as running here and that was not
+	// taken then: the answer that carried it never arrived.
+	stray core.TurnID
+	// unsure is set when a call that can start a turn failed, so that one may
+	// have started without this hold knowing.
+	unsure bool
 }
 
 // newHold takes on a thread. ctx ends when the runner stops, and grace when it
@@ -68,6 +76,7 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, a wire.Assignment, log
 	h := &hold{
 		lease: a.Lease, ttl: a.TTL, calls: conn.Held(a.Lease, a.TTL), log: log,
 		wake: make(chan struct{}, 1), leave: make(chan struct{}), closed: make(chan struct{}),
+		taken: make(map[core.TurnID]bool),
 	}
 	h.owned, h.lose = context.WithCancelCause(grace)
 	work, stop := context.WithCancelCause(h.owned)
@@ -108,6 +117,7 @@ func (h *hold) setTurn(id core.TurnID, cancel context.CancelCauseFunc) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.turn, h.cancel = id, cancel
+	h.taken[id] = true
 }
 
 // cancelTurn cancels a turn if it is the one running.
@@ -153,6 +163,43 @@ func (h *hold) woke() {
 	}
 }
 
+// runs notes the turn that botcore says is running under the lease. If the hold
+// never got it, it has to ask for it.
+func (h *hold) runs(id core.TurnID) {
+	h.mu.Lock()
+	stray := id != "" && !h.taken[id]
+	if stray {
+		h.stray = id
+	}
+	h.mu.Unlock()
+	if stray {
+		h.woke()
+	}
+}
+
+// missed returns the turn that started here without the hold getting it, if it
+// knows of one.
+func (h *hold) missed() core.TurnID {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.taken[h.stray] {
+		return ""
+	}
+	return h.stray
+}
+
+func (h *hold) setUnsure(unsure bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unsure = unsure
+}
+
+func (h *hold) isUnsure() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.unsure
+}
+
 // resume makes an idle hold busy, to ask for its next turn. It reports false if
 // the hold was told to leave first.
 func (h *hold) resume() bool {
@@ -187,30 +234,30 @@ func (h *hold) renewable() bool {
 // makeRoom gives the thread back that has been idle the longest, if the runner
 // holds as many as it may. So a full runner always has a slot for a thread that
 // needs one. Threads that are on their way out don't count: their slots are
-// about to be free. An idle thread that has a turn waiting is left alone.
+// about to be free. An idle thread that has a turn waiting, or that may have, is
+// left alone.
 func (r *runner) makeRoom() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	count := 0
-	var oldest *hold
-	var since time.Time
+	var oldest *hold // stays locked, so that it can't find something to do
 	for _, h := range r.held {
 		h.mu.Lock()
 		if h.owned.Err() == nil && (h.phase == busy || h.phase == idle) {
 			count++
-			if h.phase == idle && !h.waiting && (oldest == nil || h.idleSince.Before(since)) {
-				oldest, since = h, h.idleSince
+			if h.phase == idle && !h.waiting && !h.unsure && (oldest == nil || h.idleSince.Before(oldest.idleSince)) {
+				h, oldest = oldest, h
 			}
 		}
-		h.mu.Unlock()
+		if h != nil {
+			h.mu.Unlock()
+		}
 	}
-	if count < r.hello.MaxTurns || oldest == nil {
+	if oldest == nil {
 		return
 	}
-	oldest.mu.Lock()
 	defer oldest.mu.Unlock()
-	// Its own goroutine may have found something to do in between.
-	if oldest.phase == idle && !oldest.waiting {
+	if count >= r.hello.MaxTurns {
 		oldest.phase = leaving
 		close(oldest.leave)
 	}
@@ -319,6 +366,7 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
 			if s.Waiting {
 				h.woke()
 			}
+			h.runs(s.Running)
 		}
 	}
 }

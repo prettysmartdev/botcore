@@ -1,10 +1,13 @@
 package example_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -192,15 +195,14 @@ func TestHundredChildrenOnOneSlot(t *testing.T) {
 	}
 }
 
-// staleRunner runs the probe in this process, on a network that can stall while
-// the runner goes on believing in its lease.
-func (e *env) staleRunner(id string, net http.RoundTripper) (stop func()) {
+// netRunner runs the probe in this process, on a network that the test controls.
+func (e *env) netRunner(id string, net http.RoundTripper, caps runtime.Capabilities) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, runtime.Config{
 			URL: e.urls[0], Token: token, RunnerID: id, HTTPClient: &http.Client{Transport: net},
-			Runtimes: []runtime.Runtime{&probe.Runtime{ID: "probe", Caps: runtime.Capabilities{Replay: true}, Dir: e.dir, Runner: id}},
+			Runtimes: []runtime.Runtime{&probe.Runtime{ID: "probe", Caps: caps, Dir: e.dir, Runner: id}},
 		})
 	}()
 	stop = sync.OnceFunc(func() {
@@ -229,7 +231,7 @@ func TestFailureStaleRunnerCannotSaveRefs(t *testing.T) {
 			c := e.client(0)
 			net := newStall(true)
 			watch := &tap{next: net, suffix: tc.call}
-			stop := e.staleRunner("a", watch)
+			stop := e.netRunner("a", watch, runtime.Capabilities{Replay: true})
 			th, turns := newThread(ctx, t, c, "probe", tc.script)
 			if tc.firstEnds {
 				wantEnd(ctx, t, c, th, turns[0], "done")
@@ -345,4 +347,138 @@ func TestBots(t *testing.T) {
 	if _, _, err := c.PutBot(ctx, client.NewBot{Name: "big", Runtime: "probe", Refs: map[string]string{"x": strings.Repeat("x", 4097)}}); !errors.Is(err, core.ErrInvalid) {
 		t.Errorf("a ref over 4 KB: %v", err)
 	}
+}
+
+// nextTurns is a network on which the answers of NextTurn can get lost, and which
+// can send an old request again.
+type nextTurns struct {
+	work severable // for the work stream alone
+
+	mu      sync.Mutex
+	losing  bool
+	lost    int
+	request *http.Request // the last one
+	body    []byte
+}
+
+func newNextTurns() *nextTurns {
+	n := &nextTurns{work: severable{next: http.DefaultTransport}}
+	n.work.gone, n.work.cut = context.WithCancel(context.Background())
+	return n
+}
+
+func (n *nextTurns) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/Work") {
+		return n.work.RoundTrip(req)
+	}
+	if !strings.HasSuffix(req.URL.Path, "/NextTurn") {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	n.mu.Lock()
+	n.request, n.body = req, body
+	n.mu.Unlock()
+	res, err := http.DefaultTransport.RoundTrip(req)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err == nil && n.losing {
+		n.lost++
+		res.Body.Close()
+		return nil, errors.New("the answer got lost")
+	}
+	return res, err
+}
+
+func (n *nextTurns) lose(losing bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.losing = losing
+}
+
+// again sends the last NextTurn once more, naming another last turn. Nobody reads
+// the answer. Turn ids all have the same length, so the message stays valid.
+func (n *nextTurns) again(ctx context.Context, was, now core.TurnID) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	body := bytes.ReplaceAll(n.body, []byte(was), []byte(now))
+	if !bytes.Contains(body, []byte(now)) { // the runner may have asked since
+		return errors.New("the request names neither turn")
+	}
+	req := n.request.Clone(ctx)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("botcore answered %s", res.Status)
+	}
+	return nil
+}
+
+func wantOneRun(t *testing.T, e *env, evs []core.Event, th core.ThreadID, turn core.TurnID) {
+	t.Helper()
+	runs := slices.DeleteFunc(callsOf(e.calls(th), "run"), func(c probe.Call) bool { return c.Turn != turn })
+	if starts := countStarts(evs, turn); starts != 1 || len(runs) != 1 {
+		t.Errorf("the turn started %d times and ran %d times, want once", starts, len(runs))
+	}
+}
+
+// The runner's NextTurn starts a turn, but every answer gets lost, for longer
+// than the call is retried. The turn runs all the same, once, on the runner that
+// was given it: its runtime can't replay, so any other way out would fail it.
+func TestAnswersOfNextTurnGetLost(t *testing.T) {
+	const ttl = time.Second
+	e := newEnv(t, envOptions{leaseTTL: ttl})
+	ctx := testContext(t)
+	c := e.client(0)
+	net := newNextTurns()
+	e.netRunner("a", net, runtime.Capabilities{})
+	th, turns := newThread(ctx, t, c, "probe", "say one")
+	wantEnd(ctx, t, c, th, turns[0], "done")
+	e.awaitIdle(ctx, th, "a")
+
+	net.lose(true)
+	second := submit(ctx, t, c, th, "say two")
+	time.Sleep(ttl * 3 / 2) // a call is retried for one lease length
+	net.lose(false)
+	evs, _ := wantEnd(ctx, t, c, th, second, "done")
+	wantOneRun(t, e, evs, th, second)
+	if net.lost < 2 {
+		t.Errorf("%d answers got lost, want several", net.lost)
+	}
+}
+
+// A NextTurn that was delayed on the way arrives when the runner is idle again,
+// and starts a turn whose answer nobody reads. The runner hears of the turn with
+// its next heartbeat, and runs it. No wake can tell it: its work stream is cut.
+func TestLateNextTurnStartsATurn(t *testing.T) {
+	e := newEnv(t, envOptions{leaseTTL: 3 * time.Second})
+	ctx := testContext(t)
+	c := e.client(0)
+	net := newNextTurns()
+	e.netRunner("a", net, runtime.Capabilities{})
+	th, turns := newThread(ctx, t, c, "probe", "say one")
+	wantEnd(ctx, t, c, th, turns[0], "done")
+	e.awaitIdle(ctx, th, "a")
+	second := submit(ctx, t, c, th, "say two") // the runner asks for this one
+	wantEnd(ctx, t, c, th, second, "done")
+	e.awaitIdle(ctx, th, "a")
+
+	net.work.cut()
+	third := submit(ctx, t, c, th, "say three")
+	if err := net.again(ctx, turns[0], second); err != nil {
+		t.Fatal(err)
+	}
+	if n := countStarts(must(readLog(ctx, c, th))(t), third); n != 1 {
+		t.Fatalf("the late request started the turn %d times, want once", n)
+	}
+	evs, _ := wantEnd(ctx, t, c, th, third, "done")
+	wantOneRun(t, e, evs, th, third)
 }

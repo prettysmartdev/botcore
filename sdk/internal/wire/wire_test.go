@@ -185,7 +185,7 @@ func TestCallsBetweenTurns(t *testing.T) {
 		Next:     func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
 		SaveRefs: func(l wire.Lease, _ wire.Save) error { saved = l; return nil },
 		Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: "th", Waiting: true}}, nil
+			return []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}, nil
 		},
 	})
 	c := dial(s)
@@ -216,7 +216,7 @@ func TestCallsBetweenTurns(t *testing.T) {
 		t.Errorf("DeletionDone sent %v", got)
 	}
 	states, err := c.Heartbeat(t.Context(), time.Second, "r", []wire.Lease{next.Lease})
-	if err != nil || !reflect.DeepEqual(states, []wire.LeaseState{{Thread: "th", Waiting: true}}) {
+	if err != nil || !reflect.DeepEqual(states, []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}) {
 		t.Errorf("Heartbeat: got %v, %v", states, err)
 	}
 }

@@ -808,10 +808,16 @@ func (b *botcore) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 		st := wire.LeaseState{Thread: l.Thread}
 		err := b.fenced(l, func() error {
 			b.renew()
-			if t := b.head(); t != nil && t.status == isRunning && t.cancelled {
-				st.Cancelled = t.id
-			} else if t != nil && t.status == queued {
-				st.Waiting = true
+			t := b.head()
+			if t == nil {
+				return nil
+			}
+			st.Waiting = t.status == queued
+			if t.status == isRunning {
+				st.Running = t.id
+				if t.cancelled {
+					st.Cancelled = t.id
+				}
 			}
 			return nil
 		})

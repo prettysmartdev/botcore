@@ -40,12 +40,21 @@ func TestNextTurnHonoursTheLastTurn(t *testing.T) {
 			t.Fatalf("ending %s: %v, %v", turn, next, err)
 		}
 	}
+	beat := func(running core.TurnID, waiting bool) {
+		t.Helper()
+		states, err := b.Heartbeat([]wire.Lease{l})
+		if err != nil || len(states) != 1 || states[0].Running != running || states[0].Waiting != waiting {
+			t.Errorf("heartbeat: %+v, %v; want running %q, waiting %v", states, err, running, waiting)
+		}
+	}
 	first := b.submit([]core.Message{{Text: "one"}})
 	end(first)
 	ask(first, "") // nothing waits
 	second := b.submit([]core.Message{{Text: "two"}})
 	ask("", "")
+	beat("", true)
 	ask(first, second)
+	beat(second, false)
 	ask(first, second) // the answer was lost
 	ask(second, "")    // it is running already
 	end(second)

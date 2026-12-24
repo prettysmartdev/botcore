@@ -295,7 +295,10 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 		return s, nil, unstarted, false
 	}
 	if next, err = r.end(h, *end); err != nil {
+		// Either the end was not stored, and the turn is as good as lost, or it
+		// was and only the answer is missing, perhaps with a next turn.
 		t.log.Warn("ending the turn failed, letting go of the thread", "error", err)
+		h.setUnsure(true)
 		return s, nil, "", false
 	}
 	return s, next, "", true
@@ -310,6 +313,8 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 	since := time.Now()
 	timeout := time.NewTimer(r.idleTimeout)
 	defer timeout.Stop()
+	var again <-chan time.Time
+	failures := 0
 	for {
 		h.rest(since)
 		r.makeRoom()
@@ -322,6 +327,7 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 		case <-timeout.C:
 			return nil
 		case <-h.wake:
+		case <-again:
 		}
 		if !h.resume() {
 			return nil
@@ -329,6 +335,8 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 		// Not under h.work: if the runner stops now, it has to know whether it was
 		// given a turn, to hand it back.
 		next, err := h.calls.NextTurn(h.owned, last, h.runtime)
+		h.setUnsure(err != nil)
+		again = nil
 		switch {
 		case next != nil:
 			return next
@@ -336,14 +344,20 @@ func (r *runner) idle(h *hold, last core.TurnID) *wire.Assignment {
 			h.lose(core.ErrLeaseLost)
 			return nil
 		case err != nil && h.work.Err() == nil:
-			// The next heartbeat says again that a turn is waiting.
+			// The turn may have started all the same, and then nobody wakes this
+			// hold for it any more.
 			h.log.Warn("asking for the next turn failed", "error", err)
+			again = time.After(wire.Backoff(failures, minReconnect, maxReconnect))
+			failures++
+		default:
+			failures = 0
 		}
 	}
 }
 
 // giveUp pauses the instance, if there is one, and hands the thread back with
-// the refs, and with a turn that never began, if there is one. It does nothing if
+// the refs, and with a turn that never began, if there is one: unstarted, or one
+// that the runner was given in an answer that never arrived. It does nothing if
 // the thread is not this runner's any more.
 func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	if !h.depart() {
@@ -364,6 +378,12 @@ func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	if h.owned.Err() != nil {
 		h.log.Warn("the thread was lost before it could be given up", "error", context.Cause(h.owned))
 		return
+	}
+	if unstarted == "" {
+		if h.isUnsure() {
+			r.beat(h.owned, []*hold{h}, h.ttl/3) // the answer names the turn
+		}
+		unstarted = h.missed()
 	}
 	h.handedBack()
 	if unstarted != "" {
