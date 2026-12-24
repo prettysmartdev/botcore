@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -116,7 +117,10 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 		}
 		return id
 	}
-	mine, other := thread("acme"), thread("other")
+	mine, idle, other := thread("acme"), thread("acme"), thread("other")
+	if _, e := app.Commands.Submit(t.Context(), command.Local(), mine, []model.Message{{Role: "user", Text: "hi"}}, "", model.SubmitQueue); e != nil {
+		t.Fatal(e)
+	}
 
 	auth := http.Header{"Authorization": {"Bearer " + runner}}
 	rt := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, s, with(auth))
@@ -129,15 +133,27 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 	}
 	defer stream.Close()
 	cl := botcorev1connect.NewClientServiceClient(http.DefaultClient, s, with(auth))
-	list := func(id string) error {
-		_, err := cl.ListEvents(t.Context(), connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: id}))
+	var lease *botcorev1.Lease
+	for lease == nil {
+		if !stream.Receive() {
+			t.Fatalf("the stream ended before the turn came: %v", stream.Err())
+		}
+		lease = stream.Msg().GetAssignment().GetLease()
+	}
+	list := func(id string, l *botcorev1.Lease) error {
+		_, err := cl.ListEvents(t.Context(), connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: id, Lease: l}))
 		return err
 	}
-	if err := list(mine); err != nil {
+	if err := list(mine, lease); err != nil {
 		t.Errorf("its own thread's events: %v", err)
 	}
-	if err := list(other); err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND {
-		t.Errorf("another tenant's events: %v", err)
+	if err := list(mine, nil); err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_DENIED {
+		t.Errorf("its own thread's events without the lease: %v", err)
+	}
+	for _, id := range []string{idle, other} {
+		if err := list(id, lease); err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND {
+			t.Errorf("another thread's events: %v", err)
+		}
 	}
 
 	if _, e := tokens.Revoke(t.Context(), command.Local(), stored.ID); e != nil {

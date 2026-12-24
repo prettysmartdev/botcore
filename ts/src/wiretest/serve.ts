@@ -31,8 +31,8 @@ export interface Backend {
   saveRefs(lease: t.Lease, s: t.Save): Promise<void>;
   heartbeat(leases: t.Lease[]): Promise<t.LeaseState[]>;
   deletionDone(runner: string, id: bigint, take: string): Promise<void>;
-  /** The one client call that a runner makes, for its history. */
-  listEvents(thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
+  /** The one client call that a runner makes, for its history. An app's has no lease. */
+  listEvents(lease: t.Lease | undefined, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
 }
 
 /** What a stand-in does behind the protocol for apps, besides listEvents. */
@@ -218,7 +218,7 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
   });
   router.service(ClientService, {
     listEvents: async (req) => {
-      const { events, lastSeq } = await answer(b.listEvents(req.threadId, Number(req.afterSeq), req.limit));
+      const { events, lastSeq } = await answer(b.listEvents(req.lease && fromLease(req.lease), req.threadId, Number(req.afterSeq), req.limit));
       return { lastSeq: BigInt(lastSeq), events: events.map(toEvent) };
     },
     ...("subscribe" in b && {

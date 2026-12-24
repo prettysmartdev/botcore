@@ -315,9 +315,8 @@ export type ListEventsRequest = Message<"botcore.v1.ListEventsRequest"> & {
   limit: number;
 
   /**
-   * For a runner token, which will need it: the events are then those of the
-   * thread under the lease, its parent or one of its children. botcore doesn't
-   * read it yet.
+   * Needed with a runner token. The thread is then the one under the lease, its
+   * parent or one of its children, and any other is not found.
    *
    * @generated from field: botcore.v1.Lease lease = 4;
    */

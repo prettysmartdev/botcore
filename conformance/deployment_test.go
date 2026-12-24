@@ -43,6 +43,7 @@ type deployment struct {
 	db       *sql.DB
 	dir      string
 	worlds   atomic.Int64
+	env      []string // of the commands of botcore
 
 	cmd func() *exec.Cmd
 	mu  sync.Mutex
@@ -60,6 +61,7 @@ func deploy(t *testing.T, s settings) *deployment {
 		s.attempts = 5
 	}
 	env := append(append(os.Environ(), "BOTCORE_DATABASE_URL="+url, "BOTCORE_TOKEN="+token), s.env...)
+	d.env = env
 	migrate := exec.Command(d.programs.botcore, "migrate")
 	migrate.Env = env
 	if out, err := migrate.CombinedOutput(); err != nil {
@@ -84,6 +86,20 @@ func deploy(t *testing.T, s settings) *deployment {
 	d.url = "http://" + addr
 	t.Cleanup(func() { d.process().kill() })
 	return d
+}
+
+// token makes a token with botcore's command. args are what follows
+// "botcore token create".
+func (d *deployment) token(t *testing.T, args ...string) string {
+	t.Helper()
+	var stderr strings.Builder
+	cmd := exec.Command(d.programs.botcore, append([]string{"token", "create"}, args...)...)
+	cmd.Env, cmd.Stderr = d.env, &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("token create %q: %v\n%s", args, err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (d *deployment) process() *process {

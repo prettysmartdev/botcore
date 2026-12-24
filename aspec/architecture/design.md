@@ -180,7 +180,7 @@ Name: Threads in trees
 Purpose: let agents delegate
 Description and Scope:
 - A child is an ordinary thread with a parent and a root. It has its own queue, log, lease and refs, and can run on any runner.
-- `Spawn` takes a key, so a replayed parent finds the same children. `Join` parks the parent, which frees its slot until the children end.
+- `Spawn` takes a key, so a replayed parent finds the same children. The parent's runner needs a token that allows the child's runtime: see [`security.md`](security.md). `Join` parks the parent, which frees its slot until the children end.
 - A parent that can't park gets each child's result as a new turn, and can't join. Its children outlive the turn that spawned them when that turn ends well. A child that was cancelled along with its parent doesn't report. When such a parent's turn later fails or is cancelled, only its direct children are cancelled: a grandchild under a child that has already ended runs on, unless the tree is cancelled.
 - A failed child gives the parent a result with an error. The parent decides what to do.
 - When a parent ends early, its children are cancelled, unless they are detached (planned).

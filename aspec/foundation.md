@@ -102,8 +102,8 @@ Use-cases:
 - Save refs that restore a sandbox, snapshot or bundle
 - Spawn child threads and join their results
 RBAC:
-- allowed: run the runtimes and tenants named in the runner token, and read the threads it runs, including refs
-- disallowed: any thread outside that token, and direct database access
+- allowed: run the runtimes and tenants named in the runner token, read the threads it holds, including refs, and the events of their parents and children, and spawn children on the runtimes that the token names or lists for that
+- disallowed: any other thread, and direct database access
 
 ### Persona 2:
 Name: Application developer

@@ -186,7 +186,10 @@ export interface Turn {
    * {@link StepError} when botcore's limit for that has passed without an answer.
    */
   ask<T = unknown>(key: string, question: Question, options?: CallOptions): Promise<T>;
-  /** Starts a child thread and returns its id. It doesn't wait for it. */
+  /**
+   * Starts a child thread and returns its id. It doesn't wait for it. It throws an error with
+   * the code `denied` if the runner's token doesn't allow the child's runtime.
+   */
   spawn(key: string, child: Child, options?: CallOptions): Promise<string>;
   /**
    * Waits until the child threads have finished and returns a result for each. It needs a

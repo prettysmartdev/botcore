@@ -96,6 +96,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ReadyForTenants", testReadyTenants},
 		{"DeletionsForTenants", testDeletionsTenants},
 		{"Tokens", testTokens},
+		{"EventsHeld", testEventsHeld},
 		{"Locate", testLocate},
 		{"SubmitWithin", testSubmitWithin},
 		{"PathRange", testPathRange},

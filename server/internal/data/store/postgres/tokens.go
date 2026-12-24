@@ -10,13 +10,13 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
-const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, created_at, revoked_at`
+const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, spawns, created_at, revoked_at`
 
 func scanToken(row pgx.Row) (model.Token, error) {
 	var t model.Token
 	var scope string
 	var revoked *time.Time
-	err := row.Scan(&t.ID, &t.Kind, &t.Name, &t.Hash, &scope, &t.Grant.Verbs, &t.Serves.Runtimes, &t.Serves.Tenants,
+	err := row.Scan(&t.ID, &t.Kind, &t.Name, &t.Hash, &scope, &t.Grant.Verbs, &t.Serves.Runtimes, &t.Serves.Tenants, &t.Serves.Spawns,
 		&t.CreatedAt, &revoked)
 	if scope != "" {
 		t.Grant.Scope = model.ParseScope(scope)
@@ -33,9 +33,9 @@ func (s *Store) CreateToken(ctx context.Context, t model.Token) (model.Token, er
 	if len(t.Grant.Scope) > 0 {
 		scope = t.Grant.Scope.Path()
 	}
-	out, err := scanToken(s.pool.QueryRow(ctx, `INSERT INTO tokens (id, kind, name, hash, scope, verbs, runtimes, tenants)
-		VALUES ($1, $2, $3, $4, $5, coalesce($6::text[], '{}'), coalesce($7::text[], '{}'), coalesce($8::text[], '{}'))
-		RETURNING `+tokenCols, t.ID, string(t.Kind), t.Name, t.Hash, scope, t.Grant.Verbs, t.Serves.Runtimes, t.Serves.Tenants))
+	out, err := scanToken(s.pool.QueryRow(ctx, `INSERT INTO tokens (id, kind, name, hash, scope, verbs, runtimes, tenants, spawns)
+		VALUES ($1, $2, $3, $4, $5, coalesce($6::text[], '{}'), coalesce($7::text[], '{}'), coalesce($8::text[], '{}'), coalesce($9::text[], '{}'))
+		RETURNING `+tokenCols, t.ID, string(t.Kind), t.Name, t.Hash, scope, t.Grant.Verbs, t.Serves.Runtimes, t.Serves.Tenants, t.Serves.Spawns))
 	return out, dbErr(ctx, err)
 }
 

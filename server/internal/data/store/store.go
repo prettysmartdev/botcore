@@ -248,6 +248,13 @@ type Store interface {
 	// where the log ends now. An unknown thread is model.ErrNotFound.
 	Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error)
 
+	// EventsHeld is Events for the owner of a lease: of the thread under it, of
+	// its parent and of its children, and of no other thread. The lease is
+	// checked in the statement that reads. Like for a write, its time doesn't
+	// count. If it is no longer held, that is model.ErrLeaseLost, and any other
+	// thread is model.ErrNotFound.
+	EventsHeld(ctx context.Context, l model.Lease, thread string, after int64, limit int) ([]model.Event, int64, error)
+
 	Feeds
 
 	// Threads reads the threads with these ids, without a lock. Those that

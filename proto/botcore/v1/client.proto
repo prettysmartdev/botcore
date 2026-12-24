@@ -126,9 +126,8 @@ message ListEventsRequest {
   int64 after_seq = 2;
   // At most this many. 0 means the server's default.
   int32 limit = 3;
-  // For a runner token, which will need it: the events are then those of the
-  // thread under the lease, its parent or one of its children. botcore doesn't
-  // read it yet.
+  // Needed with a runner token. The thread is then the one under the lease, its
+  // parent or one of its children, and any other is not found.
   Lease lease = 4;
 }
 

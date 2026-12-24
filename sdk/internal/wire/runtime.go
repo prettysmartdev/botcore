@@ -528,3 +528,12 @@ func (h *Held) SaveRefs(ctx context.Context, s Save) error {
 	})
 	return err
 }
+
+// ListEvents reads one page of a log, and says where the log ends. The thread is
+// the one under the lease, its parent or one of its children: a runner's token
+// reads no other.
+func (h *Held) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
+	return h.conn.listEvents(ctx, h.limit, &botcorev1.ListEventsRequest{
+		ThreadId: string(th), AfterSeq: after, Limit: clamp(limit), Lease: h.lease.proto(),
+	})
+}

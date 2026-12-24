@@ -153,12 +153,17 @@ export class Botcore implements Backend {
   /** An update by a runner, which is refused if its lease is stale. */
   #fenced<T>(l: t.Lease, fn: () => T): T {
     return this.#update(() => {
-      const r = this.#runners.get(l.runnerId);
-      if (this.#deleted || !r || r.killed || l.thread !== threadId || l.epoch !== this.#epoch || l.runnerId !== this.owner) {
-        throw fail("lease_lost", "the lease on the thread is lost");
-      }
+      this.#check(l);
       return fn();
     });
+  }
+
+  /** Refuses a lease that isn't the thread's. */
+  #check(l: t.Lease): void {
+    const r = this.#runners.get(l.runnerId);
+    if (this.#deleted || !r || r.killed || l.thread !== threadId || l.epoch !== this.#epoch || l.runnerId !== this.owner) {
+      throw fail("lease_lost", "the lease on the thread is lost");
+    }
   }
 
   turn(id: string): TurnState | undefined {
@@ -597,7 +602,17 @@ export class Botcore implements Backend {
     this.#update(() => (this.cleaned = true));
   }
 
-  async listEvents(_thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+  /**
+   * Reads as botcore lets a runner's token: under a lease, the thread itself and its
+   * children. The thread here has no parent.
+   */
+  async listEvents(lease: t.Lease | undefined, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+    if (!lease) throw fail("denied", "a runner token reads events only under a lease");
+    this.#check(lease);
+    if (thread !== threadId) {
+      if (!this.children.some((c) => c.id === thread)) throw fail("not_found", `there is no thread "${thread}"`);
+      return { events: [], lastSeq: 0 }; // the children here have no log
+    }
     const size = limit > 0 && limit < eventsPage ? limit : eventsPage;
     return { events: this.events.slice(after, after + size), lastSeq: this.events.length };
   }

@@ -230,13 +230,14 @@ func TestTerminatedConnections(t *testing.T) {
 	}
 
 	for name, call := range map[string]func() error{
-		"Submit": func() error { _, err := s.Submit(ctx, th.ID, store.Submission{}); return err },
-		"Events": func() error { _, _, err := s.Events(ctx, th.ID, 0, 1); return err },
-		"Ready":  func() error { _, err := s.Ready(ctx, nil, nil, 1, 1); return err },
-		"Peek":   func() error { _, err := s.Peek(ctx, th.ID); return err },
-		"Claim":  func() error { _, err := s.Claim(ctx, th.ID, "w2", time.Minute); return err },
-		"Renew":  func() error { _, err := s.Renew(ctx, []model.Lease{*l}, time.Minute); return err },
-		"Held":   func() error { _, err := s.Held(ctx, "w1"); return err },
+		"Submit":     func() error { _, err := s.Submit(ctx, th.ID, store.Submission{}); return err },
+		"Events":     func() error { _, _, err := s.Events(ctx, th.ID, 0, 1); return err },
+		"EventsHeld": func() error { _, _, err := s.EventsHeld(ctx, *l, th.ID, 0, 1); return err },
+		"Ready":      func() error { _, err := s.Ready(ctx, nil, nil, 1, 1); return err },
+		"Peek":       func() error { _, err := s.Peek(ctx, th.ID); return err },
+		"Claim":      func() error { _, err := s.Claim(ctx, th.ID, "w2", time.Minute); return err },
+		"Renew":      func() error { _, err := s.Renew(ctx, []model.Lease{*l}, time.Minute); return err },
+		"Held":       func() error { _, err := s.Held(ctx, "w1"); return err },
 	} {
 		cut(backend())
 		if err := call(); err != nil && !errors.Is(err, model.ErrUnavailable) {

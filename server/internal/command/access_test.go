@@ -218,7 +218,7 @@ var clientOps = []struct {
 		return e
 	}},
 	{"list events", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
-		_, _, e := c.ListEvents(ctx, id, thread, 0, 0)
+		_, _, e := c.ListEvents(ctx, id, thread, 0, 0, nil)
 		return e
 	}},
 	{"subscribe to a thread", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
@@ -268,7 +268,7 @@ func TestEveryClientOperationIsChecked(t *testing.T) {
 	turn := r.submit(thread)
 	const unknown = "00000000-0000-4000-8000-000000000000"
 	_, runner := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
-	before, last, e := c.ListEvents(t.Context(), Local(), thread, 0, 0)
+	before, last, e := c.ListEvents(t.Context(), Local(), thread, 0, 0, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -282,9 +282,7 @@ func TestEveryClientOperationIsChecked(t *testing.T) {
 			t.Errorf("%s: %v and for an unknown thread %v; want the same, with the verb", op.name, here, there)
 		}
 		code(t, op.name+" by nobody", op.run(t.Context(), c, Identity{}, thread, turn), CodeDenied)
-		if op.name != "list events" {
-			code(t, op.name+" by a runner", op.run(t.Context(), c, r.identify(runner), thread, turn), CodeDenied)
-		}
+		code(t, op.name+" by a runner", op.run(t.Context(), c, r.identify(runner), thread, turn), CodeDenied)
 		// The scope is just outside: as if there were no such thread.
 		for _, scope := range []model.Scope{{"other"}, {"acme", "sales"}, {"acme", "engineering"}, {"acme", "en"}, {"acme", "eng", "u1"}, {"acm"}, {"%"}} {
 			id := r.identify(testToken, grantOf(scope, model.Verbs...))
@@ -301,7 +299,7 @@ func TestEveryClientOperationIsChecked(t *testing.T) {
 		}
 	}
 	// Nothing of that did anything.
-	after, now, e := c.ListEvents(t.Context(), Local(), thread, 0, 0)
+	after, now, e := c.ListEvents(t.Context(), Local(), thread, 0, 0, nil)
 	if e != nil || now != last || len(after) != len(before) {
 		t.Fatalf("the refused calls left %d events, %v; want %d", len(after), e, len(before))
 	}
@@ -504,6 +502,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 		_, out["early text"] = c.StreamText(ctx, id, l, turnID, "k", 1, "y", true)
 		_, out["commit"] = c.CommitStep(ctx, id, l, turnID, "k", StepCommit{Value: json.RawMessage(`1`)})
 		_, out["refs"] = c.SaveRefs(ctx, id, l, map[string]string{"x": "y"}, false, "")
+		_, _, out["events"] = c.ListEvents(ctx, id, l.Thread, 0, 0, &l)
 		_, out["next"] = c.NextTurn(ctx, id, l, "", RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}})
 		_, out["end"] = c.EndTurn(ctx, id, l, turnID, TurnEnd{Status: model.TurnDone})
 		return out
@@ -538,12 +537,12 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 		t.Errorf("the right runner's confirmation: %v, and %d are left", e, left())
 	}
 
-	// It reads the events of its own threads alone.
-	if _, _, e := c.ListEvents(ctx, acme, mine, 0, 0); e != nil {
+	// It reads the events of its own thread alone.
+	if _, _, e := c.ListEvents(ctx, acme, mine, 0, 0, &a.Lease); e != nil {
 		t.Error(e)
 	}
 	for _, th := range []string{foreign, similar} {
-		_, _, e = c.ListEvents(ctx, acme, th, 0, 0)
+		_, _, e = c.ListEvents(ctx, acme, th, 0, 0, &a.Lease)
 		code(t, "another tenant's events", e, CodeNotFound)
 	}
 
@@ -569,6 +568,198 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	if e != nil || next == nil || next.Lease != theirs.Lease {
 		t.Errorf("the owner's next turn: %+v, %v; want its own lease back", next, e)
 	}
+}
+
+// heldBy makes a thread with a turn that a runner is running, on the runtime
+// "agent" for the tenant acme.
+func (r *accessRig) heldBy(id Identity, runner string) (l model.Lease, turnID string) {
+	r.Helper()
+	thread := r.thread("agent", "acme")
+	turnID = r.submit(thread)
+	l, _ = r.take(id, thread, runner)
+	return l, turnID
+}
+
+// take gives a runner a thread, and starts the turn that waits or was cut off
+// there. The lease is as the runner knows it.
+func (r *accessRig) take(id Identity, thread, runner string) (_ model.Lease, turnID string) {
+	r.Helper()
+	l, err := r.st.Claim(r.Context(), thread, id.owner(runner), time.Minute)
+	if err != nil || l == nil {
+		r.Fatalf("claim: %v, %v", l, err)
+	}
+	if err := r.st.Fenced(r.Context(), *l, func(f store.Fenced) error {
+		head, err := f.HeadTurn(r.Context())
+		if err != nil {
+			return err
+		}
+		turnID = head.ID
+		_, err = f.StartTurn(r.Context(), head.ID, "v1", model.Capabilities{Replay: true, Park: true})
+		return err
+	}); err != nil {
+		r.Fatal(err)
+	}
+	l.Owner = runner
+	return *l, turnID
+}
+
+func spawned(t *testing.T, out turn.Outcome, e *Error) string {
+	t.Helper()
+	if e != nil || out.Done == nil {
+		t.Fatalf("spawn: %+v, %v", out, e)
+	}
+	var v struct {
+		ID string `json:"thread_id"`
+	}
+	if err := json.Unmarshal(out.Done.Value, &v); err != nil || v.ID == "" {
+		t.Fatalf("spawn gave %s, %v", out.Done.Value, err)
+	}
+	return v.ID
+}
+
+// A runner reads the thread that it holds, its parent and its children. That
+// its token names the runtime and the tenant of another thread is not enough.
+func TestRunnerReadsOnlyWhatItHolds(t *testing.T) {
+	r := newAccessRig(t)
+	c, ctx := r.app.Commands, t.Context()
+	_, token := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	_, twin := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	id := r.identify(token)
+	spawn := func(l model.Lease, turnID, key string) string {
+		out, e := c.BeginStep(ctx, id, l, turnID, key, turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}})
+		return spawned(t, out, e)
+	}
+	parent, parentTurn := r.heldBy(id, "r1")
+	middle, sibling := spawn(parent, parentTurn, "middle"), spawn(parent, parentTurn, "sibling")
+	l, middleTurn := r.take(id, middle, "r2")
+	child := spawn(l, middleTurn, "child")
+	stranger, _ := r.heldBy(id, "r3")
+
+	list := func(id Identity, thread string, l *model.Lease) *Error {
+		_, _, e := c.ListEvents(ctx, id, thread, 0, 0, l)
+		return e
+	}
+	for name, thread := range map[string]string{"its thread": middle, "the parent": parent.Thread, "the child": child} {
+		if e := list(id, thread, &l); e != nil {
+			t.Errorf("%s: %v", name, e)
+		}
+		// The program that holds the database gets the same answer.
+		admin := l
+		admin.Owner = id.owner(l.Owner)
+		if e := list(Local(), thread, &admin); e != nil {
+			t.Errorf("%s, for an admin: %v", name, e)
+		}
+		e := list(id, thread, nil)
+		code(t, name+" without a lease", e, CodeDenied)
+		if e != nil && !strings.Contains(e.Fix, "lease") {
+			t.Errorf("the fix is %q", e.Fix)
+		}
+		code(t, name+" with another token", list(r.identify(twin), thread, &l), CodeLeaseLost)
+		code(t, name+" for a service", list(r.identify(testToken, "read,write,decide;acme"), thread, &l), CodeDenied)
+	}
+	for name, thread := range map[string]string{"a sibling": sibling, "another thread that it holds": stranger.Thread, "no thread": "00000000-0000-4000-8000-000000000000"} {
+		code(t, name, list(id, thread, &l), CodeNotFound)
+	}
+	late := l
+	late.Epoch++
+	code(t, "another epoch", list(id, middle, &late), CodeLeaseLost)
+	if _, e := c.SaveRefs(ctx, id, l, nil, true, ""); e != nil {
+		t.Fatal(e)
+	}
+	code(t, "a thread that was given up", list(id, middle, &l), CodeLeaseLost)
+}
+
+// A runner's turn starts children on the runtimes that the token names and on
+// those that it lists for this. For any other, the step is refused, nothing of
+// the child is stored, and the turn goes on.
+func TestSpawnWithinTheToken(t *testing.T) {
+	r := newAccessRig(t)
+	c, ctx := r.app.Commands, t.Context()
+	for name, runtime := range map[string]string{"own-bot": "agent", "listed-bot": "listed", "other-bot": "secret-runtime"} {
+		if _, _, e := c.PutBot(ctx, Local(), name, runtime, nil); e != nil {
+			t.Fatal(e)
+		}
+	}
+	_, plain := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	_, more := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}, Spawns: []string{"listed"}})
+	stored := func() (n [3]int) {
+		r.db.Row(t, []any{&n[0], &n[1], &n[2]}, `SELECT (SELECT count(*) FROM threads), (SELECT count(*) FROM steps), (SELECT count(*) FROM events)`)
+		return n
+	}
+	for _, tc := range []struct {
+		who, token string
+		child      turn.Spawn
+		ok         bool
+	}{
+		{"plain", plain, turn.Spawn{Runtime: "agent"}, true},
+		{"plain", plain, turn.Spawn{Bot: "own-bot"}, true},
+		{"plain", plain, turn.Spawn{Runtime: "listed"}, false},
+		{"plain", plain, turn.Spawn{Bot: "listed-bot"}, false},
+		{"plain", plain, turn.Spawn{Bot: "other-bot"}, false},
+		{"listing", more, turn.Spawn{Runtime: "agent"}, true},
+		{"listing", more, turn.Spawn{Runtime: "listed"}, true},
+		{"listing", more, turn.Spawn{Bot: "listed-bot"}, true},
+		{"listing", more, turn.Spawn{Runtime: "secret-runtime"}, false},
+		{"listing", more, turn.Spawn{Runtime: "Listed"}, false},
+		{"listing", more, turn.Spawn{Bot: "other-bot"}, false},
+		{"admin", testToken, turn.Spawn{Runtime: "secret-runtime"}, true},
+	} {
+		t.Run(tc.who+" "+tc.child.Runtime+tc.child.Bot, func(t *testing.T) {
+			id := r.identify(tc.token)
+			l, turnID := r.heldBy(id, "r")
+			before := stored()
+			tc.child.Input = hi
+			out, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &tc.child})
+			if tc.ok {
+				spawned(t, out, e)
+				return
+			}
+			code(t, "the spawn", e, CodeDenied)
+			if after := stored(); after != before {
+				t.Errorf("it left %v threads, steps and events; want %v", after, before)
+			}
+			if e == nil {
+				return
+			}
+			if !strings.Contains(e.Message, tc.child.Runtime+tc.child.Bot) || !strings.Contains(e.Fix, "--spawn") {
+				t.Errorf("it says %q and %q; want what was asked for, and the flag", e.Message, e.Fix)
+			}
+			if tc.child.Bot != "" && strings.Contains(e.Message+e.Fix, "secret-runtime") {
+				t.Errorf("it tells the bot's runtime: %q, %q", e.Message, e.Fix)
+			}
+			// The runner has the thread and the turn as before.
+			if _, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}}); e != nil {
+				t.Errorf("another spawn after the refusal: %v", e)
+			}
+			if _, e := c.EndTurn(ctx, id, l, turnID, TurnEnd{Status: model.TurnDone}); e != nil {
+				t.Errorf("the end of the turn after the refusal: %v", e)
+			}
+		})
+	}
+}
+
+// A spawn that is stored is replayed as it was, also for a runner whose token
+// doesn't allow it.
+func TestStoredSpawnIsNotCheckedAgain(t *testing.T) {
+	r := newAccessRig(t)
+	c, ctx := r.app.Commands, t.Context()
+	_, more := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}, Spawns: []string{"listed"}})
+	_, plain := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	first, second := r.identify(more), r.identify(plain)
+	l, turnID := r.heldBy(first, "r")
+	spec := turn.Spec{Spawn: &turn.Spawn{Runtime: "listed", Input: hi}}
+	out, e := c.BeginStep(ctx, first, l, turnID, "s", spec)
+	child := spawned(t, out, e)
+	if _, e := c.SaveRefs(ctx, first, l, nil, true, ""); e != nil {
+		t.Fatal(e)
+	}
+	l, _ = r.take(second, l.Thread, "r")
+	out, e = c.BeginStep(ctx, second, l, turnID, "s", spec)
+	if again := spawned(t, out, e); again != child {
+		t.Errorf("the rerun got child %s; want %s", again, child)
+	}
+	_, e = c.BeginStep(ctx, second, l, turnID, "another", spec)
+	code(t, "a new spawn under that token", e, CodeDenied)
 }
 
 // Another tenant's thread whose runner died goes to a runner that may have it,

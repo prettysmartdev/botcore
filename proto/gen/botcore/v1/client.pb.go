@@ -816,9 +816,8 @@ type ListEventsRequest struct {
 	AfterSeq int64 `protobuf:"varint,2,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
 	// At most this many. 0 means the server's default.
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	// For a runner token, which will need it: the events are then those of the
-	// thread under the lease, its parent or one of its children. botcore doesn't
-	// read it yet.
+	// Needed with a runner token. The thread is then the one under the lease, its
+	// parent or one of its children, and any other is not found.
 	Lease         *Lease `protobuf:"bytes,4,opt,name=lease,proto3" json:"lease,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

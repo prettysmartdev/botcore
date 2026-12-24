@@ -7,7 +7,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
-const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, created_at, coalesce(revoked_at, 0)`
+const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, spawns, created_at, coalesce(revoked_at, 0)`
 
 // tokens reads tokens from a query for tokenCols.
 func (c *conn) tokens(ctx context.Context, query string, args ...any) ([]model.Token, error) {
@@ -16,7 +16,7 @@ func (c *conn) tokens(ctx context.Context, query string, args ...any) ([]model.T
 	var scope string
 	var created, revoked int64
 	err := c.each(ctx, []any{&t.ID, &t.Kind, &t.Name, &t.Hash, &scope, fromJSON{&t.Grant.Verbs},
-		fromJSON{&t.Serves.Runtimes}, fromJSON{&t.Serves.Tenants}, &created, &revoked}, func() {
+		fromJSON{&t.Serves.Runtimes}, fromJSON{&t.Serves.Tenants}, fromJSON{&t.Serves.Spawns}, &created, &revoked}, func() {
 		t.Grant.Scope, t.CreatedAt, t.RevokedAt = nil, time.UnixMicro(created), time.Time{}
 		if scope != "" {
 			t.Grant.Scope = model.ParseScope(scope)
@@ -35,9 +35,9 @@ func (s *Store) CreateToken(ctx context.Context, t model.Token) (model.Token, er
 	if len(t.Grant.Scope) > 0 {
 		scope = t.Grant.Scope.Path()
 	}
-	return s.changeToken(ctx, t.ID, `INSERT INTO tokens (id, kind, name, hash, scope, verbs, runtimes, tenants, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now) RETURNING `+tokenCols,
-		string(t.Kind), t.Name, t.Hash, scope, list(t.Grant.Verbs), list(t.Serves.Runtimes), list(t.Serves.Tenants))
+	return s.changeToken(ctx, t.ID, `INSERT INTO tokens (id, kind, name, hash, scope, verbs, runtimes, tenants, spawns, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, :now) RETURNING `+tokenCols,
+		string(t.Kind), t.Name, t.Hash, scope, list(t.Grant.Verbs), list(t.Serves.Runtimes), list(t.Serves.Tenants), list(t.Serves.Spawns))
 }
 
 // RevokeToken implements store.Store.

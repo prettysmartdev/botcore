@@ -96,7 +96,12 @@ func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev
 func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
 	id := caller(ctx)
 	m := req.Msg
-	evs, last, cerr := s.cmds.ListEvents(ctx, id, m.GetThreadId(), m.GetAfterSeq(), int(m.GetLimit()))
+	var lease *model.Lease
+	if m.GetLease() != nil {
+		l := leaseIn(m.GetLease())
+		lease = &l
+	}
+	evs, last, cerr := s.cmds.ListEvents(ctx, id, m.GetThreadId(), m.GetAfterSeq(), int(m.GetLimit()), lease)
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}

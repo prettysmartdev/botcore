@@ -13,6 +13,8 @@ var (
 	ErrBusy = errors.New("busy")
 	// ErrInvalid: the input is wrong and a retry won't help.
 	ErrInvalid = errors.New("invalid")
+	// ErrDenied: the caller may not do this.
+	ErrDenied = errors.New("denied")
 	// ErrLimit: a tree limit is reached.
 	ErrLimit = errors.New("limit exceeded")
 	// ErrUnavailable: the database could not be reached or cut the work

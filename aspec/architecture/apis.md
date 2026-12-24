@@ -77,6 +77,7 @@ message Lease {
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
 - `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece only goes to live readers. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
+- `BeginStep` with a spawn is `denied` if the runner's token doesn't allow the child's runtime. Nothing is stored, and the turn goes on. [`security.md`](security.md) has the rule.
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
 - `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
@@ -101,7 +102,7 @@ message Lease {
 - Labels are stored with the thread and sent to its runner. No operation returns them or selects by them yet: the `Label` selector is planned.
 - An answer that nobody would read is not accepted, which is no error. The reason is in the reply: `answered` if the question had an answer, `expired` if nobody answered in time, or `turn_ended`.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
-- `Read a page of a thread's events` also works with a runner token, for the threads that it may run. `ListEventsRequest` has a `lease` for a narrower rule that is planned; botcore doesn't read it yet.
+- `Read a page of a thread's events` also works with a runner token, with the `lease` of a thread that the runner holds: for that thread, its parent and its children. Without a lease that is `denied`, any other thread is `not found`, and a lease that is no longer held is `lease lost`, as for a write. With an admin token the lease isn't needed, and if there is one, the same rule applies. A service token can't send one. The SDK's `History` sends it and reads the turn's own thread.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
 
 ### Subscribe

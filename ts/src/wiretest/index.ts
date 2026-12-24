@@ -43,6 +43,8 @@ export class Server implements Backend, ClientBackend {
   readonly headers: IncomingHttpHeaders[] = [];
   readonly hellos: t.Hello[] = [];
   readonly leases: t.Lease[] = [];
+  /** The leases that listEvents was called with. */
+  readonly reads: (t.Lease | undefined)[] = [];
   readonly begins: t.Begin[] = [];
   readonly commits: t.Commit[] = [];
   readonly ends: t.End[] = [];
@@ -193,8 +195,9 @@ export class Server implements Backend, ClientBackend {
   }
 
   /** Gives two events at a time unless asked for fewer. */
-  async listEvents(_thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+  async listEvents(lease: t.Lease | undefined, _thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
     this.#enter("listEvents");
+    this.reads.push(lease);
     const events = this.events.filter((e) => e.seq > after).slice(0, limit === 1 ? 1 : 2);
     return { events, lastSeq: this.events.at(-1)?.seq ?? 0 };
   }

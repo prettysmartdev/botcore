@@ -348,6 +348,23 @@ test("steer", async () => {
   assert.deepEqual(s.ends, [done]);
 });
 
+test("a lease that is lost at a read of the history ends the turn", async () => {
+  const box = new Box({
+    run: async (turn) => {
+      await assert.rejects(async () => {
+        for await (const _ of turn.history());
+      }, code("lease_lost"));
+      assert.ok(turn.signal.aborted);
+      assert.ok(code("lease_lost")(turn.signal.reason));
+    },
+  });
+  const { s } = await start(box);
+  s.failNext("listEvents", new BotcoreError("lease_lost"));
+  s.assign(on("th", 4, "turn"));
+  await box.closed();
+  assert.deepEqual(s.ends, []);
+});
+
 test("history reads all pages", async () => {
   const box = new Box({
     run: async (turn) => {
@@ -358,6 +375,8 @@ test("history reads all pages", async () => {
         assert.deepEqual(e, s.events[0]);
         break;
       }
+      for (const lease of s.reads) assert.deepEqual(lease, { thread: "th", epoch: 4n, runnerId: "r1" });
+      assert.ok(s.reads.length > 0);
       s.failNext("listEvents", new BotcoreError("denied"));
       await assert.rejects(async () => {
         for await (const _ of turn.history());

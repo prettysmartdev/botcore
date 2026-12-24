@@ -255,7 +255,7 @@ class Runner {
     session: Session | undefined,
     a: Assignment,
   ): Promise<{ session: Session | undefined; next?: Assignment | undefined; unstarted: string; stay: boolean }> {
-    const turn = new TurnRun(this.#conn, h, a.turn);
+    const turn = new TurnRun(h, a.turn);
     let unstarted = a.turn.id;
     const err = await guard(async () => {
       session ??= await this.#open(h, turn, a);

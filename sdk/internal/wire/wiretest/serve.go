@@ -31,7 +31,8 @@ type Backend interface {
 	Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error)
 	DeletionDone(runner string, id int64, take string) error
 	// ListEvents is the one client call that a runner makes, for its history.
-	ListEvents(th core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error)
+	// The lease is zero if the call has none, as that of an app.
+	ListEvents(l wire.Lease, th core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error)
 }
 
 // Notice is something to send on a work stream. The first field that is set
@@ -291,7 +292,7 @@ type historyService struct {
 }
 
 func (s historyService) ListEvents(_ context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	events, last, err := s.b.ListEvents(core.ThreadID(req.Msg.GetThreadId()), req.Msg.GetAfterSeq(), int(req.Msg.GetLimit()))
+	events, last, err := s.b.ListEvents(fromLease(req.Msg.GetLease()), core.ThreadID(req.Msg.GetThreadId()), req.Msg.GetAfterSeq(), int(req.Msg.GetLimit()))
 	res := &botcorev1.ListEventsResponse{LastSeq: last}
 	for _, e := range events {
 		res.Events = append(res.Events, &botcorev1.Event{

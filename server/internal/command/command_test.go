@@ -163,11 +163,11 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		add("answer that is not JSON", e)
 		_, e = c.Answer(ctx, id, "t", "u", "", json.RawMessage(`1`))
 		add("answer without a key", e)
-		_, _, e = c.ListEvents(ctx, id, "", 0, 0)
+		_, _, e = c.ListEvents(ctx, id, "", 0, 0, nil)
 		add("events of nothing", e)
-		_, _, e = c.ListEvents(ctx, id, "t", -1, 0)
+		_, _, e = c.ListEvents(ctx, id, "t", -1, 0, nil)
 		add("events after -1", e)
-		_, _, e = c.ListEvents(ctx, id, "t", 0, -1)
+		_, _, e = c.ListEvents(ctx, id, "t", 0, -1, nil)
 		add("-1 events", e)
 		_, e = c.StreamText(ctx, id, lease, "u", "k", -1, "x", false)
 		add("text at -1", e)
@@ -186,6 +186,8 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("end with "+name, e)
 			_, e = c.SaveRefs(ctx, id, l, nil, true, "")
 			add("refs with "+name, e)
+			_, _, e = c.ListEvents(ctx, id, "t", 0, 0, &l)
+			add("events with "+name, e)
 			_, e = c.NextTurn(ctx, id, l, "t", RuntimeInfo{})
 			add("next turn with "+name, e)
 			_, e = c.Heartbeat(ctx, id, l.Owner, []model.Lease{l})
@@ -246,7 +248,7 @@ func TestClientOperations(t *testing.T) {
 	for _, unknown := range []string{"nope", "00000000-0000-0000-0000-000000000000"} {
 		_, e = c.Submit(ctx, id, unknown, msg, "", model.SubmitSteer)
 		code(t, "a submit to an unknown thread", e, CodeNotFound)
-		_, _, e = c.ListEvents(ctx, id, unknown, 0, 0)
+		_, _, e = c.ListEvents(ctx, id, unknown, 0, 0, nil)
 		code(t, "events of an unknown thread", e, CodeNotFound)
 		code(t, "cancel of an unknown tree", c.Cancel(ctx, id, store.CancelTarget{Tree: unknown}), CodeNotFound)
 		code(t, "delete of an unknown thread", c.Delete(ctx, id, unknown, false), CodeNotFound)
@@ -254,7 +256,7 @@ func TestClientOperations(t *testing.T) {
 	if e := c.Delete(ctx, id, thread, false); e != nil {
 		t.Fatal(e)
 	}
-	_, _, e = c.ListEvents(ctx, id, thread, 0, 0)
+	_, _, e = c.ListEvents(ctx, id, thread, 0, 0, nil)
 	code(t, "events of a deleted thread", e, CodeNotFound)
 }
 

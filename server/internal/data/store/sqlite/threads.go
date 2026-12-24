@@ -313,31 +313,63 @@ func (t *txn) subtree(ctx context.Context, thread string) ([]string, error) {
 	return ids, err
 }
 
+const logCols = `coalesce(e.seq, 0), coalesce(e.turn_id, ''), coalesce(e.step_key, ''),
+		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 0)`
+
 // Events implements store.Store.
 func (s *Store) Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error) {
-	var events []model.Event
-	var last, created int64
+	// One statement, so the page and the end of the log agree.
+	var last int64
+	events, found, err := s.events(ctx, thread, []any{&last}, `SELECT t.last_seq, `+logCols+`
+		FROM threads t LEFT JOIN events e ON e.thread_id = t.id AND e.seq > $2 AND $3 > 0
+		WHERE t.id = $1 ORDER BY e.seq LIMIT max($3, 1)`, ident(thread), after, limit)
+	if err == nil && !found {
+		err = notFound("thread", thread)
+	}
+	return events, last, err
+}
+
+// EventsHeld implements store.Store.
+func (s *Store) EventsHeld(ctx context.Context, l model.Lease, thread string, after int64, limit int) ([]model.Event, int64, error) {
+	// One statement, so that the lease holds for what is read. It always
+	// returns a row, which says what is missing.
+	var held, there bool
+	var last int64
+	events, _, err := s.events(ctx, thread, []any{&held, &there, &last}, `
+		SELECT held.id IS NOT NULL, t.id IS NOT NULL, coalesce(t.last_seq, 0), `+logCols+`
+		FROM (SELECT 1) one
+		LEFT JOIN threads held ON held.id = $1 AND held.epoch = $2 AND held.owner = $3
+		LEFT JOIN threads t ON t.id = $4 AND (t.id = held.id OR t.id = held.parent_id OR t.parent_id = held.id)
+		LEFT JOIN events e ON e.thread_id = t.id AND e.seq > $5 AND $6 > 0
+		ORDER BY e.seq LIMIT max($6, 1)`, ident(l.Thread), l.Epoch, l.Owner, ident(thread), after, limit)
+	switch {
+	case err != nil:
+		return nil, 0, err
+	case !held:
+		return nil, 0, fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
+	case !there:
+		return nil, 0, notFound("thread", thread)
+	}
+	return events, last, nil
+}
+
+// events reads a page of a thread's log from a query for logCols, with other
+// columns before them. A page without events is a row with the number 0. It
+// reports whether there was a row.
+func (s *Store) events(ctx context.Context, thread string, before []any, query string, args ...any) (events []model.Event, found bool, _ error) {
+	var created int64
 	e := model.Event{ThreadID: thread}
-	found := false
-	// One statement, so the page and the end of the log agree. An empty page
-	// is one row without an event.
-	err := s.reader().each(ctx, []any{&last, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, fromJSON{&e.Data}, &created}, func() {
+	err := s.reader().each(ctx, append(before, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, fromJSON{&e.Data}, &created), func() {
 		found = true
 		if e.Seq > 0 {
 			e.Time = time.UnixMicro(created)
 			events = append(events, e)
 		}
-	}, `SELECT t.last_seq, coalesce(e.seq, 0), coalesce(e.turn_id, ''), coalesce(e.step_key, ''),
-		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 0)
-		FROM threads t LEFT JOIN events e ON e.thread_id = t.id AND e.seq > $2 AND $3 > 0
-		WHERE t.id = $1 ORDER BY e.seq LIMIT max($3, 1)`, ident(thread), after, limit)
+	}, query, args...)
 	if err != nil {
-		return nil, 0, dbErr(ctx, err)
+		return nil, false, dbErr(ctx, err)
 	}
-	if !found {
-		return nil, 0, notFound("thread", thread)
-	}
-	return events, last, nil
+	return events, found, nil
 }
 
 // Locate implements store.Store.

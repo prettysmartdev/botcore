@@ -143,8 +143,7 @@ func (b *botcore) update(fn func()) {
 // fenced is update for a write under a lease, which is refused if it is stale.
 func (b *botcore) fenced(l wire.Lease, fn func() error) (err error) {
 	b.update(func() {
-		r := b.runners[l.RunnerID]
-		if b.deleted || r == nil || r.killed || l.Thread != threadID || l.Epoch != b.epoch || l.RunnerID != b.owner {
+		if !b.held(l) {
 			err = core.ErrLeaseLost
 			return
 		}
@@ -154,6 +153,12 @@ func (b *botcore) fenced(l wire.Lease, fn func() error) (err error) {
 }
 
 // The methods from here to the handlers need the lock.
+
+// held reports whether a lease is the thread's.
+func (b *botcore) held(l wire.Lease) bool {
+	r := b.runners[l.RunnerID]
+	return !b.deleted && r != nil && !r.killed && l.Thread == threadID && l.Epoch == b.epoch && l.RunnerID == b.owner
+}
 
 func (b *botcore) turn(id core.TurnID) *turn {
 	for _, t := range b.turns {
@@ -871,9 +876,22 @@ func (b *botcore) DeletionDone(string, int64, string) error {
 	return nil
 }
 
-func (b *botcore) ListEvents(_ core.ThreadID, after int64, limit int) ([]core.Event, int64, error) {
+// ListEvents reads as botcore lets a runner's token: under a lease, the thread
+// itself and its children. The thread here has no parent.
+func (b *botcore) ListEvents(l wire.Lease, th core.ThreadID, after int64, limit int) ([]core.Event, int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	switch {
+	case l == wire.Lease{}:
+		return nil, 0, &core.Error{Code: core.CodeDenied, Message: "a runner token reads events only under a lease"}
+	case !b.held(l):
+		return nil, 0, core.ErrLeaseLost
+	case th == threadID:
+	case b.child(th) != nil:
+		return nil, 0, nil // the children here have no log
+	default:
+		return nil, 0, &core.Error{Code: core.CodeNotFound, Message: fmt.Sprintf("there is no thread %q", th)}
+	}
 	if limit <= 0 || limit > eventsPage {
 		limit = eventsPage
 	}

@@ -45,6 +45,8 @@ func TestFieldLimits(t *testing.T) {
 		{"the input", 20, &botcorev1.BeginStepRequest{Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Input: said(long(16))}}},
 			&botcorev1.BeginStepRequest{Step: &botcorev1.BeginStepRequest_Spawn{Spawn: &botcorev1.SpawnSpec{Input: said(long(17))}}}},
 		{"key", 25, &botcorev1.SubmitRequest{Key: long(25)}, &botcorev1.SubmitRequest{Key: long(26)}},
+		{"lease.thread_id", 25, &botcorev1.ListEventsRequest{Lease: &botcorev1.Lease{ThreadId: long(25)}}, &botcorev1.ListEventsRequest{Lease: &botcorev1.Lease{ThreadId: long(26)}}},
+		{"lease.runner_id", 25, &botcorev1.ListEventsRequest{Lease: &botcorev1.Lease{RunnerId: long(25)}}, &botcorev1.ListEventsRequest{Lease: &botcorev1.Lease{RunnerId: long(26)}}},
 		{"input", 3, &botcorev1.SubmitRequest{Input: said("", "", "")}, &botcorev1.SubmitRequest{Input: said("", "", "", "")}},
 		{"labels", 2, &botcorev1.CreateThreadRequest{Labels: labels(2)}, &botcorev1.CreateThreadRequest{Labels: labels(3)}},
 		{"a key of labels", 5, &botcorev1.CreateThreadRequest{Labels: map[string]string{long(5): ""}}, &botcorev1.CreateThreadRequest{Labels: map[string]string{long(6): ""}}},

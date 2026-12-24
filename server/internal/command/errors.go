@@ -102,8 +102,11 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return &Error{Code: CodeNotFound, Message: err.Error()}
 	case errors.Is(err, model.ErrBusy):
 		return &Error{Code: CodeBusy, Message: err.Error(), Fix: "try again when earlier turns have finished"}
-	case errors.Is(err, model.ErrInvalid):
+	case errors.Is(err, model.ErrInvalid), errors.Is(err, model.ErrDenied):
 		e := &Error{Code: CodeInvalid, Message: err.Error()}
+		if errors.Is(err, model.ErrDenied) {
+			e.Code = CodeDenied
+		}
 		var fix *model.FixError
 		if errors.As(err, &fix) {
 			e.Fix = fix.Fix

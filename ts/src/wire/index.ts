@@ -15,7 +15,7 @@ import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope
 import type { Event, Grant, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
-import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
+import type { Bot, ListEventsResponse, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
@@ -264,9 +264,7 @@ export class Conn {
 
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
-    const request = { threadId: thread, afterSeq: BigInt(whole(after, "after")), limit: int32(limit, "limit") };
-    const res = await this.#repeat(signal, this.#client.listEvents, request);
-    return { events: res.events.map(fromEvent), lastSeq: Number(res.lastSeq) };
+    return fromPage(await this.#repeat(signal, this.#client.listEvents, toPage(thread, after, limit)));
   }
 
   /**
@@ -325,7 +323,7 @@ export class Conn {
 
   /** Returns the calls for one lease, which lasts ttl milliseconds. */
   held(lease: t.Lease, ttl: number): Held {
-    return new Held(this.#runtime, lease, ttl);
+    return new Held(this.#runtime, this.#client, lease, ttl);
   }
 }
 
@@ -336,11 +334,13 @@ export class Conn {
  */
 export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
+  readonly #client: Client<typeof ClientService>;
   readonly #lease: ReturnType<typeof toLease>;
   readonly #limit: number;
 
-  constructor(calls: Client<typeof pb.RuntimeService>, lease: t.Lease, ttl: number) {
+  constructor(calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: t.Lease, ttl: number) {
     this.#calls = calls;
+    this.#client = client;
     this.#lease = toLease(lease);
     this.#limit = ttl;
   }
@@ -459,6 +459,15 @@ export class Held {
       unstartedTurnId: s.unstarted,
     });
   }
+
+  /**
+   * Reads one page of a log, and says where the log ends. The thread is the one under the
+   * lease, its parent or one of its children: a runner's token reads no other.
+   */
+  async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+    const request = { ...toPage(thread, after, limit), lease: this.#lease };
+    return fromPage(await repeat(signal, this.#limit, this.#client.listEvents, request));
+  }
 }
 
 /**
@@ -502,6 +511,14 @@ function capabilities(r: t.RuntimeInfo) {
 
 function toOutbox(jobs: t.Job[] = []) {
   return jobs.map((j) => ({ queue: j.queue, kind: j.kind, data: bytes(j.data) }));
+}
+
+function toPage(thread: string, after: number, limit: number) {
+  return { threadId: thread, afterSeq: BigInt(whole(after, "after")), limit: int32(limit, "limit") };
+}
+
+function fromPage(res: ListEventsResponse): { events: Event[]; lastSeq: number } {
+  return { events: res.events.map(fromEvent), lastSeq: Number(res.lastSeq) };
 }
 
 function toLease(l: t.Lease) {

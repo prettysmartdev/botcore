@@ -289,7 +289,7 @@ func (r *runner) serve(h *hold, a wire.Assignment) {
 // stay here without one. unstarted is this turn's id if the runner stopped
 // before RunTurn was called for it.
 func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Assignment, unstarted core.TurnID, stay bool) {
-	t := newTurn(r.conn, h, a.Turn)
+	t := newTurn(h, a.Turn)
 	var err error
 	if s == nil {
 		s, err = r.open(h, t, a)

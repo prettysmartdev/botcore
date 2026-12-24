@@ -335,8 +335,8 @@ func Catalogue() []CLICommand {
 		{Name: "migrate", Help: "bring botcore's own tables to this version"},
 		{Name: "token", Group: true, Help: "create, list and revoke service, runner and admin tokens"},
 		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +
-			"runner --runtime NAME... --tenant NAME... | admin  [--name TEXT] [--json]",
-			Help: "create a token and print it, once; --runtime and --tenant can be repeated"},
+			"runner --runtime NAME... --tenant NAME... [--spawn NAME...] | admin  [--name TEXT] [--json]",
+			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
 		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},

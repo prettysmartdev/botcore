@@ -51,11 +51,11 @@ func TestTokens(t *testing.T) {
 	if err := json.Unmarshal([]byte(ok("create", "--json", "service", "--scope", "acme/eng", "--verbs=read,write")), &service); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(ok("create", "runner", "--runtime=a", "--runtime=b", "--tenant", "acme", "--json")), &runner); err != nil {
+	if err := json.Unmarshal([]byte(ok("create", "runner", "--runtime=a", "--runtime=b", "--tenant", "acme", "--spawn", "c", "--spawn=d", "--json")), &runner); err != nil {
 		t.Fatal(err)
 	}
 	if fmt.Sprint(service["kind"], service["scope"], service["verbs"]) != "service[acme eng] [read write]" ||
-		fmt.Sprint(runner["kind"], runner["runtimes"], runner["tenants"]) != "runner[a b] [acme]" {
+		fmt.Sprint(runner["kind"], runner["runtimes"], runner["tenants"], runner["spawns"]) != "runner[a b] [acme] [c d]" {
 		t.Errorf("created %v and %v", service, runner)
 	}
 
@@ -69,7 +69,7 @@ func TestTokens(t *testing.T) {
 	if all[0]["revoked_at"] != nil || all[1]["revoked_at"] == nil || all[1]["id"] != id {
 		t.Errorf("listed %s", asJSON)
 	}
-	if !strings.Contains(table, "read,write on acme/eng") || !strings.Contains(table, "a,b for acme") || strings.Count(table, "\n") != 4 {
+	if !strings.Contains(table, "read,write on acme/eng") || !strings.Contains(table, "a,b for acme, may spawn c,d") || strings.Count(table, "\n") != 4 {
 		t.Errorf("listed\n%s", table)
 	}
 	for _, token := range []string{strings.TrimSpace(admin), service["token"].(string), runner["token"].(string)} {
@@ -93,6 +93,8 @@ func TestTokens(t *testing.T) {
 		{1, "verb", []string{"create", "service", "--scope=acme", "--verbs=admin"}},
 		{1, "tenant", []string{"create", "runner", "--runtime=a"}},
 		{1, "only a service token", []string{"create", "admin", "--scope=acme"}},
+		{1, "only a runner token", []string{"create", "admin", "--spawn=a"}},
+		{1, "empty", []string{"create", "runner", "--runtime=a", "--tenant=acme", "--spawn="}},
 		{1, "kind", []string{"create", "root"}},
 		{1, "Fix:", []string{"revoke", "nope"}},
 	} {

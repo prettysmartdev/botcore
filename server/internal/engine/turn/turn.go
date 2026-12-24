@@ -347,6 +347,9 @@ type Spec struct {
 	// Rerun says that the runner ran this step before under the same lease,
 	// and that it failed.
 	Rerun bool
+	// Spawnable says on which runtimes the caller may start a child. Nil allows
+	// all.
+	Spawnable func(runtime string) bool
 }
 
 // Ask is a question to store.
@@ -426,7 +429,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindAsk:
 			out, err = t.beginAsk(ctx, f, l, cur, key, st, spec.Ask)
 		case model.KindSpawn:
-			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn)
+			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spec.Spawnable)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
 		case model.KindSteer:
@@ -562,7 +565,7 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 	return Outcome{Done: &s}, nil
 }
 
-func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn) (Outcome, error) {
+func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn, spawnable func(string) bool) (Outcome, error) {
 	if (sp.Runtime == "") == (sp.Bot == "") {
 		return Outcome{}, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
@@ -582,6 +585,10 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	if err != nil {
 		return Outcome{}, err
 	}
+	// Only now is the runtime of a bot known. The error undoes the child.
+	if spawnable != nil && !spawnable(child.Runtime) {
+		return Outcome{}, notSpawnable(key, sp)
+	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
 	if err := f.PutStep(ctx, s); err != nil {
@@ -592,6 +599,18 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 		return Outcome{}, err
 	}
 	return Outcome{Done: &s}, nil
+}
+
+// notSpawnable names what the caller asked for: a bot's runtime is not the
+// runner's to know.
+func notSpawnable(key string, sp *Spawn) error {
+	on, name := fmt.Sprintf("on the runtime %q", sp.Runtime), "it"
+	if sp.Bot != "" {
+		on, name = fmt.Sprintf("from the bot %q", sp.Bot), "the bot's runtime"
+	}
+	return &model.FixError{
+		Err: fmt.Errorf("%w: spawn %q starts a child %s, and the runner's token doesn't allow that", model.ErrDenied, key, on),
+		Fix: "give the runner a token that names " + name + " with --spawn"}
 }
 
 func (t *Turns) beginJoin(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, j *Join) (Outcome, error) {

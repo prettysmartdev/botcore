@@ -80,7 +80,7 @@ func (c *Commands) reach(ctx context.Context, id Identity, op string, v Verb, th
 	if err != nil {
 		return c.fail(ctx, op, err)
 	}
-	if id.Allows(v, p.Scope) || id.kind == model.TokenRunner && id.serves.Allows(p.Runtime, p.Scope.Tenant()) {
+	if id.Allows(v, p.Scope) {
 		return nil
 	}
 	what, name := "thread", thread
@@ -209,10 +209,25 @@ func (c *Commands) Delete(ctx context.Context, id Identity, thread string, tree 
 	return c.fail(ctx, "delete", c.eng.Delete(ctx, thread, tree))
 }
 
-// ListEvents reads a page of a thread's log, and where the log ends.
-func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, after int64, limit int) ([]model.Event, int64, *Error) {
-	if e := id.can(model.VerbRead); e != nil && id.kind != model.TokenRunner {
-		return nil, 0, e
+// ListEvents reads a page of a thread's log, and where the log ends. With a
+// lease, the thread is the one under it, its parent or one of its children. A
+// runner token needs one, since it names the threads that its runners could
+// get, and a runner reads only what it has.
+func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, after int64, limit int, lease *model.Lease) ([]model.Event, int64, *Error) {
+	var held model.Lease
+	switch {
+	case lease != nil:
+		held = *lease
+		if e := id.lease(&held); e != nil {
+			return nil, 0, e
+		}
+	case id.kind == model.TokenRunner:
+		return nil, 0, &Error{Code: CodeDenied, Message: "a runner token reads events only under a lease",
+			Fix: "send the lease of a thread that the runner holds"}
+	default:
+		if e := id.can(model.VerbRead); e != nil {
+			return nil, 0, e
+		}
 	}
 	if thread == "" {
 		return nil, 0, invalid("reading events needs a thread")
@@ -222,6 +237,10 @@ func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, a
 	}
 	if limit == 0 || limit > c.o.PageSize {
 		limit = c.o.PageSize
+	}
+	if lease != nil {
+		evs, last, err := c.st.EventsHeld(ctx, held, thread, after, limit)
+		return evs, last, c.fail(ctx, "list events", err)
 	}
 	if e := c.reach(ctx, id, "list events", model.VerbRead, thread, ""); e != nil {
 		return nil, 0, e
@@ -313,10 +332,13 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 }
 
 // BeginStep records the intent to run a step, or returns its stored
-// outcome.
+// outcome. A runner token starts children only on the runtimes that it names.
 func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, *Error) {
 	if e := id.lease(&l); e != nil {
 		return turn.Outcome{}, e
+	}
+	if id.kind == model.TokenRunner {
+		spec.Spawnable = id.serves.MaySpawn
 	}
 	out, err := c.eng.Turns.Begin(ctx, l, turnID, key, spec)
 	if err != nil {

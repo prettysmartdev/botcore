@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 
 import { custom, hasCode } from "../runtime/index.js";
 import type { Capabilities, Runtime, Session, Thread, Turn } from "../runtime/index.js";
+import { Botcore, threadId } from "./botcore.js";
 import { start as startThread } from "./index.js";
 import type { End, TestConfig, TestThread } from "./index.js";
 
@@ -312,6 +313,32 @@ test("history and refusals", async () => {
   for (let i = 0; i < 60; i++) wantDone(await th.wait(th.submit("go")));
   // The start, the second run of the step and the end of each turn before, and two of the last.
   assert.equal((await th.wait(th.submit("go"))).result, 182);
+});
+
+// The stand-in lets a runner read what botcore does: the thread under its lease and the children.
+test("a read needs the lease", async () => {
+  const b = new Botcore("agent", { scope: ["acme"], refs: {}, askLimit: 1000 });
+  const stop = new AbortController();
+  try {
+    b.addRunner("r");
+    b.submit([{ role: "user", text: "go" }]);
+    const hello = { runnerId: "r", maxTurns: 1, runtimes: [{ name: "agent", version: "", replay: true, steer: false, park: false }] };
+    let lease;
+    for await (const n of b.work(stop.signal, hello)) if ((lease = n.assign?.lease)) break;
+    assert.ok(lease);
+    b.children.push({ id: "child-1", turn: "", key: "c", runtime: "helper", input: "", refs: {} });
+    assert.equal((await b.listEvents(lease, threadId, 0, 0)).events.length, 1);
+    assert.deepEqual(await b.listEvents(lease, "child-1", 0, 0), { events: [], lastSeq: 0 });
+    const refused = (l: typeof lease | undefined, thread: string, code: Parameters<typeof hasCode>[1]) =>
+      assert.rejects(b.listEvents(l, thread, 0, 0), (err) => hasCode(err, code));
+    await refused(lease, "thread-2", "not_found");
+    await refused(undefined, threadId, "denied");
+    await refused({ ...lease, epoch: lease.epoch + 1n }, threadId, "lease_lost");
+    await refused({ ...lease, runnerId: "s" }, threadId, "lease_lost");
+  } finally {
+    stop.abort();
+    b.close();
+  }
 });
 
 test("a runner that can't start fails the test", async () => {

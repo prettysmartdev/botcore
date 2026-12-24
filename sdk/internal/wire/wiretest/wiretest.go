@@ -64,6 +64,7 @@ type Server struct {
 	headers []http.Header
 	hellos  []wire.Hello
 	leases  []wire.Lease
+	reads   []wire.Lease
 	begins  []wire.Begin
 	commits []wire.Commit
 	ends    []wire.End
@@ -149,6 +150,11 @@ func recorded[T any](s *Server, list *[]T) []T {
 func (s *Server) Headers() []http.Header { return recorded(s, &s.headers) }
 func (s *Server) Hellos() []wire.Hello   { return recorded(s, &s.hellos) }
 func (s *Server) Leases() []wire.Lease   { return recorded(s, &s.leases) }
+
+// Reads returns the leases that ListEvents was called with, zero for a call
+// without one.
+func (s *Server) Reads() []wire.Lease { return recorded(s, &s.reads) }
+
 func (s *Server) Begins() []wire.Begin   { return recorded(s, &s.begins) }
 func (s *Server) Commits() []wire.Commit { return recorded(s, &s.commits) }
 func (s *Server) Ends() []wire.End       { return recorded(s, &s.ends) }
@@ -322,7 +328,7 @@ func (s scripted) DeletionDone(_ string, id int64, take string) error {
 }
 
 // ListEvents gives two events at a time unless asked for fewer.
-func (s scripted) ListEvents(_ core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error) {
+func (s scripted) ListEvents(l wire.Lease, _ core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error) {
 	if err := s.enter("ListEvents"); err != nil {
 		return nil, 0, err
 	}
@@ -330,6 +336,7 @@ func (s scripted) ListEvents(_ core.ThreadID, after int64, limit int) (events []
 		limit = 2
 	}
 	s.record(func() {
+		s.reads = append(s.reads, l)
 		for _, e := range s.events {
 			last = e.Seq
 			if e.Seq > after && len(events) < limit {

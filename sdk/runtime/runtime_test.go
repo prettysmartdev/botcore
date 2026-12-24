@@ -531,6 +531,9 @@ func TestHistoryReadsAllPages(t *testing.T) {
 		for range tn.History(ctx, 0) {
 			break
 		}
+		for _, l := range s.Reads() {
+			equal(t, "the lease of a read", l, wire.Lease{Thread: "th", Epoch: 4, RunnerID: "r1"})
+		}
 		s.FailNext("ListEvents", core.ErrDenied)
 		for _, err := range tn.History(ctx, 0) {
 			if !errors.Is(err, core.ErrDenied) {
@@ -543,6 +546,31 @@ func TestHistoryReadsAllPages(t *testing.T) {
 	s.Assign(assignment("turn", longTTL))
 	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
 	wantDone(t, s)
+}
+
+// A read is refused like a write once the thread has another owner, and the turn
+// ends the same way.
+func TestLeaseLostOnHistory(t *testing.T) {
+	s := wiretest.New(t, wiretest.Hooks{})
+	s.FailNext("ListEvents", core.ErrLeaseLost)
+	a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+		for _, err := range tn.History(ctx, 0) {
+			if !errors.Is(err, core.ErrLeaseLost) {
+				t.Errorf("got %v", err)
+			}
+		}
+		<-ctx.Done()
+		if !errors.Is(context.Cause(ctx), core.ErrLeaseLost) {
+			t.Errorf("cause %v", context.Cause(ctx))
+		}
+		return nil
+	}}
+	start(t, s, a)
+	s.Assign(assignment("turn", longTTL))
+	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+	if n := len(s.Ends()); n != 0 {
+		t.Errorf("the turn was ended %d times", n)
+	}
 }
 
 func TestLeaseLostOnCommit(t *testing.T) {
