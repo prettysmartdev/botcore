@@ -25,8 +25,12 @@ func TestMigrateAndOpen(t *testing.T) {
 			if _, err := database.Open(ctx, url); !errors.As(err, &wrong) || wrong.Found != 0 {
 				t.Fatalf("opening an empty database: %v; want a VersionError for version 0", err)
 			}
-			if err := database.Migrate(ctx, url); err != nil {
-				t.Fatal(err)
+			applied, err := database.Migrate(ctx, url)
+			if n := len(applied); err != nil || n == 0 || applied[n-1] != schema.Version {
+				t.Fatalf("migrating an empty database applied %v, %v; want all up to %d", applied, err, schema.Version)
+			}
+			if applied, err := database.Migrate(ctx, url); err != nil || len(applied) != 0 {
+				t.Fatalf("migrating again applied %v, %v; want nothing", applied, err)
 			}
 			var thread string
 			for range 2 { // what one stored, the next one finds
@@ -61,7 +65,7 @@ func TestSQLiteFile(t *testing.T) {
 		if _, err := os.Stat(file); err == nil {
 			t.Errorf("opening %s created the file", url)
 		}
-		if err := database.Migrate(ctx, url); err != nil {
+		if _, err := database.Migrate(ctx, url); err != nil {
 			t.Error(err)
 		}
 		if _, err := os.Stat(file); err != nil {
@@ -81,7 +85,7 @@ func TestBadURLs(t *testing.T) {
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("the error shows the password: %v", err)
 		}
-		if err := database.Migrate(t.Context(), url); err == nil {
+		if _, err := database.Migrate(t.Context(), url); err == nil {
 			t.Errorf("%q was migrated", url)
 		}
 	}

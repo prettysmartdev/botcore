@@ -213,7 +213,7 @@ func (p *cluster) instance(role, database string) *instance {
 func (i *instance) install() *instance {
 	i.Helper()
 	ctx := i.Context()
-	if err := schema.MigratePostgres(ctx, i.pool); err != nil {
+	if _, err := schema.MigratePostgres(ctx, i.pool); err != nil {
 		i.Fatal(err)
 	}
 	th, err := i.st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})

@@ -125,9 +125,11 @@ func (d *DB) Pool() *pgxpool.Pool { return d.pool }
 // Migrate brings the tables to schema.Version.
 func (d *DB) Migrate(ctx context.Context) error {
 	if d.pool != nil {
-		return schema.MigratePostgres(ctx, d.pool)
+		_, err := schema.MigratePostgres(ctx, d.pool)
+		return err
 	}
-	return schema.MigrateSQLite(ctx, d.file)
+	_, err := schema.MigrateSQLite(ctx, d.file)
+	return err
 }
 
 // Check is the check that botcore makes before it serves.

@@ -89,27 +89,29 @@ func Open(ctx context.Context, url string) (*Database, error) {
 }
 
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that
-// isn't there is created.
-func Migrate(ctx context.Context, url string) error {
+// isn't there is created. It returns the versions that it applied, and none if
+// the tables were at that version already.
+func Migrate(ctx context.Context, url string) ([]int, error) {
 	path, isFile, err := sqliteFile(url)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if isFile {
 		s, err := sqlite.Open(ctx, path, true)
 		if err != nil {
-			return marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
+			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
-		err = errors.Join(schema.MigrateSQLite(ctx, s.DB()), s.Close())
-		return marked(sqlite.IsOutage(ctx, err), err)
+		applied, err := schema.MigrateSQLite(ctx, s.DB())
+		err = errors.Join(err, s.Close())
+		return applied, marked(sqlite.IsOutage(ctx, err), err)
 	}
 	pool, err := connect(ctx, url)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer pool.Close()
-	err = schema.MigratePostgres(ctx, pool)
-	return marked(postgres.IsOutage(ctx, err), err)
+	applied, err := schema.MigratePostgres(ctx, pool)
+	return applied, marked(postgres.IsOutage(ctx, err), err)
 }
 
 // sqliteFile returns the path in a SQLite URL, or false for a Postgres one.

@@ -12,45 +12,48 @@ import (
 // db must take the write lock as they begin, as those of the store's
 // connection do: then several instances may call it at once, and one
 // migrates while the others wait and find nothing to do. A database that is
-// newer than Version is an error and is left alone.
-func MigrateSQLite(ctx context.Context, db *sql.DB) error {
-	if err := migrateSQLite(ctx, db); err != nil {
-		return fmt.Errorf("migrate the database schema: %w", err)
+// newer than Version is an error and is left alone. It returns the versions
+// that it applied, in order, and none if the tables were at Version already.
+func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
+	applied, err := migrateSQLite(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("migrate the database schema: %w", err)
 	}
-	return nil
+	return applied, nil
 }
 
-func migrateSQLite(ctx context.Context, db *sql.DB) error {
+func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }() // after a commit it does nothing
 	found, err := installedSQLite(ctx, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	todo, err := migrations("sqlite", found)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if found == 0 {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE botcore_schema (
 			version    INTEGER PRIMARY KEY,
 			applied_at INTEGER NOT NULL) STRICT`); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, m := range todo {
 		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-			return fmt.Errorf("migration %d: %w", m.version, err)
+			return nil, fmt.Errorf("migration %d: %w", m.version, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO botcore_schema (version, applied_at) VALUES ($1, $2)`,
 			m.version, time.Now().UnixMicro()); err != nil {
-			return err
+			return nil, err
 		}
+		applied = append(applied, m.version)
 	}
-	return tx.Commit()
+	return applied, tx.Commit()
 }
 
 // SQLiteQuerier is a database or a transaction that can read.

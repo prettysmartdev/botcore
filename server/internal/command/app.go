@@ -171,15 +171,24 @@ func checkDatabase(cfg Config) error {
 	return nil
 }
 
-// Migrate brings botcore's own tables to this version.
+// Migrate brings botcore's own tables to this version, and says to out what it
+// did.
 func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 	if err := checkDatabase(cfg); err != nil {
 		return err
 	}
-	if err := database.Migrate(ctx, cfg.DatabaseURL); err != nil {
+	applied, err := database.Migrate(ctx, cfg.DatabaseURL)
+	if err != nil {
 		return withFix(err)
 	}
-	fmt.Fprintf(out, "schema is at version %d\n", schema.Version)
+	switch n := len(applied); n {
+	case 0:
+		fmt.Fprintf(out, "nothing to do: the schema was already at version %d\n", schema.Version)
+	case 1:
+		fmt.Fprintf(out, "applied version %d; the schema is now at version %d\n", applied[0], schema.Version)
+	default:
+		fmt.Fprintf(out, "applied versions %d to %d; the schema is now at version %d\n", applied[0], applied[n-1], schema.Version)
+	}
 	return nil
 }
 
@@ -242,25 +251,34 @@ func Serve(ctx context.Context, cfg Config, fe Frontend, log *slog.Logger) error
 	return err
 }
 
-// CLICommand is one command of the botcore binary.
+// CLICommand is one command of the botcore binary, or a group of them.
 type CLICommand struct {
+	// Name is several words for a command in a group, whose name comes first.
 	Name string
 	// Takes is the arguments and flags that the command has besides the
 	// settings.
 	Takes string
 	Help  string
+	// Flags says that the command has every setting that isn't a secret as a
+	// flag. The others read what they need from the environment only.
+	Flags bool
+	// Group says that this is no command by itself. It is the first word of
+	// those that follow it.
+	Group bool
 }
 
 // Catalogue is the single source of CLI commands and their help.
 func Catalogue() []CLICommand {
 	return []CLICommand{
-		{Name: "serve", Help: "run an instance"},
+		{Name: "serve", Flags: true, Help: "run an instance"},
 		{Name: "migrate", Help: "bring botcore's own tables to this version"},
+		{Name: "token", Group: true, Help: "create, list and revoke service, runner and admin tokens"},
 		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +
 			"runner --runtime NAME... --tenant NAME... | admin  [--name TEXT] [--json]",
 			Help: "create a token and print it, once; --runtime and --tenant can be repeated"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
+		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},
 		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}
 }
@@ -269,13 +287,16 @@ func Catalogue() []CLICommand {
 type SettingHelp struct {
 	Flag, Env, Default, Help string
 	Secret                   bool
+	// Database says that it names the database, which every command needs.
+	Database bool
 }
 
 // Settings lists every setting for the CLI's help.
 func Settings() []SettingHelp {
 	var out []SettingHelp
 	for _, s := range config.Settings() {
-		out = append(out, SettingHelp{Flag: s.Name, Env: s.Env, Default: s.Default, Help: s.Help, Secret: s.Secret})
+		out = append(out, SettingHelp{Flag: s.Name, Env: s.Env, Default: s.Default, Help: s.Help, Secret: s.Secret,
+			Database: s.Env == config.DatabaseEnv})
 	}
 	return out
 }

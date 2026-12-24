@@ -23,7 +23,7 @@ func openTest(t *testing.T, path string, busy time.Duration) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if err := schema.MigrateSQLite(t.Context(), s.DB()); err != nil {
+	if _, err := schema.MigrateSQLite(t.Context(), s.DB()); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -179,7 +179,7 @@ func TestMigrateFromVersion2(t *testing.T) {
 			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
+	if _, err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {

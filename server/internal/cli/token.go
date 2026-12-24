@@ -41,14 +41,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 	case "token revoke":
 		want = 1
 	}
-	misused := func(err error) int {
-		if errors.Is(err, flag.ErrHelp) {
-			usage(e.Stdout)
-			return 0
-		}
-		fmt.Fprintf(e.Stderr, "botcore %s: %v\n", name, err)
-		return 2
-	}
+	misused := func(err error) int { return misused(e, name, err) }
 	// The argument can stand before the flags and after them.
 	var pos []string
 	for rest := args; len(rest) > 0; {
@@ -64,7 +57,8 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		return misused(errors.New("too many arguments"))
 	}
 	if len(pos) < want {
-		return misused(fmt.Errorf("an argument is missing; it is %q", "botcore "+synopsis(name)))
+		c, _, _ := find(strings.Fields(name))
+		return misused(fmt.Errorf("an argument is missing; it is %q", "botcore "+synopsis(c)))
 	}
 	cfg, _, err := command.ResolveConfig(nil, e.Getenv)
 	if err != nil {

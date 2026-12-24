@@ -50,6 +50,9 @@ const (
 	DefaultMaxTenantTurns = 10000
 )
 
+// DatabaseEnv is the one setting that every command needs.
+const DatabaseEnv = "BOTCORE_DATABASE_URL"
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -67,7 +70,7 @@ type Setting struct {
 // Settings lists every setting, in the order help shows them.
 func Settings() []Setting {
 	return []Setting{
-		{Name: "database-url", Env: "BOTCORE_DATABASE_URL", Secret: true,
+		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
