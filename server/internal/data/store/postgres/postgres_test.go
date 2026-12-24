@@ -1,129 +1,33 @@
 package postgres_test
 
 import (
-	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/storetest"
 )
 
-// emptyDB returns a pool whose search_path is a new, empty Postgres schema
-// that is dropped after the test.
-func emptyDB(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	url := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if url == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
-	}
-	cfg, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "test_" + strings.ToLower(rand.Text())
-	cfg.ConnConfig.RuntimeParams["search_path"] = name
-	cfg.MaxConns = 12
-	ctx := context.Background()
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+name); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA `+name+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-	})
-	return pool
-}
-
-func migratedDB(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	pool := emptyDB(t)
-	if err := schema.Migrate(context.Background(), pool); err != nil {
-		t.Fatal(err)
-	}
-	return pool
-}
-
 func TestStore(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) store.Store {
-		return postgres.New(migratedDB(t))
-	})
-}
-
-func TestMigrate(t *testing.T) {
-	ctx := context.Background()
-	pool := emptyDB(t)
-
-	err := schema.Check(ctx, pool)
-	if err == nil || !strings.Contains(err.Error(), "version 0") || !strings.Contains(err.Error(), fmt.Sprintf("version %d", schema.Version)) {
-		t.Fatalf("Check on an empty database: %v; want both versions named", err)
-	}
-
-	// Several instances start at once.
-	var wg sync.WaitGroup
-	for range 5 {
-		wg.Go(func() {
-			if err := schema.Migrate(ctx, pool); err != nil {
-				t.Errorf("Migrate: %v", err)
-			}
-		})
-	}
-	wg.Wait()
-	if err := schema.Check(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-
-	// Again, with data in place: nothing changes.
-	s := postgres.New(pool)
-	th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Peek(ctx, th.ID); err != nil {
-		t.Fatal(err)
-	}
-
-	// A newer database is refused by both, and left alone.
-	if _, err := pool.Exec(ctx, `INSERT INTO botcore_schema (version) VALUES (99)`); err != nil {
-		t.Fatal(err)
-	}
-	for name, err := range map[string]error{"Check": schema.Check(ctx, pool), "Migrate": schema.Migrate(ctx, pool)} {
-		if err == nil || !strings.Contains(err.Error(), "version 99") {
-			t.Errorf("%s on a newer database: %v; want an error that names version 99", name, err)
-		}
-	}
+	storetest.Run(t, func(t *testing.T) *dbtest.DB { return dbtest.Postgres(t) })
 }
 
 // An upgrade keeps what is there, including a turn that runs.
 func TestMigrateFromVersion1(t *testing.T) {
 	ctx := t.Context()
-	pool := emptyDB(t)
-	first, err := os.ReadFile("../../schema/migrations/0001_init.sql")
+	db := dbtest.Postgres(t)
+	pool := db.Pool()
+	first, err := os.ReadFile("../../schema/migrations/postgres/0001_init.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,19 +38,21 @@ func TestMigrateFromVersion1(t *testing.T) {
 		INSERT INTO threads (id, tenant, scope, runtime, root_id, epoch, owner, lease_until, ready_at, next_turn)
 			VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', 3, 'w1', clock_timestamp() + interval '1 minute', clock_timestamp(), 2);
 		INSERT INTO turns (id, thread_id, n, input, status, attempts) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 'running', 1);
-		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel')`); err != nil {
+		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel');
+		INSERT INTO outbox (thread_id, turn_id, queue, kind, data)
+			VALUES ('`+thread+`', '`+turn+`', 'mail', 'a', '1'), ('`+thread+`', '`+turn+`', 'mail', 'b', NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.Check(ctx, pool); err == nil {
+	if err := db.Check(ctx); err == nil {
 		t.Fatal("Check accepted version 1")
 	}
-	if err := schema.Migrate(ctx, pool); err != nil {
+	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.Check(ctx, pool); err != nil {
+	if err := db.Check(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := postgres.New(pool)
+	s := db.Store
 	if err := s.Fenced(ctx, model.Lease{Thread: thread, Epoch: 3, Owner: "w1"}, func(f store.Fenced) error {
 		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
 			return err
@@ -158,49 +64,54 @@ func TestMigrateFromVersion1(t *testing.T) {
 	if n, err := s.Held(ctx, "w1"); err != nil || n != 1 {
 		t.Fatalf("w1 holds %d threads, %v; want 1", n, err)
 	}
+	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
+	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
+		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
+	}
 }
 
-// countingQueue writes to the database through the transaction it is given.
-type countingQueue struct{ fail bool }
-
-func (q *countingQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{SharesTx: true} }
-func (q *countingQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *countingQueue) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
-	if _, err := tx.Driver().(pgx.Tx).Exec(ctx, `INSERT INTO woken VALUES ($1)`, w.Thread); err != nil {
-		return err
-	}
-	if q.fail {
-		return errors.New("queue is down")
-	}
-	return nil
-}
-
-func TestSharedTransactionWake(t *testing.T) {
-	ctx := context.Background()
-	pool := migratedDB(t)
-	if _, err := pool.Exec(ctx, `CREATE TABLE woken (thread text)`); err != nil {
+// A row that another transaction has locked is skipped, not waited for.
+func TestLockedRowsAreSkipped(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	q := &countingQueue{}
-	s := postgres.New(pool)
-	s.SetQueue(q)
+	s := db.Store
 	th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{Key: "a"}); err != nil {
+	if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 		t.Fatal(err)
 	}
-	q.fail = true
-	if _, err := s.Submit(ctx, th.ID, store.Submission{Key: "b"}); err == nil {
-		t.Fatal("a failed wake in the transaction must fail the submit")
+	old, err := s.Claim(ctx, th.ID, "w1", time.Millisecond)
+	if err != nil || old == nil {
+		t.Fatal(old, err)
 	}
-	var wakes, turns int
-	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM woken), (SELECT count(*) FROM turns)`).Scan(&wakes, &turns); err != nil {
+	time.Sleep(10 * time.Millisecond)
+	look := func() (listed int, lease *model.Lease) {
+		t.Helper()
+		wakes, err := s.Ready(ctx, nil, nil, 10, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err = s.Claim(ctx, th.ID, "w2", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(wakes), lease
+	}
+	if err := s.Fenced(ctx, *old, func(store.Fenced) error {
+		if listed, lease := look(); listed != 0 || lease != nil {
+			t.Errorf("%d threads listed and lease %v while the row is locked; want neither", listed, lease)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if wakes != 1 || turns != 1 {
-		t.Fatalf("%d wakes and %d turns stored; want 1 of each, and nothing from the failed submit", wakes, turns)
+	if listed, lease := look(); listed != 1 || lease == nil {
+		t.Errorf("%d threads listed and lease %v afterwards; want the thread", listed, lease)
 	}
 }
 
@@ -208,7 +119,11 @@ func TestSharedTransactionWake(t *testing.T) {
 // are cut, and the store works again without help.
 func TestTerminatedConnections(t *testing.T) {
 	ctx := t.Context()
-	admin := migratedDB(t)
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := db.Pool()
 	cfg := admin.Config()
 	cfg.MaxConns = 1 // so the one connection is the one to cut
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -294,11 +209,25 @@ func TestTerminatedConnections(t *testing.T) {
 	if _, err := postgres.New(down).Peek(ctx, th.ID); !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("no server: %v; want ErrUnavailable", err)
 	}
+}
 
-	// A caller that gives up is told so.
-	gone, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := s.Submit(gone, th.ID, store.Submission{}); !errors.Is(err, context.Canceled) || errors.Is(err, model.ErrUnavailable) {
-		t.Fatalf("a cancelled context: %v; want context.Canceled alone", err)
+// model.CheckJSON refuses the numbers that Postgres does, and no others.
+func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
+	pool := dbtest.Postgres(t).Pool()
+	for range 400 {
+		number := []string{"", "-"}[rand.IntN(2)]
+		if whole := strings.Repeat("0", rand.IntN(2)) + fmt.Sprint(rand.IntN(200)); whole[0] == '0' {
+			number += "0"
+		} else {
+			number += whole
+		}
+		if rand.IntN(2) == 0 {
+			number += "." + strings.Repeat("0", rand.IntN(4)) + fmt.Sprint(rand.IntN(100))
+		}
+		number += fmt.Sprintf("e%d", []int{131071, -16383, 0, 1 << 30, -400000}[rand.IntN(5)]+rand.IntN(9)-4)
+		_, err := pool.Exec(t.Context(), `SELECT $1::text::jsonb`, number)
+		if ours := model.CheckJSON([]byte(number)); (ours == nil) != (err == nil) {
+			t.Errorf("%s: CheckJSON says %v, and Postgres %v", number, ours, err)
+		}
 	}
 }

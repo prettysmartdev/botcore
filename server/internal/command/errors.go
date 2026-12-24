@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 )
 
 // Code names a kind of failure. The set is the same in every SDK.
@@ -58,11 +59,15 @@ const ProtocolVersion = "2"
 // full and shown without detail.
 func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Error {
 	var ce *Error
+	var version *schema.VersionError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &ce):
 		return ce
+	case errors.As(err, &version):
+		return &Error{Code: CodeUnsupportedVersion, Message: version.Error(),
+			Fix: "run \"botcore migrate\", and build with the same version of botcore everywhere; on Postgres, botcore's tables must also be on the search_path"}
 	case errors.Is(err, model.ErrLeaseLost):
 		return &Error{Code: CodeLeaseLost, Message: err.Error(),
 			Fix: "stop the work and drop the instance; another owner has the thread or it was deleted"}

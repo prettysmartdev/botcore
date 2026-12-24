@@ -225,6 +225,9 @@ func (f *fenced) EndTurn(ctx context.Context, turn string, status model.TurnStat
 	if err := f.check(ctx, turn); err != nil {
 		return err
 	}
+	if err := f.checkJSON(result); err != nil {
+		return err
+	}
 	tag, err := f.Exec(ctx, `UPDATE turns SET status = $2, result = $3, error = $4, ended_at = clock_timestamp()
 		WHERE id = $1 AND `+openTurn, turn, string(status), jsonArg(result), errMsg)
 	if err == nil && tag.RowsAffected() == 0 {
@@ -254,6 +257,9 @@ func (f *fenced) Step(ctx context.Context, turn, key string) (*model.Step, error
 // PutStep implements store.Fenced.
 func (f *fenced) PutStep(ctx context.Context, s model.Step) error {
 	if err := f.check(ctx, s.TurnID); err != nil {
+		return err
+	}
+	if err := f.checkJSON(s.Value); err != nil {
 		return err
 	}
 	_, err := f.Exec(ctx, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch, value, error)
@@ -289,6 +295,9 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 	}
 	types, ids, data := make([]string, len(events)), make([]string, len(events)), make([]*string, len(events))
 	for i, e := range events {
+		if err := f.checkJSON(e.Data); err != nil {
+			return 0, err
+		}
 		types[i], ids[i], data[i] = e.Type, e.ID, jsonArg(e.Data)
 	}
 	// The numbers come from the locked row and go back to it in the same
@@ -346,6 +355,9 @@ func (f *fenced) Outbox(ctx context.Context, turn string, jobs []model.OutboxJob
 		return err
 	}
 	for _, j := range jobs {
+		if err := f.checkJSON(j.Data); err != nil {
+			return err
+		}
 		if _, err := f.Exec(ctx, `INSERT INTO outbox (thread_id, turn_id, queue, kind, data)
 			VALUES ($1, $2, $3, $4, $5)`, f.thread.ID, turn, j.Queue, j.Kind, jsonArg(j.Data)); err != nil {
 			return err

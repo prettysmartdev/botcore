@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -98,47 +99,65 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	return &l, nil
 }
 
+// Renew skips a thread that is locked and tries again a few times, because most
+// transactions are over in a moment. That is all the time it may cost the other
+// leases.
+const (
+	renewTries = 5
+	renewPause = 20 * time.Millisecond
+)
+
 // Renew implements store.Store. A lease that ran out is still renewed if
 // nobody else has claimed the thread.
 func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]store.LeaseState, error) {
-	var ids, owners []string
-	var epochs []int64
+	var ids []string
+	var open []model.Lease // not renewed yet, and not known to be lost
 	for _, l := range leases {
 		if isID(l.Thread) {
-			ids, owners, epochs = append(ids, l.Thread), append(owners, l.Owner), append(epochs, l.Epoch)
+			ids, open = append(ids, l.Thread), append(open, l)
 		}
 	}
-	// The inner select takes the locks in the common order. An update on
-	// its own would take them in any order.
-	rows, err := s.pool.Query(ctx, `
-		WITH held AS MATERIALIZED (
-			SELECT t.id FROM threads t
-			JOIN unnest($1::text[]::uuid[], $2::bigint[], $3::text[]) AS l (id, epoch, owner)
-			  ON t.id = l.id AND t.epoch = l.epoch AND t.owner = l.owner
-			ORDER BY t.depth DESC, t.id FOR UPDATE OF t
-		), locked AS MATERIALIZED (
-			-- Reads all of held, so every lock is taken before any update.
-			SELECT coalesce(array_agg(id), '{}') AS ids FROM held
-		)
-		UPDATE threads SET lease_until = clock_timestamp() + $4::bigint * interval '1 microsecond'
-		WHERE id = ANY ((SELECT ids FROM locked)::uuid[])
-		RETURNING id::text, epoch, owner, idle AND coalesce(ready_at <= clock_timestamp(), false)`, ids, epochs, owners, ttl.Microseconds())
-	if err != nil {
-		return nil, dbErr(ctx, err)
-	}
 	renewed := map[model.Lease]bool{}
+	standing := map[model.Lease]bool{} // not renewed, and not lost
 	waits := map[string]bool{}
-	var l model.Lease
-	var waiting bool
-	if _, err := pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner, &waiting}, func() error {
-		renewed[l], waits[l.Thread] = true, waiting
-		return nil
-	}); err != nil {
-		return nil, dbErr(ctx, err)
+	for try := 1; len(open) > 0; try++ {
+		done, err := s.renew(ctx, open, ttl)
+		if err != nil {
+			return nil, err
+		}
+		for l, waiting := range done {
+			renewed[l], waits[l.Thread] = true, waiting
+		}
+		open = slices.DeleteFunc(open, func(l model.Lease) bool { return renewed[l] })
+		if len(open) == 0 {
+			break
+		}
+		// The rest is lost or locked. This read doesn't wait for a lock.
+		left, err := s.matching(ctx, open)
+		if err != nil {
+			return nil, err
+		}
+		open = open[:0]
+		for l := range left {
+			open = append(open, l)
+		}
+		if try == renewTries {
+			for l, waiting := range left {
+				standing[l], waits[l.Thread] = true, waiting
+			}
+			break
+		}
+		if len(open) > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(renewPause):
+			}
+		}
 	}
 
-	// A second statement, so it sees a cancel the first one waited for.
-	rows, err = s.pool.Query(ctx, `SELECT thread_id::text, id::text, epoch, cancel_requested FROM turns
+	// A second statement, so it sees a cancel that had a thread locked before.
+	rows, err := s.pool.Query(ctx, `SELECT thread_id::text, id::text, epoch, cancel_requested FROM turns
 		WHERE thread_id = ANY ($1::text[]::uuid[]) AND status = 'running'`, ids)
 	if err != nil {
 		return nil, dbErr(ctx, err)
@@ -154,8 +173,8 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 
 	states := make([]store.LeaseState, len(leases))
 	for i, l := range leases {
-		states[i] = store.LeaseState{Thread: l.Thread, Lost: !renewed[l]}
-		if !renewed[l] {
+		states[i] = store.LeaseState{Thread: l.Thread, Lost: !renewed[l] && !standing[l], NotRenewed: standing[l]}
+		if states[i].Lost {
 			continue
 		}
 		states[i].Waiting = waits[l.Thread]
@@ -168,6 +187,48 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		}
 	}
 	return states, nil
+}
+
+// renew extends those of the leases that match and whose thread isn't locked. It
+// returns them, and whether each has work waiting.
+func (s *Store) renew(ctx context.Context, leases []model.Lease, ttl time.Duration) (map[model.Lease]bool, error) {
+	return s.collectLeases(ctx, leases, `
+		WITH held AS MATERIALIZED (
+			SELECT t.id FROM threads t `+joinLeases+` FOR UPDATE OF t SKIP LOCKED
+		)
+		UPDATE threads SET lease_until = clock_timestamp() + $4::bigint * interval '1 microsecond'
+		WHERE id IN (SELECT id FROM held)
+		RETURNING id::text, epoch, owner, idle AND coalesce(ready_at <= clock_timestamp(), false)`, ttl.Microseconds())
+}
+
+// matching returns those of the leases that are not lost, as renew does.
+func (s *Store) matching(ctx context.Context, leases []model.Lease) (map[model.Lease]bool, error) {
+	return s.collectLeases(ctx, leases, `SELECT t.id::text, t.epoch, t.owner,
+		t.idle AND coalesce(t.ready_at <= clock_timestamp(), false) FROM threads t `+joinLeases)
+}
+
+// joinLeases keeps the rows of t that match a lease in the first three
+// parameters of a statement.
+const joinLeases = `JOIN unnest($1::text[]::uuid[], $2::bigint[], $3::text[]) AS l (id, epoch, owner)
+	ON t.id = l.id AND t.epoch = l.epoch AND t.owner = l.owner`
+
+func (s *Store) collectLeases(ctx context.Context, leases []model.Lease, query string, args ...any) (map[model.Lease]bool, error) {
+	ids, epochs, owners := make([]string, len(leases)), make([]int64, len(leases)), make([]string, len(leases))
+	for i, l := range leases {
+		ids[i], epochs[i], owners[i] = l.Thread, l.Epoch, l.Owner
+	}
+	rows, err := s.pool.Query(ctx, query, append([]any{ids, epochs, owners}, args...)...)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out := map[model.Lease]bool{}
+	var l model.Lease
+	var waiting bool
+	_, err = pgx.ForEachRow(rows, []any{&l.Thread, &l.Epoch, &l.Owner, &waiting}, func() error {
+		out[l] = waiting
+		return nil
+	})
+	return out, dbErr(ctx, err)
 }
 
 // Held implements store.Store.

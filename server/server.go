@@ -1,0 +1,205 @@
+// Package server is botcore as a library, for a program that embeds it. With
+// SQLite that makes one binary with nothing to run beside it:
+//
+//	opts := server.Options{DatabaseURL: "sqlite:app.db"}
+//	if err := server.Migrate(ctx, opts); err != nil { ... }
+//	bc, err := server.New(ctx, opts)
+//	if err != nil { ... }
+//	go bc.Run(serving)
+//	err = runtime.Run(ctx, runtime.Config{Handler: bc.Handler(), Runtimes: ...})
+//	stopServing() // after the runner, which stores its last refs when it stops
+//
+// The program hands the handler to the SDK, whose runtime and client then talk
+// to botcore in memory, with the same messages as over a network. Everything
+// below the transport is what the botcore binary runs.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/rpc"
+)
+
+// stopTimeout is how long Run waits for open calls when it ends.
+const stopTimeout = 3 * time.Second
+
+// Options configure an embedded botcore.
+type Options struct {
+	// DatabaseURL is a Postgres URL, or a SQLite file such as
+	// "sqlite:botcore.db". It wins over BOTCORE_DATABASE_URL in Getenv.
+	DatabaseURL string
+	// Getenv gives the settings of "botcore serve" by the names of their
+	// environment variables, such as BOTCORE_LEASE_TTL. Pass os.Getenv, or a
+	// function over values of your own. Without it, or where it returns "",
+	// the defaults apply. BOTCORE_LISTEN isn't used, and BOTCORE_TOKEN only as
+	// Handler says.
+	Getenv func(string) string
+	// Queue carries the wakes instead of the built-in queue. botcore looks for
+	// ready threads on its own besides, so a driver may lose a wake.
+	Queue driver.Queue
+	// Bridges connect the job queues of apps.
+	Bridges []Bridge
+	// Logger is optional. The default is slog.Default().
+	Logger *slog.Logger
+}
+
+// Bridge connects job queues of an app, in both directions.
+type Bridge struct {
+	Driver driver.Bridge
+	// Receive names the queues whose jobs become turns. The data of such a job
+	// is JSON:
+	//
+	//	{"thread_id": "...", "input": [{"role": "user", "text": "..."}]}
+	//
+	// With "mode": "steer" the input goes to the turn that is running, if its
+	// runtime can steer. A job that comes twice is one turn.
+	Receive []string
+	// Send names the queues that the jobs of runners go to, which are those of
+	// Step.Send and Turn.Send in the SDK. A queue belongs to one bridge.
+	Send []string
+}
+
+func (o Options) config() (command.Config, error) {
+	getenv := o.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	cfg, _, err := command.ResolveConfig(nil, getenv)
+	if o.DatabaseURL != "" {
+		cfg.DatabaseURL = o.DatabaseURL
+	}
+	return cfg, err
+}
+
+// Migrate brings botcore's own tables in the database to this version. Call it
+// before New. It does nothing if they are.
+func Migrate(ctx context.Context, o Options) error {
+	cfg, err := o.config()
+	if err != nil {
+		return err
+	}
+	return command.Migrate(ctx, cfg, io.Discard)
+}
+
+// Server is one botcore instance.
+type Server struct {
+	app   *command.App
+	rpc   http.Handler
+	token string
+	ran   atomic.Bool
+
+	mu      sync.Mutex
+	stopped bool
+	calls   sync.WaitGroup
+	// serving ends when Run does, and open calls with it.
+	serving context.Context
+	stop    context.CancelFunc
+}
+
+// New opens the database and returns an instance on it. It refuses a database
+// that Migrate has not brought to this version. The caller must call Run, which
+// also closes the database.
+func New(ctx context.Context, o Options) (*Server, error) {
+	cfg, err := o.config()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Token == "" {
+		// Nobody is told this one, so it opens the handler to calls from
+		// memory only.
+		cfg.Token = rand.Text()
+	}
+	var bridges []command.BridgeOptions
+	for _, b := range o.Bridges {
+		bridges = append(bridges, command.BridgeOptions{Bridge: b.Driver, Receive: b.Receive, Send: b.Send})
+	}
+	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{app: app, rpc: rpc.NewHandler(app.Commands, app.Access, rpc.Options{}), token: cfg.Token}
+	s.serving, s.stop = context.WithCancel(context.Background())
+	return s, nil
+}
+
+// Run does botcore's work until ctx ends: it gives turns to runners, notices
+// lost ones and serves the bridges. Then it ends the calls that are open, refuses new ones and
+// closes the database. It can be called once.
+//
+// Stop the runners in this process before ctx ends. Otherwise they can't give
+// their threads up or store what they pause, and those threads wait until
+// their leases have run out, as after a crash.
+func (s *Server) Run(ctx context.Context) error {
+	if s.ran.Swap(true) {
+		return errors.New("server: Run was called before")
+	}
+	err := s.app.Run(ctx)
+
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+	s.stop()
+	done := make(chan struct{})
+	go func() { defer close(done); s.calls.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(stopTimeout):
+	}
+	s.app.Close()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// Handler returns the handler for the Handler field in the Config of the SDK's
+// packages runtime and client. It works from New until Run ends.
+//
+// A call that arrives over a net.Pipe, as the SDK's do, comes from this process,
+// which holds the database anyway. It needs no token and may do everything.
+//
+// Nothing listens on a port. If the program itself puts the handler on one, for
+// example for runners in other processes, calls from there need the token in
+// BOTCORE_TOKEN, as they do with "botcore serve". If none is set, they are all
+// refused. Don't carry other people's requests to the handler over a net.Pipe.
+func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		http.Error(w, "botcore has stopped", http.StatusServiceUnavailable)
+		return
+	}
+	s.calls.Add(1)
+	s.mu.Unlock()
+	defer s.calls.Done()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(s.serving, cancel)()
+	r = r.Clone(ctx)
+	if inMemory(r) {
+		r.Header.Set("Authorization", "Bearer "+s.token)
+	}
+	s.rpc.ServeHTTP(w, r)
+}
+
+// inMemory reports whether a request came over a net.Pipe. It asks the
+// connection, because a header or RemoteAddr can be set by a caller or by
+// middleware. What it doesn't know is not in memory.
+func inMemory(r *http.Request) bool {
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	return ok && addr.Network() == "pipe"
+}

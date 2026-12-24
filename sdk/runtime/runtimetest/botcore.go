@@ -60,6 +60,7 @@ type botcore struct {
 	turns    []*turn
 	newest   core.TurnID // the turn that started last
 	children []*child
+	jobs     []Job
 	deleted  bool
 	cleaned  bool // the deletion was confirmed
 }
@@ -722,10 +723,14 @@ func (b *botcore) CommitStep(l wire.Lease, c wire.Commit) error {
 		if err := checkRefs(c.Refs); err != nil {
 			return err
 		}
+		if err := checkJobs(c.Outbox); err != nil {
+			return err
+		}
 		for _, e := range c.Events {
 			b.append(t.id, s.Key, e.Type, e.ID, e.Data)
 		}
 		b.saveRefs(c.Refs)
+		b.saveJobs(t.id, s.Key, c.Outbox)
 		if c.Result.Failed {
 			s.State, s.Error = failed, c.Result.Error
 		} else {
@@ -733,6 +738,21 @@ func (b *botcore) CommitStep(l wire.Lease, c wire.Commit) error {
 		}
 		return nil
 	})
+}
+
+func checkJobs(jobs []wire.Job) error {
+	for _, j := range jobs {
+		if j.Queue == "" {
+			return invalid("a job needs a queue")
+		}
+	}
+	return nil
+}
+
+func (b *botcore) saveJobs(id core.TurnID, step string, jobs []wire.Job) {
+	for _, j := range jobs {
+		b.jobs = append(b.jobs, Job{Turn: id, Step: step, Queue: j.Queue, Kind: j.Kind, Data: j.Data})
+	}
 }
 
 func reserved(typ string) bool {
@@ -762,6 +782,10 @@ func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Assignment, err 
 		case t == nil:
 			return core.ErrNotFound
 		case t.status == isRunning:
+			if err := checkJobs(e.Outbox); err != nil {
+				return err
+			}
+			b.saveJobs(t.id, "", e.Outbox)
 			status := map[wire.Status]string{wire.TurnDone: Done, wire.TurnFailed: Failed, wire.TurnCancelled: Cancelled}[e.Status]
 			b.end(t, End{Status: status, Result: nonEmpty(e.Result), Error: e.Error})
 		case !t.ended():

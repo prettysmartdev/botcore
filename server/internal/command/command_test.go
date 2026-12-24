@@ -3,22 +3,17 @@ package command
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
@@ -172,11 +167,13 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			_, e = c.Submit(ctx, id, "t", msg, "", mode)
 			add("submit with mode "+string(mode), e)
 		}
-		_, e = c.Submit(ctx, id, "t", msg, "child/x", model.SubmitQueue)
-		if e != nil && e.Code == CodeInvalid && (e.Fix == "" || !strings.Contains(e.Message, "botcore's own")) {
-			t.Errorf("a key of botcore's: %+v; want the reason and a fix", e)
+		for _, key := range []string{"child/x", "job/b/q/1"} {
+			_, e = c.Submit(ctx, id, "t", msg, key, model.SubmitQueue)
+			if e != nil && e.Code == CodeInvalid && (e.Fix == "" || !strings.Contains(e.Message, "botcore's own")) {
+				t.Errorf("a key of botcore's: %+v; want the reason and a fix", e)
+			}
+			add("submit with the key "+key, e)
 		}
-		add("submit with a key of botcore's", e)
 		_, _, e = c.PutBot(ctx, id, "", "agent", nil)
 		add("a bot without a name", e)
 		_, _, e = c.PutBot(ctx, id, "b", "", nil)
@@ -214,7 +211,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("commit with "+name, e)
 			_, e = c.StreamText(ctx, id, l, "u", "k", 0, "x")
 			add("text with "+name, e)
-			_, e = c.EndTurn(ctx, id, l, "u", model.TurnDone, nil, "")
+			_, e = c.EndTurn(ctx, id, l, "u", TurnEnd{Status: model.TurnDone})
 			add("end with "+name, e)
 			_, e = c.SaveRefs(ctx, id, l, nil, true, "")
 			add("refs with "+name, e)
@@ -236,43 +233,13 @@ func TestCallsRefusedUpFront(t *testing.T) {
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	url := os.Getenv("BOTCORE_TEST_DATABASE_URL")
-	if url == "" {
-		if os.Getenv("BOTCORE_TEST_REQUIRE_DB") == "1" {
-			t.Fatal("BOTCORE_TEST_DATABASE_URL is not set")
-		}
-		t.Skip("set BOTCORE_TEST_DATABASE_URL to run the tests that need Postgres")
-	}
-	pc, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "test_" + strings.ToLower(rand.Text())
-	pc.ConnConfig.RuntimeParams["search_path"] = name
-	ctx := context.Background()
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `CREATE SCHEMA `+name); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA `+name+` CASCADE`); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := schema.Migrate(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
 	cfg, _, err := ResolveConfig([]string{"--max-queued=2"}, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := NewApp(postgres.New(pool), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	app, err := NewApp(dbtest.Open(t).Store, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

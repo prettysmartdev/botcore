@@ -1,0 +1,297 @@
+package submit_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	_ "modernc.org/sqlite"
+
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/submit"
+)
+
+// app is a program that shares the database and runs no instance.
+type app struct {
+	*testing.T
+	db *dbtest.DB
+	s  *submit.Submitter
+	// begin starts one of the program's transactions.
+	begin func() (tx driver.Tx, commit, rollback func() error)
+}
+
+func newApp(t *testing.T, db *dbtest.DB, o submit.Options) *app {
+	t.Helper()
+	s, err := submit.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{T: t, db: db, s: s}
+	if pool := db.Pool(); pool != nil {
+		a.begin = func() (driver.Tx, func() error, func() error) {
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return submit.Postgres(tx), func() error { return tx.Commit(t.Context()) }, func() error { return tx.Rollback(t.Context()) }
+		}
+		return a
+	}
+	a.begin = a.sqlite("?_txlock=immediate&_pragma=busy_timeout(10000)")
+	return a
+}
+
+func (a *app) sqlite(settings string) func() (driver.Tx, func() error, func() error) {
+	own, err := sql.Open("sqlite", "file:"+strings.TrimPrefix(a.db.URL, "sqlite:")+settings)
+	if err != nil {
+		a.Fatal(err)
+	}
+	a.Cleanup(func() { _ = own.Close() })
+	return func() (driver.Tx, func() error, func() error) {
+		tx, err := own.BeginTx(a.Context(), nil)
+		if err != nil {
+			a.Fatal(err)
+		}
+		return submit.SQLite(tx), tx.Commit, tx.Rollback
+	}
+}
+
+func (a *app) ok(err error) {
+	a.Helper()
+	if err != nil {
+		a.Fatal(err)
+	}
+}
+
+func (a *app) thread() string {
+	a.Helper()
+	th, err := a.db.Store.CreateThread(a.Context(), store.NewThread{Scope: model.Scope{"acme"}, Runtime: "agent"})
+	a.ok(err)
+	return th.ID
+}
+
+func (a *app) turns(thread string) (n int) {
+	a.Helper()
+	a.db.Row(a, []any{&n}, `SELECT count(*) FROM turns WHERE thread_id = $1`, thread)
+	return n
+}
+
+func hello(thread, key string) submit.Input {
+	return submit.Input{Thread: thread, Messages: []submit.Message{{Role: "user", Text: "hello"}}, Key: key}
+}
+
+func (a *app) code(what string, err error, want submit.Code) {
+	a.Helper()
+	var e *submit.Error
+	if !errors.As(err, &e) || e.Code != want || e.Message == "" {
+		a.Errorf("%s: %v; want code %d", what, err, want)
+	}
+}
+
+func TestSubmit(t *testing.T) {
+	a := newApp(t, dbtest.Open(t), submit.Options{})
+	thread := a.thread()
+
+	tx, _, rollback := a.begin()
+	first, err := a.s.Submit(t.Context(), tx, hello(thread, "job-1"))
+	a.ok(err)
+	if !first.Created || first.Steered || first.Turn == "" {
+		t.Fatalf("got %+v; want a new turn", first)
+	}
+	a.ok(rollback())
+	if n := a.turns(thread); n != 0 {
+		t.Fatalf("%d turns after a rollback; want none", n)
+	}
+
+	tx, commit, _ := a.begin()
+	first, err = a.s.Submit(t.Context(), tx, hello(thread, "job-1"))
+	a.ok(err)
+	a.ok(commit())
+	tx, commit, _ = a.begin()
+	again, err := a.s.Submit(t.Context(), tx, hello(thread, "job-1"))
+	a.ok(err)
+	a.ok(commit())
+	if again.Created || again.Turn != first.Turn || a.turns(thread) != 1 {
+		t.Fatalf("a repeat gave %+v and %d turns; want turn %s alone", again, a.turns(thread), first.Turn)
+	}
+	// The turn is an ordinary one: an instance would find it now.
+	ready, err := a.db.Store.Ready(t.Context(), []store.RuntimeVersion{{Name: "agent"}}, nil, 10, 10)
+	a.ok(err)
+	if len(ready) != 1 || ready[0].Thread != thread {
+		t.Fatalf("ready threads are %v; want %s", ready, thread)
+	}
+}
+
+// The errors are those of the API, and the transaction goes on after them.
+func TestErrors(t *testing.T) {
+	a := newApp(t, dbtest.Open(t), submit.Options{MaxQueued: 1})
+	thread, other := a.thread(), a.thread()
+	tx, commit, _ := a.begin()
+	try := func(what string, in submit.Input, want submit.Code) {
+		t.Helper()
+		_, err := a.s.Submit(t.Context(), tx, in)
+		a.code(what, err, want)
+	}
+	try("no thread", hello("", ""), submit.CodeInvalid)
+	try("no messages", submit.Input{Thread: thread}, submit.CodeInvalid)
+	try("botcore's own key", hello(thread, "child/x"), submit.CodeInvalid)
+	try("the key of a bridge's job", hello(thread, "job/b/q/1"), submit.CodeInvalid)
+	try("an unknown thread", hello("00000000-0000-4000-8000-000000000000", ""), submit.CodeNotFound)
+	_, err := a.s.Submit(t.Context(), tx, hello(thread, "a"))
+	a.ok(err)
+	try("a full thread", hello(thread, "b"), submit.CodeBusy)
+	try("text that can't be stored", hello(other, "zero\x00"), submit.CodeInvalid)
+	_, err = a.s.Submit(t.Context(), tx, hello(other, "a"))
+	a.ok(err)
+	a.ok(commit())
+	if a.turns(thread) != 1 || a.turns(other) != 1 {
+		t.Fatalf("%d and %d turns; want one each", a.turns(thread), a.turns(other))
+	}
+	for what, tx := range map[string]driver.Tx{"no transaction": nil, "a nil pgx.Tx": submit.Postgres(nil), "a nil sql.Tx": submit.SQLite(nil)} {
+		_, err := a.s.Submit(t.Context(), tx, hello(thread, ""))
+		a.code(what, err, submit.CodeInvalid)
+	}
+	if _, err := submit.New(submit.Options{MaxQueued: -1}); err == nil {
+		t.Error("New accepted a negative limit")
+	}
+}
+
+func TestOtherSchemaVersion(t *testing.T) {
+	db := dbtest.Open(t)
+	db.Exec(t, `INSERT INTO botcore_schema (version, applied_at) SELECT 99, max(applied_at) FROM botcore_schema`)
+	a := newApp(t, db, submit.Options{})
+	thread := a.thread()
+	tx, _, rollback := a.begin()
+	_, err := a.s.Submit(t.Context(), tx, hello(thread, ""))
+	a.ok(rollback())
+	a.code("tables of another version", err, submit.CodeUnsupportedVersion)
+}
+
+// A program whose search_path has tables of its own with the same names says
+// which schema is botcore's, and keeps its search_path.
+func TestSchema(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(t, db, submit.Options{})
+	thread := a.thread()
+	u, err := url.Parse(db.URL)
+	a.ok(err)
+	schema := u.Query().Get("search_path")
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, os.Getenv("BOTCORE_TEST_DATABASE_URL"))
+	a.ok(err)
+	defer conn.Close(context.WithoutCancel(ctx))
+	_, err = conn.Exec(ctx, `CREATE TEMP TABLE orders (id text)`)
+	a.ok(err)
+	_, err = conn.Exec(ctx, `SET search_path = pg_catalog, pg_temp`)
+	a.ok(err)
+
+	for name, want := range map[string]submit.Code{"": submit.CodeUnsupportedVersion, "not \"there": submit.CodeUnsupportedVersion, schema: -1} {
+		s, err := submit.New(submit.Options{Schema: name})
+		a.ok(err)
+		tx, err := conn.Begin(ctx)
+		a.ok(err)
+		for _, key := range []string{"zero\x00", "k"} { // one that fails, too
+			_, err = s.Submit(ctx, submit.Postgres(tx), hello(thread, key))
+		}
+		if want < 0 {
+			a.ok(err)
+		} else {
+			a.code("schema "+name, err, want)
+		}
+		var path string
+		a.ok(tx.QueryRow(ctx, `SELECT current_setting('search_path')`).Scan(&path))
+		if path != "pg_catalog, pg_temp" {
+			t.Errorf("the search_path is %q after a submit; want the program's", path)
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO orders VALUES ('o')`)
+		a.ok(err)
+		a.ok(tx.Commit(ctx))
+	}
+	if n := a.turns(thread); n != 1 {
+		t.Fatalf("%d turns; want 1", n)
+	}
+}
+
+// Above read committed, a write that the transaction's snapshot doesn't have
+// is a reason to run it again, never a second turn.
+func TestRepeatableRead(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(t, db, submit.Options{MaxQueued: 2})
+	for name, steer := range map[string]bool{"a turn": false, "a steer signal": true} {
+		thread := a.thread()
+		if steer { // which needs a turn that runs
+			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{})
+			a.ok(err)
+			l, err := db.Store.Claim(t.Context(), thread, "r", time.Minute)
+			a.ok(err)
+			a.ok(db.Store.Fenced(t.Context(), *l, func(f store.Fenced) error {
+				_, err := f.StartTurn(t.Context(), sent.Turn.ID, "", model.Capabilities{Steer: true})
+				return err
+			}))
+		}
+		// With the key of what was stored after the snapshot, it would be
+		// stored twice, and with another it would be one turn too many.
+		for _, key := range []string{"k", "other"} {
+			tx, err := db.Pool().BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+			a.ok(err)
+			var n int
+			a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
+			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k/" + key, Steer: steer})
+			a.ok(err)
+			if sent.Steered != steer {
+				t.Fatalf("%s: steered is %v", name, sent.Steered)
+			}
+			_, err = a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, map[string]string{"k": "k/k", "other": "new"}[key]))
+			a.code("after "+name+" that the snapshot misses", err, submit.CodeUnavailable)
+			a.ok(tx.Rollback(t.Context()))
+		}
+	}
+}
+
+// Without the settings the documentation asks for, a transaction that
+// submits first still works, and one that reads first and then meets another
+// writer is told to run again.
+func TestSQLiteDefaults(t *testing.T) {
+	db := dbtest.SQLite(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(t, db, submit.Options{})
+	thread := a.thread()
+	begin := a.sqlite("")
+	tx, commit, _ := begin()
+	_, err := a.s.Submit(t.Context(), tx, hello(thread, "a"))
+	a.ok(err)
+	a.ok(commit())
+
+	tx, _, rollback := begin()
+	var n int
+	a.ok(dbtest.RowTx(t.Context(), tx, []any{&n}, `SELECT count(*) FROM turns`))
+	_, err = db.Store.Submit(t.Context(), thread, store.Submission{})
+	a.ok(err)
+	_, err = a.s.Submit(t.Context(), tx, hello(thread, "b"))
+	a.code("a transaction that read first", err, submit.CodeUnavailable)
+	a.ok(rollback())
+
+	s, err := submit.New(submit.Options{Schema: "botcore"})
+	a.ok(err)
+	tx, _, rollback = begin()
+	_, err = s.Submit(t.Context(), tx, hello(thread, "c"))
+	a.code("a schema on SQLite", err, submit.CodeInvalid)
+	a.ok(rollback())
+}

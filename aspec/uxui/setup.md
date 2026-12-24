@@ -10,7 +10,11 @@ Initial configuration:
 - Point `BOTCORE_DATABASE_URL` at a Postgres database or a SQLite file.
 - Run `botcore migrate`, then `botcore serve`.
 - Create a runner token that names its runtimes and tenants, and start a runner with `BOTCORE_URL` and `BOTCORE_TOKEN`.
-- For a single binary, embed the server module in a Go program instead. No tokens or ports are needed.
+- For a single binary, embed the server module in a Go program instead. No tokens or ports are needed:
+  - Call `server.Migrate`, then `server.New`, and keep `Run` going for as long as the program works.
+  - Set `Handler` in the configuration of the SDK's runtime and client to the server's `Handler()`, in place of a URL and a token.
+  - To stop, stop the runner first and botcore after it. If the process is killed instead, its turns go on after the next start, once the old leases have run out (`BOTCORE_LEASE_TTL`, 30 seconds by default).
+  - [`example/cmd/embedded`](../../example/cmd/embedded) is a complete program.
 
 Superuser access:
 - `botcore token` works directly on the database, so whoever holds the database credentials can create the first admin token.

@@ -73,20 +73,24 @@ Description and Scope:
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
-| `events` | The log, numbered per thread |
+| `events` | The log, numbered per thread. On SQLite also with a row id in commit order, which is never used again. |
 | `refs`, `bots` | Opaque refs and shared definitions |
-| `outbox` | Jobs to send after the commit, for anything that can't join it |
+| `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
 - **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+- **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
 
 | | Postgres | SQLite |
 |---|---|---|
 | Claims | `FOR UPDATE SKIP LOCKED` | One writer at a time, so a plain update |
-| Hosts | Many | One |
+| Writers | Many. Each locks the threads it touches. | One. It holds the file's write lock from its start, others wait, and reads don't. The lock has no queue, so a process that writes without a break leaves it free for about a fifth of the time. |
+| JSON comes back | With its keys sorted, without repeated ones, and with numbers and spaces rewritten | As the text that was stored |
+| Clock | The database server's | The host's |
+| Hosts | Many | One, and any number of botcore processes on it |
 | Used for | Anything shared | Local work, tests, single-binary apps |
 
 ### Component 2:
@@ -108,8 +112,8 @@ type Queue interface {
 ```
 
 - The built-in driver claims from the store and takes a few threads per tenant, so a busy tenant can't starve the others.
-- Any other driver may lose or repeat a wake. A sweep over ready threads finds missed work, and a late wake finds nothing to do.
-- The store provides one running turn per thread, turn order, completion, cancel and delays. No driver has to.
+- Any other driver may lose or repeat a wake. A sweep over ready threads, which every instance runs whatever the driver, finds missed work, and a late wake finds nothing to do. So a lost wake costs up to a second by default (`BOTCORE_SWEEP_INTERVAL`).
+- The store provides one running turn per thread, turn order, completion, cancel and delays. No driver has to. A driver that can't delay is never given a wake for later: the sweep finds the thread when its time has come. Nothing stores a time in the future yet, because no operation takes one.
 
 ### Component 3:
 Name: Turn engine
@@ -209,17 +213,22 @@ Description and Scope:
 
 ```go
 type Bridge interface {
-  // Receive opens a store transaction for each job and calls fn in it.
+  // Receive takes the jobs of a queue and calls fn for each, in a transaction
+  // where the queue shares the store's database, else with a nil tx.
   // If fn fails, the same job comes again with the same ID.
   Receive(ctx context.Context, queue string, fn OnJob) error
-  // Send queues a job for the app's workers, in the store's transaction
-  // where the driver can join it, or from the outbox after the commit.
+  // Send queues a job for the app's workers. It is called from the outbox,
+  // with the transaction that removes the entry where the driver can join it.
   Send(ctx context.Context, tx Tx, queue string, j Job) error
+  Info() BridgeInfo // name, whether Send shares the tx
 }
 ```
 
-- **App to botcore:** a job becomes a turn, with the job's ID as the turn's key. A repeated delivery changes nothing.
-- **botcore to app:** a step or a finished turn queues a job in the same commit as its events.
+- **App to botcore:** a job becomes a turn, with the key `job/<bridge>/<queue>/<job ID>`. A repeated delivery changes nothing, and jobs of two queues that have the same ID are two turns. A slash in the first two parts is escaped. The bridge's name is a part of the key, so it must not change. The job's data is JSON: `{"thread_id": "...", "input": [{"role": "user", "text": "..."}], "mode": "queue"}`, where `mode` is optional and can be `steer`. Any other job is refused, and what becomes of it is up to the rules of its queue.
+- **botcore to app:** a step or a finished turn stores a job in the same commit as its events. Every job goes through the outbox, also where the bridge can join the transaction: otherwise an app's queue that is broken would fail the turn's own commit. A turn that botcore ends by itself, such as a cancelled one that no runner holds, sends no job.
+- **Delivery:** a job is sent right after the commit, or with the next sweep, and again with the same ID until the queue accepts it. The wait between attempts doubles up to a minute, without a limit on their number. Where the bridge shares the transaction, the job arrives exactly once. Elsewhere it can arrive twice, after a crash or a send that took over 15 seconds, and the ID tells. Jobs mostly arrive in order, but one that failed doesn't hold up the others. Queues never wait for each other: one whose sends hang holds up only itself.
+- A job for a queue that no bridge sends to waits in the outbox, and is logged.
+- **Submit in the app's own transaction:** a Go program that shares the store's database can submit in a transaction of its own, with `server/submit`. The turn exists exactly if that commits, and the sweep finds it. The thread is locked until then, so such a transaction must be short. On Postgres it is a `pgx.Tx`. On SQLite it is a `*sql.Tx` of `modernc.org/sqlite`, on a file opened with `_txlock=immediate` and a `busy_timeout` of about 10 seconds. Every connection of the program that writes to the file needs both, also for its own tables. Everything botcore writes waits for such a transaction, and a program that writes without a break must leave gaps as botcore does.
 - A bridge takes one job at a time per queue by default, because several at once can be stored out of order.
 - A bridge never migrates an app's queue tables. It reads the schema version at start and refuses one it doesn't support.
 
@@ -229,7 +238,7 @@ type Bridge interface {
 | Taking a job shares the transaction | Yes | No. The turn's key covers it. | Yes |
 | Sending a job shares the transaction | Yes | Yes | Yes |
 
-- Sharing a transaction needs the app's tables and the store in the same Postgres database. Otherwise the key and the outbox do the job.
+- Sharing a transaction needs the app's tables and the store in the same database. Otherwise the key and the outbox do the job.
 - A DBOS workflow in a bridge only stores the turn. botcore's journal is in charge of the turn.
 
 ### Component 10:

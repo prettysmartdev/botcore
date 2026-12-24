@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -66,53 +67,87 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 // Submit implements store.Store.
 func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
 	var out store.Submitted
-	err := s.inTx(ctx, func(t *txn) error {
-		out = store.Submitted{}
-		if _, err := lockThread(ctx, t, thread); err != nil {
-			return err
-		}
-		if in.Key != "" {
-			first, seen, err := submitted(ctx, t, thread, in.Key)
-			if err != nil || seen {
-				out = first
-				return err
-			}
-		}
-		if in.MaxQueued > 0 {
-			var open int
-			if err := t.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn+`) +
-				(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`,
-				thread).Scan(&open); err != nil {
-				return err
-			}
-			if open >= in.MaxQueued {
-				return fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
-					model.ErrBusy, thread, open, in.MaxQueued)
-			}
-		}
-		var err error
-		if in.Steer {
-			out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
-				WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
-			if err == nil {
-				out.Created, out.Steered = true, true
-				_, err = t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
-					VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input)
-				return err
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
-		out.Created = true
+	err := s.inTx(ctx, func(t *txn) (err error) {
+		out, err = submit(ctx, t, thread, in)
 		return err
 	})
 	if err != nil {
 		return store.Submitted{}, err
 	}
 	return out, nil
+}
+
+// SubmitIn implements store.Store.
+func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
+	outer, ok := tx.Driver().(pgx.Tx)
+	if !ok {
+		return store.Submitted{}, fmt.Errorf("%w: the transaction is a %T, and on Postgres it must be a pgx.Tx", model.ErrInvalid, tx.Driver())
+	}
+	var out store.Submitted
+	// A savepoint, so that a failure leaves the caller's transaction usable.
+	err := pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) (err error) {
+		t := &txn{Tx: sp}
+		if out, err = submit(ctx, t, thread, in); err != nil || s.queue == nil || !s.queue.Info().SharesTx {
+			return err
+		}
+		return s.sendWakes(ctx, t)
+	})
+	if isUnique(err, "signals_steer_key") || isUnique(err, "turns_thread_id_key_key") {
+		// Only under an isolation level above ours: another transaction used
+		// the key after the caller's took its snapshot.
+		err = fmt.Errorf("%w: the key was used at the same time; run the transaction again", model.ErrUnavailable)
+	}
+	if err != nil {
+		return store.Submitted{}, dbErr(ctx, err)
+	}
+	return out, nil
+}
+
+func submit(ctx context.Context, t *txn, thread string, in store.Submission) (out store.Submitted, err error) {
+	if _, err := lockThread(ctx, t, thread); err != nil {
+		return out, err
+	}
+	if in.Key != "" {
+		first, seen, err := submitted(ctx, t, thread, in.Key)
+		if err != nil || seen {
+			return first, err
+		}
+	}
+	if in.MaxQueued > 0 {
+		var open int
+		if err := t.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM turns WHERE thread_id = $1 AND `+openTurn+`) +
+			(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL)`,
+			thread).Scan(&open); err != nil {
+			return out, err
+		}
+		if open >= in.MaxQueued {
+			return out, fmt.Errorf("%w: thread %s already has %d turns that have not ended, and the most is %d",
+				model.ErrBusy, thread, open, in.MaxQueued)
+		}
+	}
+	if in.Steer {
+		out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
+			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
+		if err == nil {
+			out.Created, out.Steered = true, true
+			if _, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+				VALUES ($1, $2, 'steer', $3, $4)`, thread, out.Turn.ID, in.Key, in.Input); err != nil {
+				return out, err
+			}
+			// Changes nothing, and makes a transaction whose snapshot is older
+			// than the signal fail when it locks the thread. It would submit
+			// without seeing the signal's key, or that it counts as open.
+			_, err := t.Exec(ctx, `UPDATE threads SET next_turn = next_turn WHERE id = $1`, thread)
+			return out, err
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return out, err
+		}
+	}
+	out.Turn, err = t.queueTurn(ctx, thread, in.Input, in.Key)
+	out.Created = true
+	return out, err
 }
 
 // submitted finds what an earlier submit with the key stored. A steer
@@ -153,6 +188,9 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 		}
 		if err != nil || status.Ended() || !asked { // nobody would read the answer
+			return err
+		}
+		if err := t.checkJSON(answer); err != nil {
 			return err
 		}
 		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
@@ -440,9 +478,10 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 		return p, notFound("thread", thread)
 	}
 	err := s.pool.QueryRow(ctx, `SELECT runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle, `+headVersion+`
+			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
+			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
 		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.RuntimeVersion)
+		Scan(&p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

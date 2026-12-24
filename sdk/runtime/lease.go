@@ -285,7 +285,8 @@ func (r *runner) woken(th core.ThreadID) {
 }
 
 // heartbeats renews all leases together, three times per lease length, until
-// ctx ends.
+// ctx ends. If one could not be extended, it tries again after a quarter of the
+// usual time: with a whole one, the self-stop would come first.
 func (r *runner) heartbeats(ctx context.Context) {
 	last := time.Now()
 	for {
@@ -310,7 +311,9 @@ func (r *runner) heartbeats(ctx context.Context) {
 			// Read again: the timer may have been started a while ago.
 			if holds, every = r.renewable(); len(holds) > 0 {
 				last = time.Now()
-				r.beat(ctx, holds, every)
+				if !r.beat(ctx, holds, every) {
+					last = last.Add(-every * 3 / 4)
+				}
 			}
 		}
 	}
@@ -331,7 +334,9 @@ func (r *runner) renewable() (holds []*hold, every time.Duration) {
 	return holds, every
 }
 
-func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
+// beat sends one heartbeat. It reports false if a lease stands that was not
+// extended.
+func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) (extended bool) {
 	leases := make([]wire.Lease, len(holds))
 	for i, h := range holds {
 		leases[i] = h.lease
@@ -342,12 +347,13 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
 		if ctx.Err() == nil {
 			r.log.Warn("heartbeat failed", "error", err)
 		}
-		return
+		return true
 	}
 	byThread := make(map[core.ThreadID]wire.LeaseState, len(states))
 	for _, s := range states {
 		byThread[s.Thread] = s
 	}
+	extended = true
 	for _, h := range holds {
 		s, ok := byThread[h.lease.Thread]
 		switch {
@@ -361,7 +367,12 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
 				h.lose(core.ErrLeaseLost)
 			}
 		default:
-			h.renewed(sent)
+			if s.NotRenewed {
+				h.log.Warn("the lease was not extended, because something else is writing to the thread")
+				extended = false
+			} else {
+				h.renewed(sent)
+			}
 			h.cancelTurn(s.Cancelled)
 			if s.Waiting {
 				h.woke()
@@ -369,4 +380,5 @@ func (r *runner) beat(ctx context.Context, holds []*hold, limit time.Duration) {
 			h.runs(s.Running)
 		}
 	}
+	return extended
 }

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,17 +52,23 @@ type fixture struct {
 	t    *testing.T
 	cfg  Config
 	wrap func(*Runtime) runtime.Runtime // changes the runtime; optional
+	// How long the runtime collects reports before it stores them.
+	settle time.Duration
 }
 
 type change struct {
 	cfg   func(*Config)
 	bench runtimetest.Config
 	wrap  func(*Runtime) runtime.Runtime
+	// settle is 10 ms unless it is set. A test that expects reports to be
+	// stored as one needs more: between two of them, a busy machine can keep
+	// the agent waiting for longer than that.
+	settle time.Duration
 }
 
 func newFixture(t *testing.T, c change, flags ...string) *fixture {
 	t.Helper()
-	f := &fixture{t: t, wrap: c.wrap, cfg: Config{
+	f := &fixture{t: t, wrap: c.wrap, settle: cmp.Or(c.settle, 10*time.Millisecond), cfg: Config{
 		Name:      "tester",
 		Command:   append([]string{testAgent}, flags...),
 		Workspace: Dir{Root: t.TempDir()},
@@ -81,7 +88,7 @@ func (f *fixture) runtime() runtime.Runtime {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	rt.settle = 10 * time.Millisecond
+	rt.settle = f.settle
 	if f.wrap != nil {
 		return f.wrap(rt)
 	}
@@ -187,7 +194,7 @@ func TestNewChecksItsConfig(t *testing.T) {
 }
 
 func TestTurnIsStored(t *testing.T) {
-	f := newFixture(t, change{})
+	f := newFixture(t, change{settle: time.Hour})
 	turn := f.submit("think hmm", "tool build", "plan ship", "usage 7", "mode fast", "commands", "commands", "say hello", "say bye")
 	end := f.end(turn, runtimetest.Done)
 

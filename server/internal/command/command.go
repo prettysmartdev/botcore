@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -123,45 +122,6 @@ func (c *Commands) CreateThread(ctx context.Context, id Identity, scope []string
 		return "", c.fail(ctx, "create thread", err)
 	}
 	return th.ID, nil
-}
-
-// Submitted says where submitted input went.
-type Submitted struct {
-	// The new turn, or with Steered, the running turn that gets the input.
-	Turn string
-	// False when the key had been used and nothing was added.
-	Created bool
-	Steered bool
-}
-
-// Submit queues a turn, or steers the running one if mode asks for it and
-// the turn can be steered. A repeat with the same key adds nothing and
-// returns where the first input went.
-func (c *Commands) Submit(ctx context.Context, id Identity, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
-	if e := c.check(id); e != nil {
-		return Submitted{}, e
-	}
-	if thread == "" {
-		return Submitted{}, invalid("submit needs a thread")
-	}
-	if len(input) == 0 {
-		return Submitted{}, invalid("submit needs at least one message")
-	}
-	if mode != model.SubmitQueue && mode != model.SubmitSteer {
-		return Submitted{}, invalid("submit mode %q is not one botcore knows", mode)
-	}
-	if strings.HasPrefix(key, model.ChildKeyPrefix) {
-		// With such a key, a client could keep a child's result out.
-		e := invalid("submit key %q starts with %q, which is botcore's own", key, model.ChildKeyPrefix)
-		e.Fix = "use a key with another prefix"
-		return Submitted{}, e
-	}
-	s, err := c.st.Submit(ctx, thread, store.Submission{Input: input, Key: key,
-		Steer: mode == model.SubmitSteer, MaxQueued: c.o.MaxQueued})
-	if err != nil {
-		return Submitted{}, c.fail(ctx, "submit", err)
-	}
-	return Submitted{Turn: s.Turn.ID, Created: s.Created, Steered: s.Steered}, nil
 }
 
 // PutBot stores a new version of a bot. If the newest version is the same,
@@ -349,7 +309,11 @@ func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, t
 		return 0, e
 	}
 	last, err := c.eng.Turns.Commit(ctx, l, turnID, key, sc.Value, sc.Failure, sc.Events, sc.Refs, sc.Outbox)
-	return last, c.fail(ctx, "commit step", err)
+	if err != nil {
+		return 0, c.fail(ctx, "commit step", err)
+	}
+	c.eng.JobsStored(sc.Outbox)
+	return last, nil
 }
 
 // StreamText stores a piece of a step's text.
@@ -367,17 +331,29 @@ func (c *Commands) StreamText(ctx context.Context, id Identity, l model.Lease, t
 	return last, c.fail(ctx, "stream text", err)
 }
 
+// TurnEnd is how a turn ended and what commits with that.
+type TurnEnd struct {
+	Status model.TurnStatus
+	Result json.RawMessage
+	Error  string
+	Outbox []model.OutboxJob
+}
+
 // EndTurn ends a turn and returns the thread's next one. Without one, the
 // runner goes on holding the thread.
-func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string) (*turn.Assignment, *Error) {
+func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Assignment, *Error) {
 	if e := c.check(id); e != nil {
 		return nil, e
 	}
 	if e := checkLease(l); e != nil {
 		return nil, e
 	}
-	next, err := c.eng.Turns.End(ctx, l, turnID, status, result, errMsg)
-	return next, c.fail(ctx, "end turn", err)
+	next, err := c.eng.Turns.End(ctx, l, turnID, te.Status, te.Result, te.Error, te.Outbox)
+	if err != nil {
+		return nil, c.fail(ctx, "end turn", err)
+	}
+	c.eng.JobsStored(te.Outbox)
+	return next, nil
 }
 
 // NextTurn returns the next turn of a thread the runner holds between

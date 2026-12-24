@@ -157,6 +157,7 @@ func TestStepRunsAndCommits(t *testing.T) {
 				}
 				s.Emit("note", "m1", map[string]string{"a": "b"})
 				s.SetRef("box", "b2")
+				s.Send("mail", "welcome", 7)
 				s.Text("héllo ")
 				s.Text("wörld")
 				return []int{1, 2}, nil
@@ -174,11 +175,47 @@ func TestStepRunsAndCommits(t *testing.T) {
 		Turn: "turn", Key: "s1", Result: wire.Result{Value: json.RawMessage("[1,2]")},
 		Events: []wire.NewEvent{{Type: "note", ID: "m1", Data: json.RawMessage(`{"a":"b"}`)}},
 		Refs:   map[string]string{"box": "b2"},
+		Outbox: []wire.Job{{Queue: "mail", Kind: "welcome", Data: json.RawMessage("7")}},
 	}})
 	equal(t, "texts", s.Texts(), []wiretest.Text{{Key: "s1", Text: "héllo wörld"}})
 	equal(t, "effect", s.Begins()[0].Effect, wire.Idempotent)
 	equal(t, "lease", s.Leases()[0], wire.Lease{Thread: "th", Epoch: 4, RunnerID: "r1"})
 	wantDone(t, s)
+}
+
+// A turn's jobs go with its end if that is a good one. A job that can't be
+// encoded fails what it was added to.
+func TestJobs(t *testing.T) {
+	bad := func(_ context.Context, s *runtime.Step) (any, error) { s.Send("mail", "", func() {}); return nil, nil }
+	for _, tc := range []struct {
+		name, err string
+		run       func(ctx context.Context, tn runtime.Turn) error
+	}{
+		{"done", "", func(context.Context, runtime.Turn) error { return nil }},
+		{"failed", "no", func(context.Context, runtime.Turn) error { return errors.New("no") }},
+		{"bad job", `queue "log"`, func(_ context.Context, tn runtime.Turn) error { tn.Send("log", "", func() {}); return nil }},
+		{"bad job in a step", `queue "mail"`, func(ctx context.Context, tn runtime.Turn) error {
+			_, err := tn.Step(ctx, "s", runtime.Pure, bad)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := runTurn(t, wiretest.Hooks{}, func(ctx context.Context, tn runtime.Turn) error {
+				tn.Send("mail", "bye", map[string]int{"n": 1})
+				tn.Send("log", "", nil)
+				return tc.run(ctx, tn)
+			})
+			end := s.Ends()[0]
+			if tc.err != "" {
+				if end.Status != wire.TurnFailed || !strings.Contains(end.Error, tc.err) || end.Outbox != nil {
+					t.Errorf("the turn ended with %+v; want a failure with %q and no jobs", end, tc.err)
+				}
+				return
+			}
+			equal(t, "end", end, wire.End{Turn: "turn", Status: wire.TurnDone, Outbox: []wire.Job{
+				{Queue: "mail", Kind: "bye", Data: json.RawMessage(`{"n":1}`)}, {Queue: "log", Data: json.RawMessage("null")}}})
+		})
+	}
 }
 
 func TestTextIsSentWhileTheStepRuns(t *testing.T) {
@@ -587,6 +624,40 @@ func TestSelfStop(t *testing.T) {
 	}
 }
 
+// A heartbeat that could not extend the lease is no loss: the next one comes
+// soon enough. But the runner doesn't count on it either.
+func TestLeaseNotRenewed(t *testing.T) {
+	const ttl = 1200 * time.Millisecond
+	run := func(t *testing.T, renewed func(beat int32) bool, run func(context.Context, runtime.Turn) error) *wiretest.Server {
+		var beats atomic.Int32
+		s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+			return []wire.LeaseState{{Thread: l[0].Thread, NotRenewed: !renewed(beats.Add(1))}}, nil
+		}})
+		start(t, s, &agent{run: run})
+		s.Assign(assignment("turn", ttl))
+		return s
+	}
+	t.Run("once in a while", func(t *testing.T) {
+		s := run(t, func(beat int32) bool { return beat%2 == 0 }, func(ctx context.Context, _ runtime.Turn) error {
+			select {
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case <-time.After(2 * ttl):
+				return nil
+			}
+		})
+		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+		wantDone(t, s)
+	})
+	t.Run("never", func(t *testing.T) {
+		cause := make(chan error, 1)
+		run(t, func(int32) bool { return false }, untilStopped(cause))
+		if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
+			t.Errorf("cause %v", err)
+		}
+	})
+}
+
 func TestNextTurnUsesTheSameInstance(t *testing.T) {
 	hooks := wiretest.Hooks{End: func(e wire.End) (*wire.Assignment, error) {
 		if e.Turn == "t3" {
@@ -698,6 +769,7 @@ func TestRunRefusals(t *testing.T) {
 	for _, cfg := range []runtime.Config{
 		{Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL},
+		{URL: s.URL, Handler: s.Handler, Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxTurns: -1},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},
