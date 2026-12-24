@@ -55,41 +55,53 @@ Version upgrades/downgrades:
 
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know.
+- An instance checks the version only when it starts. Stop the instances of the old version, migrate, and start the new ones. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 
 Backup and restore:
 - The database is the only thing to back up.
-- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload.
+- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. On Postgres botcore does it by itself where it sees that something was restored.
 
 | What happened | Raise? |
 |---|---|
-| A dump was restored, into another cluster or the same one | Yes |
+| A dump was restored into another cluster | Yes |
+| A dump was restored into the same cluster | By itself |
+| A dump of the rows alone was restored into tables that are there | Yes. `pg_restore` needs `--disable-triggers` for it. |
 | Logical replication moved the database to another cluster | Yes, after the switch |
 | `pg_upgrade` | Yes |
-| Restore to a point in time, or of a disk snapshot | Yes |
-| A standby was promoted, and may have lacked commits (asynchronous replication) | Yes |
-| A standby was promoted that had every commit (synchronous replication) | No |
-| Postgres restarted or crashed and came back on the same disk | No |
+| Restore to a point in time | By itself |
+| A standby was promoted | By itself |
+| A disk snapshot of a running Postgres was restored | By itself from Postgres 15 on, else yes |
+| A disk snapshot of a Postgres that was shut down was restored | Yes |
+| Postgres was restarted | No |
+| Postgres crashed and came back on the same disk | By itself from Postgres 15 on |
 | A SQLite file was replaced by an older copy | Yes |
 
-- When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. botcore can't notice the other cases: without a raise, readers can miss events silently.
+- When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. In the other cases with a "yes" botcore may notice nothing: without a raise, readers can miss events silently.
+- When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with what changed. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
+- botcore logs once per start if the server doesn't tell its timeline (`doesn't tell its timeline`). Raise by hand after a restore or a promotion there.
 
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
 
 Long transactions on Postgres:
-- While a transaction that has written or locked rows is open, no subscription gets the events that were stored after it began. This counts for the whole Postgres cluster: other databases and other programs too, and transactions that were prepared and never finished. The events arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. A transaction that only reads doesn't matter. SQLite doesn't have this limit.
-- Set `idle_in_transaction_session_timeout` for every role in the cluster, for example to `10s`. It ends sessions that began a transaction and forgot it.
-- Limit how long a transaction may take: `transaction_timeout` from Postgres 17 on. Postgres 16 has only `statement_timeout`, which limits each statement. Run migrations, index builds and bulk writes that need longer in small parts or at a quiet time.
-- Alert when the oldest such transaction is older than a few seconds. This gives its age, and `pid`, `datname` and `usename` of the first row say whose it is:
+- Transactions of other programs and other databases don't hold live events back, however long they are, prepared ones included.
+- While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
+  - Its instance vanished or hangs in the middle of it. Set `idle_in_transaction_session_timeout` for botcore's role, for example to `10s`, so that the server ends it.
+  - It waits for a row that somebody else has locked: an app that submits in its own transaction locks the thread until that ends. Keep those short, and limit them with `transaction_timeout` (from Postgres 17 on) or `statement_timeout` for the app's role. The same goes for whatever else locks botcore's tables, such as an index build.
+- Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 
 ```sql
-SELECT now() - xact_start AS age, pid, datname, usename, state
-FROM pg_stat_activity WHERE backend_xid IS NOT NULL ORDER BY age(backend_xid) DESC;
+SELECT now() - a.xact_start AS age, a.pid, a.usename, a.state, pg_blocking_pids(a.pid) AS waits_for
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE l.locktype = 'advisory' AND l.classid = 1651471459 AND l.objsubid = 2
+  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+ORDER BY age DESC;
 ```
 
-- `pg_prepared_xacts` has the prepared ones, which `pg_stat_activity` doesn't show.
+- `xact_start` of other roles needs `pg_read_all_stats` or the same role. botcore itself needs neither.
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
+- `1651471459` is the class of botcore's advisory lock, in the form with two keys. The second key is the id of its `events` table. An app must not take locks of that class.
 
 Monitoring:
 - One OpenTelemetry trace per turn, with a span per step and links to child turns.
@@ -97,4 +109,4 @@ Monitoring:
   - Age of the oldest ready turn, per tenant
   - Leases taken over, and writes refused by the epoch check
   - Steps ending in "outcome unknown"
-  - Age of the oldest open Postgres transaction that has written, in the whole cluster
+  - Age of the oldest open Postgres transaction that may store events, as above

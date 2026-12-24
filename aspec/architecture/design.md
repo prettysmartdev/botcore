@@ -75,16 +75,19 @@ Description and Scope:
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
 | `tenant_submits` | Postgres only: a row per tenant that its submits lock |
-| `feed` | One row: the store generation, the cluster it was raised in and the number of deletes |
+| `feed` | One row: the store generation, the cluster and the history of the database that it belongs to, and the number of deletes |
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
-- **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction. A plain sequence number would skip rows that commit late. SQLite uses the row id.
+- **Feed order.** Feeds across threads are ordered by transaction id on Postgres and stop at the oldest open transaction that may store events. A plain sequence number would skip rows that commit late. SQLite uses the row id.
   - A transaction can get its id before it gets the thread's lock. So an event takes the id of its transaction or the position of the event before it in its thread, whichever is higher. Without that, a feed would show a thread's events out of order.
-  - Postgres counts every open transaction in the cluster that has written or locked something, those of other databases too. While one stays open, no feed gets past it: stored events arrive late, and none are lost. botcore logs it. A transaction that only reads doesn't count.
+  - Only a fenced write stores events. Its transaction takes a shared advisory lock before it gets an id. A reader takes the next free id from a snapshot, then looks up who has the lock and their ids, and then reads the events below all of these in a new snapshot. The order matters: whoever had an id below the first one also had the lock by then, so it is either found or has ended. Such writes don't wait for each other.
+  - So transactions of other programs and other databases hold no feed up, and neither do botcore's own that store no events, such as submits. `pg_locks` shows the lock and the ids to every role, so no privilege is needed.
+  - The database refuses events from a transaction that doesn't have the lock or took it after its id. That catches a mistake in the code, and an instance of an older version that runs on after `botcore migrate`.
+  - One thing is left. A write that has locked one thread and waits for another holds the feeds up until it gets it. A submit in an app's own transaction locks its thread until that ends. So if the thread has children, and one of them ends meanwhile, an app's long transaction can still delay events.
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction that touches several threads locks the deepest thread first.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
@@ -206,7 +209,9 @@ Description and Scope:
 - Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. A number is never used twice, also after a restore, because it is at least the time in seconds at which it was raised.
   - Another Postgres cluster counts transactions from somewhere else. So the generation is stored with the cluster's system identifier, and in a cluster with another one botcore refuses to read feeds, and says why, until the generation is raised. That also shifts the positions that follow, so new events come after old ones. Turns run and events are stored meanwhile.
   - A cluster made by `pg_upgrade` has a new identifier too. Its transaction ids go on, but botcore can't tell it from a restored dump, so it asks for a raise as well.
-  - A standby that is promoted, and a cluster restored to a point in time, keep the identifier. botcore can't see that commits were lost there. It only notices a cursor that is ahead of the log, so the operator has to raise the generation.
+  - A database can also have lost commits and keep the identifier. So the generation is stored with the database's history as well: the timeline of the cluster's log, the time since when Postgres keeps its statistics, and the id of the `events` table. A promoted standby and a restore to a point in time begin a timeline. Postgres begins its statistics anew when it starts without having been shut down, and so also from the copy of a running server's disk. A restored dump makes a new table. The first read of a feed that finds another history raises the generation, once for all instances, before it gives out an event.
+  - A crash counts as well, because it is not free of loss: transaction ids that nothing durable was written with are given out again, and a cursor can be past them already. One raise too many costs a reload.
+  - What this doesn't see: the copy of a disk that was made while Postgres was shut down, and rows that were put back into the same tables. Before Postgres 15 the statistics aren't used, so there a crash and the copy of any disk aren't seen either. If the timeline can't be read, botcore logs that once. Then the operator raises the generation, and a cursor that is ahead of the log is noticed in any case.
   - If the role that migrates may not read the identifier (`pg_control_system()`), botcore only notices a move when the log is ahead of the cluster's transaction ids. It records that, so it doesn't pass by itself.
 
 ### Component 8:
