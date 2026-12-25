@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
+	"reflect"
 )
 
 const token = "token-of-the-tests"
@@ -39,25 +40,18 @@ func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
 // newServerOn is another instance on a database.
 func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppOptions) *server {
 	t.Helper()
+	usual, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	usual.LeaseTTL, usual.SweepInterval = 5*time.Second, 50*time.Millisecond
+	// What the test has set stays.
+	for i, v := range reflect.ValueOf(&cfg).Elem().Fields() {
+		if v.IsZero() {
+			v.Set(reflect.ValueOf(usual).FieldByIndex(i.Index))
+		}
+	}
 	cfg.Token = token
-	if cfg.LeaseTTL == 0 {
-		cfg.LeaseTTL = 5 * time.Second
-	}
-	if cfg.SweepInterval == 0 {
-		cfg.SweepInterval = 50 * time.Millisecond
-	}
-	if cfg.Workers == 0 {
-		cfg.Workers = 8
-	}
-	if cfg.MaxAttempts == 0 {
-		cfg.MaxAttempts = 5
-	}
-	if cfg.MaxQueued == 0 {
-		cfg.MaxQueued = 100
-	}
-	if cfg.Tree == (model.TreeLimits{}) {
-		cfg.Tree = model.DefaultTreeLimits
-	}
 	app, err := command.NewApp(db.Store, cfg, o)
 	if err != nil {
 		t.Fatal(err)

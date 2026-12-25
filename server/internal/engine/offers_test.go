@@ -190,8 +190,8 @@ func TestStartWaitsForRunners(t *testing.T) {
 	}
 	db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, th.ID, db.Time(time.Now().Add(-time.Hour)))
 
-	e, err := engine.New(db.Store, engine.Options{LeaseTTL: 2 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
-		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+	e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: 2 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
+		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,8 +346,8 @@ func TestStopDuringTheHandOver(t *testing.T) {
 				t.Fatalf("the thread is %+v after %d starts; want it claimed once, free, and its turn waiting", p, r.starts(thread))
 			}
 
-			e, err := engine.New(db.Store, engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
-				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+			e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
+				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 			r.ok(err)
 			next := *r
 			next.e = e

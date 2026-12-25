@@ -23,8 +23,6 @@ var (
 )
 
 const (
-	// DefaultWait is how long a submit waits at most until it is decided.
-	DefaultWait = 10 * time.Second
 	// withdrawWithin is how long it may take to give up. The call can be over by
 	// then, and an instance that stops waits for its calls for 3 seconds.
 	withdrawWithin = time.Second
@@ -295,7 +293,7 @@ func (b *Inbox) decide() {
 		}
 		if len(due) > 0 {
 			slices.SortFunc(due, func(a, b *try) int { return a.due.Compare(b.due) })
-			if b.try(due[:min(threadsAtOnce, len(due))]) {
+			if b.try(due[:min(b.o.Threads, len(due))]) {
 				soon = true
 			}
 			continue
@@ -331,11 +329,11 @@ func (b *Inbox) try(due []*try) (others bool) {
 	next := make(chan *try)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for range min(workers, len(due)) {
+	for range min(b.o.Workers, len(due)) {
 		wg.Go(func() {
 			for t := range next {
 				asking, cancel := store.Within(b.waits.life)
-				moved, err := b.st.MoveInbox(asking, t.thread, rows)
+				moved, err := b.st.MoveInbox(asking, t.thread, b.o.Rows)
 				cancel()
 				b.decided(moved)
 				if len(moved) > 0 {
@@ -344,7 +342,7 @@ func (b *Inbox) try(due []*try) (others bool) {
 					t.wait = min(2*t.wait, tryMost)
 				}
 				t.due = time.Now().Add(t.wait)
-				if len(moved) == rows {
+				if len(moved) == b.o.Rows {
 					t.due = time.Now() // there may be more
 				}
 				if err == nil && len(moved) == 0 {

@@ -81,7 +81,7 @@ func BenchmarkTreeWrite(b *testing.B) {
 		b.Run(fmt.Sprintf("Children=%d/AtOnce=%d", bc.children, bc.callers), func(b *testing.B) {
 			ctx := b.Context()
 			_, s, _, _, leases := benchTree(b, bc.children, bc.callers)
-			turns, err := turn.New(s, turn.Options{LeaseTTL: time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits})
+			turns, err := turn.New(s, testOptions(turn.Options{}))
 			if err != nil {
 				b.Fatal(err)
 			}

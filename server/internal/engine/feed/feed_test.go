@@ -1,6 +1,7 @@
 package feed_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
+	"log/slog"
 )
 
 // spy counts the reads that single readers cause, and can fail all reads.
@@ -71,6 +74,35 @@ type rig struct {
 	mu     sync.Mutex
 }
 
+// testOptions sets what a test leaves out to what botcore uses.
+func testOptions(o feed.Options) feed.Options {
+	tuned := config.Tuned()
+	o.Poll, o.Checkpoint = cmp.Or(o.Poll, time.Second), cmp.Or(o.Checkpoint, tuned.FeedCheckpoint)
+	o.Page, o.Recent, o.Queue = cmp.Or(o.Page, tuned.FeedPage), cmp.Or(o.Recent, tuned.FeedRecent), cmp.Or(o.Queue, tuned.FeedQueue)
+	o.Logger = cmp.Or(o.Logger, slog.Default())
+	return o
+}
+
+// The feed has no value of its own, but for how many readers may catch up at once.
+func TestNewChecksOptions(t *testing.T) {
+	st := dbtest.Open(t).Store
+	for name, without := range map[string]func(*feed.Options){
+		"":                 func(*feed.Options) {},
+		"a poll interval":  func(o *feed.Options) { o.Poll = 0 },
+		"a checkpoint":     func(o *feed.Options) { o.Checkpoint = 0 },
+		"a page":           func(o *feed.Options) { o.Page = 0 },
+		"what is kept":     func(o *feed.Options) { o.Recent = 0 },
+		"a reader's queue": func(o *feed.Options) { o.Queue = 0 },
+		"a logger":         func(o *feed.Options) { o.Logger = nil },
+	} {
+		o := testOptions(feed.Options{})
+		without(&o)
+		if _, err := feed.New(st, o); (err == nil) != (name == "") {
+			t.Errorf("New with options without %q: %v", name, err)
+		}
+	}
+}
+
 func newRig(t *testing.T, o feed.Options) *rig {
 	db := dbtest.Open(t)
 	if err := db.Migrate(t.Context()); err != nil {
@@ -92,7 +124,9 @@ func (r *rig) run(o feed.Options) {
 	if o.Poll == 0 {
 		o.Poll = 20 * time.Millisecond
 	}
-	r.feed = feed.New(r.st, o)
+	var err error
+	r.feed, err = feed.New(r.st, testOptions(o))
+	r.ok(err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.feed.Run(ctx); close(done) }()

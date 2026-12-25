@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -53,9 +55,54 @@ func (f *fake) PurgeInbox(context.Context, time.Duration, time.Duration) error {
 
 // A thread that can't be moved doesn't keep the others back. It is left out for
 // longer each time, and moved once that works.
+const (
+	rows          = 16
+	threadsAtOnce = 64
+	again         = 4
+	submitWait    = 10 * time.Second
+)
+
+// testOptions sets what a test leaves out to what botcore uses.
+func testOptions(o Options) Options {
+	tuned := config.Tuned()
+	o.Idle, o.Retry = cmp.Or(o.Idle, tuned.InboxIdle), cmp.Or(o.Retry, tuned.InboxRetry)
+	o.Wait = cmp.Or(o.Wait, tuned.SubmitWait)
+	o.Threads, o.Rows, o.Workers = cmp.Or(o.Threads, tuned.InboxThreads), cmp.Or(o.Rows, tuned.InboxRows), cmp.Or(o.Workers, tuned.InboxWorkers)
+	o.Logger = cmp.Or(o.Logger, slog.New(slog.DiscardHandler))
+	return o
+}
+
+func build(t *testing.T, st Store, o Options) *Inbox {
+	t.Helper()
+	b, err := New(st, testOptions(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The inbox has no value of its own.
+func TestNewChecksOptions(t *testing.T) {
+	for name, without := range map[string]func(*Options){
+		"the time between looks": func(o *Options) { o.Idle = 0 },
+		"a retry":                func(o *Options) { o.Retry = 0 },
+		"the wait of a submit":   func(o *Options) { o.Wait = 0 },
+		"threads":                func(o *Options) { o.Threads = 0 },
+		"rows":                   func(o *Options) { o.Rows = 0 },
+		"workers":                func(o *Options) { o.Workers = 0 },
+		"a logger":               func(o *Options) { o.Logger = nil },
+	} {
+		o := testOptions(Options{})
+		without(&o)
+		if _, err := New(nil, o); err == nil {
+			t.Errorf("New accepted options without %s", name)
+		}
+	}
+}
+
 func TestLook(t *testing.T) {
 	f := &fake{rows: map[string]int{"bad": 1, "a": 1, "b": 2*rows + 1, "c": 3}, bad: map[string]error{"bad": errBad}}
-	b := New(f, Options{Logger: slog.New(slog.DiscardHandler)})
+	b := build(t, f, Options{Logger: slog.New(slog.DiscardHandler)})
 	var more []bool
 	look := func() {
 		t.Helper()
@@ -104,7 +151,7 @@ func TestLookWithManyLocked(t *testing.T) {
 		f.rows[name], f.bad[name] = 1, store.ErrLocked
 	}
 	var log bytes.Buffer
-	b := New(f, Options{Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	b := build(t, f, Options{Logger: slog.New(slog.NewTextHandler(&log, nil))})
 	look := func() {
 		t.Helper()
 		if _, err := b.Look(t.Context()); err != nil {

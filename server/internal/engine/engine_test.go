@@ -15,12 +15,14 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+	"reflect"
 )
 
 // patience is how long a test waits for something that must happen. An engine that
@@ -66,7 +68,7 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 		// A lost wake is found with the sweep, so that can't be far away.
 		o.SweepInterval = min(o.SweepInterval, sweep)
 	}
-	e, err := engine.New(st, o)
+	e, err := engine.New(st, engine.Filled(o))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,16 +285,39 @@ func TestOnAThrowawayQueue(t *testing.T) {
 
 func TestNewChecksOptions(t *testing.T) {
 	st := dbtest.Open(t).Store
-	if _, err := engine.New(st, engine.Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}); err != nil {
-		t.Fatal(err)
-	}
-	for name, o := range map[string]engine.Options{
-		"no workers":  {LeaseTTL: time.Second, MaxAttempts: 1},
-		"no lease":    {Workers: 1, MaxAttempts: 1},
-		"no attempts": {Workers: 1, LeaseTTL: time.Second},
+	for name, change := range map[string]func(*engine.Options){
+		"":                       func(*engine.Options) {},
+		"no workers":             func(o *engine.Options) { o.Workers = 0 },
+		"no lease":               func(o *engine.Options) { o.LeaseTTL = 0 },
+		"no attempts":            func(o *engine.Options) { o.MaxAttempts = 0 },
+		"no sweep interval":      func(o *engine.Options) { o.SweepInterval = 0 },
+		"no poll interval":       func(o *engine.Options) { o.PollInterval = 0 },
+		"no limit for questions": func(o *engine.Options) { o.AskHoldLimit = 0 },
+		"no deletion redelivery": func(o *engine.Options) { o.DeletionRedelivery = 0 },
+		"no outbox redelivery":   func(o *engine.Options) { o.OutboxRedelivery = 0 },
+		"no tuning":              func(o *engine.Options) { o.Tuning = config.Tuning{} },
+		"no logger":              func(o *engine.Options) { o.Logger = nil },
 	} {
-		if _, err := engine.New(st, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
-			t.Errorf("New accepted options with %s", name)
+		o := engine.Filled(engine.Options{})
+		change(&o)
+		_, err := engine.New(st, o)
+		if (err == nil) != (name == "") {
+			t.Errorf("New with options with %q: %v", name, err)
+		}
+		if err != nil && (strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:")) { // operators read it
+			t.Errorf("options with %s: %v", name, err)
+		}
+	}
+	// Each value of the tuning is needed by some part.
+	for i := range reflect.TypeFor[config.Tuning]().NumField() {
+		field := reflect.TypeFor[config.Tuning]().Field(i).Name
+		if field == "BridgeRetry" || field == "EventPage" {
+			continue // of the command layer
+		}
+		o := engine.Filled(engine.Options{})
+		reflect.ValueOf(&o.Tuning).Elem().Field(i).SetZero()
+		if _, err := engine.New(st, o); err == nil {
+			t.Errorf("New accepted a tuning without %s", field)
 		}
 	}
 }

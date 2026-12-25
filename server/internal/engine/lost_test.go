@@ -162,7 +162,7 @@ func (r *rig) another(change func(*engine.Options)) *rig {
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	change(&o)
-	e, err := engine.New(r.db.Store, o)
+	e, err := engine.New(r.db.Store, engine.Filled(o))
 	r.ok(err)
 	next := *r
 	next.e = e
@@ -279,8 +279,8 @@ func TestStartWaitsForAnAttemptThatHangs(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t)
 	_, id, l := lostTurn(t, db, "r0", 30*time.Second)
-	e, err := engine.New(db.Store, engine.Options{LeaseTTL: 30 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
-		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+	e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: 30 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
+		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}

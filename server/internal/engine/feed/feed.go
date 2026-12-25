@@ -10,6 +10,7 @@
 package feed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
@@ -53,7 +55,7 @@ type Start struct {
 	Tenant string
 }
 
-// Options configure a Feed. Zero values are the defaults.
+// Options configure a Feed. All of them are needed, but for those that say otherwise.
 type Options struct {
 	// Poll is how often to look for events without being told.
 	Poll time.Duration
@@ -66,10 +68,10 @@ type Options struct {
 	// Queue is how many events may wait for one reader.
 	Queue int
 	// CatchUps is how many reads of the database for single readers may run at
-	// once. By default the store says how many it has room for.
+	// once. If it is 0, the store says how many it has room for.
 	CatchUps int
-	// TenantCatchUps is how many of them may be for one tenant. The default is
-	// half, rounded up.
+	// TenantCatchUps is how many of them may be for one tenant. 0 means half of
+	// them, rounded up.
 	TenantCatchUps int
 	Logger         *slog.Logger
 }
@@ -171,29 +173,22 @@ type step struct {
 
 func (s *step) end() int64 { return s.start + int64(len(s.buf)) }
 
-// New builds a Feed. Nothing is read until Run.
-func New(st store.Store, o Options) *Feed {
-	def := func(v *int, d int) {
-		if *v <= 0 {
-			*v = d
-		}
-	}
-	def(&o.Page, 500)
-	def(&o.Recent, 4096)
-	def(&o.Queue, 1024)
-	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
-	def(&o.TenantCatchUps, (o.CatchUps+1)/2)
-	if o.Poll <= 0 {
-		o.Poll = time.Second
-	}
-	if o.Checkpoint <= 0 {
-		o.Checkpoint = 10 * time.Second
+// New checks the options. Nothing is read until Run.
+func New(st store.Store, o Options) (*Feed, error) {
+	if err := cmp.Or(config.Need("the poll interval", o.Poll), config.Need("the time that a reader may hear nothing", o.Checkpoint),
+		config.Need("the number of events of one read", o.Page), config.Need("the number of events that are kept", o.Recent),
+		config.Need("the number of events that may wait for a reader", o.Queue)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the feed needs a logger")
+	}
+	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
+	if o.TenantCatchUps <= 0 {
+		o.TenantCatchUps = (o.CatchUps + 1) / 2
 	}
 	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}
+		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}, nil
 }
 
 func poke(c chan struct{}) {

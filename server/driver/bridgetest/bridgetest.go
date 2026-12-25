@@ -167,8 +167,10 @@ func (t *suite) ok(err error) {
 // instance builds a botcore with the bridge.
 func (t *suite) instance() *command.App {
 	t.Helper()
-	app, err := command.NewApp(t.db.Store, command.Config{Token: "bridgetest", LeaseTTL: time.Minute,
-		SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 5, MaxQueued: maxQueued, Tree: model.DefaultTreeLimits},
+	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	t.ok(err)
+	cfg.Token, cfg.LeaseTTL, cfg.SweepInterval, cfg.Workers, cfg.MaxQueued = "bridgetest", time.Minute, 20*time.Millisecond, 2, maxQueued
+	app, err := command.NewApp(t.db.Store, cfg,
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})
 	t.ok(err)

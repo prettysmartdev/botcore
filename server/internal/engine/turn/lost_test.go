@@ -15,8 +15,7 @@ import (
 func TestLostRunnersAreLogged(t *testing.T) {
 	r := newRig(t)
 	var out bytes.Buffer
-	turns, err := turn.New(r.st, turn.Options{LeaseTTL: time.Minute, MaxAttempts: 2, Tree: model.DefaultTreeLimits,
-		Logger: slog.New(slog.NewTextHandler(&out, nil))})
+	turns, err := turn.New(r.st, testOptions(turn.Options{MaxAttempts: 2, Logger: slog.New(slog.NewTextHandler(&out, nil))}))
 	r.ok(err)
 	// advance is one runner that takes the thread and is lost at once.
 	advance := func(thread, owner string, rt *turn.Runtime) *turn.Assignment {

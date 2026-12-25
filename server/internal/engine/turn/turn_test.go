@@ -18,9 +18,19 @@ import (
 )
 
 func TestNewChecksOptions(t *testing.T) {
-	for _, o := range []turn.Options{{}, {LeaseTTL: time.Second}, {MaxAttempts: 1}, {LeaseTTL: -1, MaxAttempts: 1}} {
+	for name, change := range map[string]func(*turn.Options){
+		"nothing":               func(o *turn.Options) { *o = turn.Options{} },
+		"no lease":              func(o *turn.Options) { o.LeaseTTL = 0 },
+		"a negative lease":      func(o *turn.Options) { o.LeaseTTL = -1 },
+		"no attempts":           func(o *turn.Options) { o.MaxAttempts = 0 },
+		"no wait":               func(o *turn.Options) { o.WaitRetry = 0 },
+		"no limit for question": func(o *turn.Options) { o.HoldLimit = 0 },
+		"no logger":             func(o *turn.Options) { o.Logger = nil },
+	} {
+		o := testOptions(turn.Options{})
+		change(&o)
 		if _, err := turn.New(nil, o); err == nil {
-			t.Errorf("New accepted %+v", o)
+			t.Errorf("New accepted options with %s", name)
 		}
 	}
 }
@@ -198,7 +208,7 @@ func TestEarlyText(t *testing.T) {
 	r.begin(l, id, "k", effect(model.EffectPure))
 	before := len(r.events(l.Thread))
 	// Another instance, which hears of nothing that this one does.
-	other, err := turn.New(r.db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	other, err := turn.New(r.db.Store, testOptions(turn.Options{}))
 	r.ok(err)
 	instances := []*turn.Turns{r.turns, other}
 	early := func(offset int64, attempt int) {
@@ -267,7 +277,7 @@ func (g *gated) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 func TestEarlyTextInBatches(t *testing.T) {
 	r := newRig(t)
 	g := &gated{Store: r.st, asked: make(chan int, 100), pass: make(chan struct{}, 100)}
-	turns, err := turn.New(g, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	turns, err := turn.New(g, testOptions(turn.Options{}))
 	r.ok(err)
 	l, id := r.running(full)
 	r.begin(l, id, "k", effect(model.EffectPure))

@@ -134,8 +134,21 @@ func TestErrorsOfWaitingSubmits(t *testing.T) {
 }
 
 func TestNewChecksOptions(t *testing.T) {
-	if _, err := New(nil, nil, Options{}); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
-		t.Fatal("New accepted a queue limit of 0")
+	usual := Options{MaxQueued: 1, MaxTenant: 1, PageSize: 500, Logger: slog.New(slog.DiscardHandler)}
+	if _, err := New(nil, nil, usual); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Options){
+		"a queue limit of 0":  func(o *Options) { o.MaxQueued = 0 },
+		"a tenant limit of 0": func(o *Options) { o.MaxTenant = 0 },
+		"a page size of 0":    func(o *Options) { o.PageSize = 0 },
+		"no logger":           func(o *Options) { o.Logger = nil },
+	} {
+		o := usual
+		change(&o)
+		if _, err := New(nil, nil, o); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
+			t.Errorf("New with %s: %v", name, err)
+		}
 	}
 }
 
@@ -143,7 +156,7 @@ func TestNewChecksOptions(t *testing.T) {
 // are nil here.
 func TestCallsRefusedUpFront(t *testing.T) {
 	ctx := t.Context()
-	c, err := New(nil, nil, Options{MaxQueued: 1})
+	c, err := New(nil, nil, Options{MaxQueued: 1, MaxTenant: 1, PageSize: 500, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

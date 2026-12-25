@@ -36,8 +36,8 @@ func BenchmarkAppsSubmit(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			db := dbtest.Open(b)
 			ctx, cancel := context.WithCancel(context.Background())
-			e, err := engine.New(db.Store, engine.Options{LeaseTTL: time.Minute, SweepInterval: time.Second, Workers: 4,
-				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+			e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: time.Minute, SweepInterval: time.Second, Workers: 4,
+				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 			if err != nil {
 				b.Fatal(err)
 			}

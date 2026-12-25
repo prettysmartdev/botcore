@@ -47,8 +47,8 @@ func (deaf) Send(context.Context, dispatch.Work) error { return nil }
 func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	t.Parallel()
 	st, out := dbtest.Open(t).Store, &output{}
-	e, err := New(st, Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 3,
-		Tree: model.DefaultTreeLimits, Logger: slog.New(slog.NewTextHandler(out, nil))})
+	e, err := New(st, Filled(Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 3,
+		Tree: model.DefaultTreeLimits, Logger: slog.New(slog.NewTextHandler(out, nil))}))
 	if err != nil {
 		t.Fatal(err)
 	}

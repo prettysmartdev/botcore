@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
@@ -31,7 +32,7 @@ type (
 	Steer      = model.Steer
 )
 
-// Options are the engine's limits.
+// Options are the engine's limits. All of them are needed.
 type Options struct {
 	LeaseTTL    time.Duration
 	MaxAttempts int
@@ -57,14 +58,12 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.LeaseTTL <= 0 || o.MaxAttempts < 1 {
 		return nil, fmt.Errorf("the lease TTL and the attempt limit must be positive")
 	}
-	if o.WaitRetry <= 0 {
-		o.WaitRetry = time.Second
-	}
-	if o.HoldLimit <= 0 {
-		o.HoldLimit = 15 * time.Minute
+	if err := cmp.Or(config.Need("the wait of a runtime that can't park", o.WaitRetry),
+		config.Need("the time that a question may hold a runner", o.HoldLimit)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the turns need a logger")
 	}
 	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
 }

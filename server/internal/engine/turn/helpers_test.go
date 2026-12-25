@@ -1,9 +1,11 @@
 package turn_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
@@ -37,6 +39,15 @@ type rig struct {
 	turns *turn.Turns
 }
 
+// testOptions sets what a test leaves out.
+func testOptions(o turn.Options) turn.Options {
+	o.LeaseTTL, o.MaxAttempts = cmp.Or(o.LeaseTTL, time.Minute), cmp.Or(o.MaxAttempts, maxAttempts)
+	o.Tree = cmp.Or(o.Tree, model.DefaultTreeLimits)
+	o.WaitRetry, o.HoldLimit = cmp.Or(o.WaitRetry, waitRetry), cmp.Or(o.HoldLimit, holdLimit)
+	o.Logger = cmp.Or(o.Logger, slog.Default())
+	return o
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	return newRigWith(t, model.DefaultTreeLimits)
@@ -48,8 +59,7 @@ func newRigWith(t *testing.T, limits model.TreeLimits) *rig {
 	db := dbtest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
-	turns, err := turn.New(db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: limits, WaitRetry: waitRetry,
-		HoldLimit: holdLimit})
+	turns, err := turn.New(db.Store, testOptions(turn.Options{Tree: limits}))
 	if err != nil {
 		t.Fatal(err)
 	}

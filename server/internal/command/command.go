@@ -16,7 +16,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
@@ -25,12 +24,11 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// Options are the command layer's limits and defaults.
+// Options are the command layer's limits. All of them are needed.
 type Options struct {
 	// MaxQueued is the limit on a thread's unfinished turns.
 	MaxQueued int
-	// MaxTenant is the limit on a tenant's unfinished turns. 0 means the
-	// default of the setting max-tenant-turns.
+	// MaxTenant is the limit on a tenant's unfinished turns.
 	MaxTenant int
 	// PageSize is how many events a page holds when the caller names no
 	// limit, and the most it may ask for.
@@ -52,17 +50,14 @@ func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.MaxQueued < 1 {
 		return nil, fmt.Errorf("the queue limit must be at least 1")
 	}
-	if o.MaxTenant < 0 {
+	if o.MaxTenant < 1 {
 		return nil, fmt.Errorf("the limit on a tenant's turns must be at least 1")
 	}
-	if o.MaxTenant == 0 {
-		o.MaxTenant = config.DefaultMaxTenantTurns
-	}
 	if o.PageSize < 1 {
-		o.PageSize = 500
+		return nil, fmt.Errorf("the size of a page of events must be at least 1")
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the operations need a logger")
 	}
 	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant)}, nil
 }

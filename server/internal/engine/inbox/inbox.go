@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -28,33 +29,28 @@ type Store interface {
 	PurgeInbox(ctx context.Context, app, api time.Duration) error
 }
 
-// Options set how often to look.
+// Options set how often to look, and for how much. All of them are needed.
 type Options struct {
-	// Idle is the longest time between two looks. 0 means DefaultIdle.
+	// Idle is the longest time between two looks.
 	Idle time.Duration
-	// Retry is how long to wait after an error. 0 means a second.
+	// Retry is how long to wait after an error.
 	Retry time.Duration
-	// Wait is how long a submit waits at most until it is decided. 0 means
-	// DefaultWait.
-	Wait   time.Duration
-	Logger *slog.Logger
+	// Wait is how long a submit waits at most until it is decided.
+	Wait time.Duration
+	// Threads is how many threads one look takes, and Rows how many rows of each
+	// before others get their turn. Workers is how many of the threads are moved side
+	// by side. A look has a place for as many of those that couldn't be moved before,
+	// so that however many there are, the others don't wait for them.
+	Threads, Rows, Workers int
+	Logger                 *slog.Logger
 }
 
-// DefaultIdle is about how long a turn waits at most before it is in the queue,
-// if nothing else keeps it.
-const DefaultIdle = 100 * time.Millisecond
-
 const (
-	soonest       = time.Millisecond
-	threadsAtOnce = 64 // with one look
-	rows          = 16 // of a thread, before others get their turn
-	workers       = 4  // that many of the threads side by side
+	soonest = time.Millisecond
 	// A thread that couldn't be moved is left out for a while: from backoff on,
-	// twice as long each time, up to maxBackoff. A look has a place for this many
-	// of them, so that however many there are, the others don't wait for them.
+	// twice as long each time, up to maxBackoff.
 	backoff    = 50 * time.Millisecond
 	maxBackoff = time.Second
-	again      = workers
 	// A thread that is locked is normal. One that stays locked for this long is
 	// logged, and again each time that this has doubled.
 	stuckAfter = 2 * time.Second
@@ -88,21 +84,17 @@ type late struct {
 	wait, log  time.Duration
 }
 
-// New does nothing until Run.
-func New(st Store, o Options) *Inbox {
-	if o.Idle <= 0 {
-		o.Idle = DefaultIdle
-	}
-	if o.Retry <= 0 {
-		o.Retry = time.Second
+// New checks the options. Nothing is moved until Run or the first Submit.
+func New(st Store, o Options) (*Inbox, error) {
+	if err := cmp.Or(config.Need("the time between two looks at the inbox", o.Idle), config.Need("the retry of the inbox", o.Retry),
+		config.Need("the time that a submit may wait", o.Wait), config.Need("the number of threads of one look", o.Threads),
+		config.Need("the number of rows that are moved at once", o.Rows), config.Need("the number of threads that are moved at once", o.Workers)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the inbox needs a logger")
 	}
-	if o.Wait <= 0 {
-		o.Wait = DefaultWait
-	}
-	return &Inbox{st: st, o: o, soon: make(chan struct{}, 1), late: map[string]*late{}, expected: map[string]bool{}, waits: newWaits()}
+	return &Inbox{st: st, o: o, soon: make(chan struct{}, 1), late: map[string]*late{}, expected: map[string]bool{}, waits: newWaits()}, nil
 }
 
 // Expect says that there is or will soon be something to move, such as from a
@@ -164,7 +156,7 @@ func (b *Inbox) Run(ctx context.Context) {
 // first.
 func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	// Those that are left out can be on the list, and leave as many places.
-	most := threadsAtOnce + len(b.late)
+	most := b.o.Threads + len(b.late)
 	asking, cancel := store.Within(ctx)
 	listed, err := b.st.InboxThreads(asking, most)
 	cancel()
@@ -178,16 +170,16 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	var wg sync.WaitGroup
 	total := 0
 	results := map[string]result{}
-	for range min(workers, len(waiting)+len(due)) {
+	for range min(b.o.Workers, len(waiting)+len(due)) {
 		wg.Go(func() {
 			for thread := range next {
 				asking, cancel := store.Within(ctx)
-				moved, e := b.st.MoveInbox(asking, thread, rows)
+				moved, e := b.st.MoveInbox(asking, thread, b.o.Rows)
 				cancel()
 				b.decided(moved)
 				mu.Lock()
 				total += len(moved)
-				more = more || len(moved) == rows
+				more = more || len(moved) == b.o.Rows
 				results[thread] = result{len(moved), e}
 				mu.Unlock()
 			}
@@ -223,10 +215,10 @@ func (b *Inbox) due(now time.Time) (threads []string, more bool) {
 		}
 	}
 	slices.SortFunc(all, func(a, b *late) int { return cmp.Or(a.due.Compare(b.due), cmp.Compare(a.thread, b.thread)) })
-	for _, l := range all[:min(again, len(all))] {
+	for _, l := range all[:min(b.o.Workers, len(all))] {
 		threads = append(threads, l.thread)
 	}
-	return threads, len(all) > again
+	return threads, len(all) > b.o.Workers
 }
 
 // result is what became of the rows of a thread.

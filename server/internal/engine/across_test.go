@@ -100,8 +100,8 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 	}
 	on := func(db *dbtest.DB) (*rig, *looks) {
 		st := &looks{Store: db.Store}
-		e, err := engine.New(st, engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
-			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+		e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
+			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 		if err != nil {
 			t.Fatal(err)
 		}

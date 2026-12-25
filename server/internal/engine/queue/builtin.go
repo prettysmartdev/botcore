@@ -7,6 +7,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -23,7 +25,8 @@ type Source interface {
 	Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)
 }
 
-// Options configure the built-in queue.
+// Options configure the built-in queue. All of them are needed, but for those that say
+// otherwise.
 type Options struct {
 	// Sweep is how often to look without being woken.
 	Sweep time.Duration
@@ -38,7 +41,7 @@ type Options struct {
 	// Asked hears what became of each look at the store: nil if it answered. It
 	// doesn't have to be set.
 	Asked func(error)
-	// Driver carries the wakes for threads, if it is set.
+	// Driver carries the wakes for threads. Without one, the queue does.
 	Driver driver.Queue
 	Logger *slog.Logger
 }
@@ -50,27 +53,17 @@ type Builtin struct {
 	nudge chan struct{}
 }
 
-// New builds the queue. It does nothing until Run.
-func New(src Source, o Options) *Builtin {
-	if o.Sweep <= 0 {
-		o.Sweep = time.Second
+// New checks the options. The queue does nothing until Run.
+func New(src Source, o Options) (*Builtin, error) {
+	if err := cmp.Or(config.Need("the sweep interval", o.Sweep),
+		config.Need("the number of threads of one look", o.Batch),
+		config.Need("the number of threads of a tenant in one look", o.PerTenant)); err != nil {
+		return nil, err
 	}
-	if o.PerTenant <= 0 {
-		o.PerTenant = 4
+	if o.Runtimes == nil || o.Runners == nil || o.Logger == nil {
+		return nil, errors.New("the queue needs to know the runtimes and the runners that are here, and a logger")
 	}
-	if o.Batch <= 0 {
-		o.Batch = 64
-	}
-	if o.Runtimes == nil {
-		o.Runtimes = func(context.Context) []store.RuntimeVersion { return nil }
-	}
-	if o.Runners == nil {
-		o.Runners = func() []string { return nil }
-	}
-	if o.Logger == nil {
-		o.Logger = slog.Default()
-	}
-	return &Builtin{src: src, opts: o, nudge: make(chan struct{}, 1)}
+	return &Builtin{src: src, opts: o, nudge: make(chan struct{}, 1)}, nil
 }
 
 // Info implements driver.Queue.

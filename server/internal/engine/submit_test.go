@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -36,8 +37,10 @@ func small(t *testing.T, conns int32) (*rig, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 	st := postgres.New(pool)
 	t.Cleanup(st.Close)
-	e, err := engine.New(st, engine.Options{LeaseTTL: time.Hour, Workers: 1, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
-		SubmitWait: 2 * time.Minute, Logger: slog.New(slog.DiscardHandler)})
+	tuning := config.Tuned()
+	tuning.SubmitWait = 2 * time.Minute
+	e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, Workers: 1, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
+		Tuning: tuning, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}

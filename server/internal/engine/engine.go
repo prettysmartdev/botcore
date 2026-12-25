@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
@@ -27,7 +29,8 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// Options configure an engine.
+// Options configure an engine. All of them are needed, but for those that say
+// otherwise. The settings and config.Tuned have the values.
 type Options struct {
 	LeaseTTL      time.Duration
 	SweepInterval time.Duration
@@ -35,32 +38,29 @@ type Options struct {
 	MaxAttempts   int
 	Tree          model.TreeLimits
 	// AskHoldLimit is how long a question may hold a runner whose runtime
-	// can't park. 0 means the default.
+	// can't park.
 	AskHoldLimit time.Duration
 	// DeletionRedelivery is how long a runner has to confirm a deletion
-	// before it is sent again. 0 means a minute.
+	// before it is sent again.
 	DeletionRedelivery time.Duration
 	// Queue carries the wakes instead of the built-in queue. The engine sweeps
-	// over ready threads besides, whatever the driver does.
+	// over ready threads besides, whatever the driver does. It can be nil.
 	Queue driver.Queue
-	// Outbox is where the jobs in the outbox go.
+	// Outbox is where the jobs in the outbox go. Without a target they wait.
 	Outbox []outbox.Target
-	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
-	// means a minute.
+	// OutboxRedelivery is how long an instance has the jobs it took to send.
 	OutboxRedelivery time.Duration
-	// SubmitWait is how long a submit waits at most for a locked thread. 0 means the
-	// default of package inbox.
-	SubmitWait time.Duration
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
 	// PollInterval is how often to look for events for live readers without
-	// being told. 0 means a second.
+	// being told.
 	PollInterval time.Duration
 	// CatchUps is how many reads of the database for single live readers may run
-	// at once, and TenantCatchUps how many of them for one tenant. 0 means the
-	// defaults of the feed.
+	// at once, and TenantCatchUps how many of them for one tenant. 0 is a share of
+	// what there is.
 	CatchUps, TenantCatchUps int
+	Tuning                   config.Tuning
 	Logger                   *slog.Logger
 }
 
@@ -94,24 +94,26 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if o.Workers < 1 {
 		return nil, fmt.Errorf("the number of workers must be at least 1")
 	}
+	if err := cmp.Or(config.Need("the sweep interval", o.SweepInterval), config.Need("the deletion redelivery time", o.DeletionRedelivery),
+		config.Need("the number of deletions that are sent at once", o.Tuning.DeletionBatch)); err != nil {
+		return nil, err
+	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
-	}
-	if o.SweepInterval <= 0 {
-		o.SweepInterval = time.Second
-	}
-	if o.DeletionRedelivery <= 0 {
-		o.DeletionRedelivery = time.Minute
+		return nil, errors.New("the engine needs a logger")
 	}
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
-		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
+		WaitRetry: o.Tuning.WaitRetry, HoldLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
-		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage}
+	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
+		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
@@ -122,14 +124,21 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
-	e.q = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
-		Runners: e.Runners.IDs, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
-	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
-		Retry: o.SweepInterval, Logger: o.Logger})
+	e.q, err = queue.New(st, queue.Options{Sweep: o.SweepInterval, Batch: o.Tuning.QueueBatch, PerTenant: o.Tuning.QueuePerTenant,
+		Runtimes: e.available, Runners: e.Runners.IDs, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger})
+	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
+		Batch: o.Tuning.OutboxBatch, Retry: o.Tuning.OutboxRetry, RetryMost: o.Tuning.OutboxRetryMost, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
+	e.in, err = inbox.New(st, inbox.Options{Idle: min(o.Tuning.InboxIdle, o.SweepInterval), Retry: o.Tuning.InboxRetry, Wait: o.Tuning.SubmitWait,
+		Threads: o.Tuning.InboxThreads, Rows: o.Tuning.InboxRows, Workers: o.Tuning.InboxWorkers, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
 	st.SetAnnouncer(e.committed)
 	return e, nil
 }
@@ -219,9 +228,6 @@ func (e *Engine) deliver(ctx context.Context) {
 	}
 }
 
-// deletionBatch is few enough for a runner's stream to take at once.
-const deletionBatch = 16
-
 // sendDeletions sends each deletion that is due to one runner here that
 // offers its runtime. One that can't be sent, or that nobody confirms, is
 // due again after the redelivery time.
@@ -232,7 +238,7 @@ func (e *Engine) sendDeletions(ctx context.Context) error {
 	}
 	for {
 		asking, cancel := store.Within(ctx)
-		due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, deletionBatch)
+		due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, e.o.Tuning.DeletionBatch)
 		cancel()
 		if err != nil {
 			return err
@@ -246,7 +252,7 @@ func (e *Engine) sendDeletions(ctx context.Context) error {
 				}
 			}
 		}
-		if sent < deletionBatch {
+		if sent < e.o.Tuning.DeletionBatch {
 			return nil // that was all, or the streams are full
 		}
 	}

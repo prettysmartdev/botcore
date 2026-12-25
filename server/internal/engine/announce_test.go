@@ -50,7 +50,7 @@ func TestWhoTellsOtherInstances(t *testing.T) {
 		"a driver named \"builtin\"": {named{throwaway, "builtin"}, false},
 	} {
 		st := &given{telling: telling{Store: dbtest.Open(t).Store}}
-		e, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue})
+		e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func (q *contexts) Wake(ctx context.Context, _ driver.Wake) error {
 // same, but not for as long as a driver may hang.
 func TestAnnouncingOutlivesTheCall(t *testing.T) {
 	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &contexts{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
-	if _, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q}); err != nil {
+	if _, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q})); err != nil {
 		t.Fatal(err)
 	}
 	over, cancel := context.WithCancel(t.Context())
@@ -122,7 +122,7 @@ func (w *waited) Decisions(context.Context, []string) (map[string]store.Submitte
 func TestHearsOfDecisions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &waited{}
-		e, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1})
+		e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,8 +203,8 @@ func TestAnnouncements(t *testing.T) {
 	}
 	st := &telling{Store: db.Store}
 	// Without Run, nothing looks at the threads, and the leases outlast the test.
-	e, err := New(st, Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
-		Logger: slog.New(slog.DiscardHandler)})
+	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
+		Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}

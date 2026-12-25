@@ -96,21 +96,22 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		return nil, err
 	}
 	st.SetLimits(cfg.MaxQueued)
+	tuning := config.Tuned()
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
 		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
-		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, Logger: o.Logger,
+		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, Tuning: tuning, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, Logger: o.Logger})
+	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
+	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
 	made = true
 	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, end: end}, nil
 }

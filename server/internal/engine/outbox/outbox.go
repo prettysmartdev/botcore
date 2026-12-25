@@ -14,6 +14,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -42,7 +44,7 @@ type Target struct {
 	Send func(ctx context.Context, queue string, j driver.Job) error
 }
 
-// Options configure the outbox.
+// Options configure the outbox. All but Targets are needed.
 type Options struct {
 	Targets []Target
 	// Sweep is how often to look for jobs without being told of them.
@@ -51,19 +53,17 @@ type Options struct {
 	// long they wait for another one if it dies. A send may take a quarter of
 	// it.
 	Redelivery time.Duration
+	// Batch is how many jobs of a queue are taken at once.
+	Batch int
 	// Retry is how long a job waits after its first failure. The wait doubles
-	// with each further one, up to maxRetry.
-	Retry  time.Duration
-	Logger *slog.Logger
+	// with each further one, up to RetryMost.
+	Retry, RetryMost time.Duration
+	Logger           *slog.Logger
 }
 
-const (
-	maxRetry = time.Minute
-	batch    = 16
-	// storeTimeout is how long the store has to take jobs, or for the last word
-	// on one, when the instance is stopping.
-	storeTimeout = 5 * time.Second
-)
+// storeTimeout is how long the store has to take jobs, or for the last word on one,
+// when the instance is stopping.
+const storeTimeout = 5 * time.Second
 
 // Outbox delivers jobs.
 type Outbox struct {
@@ -76,17 +76,13 @@ type Outbox struct {
 
 // New checks the options. Nothing is sent until Run.
 func New(st Store, o Options) (*Outbox, error) {
-	if o.Sweep <= 0 {
-		o.Sweep = time.Second
-	}
-	if o.Redelivery <= 0 {
-		o.Redelivery = time.Minute
-	}
-	if o.Retry <= 0 {
-		o.Retry = time.Second
+	if err := cmp.Or(config.Need("the sweep interval", o.Sweep), config.Need("the outbox redelivery time", o.Redelivery),
+		config.Need("the number of jobs that are taken at once", o.Batch), config.Need("the first retry of a job", o.Retry),
+		config.Need("the longest wait of a job", o.RetryMost)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the outbox needs a logger")
 	}
 	b := &Outbox{st: st, o: o, unknown: map[string]bool{}, nudge: map[string]chan struct{}{}}
 	owner := map[string]string{}
@@ -109,11 +105,7 @@ func New(st Store, o Options) (*Outbox, error) {
 // sent now and not with the next sweep.
 func (b *Outbox) Stored(queues []string) {
 	for _, q := range queues {
-		if nudge := b.nudge[q]; nudge != nil {
-			select {
-			case nudge <- struct{}{}:
-			default:
-			}
+		if b.poke(q) {
 			continue
 		}
 		b.mu.Lock()
@@ -123,6 +115,19 @@ func (b *Outbox) Stored(queues []string) {
 		}
 		b.mu.Unlock()
 	}
+}
+
+// poke has the queue looked at now. It reports whether there is a target for it.
+func (b *Outbox) poke(queue string) bool {
+	nudge := b.nudge[queue]
+	if nudge == nil {
+		return false
+	}
+	select {
+	case nudge <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // Run delivers until ctx ends.
@@ -145,7 +150,7 @@ func (b *Outbox) run(ctx context.Context, t Target, queue string) {
 			if err != nil && ctx.Err() == nil {
 				b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
 			}
-			if n < batch || ctx.Err() != nil {
+			if n < b.o.Batch || ctx.Err() != nil {
 				break
 			}
 		}
@@ -167,6 +172,7 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 		return 0, err
 	}
 	limit := b.o.Redelivery / 4
+	var again time.Duration // until the first of those that failed is due
 	for i, e := range jobs {
 		if ctx.Err() != nil || time.Since(took)+limit >= b.o.Redelivery {
 			// The send might not end before another instance may take the job.
@@ -186,6 +192,13 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 			"attempt", e.Attempts, "again_in", wait, "err", err)
 		// If this fails, the job is due again after the redelivery time.
 		_ = b.retry(ctx, e, wait)
+		if again == 0 || wait < again {
+			again = wait
+		}
+	}
+	if again > 0 {
+		// The next sweep can be much later.
+		time.AfterFunc(again, func() { b.poke(queue) })
 	}
 	return len(jobs), nil
 }
@@ -203,7 +216,7 @@ func (b *Outbox) take(ctx context.Context, queue string) ([]model.OutboxEntry, e
 	}
 	ctx, cancel := settling(ctx)
 	defer cancel()
-	return b.st.TakeOutbox(ctx, []string{queue}, b.o.Redelivery, batch)
+	return b.st.TakeOutbox(ctx, []string{queue}, b.o.Redelivery, b.o.Batch)
 }
 
 func (b *Outbox) retry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
@@ -241,8 +254,8 @@ func (b *Outbox) giveBack(ctx context.Context, jobs []model.OutboxEntry) {
 
 func (b *Outbox) wait(attempts int) time.Duration {
 	wait := b.o.Retry
-	for i := 1; i < attempts && wait < maxRetry; i++ {
+	for i := 1; i < attempts && wait < b.o.RetryMost; i++ {
 		wait *= 2
 	}
-	return min(wait, maxRetry)
+	return min(wait, b.o.RetryMost)
 }

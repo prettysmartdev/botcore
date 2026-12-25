@@ -112,7 +112,7 @@ func Settings() []Setting {
 			Help: "how long a runner's lease lasts without a heartbeat",
 			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},
 		{Name: "sweep-interval", Env: "BOTCORE_SWEEP_INTERVAL", Default: "1s",
-			Help: "how often to look for ready threads without being woken",
+			Help: "how often to look for ready threads, deletions and jobs without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.SweepInterval }, 10*time.Millisecond)},
 		{Name: "workers", Env: "BOTCORE_WORKERS", Default: "8",
 			Help: "how many threads this instance looks at in parallel",

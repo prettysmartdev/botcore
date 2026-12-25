@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -91,8 +92,13 @@ func (t *suite) start(st store.Store, n int, next driver.Next) (stop func()) {
 // queue builds the queue of an instance, as the engine does.
 func (t *suite) queue(st store.Store) driver.Queue {
 	t.Helper()
-	q := queue.New(st, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler), Driver: t.open(t.T, t.db.URL),
-		Runtimes: func(context.Context) []store.RuntimeVersion { return []store.RuntimeVersion{{Name: runtimeName}} }})
+	tuned := config.Tuned()
+	q, err := queue.New(st, queue.Options{Sweep: sweep, Batch: tuned.QueueBatch, PerTenant: tuned.QueuePerTenant, Logger: slog.New(slog.DiscardHandler), Driver: t.open(t.T, t.db.URL),
+		Runtimes: func(context.Context) []store.RuntimeVersion { return []store.RuntimeVersion{{Name: runtimeName}} },
+		Runners:  func() []string { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
 	st.SetAnnouncer(func(ctx context.Context, did store.Committed) {
 		for _, w := range did.Wakes {
 			_ = q.Wake(ctx, w) // the sweep finds what is lost
