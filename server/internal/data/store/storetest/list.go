@@ -265,6 +265,26 @@ func testListSparse(t *suite) {
 			t.Errorf("%+v: %v on %d pages; want 1000 looks each", f, found, pages)
 		}
 	}
+
+	// One thread outside with more turns than a page has looks is one look. Pages
+	// that end at it again and again would each tell more of its id.
+	t.db.Exec(t, `DELETE FROM turns WHERE thread_id IN (SELECT id FROM threads WHERE runtime = 'other')`)
+	outside := t.threadIn("acme", "sales")
+	t.submit(outside)
+	numbers := "WITH RECURSIVE g (i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM g WHERE i < $1)"
+	newID := "lower(hex(randomblob(4)) || '-0000-4000-8000-' || printf('%012d', i))"
+	if t.concurrent() {
+		numbers, newID = "WITH g (i) AS (SELECT generate_series(2, $1::int))", "gen_random_uuid()"
+	}
+	t.db.Exec(t, `INSERT INTO turns (id, thread_id, tenant, root_id, n, key, input, status, created_at)
+		`+numbers+` SELECT `+newID+`, turns.thread_id, turns.tenant, turns.root_id, i, 'k' || i, '[]', 'queued', turns.created_at
+		FROM g, turns WHERE turns.thread_id = `+"$2"+` AND turns.n = 1`, many, outside)
+	page, err := t.s.ListThreads(t.ctx, store.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, store.ThreadPlace{}, 10)
+	t.ok(err)
+	t.equal(idsOf(page.Threads), []string{inside})
+	if page.Next != nil {
+		t.Errorf("a page ends at %+v, and the thread outside is %s", *page.Next, outside)
+	}
 }
 
 func (t *suite) connected(limit int) (out []model.ConnectedRunner) {

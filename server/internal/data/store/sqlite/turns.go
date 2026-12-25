@@ -32,7 +32,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 	var created, started, ended int64
 	var raw json.RawMessage
 	var bad error
-	there := false
+	there, size := false, 0
 	err = s.reader().each(ctx, []any{&t.ID, &t.N, &t.Status, &t.Attempts, &t.RuntimeVersion, &t.QuestionOpen,
 		&created, &started, &ended, fromJSON{&raw}}, func() {
 		if there = true; t.ID == "" {
@@ -57,6 +57,10 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 			bad = err
 		}
 		for _, r := range rows {
+			if size > store.KeyBytes {
+				break
+			}
+			size += len(r.Key)
 			one.Steps = append(one.Steps, model.StepSummary{Key: r.Key, Effect: r.Effect, Attempts: r.Attempts, BeganAt: time.UnixMicro(r.At),
 				Status: model.StatusOfStep(r.State, r.Effect, one.Status)})
 		}

@@ -74,7 +74,9 @@ type TurnSummary struct {
 	Created      time.Time
 	// Started is when it first started, and Ended when it ended. Zero if it hasn't.
 	Started, Ended time.Time
-	// Steps are in the order of their keys, and not in that in which they began.
+	// Steps are in the order in which botcore's database sorts their keys, and not in
+	// that in which they began. It is the same for every page, but Postgres and SQLite
+	// can sort the same keys differently.
 	Steps []StepSummary
 	// MoreSteps is empty if Steps has all. Otherwise it is the PageOptions.Page with
 	// which ListTurns gives this turn alone, with the steps after these.

@@ -2612,9 +2612,12 @@ type TurnSummary struct {
 	StartedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
 	// Unset while it has not ended.
 	EndedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`
-	// In the order of their keys, which says nothing about when they ran.
+	// In the order in which the database sorts their keys, which says nothing about
+	// when they ran. It is the same for every page, but Postgres and SQLite can sort
+	// the same keys differently.
 	Steps []*StepSummary `protobuf:"bytes,9,rep,name=steps,proto3" json:"steps,omitempty"`
-	// Empty if steps has all that are left. Otherwise, the page_token that gives this
+	// Empty if steps has all that are left: a turn with many steps, or with long keys,
+	// comes in parts. Otherwise, the page_token that gives this
 	// turn alone, with the steps after these.
 	MoreSteps     string `protobuf:"bytes,10,opt,name=more_steps,json=moreSteps,proto3" json:"more_steps,omitempty"`
 	unknownFields protoimpl.UnknownFields

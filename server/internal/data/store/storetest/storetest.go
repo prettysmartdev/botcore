@@ -146,6 +146,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ListSparse", testListSparse},
 		{"ListTurns", testListTurns},
 		{"ListTurnsPages", testListTurnsPages},
+		{"ListTurnsLongKeys", testListTurnsLongKeys},
 		{"Runners", testRunners},
 		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},

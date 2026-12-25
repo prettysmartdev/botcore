@@ -3,7 +3,9 @@ package storetest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -167,6 +169,7 @@ func testListTurnsPages(t *suite) {
 	}
 	newest := slices.Clone(ids)
 	slices.Reverse(newest)
+	order := map[string][]string{} // the database's own
 	for _, limit := range []int{1, 2, 5, 100} {
 		for _, some := range []int{1, 2, 3, 100} {
 			var got []string
@@ -175,6 +178,12 @@ func testListTurnsPages(t *suite) {
 				var keys []string
 				for _, s := range one.Steps {
 					keys = append(keys, s.Key)
+				}
+				if order[one.ID] == nil {
+					order[one.ID] = slices.Clone(keys)
+				}
+				if !slices.Equal(keys, order[one.ID]) {
+					t.Errorf("by %d and %d: the steps come as %q, and came as %q", limit, some, keys, order[one.ID])
 				}
 				slices.Sort(keys)
 				want := slices.Sorted(slices.Values(steps[one.ID]))
@@ -201,5 +210,60 @@ func testListTurnsPages(t *suite) {
 	}
 	if got := t.listTurns(other, 10, 10); len(got) != 1 || got[0].ID != otherTurn {
 		t.Errorf("the other thread has %+v", got)
+	}
+}
+
+// A page with long keys ends before it gets too large, and what is left comes on
+// other pages.
+func testListTurnsLongKeys(t *suite) {
+	const turns, steps, long = 5, 120, 2600
+	th := t.thread("acme")
+	var ids []string
+	for range turns {
+		ids = append(ids, t.submit(th))
+	}
+	l := t.claim(th, "w", time.Minute)
+	want := map[string]int{}
+	for _, id := range ids {
+		t.start(l, id)
+		t.fenced(l, func(f store.Fenced) {
+			for i := range steps {
+				key := fmt.Sprintf("%04d", i) + strings.Repeat("<", long-4)
+				t.ok(f.PutStep(t.ctx, model.Step{TurnID: id, Key: key, Kind: model.KindStep, Effect: model.EffectPure, State: model.StepBegun, Attempts: 1}))
+				want[id+key]++
+			}
+		})
+		t.end(l, id, model.TurnDone)
+	}
+	got, pages, cut := map[string]int{}, 0, false
+	take := func(page store.TurnPage) {
+		size := 0
+		for _, one := range page.Turns {
+			for _, s := range one.Steps {
+				size += len(s.Key)
+				got[one.ID+s.Key]++
+			}
+		}
+		pages++
+		if cut = cut || page.Next != nil; size > store.KeyBytes || pages > 100 {
+			t.Fatalf("page %d has %d bytes of keys", pages, size)
+		}
+	}
+	for after := (&store.TurnPlace{}); after != nil; {
+		page, err := t.s.ListTurns(t.ctx, th, *after, 100, 100)
+		t.ok(err)
+		take(page)
+		for _, one := range page.Turns {
+			for more := one.More; more != nil; {
+				rest, err := t.s.ListTurns(t.ctx, th, *more, 100, 100)
+				t.ok(err)
+				take(rest)
+				more = rest.Turns[0].More
+			}
+		}
+		after = page.Next
+	}
+	if !cut || !maps.Equal(got, want) {
+		t.Errorf("%d pages have %d of %d steps, and it was %v that the turns took several", pages, len(got), len(want), cut)
 	}
 }

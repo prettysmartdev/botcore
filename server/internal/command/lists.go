@@ -74,7 +74,7 @@ func (c *Commands) ListThreads(ctx context.Context, id Identity, f store.ThreadF
 	if page != "" && !model.IsID(from.ID) {
 		return ThreadList{}, notAPage()
 	}
-	found, err := c.st.ListThreads(ctx, f, store.ThreadPlace{Key: from.Key, ID: from.ID}, limit)
+	found, err := c.st.ListThreads(ctx, f, store.ThreadPlace{Key: string(from.Key), ID: from.ID}, limit)
 	if err != nil {
 		return ThreadList{}, c.fail(ctx, "list threads", err)
 	}
@@ -87,7 +87,7 @@ func (c *Commands) ListThreads(ctx context.Context, id Identity, f store.ThreadF
 		}
 	}
 	if n := found.Next; n != nil {
-		out.Next = pageToken{Of: of, Key: n.Key, ID: n.ID}.String()
+		out.Next = pageToken{Of: of, Key: []byte(n.Key), ID: n.ID}.String()
 	}
 	return out, nil
 }
@@ -106,14 +106,14 @@ func (c *Commands) ListRunners(ctx context.Context, id Identity, limit int, page
 	if e != nil {
 		return RunnerList{}, e
 	}
-	found, err := c.st.ConnectedRunners(ctx, from.Key, limit+1)
+	found, err := c.st.ConnectedRunners(ctx, string(from.Key), limit+1)
 	if err != nil {
 		return RunnerList{}, c.fail(ctx, "list runners", err)
 	}
 	out := RunnerList{Runners: found}
 	if len(found) > limit {
 		out.Runners = found[:limit]
-		out.Next = pageToken{Of: of, Key: found[limit-1].Owner}.String()
+		out.Next = pageToken{Of: of, Key: []byte(found[limit-1].Owner)}.String()
 	}
 	return out, nil
 }
@@ -142,13 +142,15 @@ func ownName(owner string) string {
 // pageToken is where a list goes on. It is no secret and proves nothing: the
 // caller's access is checked again for each page.
 type pageToken struct {
-	Of  string `json:"of"` // the list, which must be the same for all pages
-	Key string `json:"key,omitempty"`
+	Of string `json:"of"` // the list, which must be the same for all pages
+	// Key is bytes, which take the same room whatever is in them. In a string, JSON
+	// writes some characters with six.
+	Key []byte `json:"key,omitempty"`
 	ID  string `json:"id,omitempty"`
 }
 
 func (p pageToken) String() string {
-	raw, _ := json.Marshal(p) // strings only
+	raw, _ := json.Marshal(p) // strings and bytes only
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -164,7 +166,7 @@ func readPage(token, of string) (p pageToken, _ *Error) {
 		return p, nil
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || json.Unmarshal(raw, &p) != nil || model.CheckText(p.Key) != nil {
+	if err != nil || json.Unmarshal(raw, &p) != nil || model.CheckText(string(p.Key)) != nil {
 		return pageToken{}, notAPage()
 	}
 	if p.Of != of {

@@ -38,8 +38,8 @@ const (
 	// WalkIDs is by id, within the range of the prefix: the primary key.
 	WalkIDs ThreadWalk = iota
 	// WalkTurns is by tenant and id, over the unfinished turns of one status:
-	// turns_status, or turns_tenant on SQLite. A thread is found once for each of
-	// them.
+	// turns_status, or turns_tenant on SQLite. A thread can be found once for each of
+	// them. Where some may be outside of the scope it is found once: see short.
 	WalkTurns
 	// WalkScope is by scope and id: threads_scope.
 	WalkScope
@@ -82,17 +82,18 @@ func (f ThreadFilter) fits(s model.ThreadSummary) bool {
 		(f.Status == "" || f.Status == s.Status) && strings.HasPrefix(s.ID, strings.ToLower(f.IDPrefix))
 }
 
-const lowestID = "00000000-0000-0000-0000-000000000000"
+// LowestID comes before every id of a thread.
+const LowestID = "00000000-0000-0000-0000-000000000000"
 
 // IDRange returns the first and the last id that could begin with the prefix. False
 // if none can.
 func (f ThreadFilter) IDRange() (from, to string, ok bool) {
 	const highest = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 	p := strings.ToLower(f.IDPrefix)
-	if len(p) > len(lowestID) {
+	if len(p) > len(LowestID) {
 		return "", "", false
 	}
-	from, to = p+lowestID[len(p):], p+highest[len(p):]
+	from, to = p+LowestID[len(p):], p+highest[len(p):]
 	return from, to, model.IsID(from)
 }
 
@@ -165,7 +166,9 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 // scope. The caller gets the place and must not learn that thread's id. So it is an
 // id before that, of which only the first digits are right, and after all that the
 // caller has seen. What lies between is outside, and the next page looks at it
-// again.
+// again. A walk finds each such thread once and 1000 threads at most, so two pages
+// don't end at the same one, and its id is random. So a list tells no more than
+// those digits of it.
 func short(after ThreadPlace, walked []WalkedThread) ThreadPlace {
 	last, seen := walked[len(walked)-1].ThreadPlace, ""
 	if after.Key == last.Key {
@@ -183,7 +186,7 @@ func short(after ThreadPlace, walked []WalkedThread) ThreadPlace {
 	// One more digit is enough to be after what was seen. Three more leave little to
 	// look at again.
 	n = min(n+4, len(last.ID))
-	return ThreadPlace{Key: last.Key, ID: last.ID[:n] + lowestID[n:]}
+	return ThreadPlace{Key: last.Key, ID: last.ID[:n] + LowestID[n:]}
 }
 
 // RunnerGone is after how long without a refresh a runner is no longer listed.

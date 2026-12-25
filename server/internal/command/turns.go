@@ -52,7 +52,7 @@ func (c *Commands) ListTurns(ctx context.Context, id Identity, thread string, li
 	if e != nil {
 		return TurnList{}, e
 	}
-	from := store.TurnPlace{Step: token.Key}
+	from := store.TurnPlace{Step: string(token.Key)}
 	if page != "" {
 		n, err := strconv.ParseInt(token.ID, 10, 64)
 		if err != nil || n < 1 {
@@ -68,7 +68,7 @@ func (c *Commands) ListTurns(ctx context.Context, id Identity, thread string, li
 		if p == nil {
 			return ""
 		}
-		return pageToken{Of: of, Key: p.Step, ID: strconv.FormatInt(p.N, 10)}.String()
+		return pageToken{Of: of, Key: []byte(p.Step), ID: strconv.FormatInt(p.N, 10)}.String()
 	}
 	out := TurnList{Next: next(found.Next)}
 	for _, t := range found.Turns {

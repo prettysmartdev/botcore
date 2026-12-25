@@ -39,7 +39,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 	}
 	defer rows.Close()
 	var found []model.TurnSummary
-	there := false
+	there, size := false, 0
 	for rows.Next() {
 		there = true
 		var id, status, version, key, state *string
@@ -65,7 +65,8 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 			}
 			found = append(found, t)
 		}
-		if key != nil {
+		if key != nil && size <= store.KeyBytes {
+			size += len(*key)
 			t := &found[len(found)-1]
 			t.Steps = append(t.Steps, model.StepSummary{Key: *key, Effect: model.Effect(*effect), Attempts: *tries, BeganAt: *began,
 				Status: model.StatusOfStep(model.StepState(*state), model.Effect(*effect), t.Status)})

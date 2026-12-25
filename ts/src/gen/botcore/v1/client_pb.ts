@@ -1203,14 +1203,17 @@ export type TurnSummary = Message<"botcore.v1.TurnSummary"> & {
   endedAt?: Timestamp | undefined;
 
   /**
-   * In the order of their keys, which says nothing about when they ran.
+   * In the order in which the database sorts their keys, which says nothing about
+   * when they ran. It is the same for every page, but Postgres and SQLite can sort
+   * the same keys differently.
    *
    * @generated from field: repeated botcore.v1.StepSummary steps = 9;
    */
   steps: StepSummary[];
 
   /**
-   * Empty if steps has all that are left. Otherwise, the page_token that gives this
+   * Empty if steps has all that are left: a turn with many steps, or with long keys,
+   * comes in parts. Otherwise, the page_token that gives this
    * turn alone, with the steps after these.
    *
    * @generated from field: string more_steps = 10;

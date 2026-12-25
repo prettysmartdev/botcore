@@ -424,9 +424,12 @@ message TurnSummary {
   google.protobuf.Timestamp started_at = 7;
   // Unset while it has not ended.
   google.protobuf.Timestamp ended_at = 8;
-  // In the order of their keys, which says nothing about when they ran.
+  // In the order in which the database sorts their keys, which says nothing about
+  // when they ran. It is the same for every page, but Postgres and SQLite can sort
+  // the same keys differently.
   repeated StepSummary steps = 9;
-  // Empty if steps has all that are left. Otherwise, the page_token that gives this
+  // Empty if steps has all that are left: a turn with many steps, or with long keys,
+  // comes in parts. Otherwise, the page_token that gives this
   // turn alone, with the steps after these.
   string more_steps = 10;
 }

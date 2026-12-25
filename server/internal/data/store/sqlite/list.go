@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,9 +51,17 @@ func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace
 			and("turns.tenant = %s", f.Under.Tenant())
 		}
 		if len(f.Under) > 1 {
-			// SQLite takes this for each row that it returns, and there are n of them.
+			// From thread to thread, as on Postgres.
+			next := func(after string) string {
+				return `SELECT turns.thread_id FROM ` + from + ` WHERE ` + strings.Join(where, " AND ") + ` AND turns.thread_id > ` + after + ` ORDER BY turns.thread_id LIMIT 1`
+			}
 			first, end := f.Under.PathRange()
-			outside = bound("NOT coalesce((SELECT scope >= %s AND scope < %s FROM threads WHERE id = turns.thread_id), 0)", first, end)
+			return `WITH RECURSIVE walked (id, n) AS (
+					SELECT (` + next(bound("%s", cmp.Or(after.ID, store.LowestID))) + `), 1
+					UNION ALL SELECT (` + next("walked.id") + `), n + 1 FROM walked WHERE id IS NOT NULL AND n < ` + bound("%s", n) + `)
+				SELECT ` + bound("%s", f.Under.Tenant()) + `, id, NOT coalesce(` +
+				bound("(SELECT scope >= %s AND scope < %s FROM threads WHERE threads.id = walked.id)", first, end) + `, 0)
+				FROM walked WHERE id IS NOT NULL`, args // in the order in which it found them
 		}
 		if after.ID != "" {
 			and("(turns.tenant, turns.thread_id) > (%s, %s)", after.Key, after.ID)

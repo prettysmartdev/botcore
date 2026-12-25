@@ -156,7 +156,8 @@ message Lease {
 
 - **What it leaves out.** Input, results, the text of errors, questions and answers, refs and jobs. What a thread said is in its events.
 - **Rights.** A thread outside of the grant's scope is `not found`, with the words for one that isn't there. Runner tokens are `denied`.
-- **Pages.** 20 turns by default and 100 at most, and 100 steps with each turn. If a turn has more steps, `more_steps` is the page token that gives this turn alone with the next ones.
+- **Pages.** 20 turns by default and 100 at most, and 100 steps with each turn. A page has about 1 MiB of step keys at most, so with long keys it has fewer steps and turns. If a turn has more steps, `more_steps` is the page token that gives this turn alone with the next ones.
+- **The order of steps** is the one in which the database sorts their keys. It is stable, so pages neither skip a step nor repeat one. Postgres sorts by its collation and SQLite by bytes, so the same keys can come in another order on the other: `a`, `B` or `B`, `a`. An app that needs one order sorts them itself.
 - Input that botcore has taken and not yet moved to the queue is no turn yet, as in `ListThreads`. A turn that is submitted while somebody goes through the pages isn't on those that follow.
 
 Pages, the same for all three:

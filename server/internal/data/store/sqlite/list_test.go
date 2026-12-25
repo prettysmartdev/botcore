@@ -56,7 +56,9 @@ func TestListPlans(t *testing.T) {
 			if after.ID != "" && tc.second != "" {
 				want = tc.second
 			}
-			if got := plan(query, args...); !strings.Contains(got, want) || strings.Contains(got, "TEMP B-TREE") || strings.Contains(got, "SCAN") {
+			// The steps from thread to thread are at most as many as the page looks at.
+			got := strings.NewReplacer("SCAN walked", "", "SCAN CONSTANT ROW", "").Replace(plan(query, args...))
+			if !strings.Contains(got, want) || strings.Contains(got, "TEMP B-TREE") || strings.Contains(got, "SCAN") {
 				t.Errorf("%+v after %+v\ndoesn't use %s:\n%s", tc.f, after, want, got)
 			}
 		}

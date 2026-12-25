@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -79,18 +80,26 @@ func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPla
 			return []query{build("turns.tenant, turns.thread_id::text, false", "turns", "turns.tenant, turns.thread_id")}
 		}
 		and("turns.tenant = %s::text", f.Under.Tenant())
-		if after.ID != "" {
-			and("turns.thread_id > %s::uuid", after.ID)
-		}
-		inner := build("turns.tenant, turns.thread_id", "turns", "turns.thread_id")
 		if len(f.Under) == 1 {
+			if after.ID != "" {
+				and("turns.thread_id > %s::uuid", after.ID)
+			}
 			return []query{build("turns.tenant, turns.thread_id::text, false", "turns", "turns.thread_id")}
 		}
+		// From thread to thread, however many turns each one has. If one that is
+		// outside could fill a page alone, pages would end there again and again, and
+		// each would tell more of its id.
+		next := func(after string) string {
+			return `SELECT turns.thread_id FROM turns WHERE ` + strings.Join(where, " AND ") + ` AND turns.thread_id > ` + after + ` ORDER BY turns.thread_id LIMIT 1`
+		}
 		from, to := f.Under.PathRange()
-		inner.sql = `SELECT walked.tenant, walked.thread_id::text, NOT coalesce(
-			(SELECT scope ~>=~ ` + inner.arg(from) + `::text AND scope ~<~ ` + inner.arg(to) + `::text FROM threads WHERE id = walked.thread_id), false)
-			FROM (` + inner.sql + `) walked ORDER BY walked.thread_id`
-		return []query{inner}
+		q.sql = `WITH RECURSIVE walked (id, n) AS (
+				SELECT (` + next(q.arg(cmp.Or(after.ID, store.LowestID))+"::uuid") + `), 1
+				UNION ALL SELECT (` + next("walked.id") + `), n + 1 FROM walked WHERE id IS NOT NULL AND n < ` + q.arg(n) + `)
+			SELECT ` + q.arg(f.Under.Tenant()) + `::text, id::text, NOT coalesce(
+				(SELECT scope ~>=~ ` + q.arg(from) + `::text AND scope ~<~ ` + q.arg(to) + `::text FROM threads WHERE threads.id = walked.id), false)
+			FROM walked WHERE id IS NOT NULL ORDER BY walked.id`
+		return []query{q}
 	case store.WalkScope:
 		const cols, order = "threads.scope, threads.id::text, false", "threads.scope USING ~<~, threads.id"
 		from, to := f.Under.PathRange()

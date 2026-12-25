@@ -41,20 +41,48 @@ func (p TurnPlace) Span() (newest, oldest int64) {
 	return p.N - 1, 0
 }
 
-// PageOfTurns makes a page of what was found: one turn more than
-// the limit, and of each turn one step more than steps, if there are that many.
+// KeyBytes is about how many bytes of keys a page of turns has at most. Keys can be
+// long, and a page can have 10,000 steps. A store keeps the first step that goes
+// beyond it, so that the page knows of more, and leaves out the steps after that.
+const KeyBytes = 1 << 20
+
+// PageOfTurns makes a page of what was found: one turn more than the limit, and of
+// each turn one step more than steps, if there are that many. It ends early at the
+// step that goes beyond KeyBytes, but has at least one.
 func PageOfTurns(found []model.TurnSummary, limit, steps int) (page TurnPage) {
+	size := 0
 	for i, t := range found {
-		if i == limit {
+		if i == limit || size > KeyBytes {
+			page.Next = &TurnPlace{N: found[i-1].N}
+			break
+		}
+		n := 0
+		for n < min(steps, len(t.Steps)) {
+			if size += len(t.Steps[n].Key); size > KeyBytes && (i > 0 || n > 0) {
+				break
+			}
+			n++
+		}
+		full := n < min(steps, len(t.Steps))
+		if !full && len(t.Steps) > steps {
+			size += len(t.Steps[steps].Key) // which the store has counted too
+		}
+		if full && n == 0 {
 			page.Next = &TurnPlace{N: found[i-1].N}
 			break
 		}
 		e := TurnEntry{TurnSummary: t}
-		if len(t.Steps) > steps {
-			e.Steps = t.Steps[:steps]
-			e.More = &TurnPlace{N: t.N, Step: e.Steps[steps-1].Key}
+		if n < len(t.Steps) {
+			e.Steps = t.Steps[:n]
+			e.More = &TurnPlace{N: t.N, Step: e.Steps[n-1].Key}
 		}
 		page.Turns = append(page.Turns, e)
+		if full {
+			if i+1 < len(found) {
+				page.Next = &TurnPlace{N: t.N}
+			}
+			break
+		}
 	}
 	return page
 }

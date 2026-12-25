@@ -343,7 +343,10 @@ export interface TurnSummary {
   started: Date | undefined;
   /** When it ended, if it did. */
   ended: Date | undefined;
-  /** In the order of their keys, and not in that in which they began. */
+  /**
+   * In the order in which botcore's database sorts their keys, and not in that in which they began.
+   * It is the same for every page, but Postgres and SQLite can sort the same keys differently.
+   */
   steps: StepSummary[];
   /**
    * Empty if `steps` has all. Otherwise it is the `page` with which `listTurns` gives this turn

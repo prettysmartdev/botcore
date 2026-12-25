@@ -1299,7 +1299,7 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 	if e != nil || first.Next == "" {
 		t.Fatalf("%+v, %v; want a page with a next one", first, e)
 	}
-	forged := pageToken{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: "a", ID: "00000000-0000-0000-0000-000000000000"}
+	forged := pageToken{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: []byte("a"), ID: "00000000-0000-0000-0000-000000000000"}
 	if got, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 100, forged.String()); e != nil || len(got.Threads) != 2 {
 		t.Errorf("a token that names a place outside of the grant gives %+v, %v", got, e)
 	}
