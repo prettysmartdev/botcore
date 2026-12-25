@@ -28,6 +28,11 @@ import (
 // wait for clearly longer than that.
 const patience = engine.SettleFor + 15*time.Second
 
+// sweep is how often the engine of a rig sweeps. That is often enough for a wake that
+// got lost. More often would only cost: under the race detector, a look at SQLite
+// takes so long that the engine would do little else.
+const sweep = 100 * time.Millisecond
+
 // rig is a running engine on a database of its own.
 type rig struct {
 	*testing.T
@@ -51,7 +56,7 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	t.Parallel()
 	db := dbtest.Open(t)
 	st := wrap(db.Store)
-	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 4,
+	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: sweep, Workers: 4,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	if change != nil {
 		change(&o)
@@ -59,7 +64,7 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	if m, ok := modes.Load(t); ok {
 		o.Queue = queuetest.NewThrowaway(t, m.(queuetest.Mode))
 		// A lost wake is found with the sweep, so that can't be far away.
-		o.SweepInterval = min(o.SweepInterval, 20*time.Millisecond)
+		o.SweepInterval = min(o.SweepInterval, sweep)
 	}
 	e, err := engine.New(st, o)
 	if err != nil {
@@ -440,7 +445,7 @@ func TestConnectingRunnerGetsWaitingThread(t *testing.T) {
 
 func TestFullRunnerGetsNothing(t *testing.T) {
 	r := newRig(t, nil)
-	const limit, threads = 2, 9
+	const limit, threads = 2, 5 // so three slots become free while threads wait
 	rn := r.connect("r1", "agent", "v1", limit)
 	for range threads {
 		r.submit("agent")

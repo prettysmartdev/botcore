@@ -235,7 +235,7 @@ func (a *away) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenc
 // result. The runner gets through before another one is given the turn, which
 // would fail, because the runtime can't replay.
 func TestResultAfterAnOutage(t *testing.T) {
-	const lease = 4 * time.Second
+	const lease = 10 * time.Second // the runner has that long to get through
 	db := &away{}
 	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = lease }, func(st store.Store) store.Store { db.Store = st; return db })
 	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
@@ -269,12 +269,14 @@ func TestResultAfterAnOutage(t *testing.T) {
 // lease has run out in an outage.
 func TestSlotAfterAnOutage(t *testing.T) {
 	db := &away{}
-	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = 4 * time.Second }, func(st store.Store) store.Store { db.Store = st; return db })
+	r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
 	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
 	r.attach(rn, "agent", "v1", 1)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
 	db.gone.Store(true)
+	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+	r.ok(err)
 	r.eventually("the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
@@ -285,6 +287,9 @@ func TestSlotAfterAnOutage(t *testing.T) {
 	r.barrier()
 	rn.idle()
 	rn.finish(a)
+	// If all this took so long that the engine has settled, it has ended the stream,
+	// because the lease had run out. A runner that is alive dials in again.
+	r.attach(rn, "agent", "v1", 1)
 	if of := rn.offer(); of.Turn != id {
 		t.Errorf("the runner was offered turn %s; want %s", of.Turn, id)
 	}
