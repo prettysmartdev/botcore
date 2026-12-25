@@ -898,6 +898,21 @@ func TestAnsweredCallsAndFailures(t *testing.T) {
 			})
 			return err
 		}, failed("context deadline exceeded")},
+		{"its time is up before the next call", nil, func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if _, err := tn.Step(ctx, "long", runtime.Pure, func(context.Context, *runtime.Step) (any, error) {
+				<-ctx.Done()
+				return 1, nil
+			}); err != nil {
+				t.Errorf("the long step returned %v", err)
+			}
+			_, err := tn.Ask(ctx, "q", runtime.Question{Text: "Go on?"})
+			for _, again := range tn.History(ctx, 0) {
+				err = errors.Join(err, again)
+			}
+			return errors.Join(err, step(ctx, tn))
+		}, failed("context deadline exceeded\ncontext deadline exceeded\ncontext deadline exceeded")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bubble(t, func(t *testing.T) {
@@ -915,13 +930,24 @@ func TestAnsweredCallsAndFailures(t *testing.T) {
 
 // A time limit of the runtime's own can end a call that botcore doesn't answer.
 func TestTimeLimitInAnOutage(t *testing.T) {
+	step := func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
+		return err
+	}
 	for name, tc := range map[string]struct {
 		method string
 		call   func(ctx context.Context, tn runtime.Turn) error
 	}{
-		"beginning a step": {"BeginStep", func(ctx context.Context, tn runtime.Turn) error {
-			_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
-			return err
+		"beginning a step": {"BeginStep", step},
+		"with a reason of its own": {"BeginStep", func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithTimeoutCause(ctx, time.Second, fmt.Errorf("too slow: %w", context.DeadlineExceeded))
+			defer cancel()
+			return step(ctx, tn)
+		}},
+		"passed on by a cancel": {"BeginStep", func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithCancelCause(ctx)
+			defer time.AfterFunc(time.Second, func() { cancel(fmt.Errorf("too slow: %w", context.DeadlineExceeded)) }).Stop()
+			return step(ctx, tn)
 		}},
 		"reading the history": {"ListEvents", func(ctx context.Context, tn runtime.Turn) error {
 			for _, err := range tn.History(ctx, 0) {
@@ -950,6 +976,30 @@ func TestTimeLimitInAnOutage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// botcore has said that there is no answer yet, so the time limit of the wait is the
+// runtime's own, whatever becomes of the call that it ends.
+func TestTimeLimitOfAWait(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		var s *wiretest.Server
+		s = wiretest.InMemory(wiretest.Hooks{Begin: func(wire.Begin) (wire.Outcome, error) {
+			s.FailNext("BeginStep", slices.Repeat([]error{wiretest.ErrUnreachable}, 1000)...)
+			return wire.Outcome{Decision: wire.Wait, RetryAfter: time.Second}, nil
+		}})
+		start(t, s, &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err := tn.Ask(ctx, "q", runtime.Question{Text: "Go on?"})
+			return err
+		}})
+		s.Assign(assignment("turn", longTTL))
+		wiretest.Wait(t, "the thread to be given up", func() bool { return len(s.Saves()) == 1 })
+		if n := s.Calls("BeginStep"); n < 2 {
+			t.Errorf("%d calls, so the limit ended none that came after the answer", n)
+		}
+		equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnFailed, Error: "context deadline exceeded"}})
+	})
 }
 
 // Text that botcore gets with a later try leaves no doubt.

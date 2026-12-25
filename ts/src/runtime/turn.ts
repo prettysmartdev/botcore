@@ -5,6 +5,7 @@ import {
   decodeJSON,
   encodeJSON,
   errorText,
+  findCause,
   hasCode,
   isPassing,
   quote,
@@ -197,11 +198,11 @@ export class TurnRun implements Turn {
   /**
    * Notes that a time limit of the runtime's own ended a call before botcore answered. That is no
    * answer either. Any other abort is something else: the runtime wanted the call no more. The signal
-   * is the call's, and err what it threw.
+   * is the call's, and err what it threw. If the signal was over before that, there was no call.
    */
   #limited(signal: AbortSignal, err: unknown): void {
-    const reason: unknown = signal.reason;
-    if (!this.signal.aborted && err === reason && reason instanceof Error && reason.name === "TimeoutError") this.#unanswered = true;
+    const late = (e: unknown): e is Error => e instanceof Error && e.name === "TimeoutError";
+    if (signal.aborted && !this.signal.aborted && err === signal.reason && findCause(err, late)) this.#unanswered = true;
   }
 
   /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
@@ -209,9 +210,18 @@ export class TurnRun implements Turn {
     return this.#hold.calls.earlyText(signal, this.id, key, offset, text);
   }
 
-  async #begin(signal: AbortSignal, key: string, step: Begin["step"], rerun = false): Promise<Outcome> {
+  /**
+   * Tells botcore that a step begins. again says that botcore has answered the same before, with
+   * nothing but to wait.
+   */
+  async #begin(signal: AbortSignal, key: string, step: Begin["step"], { rerun = false, again = false } = {}): Promise<Outcome> {
     signal.throwIfAborted();
-    return this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
+    try {
+      return await this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
+    } catch (err) {
+      if (!again) this.#limited(signal, err);
+      throw err;
+    }
   }
 
   /** Turns an outcome that needs no work by the runner into a result. */
@@ -237,12 +247,8 @@ export class TurnRun implements Turn {
   async #await(key: string, step: Begin["step"], options: CallOptions | undefined): Promise<unknown> {
     const scope = this.#bind(options);
     try {
-      for (let asked = false; ; asked = true) {
-        const o = await this.#begin(scope.signal, key, step).catch((err: unknown) => {
-          // Later, botcore has said that there is nothing yet.
-          if (!asked) this.#limited(scope.signal, err);
-          throw err;
-        });
+      for (let again = false; ; again = true) {
+        const o = await this.#begin(scope.signal, key, step, { again });
         if (o.decision !== "wait") return decode(this.#settle(key, o));
         await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, scope.signal);
       }
@@ -309,10 +315,7 @@ export class TurnRun implements Turn {
   async #runStep(signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>): Promise<string> {
     // Only here it is known whether this is a second run of the step or the answer to the
     // first call got lost.
-    const o = await this.#begin(signal, key, { kind: "step", effect }, this.#began.has(key)).catch((err: unknown) => {
-      this.#limited(signal, err);
-      throw err;
-    });
+    const o = await this.#begin(signal, key, { kind: "step", effect }, { rerun: this.#began.has(key) });
     if (o.decision !== "run") return this.#settle(key, o);
     if (effect === "once" && this.#began.has(key)) throw outcomeUnknown(key);
     this.#began.add(key);

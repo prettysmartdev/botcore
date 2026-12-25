@@ -203,30 +203,48 @@ func TestLateSelfStop(t *testing.T) {
 			t.Errorf("the turn ends as %+v, want done", end)
 		}
 	})
-	t.Run("the turn can't return in between", func(t *testing.T) {
-		h, _ := suspended(t, lapseTTL)
-		h.log = slog.New(locked{slog.DiscardHandler, t, h})
-		h.expired()
-		if h.owned.Err() == nil {
-			t.Error("the self-stop did nothing")
-		}
-	})
-}
-
-// locked checks that what is logged is logged with the lock of a hold.
-type locked struct {
-	slog.Handler
-	t *testing.T
-	h *hold
-}
-
-func (l locked) Enabled(context.Context, slog.Level) bool {
-	if l.h.mu.TryLock() {
-		l.h.mu.Unlock()
-		l.t.Error("the runner stops the turn without the lock, so the turn can return meanwhile")
+	for name, stop := range map[string]func(*hold){
+		"by the timer":     (*hold).expired,
+		"by the heartbeat": func(h *hold) { h.renewed(time.Now()) },
+	} {
+		t.Run("the turn can't return in between, "+name, func(t *testing.T) {
+			h, _ := suspended(t, lapseTTL)
+			free := func() bool {
+				if !h.mu.TryLock() {
+					return false
+				}
+				h.mu.Unlock()
+				return true
+			}
+			lose := h.lose
+			h.lose = func(cause error) {
+				if free() {
+					t.Error("the runner stops the turn without the lock, so the turn can return meanwhile")
+				}
+				lose(cause)
+			}
+			logged := 0
+			h.log = slog.New(onLog{slog.DiscardHandler, func() {
+				if logged++; !free() {
+					t.Error("the runner logs with the lock held, and the log can be slow")
+				}
+			}})
+			stop(h)
+			h.lose = lose
+			if h.owned.Err() == nil || logged != 1 {
+				t.Errorf("the self-stop left the lease with %v and logged %d times", h.owned.Err(), logged)
+			}
+		})
 	}
-	return false
 }
+
+// onLog calls a function for each line that is logged.
+type onLog struct {
+	slog.Handler
+	fn func()
+}
+
+func (l onLog) Enabled(context.Context, slog.Level) bool { l.fn(); return false }
 
 // The clock that timers go by can stand still while the machine is suspended.
 func TestLapsedLeaseOnASuspendedMachine(t *testing.T) {

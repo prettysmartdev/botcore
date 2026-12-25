@@ -100,19 +100,23 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slo
 // has been extended or the turn has returned.
 func (h *hold) expired() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.armed && h.left() <= 0 {
-		h.selfStop()
-	}
+	stopped := h.armed && h.left() <= 0 && h.selfStop()
+	h.mu.Unlock()
+	h.logSelfStop(stopped)
 }
 
-// selfStop is called with mu held, so that a turn that returns is either stopped
-// before that or not at all.
-func (h *hold) selfStop() {
-	if h.owned.Err() == nil {
+// selfStop reports whether there was anything to stop. It is called with mu held, so that
+// a turn that returns is either stopped before that or not at all.
+func (h *hold) selfStop() bool {
+	defer h.lose(core.ErrLeaseLost)
+	return h.owned.Err() == nil
+}
+
+// logSelfStop is called without mu, because the app's log can be slow.
+func (h *hold) logSelfStop(stopped bool) {
+	if stopped {
 		h.log.Warn("the lease could not be renewed in time, stopping the work")
 	}
-	h.lose(core.ErrLeaseLost)
 }
 
 // left is for how long the runner relies on the lease now. Called with mu held.
@@ -151,20 +155,26 @@ func (h *hold) lapsed() bool {
 // counts from when it was sent, as the answer may have taken a while.
 func (h *hold) renewed(sent time.Time) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	stopped := h.renew(sent)
+	h.mu.Unlock()
+	h.logSelfStop(stopped)
+}
+
+// renew reports whether it has stopped the work. Called with mu held.
+func (h *hold) renew(sent time.Time) (stopped bool) {
 	if !sent.After(h.extended) {
-		return
+		return false
 	}
 	if h.armed && h.left() <= 0 {
 		// The self-stop is due. It mustn't depend on which of the two came first.
-		h.selfStop()
-		return
+		return h.selfStop()
 	}
 	h.gap = h.gap || h.overdue()
 	h.extend(sent)
 	if h.relied {
 		h.arm()
 	}
+	return false
 }
 
 // accepted notes that botcore has started a turn, with a call sent at the given

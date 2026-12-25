@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
@@ -34,7 +35,9 @@ func TestSuspendedMachine(t *testing.T) {
 		}, nil},
 		{"the turn fails after a heartbeat", func(ctx context.Context, tn runtime.Turn) error {
 			runtime.Suspend(tn, 2*longTTL)
-			return errors.Join(wire.Sleep(ctx, longTTL), own)
+			// Not for a minute: the runner takes the stand-in's stream for dead then, as
+			// it is silent, and the next offer could get lost with it.
+			return errors.Join(wire.Sleep(ctx, longTTL/2), own)
 		}, nil},
 		{"a once step breaks", broken, nil},
 		// The runtime goes on as a rerun would.
@@ -187,4 +190,103 @@ func TestFailureWithoutReplay(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The thread of a dropped turn is given back when the instance is closed, and not before.
+// Until then, nobody renews its lease.
+func TestHandBackWhileCloseHangs(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{})
+		closing, closed := make(chan struct{}), make(chan struct{})
+		start(t, s, slowToClose{&agent{run: func(_ context.Context, tn runtime.Turn) error {
+			runtime.Suspend(tn, 2*longTTL)
+			return errors.New("no box")
+		}}, func() { close(closing); <-closed }})
+		s.Assign(assignment("turn", longTTL))
+		<-closing
+		beats := s.Calls("Heartbeat")
+		_ = wire.Sleep(t.Context(), 2*longTTL)
+		if n := s.Calls("Heartbeat") - beats; n != 0 || len(s.Saves()) != 0 {
+			t.Errorf("%d heartbeats and saves %+v while the instance closes, want none", n, s.Saves())
+		}
+		close(closed)
+		wiretest.Wait(t, "the thread to be given back", func() bool { return len(s.Saves()) == 1 })
+		wantDropped(t, s)
+	})
+}
+
+type slowToClose struct {
+	*agent
+	wait func()
+}
+
+func (r slowToClose) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	s, err := r.agent.Open(ctx, th)
+	return slowSession{s, r.wait}, err
+}
+
+type slowSession struct {
+	runtime.Session
+	wait func()
+}
+
+func (s slowSession) Close() error { s.wait(); return s.Session.Close() }
+
+// Somebody else can have the thread by the time that it is given back.
+func TestHandBackRefused(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: func(l wire.Lease, _ wire.Save) error {
+			if l.Epoch == 4 {
+				return core.ErrLeaseLost
+			}
+			return nil
+		}})
+		a := &agent{run: func(_ context.Context, tn runtime.Turn) error {
+			if tn.ID() == "next" {
+				return nil
+			}
+			runtime.Suspend(tn, 2*longTTL)
+			return errors.New("no box")
+		}}
+		start(t, s, a)
+		s.Assign(assignment("turn", longTTL))
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		_ = wire.Sleep(t.Context(), longTTL/2)
+		wantDropped(t, s) // and it isn't tried again
+		s.Assign(on("th", 5, "next", longTTL))
+		wiretest.Wait(t, "the next turn to end", func() bool { return len(s.Ends()) == 1 })
+		equal(t, "ends", s.Ends(), []wire.End{{Turn: "next", Status: wire.TurnDone}})
+	})
+}
+
+// A step that the runtime didn't wait for is told to stop, and stores nothing once the
+// thread is given back.
+func TestStepLeftRunning(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{})
+		back, result := make(chan struct{}), make(chan error, 1)
+		start(t, s, &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			begun := make(chan struct{})
+			go func() {
+				_, err := tn.Step(ctx, "slow", runtime.Pure, func(ctx context.Context, _ *runtime.Step) (any, error) {
+					close(begun)
+					<-ctx.Done()
+					<-back
+					return 1, nil
+				})
+				result <- err
+			}()
+			<-begun
+			runtime.Suspend(tn, 2*longTTL)
+			return errors.New("another step failed")
+		}})
+		s.Assign(assignment("turn", longTTL))
+		wiretest.Wait(t, "the thread to be given back", func() bool { return len(s.Saves()) == 1 })
+		_ = wire.Sleep(t.Context(), time.Second) // until the runner has let go
+		close(back)
+		if err := <-result; err == nil || len(s.Commits()) != 0 {
+			t.Errorf("the step returned %v and stored %+v, want an error and nothing", err, s.Commits())
+		}
+		wantDropped(t, s)
+	})
 }

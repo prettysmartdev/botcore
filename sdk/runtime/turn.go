@@ -208,20 +208,28 @@ func (t *turn) check(err error) error {
 }
 
 // limited notes that a time limit of the runtime's own ended a call before botcore
-// answered. That is no answer either. A cancel is something else: the runtime wanted the
-// call no more. ctx is the call's, and err what it returned.
+// answered. That is no answer either. A cancel is something else, unless it passes on
+// that a time limit has ended: the runtime wanted the call no more. ctx is the call's,
+// and err what it returned. If ctx was over before that, there was no call.
 func (t *turn) limited(ctx context.Context, err error) {
-	if err != nil && t.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && errors.Is(err, context.Cause(ctx)) {
+	cause := context.Cause(ctx)
+	late := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded)
+	if late && t.ctx.Err() == nil && errors.Is(err, cause) {
 		t.unanswered.Store(true)
 	}
 }
 
-func (t *turn) begin(ctx context.Context, b wire.Begin) (wire.Outcome, error) {
+// begin tells botcore that a step begins. again says that botcore has answered the same
+// before, with nothing but to wait.
+func (t *turn) begin(ctx context.Context, b wire.Begin, again bool) (wire.Outcome, error) {
 	if ctx.Err() != nil {
 		return wire.Outcome{}, context.Cause(ctx)
 	}
 	b.Turn = t.info.ID
 	o, err := t.hold.calls.BeginStep(ctx, b)
+	if err != nil && !again {
+		t.limited(ctx, err)
+	}
 	return o, t.check(err)
 }
 
@@ -258,12 +266,9 @@ func outcomeUnknown(key string) error {
 func (t *turn) await(ctx context.Context, b wire.Begin) (json.RawMessage, error) {
 	ctx, done := t.bind(ctx)
 	defer done()
-	for asked := false; ; asked = true {
-		o, err := t.begin(ctx, b)
+	for again := false; ; again = true {
+		o, err := t.begin(ctx, b, again)
 		if err != nil {
-			if !asked { // later, botcore has said that there is nothing yet
-				t.limited(ctx, err)
-			}
 			return nil, err
 		}
 		if o.Decision != wire.Wait {
@@ -367,9 +372,8 @@ func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (jso
 	defer done()
 	// Only here it is known whether this is a second run of the step or the
 	// answer to the first call got lost.
-	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e), Rerun: t.hasBegun(key)})
+	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e), Rerun: t.hasBegun(key)}, false)
 	if err != nil {
-		t.limited(ctx, err)
 		return nil, err
 	}
 	if o.Decision != wire.Run {

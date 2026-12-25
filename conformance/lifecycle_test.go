@@ -258,6 +258,7 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 			{"storing-text", "before StreamText storing-text-%d second (turn 1, #1)"},
 			{"working", ""}, // in the function of the step
 			{"paying", ""},  // the same in a once step
+			{"losing", ""},  // and in one whose function fails after that
 			{"paid", "before CommitStep paid-%d second (turn 1, #1)"},
 		}
 		const each = 5
@@ -296,6 +297,9 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 					second["gate"] = "work"
 				case "paying":
 					second["gate"], second["effect"], second["catch"] = "work", "once", true
+				case "losing":
+					second["gate"], second["effect"], second["catch"] = "work", "once", true
+					second["fail"] = "the connection broke"
 				case "paid":
 					second["effect"], second["catch"] = "once", true
 				}
@@ -305,7 +309,7 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 		}
 		w.until("every call to be on its way", func() bool { return int(reached.Load()) == len(stuck) })
 		for _, r := range runs {
-			if strings.HasPrefix(r.th.name, "working") || strings.HasPrefix(r.th.name, "paying") {
+			if group, _, _ := strings.Cut(r.th.name, "-"); slices.Contains([]string{"working", "paying", "losing"}, group) {
 				w.awaitRun(r.turn, "second", 1)
 			}
 		}
@@ -325,10 +329,22 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 				First, Third string
 				Second       any
 			}
-			once := strings.HasPrefix(r.th.name, "pa")
-			if err := json.Unmarshal(ended.Result, &got); err != nil || got.First != "first" || got.Third != "third" ||
-				got.Second != 2.0 && !(once && fmt.Sprint(got.Second) == "map[error:outcome_unknown]") {
+			err := json.Unmarshal(ended.Result, &got)
+			group, _, _ := strings.Cut(r.th.name, "-")
+			unknown := fmt.Sprint(got.Second) == "map[error:outcome_unknown]"
+			once, second := true, got.Second == 2.0 || unknown
+			switch group {
+			case "losing":
+				second = unknown // it has no value, and its failure says nothing
+			case "paying", "paid":
+			default:
+				once, second = false, got.Second == 2.0
+			}
+			if err != nil || got.First != "first" || got.Third != "third" || !second {
 				t.Errorf("the result of %s is %s", r.th.name, ended.Result)
+			}
+			if n := len(w.runs(r.turn, "first")); n != 1 {
+				t.Errorf("the step of %s that was stored before the stop was done %d times, want once", r.th.name, n)
 			}
 			if once {
 				// Whether the first run was stopped or went on, nobody pays twice.
@@ -336,9 +352,6 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 					t.Errorf("the once step of %s was done %d times", r.th.name, n)
 				}
 				continue
-			}
-			if n := len(w.runs(r.turn, "first")); n != 1 {
-				t.Errorf("the step of %s that was stored before the stop was done %d times, want once", r.th.name, n)
 			}
 			if n := len(find(r.th.events(), r.turn, "turn.started")); n < 2 {
 				t.Errorf("%s was started %d times, so the stop cost it nothing", r.th.name, n)
