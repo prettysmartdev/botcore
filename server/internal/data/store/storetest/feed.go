@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -277,14 +278,12 @@ func testFeedOrderInThread(t *suite) {
 			return err
 		})
 	}()
-	for deadline, waits := time.Now().Add(time.Minute), false; !waits; time.Sleep(5 * time.Millisecond) {
-		// It waits for its turn, which is a lock that goes with the child.
+	// It waits for its turn, which is a lock that goes with the child.
+	await.Until(t, "somebody to wait for the second child", func() (waits bool) {
 		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
 			AND objid::bigint = uuid_hash('`+children[1]+`')::bigint & 4294967295)`)
-		if time.Now().After(deadline) {
-			t.Fatal("nobody waits for the second child")
-		}
-	}
+		return waits
+	})
 	t.append(l, "first lock")
 	close(finish)
 	t.ok(errors.Join(<-done, <-done))

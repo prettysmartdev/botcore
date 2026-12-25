@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -251,6 +253,28 @@ func (t *suite) claim(thread, owner string, ttl time.Duration) model.Lease {
 		t.Fatalf("thread %s is not claimable", thread)
 	}
 	return *l
+}
+
+// expired waits until the leases on threads have run out, by the database's clock.
+func (t *suite) expired(threads ...string) {
+	t.Helper()
+	for _, id := range threads {
+		await.Until(t, "the lease to run out", func() bool { return t.peek(id).LeaseExpired })
+	}
+}
+
+// renewFor has a lease end after ttl from now, also if it had longer.
+func (t *suite) renewFor(l model.Lease, ttl time.Duration) {
+	t.Helper()
+	_, err := t.s.Renew(t.ctx, []model.Lease{l}, ttl)
+	t.ok(err)
+}
+
+// redeliver makes every deletion due again that was handed out, as if the time to
+// confirm it had gone by.
+func (t *suite) redeliver() {
+	t.Helper()
+	t.db.Exec(t, `UPDATE deletions SET sent_until = $1 WHERE take IS NOT NULL`, t.db.Time(time.Now().Add(-time.Second)))
 }
 
 func (t *suite) notClaimable(thread string) {
@@ -582,7 +606,7 @@ func testStaleOwner(t *suite) {
 	turn := t.submit(thread)
 	old := t.claim(thread, "w1", short)
 	t.start(old, turn)
-	time.Sleep(10 * short)
+	t.expired(thread)
 
 	// The lease ran out, but nobody took over: the owner may still write.
 	t.fenced(old, func(f store.Fenced) {
@@ -706,14 +730,15 @@ func testGivingUp(t *suite) {
 func testClaim(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
-	first := t.claim(thread, "w1", time.Second)
+	first := t.claim(thread, "w1", long)
 	t.equal(first.Epoch, int64(1))
 	t.notClaimable(thread)
 	held, err := t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 1)
 
-	time.Sleep(1100 * time.Millisecond)
+	t.renewFor(first, short)
+	t.expired(thread)
 	held, err = t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 0)
@@ -727,7 +752,7 @@ func testClaim(t *suite) {
 	t.notClaimable(thread)
 	t.submit(thread)
 	t.claim(thread, "w4", short)
-	time.Sleep(10 * short)
+	t.expired(thread)
 
 	t.equal(t.isReady(thread, "r1"), true)
 
@@ -756,7 +781,7 @@ func testClaimDuringTx(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
 	l := t.claim(thread, "w1", short)
-	time.Sleep(10 * short)
+	t.expired(thread)
 	var claimed *model.Lease
 	done := make(chan error, 1)
 	t.fenced(l, func(f store.Fenced) {
@@ -806,12 +831,12 @@ func testReady(t *suite) {
 
 	// 3: a lease that ran out. A few are listed whatever the runtime.
 	t.claim(thread, "w1", short)
-	time.Sleep(10 * short)
+	await.Until(t, "the lease to have run out a while ago", func() bool { return t.peek(thread).ExpiredFor >= 5*short })
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
 	if p.ExpiredFor < 5*short || p.ExpiredFor > time.Minute {
-		t.Errorf("a lease of %s that began %s ago has run out %s ago", short, 10*short, p.ExpiredFor)
+		t.Errorf("a lease of %s that began a moment ago has run out %s ago", short, p.ExpiredFor)
 	}
 	p.ExpiredFor = 0
 	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true, Head: turn})
@@ -909,7 +934,11 @@ func testReadyEngine(t *suite) {
 		}
 		want[thread] = true
 	}
-	time.Sleep(10 * short)
+	for thread := range want {
+		if t.peek(thread).Owned {
+			t.expired(thread)
+		}
+	}
 	plain := t.thread("acme")
 	t.submit(plain)
 
@@ -955,7 +984,7 @@ func testReadyLost(t *suite) {
 	}
 	others[lose("r1", "v2")] = true // it goes on with that version only
 	served := map[string]bool{lose("r1", "v1"): true, lose("r1", ""): true}
-	time.Sleep(10 * short)
+	t.expired(slices.Concat(slices.Collect(maps.Keys(others)), slices.Collect(maps.Keys(served)))...)
 	seen := map[string]bool{}
 	for range 1000 {
 		n, mine := 0, 0
@@ -990,7 +1019,7 @@ func testRenew(t *suite) {
 	between := t.idle("w1")
 	_, err := t.s.Renew(t.ctx, []model.Lease{between}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(queued, between.Thread)
 
 	running, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 	t.ok(err)

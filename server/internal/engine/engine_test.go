@@ -171,6 +171,26 @@ func (rn *runner) assignment() *model.Assignment {
 	return rn.accept(rn.offer())
 }
 
+// assignments is assignment for n turns. It accepts each as soon as it is offered, as
+// the SDKs do: one that waited for those before it could lapse meanwhile.
+func (rn *runner) assignments(n int) []*model.Assignment {
+	rn.Helper()
+	got, errs := make([]*model.Assignment, n), make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		o := rn.offer()
+		wg.Go(func() { got[i], _, errs[i] = rn.e.Accept(rn.ctx, o.Lease, o.Turn, rn.rt) })
+	}
+	wg.Wait()
+	for i, a := range got {
+		rn.ok(errs[i])
+		if a == nil {
+			rn.Fatalf("runner %s was refused one of its %d turns", rn.id, n)
+		}
+	}
+	return got
+}
+
 // assignmentAfter is assignment, after what was sent of a deletion before it.
 func (rn *runner) assignmentAfter(deletion int64) *model.Assignment {
 	rn.Helper()
@@ -584,10 +604,7 @@ func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
 		thread, id := r.submit("agent")
 		started[id] = thread
 	}
-	var held []*model.Assignment
-	for range stranded {
-		held = append(held, old.assignment())
-	}
+	held := old.assignments(stranded)
 	old.remove()
 	for _, a := range held { // in the middle of their turns
 		old.release(a)
@@ -601,8 +618,7 @@ func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
 	upgraded.idle()
 
 	back := r.connect("r3", "agent", "v1", 100)
-	for range stranded {
-		a := back.assignment()
+	for _, a := range back.assignments(stranded) {
 		if started[a.Turn.ID] != a.Thread.ID {
 			t.Fatalf("got turn %s, which is not one of the stranded ones", a.Turn.ID)
 		}

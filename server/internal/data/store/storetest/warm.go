@@ -145,7 +145,7 @@ func testOffered(t *suite) {
 	t.release(l, true)
 	l = t.claim(l.Thread, "w2", short)
 	t.equal(idle(l), false)
-	time.Sleep(10 * short)
+	t.expired(l.Thread)
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, NotRenewed: true})
 	p = t.peek(l.Thread)
 	t.equal([]any{p.Head, p.Accepted, p.LeaseExpired}, []any{next, false, true})
@@ -178,7 +178,7 @@ func testHeldBy(t *suite) {
 	t.running("acme", "not asked for")
 	_, err := t.s.Renew(t.ctx, []model.Lease{idle, working}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(idle.Thread, working.Thread, offered)
 	owners := []string{"w1", "w2", "w3", "w4", "w5", "w6"}
 	got, err := t.s.HeldBy(t.ctx, owners)
 	t.ok(err)
@@ -206,7 +206,7 @@ func testIdleOwnerDies(t *suite) {
 	l := t.idle("w1")
 	_, err := t.s.Renew(t.ctx, []model.Lease{l}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(l.Thread)
 	t.notClaimable(l.Thread)
 	t.equal(t.isReady(l.Thread, "r1"), false)
 
@@ -531,8 +531,8 @@ func testDeletionTakes(t *suite) {
 		t.db.Row(t, []any{&n}, `SELECT count(*) FROM deletions`)
 		return n
 	}
-	first := take(short)
-	time.Sleep(10 * short)
+	first := take(long)
+	t.redeliver()
 	second := take(long)
 	by := &model.Serves{Runtimes: []string{"r1"}, Tenants: []string{"acme"}}
 	for _, stale := range []string{first[0].Take, second[1].Take, "", "nonsense", "\x00"} {
@@ -593,16 +593,14 @@ func testDeletions(t *suite) {
 	t.equal(t.renew(l), model.LeaseState{Thread: th.ID, Lost: true})
 	t.equal(len(take(long, 10, "r3")), 0)
 	t.equal(len(take(long, 10)), 0)
-	// It is taken for a whole second, so that a slow machine still finds it
-	// on its way in the next call.
-	got := take(time.Second, 10, "r1", "r3")
+	got := take(long, 10, "r1", "r3")
 	t.equal(len(got), 1)
 	t.equal(got[0], model.Deletion{ID: got[0].ID, Take: got[0].Take, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
 		Refs: map[string]model.Ref{"model": {Value: "mine", Seq: 1}, "skills": {Value: "s"}}})
 	t.equal(len(take(long, 10, "r1")), 0) // on its way
 
 	// Nobody confirmed it.
-	time.Sleep(1100 * time.Millisecond)
+	t.redeliver()
 	again := take(long, 10, "r1")
 	t.equal(len(again), 1)
 	if again[0].Take == "" || again[0].Take == got[0].Take {
@@ -610,7 +608,6 @@ func testDeletions(t *suite) {
 	}
 	got[0].Take = again[0].Take
 	t.equal(again, got)
-	time.Sleep(10 * short)
 	left := take(long, 10, "r1", "r2")
 	t.equal([]any{len(left), left[0].Thread, len(left[0].Refs)}, []any{1, child.ID, 0})
 	t.ok(t.s.DeletionDone(t.ctx, left[0].ID, left[0].Take, nil))
@@ -736,7 +733,7 @@ func testDeletionWaitsForTheLease(t *suite) {
 			}
 			seen = append(seen, d.Thread)
 		}
-		if time.Since(start) > 15*time.Second {
+		if time.Since(start) > time.Minute {
 			t.Fatalf("only %v came", seen)
 		}
 		time.Sleep(short)

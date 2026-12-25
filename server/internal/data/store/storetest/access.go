@@ -33,7 +33,7 @@ func testReadyTenants(t *suite) {
 	}
 	t.claim(died, "w1", short)
 	t.equal(t.peek(died).Tenant, "other")
-	time.Sleep(10 * short)
+	t.expired(died)
 	list := func(limit int, runtimes ...string) map[string]bool {
 		got := map[string]bool{}
 		for _, w := range t.ready(limit, limit, runtimes...) {
@@ -64,9 +64,9 @@ func testDeletionsTenants(t *suite) {
 	}
 	take := func(runtimes ...string) []model.Deletion {
 		t.Helper()
-		d, err := t.s.TakeDeletions(t.ctx, offers(runtimes...), short, 10)
+		d, err := t.s.TakeDeletions(t.ctx, offers(runtimes...), long, 10)
 		t.ok(err)
-		time.Sleep(10 * short)
+		t.redeliver()
 		return d
 	}
 	t.equal(len(take("r1")), 2)
