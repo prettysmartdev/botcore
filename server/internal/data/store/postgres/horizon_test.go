@@ -84,7 +84,7 @@ func TestForeignTransactionsHoldNothingUp(t *testing.T) {
 	submitted, finish, done := make(chan error), make(chan struct{}), make(chan error, 1)
 	go func() {
 		done <- m.db.InTx(ctx, func(tx driver.Tx) error {
-			_, err := m.db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxTenant: 10})
+			_, err := m.db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxQueued: 10})
 			submitted <- err
 			<-finish
 			return err

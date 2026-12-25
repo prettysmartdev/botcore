@@ -778,7 +778,7 @@ func testCancelSteer(t *suite) {
 		t.is(err, model.ErrBusy)
 	}
 
-	// The cancel is the first to look at the inbox, and finds the input there.
+	t.move(l.Thread) // see testCancelInInbox for input that still waits there
 	t.ok(cancel(a))
 	t.ok(cancel(a))
 	t.ok(cancel(repeat))

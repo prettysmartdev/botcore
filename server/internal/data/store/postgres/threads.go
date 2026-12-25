@@ -52,19 +52,6 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	return out, nil
 }
 
-// lockThread waits for the thread's row and returns its tenant. Only submits use
-// it. Everything else gets its threads from acquire.
-func lockThread(ctx context.Context, t *txn, id string) (tenant string, err error) {
-	if !isID(id) {
-		return "", notFound("thread", id)
-	}
-	err = t.QueryRow(ctx, `SELECT tenant FROM threads WHERE id = $1 FOR UPDATE`, id).Scan(&tenant)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", notFound("thread", id)
-	}
-	return tenant, err
-}
-
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if len(answer) == 0 {
@@ -114,9 +101,6 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
 	}
 
-	// What an app has submitted before this is cancelled too, so it has to be in
-	// the queue. If that fails, the rest is cancelled all the same.
-	late := s.drainFor(ctx, target)
 	w := want{rank: callersWrite, line: target.Thread, begin: s.begins.plain}
 	switch {
 	case target.Tree != "":
@@ -129,14 +113,9 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	}
 	var running []store.RunningTurn
 	err := s.acquire(ctx, w, func(t *txn, held []model.Thread) (err error) {
-		turn := ""
 		if target.Turn != "" {
-			if steer, err := cancelSteer(ctx, t, target.Turn); err != nil || steer {
-				return err
-			}
-			if turn, err = turnOf(ctx, t, target.Turn); err != nil {
-				return err
-			}
+			running, err = cancelInput(ctx, t, w.line, target.Turn)
+			return err
 		}
 		var ids, below []string
 		for _, th := range held {
@@ -144,7 +123,7 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 				below = append(below, th.ID)
 			}
 		}
-		if running, err = markCancelled(ctx, t, ids, turn); err != nil || len(below) == 0 {
+		if running, err = cancelThreads(ctx, t, ids); err != nil || len(below) == 0 {
 			return err
 		}
 		return orphan(ctx, t, below)
@@ -152,7 +131,37 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	if err != nil {
 		return nil, err
 	}
-	return running, late
+	return running, nil
+}
+
+// cancelThreads asks for the cancel of all that the threads have to do. What still
+// waits in the inbox is marked, and cancelled when it is decided, however much that
+// is. The caller has the threads locked.
+func cancelThreads(ctx context.Context, t *txn, ids []string) ([]store.RunningTurn, error) {
+	running, err := markCancelled(ctx, t, ids, "")
+	if err != nil {
+		return nil, err
+	}
+	_, err = t.Exec(ctx, `UPDATE inbox SET cancel_requested = true WHERE thread_id = ANY ($1::text[]::uuid[]) AND `+waits, ids)
+	return running, err
+}
+
+// cancelInput asks for the cancel of the input that was submitted with the id,
+// wherever it is: in the inbox, with a turn that takes steer, or in a turn. The
+// caller has the thread locked.
+func cancelInput(ctx context.Context, t *txn, thread, id string) ([]store.RunningTurn, error) {
+	if steer, err := cancelSteer(ctx, t, id); err != nil || steer {
+		return nil, err
+	}
+	tag, err := t.Exec(ctx, `UPDATE inbox SET cancel_requested = true WHERE id = $1 AND `+waits, id)
+	if err != nil || tag.RowsAffected() > 0 {
+		return nil, err
+	}
+	turn, err := turnOf(ctx, t, id)
+	if err != nil {
+		return nil, err
+	}
+	return markCancelled(ctx, t, []string{thread}, turn)
 }
 
 // threadOf returns the thread a turn belongs to, which never changes.

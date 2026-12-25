@@ -118,7 +118,7 @@ func testSubmitIn(t *suite) {
 	// Moved, it is an ordinary turn, with the same id.
 	t.equal(t.inbox(), []string{thread})
 	a.N, a.Status = 1, model.TurnQueued
-	t.equal(t.move(thread), []store.Submitted{{ID: a.ID, Turn: a, Created: true}})
+	t.equal(t.move(thread), []store.Submitted{{ID: a.ID, Origin: store.OriginApp, Turn: a, Created: true}})
 	t.equal(t.inbox(), []string{})
 	t.equal(t.find(a.ID).Submitted, store.Submitted{Turn: a, Created: true})
 	t.equal(t.isReady(thread, "r1"), true)
@@ -168,7 +168,8 @@ func testSubmitIn(t *suite) {
 	t.equal([]any{found.Turn.ID, found.Turn.Status, found.Created, found.Steered}, []any{late.Turn.ID, model.TurnQueued, true, false})
 }
 
-// What is in the inbox comes before what is submitted or cancelled later.
+// What is in the inbox comes before what is submitted later, and is cancelled by a
+// cancel that comes later.
 func testInboxComesFirst(t *suite) {
 	thread := t.thread("acme")
 	var ids []string
@@ -194,9 +195,8 @@ func testInboxComesFirst(t *suite) {
 		t.Helper()
 		_, err := t.s.Cancel(t.ctx, target)
 		t.ok(err)
-		var asked bool
-		t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, id)
-		t.equal(asked, true)
+		t.move(thread)
+		t.equal(t.find(id).Turn.CancelRequested, true)
 	}
 	id := t.submitIn(thread, store.Submission{}, nil).Turn.ID
 	cancelled(store.CancelTarget{Turn: id}, id)
@@ -206,15 +206,36 @@ func testInboxComesFirst(t *suite) {
 	cancelled(store.CancelTarget{Tree: thread}, id)
 }
 
-// A submit or a cancel moves what is in the inbox only for so long. If there is
-// more, it says that it can be tried again, and nothing gets out of order.
+// A submit decides only so many rows before its own, because the thread is locked
+// meanwhile. If there are more, its own waits like them, and nothing gets out of
+// order.
 func testInboxBacklog(t *suite) {
 	const rows = 250
-	wait := t.s.(interface{ SetSubmitWait(time.Duration) }).SetSubmitWait
 	thread := t.thread("acme")
-	var ids []string
+	ids := t.backlog(thread, rows)
+	own, others, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "last"})
+	t.ok(err)
+	t.equal(own, store.Submitted{ID: own.ID, Origin: store.OriginAPI, Created: true, Turn: model.Turn{ID: own.ID, ThreadID: thread, Key: "last",
+		Input: []model.Message{}, Status: model.TurnPending}})
+	t.equal(len(others), store.MoveRows)
+	for i, o := range others {
+		t.equal([]any{o.ID, o.Turn.N}, []any{ids[i], int64(i + 1)})
+	}
+	t.equal(len(t.decisions(own.ID)), 0)
+	t.equal(t.find(own.ID).Turn, own.Turn)
+	for len(t.move(thread)) > 0 {
+	}
+	for i, id := range append(ids, own.ID) {
+		t.equal(t.find(id).Turn.N, int64(i+1))
+	}
+	t.equal(t.decisions(own.ID)[own.ID].Turn.Status, model.TurnQueued)
+}
+
+// backlog submits n times in one transaction of an app.
+func (t *suite) backlog(thread string, n int) (ids []string) {
+	t.Helper()
 	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
-		for range rows {
+		for range n {
 			s, err := t.s.SubmitIn(t.ctx, tx, thread, store.Submission{})
 			if err != nil {
 				return err
@@ -223,33 +244,14 @@ func testInboxBacklog(t *suite) {
 		}
 		return nil
 	}))
-	count := func(query string) (n int) {
-		t.Helper()
-		t.db.Row(t, []any{&n}, query, thread)
-		return n
-	}
-	left := func() int { return count(`SELECT count(*) FROM inbox WHERE thread_id = $1`) }
+	return ids
+}
 
-	wait(time.Nanosecond)
-	_, _, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "last"})
-	t.is(err, model.ErrUnavailable)
-	first := t.turns(thread)
-	if first == 0 || left() == 0 || first+left() != rows {
-		t.Fatalf("%d rows were moved and %d are left; want some of %d each, and no other turn", first, left(), rows)
-	}
-	// A cancel gets what is in the queue, and says that it isn't all.
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
-	t.is(err, model.ErrUnavailable)
-	if n := t.turns(thread); n <= first || left() == 0 || count(`SELECT count(*) FROM turns WHERE thread_id = $1 AND cancel_requested`) != n {
-		t.Fatalf("%d turns after %d, and %d rows are left; want more turns, all cancelled, and some rows", n, first, left())
-	}
-
-	wait(time.Minute)
-	t.equal(t.send(thread, store.Submission{Key: "last"}).Turn.N, int64(rows+1))
-	t.equal(left(), 0)
-	for i, id := range ids {
-		t.equal(t.find(id).Turn.N, int64(i+1))
-	}
+func (t *suite) decisions(ids ...string) map[string]store.Submitted {
+	t.Helper()
+	out, err := t.s.Decisions(t.ctx, ids)
+	t.ok(err)
+	return out
 }
 
 // An app has submitted to a thread that a runner works on, and doesn't commit.
@@ -262,7 +264,7 @@ func testSubmitInHoldsNothing(t *suite) {
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun, Attempts: 1, Epoch: l.Epoch}))
 	})
-	in := store.Submission{Key: "k", MaxQueued: 100, MaxTenant: 100}
+	in := store.Submission{Key: "k", MaxQueued: 100, Room: dbtest.Room(100)}
 	thread := t.thread("acme")
 	t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
 		for _, id := range []string{l.Thread, thread} {
@@ -285,12 +287,12 @@ func testSubmitInHoldsNothing(t *suite) {
 		t.ok(err)
 		t.equal(refused, model.AnswerRefusal(""))
 		for _, id := range []string{l.Thread, thread, t.thread("acme")} {
-			sent, _, err := t.s.Submit(ctx, id, store.Submission{MaxQueued: 100, MaxTenant: 100})
+			sent, _, err := t.s.Submit(ctx, id, store.Submission{MaxQueued: 100, Room: dbtest.Room(100)})
 			t.ok(err)
 			t.equal(sent.Created, true)
 		}
 		t.ok(t.db.InTx(ctx, func(tx driver.Tx) error {
-			_, err := t.s.SubmitIn(ctx, tx, thread, store.Submission{Key: "k", MaxQueued: 100, MaxTenant: 100}) // the same key
+			_, err := t.s.SubmitIn(ctx, tx, thread, store.Submission{Key: "k", MaxQueued: 100, Room: dbtest.Room(100)}) // the same key
 			return err
 		}))
 		t.equal(len(t.move(thread)), 1)
@@ -311,8 +313,12 @@ func testCommitIsFinal(t *suite) {
 	if !t.concurrent() {
 		t.Skip("nothing is stored while a transaction is open")
 	}
-	for i, in := range []store.Submission{{MaxQueued: 2}, {MaxTenant: 2}, {MaxTenant: 20}} {
-		most := in.MaxQueued + in.MaxTenant
+	t.s.SetLimits(2)
+	for i, in := range []store.Submission{{MaxQueued: 2}, {Room: dbtest.Room(2)}, {Room: dbtest.Room(20)}} {
+		most := []int{2, 2, 20}[i]
+		if i == 2 {
+			t.s.SetLimits(0)
+		}
 		tenant := fmt.Sprint("acme", i)
 		thread := t.thread(tenant)
 		busy := func() {
@@ -368,10 +374,11 @@ func testCommitIsFinal(t *suite) {
 // A submit is busy at once if the thread or the tenant is full, counting what is
 // committed and not moved yet, and what the transaction itself has submitted.
 func testSubmitInBusy(t *suite) {
-	for i, in := range []store.Submission{{MaxQueued: 2}, {MaxTenant: 2}} {
+	for i, in := range []store.Submission{{MaxQueued: 2}, {Room: dbtest.Room(2)}} {
+		tenant := in.Room != nil // or it is the thread that is full
 		thread := t.thread(fmt.Sprint("acme", i))
 		other := thread
-		if in.MaxTenant > 0 {
+		if tenant {
 			other = t.thread(fmt.Sprint("acme", i))
 		}
 		t.ok(t.db.InTx(t.ctx, func(tx driver.Tx) error {
@@ -381,8 +388,8 @@ func testSubmitInBusy(t *suite) {
 			}
 			return nil
 		}))
-		if in.MaxTenant > 0 {
-			// Submit moves only what its own thread has in the inbox.
+		if tenant {
+			// A submit that is refused moves nothing.
 			_, _, err := t.s.Submit(t.ctx, other, in)
 			t.is(err, model.ErrBusy)
 			t.equal(t.inbox(), []string{thread})
@@ -396,7 +403,7 @@ func testSubmitInBusy(t *suite) {
 	// Steer needs a place too, unless a turn is running that can take it.
 	l, turn := t.running("steered", "w1")
 	quiet := t.thread("steered")
-	in := store.Submission{Mode: model.SubmitSteer, MaxTenant: 1}
+	in := store.Submission{Mode: model.SubmitSteer, Room: dbtest.Room(1)}
 	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.SubmitIn(t.ctx, tx, quiet, in); return err }), model.ErrBusy)
 	id := t.submitIn(l.Thread, in, nil).Turn.ID
 	// If that turn ends first, the input has a turn of its own.
@@ -492,12 +499,7 @@ func testDecisions(t *suite) {
 	gone := t.submitIn(deleted, store.Submission{}, nil).Turn.ID
 	t.ok(t.s.Delete(t.ctx, deleted, false))
 
-	ask := func(ids ...string) map[string]store.Submitted {
-		t.Helper()
-		out, err := t.s.Decisions(t.ctx, ids)
-		t.ok(err)
-		return out
-	}
+	ask := t.decisions
 	t.equal(ask(), map[string]store.Submitted{})
 	got := ask(a, b, repeat, gone, "nonsense")
 	t.equal(len(got), 2)
@@ -521,12 +523,6 @@ func testDecisions(t *suite) {
 	refused := ask(gone)[gone].Refused
 	t.is(refused, model.ErrBusy)
 	t.equal(refused.Error(), "full")
-
-	// A limit that nobody asks isn't dropped silently.
-	room := store.Submission{Room: func(context.Context, string, store.CountTenant) error { return nil }}
-	_, _, err := t.s.Submit(t.ctx, thread, room)
-	t.is(err, store.ErrRoom)
-	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.SubmitIn(t.ctx, tx, thread, room); return err }), store.ErrRoom)
 }
 
 // A key that somebody used between the submit and the move adds nothing, and
@@ -606,7 +602,8 @@ func testRepeatedSteer(t *suite) {
 	t.equal(asked, true)
 }
 
-// Several instances move each row once, and in the order of the commits.
+// Several instances decide each row once, and in the order of the commits, whether
+// it comes from an app or over the API.
 func testMoveRace(t *suite) {
 	const threads, each = 4, 25
 	ids := make([][]string, threads)
@@ -614,14 +611,26 @@ func testMoveRace(t *suite) {
 	for i := range names {
 		names[i] = t.thread("acme")
 	}
-	var submitting, moved atomic.Int64
+	var submitting, decided atomic.Int64
 	submitting.Store(threads)
+	in := store.Submission{Room: dbtest.Room(1000), MaxQueued: 1000}
 	t.parallel(2*threads, func(i int) error {
 		if i < threads {
 			defer submitting.Add(-1)
-			for range each {
+			for n := range each {
+				if n%2 == 0 {
+					own, others, err := t.s.Submit(t.ctx, names[i], in)
+					if err != nil {
+						return err
+					}
+					ids[i] = append(ids[i], own.ID)
+					if decided.Add(int64(len(others))); own.Turn.Status != model.TurnPending {
+						decided.Add(1)
+					}
+					continue
+				}
 				err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
-					s, err := t.s.SubmitIn(t.ctx, tx, names[i], store.Submission{MaxTenant: 1000, MaxQueued: 1000})
+					s, err := t.s.SubmitIn(t.ctx, tx, names[i], in)
 					ids[i] = append(ids[i], s.Turn.ID)
 					return err
 				})
@@ -642,14 +651,14 @@ func testMoveRace(t *suite) {
 			}
 			for _, thread := range waiting {
 				out, err := t.s.MoveInbox(t.ctx, thread, 3)
-				if err != nil {
+				if err != nil && !errors.Is(err, store.ErrLocked) {
 					return err
 				}
-				moved.Add(int64(len(out)))
+				decided.Add(int64(len(out)))
 			}
 		}
 	})
-	t.equal(moved.Load(), int64(threads*each))
+	t.equal(decided.Load(), int64(threads*each))
 	for i, thread := range names {
 		t.equal([]int{t.turns(thread), len(ids[i])}, []int{each, each})
 		for n, id := range ids[i] {

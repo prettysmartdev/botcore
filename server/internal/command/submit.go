@@ -31,6 +31,18 @@ func submitted(s store.Submitted) Submitted {
 // limits are those that a submit is checked against.
 type limits struct{ queued, tenant int }
 
+// room refuses a submit if its tenant has as many turns that have not ended as it
+// may. It counts each time.
+func room(most int) func(context.Context, string, store.CountTenant) error {
+	return func(ctx context.Context, _ string, count store.CountTenant) error {
+		n, err := count(ctx, most)
+		if err == nil && n >= most {
+			err = fmt.Errorf("%w: the tenant already has as many turns that have not ended as it may, which is %d", model.ErrBusy, most)
+		}
+		return err
+	}
+}
+
 // submission checks who submits and what, but for the key. Every way to submit
 // goes through it. The store checks the thread's scope, because a program
 // without an instance has only its transaction to read it with.
@@ -47,7 +59,7 @@ func submission(id Identity, thread string, input []model.Message, key string, m
 	if mode != model.SubmitQueue && mode != model.SubmitSteer {
 		return store.Submission{}, invalid("submit mode %q is not one botcore knows", mode)
 	}
-	s := store.Submission{Input: input, Key: key, Mode: mode, MaxQueued: most.queued, MaxTenant: most.tenant}
+	s := store.Submission{Input: input, Key: key, Mode: mode, MaxQueued: most.queued, Room: room(most.tenant)}
 	if id.kind == model.TokenService {
 		s.Within = id.grant.Scope
 	}

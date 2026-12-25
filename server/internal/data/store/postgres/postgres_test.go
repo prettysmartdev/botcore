@@ -316,10 +316,52 @@ func TestCheckJSONIsWhatPostgresDoes(t *testing.T) {
 	}
 }
 
-// A transaction that keeps the tenant's lock and a thread's holds up the tenant's
-// other submits, and work on that thread. Whatever waits there, heartbeats and
-// lookups go on, and so does the work of other tenants' threads.
-func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
+// small is a store on a pool of its own with so many connections, which have a name
+// that nobody else has.
+func small(t *testing.T, db *dbtest.DB, conns int32) (s *postgres.Store, pool *pgxpool.Pool, name string) {
+	t.Helper()
+	cfg := db.Pool().Config()
+	cfg.MaxConns = conns
+	name = fmt.Sprintf("botcore test %x", rand.Uint64())
+	cfg.ConnConfig.RuntimeParams["application_name"] = name
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s = postgres.New(pool)
+	t.Cleanup(s.Close)
+	return s, pool, name
+}
+
+// hold keeps the threads locked, in a transaction that isn't the store's, until
+// release.
+func hold(t testing.TB, db *dbtest.DB, threads ...string) (release func()) {
+	t.Helper()
+	held, end, done := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- db.InTx(t.Context(), func(tx driver.Tx) error {
+			err := dbtest.ExecTx(t.Context(), tx, `SELECT FROM threads WHERE id = ANY ($1::text[]::uuid[]) FOR UPDATE`, threads)
+			if held <- err; err == nil {
+				<-end
+			}
+			return err
+		})
+	}()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	return sync.OnceFunc(func() {
+		close(end)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Calls that wait for a locked thread leave connections for heartbeats and lookups,
+// however many they are.
+func TestCallsThatWaitLeaveConnections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	db := dbtest.Postgres(t)
@@ -330,84 +372,24 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 		}
 	}
 	ok(db.Migrate(ctx))
-	cfg := db.Pool().Config()
-	cfg.MaxConns = 4
-	name := fmt.Sprintf("botcore test %x", rand.Uint64())
-	cfg.ConnConfig.RuntimeParams["application_name"] = name
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	ok(err)
-	t.Cleanup(pool.Close)
-	s := postgres.New(pool)
-	t.Cleanup(s.Close)
+	s, _, _ := small(t, db, 4)
 	thread := func(tenant string) string {
 		th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: "r"})
 		ok(err)
 		return th.ID
 	}
-	limited := store.Submission{MaxTenant: 100}
 	busy, other := thread("acme"), thread("other")
-	_, _, err = s.Submit(ctx, other, limited)
+	_, _, err := s.Submit(ctx, other, store.Submission{})
 	ok(err)
 	lease, err := s.Claim(ctx, other, "w", time.Minute)
 	ok(err)
 	_, err = s.CreateToken(ctx, model.Token{ID: "t", Kind: model.TokenAdmin, Hash: "h"})
 	ok(err)
 
-	hold := func() (release func()) {
-		held, end, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-		go func() {
-			done <- db.InTx(ctx, func(tx driver.Tx) error {
-				err := dbtest.ExecTx(ctx, tx, `SELECT pg_advisory_xact_lock(
-					hashtextextended('botcore submits ' || current_schema() || ' acme', 0))`)
-				if err == nil {
-					err = dbtest.ExecTx(ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, busy)
-				}
-				close(held)
-				select {
-				case <-end:
-				case <-ctx.Done():
-				}
-				return err
-			})
-		}()
-		<-held
-		return func() { close(end); ok(<-done) }
-	}
-	release := hold()
+	release := hold(t, db, busy)
+	defer release()
 	var wg sync.WaitGroup
-	for range 8 {
-		id := thread("acme")
-		wg.Go(func() {
-			if _, _, err := s.Submit(ctx, id, limited); err != nil {
-				t.Errorf("a submit that waited: %v", err)
-			}
-		})
-	}
-	until(t, "all submits wait, and one of them in the database", func() bool {
-		_, tenants, _ := s.Lines()
-		return tenants == 8 && waiters(t, db, name) > 0
-	})
-	quick := func(what string, fn func(context.Context) error) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if err := fn(ctx); err != nil {
-			t.Fatalf("%s while submits of another tenant wait: %v", what, err)
-		}
-	}
-	renew := func(ctx context.Context) error {
-		_, err := s.Renew(ctx, []model.Lease{*lease}, time.Minute)
-		return err
-	}
-	find := func(ctx context.Context) error { _, err := s.Token(ctx, "t"); return err }
-	for range 5 {
-		quick("a heartbeat", renew)
-		quick("a token's lookup", find)
-		quick("a submit", func(ctx context.Context) error { _, _, err := s.Submit(ctx, other, limited); return err })
-	}
-
-	// More calls that wait for the thread than there are connections.
-	for range 8 {
+	for range 8 { // more than there are connections
 		wg.Go(func() {
 			if _, err := s.Cancel(ctx, store.CancelTarget{Thread: busy}); err != nil {
 				t.Errorf("a cancel that waited: %v", err)
@@ -415,25 +397,66 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 		})
 	}
 	until(t, "all cancels wait", func() bool { return s.Waiting() == 8 })
-	quick("a heartbeat", renew)
-	quick("a token's lookup", find)
-	release()
-	wg.Wait()
-
-	// The wait has an end.
-	release = hold()
-	s.SetSubmitWait(300 * time.Millisecond)
-	for _, id := range []string{busy, thread("acme")} {
-		if _, _, err := s.Submit(ctx, id, limited); !errors.Is(err, model.ErrUnavailable) {
-			t.Errorf("a submit that waited for too long: %v; want unavailable", err)
+	quick := func(what string, fn func(context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			t.Errorf("%s while cancels wait: %v", what, err)
 		}
 	}
+	quick("a heartbeat", func(ctx context.Context) error {
+		_, err := s.Renew(ctx, []model.Lease{*lease}, time.Minute)
+		return err
+	})
+	quick("a token's lookup", func(ctx context.Context) error { _, err := s.Token(ctx, "t"); return err })
 	release()
+	wg.Wait()
 }
 
-// However many submits wait for locked threads, other tenants' work goes on as if
-// they weren't there: many that wait for one thread, and some for each of many.
-func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
+// A full tenant's callers are told so, however many there are, however few
+// connections, and whoever has the tenant's threads locked.
+func TestManyRefusals(t *testing.T) {
+	const callers, most, threads = 200, 1000, 20
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, pool, _ := small(t, db, 4)
+	ids := make([]string, threads)
+	for i := range ids {
+		th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = th.ID
+	}
+	db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, input)
+		SELECT id, tenant, root_id, i, '[]' FROM threads, generate_series(1, $1::int) i`, most/threads)
+	defer hold(t, db, ids[:threads/2]...)()
+	began := time.Now()
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			if _, _, err := s.Submit(ctx, ids[i%threads], store.Submission{Room: dbtest.Room(most)}); !errors.Is(err, model.ErrBusy) {
+				t.Errorf("a submit for a full tenant: %v; want busy", err)
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%d refusals over %d connections took %v", callers, pool.Config().MaxConns, time.Since(began))
+	var left int
+	if db.Row(t, []any{&left}, `SELECT count(*) FROM inbox`); left != 0 {
+		t.Errorf("%d refused submits are in the inbox", left)
+	}
+}
+
+// However many submits wait for locked threads, they hold no connection meanwhile,
+// and other tenants' work goes on as if they weren't there: many that wait for one
+// thread, and some for each of many.
+func TestPendingSubmitsHoldNoConnection(t *testing.T) {
 	for _, tc := range []struct{ threads, each int }{{1, 200}, {40, 3}} {
 		t.Run(fmt.Sprintf("%dx%d", tc.threads, tc.each), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -446,24 +469,15 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 				}
 			}
 			ok(db.Migrate(ctx))
-			cfg := db.Pool().Config()
-			cfg.MaxConns = 5
-			name := fmt.Sprintf("botcore test %x", rand.Uint64())
-			cfg.ConnConfig.RuntimeParams["application_name"] = name
-			pool, err := pgxpool.NewWithConfig(ctx, cfg)
-			ok(err)
-			t.Cleanup(pool.Close)
-			s := postgres.New(pool)
-			t.Cleanup(s.Close)
-			s.SetSubmitWait(time.Minute)
+			s, pool, name := small(t, db, 5)
 			thread := func(tenant string) string {
 				th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: "r"})
 				ok(err)
 				return th.ID
 			}
-			limited := store.Submission{MaxTenant: 10000}
+			limited := store.Submission{Room: dbtest.Room(10000)}
 			other := thread("other")
-			_, _, err = s.Submit(ctx, other, limited)
+			_, _, err := s.Submit(ctx, other, limited)
 			ok(err)
 			lease, err := s.Claim(ctx, other, "w", time.Hour)
 			ok(err)
@@ -472,61 +486,165 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 				locked[i] = thread("acme")
 			}
 
+			release := hold(t, db, locked...)
+			defer release()
 			var wg sync.WaitGroup
-			ok(db.InTx(ctx, func(tx driver.Tx) error {
-				for _, id := range locked {
-					if err := dbtest.ExecTx(ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, id); err != nil {
-						return err
-					}
-					for range tc.each {
-						wg.Go(func() {
-							if _, _, err := s.Submit(ctx, id, limited); err != nil {
-								t.Errorf("a submit that waited: %v", err)
-							}
-						})
-					}
+			var mu sync.Mutex
+			var ids []string
+			for _, id := range locked {
+				for range tc.each {
+					wg.Go(func() {
+						own, _, err := s.Submit(ctx, id, limited)
+						if err != nil || own.Turn.Status != model.TurnPending {
+							t.Errorf("a submit to a locked thread: %+v, %v; want one that waits", own.Turn, err)
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						ids = append(ids, own.ID)
+					})
 				}
-				until(t, "every submit is in line, and every thread was found locked", func() bool {
-					submits, _, found := s.Lines()
-					return submits == tc.threads*tc.each && found == tc.threads
-				})
-				until(t, "one waits in the database", func() bool { return waiters(t, db, name) > 0 })
-				const writes = 15
-				var worst, all time.Duration
-				for range writes {
-					began := time.Now()
-					if err := s.Fenced(ctx, *lease, func(f store.Fenced) error {
-						_, err := f.Append(ctx, "", "", model.NewEvent{Type: "e"})
-						return err
-					}); err != nil {
-						return err
-					}
-					took := time.Since(began)
-					worst, all = max(worst, took), all+took
+			}
+			wg.Wait() // for the submits, which are done although the threads are locked
+			if held, waiting := pool.Stat().AcquiredConns(), waiters(t, db, name); held != 0 || waiting != 0 {
+				t.Errorf("%d connections are in use and %d wait for a lock; want none", held, waiting)
+			}
+			// Whoever tries to have them decided doesn't wait either.
+			for _, id := range locked {
+				if _, err := s.MoveInbox(ctx, id, store.MoveRows); !errors.Is(err, store.ErrLocked) {
+					t.Errorf("moving the rows of a locked thread: %v; want ErrLocked", err)
 				}
-				t.Logf("another tenant's write takes %v, and at most %v", all/writes, worst)
-				// It takes a millisecond or so without them, and some seconds if they
-				// have all the places for transactions.
-				if all/writes > time.Second {
-					t.Errorf("another tenant's write takes %v", all/writes)
-				}
-				began := time.Now()
-				if _, _, err := s.Submit(ctx, thread("acme"), limited); err != nil {
+			}
+			const writes = 15
+			began := time.Now()
+			for range writes {
+				ok(s.Fenced(ctx, *lease, func(f store.Fenced) error {
+					_, err := f.Append(ctx, "", "", model.NewEvent{Type: "e"})
 					return err
+				}))
+			}
+			// It takes a millisecond or so each, and some seconds if others have all the
+			// places for transactions.
+			if took := time.Since(began); took > writes*time.Second {
+				t.Errorf("%d writes of another tenant took %v", writes, took)
+			}
+			own, _, err := s.Submit(ctx, thread("acme"), limited)
+			ok(err)
+			if own.Turn.Status != model.TurnQueued {
+				t.Errorf("a submit to another thread of the tenant is %s; want it queued", own.Turn.Status)
+			}
+			release()
+			for _, id := range locked {
+				for n := 1; n > 0; {
+					moved, err := s.MoveInbox(ctx, id, store.MoveRows)
+					ok(err)
+					n = len(moved)
 				}
-				if took := time.Since(began); took > 5*time.Second {
-					t.Errorf("a submit to another thread of the tenant took %v", took)
+			}
+			decided, err := s.Decisions(ctx, ids)
+			ok(err)
+			if want := tc.threads * tc.each; len(decided) != want {
+				t.Errorf("%d submits are decided; want %d", len(decided), want)
+			}
+			for _, d := range decided {
+				if d.Turn.Status != model.TurnQueued {
+					t.Errorf("a submit that waited: %+v", d)
 				}
-				return nil
-			}))
-			wg.Wait()
-			var stored int
-			ok(pool.QueryRow(ctx, `SELECT count(*) FROM turns WHERE tenant = 'acme'`).Scan(&stored))
-			if want := tc.threads*tc.each + 1; stored != want {
-				t.Errorf("%d turns are stored; want %d", stored, want)
 			}
 		})
 	}
+}
+
+// What a submit asks the database is found through indexes, however much the
+// database has, also in a plan that is made for any arguments. It reads no more than
+// what is open in the thread or the tenant.
+func TestAdmissionPlan(t *testing.T) {
+	const tenants, threads, turns = 20, 200, 10
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels)
+		SELECT id, id, 't' || i %% %[1]d, 't' || i %% %[1]d || '/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, %[2]d) i) s`,
+		tenants, tenants*threads))
+	db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, key, input, status)
+		SELECT id, tenant, root_id, i, 'k' || i, '[]', CASE WHEN i % 2 = 0 THEN 'done' ELSE 'queued' END FROM threads, generate_series(1, $1::int) i`, turns)
+	db.Exec(t, `INSERT INTO inbox (thread_id, tenant, scope, key, input, mode, origin, decided_at, refused)
+		SELECT id, tenant, scope, 'w' || i, '[]', 'queue', 'app', CASE WHEN i % 2 = 0 THEN clock_timestamp() END, CASE WHEN i % 2 = 0 THEN 'busy' END
+		FROM threads, generate_series(1, $1::int) i`, turns)
+	db.Exec(t, `INSERT INTO signals (thread_id, turn_id, kind, key, submit_id)
+		SELECT thread_id, id, 'steer', 's' || n, gen_random_uuid() FROM turns WHERE n <= 10`)
+	db.Exec(t, `ANALYZE`)
+	var thread, turn string
+	db.Row(t, []any{&thread}, `SELECT id::text FROM threads LIMIT 1`)
+	db.Row(t, []any{&turn}, `SELECT id::text FROM turns LIMIT 1`)
+
+	tx, err := db.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for i, tc := range []struct {
+		what, types, query, args string
+		indexes                  []string
+		most                     float64 // rows that it may read
+	}{
+		{"admission with a key", "uuid, int, text", postgres.AdmitQuery, `'` + thread + `', 10, 'nobody'`,
+			[]string{"threads_pkey", "turns_thread_id_key_key", "signals_steer_key", "turns_open", "inbox_waiting"}, 4*turns + 40},
+		{"admission without one", "uuid, int, text", postgres.AdmitQuery, `'` + thread + `', 10, NULL`,
+			[]string{"threads_pkey", "turns_open", "inbox_waiting"}, 4*turns + 40},
+		{"the tenant's count", "text, int", postgres.TenantQuery, `'t1', 5000`, []string{"turns_tenant", "inbox_tenant"}, threads * turns},
+		{"the rows to decide", "uuid, int, int", postgres.RowsQuery, `'` + thread + `', 10, 16`,
+			[]string{"inbox_waiting", "turns_open"}, 0},
+		{"decisions", "text[]", postgres.FoundQuery, `ARRAY['` + turn + `']`,
+			[]string{"inbox_id_key", "turns_pkey", "signals_submit_id"}, 10},
+	} {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`PREPARE q%d (%s) AS %s`, i, tc.types, tc.query)); err != nil {
+			t.Fatal(tc.what, err)
+		}
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			if _, err := tx.Exec(ctx, `SET LOCAL plan_cache_mode = `+mode); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tx.Query(ctx, fmt.Sprintf(`EXPLAIN (ANALYZE, TIMING OFF) EXECUTE q%d (%s)`, i, tc.args), pgx.QueryExecModeSimpleProtocol)
+			if err != nil {
+				t.Fatal(tc.what, err)
+			}
+			lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(tc.what, err)
+			}
+			plan := strings.Join(lines, "\n")
+			for _, index := range tc.indexes {
+				if !strings.Contains(plan, index) {
+					t.Errorf("%s, %s: doesn't use %s:\n%s", tc.what, mode, index, plan)
+				}
+			}
+			if strings.Contains(plan, "Seq Scan") {
+				t.Errorf("%s, %s: reads a whole table:\n%s", tc.what, mode, plan)
+			}
+			if read := scanned(t, lines); tc.most > 0 && read > tc.most {
+				t.Errorf("%s, %s: reads %v rows; want %v at most:\n%s", tc.what, mode, read, tc.most, plan)
+			}
+		}
+	}
+}
+
+// scanned adds up the rows that the scans of a plan found.
+func scanned(t *testing.T, plan []string) (n float64) {
+	t.Helper()
+	for _, line := range plan {
+		_, actual, found := strings.Cut(line, "(actual rows=")
+		if !found || !strings.Contains(line, "Scan") || strings.Contains(line, "Bitmap Index Scan") {
+			continue // its rows are those of the bitmap heap scan above it
+		}
+		var rows, loops float64
+		if _, err := fmt.Sscanf(actual, "%g loops=%g", &rows, &loops); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		n += rows * loops
+	}
+	return n
 }
 
 // There is room for more reads at once in a larger pool, and for as many as were

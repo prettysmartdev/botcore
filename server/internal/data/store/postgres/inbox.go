@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,28 +28,152 @@ func appTx(tx driver.Tx) (pgx.Tx, error) {
 	return outer, nil
 }
 
+// admission is what a submit is told before it adds anything.
+type admission struct {
+	scope model.Scope
+	// first is set if the key was used: there is nothing to add.
+	first *store.Submitted
+}
+
+// admitQuery reads all that admission needs, in one statement and without a lock,
+// so the transaction gets no id. $1 is the thread, $2 the limit on it, up to which
+// this counts, and $3 the key or null.
+//
+// It asks for a key that isn't empty, which it never is, because the index on the
+// keys of steer has only those. Without that a plan for any key can't use it.
+const admitQuery = `SELECT t.scope,
+	EXISTS (SELECT FROM turns WHERE thread_id = t.id AND key = $3::text)
+		OR EXISTS (SELECT FROM signals WHERE thread_id = t.id AND kind = 'steer' AND key = $3::text AND key <> ''),
+	EXISTS (SELECT FROM inbox WHERE thread_id = t.id AND ` + waits + ` AND key = $3::text),
+	coalesce((SELECT id FROM inbox WHERE thread_id = t.id AND ` + waits + ` AND key = $3::text AND origin = 'app' ORDER BY seq LIMIT 1)::text, ''),
+	EXISTS (SELECT FROM turns WHERE thread_id = t.id AND status = 'running' AND can_steer),
+	` + openOnThread + ` + (SELECT count(*) FROM (SELECT FROM inbox WHERE thread_id = $1 AND ` + waits + ` LIMIT $2) w)
+	FROM threads t WHERE t.id = $1`
+
+// openOnThread counts the input of the thread $1 that is in its queue and not done
+// with. It stops at $2 of each kind, so it says whether there are that many.
+const openOnThread = `(SELECT count(*) FROM (SELECT FROM turns WHERE thread_id = $1 AND ` + openTurn + ` LIMIT $2) q) +
+	(SELECT count(*) FROM (SELECT FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL AND NOT cancelled LIMIT $2) s)`
+
+// admit refuses what can be refused without a lock, and finds the first submit
+// with the key. app is true for a submit in an app's transaction, which q is then.
+func admit(ctx context.Context, q querier, thread string, in store.Submission, app bool) (out admission, err error) {
+	if !isID(thread) {
+		return out, notFound("thread", thread)
+	}
+	var scope, before string
+	var used, waiting, steerable bool
+	var open int
+	err = q.QueryRow(ctx, admitQuery, thread, in.MaxQueued, nullable(in.Key)).
+		Scan(&scope, &used, &waiting, &before, &steerable, &open)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, notFound("thread", thread)
+	}
+	if err != nil {
+		return out, err
+	}
+	if out.scope = model.ParseScope(scope); in.Within != nil && !in.Within.Contains(out.scope) {
+		return out, notFound("thread", thread)
+	}
+	if used {
+		first, seen, err := submitted(ctx, q, thread, in.Key)
+		if err == nil && !seen {
+			err = notFound("thread", thread) // deleted since then
+		}
+		out.first = &first
+		return out, err
+	}
+	if app && before != "" {
+		// That one is final. A row of the API isn't: its caller can still withdraw
+		// it. So whoever repeats it adds a row, and the mover makes one turn of both.
+		found, err := findTurn(ctx, q, before)
+		if errors.Is(err, model.ErrNotFound) || err == nil && found.Refused != nil {
+			err = notFound("thread", thread)
+		}
+		out.first = &store.Submitted{Turn: found.Turn, Steered: found.Steered}
+		return out, err
+	}
+	if waiting {
+		return out, nil // most likely a repeat, which is never busy
+	}
+	if in.MaxQueued > 0 && open >= in.MaxQueued {
+		return out, store.ThreadFull(thread, in.MaxQueued)
+	}
+	if in.Room == nil || in.Mode == model.SubmitSteer && steerable {
+		return out, nil
+	}
+	var failed error
+	err = in.Room(ctx, out.scope.Tenant(), func(ctx context.Context, most int) (n int, err error) {
+		n, err = countTenant(ctx, q, out.scope.Tenant(), most)
+		failed = err
+		return n, dbErr(ctx, err)
+	})
+	if err == nil && app {
+		// Room can go on without a count. A transaction with a failed statement can't.
+		err = failed
+	}
+	return out, err
+}
+
+// tenantQuery counts the turns of the tenant $1 that have not ended and its rows
+// that wait, up to $2. A row goes from there to the turns in one commit, and this
+// looks at both in one statement, so it counts each once.
+const tenantQuery = `SELECT count(*) FROM (
+	(SELECT FROM turns WHERE tenant = $1 AND ` + openTurn + ` LIMIT $2)
+	UNION ALL (SELECT FROM inbox WHERE tenant = $1 AND ` + waits + ` LIMIT $2) LIMIT $2) open`
+
+func countTenant(ctx context.Context, q querier, tenant string, most int) (n int, err error) {
+	err = q.QueryRow(ctx, tenantQuery, tenant, max(most, 0)).Scan(&n)
+	return n, err
+}
+
+// submitted finds what an earlier submit with the key stored, in one statement: a
+// steer signal can become a turn at any time, and is found as that turn then.
+func submitted(ctx context.Context, q querier, thread, key string) (out store.Submitted, seen bool, err error) {
+	out.Turn, err = scanTurn(q.QueryRow(ctx, `SELECT `+turnCols+` FROM turns WHERE id = coalesce(
+			(SELECT id FROM turns WHERE thread_id = $1 AND key = $2),
+			(SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2 AND key <> ''))`, thread, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.Submitted{}, false, nil
+	}
+	out.Steered = out.Turn.Key != key
+	return out, err == nil, err
+}
+
+const putQuery = `INSERT INTO inbox (thread_id, tenant, scope, key, input, mode, origin)
+	VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id::text`
+
+// putArgs are the arguments of putQuery. pending is the turn that the row stands
+// for, but for its id.
+func putArgs(thread string, scope model.Scope, in store.Submission, origin string) (args []any, pending model.Turn) {
+	if in.Input == nil {
+		in.Input = []model.Message{}
+	}
+	return []any{thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, cmp.Or(in.Mode, model.SubmitQueue), origin},
+		model.Turn{ThreadID: thread, Key: in.Key, Input: in.Input, Status: model.TurnPending}
+}
+
 // SubmitIn implements store.Store. All it writes is a row of the inbox, and it
 // reads without locks. So nothing that botcore does waits for the caller.
 func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
-	if in.Room != nil {
-		return store.Submitted{}, store.ErrRoom
-	}
 	outer, err := appTx(tx)
 	if err != nil {
 		return store.Submitted{}, err
 	}
 	var out store.Submitted
 	// A savepoint, so that a failure leaves the caller's transaction usable.
-	err = pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) (err error) {
-		place, err := locate(ctx, sp, thread, "")
+	err = pgx.BeginFunc(ctx, outer, func(sp pgx.Tx) error {
+		a, err := admit(ctx, sp, thread, in, true)
 		if err != nil {
 			return err
 		}
-		if in.Within != nil && !in.Within.Contains(place.Scope) {
-			return notFound("thread", thread)
+		if a.first != nil {
+			out = *a.first
+			return nil
 		}
-		out, err = putInInbox(ctx, sp, thread, place.Scope, in)
-		return err
+		args, turn := putArgs(thread, a.scope, in, store.OriginApp)
+		out = store.Submitted{Turn: turn, Created: true}
+		return sp.QueryRow(ctx, putQuery, args...).Scan(&out.Turn.ID)
 	})
 	if err != nil {
 		return store.Submitted{}, dbErr(ctx, err)
@@ -56,69 +181,125 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	return out, nil
 }
 
-func putInInbox(ctx context.Context, tx pgx.Tx, thread string, scope model.Scope, in store.Submission) (out store.Submitted, err error) {
-	if in.Input == nil {
-		in.Input = []model.Message{}
+// Submit implements store.Store. If the thread is free, the row is inserted and
+// decided in one transaction, by the function that decides every other row.
+func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (own store.Submitted, others []store.Submitted, err error) {
+	a, err := admit(ctx, s.pool, thread, in, false)
+	if err != nil {
+		return own, nil, dbErr(ctx, err)
 	}
-	if in.Key != "" {
-		// First the inbox, because a row goes from there to the turns.
-		if out.Turn, err = scanPending(tx.QueryRow(ctx, `SELECT `+pendingCols+` FROM inbox
-			WHERE thread_id = $1 AND key = $2 AND `+waits+` ORDER BY seq LIMIT 1`, thread, in.Key)); !errors.Is(err, pgx.ErrNoRows) {
-			return out, err
-		}
-		first, seen, err := submitted(ctx, tx, thread, in.Key)
-		if err != nil || seen {
-			return first, err
-		}
+	if a.first != nil {
+		return *a.first, nil, nil
 	}
-	if err := hasRoom(ctx, tx, thread, scope.Tenant(), in); err != nil {
-		return out, err
-	}
-	out.Turn, err = scanPending(tx.QueryRow(ctx, `INSERT INTO inbox (thread_id, tenant, scope, key, input, mode, origin)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+pendingCols,
-		thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, cmp.Or(in.Mode, model.SubmitQueue), store.OriginApp))
-	out.Created = err == nil
-	return out, err
-}
-
-// hasRoom refuses input that is past a limit as far as the transaction can see.
-// This is the only check: what is committed gets its turn. So the limits can be
-// passed by what is in other transactions meanwhile.
-func hasRoom(ctx context.Context, q querier, thread, tenant string, in store.Submission) error {
-	if in.MaxQueued > 0 {
-		var open int
-		if err := q.QueryRow(ctx, `SELECT `+openOnThread, thread).Scan(&open); err != nil {
+	args, turn := putArgs(thread, a.scope, in, store.OriginAPI)
+	own = store.Submitted{Origin: store.OriginAPI, Turn: turn, Created: true}
+	var decided []store.Submitted
+	err = s.inTx(ctx, func(t *txn) error {
+		var batch pgx.Batch
+		batch.Queue(putQuery, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&own.ID) })
+		var free bool
+		batch.Queue(tryThread, thread).QueryRow(func(row pgx.Row) (err error) {
+			free, err = locked(row)
+			return err
+		})
+		if err := t.SendBatch(ctx, &batch).Close(); err != nil {
 			return err
 		}
-		if open >= in.MaxQueued {
-			return threadFull(thread, open, in.MaxQueued)
+		own.Turn.ID = own.ID
+		if !free {
+			// Whoever has the thread may be deleting it. Then the mover finds out.
+			return checkThread(ctx, t, thread)
+		}
+		decided, err = s.moveRows(ctx, t, thread, store.MoveRows)
+		return err
+	})
+	if err != nil {
+		return store.Submitted{}, nil, err
+	}
+	for _, d := range decided {
+		if d.ID == own.ID {
+			own = d
+		} else {
+			others = append(others, d)
 		}
 	}
-	if in.MaxTenant > 0 {
-		// As in submit, input for a turn that is running needs no place.
-		var full bool
-		if err := q.QueryRow(ctx, `SELECT `+tenantHas+` AND NOT ($3 AND EXISTS (SELECT FROM turns
-			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Mode == model.SubmitSteer, thread).Scan(&full); err != nil {
-			return err
-		}
-		if full {
-			return tenantFull(in.MaxTenant)
-		}
+	if own.Refused != nil {
+		return store.Submitted{}, others, own.Refused
 	}
-	return nil
+	return own, others, nil
 }
 
-const pendingCols = `id::text, thread_id::text, coalesce(key, ''), input, refused IS NOT NULL, error`
+// tryThread locks the thread $1 if nobody else has it locked. It never waits.
+const tryThread = `SELECT true FROM threads WHERE id = $1 FOR UPDATE SKIP LOCKED`
 
-// scanPending reads a row of the inbox as a turn, and more columns after
-// pendingCols.
-func scanPending(row pgx.Row, more ...any) (model.Turn, error) {
-	t := model.Turn{Status: model.TurnPending}
-	err := row.Scan(append([]any{&t.ID, &t.ThreadID, &t.Key, &t.Input, &t.Refused, &t.Error}, more...)...)
-	if t.Refused {
-		t.Status = model.TurnFailed
+// locked reads the answer to tryThread.
+func locked(row pgx.Row) (got bool, err error) {
+	if err = row.Scan(&got); errors.Is(err, pgx.ErrNoRows) {
+		err = nil
 	}
-	return t, err
+	return got, err
+}
+
+// checkThread refuses a thread that isn't there.
+func checkThread(ctx context.Context, t *txn, id string) error {
+	var there bool
+	err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads WHERE id = $1)`, id).Scan(&there)
+	if err == nil && !there {
+		err = notFound("thread", id)
+	}
+	return err
+}
+
+// foundQuery reads what became of the submits with the ids $1, in one statement: a
+// row goes from the inbox to the turns or the signals in one commit, and never
+// back, so none is missed. Steer that nobody took is a signal and a turn with the
+// same id, and then it is the turn that counts.
+//
+// It has the columns of a turn. For a row that led to none, these are its own.
+const foundQuery = `SELECT w.submit::text, w.created, w.steered, w.refused, w.scope,
+		coalesce(t.id, w.submit)::text, w.thread_id::text, coalesce(t.n, 0), coalesce(t.key, CASE WHEN t.id IS NULL THEN w.key END, ''),
+		coalesce(t.input, w.input), coalesce(t.status, CASE WHEN w.refused = '' THEN 'pending' ELSE 'failed' END),
+		coalesce(t.attempts, 0), coalesce(t.runtime_version, ''), coalesce(t.can_park, false), coalesce(t.can_steer, false),
+		coalesce(t.epoch, 0), coalesce(t.cancel_requested, false), coalesce(t.resume, false), t.result, coalesce(t.error, w.error)
+	FROM (
+		SELECT i.id AS submit, i.turn_id, i.thread_id, i.turn_id IS NULL AS created, EXISTS (SELECT FROM signals s
+				WHERE s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.key <> '' AND s.turn_id = i.turn_id) AS steered,
+			coalesce(i.refused, '') AS refused, i.scope, i.key, i.input, i.error
+			FROM inbox i WHERE i.id = ANY ($1::text[]::uuid[])
+		UNION ALL SELECT o.id, o.id, o.thread_id, true, false, '', h.scope, NULL, NULL, ''
+			FROM turns o JOIN threads h ON h.id = o.thread_id WHERE o.id = ANY ($1::text[]::uuid[])
+		UNION ALL SELECT g.submit_id, g.turn_id, g.thread_id, true, true, '', h.scope, NULL, NULL, ''
+			FROM signals g JOIN threads h ON h.id = g.thread_id WHERE g.submit_id = ANY ($1::text[]::uuid[])
+				AND NOT EXISTS (SELECT FROM turns WHERE id = g.submit_id)
+	) w LEFT JOIN turns t ON t.id = w.turn_id`
+
+// findTurns reads what became of submits, by their ids. Those that are nowhere are
+// left out.
+func findTurns(ctx context.Context, q querier, ids []string) (map[string]store.Found, error) {
+	rows, err := q.Query(ctx, foundQuery, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !isID(id) }))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]store.Found{}
+	for rows.Next() {
+		var f store.Found
+		var id, refused, scope string
+		if f.Turn, err = scanTurn(rows, &id, &f.Created, &f.Steered, &refused, &scope); err != nil {
+			return nil, err
+		}
+		f.Scope, f.Turn.Refused, f.Refused = model.ParseScope(scope), refused != "", store.Refusal(refused, f.Turn.Error)
+		out[id] = f
+	}
+	return out, rows.Err()
+}
+
+func findTurn(ctx context.Context, q querier, id string) (store.Found, error) {
+	found, err := findTurns(ctx, q, []string{id})
+	if f, ok := found[id]; ok || err != nil {
+		return f, err
+	}
+	return store.Found{}, notFound("turn", id)
 }
 
 // FindTurn implements store.Store.
@@ -127,62 +308,17 @@ func (s *Store) FindTurn(ctx context.Context, tx driver.Tx, id string) (store.Fo
 	if err != nil {
 		return store.Found{}, err
 	}
-	if !isID(id) {
-		return store.Found{}, notFound("turn", id)
-	}
 	out, err := findTurn(ctx, outer, id)
 	return out, dbErr(ctx, err)
 }
 
-// findTurn looks in the inbox first: a row goes from there to the turns, and
-// never back, so it isn't missed in between.
-func findTurn(ctx context.Context, q querier, id string) (out store.Found, err error) {
-	var scope, turn, refused string
-	out.Turn, err = scanPending(q.QueryRow(ctx, `SELECT `+pendingCols+`, scope, coalesce(refused, '')
-		FROM inbox WHERE id = $1 AND turn_id IS NULL`, id), &scope, &refused)
-	if err == nil {
-		out.Created, out.Scope, out.Refused = true, model.ParseScope(scope), store.Refusal(refused, out.Turn.Error)
-		return out, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
-	}
-	err = q.QueryRow(ctx, `SELECT w.id::text, w.created, w.steered, t.scope FROM (
-			SELECT id, thread_id, true AS created, false AS steered, 0 AS place FROM turns WHERE id = $1
-			UNION ALL SELECT turn_id, thread_id, true, true, 1 FROM signals WHERE submit_id = $1
-			UNION ALL SELECT turn_id, thread_id, false, EXISTS (SELECT 1 FROM signals s WHERE s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.turn_id = i.turn_id), 2
-				FROM inbox i WHERE id = $1 AND turn_id IS NOT NULL
-		) w JOIN threads t ON t.id = w.thread_id ORDER BY place LIMIT 1`, id).Scan(&turn, &out.Created, &out.Steered, &scope)
-	if err == nil {
-		out.Scope = model.ParseScope(scope)
-		out.Turn, err = scanTurn(q.QueryRow(ctx, `SELECT `+turnCols+` FROM turns WHERE id = $1`, turn))
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Found{}, notFound("turn", id)
-	}
-	return out, err
-}
-
 // Decisions implements store.Store.
 func (s *Store) Decisions(ctx context.Context, ids []string) (map[string]store.Submitted, error) {
-	out := map[string]store.Submitted{}
-	for _, id := range ids {
-		found, err := store.Found{}, notFound("submit", id)
-		if isID(id) {
-			found, err = findTurn(ctx, s.pool, id)
-		}
-		switch {
-		case errors.Is(err, model.ErrNotFound):
-			found.Refused = err
-		case err != nil:
-			return nil, dbErr(ctx, err)
-		case found.Turn.Status == model.TurnPending:
-			continue
-		}
-		found.ID = id
-		out[id] = found.Submitted
+	found, err := findTurns(ctx, s.pool, ids)
+	if err != nil {
+		return nil, dbErr(ctx, err)
 	}
-	return out, nil
+	return store.Decided(ids, found), nil
 }
 
 // Withdraw implements store.Store.
@@ -223,182 +359,191 @@ func (s *Store) InboxThreads(ctx context.Context, limit int) ([]string, error) {
 	return out, nil
 }
 
-// errTaken says that another transaction moves the row, or has just done so.
-var errTaken = errors.New("the row of the inbox is being moved")
-
-// briefly is how long the mover waits for a lock, and a submit for that of a
-// thread that it found locked. It is enough to get one that changes hands all the
-// time, because Postgres keeps a line for it.
-const briefly = 25 * time.Millisecond
-
 // MoveInbox implements store.Store.
-func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error) {
-	var out []store.Submitted
-	for len(out) < limit {
-		moved, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
-			err := s.attempt(ctx, room{}, briefly, fn)
-			if isLockTimeout(err) {
-				return store.ErrLocked
-			}
-			return err
-		})
-		if errors.Is(err, errTaken) {
-			break // whoever has it goes on with the thread
-		}
-		if err != nil || moved == nil {
-			return out, err
-		}
-		out = append(out, *moved)
-	}
-	return out, nil
-}
-
-// moveNext moves the thread's first row, in a transaction of its own that run
-// makes. Nil means that there is none.
-//
-// Whoever moves a row has it locked, and it is always the first of those that
-// are committed. So each is moved once, and before every row that was inserted
-// after its commit.
-func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn, room) error) error) (*store.Submitted, error) {
+func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) (out []store.Submitted, err error) {
 	if !isID(thread) {
 		return nil, nil
 	}
-	var seq int64
-	err := s.pool.QueryRow(ctx, `SELECT seq FROM inbox
-		WHERE thread_id = $1 AND `+waits+` ORDER BY seq LIMIT 1`, thread).Scan(&seq)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, dbErr(ctx, err)
-	}
-	var out store.Submitted
-	// Without a limit: that was checked before the commit, and the app counts on
-	// the turn now. The tenant's turns and rows are as many after this as before,
-	// so it needs none of the tenant's locks.
-	err = run(func(t *txn, r room) error {
-		var id string
-		var in store.Submission
-		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, mode FROM inbox
-			WHERE seq = $1 AND `+waits+` FOR UPDATE SKIP LOCKED`, seq).Scan(&id, &in.Key, &in.Input, &in.Mode)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errTaken
-		}
+	err = s.inTx(ctx, func(t *txn) error {
+		free, err := locked(t.QueryRow(ctx, tryThread, thread))
 		if err != nil {
 			return err
 		}
-		out, err = submit(ctx, t, r, thread, id, in)
-		out.ID = id
-		switch {
-		case errors.Is(err, model.ErrNotFound):
-			// The thread was deleted, so there is nothing to hold a turn. The row
-			// says so instead.
-			out = store.Submitted{ID: id, Created: true, Refused: err}
-			out.Turn, err = scanPending(t.QueryRow(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]',
-				refused = $3, error = $2 WHERE seq = $1 RETURNING `+pendingCols, seq, err.Error(), store.RefusedNotFound))
-			return err
-		case err != nil:
-			return err
-		case !out.Created:
-			_, err := t.Exec(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]', turn_id = $2 WHERE seq = $1`,
-				seq, out.Turn.ID)
+		if free {
+			out, err = s.moveRows(ctx, t, thread, limit)
 			return err
 		}
-		_, err = t.Exec(ctx, `DELETE FROM inbox WHERE seq = $1`, seq)
-		return err
+		gone := checkThread(ctx, t, thread)
+		if errors.Is(gone, model.ErrNotFound) {
+			out, err = refuseRows(ctx, t, thread, limit, gone)
+			return err
+		}
+		return cmp.Or(gone, store.ErrLocked)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return out, nil
 }
 
-// drain moves what waits for the thread now, so that what the caller does next
-// comes after it. It waits for others who are moving it. If waiting ends before
-// all is moved, it gives up, and the rest is left to the mover. The caller can't
-// go on then, because it would overtake that. The caller is in the thread's line.
-func (s *Store) drain(ctx, waiting context.Context, thread string) error {
-	var last *int64
-	if err := s.pool.QueryRow(ctx, `SELECT max(seq) FROM inbox WHERE thread_id = $1 AND `+waits, thread).Scan(&last); err != nil || last == nil {
-		return dbErr(ctx, err)
+// refuseRows refuses the first rows of a thread that is gone. The rows are locked
+// in their order, so those who do this at once don't wait for each other in a
+// circle.
+func refuseRows(ctx context.Context, t *txn, thread string, limit int, why error) ([]store.Submitted, error) {
+	rows, err := t.Query(ctx, `SELECT seq, id::text, coalesce(key, ''), origin FROM inbox
+		WHERE thread_id = $1 AND `+waits+` ORDER BY seq LIMIT $2 FOR UPDATE`, thread, limit)
+	if err != nil {
+		return nil, err
 	}
-	for {
-		var left bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM inbox WHERE thread_id = $1 AND seq <= $2 AND `+waits+`)`,
-			thread, *last).Scan(&left); err != nil {
-			return dbErr(ctx, err)
-		}
-		if !left {
-			return nil
-		}
-		_, err := s.moveNext(ctx, thread, func(fn func(*txn, room) error) error {
-			return s.submitting(ctx, waiting, thread, "", 0, fn)
-		})
-		if err != nil && !errors.Is(err, errTaken) {
-			return err
-		}
-		var soon <-chan time.Time
-		if err != nil {
-			soon = time.After(5 * time.Millisecond)
-		} else if waiting.Err() == nil {
-			continue
-		}
-		select {
-		case <-waiting.Done():
-			return tooMuch(ctx)
-		case <-soon:
-		}
-	}
-}
-
-func tooMuch(ctx context.Context) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return fmt.Errorf("%w: the thread has input from before that is not in its queue yet, and moving it takes too long", model.ErrUnavailable)
-}
-
-// drainFor is drain for the threads of what is to be cancelled.
-func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
-	// The threads of it that have something there.
-	query, id := `SELECT $1::uuid AS id`, target.Thread
-	switch {
-	case target.Tree != "":
-		id = target.Tree
-		query = `WITH RECURSIVE tree AS (
-				SELECT id FROM threads WHERE id = $1
-				UNION ALL
-				SELECT c.id FROM threads c JOIN tree p ON c.parent_id = p.id
-			) SELECT id FROM tree`
-	case target.Turn != "":
-		id, query = target.Turn, `SELECT thread_id AS id FROM inbox WHERE id = $1 AND `+waits
-	}
-	if !isID(id) {
+	var out []store.Submitted
+	var seqs []int64
+	var seq int64
+	var id, key, origin string
+	if _, err := pgx.ForEachRow(rows, []any{&seq, &id, &key, &origin}, func() error {
+		seqs = append(seqs, seq)
+		out = append(out, store.RefusedRow(id, origin, thread, key, why))
 		return nil
+	}); err != nil {
+		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id::text FROM (`+query+`) t
-		WHERE EXISTS (SELECT FROM inbox WHERE thread_id = t.id AND `+waits+`)`, id)
+	return out, refuse(ctx, t, seqs, store.RefusedNotFound, why)
+}
+
+func refuse(ctx context.Context, t *txn, seqs []int64, kind string, why error) error {
+	_, err := t.Exec(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]', refused = $2, error = $3
+		WHERE seq = ANY ($1)`, seqs, kind, why.Error())
+	return err
+}
+
+// rowsQuery reads the first $3 rows of the thread $1, and with each whether its key
+// was used, the running turn that takes steer, and how full the thread is.
+//
+// It locks the rows, although whoever has the thread is the only one to decide
+// them: Withdraw deletes one without having the thread.
+const rowsQuery = `SELECT i.seq, i.id::text, coalesce(i.key, ''), i.input, i.mode, i.origin, i.cancel_requested,
+		EXISTS (SELECT FROM turns WHERE thread_id = $1 AND key = i.key)
+			OR EXISTS (SELECT FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = i.key AND key <> ''),
+		coalesce((SELECT id FROM turns WHERE thread_id = $1 AND status = 'running' AND can_steer)::text, ''),
+		` + openOnThread + `
+	FROM inbox i WHERE i.thread_id = $1 AND i.` + waits + ` ORDER BY i.seq LIMIT $3 FOR UPDATE OF i`
+
+// inboxRow is a row that waits.
+type inboxRow struct {
+	seq             int64
+	id, key, origin string
+	input           []model.Message
+	mode            model.SubmitMode
+	cancelled, used bool
+}
+
+// moveRows decides the first rows of the thread that wait, in their order. It is
+// the only way from a submit to a turn. The caller has the thread locked, and this
+// runs as a statement after that. So it sees what the last one to decide rows has
+// done, and each row is decided once.
+func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) ([]store.Submitted, error) {
+	var steerable string // the running turn that takes steer
+	var open int
+	rows, err := t.Query(ctx, rowsQuery, thread, s.maxQueued, limit)
 	if err != nil {
-		return dbErr(ctx, err)
+		return nil, err
 	}
-	threads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	waiting, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r inboxRow, err error) {
+		err = row.Scan(&r.seq, &r.id, &r.key, &r.input, &r.mode, &r.origin, &r.cancelled, &r.used, &steerable, &open)
+		return r, err
+	})
+	if err != nil || len(waiting) == 0 {
+		return nil, err
+	}
+	var out []store.Submitted
+	var running model.Turn
+	used := map[string]bool{} // by the rows before
+	for _, r := range waiting {
+		d := store.Submitted{ID: r.id, Origin: r.origin, Created: true}
+		var gone pgx.Batch // the row, once it has led to something else
+		gone.Queue(`DELETE FROM inbox WHERE seq = $1`, r.seq)
+		switch {
+		case r.used || used[r.key]:
+			if d, err = repeat(ctx, t, thread, r); err != nil {
+				return nil, err
+			}
+			if r.cancelled && s.maxQueued > 0 {
+				// That can have cancelled steer, which then has no place any more.
+				if err := t.QueryRow(ctx, `SELECT `+openOnThread, thread, s.maxQueued).Scan(&open); err != nil {
+					return nil, err
+				}
+			}
+			d.Origin = r.origin
+			out = append(out, d)
+			continue // the row stays, and leads to the first
+		case r.mode == model.SubmitSteer && steerable != "" && !r.cancelled:
+			if running.ID == "" {
+				if running, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns WHERE id = $1`, steerable)); err != nil {
+					return nil, err
+				}
+			}
+			d.Turn, d.Steered = running, true
+			gone.Queue(`INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id)
+				VALUES ($1, $2, 'steer', $3, $4, $5)`, thread, steerable, r.key, r.input, r.id)
+			if err := t.SendBatch(ctx, &gone).Close(); err != nil {
+				return nil, err
+			}
+		case r.origin == store.OriginAPI && s.maxQueued > 0 && open >= s.maxQueued && !r.cancelled:
+			// Those that passed admission together with the one that got the last
+			// place. The callers wait for this answer. An app's row is never refused:
+			// the app has committed, and counts on the turn.
+			full := store.ThreadFull(thread, s.maxQueued)
+			if err := refuse(ctx, t, []int64{r.seq}, store.RefusedBusy, full); err != nil {
+				return nil, err
+			}
+			out = append(out, store.RefusedRow(r.id, r.origin, thread, r.key, full))
+			continue // the key was not used
+		default:
+			if d.Turn, err = t.queueWith(ctx, &gone, thread, r.id, r.input, r.key); err != nil {
+				return nil, err
+			}
+			if r.cancelled {
+				// The engine ends it like any other that is cancelled in the queue.
+				if _, err := markCancelled(ctx, t, []string{thread}, r.id); err != nil {
+					return nil, err
+				}
+				d.Turn.CancelRequested = true
+			}
+		}
+		open++
+		if r.key != "" {
+			used[r.key] = true
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// repeat decides a row whose key was used: it leads to the first input with that
+// key. If it was cancelled, so is that input.
+func repeat(ctx context.Context, t *txn, thread string, r inboxRow) (store.Submitted, error) {
+	first, seen, err := submitted(ctx, t, thread, r.key)
+	if err == nil && !seen {
+		err = fmt.Errorf("the key of submit %s was used, and nothing has it", r.id)
+	}
 	if err != nil {
-		return dbErr(ctx, err)
+		return first, err
 	}
-	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
-	defer cancel()
-	for _, thread := range threads {
-		leave, ok := s.threads.enter(waiting, thread)
-		if !ok {
-			return tooLong(ctx)
-		}
-		err := s.drain(ctx, waiting, thread)
-		leave()
-		if err != nil {
-			return err
-		}
+	first.ID = r.id
+	if _, err := t.Exec(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]', turn_id = $2 WHERE seq = $1`,
+		r.seq, first.Turn.ID); err != nil || !r.cancelled {
+		return first, err
 	}
-	return nil
+	running, err := cancelInput(ctx, t, thread, r.id)
+	if errors.Is(err, store.ErrSteerTaken) {
+		return first, nil // too late, and there is nobody to tell
+	}
+	if len(running) > 0 {
+		first.Running = &running[0]
+	}
+	if !first.Steered && !first.Turn.Status.Ended() {
+		first.Turn.CancelRequested = true
+	}
+	return first, err
 }
 
 // PurgeInbox implements store.Store.

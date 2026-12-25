@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -185,16 +186,27 @@ func TestRestAlone(t *testing.T) {
 func TestQueryPlans(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
-	for _, tc := range []struct{ query, index string }{
-		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine"},
+	for _, tc := range []struct {
+		query, index string
+		args         []any
+	}{
+		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine", nil},
 		{`SELECT tenant FROM threads WHERE runtime = 'r' AND ` + unowned + ` AND tenant > 'x' ORDER BY tenant LIMIT 1`,
-			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)"},
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)", nil},
 		{`SELECT id FROM threads WHERE runtime = 'r' AND tenant = 'x' AND ` + unowned + ` AND ready_at <= :now ORDER BY ready_at LIMIT 4`,
-			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)"},
-		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant"},
-		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open"},
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)", nil},
+		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant", nil},
+		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open", nil},
+		{admitQuery, "turns_open", []any{"x", 10, "k"}},
+		{admitQuery, "inbox_waiting", []any{"x", 10, "k"}},
+		{admitQuery, "signals_steer_key", []any{"x", 10, "k"}},
+		{tenantQuery, "turns_tenant", []any{"x", 10}},
+		{tenantQuery, "inbox_tenant", []any{"x", 10}},
+		{rowsQuery, "inbox_waiting", []any{"x", 10, 16}},
+		{rowsQuery, "signals_steer_key", []any{"x", 10, 16}},
+		{foundQuery, "signals_submit_id", []any{`["x"]`}},
 	} {
-		args, err := bind(&s.clock, tc.query, nil)
+		args, err := bind(&s.clock, tc.query, tc.args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,6 +225,9 @@ func TestQueryPlans(t *testing.T) {
 		}
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
+		}
+		if tc.args != nil && regexp.MustCompile(`SCAN (turns|inbox|signals|threads|[a-v])\b`).MatchString(plan.String()) {
+			t.Errorf("%s\nreads a whole table:\n%s", tc.query, plan.String())
 		}
 		if !strings.Contains(plan.String(), tc.index) ||
 			tc.index != "turns_open" && strings.Contains(plan.String(), "TEMP B-TREE") {

@@ -45,19 +45,7 @@ type Store struct {
 	last  lastResort
 	// missed counts the tries that did not get their threads, for tests.
 	missed atomic.Int64
-	// threads lets one submit per thread at a time work on it, and submits one per
-	// tenant at a time wait for the tenant's locks.
-	threads, submits queues
-	// locked remembers the threads that a submit found locked, and waiters has a
-	// place for each submit that asks for such a thread's lock: for all threads
-	// together a small part of txs.
-	locked  hints
-	waiters chan struct{}
-	// near remembers the tenants that are near their limit.
-	near hints
-	// submitWait is how long a submit waits for others.
-	submitWait time.Duration
-	// maxQueued is what SetLimits has set. Nothing asks for it yet.
+	// maxQueued is what SetLimits has set.
 	maxQueued int
 	begins    begins
 	// lockTimeout is the most that a write waits for its threads, and one of a
@@ -74,12 +62,11 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool, submitWait: 10 * time.Second, patience: time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s := &Store{pool: pool, patience: time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
 	s.callers = make(chan struct{}, max(min(cap(s.txs)*3/4, cap(s.txs)-1), 1))
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
 	s.SetLease(30 * time.Second)
-	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
 		// One more for the read that serves all live readers.
@@ -140,6 +127,7 @@ func (s *Store) SetLimits(maxQueued int) { s.maxQueued = maxQueued }
 // querier is a pool or a transaction.
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 // txn is one transaction and the wakes it has to send.
@@ -166,6 +154,12 @@ func (t *txn) wake(thread, tenant string) {
 // parked turn it only stores it, because its place comes when that one has ended.
 // An empty id is a new one. The caller has the thread locked.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
+	return t.queueWith(ctx, &pgx.Batch{}, thread, id, input, key)
+}
+
+// queueWith is queueTurn that also runs what is in the batch. That saves a round
+// trip while the thread is locked.
+func (t *txn) queueWith(ctx context.Context, batch *pgx.Batch, thread, id string, input []model.Message, key string) (model.Turn, error) {
 	var n int64
 	at := home{thread: thread}
 	var parked bool
@@ -176,8 +170,12 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 		thread).Scan(&n, &at.tenant, &at.root, &at.parent, &parked); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := insertTurn(ctx, t, at, id, n, input, key)
-	if err != nil {
+	var turn model.Turn
+	batch.Queue(insertTurnQuery, turnArgs(at, id, n, input, key)...).QueryRow(func(row pgx.Row) (err error) {
+		turn, err = scanTurn(row)
+		return err
+	})
+	if err := t.SendBatch(ctx, batch).Close(); err != nil {
 		return model.Turn{}, err
 	}
 	if !parked {
@@ -316,10 +314,11 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
 	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
-func scanTurn(row pgx.Row) (model.Turn, error) {
+// scanTurn reads a turn, and the columns before turnCols if there are others.
+func scanTurn(row pgx.Row, before ...any) (model.Turn, error) {
 	var t model.Turn
-	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, (*[]byte)(&t.Result), &t.Error)
+	err := row.Scan(append(before, &t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, (*[]byte)(&t.Result), &t.Error)...)
 	return t, err
 }
 
@@ -339,12 +338,17 @@ type home struct{ thread, tenant, root, parent string }
 // insertTurn stores a queued turn. An empty id is a new one. The caller has the
 // thread's row locked and has taken n from its next_turn.
 func insertTurn(ctx context.Context, t *txn, at home, id string, n int64, input []model.Message, key string) (model.Turn, error) {
+	return scanTurn(t.QueryRow(ctx, insertTurnQuery, turnArgs(at, id, n, input, key)...))
+}
+
+const insertTurnQuery = `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input)
+	VALUES (coalesce($8::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7) RETURNING ` + turnCols
+
+func turnArgs(at home, id string, n int64, input []model.Message, key string) []any {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input)
-		VALUES (coalesce($8::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7) RETURNING `+turnCols,
-		at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)))
+	return []any{at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)}
 }
 
 // checkRefs refuses values over the limit.
@@ -376,4 +380,9 @@ func saveRefs(ctx context.Context, t *txn, thread string, refs map[string]string
 		ON CONFLICT (thread_id, key) DO UPDATE SET value = excluded.value, seq = excluded.seq`,
 		thread, keys, values)
 	return err
+}
+
+func isLockTimeout(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55P03"
 }

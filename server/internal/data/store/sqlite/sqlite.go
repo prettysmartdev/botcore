@@ -65,10 +65,7 @@ type Store struct {
 	read  *sql.DB
 	queue driver.Queue
 	busy  time.Duration // how long a transaction waits for one of another process
-	// submitWait is how long a submit or a cancel moves what the thread has in the
-	// inbox.
-	submitWait time.Duration
-	// maxQueued is what SetLimits has set. Nothing asks for it yet.
+	// maxQueued is what SetLimits has set.
 	maxQueued int
 
 	clock clock
@@ -129,7 +126,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read, path: path, busy: busy, submitWait: 10 * time.Second}
+	s := &Store{write: write, read: read, path: path, busy: busy}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -501,13 +498,17 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
 	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
+// turnDst is where turnCols go.
+func turnDst(t *model.Turn) []any {
+	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error}
+}
+
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
-	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error},
-		func() { out = append(out, t) }, query, args...)
+	err := c.each(ctx, turnDst(&t), func() { out = append(out, t) }, query, args...)
 	return out, err
 }
 

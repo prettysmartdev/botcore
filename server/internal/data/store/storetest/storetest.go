@@ -76,6 +76,15 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"InboxOfADeletedThread", testDeletedInbox},
 		{"PurgeInbox", testPurgeInbox},
 		{"Decisions", testDecisions},
+		{"RefusalNeedsNoLock", testRefusalNeedsNoLock},
+		{"SubmitPending", testSubmitPending},
+		{"Withdraw", testWithdraw},
+		{"OneOrder", testOneOrder},
+		{"MoverRefuses", testMoverRefuses},
+		{"SubmitInDoesNotTrustAPIRows", testSubmitInDoesNotTrustAPIRows},
+		{"CancelInInbox", testCancelInInbox},
+		{"CancelledRepeat", testCancelledRepeat},
+		{"SteerRow", testSteerRow},
 		{"InboxLongKey", testLongKeyInInbox},
 		{"InboxRepeat", testRepeatInInbox},
 		{"InboxRepeatedSteer", testRepeatedSteer},
@@ -109,8 +118,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SubmitWithin", testSubmitWithin},
 		{"PathRange", testPathRange},
 		{"TenantLimit", testTenantLimit},
-		{"TenantLimitUnderLoad", testTenantLimitRace},
-		{"TenantLimitIsExact", testTenantLimitExact},
+		{"TenantOverrun", testTenantOverrun},
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"Resume", testResume},
@@ -222,7 +230,7 @@ func (t *suite) thread(tenant string) string {
 
 func (t *suite) send(thread string, in store.Submission) store.Submitted {
 	t.Helper()
-	out, _, err := t.s.Submit(t.ctx, thread, in)
+	out, err := dbtest.Submit(t.ctx, t.s, thread, in)
 	t.ok(err)
 	return out
 }
@@ -380,7 +388,7 @@ func testSubmit(t *suite) {
 	input := []model.Message{{Role: "user", Text: "hi"}}
 	sent := t.send(thread, store.Submission{Input: input, Key: "a"})
 	a := sent.Turn
-	t.equal(sent, store.Submitted{Turn: a, Created: true})
+	t.equal(sent, store.Submitted{ID: a.ID, Origin: store.OriginAPI, Turn: a, Created: true})
 	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, N: a.N, Key: "a", Input: input, Status: model.TurnQueued})
 
 	b := t.send(thread, store.Submission{}).Turn
@@ -395,7 +403,7 @@ func testSubmit(t *suite) {
 	var mu sync.Mutex
 	ids := map[string]int{}
 	t.parallel(8, func(int) error {
-		sent, _, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "race"})
+		sent, err := dbtest.Submit(t.ctx, t.s, thread, store.Submission{Key: "race"})
 		mu.Lock()
 		defer mu.Unlock()
 		if sent.Created {
