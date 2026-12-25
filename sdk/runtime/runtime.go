@@ -172,7 +172,10 @@ type Turn interface {
 	// *StepError when botcore's limit for that has passed without an answer.
 	Ask(ctx context.Context, key string, q Question) (Answer, error)
 	// Spawn starts a child thread and doesn't wait for it. It fails with
-	// core.ErrDenied if the runner's token doesn't allow the child's runtime.
+	// core.ErrDenied if the runner's token doesn't allow the child's runtime, and
+	// with core.ErrLimitExceeded if the tree is at one of its limits. That is
+	// stored: a rerun of the turn gets it again for the same key, even if there is
+	// room by then. To try again, use a new key.
 	Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
 	// Join waits until the child threads have finished and returns a result
 	// for each. It needs a runtime that can park, and fails with

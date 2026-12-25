@@ -44,7 +44,7 @@ func refusedValue(err error) string {
 		return "a value contains a zero byte or text that is not UTF-8"
 	case pg.Code == "22P02":
 		return "a value is not valid JSON"
-	case pg.Code == "54000":
+	case pg.Code == "54000", pg.ConstraintName == "inbox_key_fits":
 		return "a key or another value is too long to store"
 	case strings.HasPrefix(pg.Code, "22"):
 		return "a value is out of range or has the wrong form"

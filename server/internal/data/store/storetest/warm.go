@@ -227,7 +227,7 @@ func testSteer(t *suite) {
 	l, turn := t.running("acme", "w1")
 	say := func(text string) []model.Message { return []model.Message{{Role: "user", Text: text}} }
 	steer := func(text, key string) store.Submission {
-		return store.Submission{Input: say(text), Key: key, Steer: true}
+		return store.Submission{Input: say(text), Key: key, Mode: model.SubmitSteer}
 	}
 	for _, in := range []store.Submission{steer("a", "ka"), steer("b", "")} {
 		sent := t.send(l.Thread, in)
@@ -241,8 +241,8 @@ func testSteer(t *suite) {
 	queued := t.send(l.Thread, store.Submission{Key: "kq"}).Turn.ID
 	t.equal(t.send(l.Thread, steer("x", "kq")), store.Submitted{Turn: t.turn(l, queued)})
 	// What waits for the turn counts against the limit.
-	for _, in := range []store.Submission{{MaxQueued: 4}, {MaxQueued: 4, Steer: true}} {
-		_, err := t.s.Submit(t.ctx, l.Thread, in)
+	for _, in := range []store.Submission{{MaxQueued: 4}, {MaxQueued: 4, Mode: model.SubmitSteer}} {
+		_, _, err := t.s.Submit(t.ctx, l.Thread, in)
 		t.is(err, model.ErrBusy)
 	}
 
@@ -289,7 +289,7 @@ func testSteer(t *suite) {
 
 // Where no running turn can be steered, the input is a turn like any other.
 func testSteerQueues(t *suite) {
-	in := store.Submission{Input: []model.Message{{Text: "x"}}, Steer: true}
+	in := store.Submission{Input: []model.Message{{Text: "x"}}, Mode: model.SubmitSteer}
 	idle := t.idle("w1").Thread
 	bareThread := t.thread("acme")
 	turn := t.submit(bareThread)
@@ -308,7 +308,7 @@ func testSteerQueues(t *suite) {
 func testSteerCancelled(t *suite) {
 	for _, whole := range []bool{true, false} {
 		l, turn := t.running("acme", "w1")
-		t.send(l.Thread, store.Submission{Key: "k", Steer: true})
+		t.send(l.Thread, store.Submission{Key: "k", Mode: model.SubmitSteer})
 		target := store.CancelTarget{Turn: turn}
 		if whole {
 			target = store.CancelTarget{Thread: l.Thread}
@@ -344,7 +344,7 @@ func (t *suite) bareParent(keys ...string) (l model.Lease, turn string, children
 func (t *suite) endChild(thread string, status model.TurnStatus, result, errMsg string) {
 	t.Helper()
 	l := t.claim(thread, "w2", long)
-	t.fenced(l, func(f store.Fenced) {
+	t.fencedTree(l, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, status, json.RawMessage(result), errMsg))
@@ -383,7 +383,7 @@ func testChildTurn(t *suite) {
 	second := t.submit(ids[1])
 	cl := t.claim(ids[1], "w2", long)
 	t.end(cl, second, model.TurnCancelled)
-	t.fenced(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
+	t.fencedTree(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
 	t.release(cl, true)
 	t.equal(t.head(l), (*model.Turn)(nil))
 	t.submit(ids[0])
@@ -747,12 +747,12 @@ func testDeletionWaitsForTheLease(t *suite) {
 // The id of steer input cancels that input and never the turn it went to.
 func testCancelSteer(t *suite) {
 	l, turn := t.running("acme", "w1")
-	in := store.Submission{Input: []model.Message{{Role: "user", Text: "a"}}, Key: "a", Steer: true}
+	in := store.Submission{Input: []model.Message{{Role: "user", Text: "a"}}, Key: "a", Mode: model.SubmitSteer}
 	a := t.submitIn(l.Thread, in, nil).Turn.ID
 	repeat := "00000000-0000-4000-8000-00000000000b" // see testRepeatedSteer
-	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
-		SELECT $1, thread_id, tenant, scope, key, input, steer, created_at FROM inbox WHERE id = $2`, repeat, a)
-	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Steer: true}, nil).Turn.ID
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+		SELECT $1, thread_id, tenant, scope, key, input, mode, origin, created_at FROM inbox WHERE id = $2`, repeat, a)
+	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Mode: model.SubmitSteer}, nil).Turn.ID
 	cancel := func(id string) error {
 		t.Helper()
 		running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
@@ -774,11 +774,11 @@ func testCancelSteer(t *suite) {
 	}
 	full := func(most int) {
 		t.Helper()
-		_, err := t.s.Submit(t.ctx, l.Thread, store.Submission{MaxQueued: most})
+		_, _, err := t.s.Submit(t.ctx, l.Thread, store.Submission{MaxQueued: most})
 		t.is(err, model.ErrBusy)
 	}
 
-	// The cancel is the first to look at the inbox, and finds the input there.
+	t.move(l.Thread) // see testCancelInInbox for input that still waits there
 	t.ok(cancel(a))
 	t.ok(cancel(a))
 	t.ok(cancel(repeat))
@@ -1067,4 +1067,83 @@ func testReleaseKeepsWhatIsLeft(t *suite) {
 	l = t.idle("w1")
 	cancel(t.submit(l.Thread))
 	release(l, true, true)
+}
+
+// treeSize fails unless the thread has this many live children, in a tree of this
+// many live threads.
+func (t *suite) treeSize(l model.Lease, liveChildren, liveThreads int) {
+	t.Helper()
+	t.fenced(l, func(f store.Fenced) {
+		children, threads, err := f.TreeSize(t.ctx)
+		t.ok(err)
+		t.equal([]int{children, threads}, []int{liveChildren, liveThreads})
+	})
+}
+
+// Only threads with work that isn't finished count, so a thread can spawn for as
+// long as it lives.
+func testTreeSizeCountsLive(t *suite) {
+	l, turn := t.running("acme", "w1")
+	t.treeSize(l, 0, 1)
+	a, b := t.spawn(l, turn, "a").ID, t.spawn(l, turn, "b").ID
+	t.treeSize(l, 2, 3)
+	t.endChild(a, model.TurnDone, "", "")
+	t.treeSize(l, 1, 2)
+	next := t.submit(a)
+	t.submit(a) // one thread, however many turns
+	t.treeSize(l, 2, 3)
+
+	// What is parked isn't finished.
+	bl := t.claim(b, "w3", long)
+	first := t.head(bl).ID
+	t.start(bl, first)
+	grandchild := t.spawn(bl, first, "c").ID
+	t.fenced(bl, func(f store.Fenced) {
+		t.ok(f.ParkTurn(t.ctx, first))
+		t.ok(f.Release(t.ctx, true))
+	})
+	t.treeSize(l, 2, 4)
+
+	// A thread that has finished doesn't hide those below it, and has the same
+	// tree.
+	bl = t.claim(b, "w3", long)
+	t.end(bl, first, model.TurnDone)
+	t.treeSize(l, 1, 3)
+	t.treeSize(bl, 1, 3)
+	t.treeSize(t.claim(grandchild, "w4", long), 0, 3)
+	t.equal(t.head(t.claim(a, "w2", long)).ID, next)
+	t.ok(t.s.Delete(t.ctx, a, false))
+	t.treeSize(l, 0, 2)
+}
+
+// A turn that a runner was offered or has lost isn't finished.
+func testOfferedAndLostCount(t *suite) {
+	l, turn := t.running("acme", "w1")
+	offered, lost := t.spawn(l, turn, "offered").ID, t.spawn(l, turn, "lost").ID
+	t.claim(offered, "w2", long)
+	t.treeSize(l, 2, 3)
+	ll := t.claim(lost, "w3", long)
+	t.start(ll, t.head(ll).ID)
+	t.db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, lost, t.db.Time(time.Now().Add(-time.Hour)))
+	t.treeSize(l, 2, 3)
+	t.release(t.claim(lost, "w4", long), true)
+	t.treeSize(l, 2, 3)
+}
+
+// A child tells its parent only in a transaction that has the parent. Any other
+// would have to wait for it with the child locked.
+func testNotifyNeedsTree(t *suite) {
+	l, turn := t.running("acme", "w1")
+	cl := t.claim(t.spawn(l, turn, "a").ID, "w2", long)
+	head := t.head(cl).ID
+	for _, tc := range []struct {
+		l    model.Lease
+		turn string
+	}{{cl, head}, {l, turn}} { // a root has nobody to tell, and it is a mistake all the same
+		notify := func(f store.Fenced) error { return f.NotifyParent(t.ctx, tc.turn) }
+		if err := t.s.Fenced(t.ctx, tc.l, notify); err == nil || !strings.Contains(err.Error(), "FencedTree") {
+			t.Fatalf("NotifyParent in Fenced: %v; want an error that names FencedTree", err)
+		}
+		t.ok(t.s.FencedTree(t.ctx, tc.l, notify))
+	}
 }

@@ -46,7 +46,7 @@ func TestMeasureReady(t *testing.T) {
 					SELECT id, id, 'tenant' || i %% %[2]d, 'tenant' || i %% %[2]d || '/', 'r', '{}', 2,
 						clock_timestamp() - (%[1]d - i) * interval '1 millisecond'
 					FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, %[1]d) i) s`, threads, tenants),
-				`INSERT INTO turns (thread_id, tenant, n, input) SELECT id, tenant, 1, '[]' FROM threads`,
+				`INSERT INTO turns (thread_id, tenant, root_id, n, input) SELECT id, tenant, root_id, 1, '[]' FROM threads`,
 				`VACUUM ANALYZE threads`, `VACUUM ANALYZE turns`,
 			} {
 				db.Exec(t, sql)
@@ -113,7 +113,7 @@ func TestMeasureWriters(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := st.Submit(t.Context(), th.ID, store.Submission{}); err != nil {
+				if _, _, err := st.Submit(t.Context(), th.ID, store.Submission{}); err != nil {
 					t.Fatal(err)
 				}
 				l, err := st.Claim(t.Context(), th.ID, "w", time.Hour)

@@ -12,23 +12,15 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// TreeSize implements store.Fenced. It locks the root, so both counts stay
-// true until the transaction ends and a limit on them is exact: whoever
-// else wants to spawn in the tree waits, and then counts our children too.
-// The root comes last in the common lock order, so after TreeSize the
-// transaction must not lock a thread it does not hold, as NotifyParent does.
-func (f *fenced) TreeSize(ctx context.Context) (children, threads int, err error) {
-	if f.thread.RootID != f.thread.ID {
-		if _, err := f.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, f.thread.RootID); err != nil {
-			return 0, 0, err
-		}
-	}
-	// A new statement, so it sees what the lock's last holder committed.
-	err = f.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM threads WHERE parent_id = $1),
-		(SELECT count(*) FROM threads WHERE root_id = $2)`,
-		f.thread.ID, f.thread.RootID).Scan(&children, &threads)
-	return children, threads, err
+// TreeSize implements store.Fenced. The first count stays true until the
+// transaction ends, because only the lease holder spawns children. The second
+// doesn't: another thread of the tree may be spawning one now. Its index has only
+// what is unfinished, so what a tree has done before costs nothing.
+func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
+	err = f.QueryRow(ctx, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
+		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn,
+		f.thread.ID, f.thread.RootID).Scan(&liveChildren, &liveThreads)
+	return liveChildren, liveThreads, err
 }
 
 // Spawn implements store.Fenced.
@@ -60,7 +52,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err != nil {
 		return model.Thread{}, err
 	}
-	if _, err := insertTurn(ctx, f.txn, child.ID, child.Scope.Tenant(), "", 1, c.Input, ""); err != nil {
+	if _, err := insertTurn(ctx, f.txn, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
 	if err := saveRefs(ctx, f.txn, child.ID, c.Refs); err != nil {
@@ -147,20 +139,16 @@ func (f *fenced) notChild(id string) error {
 	return fmt.Errorf("%w: %q is not a child of thread %s", model.ErrInvalid, id, f.thread.ID)
 }
 
-// CancelChildren implements store.Fenced.
+// CancelChildren implements store.Fenced. A child without an unfinished turn isn't
+// locked and needs nothing: its first turn, which reports to the parent, has ended.
 func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 	if !f.tree {
-		// Locking a child after its parent could deadlock.
-		return errors.New("CancelChildren needs FencedTree, which locks the children first")
+		return errors.New("CancelChildren needs FencedTree, which locks the children")
 	}
 	if err := f.check(ctx, turn); err != nil {
 		return err
 	}
-	rows, err := f.Query(ctx, `SELECT id::text FROM threads WHERE parent_turn_id = $1`, turn)
-	if err != nil {
-		return err
-	}
-	children, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	children, err := f.ids(ctx, `SELECT id::text FROM threads WHERE parent_turn_id = $1 AND id = ANY ($2::text[]::uuid[])`, turn, f.held)
 	if err != nil {
 		return err
 	}
@@ -195,14 +183,11 @@ func parentOf(ctx context.Context, t *txn, child string) (parent, error) {
 
 // resumeParent is for the end or the delete of a child. The parent's parked
 // turn may join it whatever turn spawned it, and even if the child is orphaned.
-// It locks the parent, so the caller must hold only deeper threads.
+// The caller has the parent locked, so one that was about to park has done so.
 func (t *txn) resumeParent(ctx context.Context, p parent) error {
 	if !p.canPark {
 		// The child reports with a turn of its own, so only a parked turn needs
-		// this. One that is about to park holds the lock, and we see it after.
-		if _, err := lockThread(ctx, t, p.thread); err != nil {
-			return err
-		}
+		// this.
 		var parked bool
 		if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked')`,
 			p.thread).Scan(&parked); err != nil || !parked {
@@ -212,13 +197,10 @@ func (t *txn) resumeParent(ctx context.Context, p parent) error {
 	return t.resume(ctx, p.thread)
 }
 
-// reportChild queues a turn that brings a child's result to its parent. It
-// locks the parent, so the caller must hold only deeper threads.
+// reportChild queues a turn that brings a child's result to its parent, which the
+// caller has locked.
 func reportChild(ctx context.Context, t *txn, parent string, r model.ChildResult) error {
 	key := model.ChildKeyPrefix + r.ThreadID
-	if _, err := lockThread(ctx, t, parent); err != nil {
-		return err
-	}
 	// A key that was used must not stop the child from ending.
 	if _, seen, err := submitted(ctx, t, parent, key); err != nil || seen {
 		return err
@@ -231,9 +213,11 @@ func reportChild(ctx context.Context, t *txn, parent string, r model.ChildResult
 	return err
 }
 
-// NotifyParent implements store.Fenced. It locks the parent after the
-// thread, which is the common order: deepest first.
+// NotifyParent implements store.Fenced.
 func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
+	if !f.tree {
+		return errors.New("NotifyParent needs FencedTree, which locks the parent")
+	}
 	ended, err := f.Turn(ctx, turn)
 	if err != nil || f.thread.ParentID == "" {
 		return err

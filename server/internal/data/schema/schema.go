@@ -18,7 +18,11 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 11
+const Version = 100
+
+// first is the version of the first migration, which makes all tables. The
+// layouts below it are from before the first release. Nothing upgrades them.
+const first = 100
 
 // What a VersionError is, for errors.Is.
 var (
@@ -28,21 +32,32 @@ var (
 	// ErrNewer: the tables are newer than this build. Migrating doesn't help,
 	// because a schema never goes back.
 	ErrNewer = errors.New("botcore's tables are newer than this build")
+	// ErrOldLayout: the tables are from before the first release. Migrating
+	// doesn't help, because there is no upgrade from them.
+	ErrOldLayout = errors.New("botcore's tables are from before its first release")
 )
 
 // VersionError says that a database is not at Version. Found is 0 if
 // botcore's tables are not there.
 type VersionError struct{ Found int }
 
-// Is makes it one of ErrNotMigrated and ErrNewer.
+func (e *VersionError) oldLayout() bool { return 0 < e.Found && e.Found < first }
+
+// Is makes it one of ErrNotMigrated, ErrNewer and ErrOldLayout.
 func (e *VersionError) Is(target error) bool {
-	if e.Found > Version {
+	switch {
+	case e.Found > Version:
 		return target == ErrNewer
+	case e.oldLayout():
+		return target == ErrOldLayout
 	}
 	return target == ErrNotMigrated
 }
 
 func (e *VersionError) Error() string {
+	if e.oldLayout() {
+		return fmt.Sprintf("the database has layout %d of a botcore from before the first release, and there is no upgrade from it", e.Found)
+	}
 	return fmt.Sprintf("the database has botcore schema version %d, but this build expects version %d", e.Found, Version)
 }
 
@@ -67,14 +82,14 @@ type migration struct {
 }
 
 // migrations returns what a database at version found still needs, in
-// order. A database newer than Version is an error.
+// order. A database newer than Version, or with a layout from before the first
+// migration, is an error.
 //
-// The files of a database are numbered up to Version with none missing. The
-// first has the number of the version that first supported the database, and
-// makes all the tables of that version.
+// The files of a database are numbered from first up to Version with none
+// missing.
 func migrations(database string, found int) ([]migration, error) {
-	if found > Version {
-		return nil, &VersionError{Found: found}
+	if wrong := (&VersionError{Found: found}); found > Version || wrong.oldLayout() {
+		return nil, wrong
 	}
 	dir := path.Join("migrations", database)
 	entries, err := fs.ReadDir(files, dir)
@@ -82,7 +97,7 @@ func migrations(database string, found int) ([]migration, error) {
 		return nil, err
 	}
 	var out []migration
-	next := Version - len(entries) + 1
+	next := first
 	for _, e := range entries {
 		number, _, _ := strings.Cut(e.Name(), "_")
 		if v, err := strconv.Atoi(number); err != nil || v != next {
@@ -96,6 +111,9 @@ func migrations(database string, found int) ([]migration, error) {
 			out = append(out, migration{version: next, sql: string(sql)})
 		}
 		next++
+	}
+	if next != Version+1 {
+		return nil, fmt.Errorf("migration %d for %s is missing", next, database)
 	}
 	return out, nil
 }

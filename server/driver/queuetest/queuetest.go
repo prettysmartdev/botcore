@@ -126,7 +126,7 @@ func (t *suite) thread(tenant string) string {
 
 func (t *suite) submit(st store.Store, thread string) string {
 	t.Helper()
-	sent, err := st.Submit(t.ctx, thread, store.Submission{})
+	sent, err := dbtest.Submit(t.ctx, st, thread, store.Submission{})
 	t.ok(err)
 	return sent.Turn.ID
 }

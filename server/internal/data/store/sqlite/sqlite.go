@@ -65,14 +65,13 @@ type Store struct {
 	read  *sql.DB
 	queue driver.Queue
 	busy  time.Duration // how long a transaction waits for one of another process
-	// submitWait is how long a submit or a cancel moves what the thread has in the
-	// inbox.
-	submitWait time.Duration
+	// maxQueued is what SetLimits has set.
+	maxQueued int
 
 	clock clock
 
-	// path is where the file is. known is set once the generation is known to
-	// belong to it.
+	// path is where the file is. known is set once a read has found that the
+	// generation belongs to it.
 	path   string
 	fileMu sync.Mutex
 	known  bool
@@ -127,7 +126,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read, path: path, busy: busy, submitWait: 10 * time.Second}
+	s := &Store{write: write, read: read, path: path, busy: busy}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -147,6 +146,9 @@ func (s *Store) DB() *sql.DB { return s.write }
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+
+// SetLimits implements store.Store.
+func (s *Store) SetLimits(maxQueued int) { s.maxQueued = maxQueued }
 
 // SetLease implements store.Store. A process that never gave out a lease must
 // know it too when the clock is set.
@@ -255,7 +257,7 @@ func (t *txn) wake(thread, tenant string) {
 // An empty id is a new one.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
 	var n int64
-	var tenant string
+	at := home{thread: thread}
 	var parked bool
 	if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
 		return model.Turn{}, err
@@ -264,16 +266,16 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 	if parked {
 		ready = `ready_at = ready_at`
 	}
-	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
+	if err := t.get(ctx, []any{&n, &at.tenant, &at.root, &at.parent}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
+		WHERE id = $1 RETURNING next_turn - 1, tenant, root_id, coalesce(parent_id, '')`, thread); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := t.insertTurn(ctx, thread, tenant, id, n, input, submitKey)
+	turn, err := t.insertTurn(ctx, at, id, n, input, submitKey)
 	if err != nil {
 		return model.Turn{}, err
 	}
 	if !parked {
-		t.wake(thread, tenant)
+		t.wake(thread, at.tenant)
 	}
 	return turn, nil
 }
@@ -496,13 +498,17 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
 	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
+// turnDst is where turnCols go.
+func turnDst(t *model.Turn) []any {
+	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error}
+}
+
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
-	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error},
-		func() { out = append(out, t) }, query, args...)
+	err := c.each(ctx, turnDst(&t), func() { out = append(out, t) }, query, args...)
 	return out, err
 }
 
@@ -528,17 +534,21 @@ const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
+// home is the thread of a turn, and what the turn's row repeats of it.
+type home struct{ thread, tenant, root, parent string }
+
 // insertTurn stores a queued turn. An empty id is a new one. The caller has
 // taken n from the thread's next_turn.
-func (t *txn) insertTurn(ctx context.Context, thread, tenant, id string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
+func (t *txn) insertTurn(ctx context.Context, at home, id string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
 	if id == "" {
 		id = newID()
 	}
-	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, :now) RETURNING `+turnCols, id, thread, tenant, n, optional{key(submitKey)}, input)
+	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now) RETURNING `+turnCols,
+		id, at.thread, at.tenant, at.root, optional{key(at.parent)}, n, optional{key(submitKey)}, input)
 }
 
 // checkRefs refuses values over the limit.

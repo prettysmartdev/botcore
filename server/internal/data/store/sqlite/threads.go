@@ -106,57 +106,69 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	if set != 1 {
 		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
 	}
-	var threads []string
-	list := func(t *txn) (_ []string, err error) {
+	var running []store.RunningTurn
+	err := s.inTx(ctx, func(t *txn) (err error) {
 		switch {
 		case target.Tree != "":
-			threads, err = t.subtree(ctx, target.Tree)
+			ids, err := t.subtree(ctx, target.Tree)
+			if err != nil {
+				return err
+			}
+			if running, err = t.cancelThreads(ctx, ids); err != nil {
+				return err
+			}
+			return t.orphan(ctx, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
 		case target.Thread != "":
-			threads, err = []string{target.Thread}, t.checkThread(ctx, target.Thread)
-		default:
-			threads, err = t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ident(target.Turn))
-			if err == nil && len(threads) == 0 {
-				err = notFound("turn", target.Turn)
-			}
-		}
-		return threads, err
-	}
-	var running []store.RunningTurn
-	cancel := func(t *txn) (err error) {
-		turn := ""
-		if target.Turn != "" {
-			if steer, err := t.cancelSteer(ctx, target.Turn); err != nil || steer {
+			if err := t.checkThread(ctx, target.Thread); err != nil {
 				return err
 			}
-			// The turn that has the input: itself, or if it was a repeat, that one.
-			if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-				(SELECT turn_id FROM inbox WHERE id = $1), $1)`,
-				ident(target.Turn)); err != nil {
-				return err
-			}
-		}
-		if running, err = t.markCancelled(ctx, threads, turn); err != nil || target.Tree == "" {
+			running, err = t.cancelThreads(ctx, []string{target.Thread})
 			return err
 		}
-		return t.orphan(ctx, slices.DeleteFunc(threads, func(id string) bool { return id == target.Tree }))
-	}
-	// What an app has submitted before this is cancelled too, so it has to be in
-	// the queue. If there is too much of it, the rest is cancelled all the same.
-	late := s.drained(ctx, list, cancel)
-	if late != nil && !errors.Is(late, errTooMuch) {
-		return nil, late
-	}
-	if late != nil {
-		if err := s.inTx(ctx, func(t *txn) error {
-			if _, err := list(t); err != nil {
-				return err
-			}
-			return cancel(t)
-		}); err != nil {
-			return nil, err
+		thread, err := t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ident(target.Turn))
+		if err != nil {
+			return err
 		}
+		if len(thread) == 0 {
+			return notFound("turn", target.Turn)
+		}
+		running, err = t.cancelInput(ctx, thread[0], target.Turn)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	return running, late
+	return running, nil
+}
+
+// cancelThreads asks for the cancel of all that the threads have to do. What still
+// waits in the inbox is marked, and cancelled when it is decided, however much that
+// is.
+func (t *txn) cancelThreads(ctx context.Context, ids []string) ([]store.RunningTurn, error) {
+	running, err := t.markCancelled(ctx, ids, "")
+	if err != nil {
+		return nil, err
+	}
+	_, err = t.exec(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE thread_id IN (SELECT value FROM json_each($1)) AND `+waits, list(ids))
+	return running, err
+}
+
+// cancelInput asks for the cancel of the input that was submitted with the id,
+// wherever it is: in the inbox, with a turn that takes steer, or in a turn.
+func (t *txn) cancelInput(ctx context.Context, thread, id string) ([]store.RunningTurn, error) {
+	if steer, err := t.cancelSteer(ctx, id); err != nil || steer {
+		return nil, err
+	}
+	if n, err := t.exec(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE id = $1 AND `+waits, id); err != nil || n > 0 {
+		return nil, err
+	}
+	// The turn that has the input: itself, or if it was a repeat, that one.
+	var turn string
+	if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
+		(SELECT turn_id FROM inbox WHERE id = $1), $1)`, id); err != nil {
+		return nil, err
+	}
+	return t.markCancelled(ctx, []string{thread}, turn)
 }
 
 // threadOfTurn is the thread of the turn $1. The turn can be one that is still

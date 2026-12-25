@@ -196,7 +196,7 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 	t.Run("another one cancelled", func(t *testing.T) {
 		r := newRig(t, short)
 		a, thread := lose(r)
-		sent, err := r.st.Submit(r.ctx, thread, store.Submission{})
+		sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{})
 		r.ok(err)
 		r.expired(thread, 0)
 		r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: sent.Turn.ID}))
@@ -256,7 +256,7 @@ func lostTurn(t *testing.T, db *dbtest.DB, owner string, lease time.Duration) (t
 	}
 	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "agent"})
 	ok(err)
-	sent, err := db.Store.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+	sent, _, err := db.Store.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	ok(err)
 	claimed, err := db.Store.Claim(ctx, th.ID, owner, lease)
 	ok(err)

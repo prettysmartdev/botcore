@@ -165,7 +165,7 @@ func onWire(t *testing.T, log *slog.Logger, fn func(w *wire, a, b *notify, ha, h
 	})
 }
 
-var each = []Kind{Stored, Work, Deleted, Cancelled, Freed}
+var each = []Kind{Stored, Work, Deleted, Cancelled, Freed, Decided}
 
 func TestNotifyBetweenInstances(t *testing.T) {
 	onWire(t, slog.New(slog.DiscardHandler), func(w *wire, a, b *notify, ha, hb *heard) {
@@ -215,7 +215,7 @@ func TestNotifyBetweenInstances(t *testing.T) {
 			t.Errorf("%d payloads for messages that came at once", n)
 		}
 		for _, p := range w.sent {
-			if !regexp.MustCompile(`^[A-Z2-7]{12}:[swdcf]{1,5}$`).MatchString(p) {
+			if !regexp.MustCompile(`^[A-Z2-7]{12}:[swdcfi]{1,6}$`).MatchString(p) {
 				t.Errorf("the payload %q", p)
 			}
 		}

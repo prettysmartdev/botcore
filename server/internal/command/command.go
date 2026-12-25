@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -39,10 +40,11 @@ type Options struct {
 
 // Commands runs operations.
 type Commands struct {
-	st  store.Store
-	eng *engine.Engine
-	o   Options
-	log *slog.Logger
+	st      store.Store
+	eng     *engine.Engine
+	o       Options
+	log     *slog.Logger
+	tenants *tenants.Gauge
 }
 
 // New checks the options.
@@ -62,7 +64,7 @@ func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Commands{st: st, eng: eng, o: o, log: o.Logger}, nil
+	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant)}, nil
 }
 
 // reach refuses a thread, or the thread of a turn, that is outside of what the

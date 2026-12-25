@@ -71,7 +71,8 @@ var (
 	ErrOutcomeUnknown = &Error{Code: CodeOutcomeUnknown, Message: "the step's outcome is unknown"}
 	// ErrInvalid: the request itself is wrong and a retry won't help.
 	ErrInvalid = &Error{Code: CodeInvalid, Message: "invalid request"}
-	// ErrLimitExceeded: a tree limit is reached.
+	// ErrLimitExceeded: a tree limit is reached. A spawn that got this gets it
+	// again under the same key, and can pass under a new one.
 	ErrLimitExceeded = &Error{Code: CodeLimitExceeded, Message: "limit exceeded"}
 	// ErrHasChildren: a thread with children can only be deleted as a tree.
 	ErrHasChildren = &Error{Code: CodeHasChildren, Message: "the thread has children"}

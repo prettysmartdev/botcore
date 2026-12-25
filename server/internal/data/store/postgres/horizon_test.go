@@ -47,8 +47,8 @@ func (m *movedLog) all(want int) store.Page {
 	if err != nil {
 		m.Fatal(err)
 	}
-	if len(p.Events) != want || p.Waiting {
-		m.Fatalf("%d events, waiting %v; want %d and none that wait", len(p.Events), p.Waiting, want)
+	if len(p.Events) != want || p.Waiting() {
+		m.Fatalf("%d events, waiting %v; want %d and none that wait", len(p.Events), p.Waiting(), want)
 	}
 	return p
 }
@@ -84,7 +84,7 @@ func TestForeignTransactionsHoldNothingUp(t *testing.T) {
 	submitted, finish, done := make(chan error), make(chan struct{}), make(chan error, 1)
 	go func() {
 		done <- m.db.InTx(ctx, func(tx driver.Tx) error {
-			_, err := m.db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxTenant: 10})
+			_, err := m.db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxQueued: 10})
 			submitted <- err
 			<-finish
 			return err
@@ -142,8 +142,8 @@ func TestWriterWhoseIDDoesNotShowYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.End.N != id || len(p.Events) != 2 || !p.Waiting {
-		t.Errorf("%d events up to %d, waiting %v; want 2 up to %d, and one that waits", len(p.Events), p.End.N, p.Waiting, id)
+	if p.End.N != id || len(p.Events) != 2 || !p.Waiting() {
+		t.Errorf("%d events up to %d, waiting %v; want 2 up to %d, and one that waits", len(p.Events), p.End.N, p.Waiting(), id)
 	}
 	if err := writer.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+		if _, _, err := m.db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
 			t.Fatal(err)
 		}
 		l, err := m.db.Store.Claim(ctx, th.ID, "w", time.Hour)
@@ -290,7 +290,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 					if at.Before(p.To) {
 						at = p.To
 					}
-					if finished = last && !p.More && !p.Waiting; finished {
+					if finished = last && !p.More && !p.Waiting(); finished {
 						break
 					}
 				}
@@ -314,7 +314,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 func TestOneRaiseForARestore(t *testing.T) {
 	m := newMovedLog(t)
 	old := m.all(2)
-	m.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	m.db.Exec(t, `UPDATE feed SET database = 0`)
 	var wg sync.WaitGroup
 	var raises atomic.Int64
 	generations := make([]int64, 6)
@@ -322,12 +322,12 @@ func TestOneRaiseForARestore(t *testing.T) {
 		wg.Go(func() {
 			st := postgres.New(m.db.Pool())
 			defer st.Close()
-			p, err := st.Tail(t.Context(), model.Position{}, 10)
+			p, raised, err := noted(t.Context(), st, func() (store.Page, error) { return st.Tail(t.Context(), model.Position{}, 10) })
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			if p.Raised != "" {
+			if raised != "" {
 				raises.Add(1)
 			}
 			if len(p.Events) != 2 {
@@ -347,25 +347,6 @@ func TestOneRaiseForARestore(t *testing.T) {
 	}
 	m.add(0, "c")
 	m.all(3)
-}
-
-// awaitLock returns once one of the test's transactions waits for the row that
-// the transaction with the id has.
-func (m *movedLog) awaitLock(id int64) {
-	m.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		var waits bool
-		if err := m.db.Pool().QueryRow(m.Context(), `SELECT EXISTS (SELECT FROM pg_locks
-			WHERE locktype = 'transactionid' AND NOT granted AND transactionid::text::bigint = $1::bigint & 4294967295)`, id).Scan(&waits); err != nil {
-			m.Fatal(err)
-		}
-		if waits {
-			return
-		}
-		if time.Now().After(deadline) {
-			m.Fatal("nobody waits for the thread")
-		}
-	}
 }
 
 // children gives the first thread some, and returns them in their order.
@@ -392,30 +373,36 @@ func (m *movedLog) children(n int) (ids []string) {
 	return ids
 }
 
-// A write to a tree gets its turn although others always wait for a child of it
-// and have it for longer than a first try waits. Otherwise the result of a turn
-// could be lost.
+// A write to a tree gets its turn although other instances always write to a child
+// of it, without a break and for longer than a first try waits. Otherwise the
+// result of a turn could be lost.
 func TestTreeWriteGetsItsTurn(t *testing.T) {
 	m := newMovedLog(t)
-	child := m.children(1)[0]
-	cfg := m.db.Pool().Config()
-	const writers = 3
-	cfg.MaxConns = writers
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
+	ctx := t.Context()
+	const (
+		writers = 3
+		hold    = 1500 * time.Millisecond
+		// The write tries for a tenth of this and waits for the thread after that.
+		// It has a third in all. Before it are the one that has the thread and those
+		// that wait already: 3s and 3 times 1.5s are less than the 10s.
+		lease = 30 * time.Second
+	)
+	child, err := m.db.Store.Claim(ctx, m.children(1)[0], "w", time.Hour)
+	if err != nil || child == nil {
+		t.Fatal(child, err)
 	}
-	defer pool.Close()
 	var stop atomic.Bool
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer stop.Store(true)
 	var busy atomic.Int64
 	for range writers {
+		s, _, _ := m.small(2)
+		s.SetLease(lease)
 		wg.Go(func() {
 			for !stop.Load() {
-				if _, err := pool.Exec(context.Background(), fmt.Sprintf(`BEGIN; SELECT FROM threads WHERE id = '%s' FOR UPDATE;
-					SELECT pg_sleep(1.5); COMMIT`, child)); err != nil {
+				err := s.Fenced(context.Background(), *child, func(store.Fenced) error { time.Sleep(hold); return nil })
+				if err != nil && !errors.Is(err, store.ErrThreadsLocked) {
 					t.Error(err)
 					return
 				}
@@ -423,57 +410,65 @@ func TestTreeWriteGetsItsTurn(t *testing.T) {
 			}
 		})
 	}
-	for busy.Load() == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	m.db.Store.SetLease(30 * time.Second)
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second) // less than the lease
-	defer cancel()
+	until(t, "a writer has had the child", func() bool { return busy.Load() > 0 })
+	s, _, _ := m.small(4)
+	s.SetLease(lease)
 	began := time.Now()
 	calls := 0
-	if err := m.db.Store.FencedTree(ctx, m.threads[0], func(store.Fenced) error { calls++; return nil }); err != nil || calls != 1 {
+	if err := s.FencedTree(ctx, m.threads[0], func(store.Fenced) error { calls++; return nil }); err != nil || calls != 1 {
 		t.Errorf("the write: %v after %d calls and %s; want it done by one", err, calls, time.Since(began))
 	}
 }
 
-// One try to lock a tree takes about as long as it may, and not as long for each
-// thread. Meanwhile it holds the feeds up.
-func TestTryForATreeIsShort(t *testing.T) {
+// A try to lock a tree waits for nothing, however many of its threads are locked.
+// So it holds the feeds up for a moment only.
+func TestMissedTryHoldsNoFeed(t *testing.T) {
 	m := newMovedLog(t)
 	ctx := t.Context()
-	st := postgres.New(m.db.Pool())
-	t.Cleanup(st.Close)
-	st.SetLease(time.Hour)
-	st.SetBrief(2 * time.Second)
-	// They get free one after the other, each within what one lock may take.
 	cfg := m.db.Pool().Config()
-	const children = 8
-	cfg.MaxConns = children
+	name := "botcore " + rand.Text()
+	cfg.ConnConfig.RuntimeParams["application_name"] = name
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
-	for i, id := range m.children(children) {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
+	t.Cleanup(pool.Close)
+	st := postgres.New(pool)
+	t.Cleanup(st.Close)
+	st.SetLease(time.Hour)
+	st.SetTimeouts(0, time.Minute)
+	var holders []pgx.Tx
+	for _, id := range m.children(8)[1:] { // it gets the first one, and an id with it
+		tx, _ := open(t, m.db.Pool(), fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, id))
+		if holders = append(holders, tx); len(holders) == 6 {
+			break // the pool has 8
 		}
-		if _, err := tx.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, id); err != nil {
-			t.Fatal(err)
-		}
-		timer := time.AfterFunc(time.Duration(i+1)*time.Second, func() { _ = tx.Rollback(context.Background()) })
-		defer timer.Stop()
 	}
-	var held time.Duration
-	if err := st.FencedTree(ctx, m.threads[0], func(store.Fenced) error {
-		return m.db.Pool().QueryRow(ctx, `SELECT clock_timestamp() - max(a.xact_start) FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-			WHERE l.locktype = 'advisory' AND l.granted AND l.objid = 'events'::regclass AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held)
-	}); err != nil {
+	done := make(chan error, 1)
+	go func() { done <- st.FencedTree(ctx, m.threads[0], func(store.Fenced) error { return nil }) }()
+	began := time.Now()
+	for st.Missed() < 30 || time.Since(began) < 3*time.Second {
+		var held time.Duration
+		var waits int
+		if err := m.db.Pool().QueryRow(ctx, `SELECT coalesce(max(clock_timestamp() - xact_start), '0'), count(*) FILTER (WHERE wait_event_type = 'Lock')
+			FROM pg_stat_activity WHERE application_name = $1 AND state <> 'idle'`, name).Scan(&held, &waits); err != nil {
+			t.Fatal(err)
+		}
+		if held > time.Second || waits > 0 {
+			t.Fatalf("a try has lasted for %s, and %d wait for a lock; want none that waits", held, waits)
+		}
+		if time.Since(began) > time.Minute {
+			t.Fatalf("%d tries in a minute", st.Missed())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, tx := range holders {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-done; err != nil {
 		t.Fatal(err)
-	}
-	if held > 4*time.Second {
-		t.Errorf("a try held the feeds up for %s; want about 2s", held)
 	}
 }
 
@@ -481,12 +476,14 @@ func TestTryForATreeIsShort(t *testing.T) {
 // that is its own thread or a child after another one that it already had.
 func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
 	m := newMovedLog(t)
-	ctx, st, parent := t.Context(), m.db.Store, m.threads[0]
+	ctx, st, parent := t.Context(), m.db.Store.(*postgres.Store), m.threads[0]
 	st.SetLease(time.Hour) // the test is done long before the write has to insist
+	st.SetTimeouts(0, time.Minute)
 	children := m.children(2)
 	stored := 2
 	for _, held := range []string{parent.Thread, children[1]} {
-		holder, id := open(t, m.db.Pool(), fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, held))
+		missed := st.Missed()
+		holder, _ := open(t, m.db.Pool(), fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, held))
 		done := make(chan error, 1)
 		calls := 0
 		go func() {
@@ -496,7 +493,7 @@ func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
 				return err
 			})
 		}()
-		m.awaitLock(id)
+		until(t, "the write has tried", func() bool { return st.Missed() > missed })
 		m.add(1, "other")
 		stored++
 		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -550,11 +547,11 @@ func TestHungWriterIsEnded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Events) == 3 && !p.Waiting {
+		if len(p.Events) == 3 && !p.Waiting() {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting)
+			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting())
 		}
 	}
 	wake()

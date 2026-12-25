@@ -12,7 +12,7 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 
 | Variable | Meaning |
 |---|---|
-| `BOTCORE_TEST_DATABASE_URL` | The database. In a Postgres, each deployment gets a schema of its own, and with `sqlite:DIR` a file under that directory. Without it, `make conformance` starts a Postgres in a container, and plain `go test` uses SQLite in a temporary directory. |
+| `BOTCORE_TEST_DATABASE_URL` | The database. In a Postgres, each deployment gets a schema of its own, and with `sqlite:DIR` a file under that directory. Without it, `make conformance` starts a Postgres in a container, and plain `go test` uses SQLite in a temporary directory. Scenarios that lock a row need Postgres, and are skipped on SQLite. |
 | `CONFORMANCE_SDKS` | Names from `sdks.json`, with commas. The default is all of them. |
 | `CONFORMANCE_ROUNDS` | Turns in the test with random kills. The default is 20, and the nightly run has 500. |
 

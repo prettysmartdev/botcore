@@ -207,7 +207,7 @@ func pause(ctx context.Context, d time.Duration) {
 const (
 	senderLen = 12
 	// letters has the kinds in the order of their bits.
-	letters = "swdcf"
+	letters = "swdcfi"
 	// mostLetters leaves room for the kinds of later versions.
 	mostLetters = 26
 )

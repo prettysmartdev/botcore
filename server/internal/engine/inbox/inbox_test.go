@@ -17,6 +17,7 @@ import (
 
 // fake has rows by thread. Moving those of a bad one fails.
 type fake struct {
+	Store
 	mu    sync.Mutex
 	rows  map[string]int
 	bad   map[string]error
@@ -48,7 +49,7 @@ func (f *fake) MoveInbox(_ context.Context, thread string, limit int) ([]store.S
 	return make([]store.Submitted, n), nil
 }
 
-func (f *fake) PurgeInbox(context.Context, time.Duration) error { return nil }
+func (f *fake) PurgeInbox(context.Context, time.Duration, time.Duration) error { return nil }
 
 // A thread that can't be moved doesn't keep the others back. It is left out for
 // longer each time, and moved once that works.
@@ -96,7 +97,7 @@ func TestLook(t *testing.T) {
 // However many threads are locked, a look has room for others and tries only a
 // few of them again. One that stays locked is logged now and then.
 func TestLookWithManyLocked(t *testing.T) {
-	const locked = 3 * threads
+	const locked = 3 * threadsAtOnce
 	f := &fake{rows: map[string]int{}, bad: map[string]error{}}
 	for i := range locked {
 		name := fmt.Sprint("locked", i)

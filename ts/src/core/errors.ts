@@ -13,7 +13,8 @@
  * - `outcome_unknown`: a `once` step began and never reported back, so nobody
  *   knows whether its work was done.
  * - `invalid`: the request itself is wrong and a retry won't help.
- * - `limit_exceeded`: a tree limit is reached.
+ * - `limit_exceeded`: a tree limit is reached. A spawn that got this gets it again under
+ *   the same key, and can pass under a new one.
  * - `has_children`: a thread with children can only be deleted as a tree.
  * - `internal`: botcore failed. The detail is in its log.
  * - `unavailable`: botcore was reached, but can't do its work right now, for example because it

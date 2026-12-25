@@ -72,7 +72,7 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{}); !errors.Is(err, model.ErrUnavailable) {
+	if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); !errors.Is(err, model.ErrUnavailable) {
 		t.Errorf("a write: %v; want ErrUnavailable", err)
 	}
 	if _, err := s.Peek(ctx, th.ID); err != nil {
@@ -80,13 +80,13 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
 	defer cancel()
-	if _, err := s.Submit(short, th.ID, store.Submission{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
+	if _, _, err := s.Submit(short, th.ID, store.Submission{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
 		t.Errorf("a caller that gives up while it waits: %v; want context.DeadlineExceeded alone", err)
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+	if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 		t.Errorf("a write after the lock is gone: %v", err)
 	}
 }
@@ -186,16 +186,27 @@ func TestRestAlone(t *testing.T) {
 func TestQueryPlans(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
-	for _, tc := range []struct{ query, index string }{
-		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine"},
+	for _, tc := range []struct {
+		query, index string
+		args         []any
+	}{
+		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine", nil},
 		{`SELECT tenant FROM threads WHERE runtime = 'r' AND ` + unowned + ` AND tenant > 'x' ORDER BY tenant LIMIT 1`,
-			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)"},
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)", nil},
 		{`SELECT id FROM threads WHERE runtime = 'r' AND tenant = 'x' AND ` + unowned + ` AND ready_at <= :now ORDER BY ready_at LIMIT 4`,
-			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)"},
-		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant"},
-		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open"},
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)", nil},
+		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant", nil},
+		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open", nil},
+		{admitQuery, "turns_open", []any{"x", 10, "k"}},
+		{admitQuery, "inbox_waiting", []any{"x", 10, "k"}},
+		{admitQuery, "signals_steer_key", []any{"x", 10, "k"}},
+		{tenantQuery, "turns_tenant", []any{"x", 10}},
+		{tenantQuery, "inbox_tenant", []any{"x", 10}},
+		{rowsQuery, "inbox_waiting", []any{"x", 10, 16}},
+		{rowsQuery, "signals_steer_key", []any{"x", 10, 16}},
+		{foundQuery, "signals_submit_id", []any{`["x"]`}},
 	} {
-		args, err := bind(&s.clock, tc.query, nil)
+		args, err := bind(&s.clock, tc.query, tc.args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,55 +226,12 @@ func TestQueryPlans(t *testing.T) {
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
 		}
+		if tc.args != nil && regexp.MustCompile(`SCAN (turns|inbox|signals|threads|[a-v])\b`).MatchString(plan.String()) {
+			t.Errorf("%s\nreads a whole table:\n%s", tc.query, plan.String())
+		}
 		if !strings.Contains(plan.String(), tc.index) ||
 			tc.index != "turns_open" && strings.Contains(plan.String(), "TEMP B-TREE") {
 			t.Errorf("%s\ndoesn't use %s:\n%s", tc.query, tc.index, plan.String())
-		}
-	}
-}
-
-// An upgrade keeps the jobs in the outbox, and gives each an id.
-func TestMigrateFromVersion2(t *testing.T) {
-	ctx := t.Context()
-	s, err := open(ctx, filepath.Join(t.TempDir(), "botcore.db"), true, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	first, err := os.ReadFile("../../schema/migrations/sqlite/0002_init.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const thread, turn = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	if _, err := s.write.ExecContext(ctx, string(first)+`;
-		CREATE TABLE botcore_schema (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
-		INSERT INTO botcore_schema VALUES (2, 0);
-		INSERT INTO threads (id, tenant, scope, runtime, root_id, labels, created_at) VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', '{}', 0);
-		INSERT INTO turns (id, thread_id, n, input, created_at) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 0);
-		INSERT INTO deletions (thread_id, runtime, scope, refs, created_at) VALUES ('gone', 'r', 'acme/eng/', '{}', 0);
-		INSERT INTO outbox (id, thread_id, turn_id, queue, kind, data, created_at)
-			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
-		t.Errorf("a turn from before doesn't count for its tenant: %v", err)
-	}
-	if d, err := s.TakeDeletions(ctx, []store.RuntimeVersion{{Name: "r", Tenant: "acme"}}, time.Minute, 10); err != nil || len(d) != 1 {
-		t.Errorf("a deletion from before isn't its tenant's: %+v, %v", d, err)
-	}
-	if err := s.Delete(ctx, thread, false); err != nil {
-		t.Fatal(err)
-	}
-	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
-	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
-		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
-	}
-	for _, j := range jobs {
-		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(j.ID) {
-			t.Errorf("the id %q is not a UUID", j.ID)
 		}
 	}
 }
@@ -280,7 +248,7 @@ func TestReadyGoesRound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+			if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 				t.Fatal(err)
 			}
 		}

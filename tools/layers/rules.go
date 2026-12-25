@@ -59,6 +59,12 @@ var rules = []rule{
 	{layer: "contract", pkgs: []string{driver}},
 	// The store suite sets up the databases it runs on.
 	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest}},
+	{
+		// It counts through a function that it is given, and asks no database.
+		layer: "L0 tenants",
+		pkgs:  []string{"server/internal/data/tenants"},
+		may:   []string{model, "server/internal/data/store"},
+	},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
 	// The queue suite runs a queue on a real store.
 	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest}},

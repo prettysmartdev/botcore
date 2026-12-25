@@ -40,7 +40,7 @@ func TestLostRunnersAreLogged(t *testing.T) {
 	submit := func() string {
 		th, err := r.st.CreateThread(r.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtimeName})
 		r.ok(err)
-		_, err = r.st.Submit(r.ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+		_, _, err = r.st.Submit(r.ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 		r.ok(err)
 		return th.ID
 	}

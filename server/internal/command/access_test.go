@@ -391,13 +391,13 @@ func TestTokenOperationsNeedAnAdmin(t *testing.T) {
 	}
 }
 
-// inbox takes what a runner is sent.
-type inbox chan dispatch.Work
+// mail takes what a runner is sent.
+type mail chan dispatch.Work
 
-func (b inbox) Send(_ context.Context, w dispatch.Work) error { b <- w; return nil }
+func (b mail) Send(_ context.Context, w dispatch.Work) error { b <- w; return nil }
 
-func (r *accessRig) work(id Identity, name string, slots int, runtimes ...string) (inbox, chan *Error) {
-	in, done := make(inbox, 100), make(chan *Error, 1)
+func (r *accessRig) work(id Identity, name string, slots int, runtimes ...string) (mail, chan *Error) {
+	in, done := make(mail, 100), make(chan *Error, 1)
 	h := RunnerHello{RunnerID: name, MaxTurns: slots, Runtimes: map[string]RuntimeInfo{}}
 	for _, rt := range runtimes {
 		h.Runtimes[rt] = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
@@ -413,7 +413,7 @@ func (r *accessRig) run() {
 	r.Cleanup(func() { cancel(); <-done })
 }
 
-func (r *accessRig) got(in inbox) dispatch.Work {
+func (r *accessRig) got(in mail) dispatch.Work {
 	r.Helper()
 	select {
 	case w := <-in:
@@ -439,7 +439,7 @@ func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
 
 var testRuntime = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 
-func (r *accessRig) nothing(what string, in inbox) {
+func (r *accessRig) nothing(what string, in mail) {
 	r.Helper()
 	select {
 	case w := <-in:

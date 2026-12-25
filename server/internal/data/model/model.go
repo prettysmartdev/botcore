@@ -271,8 +271,8 @@ type ChildResult struct {
 // Limits on a tree of threads.
 type TreeLimits struct {
 	Depth    int // levels, the root included
-	Children int // per parent
-	Threads  int // per tree
+	Children int // unfinished ones per parent
+	Threads  int // unfinished ones per tree
 }
 
 // DefaultTreeLimits are the limits in design.md.

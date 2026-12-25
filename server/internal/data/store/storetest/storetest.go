@@ -54,7 +54,11 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"CancelTree", testCancelTree},
 		{"CancelledTurns", testCancelledTurns},
 		{"SpawnAndJoin", testSpawn},
+		{"TurnsKnowTheirTree", testTurnsKnowTheirTree},
+		{"TreeSizeCountsLive", testTreeSizeCountsLive},
+		{"OfferedAndLostCount", testOfferedAndLostCount},
 		{"CancelChildren", testCancelChildren},
+		{"NotifyNeedsTree", testNotifyNeedsTree},
 		{"Refs", testRefs},
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
@@ -71,6 +75,17 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"CommitIsFinal", testCommitIsFinal},
 		{"InboxOfADeletedThread", testDeletedInbox},
 		{"PurgeInbox", testPurgeInbox},
+		{"Decisions", testDecisions},
+		{"RefusalNeedsNoLock", testRefusalNeedsNoLock},
+		{"SubmitPending", testSubmitPending},
+		{"Withdraw", testWithdraw},
+		{"OneOrder", testOneOrder},
+		{"MoverRefuses", testMoverRefuses},
+		{"SubmitInDoesNotTrustAPIRows", testSubmitInDoesNotTrustAPIRows},
+		{"CancelInInbox", testCancelInInbox},
+		{"CancelledRepeat", testCancelledRepeat},
+		{"SteerRow", testSteerRow},
+		{"InboxLongKey", testLongKeyInInbox},
 		{"InboxRepeat", testRepeatInInbox},
 		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},
@@ -103,8 +118,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SubmitWithin", testSubmitWithin},
 		{"PathRange", testPathRange},
 		{"TenantLimit", testTenantLimit},
-		{"TenantLimitUnderLoad", testTenantLimitRace},
-		{"TenantLimitIsExact", testTenantLimitExact},
+		{"TenantOverrun", testTenantOverrun},
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
 		{"Resume", testResume},
@@ -120,6 +134,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"FeedOrderInThread", testFeedOrderInThread},
 		{"FeedGeneration", testFeedGeneration},
 		{"FeedGenerationsDiffer", testFeedGenerationsDiffer},
+		{"FeedHistory", testFeedHistory},
 		{"FeedDelete", testFeedDelete},
 		{"Threads", testThreads},
 		{"TextSteps", testTextSteps},
@@ -147,9 +162,13 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		t.Parallel()
 		testMigrate(t, open(t))
 	})
-	t.Run("Upgrade", func(t *testing.T) {
+	t.Run("FirstVersion", func(t *testing.T) {
 		t.Parallel()
-		testUpgrade(t, open(t))
+		testFirstVersion(t, open(t))
+	})
+	t.Run("OldLayout", func(t *testing.T) {
+		t.Parallel()
+		testOldLayout(t, open(t))
 	})
 }
 
@@ -211,7 +230,7 @@ func (t *suite) thread(tenant string) string {
 
 func (t *suite) send(thread string, in store.Submission) store.Submitted {
 	t.Helper()
-	out, err := t.s.Submit(t.ctx, thread, in)
+	out, err := dbtest.Submit(t.ctx, t.s, thread, in)
 	t.ok(err)
 	return out
 }
@@ -243,6 +262,12 @@ func (t *suite) notClaimable(thread string) {
 func (t *suite) fenced(l model.Lease, fn func(store.Fenced)) {
 	t.Helper()
 	t.ok(t.s.Fenced(t.ctx, l, func(f store.Fenced) error { fn(f); return nil }))
+}
+
+// fencedTree is fenced for what also concerns the parent or the children.
+func (t *suite) fencedTree(l model.Lease, fn func(store.Fenced)) {
+	t.Helper()
+	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { fn(f); return nil }))
 }
 
 // running makes a thread with one turn that owner is running.
@@ -363,7 +388,7 @@ func testSubmit(t *suite) {
 	input := []model.Message{{Role: "user", Text: "hi"}}
 	sent := t.send(thread, store.Submission{Input: input, Key: "a"})
 	a := sent.Turn
-	t.equal(sent, store.Submitted{Turn: a, Created: true})
+	t.equal(sent, store.Submitted{ID: a.ID, Origin: store.OriginAPI, Turn: a, Created: true})
 	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, N: a.N, Key: "a", Input: input, Status: model.TurnQueued})
 
 	b := t.send(thread, store.Submission{}).Turn
@@ -378,7 +403,7 @@ func testSubmit(t *suite) {
 	var mu sync.Mutex
 	ids := map[string]int{}
 	t.parallel(8, func(int) error {
-		sent, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "race"})
+		sent, err := dbtest.Submit(t.ctx, t.s, thread, store.Submission{Key: "race"})
 		mu.Lock()
 		defer mu.Unlock()
 		if sent.Created {
@@ -411,10 +436,10 @@ func testSubmit(t *suite) {
 func testSubmitBusy(t *suite) {
 	thread := t.thread("acme")
 	for range 2 {
-		_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
+		_, _, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 		t.ok(err)
 	}
-	_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
+	_, _, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 	t.is(err, model.ErrBusy)
 
 	// A turn that ended makes room.
@@ -424,7 +449,7 @@ func testSubmitBusy(t *suite) {
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))
 	})
-	_, err = t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
+	_, _, err = t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 2})
 	t.ok(err)
 }
 
@@ -432,7 +457,7 @@ func testUnknownIDs(t *suite) {
 	l, turn := t.running("acme", "w1")
 	_, foreign := t.running("acme", "w1")
 	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "nonsense", "", "x' OR 1=1 --", "zero\x00byte", "not utf-8 \xff"} {
-		_, err := t.s.Submit(t.ctx, id, store.Submission{})
+		_, _, err := t.s.Submit(t.ctx, id, store.Submission{})
 		t.is(err, model.ErrNotFound)
 		_, err = t.s.Answer(t.ctx, id, turn, "k", json.RawMessage(`1`))
 		t.is(err, model.ErrNotFound)
@@ -506,7 +531,7 @@ func testBadValues(t *suite) {
 		}
 	}
 	for _, key := range []string{"zero\x00byte", "not utf-8 \xff", incompressible()} {
-		_, err := t.s.Submit(t.ctx, l.Thread, store.Submission{Key: key})
+		_, _, err := t.s.Submit(t.ctx, l.Thread, store.Submission{Key: key})
 		refused(err)
 	}
 	_, err := t.s.Claim(t.ctx, l.Thread, "zero\x00byte", long)
@@ -652,7 +677,7 @@ func testGivingUp(t *suite) {
 		_, err = f.Append(gone, turn, "", model.NewEvent{Type: "y"})
 		return err
 	}))
-	_, err := t.s.Submit(gone, l.Thread, store.Submission{})
+	_, _, err := t.s.Submit(gone, l.Thread, store.Submission{})
 	givesUp("Submit", err)
 	_, err = t.s.Peek(gone, l.Thread)
 	givesUp("Peek", err)
@@ -1351,7 +1376,7 @@ func testSpawn(t *suite) {
 	// The child has its input and refs. Later turns don't change its result.
 	al := t.claim(a.ID, "w2", long)
 	later := t.submit(a.ID)
-	t.fenced(al, func(f store.Fenced) {
+	t.fencedTree(al, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.equal(head.Input, input)
@@ -1365,12 +1390,47 @@ func testSpawn(t *suite) {
 	})
 
 	l = t.claim(th.ID, "w3", long) // the child's end made it ready
-	t.fenced(l, func(f store.Fenced) {
+	t.fencedTree(l, func(f store.Fenced) {
 		got, err := f.Children(t.ctx, []string{a.ID})
 		t.ok(err)
 		t.equal(got, []model.ChildResult{{ThreadID: a.ID, Status: model.TurnFailed, Result: json.RawMessage(`1`), Error: "no luck"}})
 		t.ok(f.NotifyParent(t.ctx, turn)) // a root has nobody to tell
 	})
+}
+
+// Each turn has the tree of its thread, however it was queued, so that the
+// unfinished work of a tree can be counted without its threads.
+func testTurnsKnowTheirTree(t *suite) {
+	l, turn := t.running("acme", "w1")
+	var child, grandchild string
+	t.fenced(l, func(f store.Fenced) {
+		c, err := f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "c", Runtime: "r1"})
+		t.ok(err)
+		child = c.ID
+	})
+	below := t.claim(child, "w2", long)
+	t.fenced(below, func(f store.Fenced) {
+		head, err := f.HeadTurn(t.ctx)
+		t.ok(err)
+		_, err = f.StartTurn(t.ctx, head.ID, "v1", full)
+		t.ok(err)
+		c, err := f.Spawn(t.ctx, store.NewChild{Turn: head.ID, Key: "c", Runtime: "r1"})
+		t.ok(err)
+		grandchild = c.ID
+	})
+	for _, thread := range []string{l.Thread, child, grandchild} {
+		t.submit(thread)
+		t.submitIn(thread, store.Submission{}, nil)
+		t.move(thread)
+		t.equal(t.turns(thread), 3)
+	}
+	var wrong int
+	t.db.Row(t, []any{&wrong}, `SELECT count(*) FROM turns u JOIN threads t ON t.id = u.thread_id
+		WHERE u.root_id <> t.root_id OR u.parent_id IS DISTINCT FROM t.parent_id`)
+	t.equal(wrong, 0)
+	var live int
+	t.db.Row(t, []any{&live}, `SELECT count(*) FROM turns WHERE root_id = $1 AND parent_id IS NOT NULL`, l.Thread)
+	t.equal(live, 6)
 }
 
 func testCancelChildren(t *suite) {
@@ -1566,7 +1626,7 @@ func testWake(t *suite) {
 	woken("CreateThread")
 	turn := t.submit(thread) // stored, although the wake fails
 	woken("Submit", thread)
-	_, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 1})
+	_, _, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 1})
 	t.is(err, model.ErrBusy)
 	woken("a refused Submit")
 	l := t.claim(thread, "w1", long)
@@ -1578,7 +1638,7 @@ func testWake(t *suite) {
 	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
 	woken("CancelChildren", child.ID)
 	cl := t.claim(child.ID, "w2", long)
-	t.fenced(cl, func(f store.Fenced) {
+	t.fencedTree(cl, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))

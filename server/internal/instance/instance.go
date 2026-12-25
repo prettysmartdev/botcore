@@ -204,7 +204,10 @@ func (i *Instance) Run(ctx context.Context) error {
 		i.log.Info("botcore is stopping", "calls_have", i.grace)
 	}
 
-	stopWork() // no new claims
+	// No new claims. Submits that wait for their threads end with the engine: their
+	// calls withdraw them and answer, so they take nothing of the time that calls
+	// have, and the database is there for that.
+	stopWork()
 	i.calls.refuse()
 	i.endStreams()
 	unfinished := i.finishCalls(asked)
@@ -216,8 +219,9 @@ func (i *Instance) Run(ctx context.Context) error {
 	return errors.Join(listener.err, engine.err, unfinished)
 }
 
-// flush lets the other instances know of what the last calls committed. They find
-// it without that too, only later, so it doesn't hold the end up for long.
+// flush lets the other instances know of what the last calls committed, submits
+// that were decided here and wait there included. They find it without that too,
+// only later, so it doesn't hold the end up for long.
 func (i *Instance) flush() {
 	ctx, cancel := context.WithTimeout(context.Background(), min(time.Second, i.grace))
 	defer cancel()

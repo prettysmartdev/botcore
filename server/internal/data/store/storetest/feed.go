@@ -228,11 +228,8 @@ func testFeedLateCommit(t *suite) {
 	for name, read := range map[string]func(model.Position) (store.Page, error){"Tail": t.tail(100), "Feed": t.feed(all, 100)} {
 		p, err := read(model.Position{})
 		t.ok(err)
-		if len(p.Events) != 0 || p.More || !p.Waiting {
+		if len(p.Events) != 0 || p.More || !p.Waiting() {
 			t.Errorf("%s while the first transaction is open: %+v; want nothing yet, and waiting", name, p)
-		}
-		if !p.End.Before(p.Stored) {
-			t.Errorf("%s says that all is stored up to %+v and can be read up to %+v", name, p.Stored, p.End)
 		}
 	}
 	reader, err := t.s.Tail(t.ctx, model.Position{}, 0)
@@ -266,8 +263,9 @@ func testFeedOrderInThread(t *suite) {
 	slices.Sort(children)
 	second := t.claim(children[1], "w2", long)
 
-	// FencedTree locks the first child, which gives it an id, and waits for
-	// the second. Only then does another transaction lock the thread.
+	// FencedTree has tried for a while and insists now: it locks the first child,
+	// which gives it an id, and waits for the second. Only then does another
+	// transaction lock the thread.
 	holding, finish, done := make(chan struct{}), make(chan struct{}), make(chan error, 2)
 	go func() {
 		done <- t.s.Fenced(t.ctx, second, func(store.Fenced) error { close(holding); <-finish; return nil })
@@ -279,7 +277,14 @@ func testFeedOrderInThread(t *suite) {
 			return err
 		})
 	}()
-	time.Sleep(200 * time.Millisecond)
+	for deadline, waits := time.Now().Add(time.Minute), false; !waits; time.Sleep(5 * time.Millisecond) {
+		// It waits for its turn, which is a lock that goes with the child.
+		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND objid::bigint = uuid_hash('`+children[1]+`')::bigint & 4294967295)`)
+		if time.Now().After(deadline) {
+			t.Fatal("nobody waits for the second child")
+		}
+	}
 	t.append(l, "first lock")
 	close(finish)
 	t.ok(errors.Join(<-done, <-done))
@@ -309,6 +314,50 @@ func testFeedGeneration(t *suite) {
 	p, err := t.s.Feed(t.ctx, model.Selector{Thread: thread}, model.Position{}, 0)
 	t.ok(err)
 	t.equal(p.Generation, again)
+}
+
+// Another history than the one that is written down is noted once, and raises the
+// generation.
+func testFeedHistory(t *suite) {
+	now, tracked, err := t.s.History(t.ctx)
+	t.ok(err)
+	if !tracked {
+		t.Skip("this database can't tell one history from another")
+	}
+	before, err := t.s.Tail(t.ctx, model.Position{}, 0) // the migration has written it down
+	t.ok(err)
+	generation := func() (g int64) {
+		t.db.Row(t, []any{&g}, `SELECT generation FROM feed`)
+		return g
+	}
+	old := before.Generation
+	note := func(want bool) {
+		t.Helper()
+		raised, err := t.s.NoteHistory(t.ctx, &store.HistoryChanged{Generation: old, Is: now})
+		t.ok(err)
+		t.equal(raised, want)
+	}
+	note(false)
+	t.equal(generation(), before.Generation)
+	if t.db.Pool() != nil {
+		t.db.Exec(t, `UPDATE feed SET database = 0`)
+	} else {
+		t.db.Exec(t, `UPDATE feed SET file = 'another'`)
+	}
+	old-- // what an instance saw that is late, and somebody has raised it since
+	note(false)
+	t.equal(generation(), before.Generation)
+	old++
+	note(true)
+	raised := generation()
+	if raised <= before.Generation {
+		t.Fatalf("generation %d after %d; want it raised", raised, before.Generation)
+	}
+	note(false)
+	t.equal(generation(), raised)
+	again, _, err := t.s.History(t.ctx)
+	t.ok(err)
+	t.equal(again.String(), now.String())
 }
 
 // Each raise after a restore gives a number of its own, although all start from

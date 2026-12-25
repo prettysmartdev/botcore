@@ -15,6 +15,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
@@ -82,6 +83,52 @@ func TestErrorFrom(t *testing.T) {
 		}
 		if s := out.String(); !strings.Contains(s, "hunter2") || !strings.Contains(s, "op=submit") {
 			t.Errorf("the log says %q; want the operation and the full error", s)
+		}
+	}
+}
+
+// A write that had to wait for too long is no outage. Its caller learns that it is
+// safe to repeat, and the log says which thread it was.
+func TestErrorsOfWaitingWrites(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		says string
+	}{
+		{store.ErrThreadsLocked, "busy with other writes, so nothing was stored"},
+		{store.ErrNoConnection, "connections to its database, so nothing was stored"},
+	} {
+		var out bytes.Buffer
+		e := errorFrom(t.Context(), slog.New(slog.NewTextHandler(&out, nil)), "cancel", fmt.Errorf("%w (thread t1)", tc.err))
+		code(t, tc.err.Error(), e, CodeUnavailable)
+		if !strings.Contains(e.Message, tc.says) || e.Fix != "try again" {
+			t.Errorf("%v became %q, %q", tc.err, e.Message, e.Fix)
+		}
+		if log := out.String(); !strings.Contains(log, "had to wait for too long") || !strings.Contains(log, "thread t1") ||
+			!strings.Contains(log, "op=cancel") || strings.Contains(log, "not available") {
+			t.Errorf("%v: the log says %q", tc.err, log)
+		}
+	}
+}
+
+// Whoever submitted learns whether something can be stored, and what to do.
+func TestErrorsOfWaitingSubmits(t *testing.T) {
+	for _, tc := range []struct {
+		err       error
+		says, fix string
+		logged    bool
+	}{
+		{inbox.ErrNotInTime, "nothing was stored", "submit it again", false},
+		{inbox.ErrStopping, "stopping", "submit it again", false},
+		{fmt.Errorf("%w: password=hunter2", inbox.ErrUnknown), "can't tell", "with the same key", true},
+	} {
+		var out bytes.Buffer
+		e := errorFrom(t.Context(), slog.New(slog.NewTextHandler(&out, nil)), "submit", tc.err)
+		code(t, tc.err.Error(), e, CodeUnavailable)
+		if !strings.Contains(e.Message, tc.says) || !strings.Contains(e.Fix, tc.fix) || strings.Contains(e.Message+e.Fix, "hunter2") {
+			t.Errorf("%v became %q, %q", tc.err, e.Message, e.Fix)
+		}
+		if got := strings.Contains(out.String(), "hunter2"); got != tc.logged {
+			t.Errorf("%v: the log says %q", tc.err, out.String())
 		}
 	}
 }

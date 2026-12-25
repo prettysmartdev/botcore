@@ -68,7 +68,8 @@ enum ErrorCode {
   ERROR_CODE_OUTCOME_UNKNOWN = 7;
   // The request itself is wrong and a retry won't help.
   ERROR_CODE_INVALID = 8;
-  // A tree limit is reached: depth, children per parent or threads per tree.
+  // A tree limit is reached: depth, unfinished children per parent or unfinished
+  // threads per tree. For a spawn, a repeat with the same key gets this again.
   ERROR_CODE_LIMIT_EXCEEDED = 9;
   // A thread with children can only be deleted as a whole tree.
   ERROR_CODE_HAS_CHILDREN = 10;

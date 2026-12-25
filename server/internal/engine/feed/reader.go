@@ -189,7 +189,10 @@ func (f *Feed) read(ctx context.Context, tenant string, fn func(context.Context)
 }
 
 func (f *Feed) head(ctx context.Context, tenant string) (p store.Page, err error) {
-	err = f.read(ctx, tenant, func(ctx context.Context) error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
+	err = f.read(ctx, tenant, func(ctx context.Context) error {
+		p, err = f.noted(ctx, func() (store.Page, error) { return f.st.Tail(ctx, model.Position{}, 0) })
+		return err
+	})
 	return p, err
 }
 
@@ -234,7 +237,7 @@ func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, a
 		}
 		var p store.Page
 		if err := f.read(ctx, tenant, func(ctx context.Context) (err error) {
-			p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page))
+			p, err = f.noted(ctx, func() (store.Page, error) { return f.st.Feed(ctx, sel, at.At, f.o.Page) })
 			return err
 		}); err != nil {
 			return nil, err

@@ -11,12 +11,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// TreeSize implements store.Fenced.
-func (f *fenced) TreeSize(ctx context.Context) (children, threads int, err error) {
-	err = f.get(ctx, []any{&children, &threads}, `SELECT
-		(SELECT count(*) FROM threads WHERE parent_id = $1),
-		(SELECT count(*) FROM threads WHERE root_id = $2)`, f.thread.ID, f.thread.RootID)
-	return children, threads, err
+// TreeSize implements store.Fenced. Its index has only what is unfinished, so
+// what a tree has done before costs nothing.
+func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
+	err = f.get(ctx, []any{&liveChildren, &liveThreads}, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
+		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn, f.thread.ID, f.thread.RootID)
+	return liveChildren, liveThreads, err
 }
 
 // Spawn implements store.Fenced.
@@ -53,7 +53,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err != nil {
 		return model.Thread{}, err
 	}
-	if _, err := f.insertTurn(ctx, child.ID, child.Scope.Tenant(), "", 1, c.Input, ""); err != nil {
+	if _, err := f.insertTurn(ctx, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
 	if err := f.saveRefs(ctx, child.ID, c.Refs); err != nil {
@@ -96,15 +96,17 @@ func deletedChild(id string) model.ChildResult {
 	return model.ChildResult{ThreadID: id, Status: model.TurnCancelled, Error: "the thread was deleted"}
 }
 
-// CancelChildren implements store.Fenced.
+// CancelChildren implements store.Fenced. A child without an unfinished turn needs
+// nothing: its first turn, which reports to the parent, has ended.
 func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 	if !f.tree {
-		return errors.New("CancelChildren needs FencedTree, which locks the children first")
+		return errors.New("CancelChildren needs FencedTree, which locks the children")
 	}
 	if err := f.check(ctx, turn); err != nil {
 		return err
 	}
-	children, err := f.texts(ctx, `SELECT id FROM threads WHERE parent_turn_id = $1`, turn)
+	children, err := f.texts(ctx, `SELECT id FROM threads WHERE parent_turn_id = $1
+		AND EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND `+openTurn+`)`, turn)
 	if err != nil {
 		return err
 	}
@@ -167,6 +169,9 @@ func (t *txn) reportChild(ctx context.Context, parent string, r model.ChildResul
 
 // NotifyParent implements store.Fenced.
 func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
+	if !f.tree {
+		return errors.New("NotifyParent needs FencedTree, which locks the parent")
+	}
 	ended, err := f.Turn(ctx, turn)
 	if err != nil || f.thread.ParentID == "" {
 		return err

@@ -200,6 +200,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		}
 	}
 	known := map[model.Lease]leaseRow{} // those that are not lost
+	pause := backoff{renewPause, renewPause}
 	for try := 1; len(open) > 0; try++ {
 		done, err := s.renew(ctx, open, ttl)
 		if err != nil {
@@ -227,7 +228,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(renewPause):
+			case <-time.After(pause.next()):
 			}
 		}
 	}

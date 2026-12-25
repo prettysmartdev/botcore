@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
@@ -139,8 +140,6 @@ type Feed struct {
 	// step that isn't known here, is dropped.
 	since  time.Time
 	serial uint64
-
-	unsure sync.Once
 }
 
 // item is an event, read once for all readers.
@@ -219,6 +218,7 @@ func (f *Feed) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { f.watchDeleted(ctx) })
+	wg.Go(func() { f.askHistory(ctx) })
 	for ctx.Err() == nil {
 		f.mu.Lock()
 		active := f.active
@@ -265,7 +265,7 @@ func (f *Feed) follow(ctx context.Context) {
 			failures++
 		case p.More:
 			failures, wait, next = 0, 0, 0
-		case p.Waiting:
+		case p.Waiting():
 			failures = 0
 			wait = min(max(2*wait, readGap), waitMost)
 			next = min(wait, f.o.Poll)
@@ -295,22 +295,54 @@ func (f *Feed) follow(ctx context.Context) {
 	}
 }
 
-// noted logs what a page says to the operator.
-func (f *Feed) noted(p store.Page, err error) (store.Page, error) {
-	if err != nil {
-		return p, err
+// noted reads a page. If the read finds that the database has another history than
+// the one that its generation belongs to, noted has the store write that down, tells
+// the operator, and reads again. It is the only place that does, so that reads of
+// the log write nothing. Of several instances one raises the generation, and the
+// others read the new one. Until then nobody gets anything, also not from memory.
+func (f *Feed) noted(ctx context.Context, read func() (store.Page, error)) (store.Page, error) {
+	for try := 1; ; try++ {
+		p, err := read()
+		var c *store.HistoryChanged
+		if !errors.As(err, &c) {
+			return p, err
+		}
+		f.doubt()
+		if try == 5 {
+			return store.Page{}, fmt.Errorf("%w: %w, again and again", model.ErrUnavailable, err)
+		}
+		raised := false
+		if !c.Noted {
+			if raised, err = f.st.NoteHistory(ctx, c); err != nil {
+				return store.Page{}, err
+			}
+		}
+		if c.Moved {
+			return store.Page{}, &model.FixError{Err: c, Fix: "run \"botcore generation raise\" on this database once"}
+		}
+		if raised {
+			f.log.Warn("feed: the database was restored or its server had to recover, so the store generation was raised "+
+				"and live readers load their threads again", "old_generation", c.Generation, "history", fmt.Sprintf("from (%s) to (%s)", c.Was, c.Is))
+		}
 	}
-	if p.Raised != "" {
-		f.log.Warn("feed: the database was restored or its server had to recover, so the store generation was raised "+
-			"and live readers load their threads again", "generation", p.Generation, "history", p.Raised)
-	}
-	if p.Unsure {
-		f.unsure.Do(func() {
-			f.log.Warn("feed: this Postgres doesn't tell its timeline, so botcore may not notice a restore or a promoted standby; " +
+}
+
+// askHistory tells the operator, once, if the database can't show every restore.
+func (f *Feed) askHistory(ctx context.Context) {
+	for ctx.Err() == nil {
+		asking, cancel := store.Within(ctx)
+		_, tracked, err := f.st.History(asking)
+		cancel()
+		if err != nil {
+			pause(ctx, f.o.Checkpoint) // the reads of the log say what is wrong
+			continue
+		}
+		if !tracked {
+			f.log.Warn("feed: this database doesn't tell all that would show a restore, so botcore may not notice one, or a promoted standby; " +
 				"run \"botcore generation raise\" after one")
-		})
+		}
+		return
 	}
-	return p, nil
 }
 
 func pause(ctx context.Context, d time.Duration) {
@@ -491,7 +523,7 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
 	asking, cancel := store.Within(ctx)
-	p, err := f.noted(f.st.Tail(asking, after, f.o.Page))
+	p, err := f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, after, f.o.Page) })
 	cancel()
 	if err != nil {
 		f.doubt()
@@ -540,7 +572,7 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 // reload starts over in a new generation, and so do all readers.
 func (f *Feed) reload(ctx context.Context) error {
 	asking, cancel := store.Within(ctx)
-	p, err := f.noted(f.st.Tail(asking, model.Position{}, 0))
+	p, err := f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, model.Position{}, 0) })
 	cancel()
 	if err != nil {
 		return err

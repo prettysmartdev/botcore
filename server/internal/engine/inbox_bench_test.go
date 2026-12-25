@@ -54,7 +54,7 @@ func BenchmarkAppsSubmit(b *testing.B) {
 					b.Fatal(err)
 				}
 				if err := db.InTx(ctx, func(tx driver.Tx) error {
-					_, err := db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{MaxTenant: 10000})
+					_, err := db.Store.SubmitIn(ctx, tx, th.ID, store.Submission{Room: dbtest.Room(10000)})
 					if told {
 						e.ExpectSubmit()
 					}

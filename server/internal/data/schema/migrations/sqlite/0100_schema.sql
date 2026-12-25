@@ -1,10 +1,9 @@
--- botcore's tables on SQLite, as of schema version 2, the first that
--- supports it. They hold what the Postgres tables of the same version hold;
--- the comments there say what each column means.
+-- botcore's tables on SQLite. They hold what the Postgres tables of the same
+-- version hold; the comments there say what each column means.
 --
 -- Ids are UUIDs as text. Times are integers, in microseconds since 1970.
--- JSON is text. AUTOINCREMENT keeps the number of a deleted row from being
--- used again.
+-- JSON is text, and so are lists. AUTOINCREMENT keeps the number of a deleted
+-- row from being used again.
 
 CREATE TABLE bots (
     name       TEXT NOT NULL,
@@ -41,7 +40,10 @@ CREATE TABLE threads (
     FOREIGN KEY (bot_name, bot_version) REFERENCES bots (name, version),
     UNIQUE (parent_turn_id, spawn_key)
 ) STRICT;
-CREATE INDEX threads_ready ON threads (tenant, ready_at) WHERE ready_at IS NOT NULL;
+-- The look for ready threads goes from tenant to tenant and reads no more than
+-- it returns.
+CREATE INDEX threads_runnable ON threads (runtime, tenant, ready_at)
+    WHERE ready_at IS NOT NULL AND owner IS NULL AND NOT settle;
 CREATE INDEX threads_engine ON threads (ready_at) WHERE ready_at IS NOT NULL AND (settle OR owner IS NOT NULL);
 CREATE INDEX threads_owner ON threads (owner) WHERE owner IS NOT NULL;
 CREATE INDEX threads_parent ON threads (parent_id) WHERE parent_id IS NOT NULL;
@@ -51,6 +53,9 @@ CREATE INDEX threads_scope ON threads (scope);
 CREATE TABLE turns (
     id               TEXT NOT NULL PRIMARY KEY,
     thread_id        TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+    tenant           TEXT NOT NULL,
+    root_id          TEXT NOT NULL,
+    parent_id        TEXT,
     n                INTEGER NOT NULL,
     key              TEXT,
     input            TEXT NOT NULL,
@@ -62,6 +67,7 @@ CREATE TABLE turns (
     can_steer        INTEGER NOT NULL DEFAULT 0,
     epoch            INTEGER NOT NULL DEFAULT 0,
     cancel_requested INTEGER NOT NULL DEFAULT 0,
+    resume           INTEGER NOT NULL DEFAULT 0,
     result           TEXT,
     error            TEXT NOT NULL DEFAULT '',
     created_at       INTEGER NOT NULL,
@@ -72,6 +78,9 @@ CREATE TABLE turns (
 ) STRICT;
 CREATE INDEX turns_open ON turns (thread_id, n) WHERE status IN ('queued', 'running', 'parked');
 CREATE UNIQUE INDEX turns_one_active ON turns (thread_id) WHERE status IN ('running', 'parked');
+CREATE INDEX turns_tenant ON turns (tenant) WHERE status IN ('queued', 'running', 'parked');
+CREATE INDEX turns_live ON turns (root_id, parent_id, thread_id)
+    WHERE status IN ('queued', 'running', 'parked') AND parent_id IS NOT NULL;
 
 CREATE TABLE steps (
     turn_id    TEXT NOT NULL REFERENCES turns (id) ON DELETE CASCADE,
@@ -83,6 +92,7 @@ CREATE TABLE steps (
     epoch      INTEGER NOT NULL,
     value      TEXT,
     error      TEXT NOT NULL DEFAULT '',
+    text_end   INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (turn_id, key)
 ) STRICT;
@@ -95,6 +105,7 @@ CREATE TABLE signals (
     key        TEXT NOT NULL DEFAULT '',
     payload    TEXT,
     cancelled  INTEGER NOT NULL DEFAULT 0,
+    submit_id  TEXT,
     created_at INTEGER NOT NULL,
     used_at    INTEGER
 ) STRICT;
@@ -103,13 +114,16 @@ CREATE INDEX signals_turn ON signals (turn_id, kind);
 CREATE UNIQUE INDEX signals_one_answer ON signals (turn_id, key) WHERE kind = 'answer';
 CREATE UNIQUE INDEX signals_steer_key ON signals (thread_id, key) WHERE kind = 'steer' AND key <> '';
 CREATE INDEX signals_steer_unused ON signals (thread_id) WHERE kind = 'steer' AND used_at IS NULL;
+CREATE UNIQUE INDEX signals_submit_id ON signals (submit_id) WHERE submit_id IS NOT NULL;
 
 CREATE TABLE events (
-    -- The order in which events were stored, across all threads. One writer
-    -- at a time means that it is also the order of the commits.
+    -- The order in which events were stored, across all threads, which is their
+    -- position in the feed. One writer at a time means that it is also the order
+    -- of the commits.
     row_id     INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id  TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
     seq        INTEGER NOT NULL,
+    tenant     TEXT NOT NULL,
     turn_id    TEXT,
     step_key   TEXT NOT NULL DEFAULT '',
     type       TEXT NOT NULL,
@@ -118,6 +132,8 @@ CREATE TABLE events (
     created_at INTEGER NOT NULL,
     UNIQUE (thread_id, seq)
 ) STRICT;
+CREATE INDEX events_tenant_feed ON events (tenant, row_id);
+CREATE INDEX events_thread_feed ON events (thread_id, row_id);
 
 CREATE TABLE refs (
     thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
@@ -129,22 +145,74 @@ CREATE TABLE refs (
 
 CREATE TABLE outbox (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    thread_id  TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+    job_id     TEXT NOT NULL UNIQUE,
+    thread_id  TEXT NOT NULL,
     turn_id    TEXT,
     queue      TEXT NOT NULL,
     kind       TEXT NOT NULL,
     data       TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    sent_until INTEGER
 ) STRICT;
-CREATE INDEX outbox_thread ON outbox (thread_id);
+CREATE INDEX outbox_queue ON outbox (queue, id);
 
 CREATE TABLE deletions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id  TEXT NOT NULL,
     runtime    TEXT NOT NULL,
+    tenant     TEXT NOT NULL,
     scope      TEXT NOT NULL,
     refs       TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    sent_until INTEGER
+    sent_until INTEGER,
+    take       TEXT,
+    takes      INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX deletions_runtime ON deletions (runtime, id);
+
+CREATE TABLE tokens (
+    id         TEXT NOT NULL PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('service', 'runner', 'admin')),
+    name       TEXT NOT NULL,
+    hash       TEXT NOT NULL,
+    scope      TEXT NOT NULL,
+    verbs      TEXT NOT NULL,
+    runtimes   TEXT NOT NULL,
+    tenants    TEXT NOT NULL,
+    spawns     TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+) STRICT;
+
+CREATE TABLE inbox (
+    seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+    id               TEXT NOT NULL UNIQUE,
+    thread_id        TEXT NOT NULL,
+    tenant           TEXT NOT NULL,
+    scope            TEXT NOT NULL,
+    key              TEXT,
+    input            TEXT NOT NULL,
+    mode             TEXT NOT NULL CHECK (mode IN ('queue', 'steer')),
+    origin           TEXT NOT NULL CHECK (origin IN ('api', 'app')),
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    decided_at       INTEGER,
+    turn_id          TEXT,
+    refused          TEXT CHECK (refused IN ('busy', 'not_found')),
+    error            TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX inbox_waiting ON inbox (thread_id, seq) WHERE decided_at IS NULL;
+CREATE INDEX inbox_tenant ON inbox (tenant) WHERE decided_at IS NULL;
+CREATE INDEX inbox_decided ON inbox (thread_id) WHERE decided_at IS NOT NULL;
+CREATE INDEX inbox_old ON inbox (decided_at) WHERE decided_at IS NOT NULL;
+
+CREATE TABLE feed (
+    one        INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
+    generation INTEGER NOT NULL,
+    deletes    INTEGER NOT NULL DEFAULT 0,
+    -- Which file the generation belongs to. In a copy that took its place, it is
+    -- raised. Null until it is known.
+    file       TEXT
+) STRICT;
+INSERT INTO feed (generation) VALUES ((CAST(strftime('%s', 'now') AS INTEGER) << 31) + 1 + (random() & 2147483647));

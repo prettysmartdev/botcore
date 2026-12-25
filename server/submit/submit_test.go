@@ -205,7 +205,7 @@ func TestErrors(t *testing.T) {
 
 func TestOtherSchemaVersion(t *testing.T) {
 	db := dbtest.Open(t)
-	db.Exec(t, `INSERT INTO botcore_schema (version, applied_at) SELECT 99, max(applied_at) FROM botcore_schema`)
+	db.Exec(t, `INSERT INTO botcore_schema (version, applied_at) SELECT 999, max(applied_at) FROM botcore_schema`)
 	a := newApp(t, db, submit.Options{})
 	thread := a.thread()
 	tx, _, rollback := a.begin()
@@ -280,10 +280,10 @@ func TestRepeatableRead(t *testing.T) {
 		a.ok(tx.QueryRow(t.Context(), `SELECT count(*) FROM turns`).Scan(&n)) // takes the snapshot
 		return tx
 	}
-	for name, steer := range map[string]bool{"a turn": false, "a steer signal": true} {
+	for name, mode := range map[string]model.SubmitMode{"a turn": model.SubmitQueue, "a steer signal": model.SubmitSteer} {
 		thread := a.thread()
-		if steer { // which needs a turn that runs
-			sent, err := db.Store.Submit(t.Context(), thread, store.Submission{})
+		if mode == model.SubmitSteer { // which needs a turn that runs
+			sent, _, err := db.Store.Submit(t.Context(), thread, store.Submission{})
 			a.ok(err)
 			l, err := db.Store.Claim(t.Context(), thread, "r", time.Minute)
 			a.ok(err)
@@ -293,18 +293,18 @@ func TestRepeatableRead(t *testing.T) {
 			}))
 		}
 		tx, other := snapshot(), snapshot()
-		first, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k", Steer: steer})
+		first, _, err := db.Store.Submit(t.Context(), thread, store.Submission{Key: "k", Mode: mode})
 		a.ok(err)
 		same, err := a.s.Submit(t.Context(), submit.Postgres(tx), hello(thread, "k"))
 		a.ok(err)
-		_, err = db.Store.Submit(t.Context(), thread, store.Submission{Key: "k2", Steer: steer})
+		_, _, err = db.Store.Submit(t.Context(), thread, store.Submission{Key: "k2", Mode: mode})
 		a.ok(err)
 		over, err := a.s.Submit(t.Context(), submit.Postgres(other), hello(thread, "new"))
 		a.ok(err)
 		a.ok(tx.Commit(t.Context()))
 		a.ok(other.Commit(t.Context()))
 		a.queue(thread)
-		if got, err := a.read(same.Turn); err != nil || got.ID != first.Turn.ID || got.Created || got.Steered != steer {
+		if got, err := a.read(same.Turn); err != nil || got.ID != first.Turn.ID || got.Created || got.Steered != (mode == model.SubmitSteer) {
 			t.Errorf("%s: the repeat reads as %+v, %v; want turn %s", name, got, err, first.Turn.ID)
 		}
 		got, err := a.read(over.Turn)
@@ -363,7 +363,7 @@ func TestSQLiteDefaults(t *testing.T) {
 	tx, _, rollback := begin()
 	var n int
 	a.ok(dbtest.RowTx(t.Context(), tx, []any{&n}, `SELECT count(*) FROM turns`))
-	_, err = db.Store.Submit(t.Context(), thread, store.Submission{})
+	_, _, err = db.Store.Submit(t.Context(), thread, store.Submission{})
 	a.ok(err)
 	_, err = a.s.Submit(t.Context(), tx, hello(thread, "b"))
 	a.code("a transaction that read first", err, submit.CodeUnavailable)

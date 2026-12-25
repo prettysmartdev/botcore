@@ -102,6 +102,9 @@ func (e *Engine) heard(k bus.Kind, here bool) {
 	if k.Has(bus.Cancelled) {
 		poke(e.cancels)
 	}
+	if k.Has(bus.Decided) {
+		e.in.Decided()
+	}
 }
 
 func poke(c chan struct{}) {
@@ -118,6 +121,14 @@ func poke(c chan struct{}) {
 func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
 	// With an error, there can be turns that were cancelled all the same.
 	running, err := e.st.Cancel(ctx, target)
+	e.tellRunning(ctx, running)
+	// What still waits in the inbox is only marked. It ends when it is moved.
+	e.in.Expect(target.Thread + target.Tree)
+	return err
+}
+
+// tellRunning tells of running turns that were cancelled.
+func (e *Engine) tellRunning(ctx context.Context, running []store.RunningTurn) {
 	for _, r := range running {
 		if rn := e.Runners.ByID(r.Owner); rn != nil {
 			_ = e.tellCancelled(ctx, rn, r)
@@ -126,7 +137,6 @@ func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
 	if len(running) > 0 {
 		e.bus.Publish(bus.Cancelled)
 	}
-	return err
 }
 
 // tellCancelled tells a runner that is connected here. If its stream can't take

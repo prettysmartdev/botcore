@@ -174,7 +174,7 @@ func TestStartWaitsForRunners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent, err := db.Store.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+	sent, _, err := db.Store.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

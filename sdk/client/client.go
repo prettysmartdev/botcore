@@ -103,7 +103,8 @@ type Input struct {
 	Text     string
 	Messages []core.Message
 	// Key makes the submit safe to repeat: a second one with the same key
-	// adds nothing and returns the first one's turn.
+	// adds nothing and returns the first one's turn. If the first was not stored,
+	// the repeat comes after what was submitted meanwhile.
 	Key string
 	// Mode is Queue unless set.
 	Mode Mode
@@ -122,6 +123,15 @@ type Submitted struct {
 }
 
 // Submit sends input to a thread and doesn't wait for the turn to run.
+//
+// While other writes have the thread, it waits for its place in the queue: about
+// 10 seconds at most without a key, and with one 5 to 7.5 over several tries.
+// After that it fails with core.ErrUnavailable. Repeat it with the same key then:
+// the input is never stored twice.
+//
+// A repeat takes a new place in the order, also one that the SDK makes by itself,
+// and comes after what was submitted to the thread meanwhile. If the order
+// matters, wait for each Submit to succeed before the next.
 func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submitted, error) {
 	if in.Mode != Queue && in.Mode != Steer {
 		return Submitted{}, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("there is no submit mode %d", in.Mode)}

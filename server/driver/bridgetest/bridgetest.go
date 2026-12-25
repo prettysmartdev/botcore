@@ -291,7 +291,7 @@ func (t *suite) work(app *command.App) {
 // never runs, and returns the job's ID.
 func (t *suite) endTurn() string {
 	t.Helper()
-	sent, err := t.db.Store.Submit(t.ctx, t.thread, store.Submission{})
+	sent, err := dbtest.Submit(t.ctx, t.db.Store, t.thread, store.Submission{})
 	t.ok(err)
 	l, err := t.db.Store.Claim(t.ctx, t.thread, "r1", time.Minute)
 	t.ok(err)
@@ -433,7 +433,7 @@ func testRepeatedJob(t *suite) {
 // An ID is unique in one queue only. Two queues may have a job with the same
 // one for the same thread, and a client may use it as a key.
 func testSameID(t *suite) {
-	_, err := t.db.Store.Submit(t.ctx, t.thread, store.Submission{Key: "42"})
+	_, err := dbtest.Submit(t.ctx, t.db.Store, t.thread, store.Submission{Key: "42"})
 	t.ok(err)
 	t.b.job = func(ctx context.Context, tx driver.Tx, j driver.Job, fn driver.OnJob) error {
 		j.ID = "42"
@@ -469,7 +469,7 @@ func testFullQueue(t *suite) {
 		if tx != nil {
 			fill.Do(func() {
 				for range maxQueued {
-					if _, err := t.db.Store.Submit(ctx, t.thread, store.Submission{MaxQueued: maxQueued}); err != nil {
+					if _, err := dbtest.Submit(ctx, t.db.Store, t.thread, store.Submission{MaxQueued: maxQueued}); err != nil {
 						t.Errorf("filling the queue: %v", err)
 						return
 					}

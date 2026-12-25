@@ -36,14 +36,16 @@ var (
 	ErrNotMigrated = schema.ErrNotMigrated
 	// ErrSchemaTooNew: botcore's tables are newer than this build.
 	ErrSchemaTooNew = schema.ErrNewer
+	// ErrOldLayout: botcore's tables are from before its first release.
+	ErrOldLayout = schema.ErrOldLayout
 	// ErrUnreachable: the database could not be reached or opened.
 	ErrUnreachable = database.ErrUnreachable
 	// ErrConfig: a setting or an option is wrong.
 	ErrConfig = config.ErrInvalid
 )
 
-// SchemaError has the version of the tables that ErrNotMigrated and
-// ErrSchemaTooNew are about.
+// SchemaError has the version of the tables that ErrNotMigrated, ErrSchemaTooNew
+// and ErrOldLayout are about.
 type SchemaError = schema.VersionError
 
 // App is one botcore instance without a frontend: the operations, the
@@ -93,6 +95,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	st.SetLimits(cfg.MaxQueued)
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
@@ -148,11 +151,14 @@ func withFix(err error) error {
 	return fmt.Errorf("%w; %s", err, versionFix(version))
 }
 
-// versionFix is what to do about tables of another version. If they are newer,
-// "botcore migrate" of this build would only fail.
+// versionFix is what to do about tables of another version. If they are newer, or
+// from before the first release, "botcore migrate" alone would only fail.
 func versionFix(e *schema.VersionError) string {
-	if errors.Is(e, schema.ErrNewer) {
+	switch {
+	case errors.Is(e, schema.ErrNewer):
 		return "use a botcore that is at least as new as the one that migrated the database, because a schema never goes back"
+	case errors.Is(e, schema.ErrOldLayout):
+		return "use a new, empty database or Postgres schema, or drop botcore's tables and run \"botcore migrate\""
 	}
 	return "run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it"
 }

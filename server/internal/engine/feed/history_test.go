@@ -1,0 +1,218 @@
+package feed_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
+)
+
+// restorable is a store whose database can get another history. Its reads say so,
+// as those of the real ones do, until somebody writes it down.
+type restorable struct {
+	store.Store
+	untracked bool
+
+	mu      sync.Mutex
+	changed *store.HistoryChanged // what reads return instead of a page
+	forever bool                  // also after it was noted
+	notes   int                   // calls of NoteHistory
+	raises  int
+	hold    chan struct{} // if set, NoteHistory waits for it
+}
+
+func (s *restorable) read(real func() (store.Page, error)) (store.Page, error) {
+	s.mu.Lock()
+	c := s.changed
+	s.mu.Unlock()
+	if c != nil {
+		return store.Page{}, c
+	}
+	return real()
+}
+
+func (s *restorable) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
+	return s.read(func() (store.Page, error) { return s.Store.Tail(ctx, after, limit) })
+}
+
+func (s *restorable) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
+	return s.read(func() (store.Page, error) { return s.Store.Feed(ctx, sel, after, limit) })
+}
+
+func (s *restorable) History(context.Context) (store.History, bool, error) {
+	return store.History{Table: 1}, !s.untracked, nil
+}
+
+func (s *restorable) NoteHistory(ctx context.Context, c *store.HistoryChanged) (bool, error) {
+	s.mu.Lock()
+	s.notes++
+	hold := s.hold
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.changed != c || s.forever:
+		return false, nil
+	case c.Moved:
+		noted := *c
+		noted.Noted = true
+		s.changed = &noted
+		return false, nil
+	}
+	if _, err := s.RaiseGeneration(ctx); err != nil {
+		return false, err
+	}
+	s.changed = nil
+	s.raises++
+	return true, nil
+}
+
+func (s *restorable) set(c *store.HistoryChanged) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changed = c
+}
+
+func (s *restorable) noted() (notes, raises int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes, s.raises
+}
+
+// lines is a log that a test can read.
+type lines struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lines) count(what string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), what)
+}
+
+func newRestorable(t *testing.T, st *restorable) (*rig, *lines) {
+	log := &lines{}
+	db := dbtest.Open(t)
+	st.Store = db.Store
+	r := &rig{T: t, db: db, st: &spy{Store: st}, leases: map[string]model.Lease{}}
+	r.run(feed.Options{Logger: slog.New(slog.NewTextHandler(log, nil))})
+	return r, log
+}
+
+func (r *rig) await(what string, ok func() bool) {
+	r.Helper()
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			r.Fatal(what)
+		}
+	}
+}
+
+// When the database was restored, whoever reads it first has that written down, and
+// until then nobody gets anything, also not what is still in memory.
+func TestHistoryIsNotedOnce(t *testing.T) {
+	st := &restorable{hold: make(chan struct{})}
+	r, log := newRestorable(t, st)
+	a := r.thread("acme")
+	r.add(a, ev("1"))
+	s := r.follow(acme, feed.Start{Beginning: true})
+	r.events(s, "1")
+	r.live(s)
+
+	st.set(&store.HistoryChanged{Generation: s.place().Cursor.Generation, Was: store.History{Table: 1}, Is: store.History{Table: 2}})
+	notes := func(n int) func() bool {
+		return func() bool { got, _ := st.noted(); return got >= n }
+	}
+	r.await("the feed doesn't have it written down", notes(1))
+	// The feed waits for the store now. One who comes back has to ask it as well.
+	back := r.follow(acme, s.place())
+	r.await("a reader was served from memory", notes(2))
+	close(st.hold)
+	for _, s := range []*sink{s, back} {
+		r.until(s, "no reload", func() bool { return s.reloads > 0 })
+	}
+	r.add(a, ev("2"))
+	r.events(s, "1", "2")
+	// One who comes back before the feed has the new generation can hear it twice.
+	r.until(s, "it reloads more than once", func() bool { return s.reloads == 1 })
+	if notes, raises := st.noted(); notes != 2 || raises != 1 {
+		t.Errorf("noted by %d and raised by %d; want 2 and 1", notes, raises)
+	}
+	if n := log.count("the store generation was raised"); n != 1 {
+		t.Errorf("%d lines in the log about it; want 1", n)
+	}
+}
+
+// A log that comes from another cluster is noted once, and then everyone is told
+// what to do, until somebody does it.
+func TestMovedLogIsNotedOnce(t *testing.T) {
+	st := &restorable{}
+	r, log := newRestorable(t, st)
+	a := r.thread("acme")
+	s := r.follow(acme, feed.Start{})
+	r.live(s)
+	st.set(&store.HistoryChanged{Generation: s.place().Cursor.Generation, Moved: true})
+	r.await("nobody notes it", func() bool { notes, _ := st.noted(); return notes > 0 })
+	for range 3 {
+		var fix *model.FixError
+		if err := <-r.follow(acme, feed.Start{}).done; !errors.As(err, &fix) || !strings.Contains(fix.Fix, "generation raise") {
+			t.Errorf("a reader gets %v; want to hear what to do", err)
+		}
+	}
+	r.await("the log doesn't say what to do", func() bool { return log.count("botcore generation raise") > 1 })
+	if notes, raises := st.noted(); notes != 1 || raises != 0 {
+		t.Errorf("noted %d times, raised %d times; want 1 and 0", notes, raises)
+	}
+
+	_, err := st.RaiseGeneration(t.Context())
+	r.ok(err)
+	st.set(nil)
+	r.until(s, "no reload", func() bool { return s.reloads == 1 })
+	r.add(a, ev("later"))
+	r.events(s, "later")
+}
+
+// A history that is another one at every look ends as an outage, and not in reads
+// without an end.
+func TestHistoryThatChangesAgainAndAgain(t *testing.T) {
+	st := &restorable{forever: true}
+	r, _ := newRestorable(t, st)
+	st.set(&store.HistoryChanged{})
+	r.ends(r.follow(acme, feed.Start{}), model.ErrUnavailable)
+	if notes, _ := st.noted(); notes != 4 {
+		t.Errorf("noted %d times; want 4 between five reads", notes)
+	}
+}
+
+func TestUntrackedHistoryIsLogged(t *testing.T) {
+	for _, untracked := range []bool{false, true} {
+		st := &restorable{untracked: untracked}
+		r, log := newRestorable(t, st)
+		if untracked {
+			r.await("nothing in the log", func() bool { return log.count("doesn't tell all that would show a restore") > 0 })
+		}
+		r.live(r.follow(acme, feed.Start{}))
+		if n := log.count("doesn't tell"); n != 0 != untracked || n > 1 {
+			t.Errorf("untracked %v: %d lines", untracked, n)
+		}
+	}
+}

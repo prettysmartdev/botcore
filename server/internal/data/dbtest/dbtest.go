@@ -149,8 +149,10 @@ func (d *DB) Migrate(ctx context.Context) error {
 		_, err := schema.MigratePostgres(ctx, d.pool)
 		return err
 	}
-	_, err := schema.MigrateSQLite(ctx, d.file)
-	return err
+	if _, err := schema.MigrateSQLite(ctx, d.file); err != nil {
+		return err
+	}
+	return d.Store.(*sqlite.Store).NoteFile(ctx) // as database.Migrate does
 }
 
 // Check is the check that botcore makes before it serves.

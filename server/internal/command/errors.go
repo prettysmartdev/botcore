@@ -9,6 +9,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 )
 
 // Code names a kind of failure. The set is the same in every SDK.
@@ -121,6 +122,19 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		var fix *model.FixError
 		if errors.As(err, &fix) {
 			e.Fix = fix.Fix
+		}
+		return e
+	case errors.Is(err, inbox.ErrNotInTime), errors.Is(err, inbox.ErrStopping):
+		return &Error{Code: CodeUnavailable, Message: err.Error(), Fix: "submit it again"}
+	case errors.Is(err, inbox.ErrUnknown):
+		log.WarnContext(ctx, "a submit could not be withdrawn, so it may still become a turn", "op", op, "err", err)
+		return &Error{Code: CodeUnavailable, Message: inbox.ErrUnknown.Error(),
+			Fix: "submit it again with the same key; without a key it can run twice"}
+	case errors.Is(err, store.ErrThreadsLocked), errors.Is(err, store.ErrNoConnection):
+		log.WarnContext(ctx, "a write had to wait for too long and was given up", "op", op, "err", err)
+		e := &Error{Code: CodeUnavailable, Message: store.ErrThreadsLocked.Error(), Fix: "try again"}
+		if errors.Is(err, store.ErrNoConnection) {
+			e.Message = store.ErrNoConnection.Error()
 		}
 		return e
 	case errors.Is(err, model.ErrUnavailable):
