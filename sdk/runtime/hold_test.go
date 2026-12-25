@@ -156,56 +156,60 @@ func TestWarmThread(t *testing.T) {
 }
 
 func TestWakeByHeartbeat(t *testing.T) {
-	b := &box{}
-	s := wiretest.New(t, wiretest.Hooks{
-		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: l[0].Thread, Waiting: true}}, nil
-		},
-		Next: func() (*wire.Assignment, error) {
-			next := on("th", 4, "t2", longTTL)
-			return &next, nil
-		},
+	bubble(t, func(t *testing.T) {
+		b := &box{}
+		s := wiretest.InMemory(wiretest.Hooks{
+			Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				return []wire.LeaseState{{Thread: l[0].Thread, Waiting: true}}, nil
+			},
+			Next: func() (*wire.Assignment, error) {
+				next := on("th", 4, "t2", longTTL)
+				return &next, nil
+			},
+		})
+		start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", longTTL))
+		wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) >= 2 })
+		equal(t, "calls", b.noted()[:3], []string{"open th", "run t1", "run t2"})
 	})
-	start(t, s, b, warm)
-	s.Assign(on("th", 4, "t1", 600*time.Millisecond))
-	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) >= 2 })
-	equal(t, "calls", b.noted()[:3], []string{"open th", "run t1", "run t2"})
 }
 
 // The runner goes on accepting for as long as nobody else has the thread, also
 // when the offer has run out long ago. Nothing runs meanwhile, so nothing is
 // stopped.
 func TestAcceptOutlastsTheOffer(t *testing.T) {
-	const ttl = 600 * time.Millisecond
-	b := &box{}
-	var away atomic.Bool
-	away.Store(true)
-	s := wiretest.New(t, wiretest.Hooks{
-		SaveRefs: b.saves,
-		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-			if away.Load() {
-				return nil, wiretest.ErrUnreachable
-			}
-			return []wire.LeaseState{{Thread: l[0].Thread}}, nil
-		},
-		Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
-			if away.Load() {
-				return nil, nil, wiretest.ErrUnreachable
-			}
-			as := on("th", 4, a.Turn, longTTL)
-			return &as, nil, nil
-		},
+	bubble(t, func(t *testing.T) {
+		const ttl = 15 * time.Second
+		b := &box{}
+		var away atomic.Bool
+		away.Store(true)
+		s := wiretest.InMemory(wiretest.Hooks{
+			SaveRefs: b.saves,
+			Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				if away.Load() {
+					return nil, wiretest.ErrUnreachable
+				}
+				return []wire.LeaseState{{Thread: l[0].Thread}}, nil
+			},
+			Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+				if away.Load() {
+					return nil, nil, wiretest.ErrUnreachable
+				}
+				as := on("th", 4, a.Turn, longTTL)
+				return &as, nil, nil
+			},
+		})
+		start(t, s, b, warm)
+		s.Assign(on("th", 4, "t1", ttl))
+		began := time.Now()
+		wiretest.Wait(t, "three leases and three refused tries", func() bool {
+			return time.Since(began) > 3*ttl && s.Calls("AcceptTurn") >= 3
+		})
+		equal(t, "calls while botcore is away", b.noted(), []string(nil))
+		away.Store(false)
+		b.await(t, "open th", "run t1")
+		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
 	})
-	start(t, s, b, warm)
-	s.Assign(on("th", 4, "t1", ttl))
-	began := time.Now()
-	wiretest.Wait(t, "three leases and three refused tries", func() bool {
-		return time.Since(began) > 3*ttl && s.Calls("AcceptTurn") >= 3
-	})
-	equal(t, "calls while botcore is away", b.noted(), []string(nil))
-	away.Store(false)
-	b.await(t, "open th", "run t1")
-	wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
 }
 
 // What a runner is told instead of the turn that it wants to accept.
@@ -302,7 +306,7 @@ func TestCancelWhileAccepting(t *testing.T) {
 // A thread that comes back to the runner while its last instance still closes
 // waits for that.
 func TestReclaimedThreadWaitsForItsOldInstance(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		replaced, release := make(chan struct{}), make(chan struct{})
 		b := &box{run: func(ctx context.Context, _ core.ThreadID, tn runtime.Turn) error {
 			if tn.ID() == "t1" {
@@ -313,7 +317,7 @@ func TestReclaimedThreadWaitsForItsOldInstance(t *testing.T) {
 			return nil
 		}}
 		s := wiretest.InMemory(wiretest.Hooks{})
-		stop := start(t, s, b, warm)
+		start(t, s, b, warm)
 		s.Assign(on("th", 1, "t1", longTTL))
 		b.await(t, "open th", "run t1")
 		s.Assign(on("th", 2, "t2", longTTL))
@@ -323,8 +327,6 @@ func TestReclaimedThreadWaitsForItsOldInstance(t *testing.T) {
 		close(release)
 		wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 1 })
 		b.await(t, "open th", "run t1", "close th", "open th", "run t2")
-		stop()
-		time.Sleep(5 * time.Minute) // until the idle connections are closed
 	})
 }
 
@@ -427,57 +429,59 @@ func TestOneSlotParentAndChild(t *testing.T) {
 }
 
 func TestShutdownPausesEveryThread(t *testing.T) {
-	b := &box{}
-	running := make(chan struct{})
-	b.run = func(ctx context.Context, th core.ThreadID, _ runtime.Turn) error {
-		if th != "busy" {
+	bubble(t, func(t *testing.T) {
+		b := &box{}
+		running := make(chan struct{})
+		b.run = func(ctx context.Context, th core.ThreadID, _ runtime.Turn) error {
+			if th != "busy" {
+				return nil
+			}
+			close(running)
+			<-ctx.Done()
+			b.note("stopped")
+			return ctx.Err()
+		}
+		var opened context.Context
+		b.open = func(ctx context.Context, th runtime.Thread) error {
+			if th.ID == "busy" {
+				opened = ctx
+			}
 			return nil
 		}
-		close(running)
-		<-ctx.Done()
-		b.note("stopped")
-		return ctx.Err()
-	}
-	var opened context.Context
-	b.open = func(ctx context.Context, th runtime.Thread) error {
-		if th.ID == "busy" {
-			opened = ctx
+		const ttl = 12 * time.Second
+		b.pause = func(ctx context.Context) (map[string]string, error) {
+			// Longer than the lease lasts by itself.
+			if err := wire.Sleep(ctx, ttl+ttl/2); err != nil {
+				return nil, err
+			}
+			return map[string]string{"a": "1"}, nil
 		}
-		return nil
-	}
-	const ttl = 600 * time.Millisecond
-	b.pause = func(ctx context.Context) (map[string]string, error) {
-		// Longer than the lease lasts by itself.
-		if err := wire.Sleep(ctx, ttl+ttl/2); err != nil {
-			return nil, err
-		}
-		return map[string]string{"a": "1"}, nil
-	}
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves})
-	stop := start(t, s, b, warm)
-	s.Assign(on("idle", 1, "i1", ttl))
-	wiretest.Wait(t, "a thread to be idle", func() bool { return len(s.Ends()) == 1 })
-	s.Assign(on("busy", 1, "b1", ttl))
-	<-running
-	stop()
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves})
+		stop := start(t, s, b, warm)
+		s.Assign(on("idle", 1, "i1", ttl))
+		wiretest.Wait(t, "a thread to be idle", func() bool { return len(s.Ends()) == 1 })
+		s.Assign(on("busy", 1, "b1", ttl))
+		<-running
+		stop()
 
-	calls := b.noted()
-	if slices.Contains(calls, "the context from Open ended early") {
-		t.Errorf("calls %q", calls)
-	}
-	for _, th := range []string{"idle", "busy"} {
-		at := func(call string) int { return slices.Index(calls, call) }
-		pause, save, closed := at("pause "+th), at("save "+th+" map[a:1] release=true"), at("close "+th)
-		if pause < 0 || save < pause || closed < save || (th == "busy" && at("stopped") > pause) {
-			t.Errorf("%s: calls %q", th, calls)
+		calls := b.noted()
+		if slices.Contains(calls, "the context from Open ended early") {
+			t.Errorf("calls %q", calls)
 		}
-	}
-	if len(s.Ends()) != 1 {
-		t.Errorf("the turn that was stopped was ended: %v", s.Ends())
-	}
-	if opened.Err() == nil {
-		t.Error("the context from Open outlived the instance")
-	}
+		for _, th := range []string{"idle", "busy"} {
+			at := func(call string) int { return slices.Index(calls, call) }
+			pause, save, closed := at("pause "+th), at("save "+th+" map[a:1] release=true"), at("close "+th)
+			if pause < 0 || save < pause || closed < save || (th == "busy" && at("stopped") > pause) {
+				t.Errorf("%s: calls %q", th, calls)
+			}
+		}
+		if len(s.Ends()) != 1 {
+			t.Errorf("the turn that was stopped was ended: %v", s.Ends())
+		}
+		if opened.Err() == nil {
+			t.Error("the context from Open outlived the instance")
+		}
+	})
 }
 
 // A runner that stops accepts nothing more. A turn that it may have accepted goes
@@ -510,18 +514,24 @@ func TestUnstartedTurnIsHandedBack(t *testing.T) {
 		equal(t, "calls of AcceptTurn", len(s.Accepts()), 1)
 	})
 	t.Run("the answer to AcceptTurn is missing", func(t *testing.T) {
-		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
-			return nil, nil, wiretest.ErrUnreachable
-		}})
-		// Its release fails for a while too. Without it, the turn would count.
-		s.FailNext("SaveRefs", core.ErrInternal, wiretest.ErrUnreachable, wiretest.ErrUnreachable, wiretest.ErrUnreachable)
-		stop := start(t, s, b, warm)
-		s.Assign(on("th", 1, "t1", 300*time.Millisecond))
-		wiretest.Wait(t, "some tries", func() bool { return len(s.Accepts()) > 2 })
-		equal(t, "saves so far", len(s.Saves()), 0)
-		stop()
-		check(t, b, s, "t1")
+		bubble(t, func(t *testing.T) {
+			b := &box{}
+			s := wiretest.InMemory(wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+				return nil, nil, wiretest.ErrUnreachable
+			}})
+			// Its release fails too, for longer than the lease lasts. Without it, the turn would
+			// count.
+			s.FailNext("SaveRefs", core.ErrInternal)
+			for range 8 { // with at least 2.7 s of pauses
+				s.FailNext("SaveRefs", wiretest.ErrUnreachable)
+			}
+			stop := start(t, s, b, warm)
+			s.Assign(on("th", 1, "t1", 2*time.Second))
+			wiretest.Wait(t, "some tries", func() bool { return len(s.Accepts()) > 2 })
+			equal(t, "saves so far", len(s.Saves()), 0)
+			stop()
+			check(t, b, s, "t1")
+		})
 	})
 	t.Run("AcceptTurn is refused", func(t *testing.T) {
 		b := &box{}
@@ -564,33 +574,36 @@ func TestUnstartedTurnIsHandedBack(t *testing.T) {
 }
 
 func TestPauseTimeout(t *testing.T) {
-	b := &box{pause: func(ctx context.Context) (map[string]string, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves})
-	stop := start(t, s, b, warm, func(c *runtime.Config) { c.PauseTimeout = time.Second })
-	for _, th := range []core.ThreadID{"a", "b"} {
-		s.Assign(on(th, 1, core.TurnID(th), longTTL))
-	}
-	wiretest.Wait(t, "both to be idle", func() bool { return len(s.Ends()) == 2 })
-	begun := time.Now()
-	stop()
-	if d := time.Since(begun); d > 1900*time.Millisecond {
-		t.Errorf("took %v, longer than one PauseTimeout for both", d)
-	}
-	// There is time left to give the threads up.
-	equal(t, "saves", s.Saves(), []wire.Save{{Release: true}, {Release: true}})
+	bubble(t, func(t *testing.T) {
+		const limit = 10 * time.Second
+		b := &box{pause: func(ctx context.Context) (map[string]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves})
+		stop := start(t, s, b, warm, func(c *runtime.Config) { c.PauseTimeout = limit })
+		for _, th := range []core.ThreadID{"a", "b"} {
+			s.Assign(on(th, 1, core.TurnID(th), longTTL))
+		}
+		wiretest.Wait(t, "both to be idle", func() bool { return len(s.Ends()) == 2 })
+		begun := time.Now()
+		stop()
+		if d := time.Since(begun); d > limit {
+			t.Errorf("took %v, longer than one PauseTimeout for both", d)
+		}
+		// There is time left to give the threads up.
+		equal(t, "saves", s.Saves(), []wire.Save{{Release: true}, {Release: true}})
+	})
 }
 
 // A Pause that ignores its context can't hold the thread forever.
 func TestPauseThatHangs(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	bubble(t, func(t *testing.T) {
 		const ttl, limit = 30 * time.Second, 5 * time.Second
 		hang := make(chan struct{})
 		b := &box{pause: func(context.Context) (map[string]string, error) { <-hang; return nil, nil }}
 		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves})
-		stop := start(t, s, b, func(c *runtime.Config) { c.PauseTimeout = limit })
+		start(t, s, b, func(c *runtime.Config) { c.PauseTimeout = limit })
 		s.Assign(on("th", 1, "t1", ttl))
 		b.await(t, "open th", "run t1", "pause th")
 		time.Sleep(limit + ttl)
@@ -601,21 +614,24 @@ func TestPauseThatHangs(t *testing.T) {
 		}
 		close(hang)
 		b.await(t, "open th", "run t1", "pause th", "the context from Open ended early", "close th")
-		stop()
-		time.Sleep(5 * time.Minute) // until the idle connections are closed
 	})
 }
 
 func TestNoPauseWithoutTheLease(t *testing.T) {
 	t.Run("lost", func(t *testing.T) {
-		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
-		}})
-		start(t, s, b, warm)
-		s.Assign(on("th", 1, "t1", 600*time.Millisecond))
-		b.await(t, "open th", "run t1", "close th")
-		equal(t, "saves", len(s.Saves()), 0)
+		bubble(t, func(t *testing.T) {
+			b := &box{}
+			s := wiretest.InMemory(wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
+			}})
+			start(t, s, b, warm)
+			s.Assign(on("th", 1, "t1", longTTL))
+			b.await(t, "open th", "run t1")
+			begun := time.Now()
+			b.await(t, "open th", "run t1", "close th")
+			beforeSelfStop(t, begun)
+			equal(t, "saves", len(s.Saves()), 0)
+		})
 	})
 	t.Run("lost, says NextTurn", func(t *testing.T) {
 		b := &box{}
@@ -722,71 +738,77 @@ func TestSaveRefsRefused(t *testing.T) {
 // The end of a turn is stored however long botcore was away, and the thread is not
 // given up before. After the end, the instance is as warm as ever.
 func TestEndTurnOutlastsTheLease(t *testing.T) {
-	const ttl = 900 * time.Millisecond
-	b := &box{run: func(_ context.Context, _ core.ThreadID, tn runtime.Turn) error {
-		tn.SetResult(string(tn.ID()))
-		return nil
-	}}
-	var away atomic.Bool
-	next := on("th", 1, "t2", ttl)
-	s := wiretest.New(t, wiretest.Hooks{
-		SaveRefs: b.saves,
-		End: func(e wire.End) (*wire.Assignment, error) {
-			switch {
-			case e.Turn == "t2":
+	bubble(t, func(t *testing.T) {
+		const ttl = 15 * time.Second
+		b := &box{run: func(_ context.Context, _ core.ThreadID, tn runtime.Turn) error {
+			tn.SetResult(string(tn.ID()))
+			return nil
+		}}
+		var away atomic.Bool
+		next := on("th", 1, "t2", ttl)
+		s := wiretest.InMemory(wiretest.Hooks{
+			SaveRefs: b.saves,
+			End: func(e wire.End) (*wire.Assignment, error) {
+				switch {
+				case e.Turn == "t2":
+					return nil, nil
+				case away.Load():
+					return nil, wiretest.ErrUnreachable
+				}
+				b.note("stored " + string(e.Result))
 				return nil, nil
-			case away.Load():
-				return nil, wiretest.ErrUnreachable
-			}
-			b.note("stored " + string(e.Result))
-			return nil, nil
-		},
-		Next: func() (*wire.Assignment, error) { return &next, nil },
-		Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-			if away.Load() {
-				return nil, wiretest.ErrUnreachable
-			}
-			return []wire.LeaseState{{Thread: l[0].Thread}}, nil
-		},
+			},
+			Next: func() (*wire.Assignment, error) { return &next, nil },
+			Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				if away.Load() {
+					return nil, wiretest.ErrUnreachable
+				}
+				return []wire.LeaseState{{Thread: l[0].Thread}}, nil
+			},
+		})
+		away.Store(true)
+		start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", ttl))
+		b.await(t, "open th", "run t1")
+		began := time.Now()
+		wiretest.Wait(t, "three leases and three refused ends", func() bool {
+			return time.Since(began) > 3*ttl && len(s.Ends()) >= 3
+		})
+		b.await(t, "open th", "run t1")
+		away.Store(false)
+		b.await(t, "open th", "run t1", `stored "t1"`)
+		s.Send(wiretest.Notice{Wake: "th"})
+		b.await(t, "open th", "run t1", `stored "t1"`, "run t2")
 	})
-	away.Store(true)
-	start(t, s, b, warm)
-	s.Assign(on("th", 1, "t1", ttl))
-	b.await(t, "open th", "run t1")
-	began := time.Now()
-	wiretest.Wait(t, "three leases and three refused ends", func() bool {
-		return time.Since(began) > 3*ttl && len(s.Ends()) >= 3
-	})
-	b.await(t, "open th", "run t1")
-	away.Store(false)
-	b.await(t, "open th", "run t1", `stored "t1"`)
-	s.Send(wiretest.Notice{Wake: "th"})
-	b.await(t, "open th", "run t1", `stored "t1"`, "run t2")
 }
 
 // Without heartbeats after a turn, its instance is neither kept nor paused: another
 // runner may have the thread by then, and botcore can't refuse what a Pause does to
 // a box.
 func TestSelfStopAfterATurn(t *testing.T) {
-	const ttl = 3 * time.Second // the turn has two thirds of it to end
 	for name, idle := range map[string]time.Duration{"idle": time.Hour, "pausing": -1} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			b := &box{pause: func(ctx context.Context) (map[string]string, error) {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}}
-			s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
-				return nil, wiretest.ErrUnreachable
-			}})
-			start(t, s, b, func(c *runtime.Config) { c.IdleTimeout, c.PauseTimeout = idle, time.Hour })
-			s.Assign(on("th", 1, "t1", ttl))
-			want := []string{"open th", "run t1", "close th"}
-			if idle < 0 {
-				want = []string{"open th", "run t1", "pause th", "the context from Open ended early", "close th"}
-			}
-			b.await(t, want...)
-			equal(t, "ends", len(s.Ends()), 1)
+			bubble(t, func(t *testing.T) {
+				b := &box{pause: func(ctx context.Context) (map[string]string, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}}
+				s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves, Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
+					return nil, wiretest.ErrUnreachable
+				}})
+				start(t, s, b, func(c *runtime.Config) { c.IdleTimeout, c.PauseTimeout = idle, time.Hour })
+				begun := time.Now()
+				s.Assign(on("th", 1, "t1", longTTL))
+				want := []string{"open th", "run t1", "close th"}
+				if idle < 0 {
+					want = []string{"open th", "run t1", "pause th", "the context from Open ended early", "close th"}
+				}
+				b.await(t, want...)
+				if d := time.Since(begun); d < longTTL/2 || d >= longTTL {
+					t.Errorf("the instance was closed after %v of a lease of %v", d, longTTL)
+				}
+				equal(t, "ends", len(s.Ends()), 1)
+			})
 		})
 	}
 }
@@ -794,16 +816,18 @@ func TestSelfStopAfterATurn(t *testing.T) {
 // Every botcore says how long the lease of a turn lasts. If one doesn't, the length
 // of the offer has to do.
 func TestAssignmentWithoutALeaseLength(t *testing.T) {
-	b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
-		return wire.Sleep(ctx, time.Second) // for a self-stop
-	}}
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
-		as := on("th", 1, a.Turn, 0)
-		return &as, nil, nil
-	}})
-	start(t, s, b)
-	s.Assign(on("th", 1, "t1", longTTL))
-	b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
+	bubble(t, func(t *testing.T) {
+		b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
+			return wire.Sleep(ctx, longTTL*3/4) // for a self-stop
+		}}
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves, Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+			as := on("th", 1, a.Turn, 0)
+			return &as, nil, nil
+		}})
+		start(t, s, b)
+		s.Assign(on("th", 1, "t1", longTTL))
+		b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
+	})
 }
 
 // What ends the tries to store the end of a turn, and what the runner does then.
@@ -824,27 +848,34 @@ func TestEndTurnThatCannotBeStored(t *testing.T) {
 		b.await(t, "open th", "run t1", "close th")
 	})
 	t.Run("lost, says a heartbeat", func(t *testing.T) {
-		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{
-			SaveRefs: b.saves,
-			End:      func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable },
-			Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-				return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
-			},
+		bubble(t, func(t *testing.T) {
+			b := &box{}
+			s := wiretest.InMemory(wiretest.Hooks{
+				SaveRefs: b.saves,
+				End:      func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable },
+				Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+					return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
+				},
+			})
+			start(t, s, b, warm)
+			s.Assign(on("th", 1, "t1", longTTL))
+			b.await(t, "open th", "run t1")
+			begun := time.Now()
+			b.await(t, "open th", "run t1", "close th")
+			beforeSelfStop(t, begun)
 		})
-		start(t, s, b, warm)
-		s.Assign(on("th", 1, "t1", 600*time.Millisecond))
-		b.await(t, "open th", "run t1", "close th")
 	})
 	// An answer may still come through, so the thread is not given up.
 	t.Run("the runner runs out of time", func(t *testing.T) {
-		b := &box{}
-		s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable }})
-		stop := start(t, s, b, warm, func(c *runtime.Config) { c.PauseTimeout = 500 * time.Millisecond })
-		s.Assign(on("th", 1, "t1", longTTL))
-		wiretest.Wait(t, "the first try", func() bool { return len(s.Ends()) > 0 })
-		stop()
-		equal(t, "calls", b.noted(), []string{"open th", "run t1", "close th"})
+		bubble(t, func(t *testing.T) {
+			b := &box{}
+			s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves, End: func(wire.End) (*wire.Assignment, error) { return nil, wiretest.ErrUnreachable }})
+			stop := start(t, s, b, warm, func(c *runtime.Config) { c.PauseTimeout = 5 * time.Second })
+			s.Assign(on("th", 1, "t1", longTTL))
+			wiretest.Wait(t, "the first try", func() bool { return len(s.Ends()) > 0 })
+			stop()
+			equal(t, "calls", b.noted(), []string{"open th", "run t1", "close th"})
+		})
 	})
 }
 

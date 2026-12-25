@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -89,12 +90,31 @@ func start(t *testing.T, s *wiretest.Server, a runtime.Runtime, change ...func(*
 			if err != nil {
 				t.Errorf("Run returned %v", err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(time.Minute):
 			t.Error("Run didn't stop")
 		}
 	})
 	t.Cleanup(stop)
 	return stop
+}
+
+// bubble runs fn on a clock of its own, which goes on only when nothing else can. So
+// a lease can't end because the machine is slow. The Server must be InMemory.
+func bubble(t *testing.T, fn func(t *testing.T)) {
+	synctest.Test(t, func(t *testing.T) {
+		// After the runner has stopped, until the idle connections are closed.
+		t.Cleanup(func() { time.Sleep(5 * time.Minute) })
+		fn(t)
+	})
+}
+
+// beforeSelfStop checks that what has just happened to a lease of longTTL was the
+// doing of a heartbeat, and not of the runner itself, which stops at two thirds.
+func beforeSelfStop(t *testing.T, begun time.Time) {
+	t.Helper()
+	if d := time.Since(begun); d >= longTTL/2 {
+		t.Errorf("it took %v, so the runner stopped by itself", d)
+	}
 }
 
 // runTurn runs fn as one turn and waits until the instance is closed.
@@ -608,27 +628,31 @@ func receive(t *testing.T, cause <-chan error) error {
 	select {
 	case err := <-cause:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("the turn wasn't stopped")
 		return nil
 	}
 }
 
 func TestHeartbeatSaysLost(t *testing.T) {
-	s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-		return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
-	}})
-	cause := make(chan error, 1)
-	a := &agent{run: untilStopped(cause)}
-	start(t, s, a)
-	s.Assign(assignment("turn", 300*time.Millisecond))
-	if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
-		t.Errorf("cause %v", err)
-	}
-	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
-	if len(s.Ends()) != 0 {
-		t.Errorf("ends: %v", s.Ends())
-	}
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+			return []wire.LeaseState{{Thread: l[0].Thread, Lost: true}}, nil
+		}})
+		cause := make(chan error, 1)
+		a := &agent{run: untilStopped(cause)}
+		start(t, s, a)
+		s.Assign(assignment("turn", longTTL))
+		begun := time.Now()
+		if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
+			t.Errorf("cause %v", err)
+		}
+		beforeSelfStop(t, begun)
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		if len(s.Ends()) != 0 {
+			t.Errorf("ends: %v", s.Ends())
+		}
+	})
 }
 
 func TestCancel(t *testing.T) {
@@ -640,14 +664,16 @@ func TestCancel(t *testing.T) {
 		equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnCancelled}})
 	}
 	t.Run("by heartbeat", func(t *testing.T) {
-		s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: l[0].Thread, Cancelled: "turn"}}, nil
-		}})
-		cause := make(chan error, 1)
-		a := &agent{run: untilStopped(cause)}
-		start(t, s, a)
-		s.Assign(assignment("turn", 600*time.Millisecond))
-		wantCancelled(t, s, a, cause)
+		bubble(t, func(t *testing.T) {
+			s := wiretest.InMemory(wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+				return []wire.LeaseState{{Thread: l[0].Thread, Cancelled: "turn"}}, nil
+			}})
+			cause := make(chan error, 1)
+			a := &agent{run: untilStopped(cause)}
+			start(t, s, a)
+			s.Assign(assignment("turn", longTTL))
+			wantCancelled(t, s, a, cause)
+		})
 	})
 	t.Run("by notice", func(t *testing.T) {
 		s := wiretest.New(t, wiretest.Hooks{})
@@ -708,49 +734,53 @@ func TestStepsAroundACancel(t *testing.T) {
 }
 
 func TestHeartbeatsKeepTheLease(t *testing.T) {
-	s := wiretest.New(t, wiretest.Hooks{})
-	a := &agent{run: func(ctx context.Context, _ runtime.Turn) error {
-		return wire.Sleep(ctx, 1500*time.Millisecond)
-	}}
-	start(t, s, a)
-	s.Assign(assignment("turn", 600*time.Millisecond))
-	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
-	wantDone(t, s)
+	bubble(t, func(t *testing.T) {
+		const ttl = 15 * time.Second
+		s := wiretest.InMemory(wiretest.Hooks{})
+		a := &agent{run: func(ctx context.Context, _ runtime.Turn) error {
+			return wire.Sleep(ctx, 3*ttl)
+		}}
+		start(t, s, a)
+		s.Assign(assignment("turn", ttl))
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		wantDone(t, s)
+	})
 }
 
 func TestSelfStop(t *testing.T) {
-	const ttl = 900 * time.Millisecond
-	s := wiretest.New(t, wiretest.Hooks{Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
-		return nil, wiretest.ErrUnreachable
-	}})
-	cause := make(chan error, 1)
-	var begun time.Time
-	a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
-		begun = time.Now()
-		err := untilStopped(cause)(ctx, tn)
-		if d := time.Since(begun); d > ttl {
-			t.Errorf("stopped only after %v, when the lease had run out", d)
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
+			return nil, wiretest.ErrUnreachable
+		}})
+		cause := make(chan error, 1)
+		var begun time.Time
+		a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			begun = time.Now()
+			err := untilStopped(cause)(ctx, tn)
+			if d := time.Since(begun); d < longTTL/2 || d >= longTTL {
+				t.Errorf("stopped after %v of a lease of %v", d, longTTL)
+			}
+			return err
+		}}
+		start(t, s, a)
+		s.Assign(assignment("turn", longTTL))
+		if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
+			t.Errorf("cause %v", err)
 		}
-		return err
-	}}
-	start(t, s, a)
-	s.Assign(assignment("turn", ttl))
-	if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
-		t.Errorf("cause %v", err)
-	}
-	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
-	if len(s.Ends()) != 0 {
-		t.Errorf("ends: %v", s.Ends())
-	}
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		if len(s.Ends()) != 0 {
+			t.Errorf("ends: %v", s.Ends())
+		}
+	})
 }
 
 // A heartbeat that could not extend the lease is no loss: the next one comes
 // soon enough. But the runner doesn't count on it either.
 func TestLeaseNotRenewed(t *testing.T) {
-	const ttl = 1200 * time.Millisecond
+	const ttl = 15 * time.Second
 	run := func(t *testing.T, renewed func(beat int32) bool, run func(context.Context, runtime.Turn) error) *wiretest.Server {
 		var beats atomic.Int32
-		s := wiretest.New(t, wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
+		s := wiretest.InMemory(wiretest.Hooks{Heartbeat: func(l []wire.Lease) ([]wire.LeaseState, error) {
 			return []wire.LeaseState{{Thread: l[0].Thread, NotRenewed: !renewed(beats.Add(1))}}, nil
 		}})
 		start(t, s, &agent{run: run})
@@ -758,23 +788,27 @@ func TestLeaseNotRenewed(t *testing.T) {
 		return s
 	}
 	t.Run("once in a while", func(t *testing.T) {
-		s := run(t, func(beat int32) bool { return beat%2 == 0 }, func(ctx context.Context, _ runtime.Turn) error {
-			select {
-			case <-ctx.Done():
-				return context.Cause(ctx)
-			case <-time.After(2 * ttl):
-				return nil
-			}
+		bubble(t, func(t *testing.T) {
+			s := run(t, func(beat int32) bool { return beat%2 == 0 }, func(ctx context.Context, _ runtime.Turn) error {
+				select {
+				case <-ctx.Done():
+					return context.Cause(ctx)
+				case <-time.After(3 * ttl):
+					return nil
+				}
+			})
+			wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+			wantDone(t, s)
 		})
-		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
-		wantDone(t, s)
 	})
 	t.Run("never", func(t *testing.T) {
-		cause := make(chan error, 1)
-		run(t, func(int32) bool { return false }, untilStopped(cause))
-		if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
-			t.Errorf("cause %v", err)
-		}
+		bubble(t, func(t *testing.T) {
+			cause := make(chan error, 1)
+			run(t, func(int32) bool { return false }, untilStopped(cause))
+			if err := receive(t, cause); !errors.Is(err, core.ErrLeaseLost) {
+				t.Errorf("cause %v", err)
+			}
+		})
 	})
 }
 
