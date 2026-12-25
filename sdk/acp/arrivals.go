@@ -33,10 +33,10 @@ type permission struct {
 	reply chan string     // takes one answer: an option's id, or "" for cancelled
 }
 
-// inbox holds what the agent sent until it is stored. It has no limit, because
+// arrivals holds what the agent sent until it is stored. It has no limit, because
 // the library closes the connection to an agent that is held up. What bounds it
 // is that a turn stops when botcore can't store for longer than its lease.
-type inbox struct {
+type arrivals struct {
 	arrived chan struct{} // has room for one signal
 
 	mu     sync.Mutex
@@ -44,9 +44,9 @@ type inbox struct {
 	closed bool
 }
 
-func newInbox() *inbox { return &inbox{arrived: make(chan struct{}, 1)} }
+func newArrivals() *arrivals { return &arrivals{arrived: make(chan struct{}, 1)} }
 
-func (b *inbox) push(it item) {
+func (b *arrivals) push(it item) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -60,8 +60,8 @@ func (b *inbox) push(it item) {
 	}
 }
 
-// peek returns the oldest item and leaves it in the inbox.
-func (b *inbox) peek() (item, bool) {
+// peek returns the oldest item and leaves it in the arrivals.
+func (b *arrivals) peek() (item, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.items) == 0 {
@@ -70,7 +70,7 @@ func (b *inbox) peek() (item, bool) {
 	return b.items[0], true
 }
 
-func (b *inbox) drop() {
+func (b *arrivals) drop() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.items[0] = item{}
@@ -78,7 +78,7 @@ func (b *inbox) drop() {
 }
 
 // close answers the requests that are left as cancelled, and later ones too.
-func (b *inbox) close() {
+func (b *arrivals) close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
