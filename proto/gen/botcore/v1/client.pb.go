@@ -246,6 +246,75 @@ func (ThreadStatus) EnumDescriptor() ([]byte, []int) {
 	return file_botcore_v1_client_proto_rawDescGZIP(), []int{3}
 }
 
+// StepStatus is what became of a step.
+type StepStatus int32
+
+const (
+	StepStatus_STEP_STATUS_UNSPECIFIED StepStatus = 0
+	// It has begun, no outcome is stored, and its turn has not ended. A question that
+	// waits for an answer is one. So is a step whose runner was lost, until the turn
+	// comes to it again.
+	StepStatus_STEP_STATUS_RUNNING StepStatus = 1
+	// Its result is stored.
+	StepStatus_STEP_STATUS_DONE StepStatus = 2
+	// Its error is stored. The SDKs store that of a step with EFFECT_ONCE and of a
+	// question that nobody answered. Any other step that fails can be run again, so
+	// it stays without an outcome.
+	StepStatus_STEP_STATUS_FAILED StepStatus = 3
+	// Nobody knows whether the work was done: a step with EFFECT_ONCE was lost with
+	// its runner, or had no stored outcome when its turn ended. It is not repeated.
+	StepStatus_STEP_STATUS_UNKNOWN StepStatus = 4
+	// Any other step that had no stored outcome when its turn ended.
+	StepStatus_STEP_STATUS_UNFINISHED StepStatus = 5
+)
+
+// Enum value maps for StepStatus.
+var (
+	StepStatus_name = map[int32]string{
+		0: "STEP_STATUS_UNSPECIFIED",
+		1: "STEP_STATUS_RUNNING",
+		2: "STEP_STATUS_DONE",
+		3: "STEP_STATUS_FAILED",
+		4: "STEP_STATUS_UNKNOWN",
+		5: "STEP_STATUS_UNFINISHED",
+	}
+	StepStatus_value = map[string]int32{
+		"STEP_STATUS_UNSPECIFIED": 0,
+		"STEP_STATUS_RUNNING":     1,
+		"STEP_STATUS_DONE":        2,
+		"STEP_STATUS_FAILED":      3,
+		"STEP_STATUS_UNKNOWN":     4,
+		"STEP_STATUS_UNFINISHED":  5,
+	}
+)
+
+func (x StepStatus) Enum() *StepStatus {
+	p := new(StepStatus)
+	*p = x
+	return p
+}
+
+func (x StepStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (StepStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_botcore_v1_client_proto_enumTypes[4].Descriptor()
+}
+
+func (StepStatus) Type() protoreflect.EnumType {
+	return &file_botcore_v1_client_proto_enumTypes[4]
+}
+
+func (x StepStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use StepStatus.Descriptor instead.
+func (StepStatus) EnumDescriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{4}
+}
+
 type CreateThreadRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The tiers of the scope. The first is the tenant.
@@ -2407,6 +2476,332 @@ func (x *ConnectedRunner) GetProtocolVersion() string {
 	return ""
 }
 
+type ListTurnsRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	ThreadId string                 `protobuf:"bytes,1,opt,name=thread_id,json=threadId,proto3" json:"thread_id,omitempty"`
+	// At most this many turns. 0 means the server's default.
+	Limit int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	// The next_page_token of the page before, or the more_steps of a turn. Empty for
+	// the first page.
+	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTurnsRequest) Reset() {
+	*x = ListTurnsRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTurnsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTurnsRequest) ProtoMessage() {}
+
+func (x *ListTurnsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTurnsRequest.ProtoReflect.Descriptor instead.
+func (*ListTurnsRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *ListTurnsRequest) GetThreadId() string {
+	if x != nil {
+		return x.ThreadId
+	}
+	return ""
+}
+
+func (x *ListTurnsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListTurnsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+type ListTurnsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The newest first: in the opposite order to that in which they run. Input that
+	// was submitted and isn't in the queue yet is no turn yet.
+	Turns []*TurnSummary `protobuf:"bytes,1,rep,name=turns,proto3" json:"turns,omitempty"`
+	// Empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTurnsResponse) Reset() {
+	*x = ListTurnsResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTurnsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTurnsResponse) ProtoMessage() {}
+
+func (x *ListTurnsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTurnsResponse.ProtoReflect.Descriptor instead.
+func (*ListTurnsResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *ListTurnsResponse) GetTurns() []*TurnSummary {
+	if x != nil {
+		return x.Turns
+	}
+	return nil
+}
+
+func (x *ListTurnsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// TurnSummary is a turn as a list shows it, without its input, its result and its
+// error.
+type TurnSummary struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Id     string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Status TurnStatus             `protobuf:"varint,2,opt,name=status,proto3,enum=botcore.v1.TurnStatus" json:"status,omitempty"`
+	// How often a runner started it since it last parked, which is what counts
+	// against the limit on attempts.
+	Attempts int32 `protobuf:"varint,3,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	// The version of the runtime that started it. Empty if none has.
+	RuntimeVersion string `protobuf:"bytes,4,opt,name=runtime_version,json=runtimeVersion,proto3" json:"runtime_version,omitempty"`
+	// An answer to a question of the turn would be accepted now.
+	QuestionOpen bool                   `protobuf:"varint,5,opt,name=question_open,json=questionOpen,proto3" json:"question_open,omitempty"`
+	CreatedAt    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	// When it first started. Unset if it never did.
+	StartedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	// Unset while it has not ended.
+	EndedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`
+	// In the order of their keys, which says nothing about when they ran.
+	Steps []*StepSummary `protobuf:"bytes,9,rep,name=steps,proto3" json:"steps,omitempty"`
+	// Empty if steps has all that are left. Otherwise, the page_token that gives this
+	// turn alone, with the steps after these.
+	MoreSteps     string `protobuf:"bytes,10,opt,name=more_steps,json=moreSteps,proto3" json:"more_steps,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TurnSummary) Reset() {
+	*x = TurnSummary{}
+	mi := &file_botcore_v1_client_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TurnSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TurnSummary) ProtoMessage() {}
+
+func (x *TurnSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TurnSummary.ProtoReflect.Descriptor instead.
+func (*TurnSummary) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *TurnSummary) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *TurnSummary) GetStatus() TurnStatus {
+	if x != nil {
+		return x.Status
+	}
+	return TurnStatus_TURN_STATUS_UNSPECIFIED
+}
+
+func (x *TurnSummary) GetAttempts() int32 {
+	if x != nil {
+		return x.Attempts
+	}
+	return 0
+}
+
+func (x *TurnSummary) GetRuntimeVersion() string {
+	if x != nil {
+		return x.RuntimeVersion
+	}
+	return ""
+}
+
+func (x *TurnSummary) GetQuestionOpen() bool {
+	if x != nil {
+		return x.QuestionOpen
+	}
+	return false
+}
+
+func (x *TurnSummary) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *TurnSummary) GetStartedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.StartedAt
+	}
+	return nil
+}
+
+func (x *TurnSummary) GetEndedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EndedAt
+	}
+	return nil
+}
+
+func (x *TurnSummary) GetSteps() []*StepSummary {
+	if x != nil {
+		return x.Steps
+	}
+	return nil
+}
+
+func (x *TurnSummary) GetMoreSteps() string {
+	if x != nil {
+		return x.MoreSteps
+	}
+	return ""
+}
+
+// StepSummary is a step as a list shows it, without its result and its error.
+type StepSummary struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Key   string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	// EFFECT_UNSPECIFIED for a step whose work botcore does: a question, a child that
+	// is started, a wait for children, or steering.
+	Effect Effect     `protobuf:"varint,2,opt,name=effect,proto3,enum=botcore.v1.Effect" json:"effect,omitempty"`
+	Status StepStatus `protobuf:"varint,3,opt,name=status,proto3,enum=botcore.v1.StepStatus" json:"status,omitempty"`
+	// How often it began.
+	Attempts int32 `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	// When it first began.
+	BeganAt       *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=began_at,json=beganAt,proto3" json:"began_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StepSummary) Reset() {
+	*x = StepSummary{}
+	mi := &file_botcore_v1_client_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StepSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StepSummary) ProtoMessage() {}
+
+func (x *StepSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StepSummary.ProtoReflect.Descriptor instead.
+func (*StepSummary) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *StepSummary) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *StepSummary) GetEffect() Effect {
+	if x != nil {
+		return x.Effect
+	}
+	return Effect_EFFECT_UNSPECIFIED
+}
+
+func (x *StepSummary) GetStatus() StepStatus {
+	if x != nil {
+		return x.Status
+	}
+	return StepStatus_STEP_STATUS_UNSPECIFIED
+}
+
+func (x *StepSummary) GetAttempts() int32 {
+	if x != nil {
+		return x.Attempts
+	}
+	return 0
+}
+
+func (x *StepSummary) GetBeganAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.BeganAt
+	}
+	return nil
+}
+
 var File_botcore_v1_client_proto protoreflect.FileDescriptor
 
 const file_botcore_v1_client_proto_rawDesc = "" +
@@ -2565,7 +2960,36 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\vinstance_id\x18\t \x01(\tR\n" +
 	"instanceId\x12)\n" +
 	"\x10protocol_version\x18\n" +
-	" \x01(\tR\x0fprotocolVersion*W\n" +
+	" \x01(\tR\x0fprotocolVersion\"d\n" +
+	"\x10ListTurnsRequest\x12\x1b\n" +
+	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\"j\n" +
+	"\x11ListTurnsResponse\x12-\n" +
+	"\x05turns\x18\x01 \x03(\v2\x17.botcore.v1.TurnSummaryR\x05turns\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xb2\x03\n" +
+	"\vTurnSummary\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x16.botcore.v1.TurnStatusR\x06status\x12\x1a\n" +
+	"\battempts\x18\x03 \x01(\x05R\battempts\x12'\n" +
+	"\x0fruntime_version\x18\x04 \x01(\tR\x0eruntimeVersion\x12#\n" +
+	"\rquestion_open\x18\x05 \x01(\bR\fquestionOpen\x129\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"started_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x125\n" +
+	"\bended_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aendedAt\x12-\n" +
+	"\x05steps\x18\t \x03(\v2\x17.botcore.v1.StepSummaryR\x05steps\x12\x1d\n" +
+	"\n" +
+	"more_steps\x18\n" +
+	" \x01(\tR\tmoreSteps\"\xce\x01\n" +
+	"\vStepSummary\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
+	"\x06effect\x18\x02 \x01(\x0e2\x12.botcore.v1.EffectR\x06effect\x12.\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x16.botcore.v1.StepStatusR\x06status\x12\x1a\n" +
+	"\battempts\x18\x04 \x01(\x05R\battempts\x125\n" +
+	"\bbegan_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\abeganAt*W\n" +
 	"\n" +
 	"SubmitMode\x12\x1b\n" +
 	"\x17SUBMIT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
@@ -2585,7 +3009,15 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x12THREAD_STATUS_IDLE\x10\x01\x12\x18\n" +
 	"\x14THREAD_STATUS_QUEUED\x10\x02\x12\x19\n" +
 	"\x15THREAD_STATUS_RUNNING\x10\x03\x12\x18\n" +
-	"\x14THREAD_STATUS_PARKED\x10\x042\xa1\x06\n" +
+	"\x14THREAD_STATUS_PARKED\x10\x04*\xa5\x01\n" +
+	"\n" +
+	"StepStatus\x12\x1b\n" +
+	"\x17STEP_STATUS_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13STEP_STATUS_RUNNING\x10\x01\x12\x14\n" +
+	"\x10STEP_STATUS_DONE\x10\x02\x12\x16\n" +
+	"\x12STEP_STATUS_FAILED\x10\x03\x12\x17\n" +
+	"\x13STEP_STATUS_UNKNOWN\x10\x04\x12\x1a\n" +
+	"\x16STEP_STATUS_UNFINISHED\x10\x052\xeb\x06\n" +
 	"\rClientService\x12Q\n" +
 	"\fCreateThread\x12\x1f.botcore.v1.CreateThreadRequest\x1a .botcore.v1.CreateThreadResponse\x12?\n" +
 	"\x06Submit\x12\x19.botcore.v1.SubmitRequest\x1a\x1a.botcore.v1.SubmitResponse\x12?\n" +
@@ -2598,7 +3030,8 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x06GetBot\x12\x19.botcore.v1.GetBotRequest\x1a\x1a.botcore.v1.GetBotResponse\x12J\n" +
 	"\tSubscribe\x12\x1c.botcore.v1.SubscribeRequest\x1a\x1d.botcore.v1.SubscribeResponse0\x01\x12N\n" +
 	"\vListThreads\x12\x1e.botcore.v1.ListThreadsRequest\x1a\x1f.botcore.v1.ListThreadsResponse\x12N\n" +
-	"\vListRunners\x12\x1e.botcore.v1.ListRunnersRequest\x1a\x1f.botcore.v1.ListRunnersResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
+	"\vListRunners\x12\x1e.botcore.v1.ListRunnersRequest\x1a\x1f.botcore.v1.ListRunnersResponse\x12H\n" +
+	"\tListTurns\x12\x1c.botcore.v1.ListTurnsRequest\x1a\x1d.botcore.v1.ListTurnsResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
 
 var (
 	file_botcore_v1_client_proto_rawDescOnce sync.Once
@@ -2612,110 +3045,128 @@ func file_botcore_v1_client_proto_rawDescGZIP() []byte {
 	return file_botcore_v1_client_proto_rawDescData
 }
 
-var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
+var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_botcore_v1_client_proto_goTypes = []any{
 	(SubmitMode)(0),               // 0: botcore.v1.SubmitMode
 	(AnswerRefusal)(0),            // 1: botcore.v1.AnswerRefusal
 	(SubscribeStart)(0),           // 2: botcore.v1.SubscribeStart
 	(ThreadStatus)(0),             // 3: botcore.v1.ThreadStatus
-	(*CreateThreadRequest)(nil),   // 4: botcore.v1.CreateThreadRequest
-	(*CreateThreadResponse)(nil),  // 5: botcore.v1.CreateThreadResponse
-	(*SubmitRequest)(nil),         // 6: botcore.v1.SubmitRequest
-	(*SubmitResponse)(nil),        // 7: botcore.v1.SubmitResponse
-	(*AnswerRequest)(nil),         // 8: botcore.v1.AnswerRequest
-	(*AnswerResponse)(nil),        // 9: botcore.v1.AnswerResponse
-	(*CancelRequest)(nil),         // 10: botcore.v1.CancelRequest
-	(*CancelResponse)(nil),        // 11: botcore.v1.CancelResponse
-	(*DeleteRequest)(nil),         // 12: botcore.v1.DeleteRequest
-	(*DeleteResponse)(nil),        // 13: botcore.v1.DeleteResponse
-	(*ListEventsRequest)(nil),     // 14: botcore.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),    // 15: botcore.v1.ListEventsResponse
-	(*Bot)(nil),                   // 16: botcore.v1.Bot
-	(*PutBotRequest)(nil),         // 17: botcore.v1.PutBotRequest
-	(*PutBotResponse)(nil),        // 18: botcore.v1.PutBotResponse
-	(*GetBotRequest)(nil),         // 19: botcore.v1.GetBotRequest
-	(*GetBotResponse)(nil),        // 20: botcore.v1.GetBotResponse
-	(*Selector)(nil),              // 21: botcore.v1.Selector
-	(*ScopePath)(nil),             // 22: botcore.v1.ScopePath
-	(*AnyOf)(nil),                 // 23: botcore.v1.AnyOf
-	(*SubscribeRequest)(nil),      // 24: botcore.v1.SubscribeRequest
-	(*SubscribeResponse)(nil),     // 25: botcore.v1.SubscribeResponse
-	(*EarlyText)(nil),             // 26: botcore.v1.EarlyText
-	(*Checkpoint)(nil),            // 27: botcore.v1.Checkpoint
-	(*Reload)(nil),                // 28: botcore.v1.Reload
-	(*ListThreadsRequest)(nil),    // 29: botcore.v1.ListThreadsRequest
-	(*ListThreadsResponse)(nil),   // 30: botcore.v1.ListThreadsResponse
-	(*ThreadSummary)(nil),         // 31: botcore.v1.ThreadSummary
-	(*ListRunnersRequest)(nil),    // 32: botcore.v1.ListRunnersRequest
-	(*ListRunnersResponse)(nil),   // 33: botcore.v1.ListRunnersResponse
-	(*ConnectedRunner)(nil),       // 34: botcore.v1.ConnectedRunner
-	nil,                           // 35: botcore.v1.CreateThreadRequest.LabelsEntry
-	nil,                           // 36: botcore.v1.Bot.RefsEntry
-	nil,                           // 37: botcore.v1.PutBotRequest.RefsEntry
-	(*Message)(nil),               // 38: botcore.v1.Message
-	(*Lease)(nil),                 // 39: botcore.v1.Lease
-	(*Event)(nil),                 // 40: botcore.v1.Event
-	(*timestamppb.Timestamp)(nil), // 41: google.protobuf.Timestamp
-	(*RuntimeInfo)(nil),           // 42: botcore.v1.RuntimeInfo
+	(StepStatus)(0),               // 4: botcore.v1.StepStatus
+	(*CreateThreadRequest)(nil),   // 5: botcore.v1.CreateThreadRequest
+	(*CreateThreadResponse)(nil),  // 6: botcore.v1.CreateThreadResponse
+	(*SubmitRequest)(nil),         // 7: botcore.v1.SubmitRequest
+	(*SubmitResponse)(nil),        // 8: botcore.v1.SubmitResponse
+	(*AnswerRequest)(nil),         // 9: botcore.v1.AnswerRequest
+	(*AnswerResponse)(nil),        // 10: botcore.v1.AnswerResponse
+	(*CancelRequest)(nil),         // 11: botcore.v1.CancelRequest
+	(*CancelResponse)(nil),        // 12: botcore.v1.CancelResponse
+	(*DeleteRequest)(nil),         // 13: botcore.v1.DeleteRequest
+	(*DeleteResponse)(nil),        // 14: botcore.v1.DeleteResponse
+	(*ListEventsRequest)(nil),     // 15: botcore.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),    // 16: botcore.v1.ListEventsResponse
+	(*Bot)(nil),                   // 17: botcore.v1.Bot
+	(*PutBotRequest)(nil),         // 18: botcore.v1.PutBotRequest
+	(*PutBotResponse)(nil),        // 19: botcore.v1.PutBotResponse
+	(*GetBotRequest)(nil),         // 20: botcore.v1.GetBotRequest
+	(*GetBotResponse)(nil),        // 21: botcore.v1.GetBotResponse
+	(*Selector)(nil),              // 22: botcore.v1.Selector
+	(*ScopePath)(nil),             // 23: botcore.v1.ScopePath
+	(*AnyOf)(nil),                 // 24: botcore.v1.AnyOf
+	(*SubscribeRequest)(nil),      // 25: botcore.v1.SubscribeRequest
+	(*SubscribeResponse)(nil),     // 26: botcore.v1.SubscribeResponse
+	(*EarlyText)(nil),             // 27: botcore.v1.EarlyText
+	(*Checkpoint)(nil),            // 28: botcore.v1.Checkpoint
+	(*Reload)(nil),                // 29: botcore.v1.Reload
+	(*ListThreadsRequest)(nil),    // 30: botcore.v1.ListThreadsRequest
+	(*ListThreadsResponse)(nil),   // 31: botcore.v1.ListThreadsResponse
+	(*ThreadSummary)(nil),         // 32: botcore.v1.ThreadSummary
+	(*ListRunnersRequest)(nil),    // 33: botcore.v1.ListRunnersRequest
+	(*ListRunnersResponse)(nil),   // 34: botcore.v1.ListRunnersResponse
+	(*ConnectedRunner)(nil),       // 35: botcore.v1.ConnectedRunner
+	(*ListTurnsRequest)(nil),      // 36: botcore.v1.ListTurnsRequest
+	(*ListTurnsResponse)(nil),     // 37: botcore.v1.ListTurnsResponse
+	(*TurnSummary)(nil),           // 38: botcore.v1.TurnSummary
+	(*StepSummary)(nil),           // 39: botcore.v1.StepSummary
+	nil,                           // 40: botcore.v1.CreateThreadRequest.LabelsEntry
+	nil,                           // 41: botcore.v1.Bot.RefsEntry
+	nil,                           // 42: botcore.v1.PutBotRequest.RefsEntry
+	(*Message)(nil),               // 43: botcore.v1.Message
+	(*Lease)(nil),                 // 44: botcore.v1.Lease
+	(*Event)(nil),                 // 45: botcore.v1.Event
+	(*timestamppb.Timestamp)(nil), // 46: google.protobuf.Timestamp
+	(*RuntimeInfo)(nil),           // 47: botcore.v1.RuntimeInfo
+	(TurnStatus)(0),               // 48: botcore.v1.TurnStatus
+	(Effect)(0),                   // 49: botcore.v1.Effect
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
-	35, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
-	38, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
+	40, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
+	43, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
 	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
 	1,  // 3: botcore.v1.AnswerResponse.refusal:type_name -> botcore.v1.AnswerRefusal
-	39, // 4: botcore.v1.ListEventsRequest.lease:type_name -> botcore.v1.Lease
-	40, // 5: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	36, // 6: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
-	37, // 7: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
-	16, // 8: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
-	16, // 9: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
-	22, // 10: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
-	23, // 11: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
-	21, // 12: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
-	21, // 13: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
+	44, // 4: botcore.v1.ListEventsRequest.lease:type_name -> botcore.v1.Lease
+	45, // 5: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	41, // 6: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	42, // 7: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	17, // 8: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
+	17, // 9: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
+	23, // 10: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
+	24, // 11: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
+	22, // 12: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
+	22, // 13: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
 	2,  // 14: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
-	40, // 15: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
-	26, // 16: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
-	27, // 17: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
-	28, // 18: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
-	22, // 19: botcore.v1.ListThreadsRequest.under:type_name -> botcore.v1.ScopePath
+	45, // 15: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
+	27, // 16: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
+	28, // 17: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
+	29, // 18: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
+	23, // 19: botcore.v1.ListThreadsRequest.under:type_name -> botcore.v1.ScopePath
 	3,  // 20: botcore.v1.ListThreadsRequest.status:type_name -> botcore.v1.ThreadStatus
-	31, // 21: botcore.v1.ListThreadsResponse.threads:type_name -> botcore.v1.ThreadSummary
+	32, // 21: botcore.v1.ListThreadsResponse.threads:type_name -> botcore.v1.ThreadSummary
 	3,  // 22: botcore.v1.ThreadSummary.status:type_name -> botcore.v1.ThreadStatus
-	41, // 23: botcore.v1.ThreadSummary.created_at:type_name -> google.protobuf.Timestamp
-	41, // 24: botcore.v1.ThreadSummary.active_at:type_name -> google.protobuf.Timestamp
-	34, // 25: botcore.v1.ListRunnersResponse.runners:type_name -> botcore.v1.ConnectedRunner
-	42, // 26: botcore.v1.ConnectedRunner.runtimes:type_name -> botcore.v1.RuntimeInfo
-	41, // 27: botcore.v1.ConnectedRunner.connected_at:type_name -> google.protobuf.Timestamp
-	41, // 28: botcore.v1.ConnectedRunner.seen_at:type_name -> google.protobuf.Timestamp
-	4,  // 29: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	6,  // 30: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	8,  // 31: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	10, // 32: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	12, // 33: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	14, // 34: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	17, // 35: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
-	19, // 36: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
-	24, // 37: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
-	29, // 38: botcore.v1.ClientService.ListThreads:input_type -> botcore.v1.ListThreadsRequest
-	32, // 39: botcore.v1.ClientService.ListRunners:input_type -> botcore.v1.ListRunnersRequest
-	5,  // 40: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	7,  // 41: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	9,  // 42: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	11, // 43: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	13, // 44: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	15, // 45: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	18, // 46: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
-	20, // 47: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
-	25, // 48: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
-	30, // 49: botcore.v1.ClientService.ListThreads:output_type -> botcore.v1.ListThreadsResponse
-	33, // 50: botcore.v1.ClientService.ListRunners:output_type -> botcore.v1.ListRunnersResponse
-	40, // [40:51] is the sub-list for method output_type
-	29, // [29:40] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	46, // 23: botcore.v1.ThreadSummary.created_at:type_name -> google.protobuf.Timestamp
+	46, // 24: botcore.v1.ThreadSummary.active_at:type_name -> google.protobuf.Timestamp
+	35, // 25: botcore.v1.ListRunnersResponse.runners:type_name -> botcore.v1.ConnectedRunner
+	47, // 26: botcore.v1.ConnectedRunner.runtimes:type_name -> botcore.v1.RuntimeInfo
+	46, // 27: botcore.v1.ConnectedRunner.connected_at:type_name -> google.protobuf.Timestamp
+	46, // 28: botcore.v1.ConnectedRunner.seen_at:type_name -> google.protobuf.Timestamp
+	38, // 29: botcore.v1.ListTurnsResponse.turns:type_name -> botcore.v1.TurnSummary
+	48, // 30: botcore.v1.TurnSummary.status:type_name -> botcore.v1.TurnStatus
+	46, // 31: botcore.v1.TurnSummary.created_at:type_name -> google.protobuf.Timestamp
+	46, // 32: botcore.v1.TurnSummary.started_at:type_name -> google.protobuf.Timestamp
+	46, // 33: botcore.v1.TurnSummary.ended_at:type_name -> google.protobuf.Timestamp
+	39, // 34: botcore.v1.TurnSummary.steps:type_name -> botcore.v1.StepSummary
+	49, // 35: botcore.v1.StepSummary.effect:type_name -> botcore.v1.Effect
+	4,  // 36: botcore.v1.StepSummary.status:type_name -> botcore.v1.StepStatus
+	46, // 37: botcore.v1.StepSummary.began_at:type_name -> google.protobuf.Timestamp
+	5,  // 38: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	7,  // 39: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	9,  // 40: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	11, // 41: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	13, // 42: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	15, // 43: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	18, // 44: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	20, // 45: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	25, // 46: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
+	30, // 47: botcore.v1.ClientService.ListThreads:input_type -> botcore.v1.ListThreadsRequest
+	33, // 48: botcore.v1.ClientService.ListRunners:input_type -> botcore.v1.ListRunnersRequest
+	36, // 49: botcore.v1.ClientService.ListTurns:input_type -> botcore.v1.ListTurnsRequest
+	6,  // 50: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	8,  // 51: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	10, // 52: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	12, // 53: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	14, // 54: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	16, // 55: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	19, // 56: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	21, // 57: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	26, // 58: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
+	31, // 59: botcore.v1.ClientService.ListThreads:output_type -> botcore.v1.ListThreadsResponse
+	34, // 60: botcore.v1.ClientService.ListRunners:output_type -> botcore.v1.ListRunnersResponse
+	37, // 61: botcore.v1.ClientService.ListTurns:output_type -> botcore.v1.ListTurnsResponse
+	50, // [50:62] is the sub-list for method output_type
+	38, // [38:50] is the sub-list for method input_type
+	38, // [38:38] is the sub-list for extension type_name
+	38, // [38:38] is the sub-list for extension extendee
+	0,  // [0:38] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }
@@ -2751,8 +3202,8 @@ func file_botcore_v1_client_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_client_proto_rawDesc), len(file_botcore_v1_client_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   34,
+			NumEnums:      5,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

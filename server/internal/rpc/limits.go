@@ -87,7 +87,8 @@ func (l limiter) fields(name protoreflect.FullName) rule {
 		return rule{bytes: l.LabelValue, key: l.LabelKey, entries: l.Labels}
 	case "botcore.v1.CreateThreadRequest.scope", "botcore.v1.ScopePath.tiers":
 		return rule{entries: l.Tiers}
-	case "botcore.v1.ListThreadsRequest.page_token", "botcore.v1.ListRunnersRequest.page_token":
+	case "botcore.v1.ListThreadsRequest.page_token", "botcore.v1.ListRunnersRequest.page_token",
+		"botcore.v1.ListTurnsRequest.page_token":
 		return rule{bytes: maxPageToken}
 	case "botcore.v1.SpawnSpec.refs", "botcore.v1.CommitStepRequest.refs", "botcore.v1.SaveRefsRequest.refs", "botcore.v1.PutBotRequest.refs":
 		return rule{bytes: model.MaxRefBytes}

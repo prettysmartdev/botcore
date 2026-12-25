@@ -59,6 +59,8 @@ const (
 	// ClientServiceListRunnersProcedure is the fully-qualified name of the ClientService's ListRunners
 	// RPC.
 	ClientServiceListRunnersProcedure = "/botcore.v1.ClientService/ListRunners"
+	// ClientServiceListTurnsProcedure is the fully-qualified name of the ClientService's ListTurns RPC.
+	ClientServiceListTurnsProcedure = "/botcore.v1.ClientService/ListTurns"
 )
 
 // ClientServiceClient is a client for the botcore.v1.ClientService service.
@@ -81,6 +83,9 @@ type ClientServiceClient interface {
 	// Lists the runners that are connected, to any instance. Only an administrator
 	// can.
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	// Lists the turns of a thread with their steps, the newest turn first, a page
+	// at a time. It needs the verb read.
+	ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error)
 }
 
 // NewClientServiceClient constructs a client for the botcore.v1.ClientService service. By default,
@@ -160,6 +165,12 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("ListRunners")),
 			connect.WithClientOptions(opts...),
 		),
+		listTurns: connect.NewClient[v1.ListTurnsRequest, v1.ListTurnsResponse](
+			httpClient,
+			baseURL+ClientServiceListTurnsProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("ListTurns")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -176,6 +187,7 @@ type clientServiceClient struct {
 	subscribe    *connect.Client[v1.SubscribeRequest, v1.SubscribeResponse]
 	listThreads  *connect.Client[v1.ListThreadsRequest, v1.ListThreadsResponse]
 	listRunners  *connect.Client[v1.ListRunnersRequest, v1.ListRunnersResponse]
+	listTurns    *connect.Client[v1.ListTurnsRequest, v1.ListTurnsResponse]
 }
 
 // CreateThread calls botcore.v1.ClientService.CreateThread.
@@ -233,6 +245,11 @@ func (c *clientServiceClient) ListRunners(ctx context.Context, req *connect.Requ
 	return c.listRunners.CallUnary(ctx, req)
 }
 
+// ListTurns calls botcore.v1.ClientService.ListTurns.
+func (c *clientServiceClient) ListTurns(ctx context.Context, req *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error) {
+	return c.listTurns.CallUnary(ctx, req)
+}
+
 // ClientServiceHandler is an implementation of the botcore.v1.ClientService service.
 type ClientServiceHandler interface {
 	CreateThread(context.Context, *connect.Request[v1.CreateThreadRequest]) (*connect.Response[v1.CreateThreadResponse], error)
@@ -253,6 +270,9 @@ type ClientServiceHandler interface {
 	// Lists the runners that are connected, to any instance. Only an administrator
 	// can.
 	ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error)
+	// Lists the turns of a thread with their steps, the newest turn first, a page
+	// at a time. It needs the verb read.
+	ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error)
 }
 
 // NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -328,6 +348,12 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("ListRunners")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceListTurnsHandler := connect.NewUnaryHandler(
+		ClientServiceListTurnsProcedure,
+		svc.ListTurns,
+		connect.WithSchema(clientServiceMethods.ByName("ListTurns")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/botcore.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ClientServiceCreateThreadProcedure:
@@ -352,6 +378,8 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceListThreadsHandler.ServeHTTP(w, r)
 		case ClientServiceListRunnersProcedure:
 			clientServiceListRunnersHandler.ServeHTTP(w, r)
+		case ClientServiceListTurnsProcedure:
+			clientServiceListTurnsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -403,4 +431,8 @@ func (UnimplementedClientServiceHandler) ListThreads(context.Context, *connect.R
 
 func (UnimplementedClientServiceHandler) ListRunners(context.Context, *connect.Request[v1.ListRunnersRequest]) (*connect.Response[v1.ListRunnersResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListRunners is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) ListTurns(context.Context, *connect.Request[v1.ListTurnsRequest]) (*connect.Response[v1.ListTurnsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("botcore.v1.ClientService.ListTurns is not implemented"))
 }

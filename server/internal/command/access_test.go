@@ -228,6 +228,10 @@ var clientOps = []struct {
 		_, _, e := c.ListEvents(ctx, id, thread, 0, 0, nil)
 		return e
 	}},
+	{"list turns", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
+		_, e := c.ListTurns(ctx, id, thread, 0, "")
+		return e
+	}},
 	{"subscribe to a thread", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
 		return begins(ctx, c, id, model.Selector{Thread: thread})
 	}},

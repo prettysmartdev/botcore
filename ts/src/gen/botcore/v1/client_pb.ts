@@ -4,9 +4,9 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Event, Lease, Message as Message$1 } from "./common_pb.js";
+import type { Event, Lease, Message as Message$1, TurnStatus } from "./common_pb.js";
 import { file_botcore_v1_common } from "./common_pb.js";
-import type { RuntimeInfo } from "./runtime_pb.js";
+import type { Effect, RuntimeInfo } from "./runtime_pb.js";
 import { file_botcore_v1_runtime } from "./runtime_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file botcore/v1/client.proto.
  */
 export const file_botcore_v1_client: GenFile = /*@__PURE__*/
-  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCKrAQoSTGlzdFRocmVhZHNSZXF1ZXN0EiQKBXVuZGVyGAEgASgLMhUuYm90Y29yZS52MS5TY29wZVBhdGgSDwoHcnVudGltZRgCIAEoCRIoCgZzdGF0dXMYAyABKA4yGC5ib3Rjb3JlLnYxLlRocmVhZFN0YXR1cxIRCglpZF9wcmVmaXgYBCABKAkSDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJaChNMaXN0VGhyZWFkc1Jlc3BvbnNlEioKB3RocmVhZHMYASADKAsyGS5ib3Rjb3JlLnYxLlRocmVhZFN1bW1hcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJItoCCg1UaHJlYWRTdW1tYXJ5EgoKAmlkGAEgASgJEg0KBXNjb3BlGAIgAygJEg8KB3J1bnRpbWUYAyABKAkSCwoDYm90GAQgASgJEhMKC2JvdF92ZXJzaW9uGAUgASgFEigKBnN0YXR1cxgGIAEoDjIYLmJvdGNvcmUudjEuVGhyZWFkU3RhdHVzEhgKEHVuZmluaXNoZWRfdHVybnMYByABKAUSFwoPcnVudGltZV92ZXJzaW9uGAggASgJEhUKDXF1ZXN0aW9uX29wZW4YCSABKAgSEQoJcnVubmVyX2lkGAogASgJEhUKDWxlYXNlX2V4cGlyZWQYCyABKAgSLgoKY3JlYXRlZF9hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJYWN0aXZlX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI3ChJMaXN0UnVubmVyc1JlcXVlc3QSDQoFbGltaXQYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCSJcChNMaXN0UnVubmVyc1Jlc3BvbnNlEiwKB3J1bm5lcnMYASADKAsyGy5ib3Rjb3JlLnYxLkNvbm5lY3RlZFJ1bm5lchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkipAIKD0Nvbm5lY3RlZFJ1bm5lchIKCgJpZBgBIAEoCRIQCgh0b2tlbl9pZBgCIAEoCRIpCghydW50aW1lcxgDIAMoCzIXLmJvdGNvcmUudjEuUnVudGltZUluZm8SDwoHdGVuYW50cxgEIAMoCRITCgttYXhfdGhyZWFkcxgFIAEoBRIUCgxoZWxkX3RocmVhZHMYBiABKAUSMAoMY29ubmVjdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtpbnN0YW5jZV9pZBgJIAEoCRIYChBwcm90b2NvbF92ZXJzaW9uGAogASgJKlcKClN1Ym1pdE1vZGUSGwoXU1VCTUlUX01PREVfVU5TUEVDSUZJRUQQABIVChFTVUJNSVRfTU9ERV9RVUVVRRABEhUKEVNVQk1JVF9NT0RFX1NURUVSEAIqhwEKDUFuc3dlclJlZnVzYWwSHgoaQU5TV0VSX1JFRlVTQUxfVU5TUEVDSUZJRUQQABIbChdBTlNXRVJfUkVGVVNBTF9BTlNXRVJFRBABEhoKFkFOU1dFUl9SRUZVU0FMX0VYUElSRUQQAhIdChlBTlNXRVJfUkVGVVNBTF9UVVJOX0VOREVEEAMqaQoOU3Vic2NyaWJlU3RhcnQSHwobU1VCU0NSSUJFX1NUQVJUX1VOU1BFQ0lGSUVEEAASFwoTU1VCU0NSSUJFX1NUQVJUX05PVxABEh0KGVNVQlNDUklCRV9TVEFSVF9CRUdJTk5JTkcQAiqUAQoMVGhyZWFkU3RhdHVzEh0KGVRIUkVBRF9TVEFUVVNfVU5TUEVDSUZJRUQQABIWChJUSFJFQURfU1RBVFVTX0lETEUQARIYChRUSFJFQURfU1RBVFVTX1FVRVVFRBACEhkKFVRIUkVBRF9TVEFUVVNfUlVOTklORxADEhgKFFRIUkVBRF9TVEFUVVNfUEFSS0VEEAQyoQYKDUNsaWVudFNlcnZpY2USUQoMQ3JlYXRlVGhyZWFkEh8uYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXF1ZXN0GiAuYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXNwb25zZRI/CgZTdWJtaXQSGS5ib3Rjb3JlLnYxLlN1Ym1pdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlN1Ym1pdFJlc3BvbnNlEj8KBkFuc3dlchIZLmJvdGNvcmUudjEuQW5zd2VyUmVxdWVzdBoaLmJvdGNvcmUudjEuQW5zd2VyUmVzcG9uc2USPwoGQ2FuY2VsEhkuYm90Y29yZS52MS5DYW5jZWxSZXF1ZXN0GhouYm90Y29yZS52MS5DYW5jZWxSZXNwb25zZRI/CgZEZWxldGUSGS5ib3Rjb3JlLnYxLkRlbGV0ZVJlcXVlc3QaGi5ib3Rjb3JlLnYxLkRlbGV0ZVJlc3BvbnNlEksKCkxpc3RFdmVudHMSHS5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXF1ZXN0Gh4uYm90Y29yZS52MS5MaXN0RXZlbnRzUmVzcG9uc2USPwoGUHV0Qm90EhkuYm90Y29yZS52MS5QdXRCb3RSZXF1ZXN0GhouYm90Y29yZS52MS5QdXRCb3RSZXNwb25zZRI/CgZHZXRCb3QSGS5ib3Rjb3JlLnYxLkdldEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkdldEJvdFJlc3BvbnNlEkoKCVN1YnNjcmliZRIcLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVxdWVzdBodLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVzcG9uc2UwARJOCgtMaXN0VGhyZWFkcxIeLmJvdGNvcmUudjEuTGlzdFRocmVhZHNSZXF1ZXN0Gh8uYm90Y29yZS52MS5MaXN0VGhyZWFkc1Jlc3BvbnNlEk4KC0xpc3RSdW5uZXJzEh4uYm90Y29yZS52MS5MaXN0UnVubmVyc1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RSdW5uZXJzUmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9wcmV0dHlzbWFydGRldi9ib3Rjb3JlL3Byb3RvL2dlbi9ib3Rjb3JlL3YxO2JvdGNvcmV2MWIGcHJvdG8z", [file_botcore_v1_common, file_botcore_v1_runtime, file_google_protobuf_timestamp]);
+  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCKrAQoSTGlzdFRocmVhZHNSZXF1ZXN0EiQKBXVuZGVyGAEgASgLMhUuYm90Y29yZS52MS5TY29wZVBhdGgSDwoHcnVudGltZRgCIAEoCRIoCgZzdGF0dXMYAyABKA4yGC5ib3Rjb3JlLnYxLlRocmVhZFN0YXR1cxIRCglpZF9wcmVmaXgYBCABKAkSDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJaChNMaXN0VGhyZWFkc1Jlc3BvbnNlEioKB3RocmVhZHMYASADKAsyGS5ib3Rjb3JlLnYxLlRocmVhZFN1bW1hcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJItoCCg1UaHJlYWRTdW1tYXJ5EgoKAmlkGAEgASgJEg0KBXNjb3BlGAIgAygJEg8KB3J1bnRpbWUYAyABKAkSCwoDYm90GAQgASgJEhMKC2JvdF92ZXJzaW9uGAUgASgFEigKBnN0YXR1cxgGIAEoDjIYLmJvdGNvcmUudjEuVGhyZWFkU3RhdHVzEhgKEHVuZmluaXNoZWRfdHVybnMYByABKAUSFwoPcnVudGltZV92ZXJzaW9uGAggASgJEhUKDXF1ZXN0aW9uX29wZW4YCSABKAgSEQoJcnVubmVyX2lkGAogASgJEhUKDWxlYXNlX2V4cGlyZWQYCyABKAgSLgoKY3JlYXRlZF9hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJYWN0aXZlX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI3ChJMaXN0UnVubmVyc1JlcXVlc3QSDQoFbGltaXQYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCSJcChNMaXN0UnVubmVyc1Jlc3BvbnNlEiwKB3J1bm5lcnMYASADKAsyGy5ib3Rjb3JlLnYxLkNvbm5lY3RlZFJ1bm5lchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkipAIKD0Nvbm5lY3RlZFJ1bm5lchIKCgJpZBgBIAEoCRIQCgh0b2tlbl9pZBgCIAEoCRIpCghydW50aW1lcxgDIAMoCzIXLmJvdGNvcmUudjEuUnVudGltZUluZm8SDwoHdGVuYW50cxgEIAMoCRITCgttYXhfdGhyZWFkcxgFIAEoBRIUCgxoZWxkX3RocmVhZHMYBiABKAUSMAoMY29ubmVjdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtpbnN0YW5jZV9pZBgJIAEoCRIYChBwcm90b2NvbF92ZXJzaW9uGAogASgJIkgKEExpc3RUdXJuc1JlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEhIKCnBhZ2VfdG9rZW4YAyABKAkiVAoRTGlzdFR1cm5zUmVzcG9uc2USJgoFdHVybnMYASADKAsyFy5ib3Rjb3JlLnYxLlR1cm5TdW1tYXJ5EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSLNAgoLVHVyblN1bW1hcnkSCgoCaWQYASABKAkSJgoGc3RhdHVzGAIgASgOMhYuYm90Y29yZS52MS5UdXJuU3RhdHVzEhAKCGF0dGVtcHRzGAMgASgFEhcKD3J1bnRpbWVfdmVyc2lvbhgEIAEoCRIVCg1xdWVzdGlvbl9vcGVuGAUgASgIEi4KCmNyZWF0ZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnN0YXJ0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCGVuZGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBImCgVzdGVwcxgJIAMoCzIXLmJvdGNvcmUudjEuU3RlcFN1bW1hcnkSEgoKbW9yZV9zdGVwcxgKIAEoCSKmAQoLU3RlcFN1bW1hcnkSCwoDa2V5GAEgASgJEiIKBmVmZmVjdBgCIAEoDjISLmJvdGNvcmUudjEuRWZmZWN0EiYKBnN0YXR1cxgDIAEoDjIWLmJvdGNvcmUudjEuU3RlcFN0YXR1cxIQCghhdHRlbXB0cxgEIAEoBRIsCghiZWdhbl9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqVwoKU3VibWl0TW9kZRIbChdTVUJNSVRfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNVQk1JVF9NT0RFX1FVRVVFEAESFQoRU1VCTUlUX01PREVfU1RFRVIQAiqHAQoNQW5zd2VyUmVmdXNhbBIeChpBTlNXRVJfUkVGVVNBTF9VTlNQRUNJRklFRBAAEhsKF0FOU1dFUl9SRUZVU0FMX0FOU1dFUkVEEAESGgoWQU5TV0VSX1JFRlVTQUxfRVhQSVJFRBACEh0KGUFOU1dFUl9SRUZVU0FMX1RVUk5fRU5ERUQQAyppCg5TdWJzY3JpYmVTdGFydBIfChtTVUJTQ1JJQkVfU1RBUlRfVU5TUEVDSUZJRUQQABIXChNTVUJTQ1JJQkVfU1RBUlRfTk9XEAESHQoZU1VCU0NSSUJFX1NUQVJUX0JFR0lOTklORxACKpQBCgxUaHJlYWRTdGF0dXMSHQoZVEhSRUFEX1NUQVRVU19VTlNQRUNJRklFRBAAEhYKElRIUkVBRF9TVEFUVVNfSURMRRABEhgKFFRIUkVBRF9TVEFUVVNfUVVFVUVEEAISGQoVVEhSRUFEX1NUQVRVU19SVU5OSU5HEAMSGAoUVEhSRUFEX1NUQVRVU19QQVJLRUQQBCqlAQoKU3RlcFN0YXR1cxIbChdTVEVQX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE1NURVBfU1RBVFVTX1JVTk5JTkcQARIUChBTVEVQX1NUQVRVU19ET05FEAISFgoSU1RFUF9TVEFUVVNfRkFJTEVEEAMSFwoTU1RFUF9TVEFUVVNfVU5LTk9XThAEEhoKFlNURVBfU1RBVFVTX1VORklOSVNIRUQQBTLrBgoNQ2xpZW50U2VydmljZRJRCgxDcmVhdGVUaHJlYWQSHy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QaIC5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlc3BvbnNlEj8KBlN1Ym1pdBIZLmJvdGNvcmUudjEuU3VibWl0UmVxdWVzdBoaLmJvdGNvcmUudjEuU3VibWl0UmVzcG9uc2USPwoGQW5zd2VyEhkuYm90Y29yZS52MS5BbnN3ZXJSZXF1ZXN0GhouYm90Y29yZS52MS5BbnN3ZXJSZXNwb25zZRI/CgZDYW5jZWwSGS5ib3Rjb3JlLnYxLkNhbmNlbFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkNhbmNlbFJlc3BvbnNlEj8KBkRlbGV0ZRIZLmJvdGNvcmUudjEuRGVsZXRlUmVxdWVzdBoaLmJvdGNvcmUudjEuRGVsZXRlUmVzcG9uc2USSwoKTGlzdEV2ZW50cxIdLmJvdGNvcmUudjEuTGlzdEV2ZW50c1JlcXVlc3QaHi5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXNwb25zZRI/CgZQdXRCb3QSGS5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlB1dEJvdFJlc3BvbnNlEj8KBkdldEJvdBIZLmJvdGNvcmUudjEuR2V0Qm90UmVxdWVzdBoaLmJvdGNvcmUudjEuR2V0Qm90UmVzcG9uc2USSgoJU3Vic2NyaWJlEhwuYm90Y29yZS52MS5TdWJzY3JpYmVSZXF1ZXN0Gh0uYm90Y29yZS52MS5TdWJzY3JpYmVSZXNwb25zZTABEk4KC0xpc3RUaHJlYWRzEh4uYm90Y29yZS52MS5MaXN0VGhyZWFkc1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RUaHJlYWRzUmVzcG9uc2USTgoLTGlzdFJ1bm5lcnMSHi5ib3Rjb3JlLnYxLkxpc3RSdW5uZXJzUmVxdWVzdBofLmJvdGNvcmUudjEuTGlzdFJ1bm5lcnNSZXNwb25zZRJICglMaXN0VHVybnMSHC5ib3Rjb3JlLnYxLkxpc3RUdXJuc1JlcXVlc3QaHS5ib3Rjb3JlLnYxLkxpc3RUdXJuc1Jlc3BvbnNlQkJaQGdpdGh1Yi5jb20vcHJldHR5c21hcnRkZXYvYm90Y29yZS9wcm90by9nZW4vYm90Y29yZS92MTtib3Rjb3JldjFiBnByb3RvMw", [file_botcore_v1_common, file_botcore_v1_runtime, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message botcore.v1.CreateThreadRequest
@@ -1086,6 +1086,192 @@ export const ConnectedRunnerSchema: GenMessage<ConnectedRunner> = /*@__PURE__*/
   messageDesc(file_botcore_v1_client, 30);
 
 /**
+ * @generated from message botcore.v1.ListTurnsRequest
+ */
+export type ListTurnsRequest = Message<"botcore.v1.ListTurnsRequest"> & {
+  /**
+   * @generated from field: string thread_id = 1;
+   */
+  threadId: string;
+
+  /**
+   * At most this many turns. 0 means the server's default.
+   *
+   * @generated from field: int32 limit = 2;
+   */
+  limit: number;
+
+  /**
+   * The next_page_token of the page before, or the more_steps of a turn. Empty for
+   * the first page.
+   *
+   * @generated from field: string page_token = 3;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListTurnsRequest.
+ * Use `create(ListTurnsRequestSchema)` to create a new message.
+ */
+export const ListTurnsRequestSchema: GenMessage<ListTurnsRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 31);
+
+/**
+ * @generated from message botcore.v1.ListTurnsResponse
+ */
+export type ListTurnsResponse = Message<"botcore.v1.ListTurnsResponse"> & {
+  /**
+   * The newest first: in the opposite order to that in which they run. Input that
+   * was submitted and isn't in the queue yet is no turn yet.
+   *
+   * @generated from field: repeated botcore.v1.TurnSummary turns = 1;
+   */
+  turns: TurnSummary[];
+
+  /**
+   * Empty on the last page.
+   *
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListTurnsResponse.
+ * Use `create(ListTurnsResponseSchema)` to create a new message.
+ */
+export const ListTurnsResponseSchema: GenMessage<ListTurnsResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 32);
+
+/**
+ * TurnSummary is a turn as a list shows it, without its input, its result and its
+ * error.
+ *
+ * @generated from message botcore.v1.TurnSummary
+ */
+export type TurnSummary = Message<"botcore.v1.TurnSummary"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: botcore.v1.TurnStatus status = 2;
+   */
+  status: TurnStatus;
+
+  /**
+   * How often a runner started it since it last parked, which is what counts
+   * against the limit on attempts.
+   *
+   * @generated from field: int32 attempts = 3;
+   */
+  attempts: number;
+
+  /**
+   * The version of the runtime that started it. Empty if none has.
+   *
+   * @generated from field: string runtime_version = 4;
+   */
+  runtimeVersion: string;
+
+  /**
+   * An answer to a question of the turn would be accepted now.
+   *
+   * @generated from field: bool question_open = 5;
+   */
+  questionOpen: boolean;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 6;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * When it first started. Unset if it never did.
+   *
+   * @generated from field: google.protobuf.Timestamp started_at = 7;
+   */
+  startedAt?: Timestamp | undefined;
+
+  /**
+   * Unset while it has not ended.
+   *
+   * @generated from field: google.protobuf.Timestamp ended_at = 8;
+   */
+  endedAt?: Timestamp | undefined;
+
+  /**
+   * In the order of their keys, which says nothing about when they ran.
+   *
+   * @generated from field: repeated botcore.v1.StepSummary steps = 9;
+   */
+  steps: StepSummary[];
+
+  /**
+   * Empty if steps has all that are left. Otherwise, the page_token that gives this
+   * turn alone, with the steps after these.
+   *
+   * @generated from field: string more_steps = 10;
+   */
+  moreSteps: string;
+};
+
+/**
+ * Describes the message botcore.v1.TurnSummary.
+ * Use `create(TurnSummarySchema)` to create a new message.
+ */
+export const TurnSummarySchema: GenMessage<TurnSummary> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 33);
+
+/**
+ * StepSummary is a step as a list shows it, without its result and its error.
+ *
+ * @generated from message botcore.v1.StepSummary
+ */
+export type StepSummary = Message<"botcore.v1.StepSummary"> & {
+  /**
+   * @generated from field: string key = 1;
+   */
+  key: string;
+
+  /**
+   * EFFECT_UNSPECIFIED for a step whose work botcore does: a question, a child that
+   * is started, a wait for children, or steering.
+   *
+   * @generated from field: botcore.v1.Effect effect = 2;
+   */
+  effect: Effect;
+
+  /**
+   * @generated from field: botcore.v1.StepStatus status = 3;
+   */
+  status: StepStatus;
+
+  /**
+   * How often it began.
+   *
+   * @generated from field: int32 attempts = 4;
+   */
+  attempts: number;
+
+  /**
+   * When it first began.
+   *
+   * @generated from field: google.protobuf.Timestamp began_at = 5;
+   */
+  beganAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message botcore.v1.StepSummary.
+ * Use `create(StepSummarySchema)` to create a new message.
+ */
+export const StepSummarySchema: GenMessage<StepSummary> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 34);
+
+/**
  * SubmitMode says what happens to input that arrives while a turn runs.
  *
  * @generated from enum botcore.v1.SubmitMode
@@ -1241,6 +1427,64 @@ export const ThreadStatusSchema: GenEnum<ThreadStatus> = /*@__PURE__*/
   enumDesc(file_botcore_v1_client, 3);
 
 /**
+ * StepStatus is what became of a step.
+ *
+ * @generated from enum botcore.v1.StepStatus
+ */
+export enum StepStatus {
+  /**
+   * @generated from enum value: STEP_STATUS_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * It has begun, no outcome is stored, and its turn has not ended. A question that
+   * waits for an answer is one. So is a step whose runner was lost, until the turn
+   * comes to it again.
+   *
+   * @generated from enum value: STEP_STATUS_RUNNING = 1;
+   */
+  RUNNING = 1,
+
+  /**
+   * Its result is stored.
+   *
+   * @generated from enum value: STEP_STATUS_DONE = 2;
+   */
+  DONE = 2,
+
+  /**
+   * Its error is stored. The SDKs store that of a step with EFFECT_ONCE and of a
+   * question that nobody answered. Any other step that fails can be run again, so
+   * it stays without an outcome.
+   *
+   * @generated from enum value: STEP_STATUS_FAILED = 3;
+   */
+  FAILED = 3,
+
+  /**
+   * Nobody knows whether the work was done: a step with EFFECT_ONCE was lost with
+   * its runner, or had no stored outcome when its turn ended. It is not repeated.
+   *
+   * @generated from enum value: STEP_STATUS_UNKNOWN = 4;
+   */
+  UNKNOWN = 4,
+
+  /**
+   * Any other step that had no stored outcome when its turn ended.
+   *
+   * @generated from enum value: STEP_STATUS_UNFINISHED = 5;
+   */
+  UNFINISHED = 5,
+}
+
+/**
+ * Describes the enum botcore.v1.StepStatus.
+ */
+export const StepStatusSchema: GenEnum<StepStatus> = /*@__PURE__*/
+  enumDesc(file_botcore_v1_client, 4);
+
+/**
  * ClientService is what apps and services talk to. None of its calls
  * appends to a thread's events. Only the lease holder does that.
  *
@@ -1350,6 +1594,17 @@ export const ClientService: GenService<{
     methodKind: "unary";
     input: typeof ListRunnersRequestSchema;
     output: typeof ListRunnersResponseSchema;
+  },
+  /**
+   * Lists the turns of a thread with their steps, the newest turn first, a page
+   * at a time. It needs the verb read.
+   *
+   * @generated from rpc botcore.v1.ClientService.ListTurns
+   */
+  listTurns: {
+    methodKind: "unary";
+    input: typeof ListTurnsRequestSchema;
+    output: typeof ListTurnsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_botcore_v1_client, 0);

@@ -112,6 +112,7 @@ message Lease {
 | Delete a thread or a tree | unary | `write` |
 | Read a page of a thread's events | unary | `read` |
 | List threads, in pages | unary | `read` |
+| List a thread's turns with their steps, in pages | unary | `read` |
 | List the connected runners, in pages | unary | admin token, without a grant |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
@@ -139,12 +140,31 @@ message Lease {
 - A runner's id is unique only together with its token's.
 - Turns that wait for a runtime that no listed runner serves are what an operator looks for. Compare the runtime, the tenant and the version that the turn needs.
 
-Pages, the same for both:
-- `limit` is 100 by default. More than 500 counts as 500.
-- `next_page_token` goes into the next request with the same filters. Any other filter with it is `invalid`. It is opaque, works at any instance, and never names a thread that the caller may not see.
+`ListTurns` gives the turns of one thread, the newest first, and with each its steps.
+
+- **Turn.** The id, status, attempts, the version of the runtime that started it, whether a question is open, and when it was created, started for the first time and ended. The attempts are those since the turn last parked, which is what counts against the limit.
+- **Step.** The key, effect, attempts, status and when it first began. A step whose work botcore does, such as a question or a join, has no effect. The keys give the order. No step has a time at which it ended, because the journal doesn't store one.
+- **Status of a step:**
+
+  | Status | Meaning |
+  |---|---|
+  | `running` | It has begun, no outcome is stored, and its turn has not ended. A question that waits is one, and so is a step whose runner was lost, until the turn comes to it again. |
+  | `done` | Its result is stored |
+  | `failed` | Its error is stored: that of a `once` step, or of a question that nobody answered in time. Any other step that fails can be run again, so the SDKs store no failure of it, and it stays `running` and then `unfinished`. |
+  | `unknown` | Nobody knows whether its work was done: a `once` step that was lost with its runner, or that had no stored outcome when its turn ended |
+  | `unfinished` | Any other step that had no stored outcome when its turn ended |
+
+- **What it leaves out.** Input, results, the text of errors, questions and answers, refs and jobs. What a thread said is in its events.
+- **Rights.** A thread outside of the grant's scope is `not found`, with the words for one that isn't there. Runner tokens are `denied`.
+- **Pages.** 20 turns by default and 100 at most, and 100 steps with each turn. If a turn has more steps, `more_steps` is the page token that gives this turn alone with the next ones.
+- Input that botcore has taken and not yet moved to the queue is no turn yet, as in `ListThreads`. A turn that is submitted while somebody goes through the pages isn't on those that follow.
+
+Pages, the same for all three:
+- For threads and runners, `limit` is 100 by default. More than 500 counts as 500.
+- `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is opaque, works at any instance, and never names a thread that the caller may not see.
 - Only an empty `next_page_token` says that the list is over. A page can have few entries or none before that, because botcore looks at a limited number of threads for each.
-- The order is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.
-- The SDKs also have a walk through all pages: `AllThreads` and `AllRunners` in Go, `allThreads` and `allRunners` in TypeScript.
+- The order of threads and runners is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.
+- The SDKs also have a walk through all pages: `AllThreads`, `AllRunners` and `AllTurns` in Go, `allThreads`, `allRunners` and `allTurns` in TypeScript. The one for turns gives each turn with all of its steps.
 
 ### Subscribe
 

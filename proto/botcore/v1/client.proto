@@ -35,6 +35,9 @@ service ClientService {
   // Lists the runners that are connected, to any instance. Only an administrator
   // can.
   rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
+  // Lists the turns of a thread with their steps, the newest turn first, a page
+  // at a time. It needs the verb read.
+  rpc ListTurns(ListTurnsRequest) returns (ListTurnsResponse);
 }
 
 message CreateThreadRequest {
@@ -385,4 +388,78 @@ message ConnectedRunner {
   string instance_id = 9;
   // The protocol version that it speaks.
   string protocol_version = 10;
+}
+
+message ListTurnsRequest {
+  string thread_id = 1;
+  // At most this many turns. 0 means the server's default.
+  int32 limit = 2;
+  // The next_page_token of the page before, or the more_steps of a turn. Empty for
+  // the first page.
+  string page_token = 3;
+}
+
+message ListTurnsResponse {
+  // The newest first: in the opposite order to that in which they run. Input that
+  // was submitted and isn't in the queue yet is no turn yet.
+  repeated TurnSummary turns = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+// TurnSummary is a turn as a list shows it, without its input, its result and its
+// error.
+message TurnSummary {
+  string id = 1;
+  TurnStatus status = 2;
+  // How often a runner started it since it last parked, which is what counts
+  // against the limit on attempts.
+  int32 attempts = 3;
+  // The version of the runtime that started it. Empty if none has.
+  string runtime_version = 4;
+  // An answer to a question of the turn would be accepted now.
+  bool question_open = 5;
+  google.protobuf.Timestamp created_at = 6;
+  // When it first started. Unset if it never did.
+  google.protobuf.Timestamp started_at = 7;
+  // Unset while it has not ended.
+  google.protobuf.Timestamp ended_at = 8;
+  // In the order of their keys, which says nothing about when they ran.
+  repeated StepSummary steps = 9;
+  // Empty if steps has all that are left. Otherwise, the page_token that gives this
+  // turn alone, with the steps after these.
+  string more_steps = 10;
+}
+
+// StepStatus is what became of a step.
+enum StepStatus {
+  STEP_STATUS_UNSPECIFIED = 0;
+  // It has begun, no outcome is stored, and its turn has not ended. A question that
+  // waits for an answer is one. So is a step whose runner was lost, until the turn
+  // comes to it again.
+  STEP_STATUS_RUNNING = 1;
+  // Its result is stored.
+  STEP_STATUS_DONE = 2;
+  // Its error is stored. The SDKs store that of a step with EFFECT_ONCE and of a
+  // question that nobody answered. Any other step that fails can be run again, so
+  // it stays without an outcome.
+  STEP_STATUS_FAILED = 3;
+  // Nobody knows whether the work was done: a step with EFFECT_ONCE was lost with
+  // its runner, or had no stored outcome when its turn ended. It is not repeated.
+  STEP_STATUS_UNKNOWN = 4;
+  // Any other step that had no stored outcome when its turn ended.
+  STEP_STATUS_UNFINISHED = 5;
+}
+
+// StepSummary is a step as a list shows it, without its result and its error.
+message StepSummary {
+  string key = 1;
+  // EFFECT_UNSPECIFIED for a step whose work botcore does: a question, a child that
+  // is started, a wait for children, or steering.
+  Effect effect = 2;
+  StepStatus status = 3;
+  // How often it began.
+  int32 attempts = 4;
+  // When it first began.
+  google.protobuf.Timestamp began_at = 5;
 }
