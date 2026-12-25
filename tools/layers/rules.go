@@ -41,12 +41,15 @@ const (
 	l2         = "server/internal/command"
 	rpc        = "server/internal/rpc/..."
 	cli        = "server/internal/cli/..."
+	tui        = "server/internal/tui"
 	instance   = "server/internal/instance"
 	embedded   = "server"
-	schemas    = "proto/..."
-	core       = "sdk/core"
-	wire       = "sdk/internal/wire"
-	runtime    = "sdk/runtime"
+	// botcoretest is for the tests of programs outside.
+	botcoretest = "server/botcoretest"
+	schemas     = "proto/..."
+	core        = "sdk/core"
+	wire        = "sdk/internal/wire"
+	runtime     = "sdk/runtime"
 	// runtimetest is the public helper for testing a runtime. It builds on
 	// wiretest, so that a runtime's author needs neither.
 	runtimetest = "sdk/runtime/runtimetest"
@@ -87,6 +90,14 @@ var rules = []rule{
 	},
 	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
 	{
+		// The view in a terminal is a client like any other. Its tests give it a
+		// botcore and a runner.
+		layer: "L3 tui",
+		pkgs:  []string{tui},
+		may:   []string{core, "sdk/client"},
+		tests: []string{embedded, botcoretest, runtime},
+	},
+	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
@@ -98,7 +109,7 @@ var rules = []rule{
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, l2, cli, instance},
+		may:   []string{driver, l2, cli, tui, instance},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
@@ -107,6 +118,8 @@ var rules = []rule{
 		may:   []string{driver, l2, instance},
 		tests: []string{schemas},
 	},
+	// The helper for tests of programs, on what a program that embeds botcore has.
+	{layer: "L4 test helper", pkgs: []string{botcoretest}, may: []string{embedded}, tests: []string{driver}},
 
 	{layer: "S0 core", pkgs: []string{core}},
 	{layer: "S1 wire", pkgs: []string{wire + "/..."}, may: []string{core, wire + "/...", schemas}},
@@ -155,7 +168,7 @@ var rules = []rule{
 		layer: "example",
 		pkgs:  []string{"example/..."},
 		may:   []string{"sdk/...", "example/...", embedded, driver},
-		tests: []string{queuetest, bridgetest},
+		tests: []string{queuetest, bridgetest, botcoretest},
 	},
 	// A conformance runner is a program on an SDK's public packages.
 	{
@@ -170,7 +183,7 @@ var rules = []rule{
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "botcoretest"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.

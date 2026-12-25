@@ -46,7 +46,7 @@ func (e *Error) Error() string { return e.Message }
 // Unauthenticated builds the error for a call without a token that lets it in.
 func Unauthenticated(msg string) *Error {
 	return &Error{Code: CodeUnauthenticated, Message: msg,
-		Fix: "send a token as \"Authorization: Bearer <token>\""}
+		Fix: "send one that \"botcore token create\" printed as \"Authorization: Bearer <token>\"; for \"botcore dev\" it is the one in dev.env"}
 }
 
 // UnsupportedVersion builds the error for a protocol version botcore

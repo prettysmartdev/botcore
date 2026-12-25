@@ -7,10 +7,14 @@ Build tools: make, go, npm, buf, and cargo for Rust (planned)
 
 Developer Loop:
 - `make generate` after a change in `proto/`. It needs `make tools` once, and npm for the TypeScript generator.
-- `go.work` joins the Go modules, so each is built with the others as they are in your copy. It is committed. With `GOWORK=off`, `sdk` and `server` take the version of `proto` that their `go.mod` names.
+- `go.work` joins the Go modules, so each is built with the others as they are in your copy. It is committed. With `GOWORK=off`, `sdk` and `server` take the version of `proto` that their `go.mod` names, and `server` that of `sdk`. Between releases that can be older than what `server` needs, so it may not build that way.
 - `make outside` checks that the published Go modules work without the rest of the repository. It fetches what `go.mod` names, so it can need the network.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
-- `botcore dev` will be one command for an app's own project (planned, #15). In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It keeps its data in `botcore.db`. If it refuses that file because its layout is from before the first release, stop it, delete `botcore.db`, `botcore.db-wal` and `botcore.db-shm`, and start again. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev-token-for-this-machine`.
+- `botcore dev` is for an app's own project, see [`cli.md`](../uxui/cli.md). `make botcore` builds it as `bin/botcore`. Each project has a usual port between 8080 and 8179, from the path of its directory, so several can run at once. Read the URL from what it prints or from `.botcore/dev.env`. In a terminal it shows a view of the threads, `--no-tui` prints the log. A program that starts it can add `--stop-with-stdin`, so that it never outlives that program. In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It keeps its data in `botcore.db`. If it refuses that file because its layout is from before the first release, stop it, delete `botcore.db`, `botcore.db-wal` and `botcore.db-shm`, and start again. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev-token-for-this-machine`.
+
+- What `botcore init` writes is in `server/internal/command/starter/`. The files end in `.tmpl`, so that Go doesn't build them there. `example/starter_test.go` and `ts/src/e2e/starter.test.ts` compile and run them with the SDKs of your copy.
+
+- The view in the terminal is `server/internal/tui`, on [Bubble Tea](https://github.com/charmbracelet/bubbletea). Its tests run the model without a terminal, on an embedded botcore with a runner, and draw every part at many sizes. `BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=dev-token-for-this-machine bin/botcore tui` shows the botcore of `make dev`.
 
 Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
@@ -18,6 +22,21 @@ Local testing:
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
 - Tests use scripted model endpoints and a small test agent for ACP. They need no API keys. `make test-real` is the exception, see below.
 - Test storage behaviour against real databases, not mocks.
+
+## botcore in the tests of a program:
+
+Both SDKs have a helper that gives a test a real botcore on a temporary SQLite file, and stops it afterwards. They are for people who build on botcore. botcore's own tests have their own ways to start one.
+
+- Go: `botcoretest.Start(t, server.Options{})`, from the package [`server/botcoretest`](../../server/botcoretest). It is an embedded botcore in the test's process. `Handler()` is for the `Handler` field of the SDK's runtime and client, and `Listen()` gives a URL and a token for other processes. The options are those of the package `server`, so a test can use a bridge, a queue driver or a setting. Only `DatabaseURL` names another database: a `BOTCORE_DATABASE_URL` from `Getenv` is ignored, so that a test never migrates the database that the shell happens to name. It has the defaults of `botcore serve`: a test that kills runners sets a shorter `BOTCORE_LEASE_TTL`.
+- TypeScript: `await startBotcore()`, from `@botcore/sdk/testing`. It runs `botcore dev` with a temporary directory on a free port, and has `url`, `token` and `stop()`. The binary is that of `@botcore/cli` in the project, else the one on the `PATH`, or the one in the option `binary`. It starts the binary itself and not the launcher, whose `lib/path.js` prints where it is. botcore runs with `--stop-with-stdin`, and the helper holds that pipe: `stop()` closes it, and so does the end of the test's process, even if it is killed. What hasn't stopped after 15 seconds is killed, with all that it started. A test process that is killed by a signal leaves the temporary directory behind. It ignores `BOTCORE_` variables that are set, so a test never gets at another botcore's database. The option `env` has settings by these names, such as `{ BOTCORE_LEASE_TTL: "4s" }` for a test that kills runners. It refuses other names, and the database, the address, TLS and the token, which the helper chooses itself.
+- Both fail the test if botcore ended by itself.
+
+## What a developer outside gets:
+
+- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore init` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
+- `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
+- `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `make image-builder`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
+- `BOTCORE_TEST_CLI_RELEASE` has `@botcore/cli` take the binary from a local directory with archives and `checksums.txt`, such as `dist/release`. It is for these tests and for trying a build. It prints a line whenever it is used. The checksum always comes from the package itself, which `make npm-packages` puts there, and never from that directory.
 
 ## Against real agents and endpoints:
 

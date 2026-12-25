@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,11 +22,31 @@ type Env struct {
 	// Environ is the whole environment, in the form of os.Environ. A name that
 	// is spelt wrong is only found there.
 	Environ []string
-	Stdout  io.Writer
-	Stderr  io.Writer
-	// Serve runs an instance until ctx ends. The entry point passes it in,
-	// because an instance has the RPC frontend, and no frontend knows another.
-	Serve func(ctx context.Context, cfg command.Config, log *slog.Logger) error
+	// Stdin is only read by "botcore dev --stop-with-stdin". InputTerminal says that
+	// it is a terminal.
+	Stdin         io.Reader
+	InputTerminal bool
+	Stdout        io.Writer
+	Stderr        io.Writer
+	// Terminal says that a person sits at Stdout and at the input.
+	Terminal bool
+	// Build is what the binary is.
+	Build command.Build
+	// Open opens an instance that listens. The entry point passes it in, because an
+	// instance has the RPC frontend, and no frontend knows another. Probe is there
+	// for the same reason.
+	Open  func(ctx context.Context, cfg command.Config, log *slog.Logger) (Instance, error)
+	Probe command.Prober
+	// View shows a botcore in the terminal until ctx ends or the user closes it. That
+	// stops botcore too if it is "botcore dev". Nil if there is no such view.
+	View func(ctx context.Context, v View) error
+}
+
+// Instance is a botcore that has its port. Run has to be called, and works until
+// ctx ends.
+type Instance interface {
+	Addr() string
+	Run(ctx context.Context) error
 }
 
 // Run runs one command and returns the exit code.
@@ -48,6 +69,9 @@ func Run(ctx context.Context, e Env) int {
 	if isHelp(e.Args[0]) {
 		usage(e.Stdout)
 		return 0
+	}
+	if e.Args[0] == "--version" {
+		e.Args = append([]string{"version"}, e.Args[1:]...)
 	}
 	c, args, ok := find(e.Args)
 	if !ok {
@@ -72,8 +96,32 @@ func Run(ctx context.Context, e Env) int {
 		commandUsage(e.Stderr, c)
 		return 2
 	}
+	switch c.Name {
+	case "version": // it works whatever the environment is
+		return version(e, args)
+	case "init":
+		return initialize(e, args)
+	}
 	if err := command.CheckEnviron(e.Environ); err != nil {
 		return misused(e, c.Name, err)
+	}
+	switch c.Name {
+	case "dev":
+		return dev(ctx, e, args)
+	case "doctor":
+		return doctor(ctx, e, args)
+	case "tui":
+		return tui(ctx, e, args)
+	}
+	if getenv := e.Getenv; c.Name != "serve" {
+		// These commands take no calls. Somebody who has the variables of dev.env in
+		// the shell can use them.
+		e.Getenv = func(name string) string {
+			if v := getenv(name); name != "BOTCORE_TOKEN" || v != command.DevToken {
+				return v
+			}
+			return ""
+		}
 	}
 	if strings.HasPrefix(c.Name, "token ") {
 		return token(ctx, e, c.Name, args)
@@ -94,7 +142,10 @@ func Run(ctx context.Context, e Env) int {
 	log := slog.New(slog.NewTextHandler(e.Stderr, nil))
 	switch c.Name {
 	case "serve":
-		err = e.Serve(ctx, cfg, log)
+		var i Instance
+		if i, err = e.Open(ctx, cfg, log); err == nil {
+			err = i.Run(ctx)
+		}
 	case "migrate":
 		err = command.Migrate(ctx, cfg, e.Stdout)
 	case "generation raise":
@@ -129,7 +180,7 @@ func synopsis(c command.CLICommand) string {
 	switch {
 	case c.Takes != "":
 		return c.Name + " " + c.Takes
-	case c.Flags:
+	case c.Flags, len(c.Options) > 0:
 		return c.Name + " [flags]"
 	}
 	return c.Name
@@ -171,6 +222,15 @@ func commandUsage(w io.Writer, c command.CLICommand) {
 	} else {
 		fmt.Fprintf(w, "Usage: botcore %s\n\n%s\n", synopsis(c), sentence(c.Help))
 	}
+	if len(c.Options) > 0 {
+		fmt.Fprintln(w, "\nFlags:")
+		for _, o := range c.Options {
+			fmt.Fprintf(w, "  %-22s %s\n", strings.TrimSpace("--"+o.Name+" "+o.Takes), o.Help)
+		}
+	}
+	if c.NoDatabase {
+		return
+	}
 	if c.Flags {
 		fmt.Fprintln(w, "\nSettings (a flag wins over the environment; secrets are read from the environment only):")
 	} else {
@@ -192,6 +252,37 @@ func commandUsage(w io.Writer, c command.CLICommand) {
 		}
 		fmt.Fprintf(w, "  %-22s %-28s %s%s\n", flag, s.Env, s.Help, def)
 	}
+}
+
+// parse reads the flags of a command that takes no other arguments. It binds those
+// in values to its options by their names, and refuses a flag without a value, as
+// that of a variable which isn't set.
+func parse(c string, args []string, values map[string]any) error {
+	fs := flag.NewFlagSet(c, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	for name, v := range values {
+		switch v := v.(type) {
+		case *string:
+			fs.StringVar(v, name, "", "")
+		case *int:
+			fs.IntVar(v, name, 0, "")
+		case *bool:
+			fs.BoolVar(v, name, false, "")
+		}
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" {
+			err = fmt.Errorf("--%s is empty", f.Name)
+		}
+	})
+	return err
 }
 
 // sentence is a line of help on its own.

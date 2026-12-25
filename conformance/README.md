@@ -217,6 +217,12 @@ The call is made with the token given in the configuration. With `grant`, it is 
 | `events` | `thread`, `after?`, `limit?` | `{"events": [...], "last_seq": 12}`, one page |
 | `put_bot` | `name`, `runtime`, `refs?` | `{"name": "", "version": 1, "runtime": "", "refs": {}, "created": true}` |
 | `get_bot` | `name`, `version?` (the newest without it) | The same without `created` |
+| `list_threads` | `under?`, `runtime?`, `status?`, `id_prefix?`, `limit?`, `page?` | `{"threads": [...], "next": ""}`, one page |
+| `all_threads` | `under?`, `runtime?`, `status?`, `id_prefix?` | The ids, from the SDK's own walk through all pages |
+| `list_runners` | `limit?`, `page?` | `{"runners": [...], "next": ""}`, one page |
+| `all_runners` | | The ids, from the SDK's own walk through all pages |
+| `list_turns` | `thread`, `limit?`, `page?` | `{"turns": [...], "next": ""}`, one page |
+| `all_turns` | `thread` | The turns, from the SDK's own walk through all pages |
 | `subscribe` | `sub`, `selector`, `cursor?`, `start?` (`now` or `beginning`) | null, at once |
 | `unsubscribe` | `sub` | null |
 | `login` | `session`, `login`, `times?` | How often the BFF had asked for this session's login before |
@@ -225,6 +231,8 @@ The call is made with the token given in the configuration. With `grant`, it is 
 
 - If a submit has messages and a text, the messages come first and the text is one more, with the role `user`.
 - An event is written with the fields that the BFF gives it: `thread`, `seq`, `turn`, `step_key`, `type`, `id`, `data` and `time`. Here it is compared as JSON and not by its bytes, so numbers in `data` may go through the language's own types.
+- A thread of a list has `id`, `scope`, `runtime`, `bot`, `bot_version`, `status`, `unfinished_turns`, `runtime_version`, `question_open`, `runner`, `lease_expired`, `created` and `active`. A runner has `id`, `token`, `runtimes` (a list of `name`, `version`, `replay`, `steer` and `park`), `tenants`, `max_threads`, `held_threads`, `connected`, `seen`, `instance` and `protocol`. No field is left out, lists are never null, and times are written as in an event.
+- A turn of a list has `id`, `status`, `attempts`, `runtime_version`, `question_open`, `created`, `started`, `ended`, `steps` and `more_steps`, and a step `key`, `effect`, `status`, `attempts` and `began`. A time that has not come is null.
 - `selector` is `{"thread": id}`, `{"tree": id}`, `{"under": [tiers]}` or `{"any_of": [selectors]}`.
 
 - `login` sets what the login function says for a session from now on: what [the header](#the-bff) can hold but for a session, or null for no login. With `times`, it counts for only as many calls of the function, and what was set before applies again after them.

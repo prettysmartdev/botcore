@@ -1,0 +1,31 @@
+// The client: it begins a thread with the agent, sends it a message and prints the reply as it
+// comes.
+
+import { Client, Texts } from "@botcore/sdk/client";
+
+const { BOTCORE_URL: url, BOTCORE_TOKEN: token } = process.env;
+if (!url || !token) throw new Error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+
+const client = new Client({ url, token });
+const thread = await client.create({ scope: ["demo"], runtime: "echo" });
+await client.submit(thread, { text: process.argv[2] ?? "Hello", key: "first" });
+
+const texts = new Texts();
+let printed = "";
+for await (const update of client.subscribe({ thread }, { start: "beginning" })) {
+  const step = texts.add(update);
+  if (step) {
+    if (!step.text.startsWith(printed)) {
+      // another runner had to begin again
+      console.log();
+      printed = "";
+    }
+    process.stdout.write(step.text.slice(printed.length));
+    printed = step.text;
+  }
+  if (update.type === "event" && update.event.type === "turn.ended") {
+    console.log(`\n${update.event.json}`);
+    break;
+  }
+}
+client.close();

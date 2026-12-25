@@ -107,6 +107,9 @@ type Store interface {
 	// never calling it. It is called before any other method.
 	SetLimits(maxQueued int)
 
+	// Now is the time by the database's clock, which leases go by.
+	Now(ctx context.Context) (time.Time, error)
+
 	// CreateThread stores a root thread. With Bot set and Runtime empty,
 	// the newest version of that bot gives the runtime; an unknown bot is
 	// model.ErrNotFound.
@@ -139,6 +142,32 @@ type Store interface {
 	// in the inbox. Neither value ever changes and ids are never used again, so
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
+
+	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
+	// never change. A database that has none gets them.
+	PageKey(ctx context.Context) ([]byte, error)
+
+	// ListThreads returns up to limit threads that fit the filter, and where to go
+	// on. The order depends on the filter alone. A thread that is there and fits
+	// all the time is in the list once. A page takes a bounded time, so it can have
+	// fewer threads than the limit, or none, although more follow.
+	ListThreads(ctx context.Context, f ThreadFilter, after ThreadPlace, limit int) (ThreadPage, error)
+	// ListTurns returns up to limit turns of a thread, the newest first, each with up
+	// to steps of its steps by their keys, and where to go on with both. Both numbers
+	// are 1 or more.
+	ListTurns(ctx context.Context, thread string, after TurnPlace, limit, steps int) (TurnPage, error)
+	// PutRunners writes down that runners are connected, all or none. Of two
+	// connections of one runner, the newer one is kept, until it hasn't been seen
+	// for RunnerGone.
+	PutRunners(ctx context.Context, runners []RunnerSeen) error
+	// RemoveRunners deletes the rows of these connections. The row of another
+	// connection of the same runner stays.
+	RemoveRunners(ctx context.Context, conns []RunnerConn) error
+	// ConnectedRunners lists up to limit runners that were seen within RunnerGone,
+	// in the order of their owner names, from the one after the given name on.
+	ConnectedRunners(ctx context.Context, after string, limit int) ([]model.ConnectedRunner, error)
+	// PurgeRunners deletes the rows of runners that are no longer listed.
+	PurgeRunners(ctx context.Context) error
 
 	// Submit puts a row into the inbox and, if nobody has the thread locked,
 	// decides what waits there, in the order of the rows, as MoveInbox does. It

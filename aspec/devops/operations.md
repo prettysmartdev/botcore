@@ -2,8 +2,8 @@
 
 ## Installing and running
 Installation:
-- The `botcore` binary, which `make build` makes, or the Go server module embedded in a program.
-- Released binaries and a container image (planned, #15).
+- The `botcore` binary of a release, from GitHub, `go install`, npm or the container image, or the Go server module embedded in a program. [`uxui/setup.md`](../uxui/setup.md) has them all. Until the first release is tagged, `make build` in a clone makes the binary.
+- `botcore version` says which one runs.
 
 Setup and run:
 - Run `botcore migrate`, then `botcore serve`.
@@ -17,9 +17,9 @@ Environment variables:
 | `BOTCORE_BUS` | Server | `memory`, `poll` or `postgres`. By default `postgres` on Postgres and `memory` on SQLite. |
 | `BOTCORE_LISTEN` | Server | Address to listen on |
 | `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` | Server | Optional. PEM files with a certificate, followed by those that signed it, and its private key. Then botcore serves TLS on that address and nothing else. Both or neither. They are read at the start, so restart botcore after a renewal. |
-| `BOTCORE_TOKEN` | Server | Optional. An admin token besides those in the database, for local use and the first start. At least 16 bytes |
+| `BOTCORE_TOKEN` | Server | Optional. An admin token besides those in the database, for local use and the first start. At least 16 bytes, and not the token of `botcore dev` |
 
-The SDKs read no environment variables. A runner or an app gives them the URL and the token in the configuration, from wherever it keeps its secrets. The programs in `example/` read `BOTCORE_URL` and `BOTCORE_TOKEN` for that, and a program of your own can do the same.
+The SDKs read no environment variables. A runner or an app gives them the URL and the token in the configuration, from wherever it keeps its secrets. The programs in `example/` and those of `botcore init` read `BOTCORE_URL` and `BOTCORE_TOKEN` for that, and a program of your own can do the same. `botcore doctor` and `botcore tui` read the two in the same meaning.
 
 A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs. Stop botcore before you replace the file, and remove all three first.
 
@@ -34,6 +34,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
+| `BOTCORE_NO_RUNNER_AFTER` | 10s, and 3s for `botcore dev` | How long a turn waits before the log says that no runner of this instance has its runtime |
 | `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing. Without a bus (`BOTCORE_BUS=poll`) this is how late a stored event can be. |
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
 | `BOTCORE_TENANT_CATCH_UPS` | Half of `BOTCORE_CATCH_UPS`, rounded up | How many of these reads may be for one tenant, also when no other tenant has any |
@@ -56,6 +57,7 @@ What one call may carry has limits too. botcore checks them before it does anyth
 | | 16 | Tiers of a scope, with up to 128 bytes each |
 | | 10000 | Entries of any other list in a request, except the leases in a heartbeat |
 | | 2600 | Bytes in any other text, such as a name, a key or an id |
+| | 16384 | Bytes in the page token of a list |
 | | 65536 | Bytes in a request's headers. More is status 431. |
 | | 1m | How long a caller may take to send a request's body, and 10s for its headers |
 
@@ -119,6 +121,11 @@ Stopping:
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
 - The first version is 100. The layouts below it are from before the first release, and there is no upgrade from them. `botcore migrate` and `botcore serve` refuse such a database and change nothing in it. Use a new, empty database or Postgres schema, or drop botcore's tables, and run `botcore migrate`.
+- Version 101 adds what the lists of threads and runners need: the table `runners`, two indexes on `threads`, of which one replaces an older one, one on `turns`, and the table `installation` with the key of the page tokens. Building the indexes reads both tables whole, so it takes longer the more threads and turns there are. On Postgres:
+  - It begins by waiting for the transactions that have written to `threads` or `turns`, or have locked rows there. From then on, nobody can write to either until it is done, and everybody can read. A write that comes meanwhile waits, and fails as unavailable if that takes longer than it may.
+  - Then it drops the old index on `threads`, in a transaction of its own. That waits for everybody who has read `threads` in a transaction that is still open, and until it has it, new reads and writes of `threads` wait too. The rest takes a moment. If this is interrupted, the database is at version 101 and works, and the next `botcore migrate` drops the index.
+  - It doesn't get into the way of a transaction that has read or locked threads and writes them later. Only one that writes to `turns` first and to `threads` after that can end in a deadlock with it. botcore has none. Postgres then ends one of the two, and if that is the migration, nothing has changed and it can be run again.
+  - `botcore dev --postgres URL` migrates too, at its start: point it only at a database whose other users can take that.
 - An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. Nothing makes it safe to leave an old instance running, and no version is tested next to a newer schema.
 - On Postgres, two `botcore migrate` for one schema go one after the other. Installations in other schemas of the same database don't wait for them.
 - botcore migrates only its own tables, never those of an app behind a bridge.
@@ -199,6 +206,7 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
 | `there is no token` | No `BOTCORE_TOKEN`, and none in the database that isn't revoked. `botcore serve` looks at the start, an embedded botcore at the first call that isn't made in memory. |
 | `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. The last one comes once the database is closed. If a part failed, the second one is an error and says `because a part of it failed`. |
+| `http: ` | At a warning: what Go's HTTP server has to say about a connection, such as a TLS handshake that failed |
 | `calls took too long and were cut off` | At the end: with how many. Their callers repeat them. |
 | `calls that were cut off go on` | At the end: such a call didn't return either, and botcore closes the database without it |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
@@ -207,7 +215,8 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `another one takes it over` | A turn lost its runner and goes on with another one |
 | `did not accept the turn that it was offered` | A runner let an offer lapse, or lost its stream with one more than once. The turn is offered again, to another runner if there is one, and nothing is counted. If one runner comes up again and again, it is stuck or can't reach botcore. |
 | `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
-| `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
+| `no runner that is connected here serves its runtime` | A turn has been waiting for `BOTCORE_NO_RUNNER_AFTER`, and this instance has no runner for its runtime and tenant. `connected` has the runtimes that it has runners for. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
+| `a turn started`, `a turn waits for an answer or for its children`, `a turn ended` | Only in `botcore dev`, and in an embedded botcore whose logger has the debug level. With the thread, the turn, the tenant and the runtime. The last one has the `status`, and the `duration` if this instance also started the turn. |
 | `turns that lost their runner are not taken over` | For a minute or longer, the database has failed again and again, or this process has stood still, for example because it gets no CPU time. New turns run, except on a thread whose runner went away while it held it. Again every minute. |
 | `a submit was withdrawn` | Other transactions had its thread locked for the whole time that the call had. Nothing was stored, and the caller was told `unavailable`. |
 | `a submit could not be withdrawn` | The same, or the instance stopped, and the database couldn't be reached. The input may still become a turn, and the caller was told so. |

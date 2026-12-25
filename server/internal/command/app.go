@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -101,7 +102,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
 		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
-		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, Logger: o.Logger,
+		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Logger: o.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -128,7 +129,11 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	app.db = db
-	if cfg.Token != "" {
+	if _, err := app.Commands.sealer.get(ctx); err != nil {
+		app.Close()
+		return nil, fmt.Errorf("read the key of the page tokens: %w", err)
+	}
+	if cfg.Token != "" && cfg.Token != DevToken { // that one is for a trial anyway
 		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
 	}
 	return app, nil
@@ -142,8 +147,12 @@ func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
 	return db, withFix(err)
 }
 
-// withFix adds to a VersionError what to do about it.
+// withFix adds what to do about it to a VersionError, and to an error about a file
+// that is locked.
 func withFix(err error) error {
+	if errors.Is(err, database.ErrLocked) {
+		return fmt.Errorf("%w; another program has the SQLite file locked: close it, such as a database browser with a change that isn't saved", err)
+	}
 	var version *schema.VersionError
 	if !errors.As(err, &version) {
 		return err
@@ -247,15 +256,54 @@ type CLICommand struct {
 	// Flags says that the command has every setting that isn't a secret as a
 	// flag. The others read what they need from the environment only.
 	Flags bool
+	// Options are flags of its own.
+	Options []CLIOption
+	// NoDatabase says that it doesn't read the database's URL.
+	NoDatabase bool
 	// Group says that this is no command by itself. It is the first word of
 	// those that follow it.
 	Group bool
+}
+
+// CLIOption is a flag of one command.
+type CLIOption struct {
+	Name string
+	// Takes names the value. Empty for a flag that is only there or not.
+	Takes, Help string
 }
 
 // Catalogue is the single source of CLI commands and their help.
 func Catalogue() []CLICommand {
 	return []CLICommand{
 		{Name: "serve", Flags: true, Help: "run an instance"},
+		{Name: "dev", NoDatabase: true, Help: "run a botcore for the project in this directory, with everything it needs", Options: []CLIOption{
+			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + DevDir + " in this directory"},
+			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else a free one from " + strconv.Itoa(firstPort) + " to " + strconv.Itoa(firstPort+portsOf-1)},
+			{"reset", "", "delete the project's SQLite file first, with all its threads"},
+			{"postgres", "URL", "use this Postgres database instead of the SQLite file, and bring its tables to this version"},
+			{"json", "", "print where botcore serves as one line of JSON, and log in JSON"},
+			{"stop-with-stdin", "", "stop when the standard input closes; for a program that starts botcore dev and may end without stopping it"},
+			{"no-tui", "", "print the log also in a terminal, instead of a view of the threads"},
+			{"listen", "HOST", "the address to listen on, without a port; by default 127.0.0.1"},
+			{"unsafe-listen", "", "allow an address that other machines can reach, although everybody knows the token; for a container"},
+		}},
+		{Name: "tui", NoDatabase: true, Help: "show the threads and the runners of a running botcore in the terminal", Options: []CLIOption{
+			{"url", "URL", "the botcore to show; by default BOTCORE_URL"},
+			{"token", "TOKEN", "the token to connect with; by default BOTCORE_TOKEN, which is safer, because others on this machine can see a command line"},
+		}},
+		{Name: "init", NoDatabase: true, Help: "write a small runner and a client into a project, to start with", Options: []CLIOption{
+			{"lang", "LANG", "go or ts; by default the language of the project's go.mod or package.json"},
+			{"dir", "DIR", "the project's directory; by default this one"},
+			{"force", "", "overwrite the files of an earlier starter"},
+		}},
+		{Name: "doctor", Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
+			{"url", "URL", "the botcore to check, with the token in BOTCORE_TOKEN; by default BOTCORE_URL, or else the one of botcore dev"},
+			{"dir", "DIR", "the directory of botcore dev; by default " + DevDir + " in this directory"},
+			{"json", "", "print the result as JSON"},
+		}},
+		{Name: "version", NoDatabase: true, Help: "print the version, the commit, and the versions of the schema and of the protocol", Options: []CLIOption{
+			{"json", "", "print them as JSON"},
+		}},
 		{Name: "migrate", Help: "bring botcore's own tables to this version"},
 		{Name: "token", Group: true, Help: "create, list and revoke service, runner and admin tokens"},
 		{Name: "token create", Takes: "service --scope TENANT[/TIER...] --verbs read,write,decide | " +

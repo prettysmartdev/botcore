@@ -1,0 +1,54 @@
+// A first agent on botcore: a runner, which has the agent, and a client, which
+// talks to it. Start each in a terminal of its own, in the project's directory:
+//
+//	botcore dev
+//	go run ./starter runner
+//	go run ./starter client "Hello"
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	args := append(os.Args[1:], "", "")
+	var err error
+	switch args[0] {
+	case "runner":
+		err = run(ctx)
+	case "client":
+		err = ask(ctx, cmp.Or(args[1], "Hello"))
+	default:
+		err = errors.New(`say "runner", or "client" and a message`)
+	}
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// botcore says where botcore is: in the environment, or else in the file that
+// "botcore dev" writes.
+func botcore() (url, token string, err error) {
+	file, _ := os.ReadFile(".botcore/dev.env")
+	values := map[string]string{}
+	for line := range strings.Lines(string(file)) {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		values[name] = value
+	}
+	url = cmp.Or(os.Getenv("BOTCORE_URL"), values["BOTCORE_URL"])
+	token = cmp.Or(os.Getenv("BOTCORE_TOKEN"), values["BOTCORE_TOKEN"])
+	if url == "" || token == "" {
+		return "", "", errors.New(`start "botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN`)
+	}
+	return url, token, nil
+}

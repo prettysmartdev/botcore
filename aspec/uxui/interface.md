@@ -2,6 +2,8 @@
 
 botcore has no graphical interface. It is used through the SDK and the CLI in [`cli.md`](cli.md).
 
+For people who develop or operate, there is a view in the terminal: `botcore dev` shows it, and `botcore tui` does for any botcore. It lists threads and runners, follows a thread live, submits, answers, cancels and deletes. It uses the client part of the Go SDK and nothing else, so it can do nothing that a program of yours can't. [`cli.md`](cli.md) says what it shows.
+
 Front ends are built by its users. The SDK supports them with:
 - The BFF part. It takes input and serves events to browsers over server-sent events, on the app's own origin and under a grant that the app makes from its login. It has no framework: in Go it is an `http.Handler`, and in TypeScript a function from a standard `Request` to a `Response`, with an adapter for Node's `http`. Creating and deleting threads stays with the app.
 - `/browser` of the npm package, with event types and a reader that connects again and resumes by itself. It drops what comes twice, puts a step's early and stored text together, and says when a page has to load its threads again. It works with the BFF of every language.

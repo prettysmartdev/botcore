@@ -49,6 +49,9 @@ type Config struct {
 	// of what there is.
 	CatchUps       int
 	TenantCatchUps int
+	// NoRunnerAfter is how long a turn waits before the log says that no runner
+	// here serves its runtime.
+	NoRunnerAfter time.Duration
 	// Limits are what one call may carry and how many streams a token may have.
 	Limits Limits
 	// DBIdleTimeout is how long a transaction on Postgres may sit idle before the
@@ -102,6 +105,9 @@ func Settings() []Setting {
 		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true, EmptyIsNone: true,
 			Help: "an admin token besides those of \"botcore token\"",
 			set: func(c *Config, v string) error {
+				if v == DevToken {
+					return errors.New("this is the token of \"botcore dev\", which everybody knows; use a long random one, such as \"openssl rand -hex 24\" prints, or none")
+				}
 				if len(v) < MinToken {
 					return fmt.Errorf("the token is shorter than %d bytes, so it could be guessed; use a long random one, such as \"openssl rand -hex 24\" prints, or none", MinToken)
 				}
@@ -156,6 +162,9 @@ func Settings() []Setting {
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
+		{Name: "no-runner-after", Env: "BOTCORE_NO_RUNNER_AFTER", Default: "10s",
+			Help: "how long a turn waits before the log says that no runner here serves its runtime",
+			set:  duration(func(c *Config) *time.Duration { return &c.NoRunnerAfter }, 100*time.Millisecond)},
 		{Name: "db-idle-timeout", Env: "BOTCORE_DB_IDLE_TIMEOUT", Default: "10s",
 			Help: "how long a transaction of botcore's own may sit idle before Postgres ends it",
 			set:  duration(func(c *Config) *time.Duration { return &c.DBIdleTimeout }, time.Second)},

@@ -57,6 +57,9 @@ type Options struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told. 0 means a second.
 	PollInterval time.Duration
+	// NoRunnerAfter is how long a turn waits before the log says that no runner here
+	// serves its runtime. 0 means 10 seconds.
+	NoRunnerAfter time.Duration
 	// CatchUps is how many reads of the database for single live readers may run
 	// at once, and TenantCatchUps how many of them for one tenant. 0 means the
 	// defaults of the feed.
@@ -81,6 +84,7 @@ type Engine struct {
 
 	deletions chan struct{} // says to look for deletions now
 	cancels   chan struct{} // the same for running turns that were cancelled
+	joined    chan struct{} // says that a runner has connected or left
 	waits     *waiting
 	offers    *offers
 	outage    *outage
@@ -105,15 +109,18 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
-	told := &announced{Store: st, asked: outage.asked}
+	told := &announced{Store: st, asked: outage.asked, turns: newTurnLog(o.Logger)}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
 		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), joined: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
+	if o.NoRunnerAfter > 0 {
+		e.waits.after = o.NoRunnerAfter
+	}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
@@ -159,6 +166,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
+	wg.Go(func() { e.writePresence(ctx) })
 	wg.Go(func() {
 		e.outage.watch(ctx, func(ctx context.Context) error {
 			_, err := within(ctx, func(ctx context.Context) (map[string]int, error) { return e.st.HeldBy(ctx, nil) })
@@ -184,11 +192,13 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 	leave := e.Runners.Add(rn)
 	e.Nudge(ctx)
 	e.nudgeDeletions()
+	poke(e.joined)
 	// From then on it can take over what others have lost.
 	later := time.AfterFunc(time.Until(rn.Known().Add(e.outage.wait)), e.outage.over)
 	return func() {
 		later.Stop()
 		leave()
+		poke(e.joined)
 	}
 }
 

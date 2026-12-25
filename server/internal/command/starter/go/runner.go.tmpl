@@ -1,0 +1,40 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+// echo is the agent. It repeats what it is told, one word after the other, as a
+// model would write it.
+func echo(ctx context.Context, turn runtime.Turn) error {
+	_, err := turn.Step(ctx, "reply", runtime.Pure, func(ctx context.Context, step *runtime.Step) (any, error) {
+		// Call your model here, and pass its text on as it comes.
+		for word := range strings.FieldsSeq("You said: " + turn.Input()[0].Text) {
+			step.Text(word + " ")
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done(): // the runner stops, and the turn goes to the next one
+				return nil, ctx.Err()
+			}
+		}
+		return nil, nil
+	})
+	return err
+}
+
+// run gives turns to the agent until ctx ends.
+func run(ctx context.Context) error {
+	url, token, err := botcore()
+	if err != nil {
+		return err
+	}
+	return runtime.Run(ctx, runtime.Config{
+		URL:      url,
+		Token:    token,
+		Runtimes: []runtime.Runtime{runtime.Custom("echo", runtime.Capabilities{Replay: true}, echo)},
+	})
+}

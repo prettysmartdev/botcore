@@ -35,7 +35,7 @@ var published = []string{"proto", "sdk", "server"}
 
 // public are packages that a program outside may import.
 var public = []string{"sdk/acp", "sdk/bff", "sdk/client", "sdk/core", "sdk/openresponses", "sdk/runtime", "sdk/runtime/runtimetest",
-	"server", "server/driver", "server/driver/bridgetest", "server/driver/queuetest", "server/submit"}
+	"server", "server/botcoretest", "server/driver", "server/driver/bridgetest", "server/driver/queuetest", "server/submit"}
 
 func main() {
 	root := flag.String("root", ".", "the repository's root directory")

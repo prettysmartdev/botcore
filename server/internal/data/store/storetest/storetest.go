@@ -29,6 +29,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		name string
 		fn   func(*suite)
 	}{
+		{"Now", testNow},
 		{"CreateThread", testCreateThread},
 		{"SubmitKeyAndOrder", testSubmit},
 		{"SubmitBusy", testSubmitBusy},
@@ -140,6 +141,14 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TextSteps", testTextSteps},
 		{"CancelledOf", testCancelledOf},
 		{"Notifier", testNotifier},
+		{"ListStatus", testListStatus},
+		{"ListFilters", testListFilters},
+		{"ListSparse", testListSparse},
+		{"ListTurns", testListTurns},
+		{"PageKey", testPageKey},
+		{"ListTurnsPages", testListTurnsPages},
+		{"ListTurnsLongKeys", testListTurnsLongKeys},
+		{"Runners", testRunners},
 		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
@@ -165,6 +174,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	t.Run("FirstVersion", func(t *testing.T) {
 		t.Parallel()
 		testFirstVersion(t, open(t))
+	})
+	t.Run("Upgrade", func(t *testing.T) {
+		t.Parallel()
+		testUpgrade(t, open(t))
 	})
 	t.Run("OldLayout", func(t *testing.T) {
 		t.Parallel()
@@ -1667,4 +1680,16 @@ func testWake(t *suite) {
 	t.end(l, turn, model.TurnCancelled)
 	t.release(l, false)
 	woken("Release without work")
+}
+
+func testNow(s *suite) {
+	before := time.Now()
+	now, err := s.s.Now(s.ctx)
+	if err != nil {
+		s.Fatal(err)
+	}
+	// The database can be on another host, whose clock is a little off.
+	if off := now.Sub(before); off < -time.Minute || off > time.Minute {
+		s.Errorf("the database's clock is off by %s", off)
+	}
 }

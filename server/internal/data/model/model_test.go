@@ -81,3 +81,27 @@ func TestJobKey(t *testing.T) {
 		seen[key] = true
 	}
 }
+
+func TestStatusOfStep(t *testing.T) {
+	for _, tc := range []struct {
+		state  model.StepState
+		effect model.Effect
+		turn   model.TurnStatus
+		want   model.StepStatus
+	}{
+		{model.StepBegun, model.EffectPure, model.TurnRunning, model.StepIsRunning},
+		{model.StepBegun, model.EffectOnce, model.TurnRunning, model.StepIsRunning},
+		{model.StepBegun, model.EffectNone, model.TurnParked, model.StepIsRunning},
+		{model.StepBegun, model.EffectOnce, model.TurnQueued, model.StepIsRunning},
+		{model.StepBegun, model.EffectOnce, model.TurnCancelled, model.StepIsUnknown},
+		{model.StepBegun, model.EffectIdempotent, model.TurnFailed, model.StepIsUnfinished},
+		{model.StepBegun, model.EffectNone, model.TurnDone, model.StepIsUnfinished},
+		{model.StepDone, model.EffectOnce, model.TurnCancelled, model.StepIsDone},
+		{model.StepFailed, model.EffectPure, model.TurnRunning, model.StepIsFailed},
+		{model.StepUnknown, model.EffectOnce, model.TurnRunning, model.StepIsUnknown},
+	} {
+		if got := model.StatusOfStep(tc.state, tc.effect, tc.turn); got != tc.want {
+			t.Errorf("a step that is %s with the effect %d in a turn that is %s: %s; want %s", tc.state, tc.effect, tc.turn, got, tc.want)
+		}
+	}
+}

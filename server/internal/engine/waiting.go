@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -127,12 +129,23 @@ func (e *Engine) reportWaiting(ctx context.Context) {
 				continue
 			}
 			if e.waits.tell(served{p.Runtime, p.RuntimeVersion, p.Tenant}, thread) {
-				attrs := []any{"runtime", p.Runtime, "tenant", p.Tenant, "thread", thread}
+				attrs := []any{"runtime", p.Runtime, "tenant", p.Tenant, "thread", thread, "connected", e.connected()}
 				if p.RuntimeVersion != "" {
 					attrs = append(attrs, "version", p.RuntimeVersion) // the turn began with it
 				}
+				attrs = append(attrs, "fix", "start a runner that has the runtime, with a token for the tenant, or look whether its name is spelt right")
 				e.log.Warn("engine: a turn waits, and no runner that is connected here serves its runtime", attrs...)
 			}
 		}
 	}
+}
+
+// connected lists the runtimes that the runners here offer.
+func (e *Engine) connected() []string {
+	names := []string{}
+	for _, rn := range e.Runners.All() {
+		names = slices.AppendSeq(names, maps.Keys(rn.Runtimes))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }

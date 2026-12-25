@@ -9,7 +9,7 @@ import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import { BotcoreError } from "../core/index.js";
 import type { ErrorCode, Event, Update } from "../core/index.js";
-import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import type { Selector, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
 import { ErrorCode as Wire, ErrorDetailSchema, TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { EventSchema } from "../gen/botcore/v1/common_pb.js";
@@ -45,6 +45,9 @@ export interface ClientBackend {
   delete(thread: string, tree: boolean): Promise<void>;
   putBot(b: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }>;
   getBot(name: string, version: number): Promise<t.Bot>;
+  listThreads(filter: t.ThreadFilter, limit: number, page: string): Promise<{ threads: t.ThreadSummary[]; next: string }>;
+  listRunners(limit: number, page: string): Promise<{ runners: t.ConnectedRunner[]; next: string }>;
+  listTurns(thread: string, limit: number, page: string): Promise<{ turns: t.TurnSummary[]; next: string }>;
   /** Serves one reader's stream until it returns, which breaks the connection, or the signal ends. */
   subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
 }
@@ -250,6 +253,60 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       },
       putBot: ({ name, runtime, refs }) => answer(b.putBot({ name, runtime, refs })),
       getBot: async ({ name, version }) => ({ bot: await answer(b.getBot(name, version)) }),
+      listThreads: async (req) => {
+        const filter: t.ThreadFilter = { runtime: req.runtime, idPrefix: req.idPrefix };
+        if (req.under) filter.under = req.under.tiers;
+        if (req.status) filter.status = ThreadStatus[req.status].toLowerCase() as t.ThreadStatus;
+        const { threads, next } = await answer(b.listThreads(filter, req.limit, req.pageToken));
+        return {
+          nextPageToken: next,
+          threads: threads.map(({ status, runner, created, active, ...t }) => ({
+            ...t,
+            // Any other name stands for a status of a newer botcore.
+            status: status ? (ThreadStatus[status.toUpperCase() as "IDLE"] ?? 99) : ThreadStatus.UNSPECIFIED,
+            runnerId: runner,
+            createdAt: timestampFromDate(created),
+            activeAt: timestampFromDate(active),
+          })),
+        };
+      },
+      listRunners: async (req) => {
+        const { runners, next } = await answer(b.listRunners(req.limit, req.pageToken));
+        return {
+          nextPageToken: next,
+          runners: runners.map(({ token, runtimes, connected, seen, instance, protocol, ...r }) => ({
+            ...r,
+            tokenId: token,
+            runtimes: runtimes.map(({ name, version, ...capabilities }) => ({ name, version, capabilities })),
+            connectedAt: timestampFromDate(connected),
+            seenAt: timestampFromDate(seen),
+            instanceId: instance,
+            protocolVersion: protocol,
+          })),
+        };
+      },
+      listTurns: async (req) => {
+        const { turns, next } = await answer(b.listTurns(req.threadId, req.limit, req.pageToken));
+        // Any name that isn't in the schema stands for one of a newer botcore.
+        const named = <V>(of: Record<string, V | string>, name: string) => (name ? (of[name.toUpperCase()] ?? 99) : 0) as V;
+        return {
+          nextPageToken: next,
+          turns: turns.map(({ status, created, started, ended, steps, ...turn }) => ({
+            ...turn,
+            status: named<TurnStatus>(TurnStatus, status),
+            createdAt: timestampFromDate(created),
+            ...(started && { startedAt: timestampFromDate(started) }),
+            ...(ended && { endedAt: timestampFromDate(ended) }),
+            steps: steps.map(({ key, effect, status, attempts, began }) => ({
+              key,
+              effect: named<pb.Effect>(pb.Effect, effect),
+              status: named<StepStatus>(StepStatus, status),
+              attempts,
+              beganAt: timestampFromDate(began),
+            })),
+          })),
+        };
+      },
       async *subscribe({ selector, cursor, start }, { signal }) {
         try {
           const from = { selector: fromSelector(selector!), cursor, beginning: start === SubscribeStart.BEGINNING };

@@ -353,3 +353,10 @@ func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.Runni
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[store.RunningTurn])
 	return out, dbErr(ctx, err)
 }
+
+// Now implements store.Store.
+func (s *Store) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now)
+	return now, dbErr(ctx, err)
+}

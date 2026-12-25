@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -68,4 +69,10 @@ func (c *clock) leases(ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ttl = max(c.ttl, ttl)
+}
+
+// Now implements store.Store. SQLite has no clock but the host's.
+func (s *Store) Now(context.Context) (time.Time, error) {
+	now, _ := s.clock.now()
+	return time.UnixMicro(now), nil
 }
