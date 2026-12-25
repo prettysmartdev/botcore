@@ -131,7 +131,14 @@ type Feed struct {
 	// from here. gone are those, for as long as text of them may still come.
 	deletes int64
 	gone    map[string]time.Time
-	serial  uint64
+	// ended are the turns whose end was read, for as long.
+	ended map[string]time.Time
+	// since is when the feed began to follow the log, or last dropped threads. It
+	// can't name the turns that ended and the threads that went before that if it
+	// kept nothing of them. So a piece of early text that arrived before it, for a
+	// step that isn't known here, is dropped.
+	since  time.Time
+	serial uint64
 
 	unsure sync.Once
 }
@@ -187,7 +194,7 @@ func New(st store.Store, o Options) *Feed {
 		o.Logger = slog.Default()
 	}
 	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
+		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}
 }
 
 func poke(c chan struct{}) {
@@ -332,7 +339,8 @@ func (f *Feed) wanted() bool {
 	if f.readers.len() > 0 || time.Since(f.emptySince) < linger {
 		return true
 	}
-	f.active, f.recent, f.bytes, f.texts, f.gone = false, nil, 0, map[stepKey]*step{}, map[string]time.Time{}
+	f.active, f.recent, f.bytes = false, nil, 0
+	f.texts, f.gone, f.ended = map[stepKey]*step{}, map[string]time.Time{}, map[string]time.Time{}
 	return false
 }
 
@@ -425,8 +433,10 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.deletes = deletes
+	f.deletes, f.since = deletes, time.Now()
 	defer f.confirm(began)
+	// Nobody asked about the threads whose first text came meanwhile.
+	maps.DeleteFunc(f.texts, func(k stepKey, _ *step) bool { return !kept[k.thread] })
 	if len(gone) == 0 {
 		return nil
 	}
@@ -538,6 +548,7 @@ func (f *Feed) reload(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
+	f.since = time.Now()
 	f.confirmed = time.Time{} // until the next read
 	f.readers.each(func(r *reader) { r.leave(errReload) })
 	return nil

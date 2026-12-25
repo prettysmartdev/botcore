@@ -3,6 +3,7 @@ package turn
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -59,9 +60,10 @@ var errNoText = fmt.Errorf("%w: text belongs to a step that has begun and not fi
 // Early checks a piece of text that isn't stored yet, and returns it with its
 // step's attempt, and its thread's scope and root. It stores nothing, so nothing
 // can check and act in one: the thread can be taken over between the check and the
-// moment a reader gets the piece. But the check begins after the piece arrived, and
-// so none gets through that came after the loss of the thread was committed.
-// Readers drop one that was overtaken, because it has the old attempt.
+// moment a reader gets the piece, or the turn can end. But the check begins after
+// the piece arrived, and so none gets through that came after that was committed.
+// If the step has begun again, readers drop a piece that was overtaken, because it
+// has the old attempt. If the turn is over, the feed does.
 func (t *Turns) Early(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (model.EarlyText, store.TextState, error) {
 	st, err := t.early.check(ctx, store.TextKey{Lease: l, Turn: turnID, Step: key})
 	switch {
@@ -78,89 +80,114 @@ func (t *Turns) Early(ctx context.Context, l model.Lease, turnID, key string, of
 }
 
 const (
-	// checksAtOnce is how many pieces one query checks at most.
-	checksAtOnce = 500
+	// checksAtOnce is how many pieces one query checks, and so how many may wait
+	// for the next one.
+	checksAtOnce = 1000
 	// checkWithin is how long the query may take. Nobody waits longer for text
 	// that is stored soon anyway.
 	checkWithin = 2 * time.Second
 )
 
-var errNoCheck = fmt.Errorf("%w: the database did not say in time whether early text may pass", model.ErrUnavailable)
+var (
+	errNoCheck = fmt.Errorf("%w: the database did not say in time whether early text may pass", model.ErrUnavailable)
+	// errCrowded is no word about the database, and too common under load for a
+	// line in the log each time.
+	errCrowded = fmt.Errorf("newer pieces of early text took the place of this one: %w", context.DeadlineExceeded)
+)
 
 // checks asks the store about pieces of early text. One query runs at a time, and
 // the next one takes all that came meanwhile. So each answer is from a query that
 // began after the piece was there, and the load on the database doesn't grow with
 // the number of steps that write.
+//
+// A database that is slow costs pieces and nothing else. Only those wait whose
+// callers still do, and no more than one query takes. If there are more, the
+// oldest ones go, because a preview is worth less the later it is. So whoever
+// waits is asked about next, and some always get through.
 type checks struct {
 	ask func(context.Context, []store.TextKey) ([]store.TextState, error)
 
 	mu      sync.Mutex
 	running bool
-	waiting []*batch
+	waiting []*piece // the oldest first
 }
 
-type batch struct {
-	keys   []store.TextKey
-	done   chan struct{} // closed when the rest is set
-	states []store.TextState
-	err    error
+type piece struct {
+	key   store.TextKey
+	done  chan struct{} // closed when the rest is set
+	state store.TextState
+	err   error
 }
 
-// check waits for the answer about one key. The end of ctx ends only the wait.
+func (p *piece) answer(st store.TextState, err error) {
+	p.state, p.err = st, err
+	close(p.done)
+}
+
+// check waits for the answer about one key, until ctx ends.
 func (c *checks) check(ctx context.Context, k store.TextKey) (store.TextState, error) {
+	p := &piece{key: k, done: make(chan struct{})}
 	c.mu.Lock()
-	n := len(c.waiting)
-	if n == 0 || len(c.waiting[n-1].keys) == checksAtOnce {
-		c.waiting = append(c.waiting, &batch{done: make(chan struct{})})
-		n++
+	if len(c.waiting) == checksAtOnce {
+		c.waiting[0].answer(store.TextState{}, errCrowded)
+		c.waiting = slices.Delete(c.waiting, 0, 1)
 	}
-	b := c.waiting[n-1]
-	i := len(b.keys)
-	b.keys = append(b.keys, k)
+	c.waiting = append(c.waiting, p)
 	if !c.running {
 		c.running = true
 		go c.run()
 	}
 	c.mu.Unlock()
 	select {
+	case <-p.done:
+		return p.state, p.err
 	case <-ctx.Done():
-		return store.TextState{}, ctx.Err()
-	case <-b.done:
 	}
-	if b.err != nil {
-		return store.TextState{}, b.err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i := slices.Index(c.waiting, p); i >= 0 {
+		c.waiting = slices.Delete(c.waiting, i, i+1)
 	}
-	return b.states[i], nil
+	return store.TextState{}, ctx.Err()
+}
+
+// take returns all that wait. Without any, run is over.
+func (c *checks) take() []*piece {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	all := c.waiting
+	c.waiting = nil
+	c.running = len(all) > 0
+	return all
 }
 
 // run asks until nobody waits.
 func (c *checks) run() {
 	for {
-		c.mu.Lock()
-		if len(c.waiting) == 0 {
-			c.running = false
-			c.mu.Unlock()
+		batch := c.take()
+		if len(batch) == 0 {
 			return
 		}
-		b := c.waiting[0]
-		c.waiting = c.waiting[1:]
-		c.mu.Unlock()
+		keys := make([]store.TextKey, len(batch))
+		for i, p := range batch {
+			keys[i] = p.key
+		}
 		ctx, cancel := context.WithTimeoutCause(context.Background(), checkWithin, errNoCheck)
-		b.states, b.err = c.ask(ctx, b.keys)
+		states, err := c.ask(ctx, keys)
 		cancel()
-		close(b.done)
-		if b.err == nil {
+		if err == nil {
+			for i, p := range batch {
+				p.answer(states[i], nil)
+			}
 			continue
 		}
-		// Those who came meanwhile would wait for the same failure one after the
-		// other, and more would come than go.
+		// Those who came meanwhile would only wait for the same failure.
 		c.mu.Lock()
-		failed := c.waiting
+		batch = append(batch, c.waiting...)
 		c.waiting = nil
 		c.mu.Unlock()
-		for _, other := range failed {
-			other.err = b.err
-			close(other.done)
+		for _, p := range batch {
+			p.answer(store.TextState{}, err)
 		}
 	}
 }

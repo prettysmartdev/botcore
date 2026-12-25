@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -288,14 +291,14 @@ func TestEarlyTextInBatches(t *testing.T) {
 	cancel()
 	piece(gone, l) // it waits no longer than its caller
 	r.is(<-answers, context.Canceled)
-	for deadline := time.Now().Add(30 * time.Second); turns.EarlyWaiting() < many+1; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); turns.EarlyWaiting() < many; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d pieces wait", turns.EarlyWaiting())
 		}
 	}
 	g.pass <- struct{}{}
 	r.ok(<-answers)
-	r.equal(<-g.asked, many+1)
+	r.equal(<-g.asked, many) // without the one that nobody waits for
 	g.pass <- struct{}{}
 	good, lost := 0, 0
 	for range many {
@@ -323,6 +326,55 @@ func TestEarlyTextInBatches(t *testing.T) {
 	g.pass <- struct{}{}
 	piece(r.ctx, l)
 	r.ok(<-answers)
+}
+
+// The database answers, but slowly, and more steps write than one query takes. Then
+// pieces are lost, but some always get through, and nothing piles up.
+func TestEarlyTextWithASlowDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		most := 0
+		check, waiting := turn.EarlyChecks(func(_ context.Context, keys []store.TextKey) ([]store.TextState, error) {
+			most = max(most, len(keys))
+			time.Sleep(200 * time.Millisecond)
+			return make([]store.TextState, len(keys)), nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		var passed atomic.Int64
+		var wg sync.WaitGroup
+		for i := range 3 * turn.MostWaiting {
+			wg.Go(func() {
+				time.Sleep(time.Duration(i) * 30 * time.Microsecond)
+				for ctx.Err() == nil { // as the SDKs do it
+					one, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+					if _, err := check(one, store.TextKey{Step: strconv.Itoa(i)}); err == nil {
+						passed.Add(1)
+					} else if !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+						t.Errorf("a piece that is lost: %v", err)
+					}
+					cancel()
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
+		}
+		for second := range 10 {
+			time.Sleep(time.Second)
+			if n := passed.Swap(0); n < turn.MostWaiting {
+				t.Errorf("second %d: only %d pieces passed", second, n)
+			}
+			if n := waiting(); n > turn.MostWaiting {
+				t.Errorf("second %d: %d pieces wait", second, n)
+			}
+		}
+		cancel()
+		wg.Wait()
+		time.Sleep(time.Second) // the last query ends
+		if most > turn.MostWaiting {
+			t.Errorf("a query for %d pieces", most)
+		}
+		if n := waiting(); n != 0 {
+			t.Errorf("%d pieces wait, and nobody for them", n)
+		}
+	})
 }
 
 func TestSaveRefs(t *testing.T) {

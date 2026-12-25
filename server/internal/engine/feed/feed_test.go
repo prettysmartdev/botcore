@@ -126,13 +126,36 @@ func (r *rig) add(thread string, events ...model.NewEvent) {
 	r.addStep(thread, "", events...)
 }
 
+// turnOf returns the thread's queued turn.
+func (r *rig) turnOf(thread string) (id string) {
+	r.Helper()
+	r.ok(r.db.Store.Fenced(r.Context(), r.leases[thread], func(f store.Fenced) error {
+		turn, err := f.HeadTurn(r.Context())
+		if err == nil {
+			id = turn.ID
+		}
+		return err
+	}))
+	return id
+}
+
 func (r *rig) addStep(thread, step string, events ...model.NewEvent) {
+	r.Helper()
+	r.addTo(thread, "", step, events...)
+}
+
+func (r *rig) addTurn(thread, turn string, events ...model.NewEvent) {
+	r.Helper()
+	r.addTo(thread, turn, "", events...)
+}
+
+func (r *rig) addTo(thread, turn, step string, events ...model.NewEvent) {
 	r.Helper()
 	r.mu.Lock()
 	l := r.leases[thread]
 	r.mu.Unlock()
 	r.ok(r.db.Store.Fenced(r.Context(), l, func(f store.Fenced) error {
-		_, err := f.Append(r.Context(), "", step, events...)
+		_, err := f.Append(r.Context(), turn, step, events...)
 		return err
 	}))
 	r.feed.Heard(bus.Stored)
@@ -147,7 +170,11 @@ func (r *rig) storeText(thread, step string, attempt int, offset int64, text str
 }
 
 func (r *rig) early(thread, step string, attempt int, offset int64, text string) {
-	r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: thread,
+	r.arrived(time.Now(), thread, step, attempt, offset, text)
+}
+
+func (r *rig) arrived(at time.Time, thread, step string, attempt int, offset int64, text string) {
+	r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: thread, Arrived: at,
 		EarlyText: model.EarlyText{Thread: thread, Step: step, Attempt: attempt, Offset: offset, Text: text}})
 }
 
@@ -480,6 +507,62 @@ func TestDeletedThreadIsForgotten(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A piece can pass its check and come too late: its turn has ended meanwhile, or its
+// thread was deleted. Nobody gets it, now or later.
+func TestEarlyTextThatWasOvertaken(t *testing.T) {
+	r := newRig(t, feed.Options{})
+	a, b, gone := r.thread("acme"), r.thread("acme"), r.thread("acme")
+	before := time.Now()
+	s := r.follow(acme, feed.Start{})
+	r.live(s)
+	// What ended before the feed began to follow the log, it hasn't seen.
+	r.arrived(before, a, "old", 1, 0, "late")
+
+	turn := r.turnOf(a)
+	piece := func(at time.Time, step string) {
+		r.feed.Text(feed.Text{Scope: model.Scope{"acme"}, Root: a, Arrived: at,
+			EarlyText: model.EarlyText{Thread: a, Turn: turn, Step: step, Attempt: 1, Text: "text"}})
+	}
+	piece(time.Now(), "known")
+	r.until(s, "text is missing", func() bool { return s.texts[a+"known"] == "text" })
+	r.addTurn(a, turn, ev(model.EventTurnEnded))
+	r.events(s, model.EventTurnEnded)
+	piece(time.Now(), "known")
+	piece(time.Now(), "new")
+
+	// The feed has nothing of this thread, so it can't know that it was there.
+	at := time.Now()
+	r.ok(r.db.Store.Delete(t.Context(), gone, false))
+	r.feed.Heard(bus.Deleted)
+	deletes := func() int64 {
+		p, err := r.db.Store.Tail(t.Context(), model.Position{}, 0)
+		r.ok(err)
+		return p.Deletes
+	}()
+	r.until(s, "the delete is not noticed", func() bool { return r.feed.Deletes() == deletes })
+	r.arrived(at, gone, "gone", 1, 0, "late")
+
+	// Text that comes in time still gets through, to those who are here and to
+	// those who join.
+	r.early(b, "k", 1, 0, "in time")
+	joined := r.follow(acme, feed.Start{})
+	for _, s := range []*sink{s, joined} {
+		r.until(s, "text is missing", func() bool { return s.texts[b+"k"] == "in time" })
+		s.mu.Lock()
+		for k, text := range s.texts {
+			if text != "" && k != b+"k" && (s == joined || k != a+"known") {
+				t.Errorf("text %q of %s", text, k)
+			}
+		}
+		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	if want := len("text" + "in time"); s.early != want {
+		t.Errorf("the reader got %d bytes early; want %d", s.early, want)
+	}
+	s.mu.Unlock()
 }
 
 func TestEarlyText(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -168,10 +169,11 @@ func (e *Engine) SlotFreed(ctx context.Context, runner string) {
 
 // EarlyText passes a piece of text on to the live readers here.
 func (e *Engine) EarlyText(ctx context.Context, l model.Lease, turn, key string, offset int64, text string) error {
+	arrived := time.Now()
 	t, of, err := e.Turns.Early(ctx, l, turn, key, offset, text)
 	if err != nil {
 		return err
 	}
-	e.Feed.Text(feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root})
+	e.Feed.Text(feed.Text{EarlyText: t, Scope: of.Scope, Root: of.Root, Arrived: arrived})
 	return nil
 }
