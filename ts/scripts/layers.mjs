@@ -9,18 +9,20 @@ const wireLibraries = ["@bufbuild/protobuf", "@connectrpc/connect", "@connectrpc
 
 // What each layer may import besides itself, Node's own modules and, for one that is a part
 // or an adapter, its guard. An adapter's own library goes in its `packages`, and nowhere
-// else. `test` is what tests may import on top.
+// else. `test` is what tests may import on top. `passesOn` is whose names it may export as
+// they are. Without it, that is nobody's: an importer of the layer would get at a layer that
+// it may not import itself.
 const rules = {
   core: {},
   guard: { layers: ["core"] },
-  browser: { layers: ["core"], test: ["bff", "client", "wiretest"] }, // /browser, and what browsers get for the others
+  browser: { layers: ["core"], passesOn: ["core"], test: ["bff", "client", "wiretest"] }, // /browser, and what browsers get for the others
   gen: { packages: wireLibraries },
   wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
-  runtime: { layers: ["core", "wire"], test: ["wiretest"] },
-  client: { layers: ["core", "wire"], test: ["wiretest"] },
+  runtime: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
+  client: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
   openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"] },
   acp: { layers: ["core"], entries: ["runtime"], packages: ["@agentclientprotocol/sdk"], test: ["runtimetest"] },
-  bff: { layers: ["core"], entries: ["client"], test: ["wiretest"] },
+  bff: { layers: ["core"], entries: ["client"], passesOn: ["core", "client"], test: ["wiretest"] },
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },
@@ -41,16 +43,54 @@ const gap = `(?:${comment}|\\s)*`;
 // What can be between `import` and `from`. A name can be a string there.
 const names = String.raw`(?:[^"'\`;()=/]|${comment}|(?:"[^"\n]*"|'[^'\n]*')\s*(?:as\b|[,}]))*?`;
 const importing = [
-  new RegExp(String.raw`(?:^|[;}])\s*(?:import|export)\b(?:${names}\bfrom\b)?${gap}${quoted}`, "gm"),
+  new RegExp(String.raw`(?:^|[;}])\s*(?<word>import|export)\b(?:(?<names>${names})\bfrom\b)?${gap}${quoted}`, "gm"),
   new RegExp(String.raw`\b(?:import|require(?:\.resolve)?)${gap}\(${gap}${quoted}`, "g"),
 ];
 // An `import()` or `require()` of something that isn't written there.
 const unknown = new RegExp(String.raw`\b(?:import|require)\s*\((?!${gap}(?:["']|\`[^\`$]*\`))`, "g");
 
+// Exports of a name as it is: in braces, as the default, or under a new name. The last has to
+// be all there is on the right, or it is a value of the layer's own.
+const listed = new RegExp(String.raw`\bexport\s+(?:type\s+)?\{(?<list>(?:[^{}/]|${comment})*)\}(?!${gap}from\b)`, "g");
+const renamed = [
+  /\bexport\s+default\s+(?<name>[\w$]+)(?:\s*\.\s*[\w$]+)*\s*(?:;|$)/gm,
+  /\bexport\s+(?:type|const|let|var|import)\s+[\w$]+[^=;]*(?:=>[^=;]*)*=\s*(?<name>[\w$]+)(?:\s*\.\s*[\w$]+)*\s*(?:;|$)/gm,
+];
+const renamedModule = new RegExp(String.raw`\bexport\s+type\s+[\w$]+[^=;]*=\s*import${gap}\(${gap}${quoted}${gap}\)`, "g");
+
 /** The modules that code imports, in their order. */
 function importsOf(code) {
   const found = importing.flatMap((pattern) => [...code.matchAll(pattern)].map((m) => ({ at: m.index, spec: m.groups.spec })));
   return found.sort((a, b) => a.at - b.at).map(({ spec }) => spec);
+}
+
+/**
+ * The modules whose names code exports as they are. It reads the text and doesn't work out
+ * types, so it doesn't see a type of another module in the signature of a function, or in a
+ * field, or what a value was made from.
+ */
+function passedOnBy(code) {
+  const modules = [...code.matchAll(renamedModule)].map((m) => m.groups.spec);
+  const from = new Map(); // the module by the name that it has in this file
+  for (const { groups } of code.matchAll(importing[0])) {
+    if (groups.word === "export") {
+      modules.push(groups.spec);
+      continue;
+    }
+    for (const name of namesIn(groups.names ?? "")) from.set(name.at(-1), groups.spec);
+  }
+  const exported = renamed.flatMap((pattern) => [...code.matchAll(pattern)].map((m) => m.groups.name));
+  for (const { groups } of code.matchAll(listed)) exported.push(...namesIn(groups.list).map((name) => name[0]));
+  return [...new Set([...modules, ...exported.flatMap((name) => from.get(name) ?? [])])];
+}
+
+/** The names in an import or in the braces of an export: each by itself, or as [there, here]. */
+function namesIn(text) {
+  const plain = text.replace(new RegExp(comment, "g"), " ").replace(/^\s*type\s+(?!,|from\b|$)/, "");
+  return plain
+    .split(/[{},]/)
+    .map((part) => part.trim().replace(/^type\s+(?!as\s+\w+$)/, "").split(/\s+as\s+/))
+    .filter(([name]) => name);
 }
 
 /** Returns what breaks the rules in files, which has the code by path in src/. */
@@ -68,12 +108,16 @@ function checkFile(file, code) {
   }
   const extra = file.endsWith(".test.ts") ? (rule.test ?? []) : [];
   const imports = importsOf(code);
+  const refused = new Set();
   if (!file.endsWith(".test.ts") && unknown.test(code)) {
     problems.push(`${name}: imports a module whose name is not written there, so its layer can't be checked`);
   }
   unknown.lastIndex = 0;
   for (const spec of imports) {
-    const refuse = (why) => problems.push(`${name}: imports ${spec}: ${why}`);
+    const refuse = (why) => {
+      refused.add(spec);
+      problems.push(`${name}: imports ${spec}: ${why}`);
+    };
     if (spec.startsWith("node:")) {
       // Only the tests of /browser run on a server.
       if (layer === "browser" && !file.endsWith(".test.ts")) refuse("a browser doesn't have it");
@@ -90,6 +134,13 @@ function checkFile(file, code) {
     if (rule.layers?.includes(target)) continue;
     if (![...(rule.entries ?? []), ...extra].includes(target)) refuse(`${layer} may not import ${target}`);
     else if (rest.join("/") !== "index.js") refuse(`only the public API of ${target} may be used`);
+  }
+  for (const spec of passedOnBy(code)) {
+    if (spec.startsWith("node:") || refused.has(spec)) continue;
+    const target = spec.startsWith(".") ? posix.join(posix.dirname(file), spec).split("/")[0] : spec;
+    if (target === layer || rule.passesOn?.includes(target)) continue;
+    const may = rule.passesOn ? `only ${rule.passesOn.join(" and ")}` : "no other layer";
+    problems.push(`${name}: passes on names of ${spec}: ${layer} may pass on ${may}`);
   }
   if (guarded.includes(layer) && file === `${layer}/index.ts` && imports[0] !== `../guard/${layer}.js`) {
     problems.push(`${name}: the first import has to be ../guard/${layer}.js, so that a browser gets a clear error`);

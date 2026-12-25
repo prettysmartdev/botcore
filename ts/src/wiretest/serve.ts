@@ -8,7 +8,7 @@ import type { ConnectRouter, ServiceImpl } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import { BotcoreError } from "../core/index.js";
-import type { ErrorCode, Event, Update } from "../core/index.js";
+import type { ErrorCode, Event, Selector as Covers, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import type { Selector, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
 import { ErrorCode as Wire, ErrorDetailSchema, TurnStatus } from "../gen/botcore/v1/common_pb.js";
@@ -276,7 +276,7 @@ function toEvent(e: Event): MessageInitShape<typeof EventSchema> {
   };
 }
 
-function fromSelector({ rule }: Selector): t.Selector {
+function fromSelector({ rule }: Selector): Covers {
   switch (rule.case) {
     case "threadId":
       return { thread: rule.value };

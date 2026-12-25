@@ -53,6 +53,45 @@ test("the check of the layers", () => {
   }
 });
 
+test("the check of what a layer passes on", () => {
+  const wire = "../wire/index.js";
+  const core = "../core/index.js";
+  const layer = (name: string, code: string) => check({ [`${name}/a.ts`]: code });
+  for (const [name, code] of [
+    ["client", `export { hasCode } from "${core}";\nexport type { Event } from "${core}";`],
+    ["client", `import { Conn } from "${wire}";\nexport class Client { readonly #conn: Conn; }`],
+    ["client", `import type { Conn } from "${wire}";\nexport interface Config { url: string }\nexport { Client } from "./client.js";`],
+    ["client", `import { conns } from "${wire}";\nexport const all = conns.map((c) => c.url);\nexport const first = conns[0];`],
+    ["client", `import { hasCode } from "${core}";\nexport { hasCode };`],
+    ["bff", `export { BotcoreError } from "../client/index.js";`],
+    ["wire", `export * from "./types.js";`],
+  ] as const) {
+    assert.deepEqual(layer(name, code), [], code);
+  }
+  for (const [name, code] of [
+    ["client", `export { isRetryable } from "${wire}";`],
+    ["client", `export { isRetryable as canRetry } from '${wire}';`],
+    ["client", `export type { Selector } from "${wire}";`],
+    ["client", `export * from "${wire}";`],
+    ["client", `export type * from "${wire}";`],
+    ["client", `export * as wire from "${wire}";`],
+    ["client", `export {\n  Conn, // it's one\n} from "${wire}";`],
+    ["client", `import { Conn } from "${wire}";\nexport { Conn };`],
+    ["client", `import { Conn as C } from "${wire}";\nexport { Client, C as Conn };`],
+    ["client", `import type { Selector } from "${wire}";\nexport type Which = Selector;`],
+    ["client", `import type * as t from "${wire}";\nexport type Which = t.Selector;`],
+    ["client", `import * as w from "${wire}";\nexport const again: (e: unknown) => boolean = w.isRetryable;`],
+    ["client", `import { Conn } from "${wire}";\nexport default Conn;`],
+    ["client", `export type Which = import("${wire}").Selector;`],
+    ["wire", `export { sleep } from "${core}";`],
+    ["wire", `export type { Event } from "../gen/botcore/v1/common_pb.js";`],
+  ] as const) {
+    const problems = layer(name, code);
+    assert.equal(problems.length, 1, code);
+    assert.match(problems[0]!, /src\/(client|wire)\/a\.ts: passes on .*: \1 may pass on (only core|no other layer)/);
+  }
+});
+
 test("the script fails if a rule is broken", () => {
   const src = mkdtempSync(join(tmpdir(), "layers-"));
   const run = () => spawnSync(process.execPath, [fileURLToPath(script), src], { encoding: "utf8" });

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError } from "../core/index.js";
-import { crashed, sleep } from "../wire/index.js";
+import { BotcoreError, sleep } from "../core/index.js";
+import { crashed } from "../wire/index.js";
 import type { Assignment, Outcome } from "../wire/index.js";
 import { state, unreachable, until } from "../wiretest/index.js";
 import type { Hooks, Server } from "../wiretest/index.js";

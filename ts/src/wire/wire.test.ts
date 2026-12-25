@@ -3,11 +3,11 @@ import * as http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { after, test } from "node:test";
 
-import { BotcoreError, hasCode } from "../core/index.js";
+import { Bell, BotcoreError, hasCode, Scope, sleep, TransportError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
 import { plain, Server, state, unreachable } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
-import { Bell, Conn, Scope, sleep, TransportError } from "./index.js";
+import { Conn } from "./index.js";
 import type * as t from "./index.js";
 
 const never = new AbortController().signal;

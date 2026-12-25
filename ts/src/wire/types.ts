@@ -1,4 +1,4 @@
-import type { Message } from "../core/index.js";
+import type { Message, Selector } from "../core/index.js";
 
 // The schema in plain types, so that nothing above this layer sees a generated
 // one. JSON is text here, as it is on the wire.
@@ -230,17 +230,6 @@ export interface Bot {
   runtime: string;
   refs: Record<string, string>;
 }
-
-/**
- * Which threads a subscription covers. It is a rule and not a list: a thread that is created
- * later is covered at once.
- *
- * - `thread`: one thread.
- * - `tree`: the root of a tree and every thread below it.
- * - `under`: every thread at or below a path of tiers. The first is the tenant, and there must be one.
- * - `anyOf`: every thread that one of the selectors covers, as one stream.
- */
-export type Selector = { thread: string } | { tree: string } | { under: string[] } | { anyOf: Selector[] };
 
 /** What to follow, and from where: after the cursor, or without one from the first event or from now on. */
 export interface Subscribe {

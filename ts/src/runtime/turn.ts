@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
 
-import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, shortError, toError } from "../core/index.js";
+import {
+  BotcoreError,
+  decodeJSON,
+  encodeJSON,
+  errorText,
+  hasCode,
+  quote,
+  Scope,
+  shortError,
+  sleep,
+  toError,
+} from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
-import { Scope, sleep } from "../wire/index.js";
 import type { Begin, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";

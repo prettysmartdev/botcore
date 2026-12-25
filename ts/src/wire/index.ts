@@ -11,20 +11,32 @@ import { createClient } from "@connectrpc/connect";
 import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 
-import { backoff, BotcoreError, decodeJSON, formatGrant, hasCode, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
-import type { Event, Grant, Update } from "../core/index.js";
+import {
+  backoff,
+  BotcoreError,
+  decodeJSON,
+  formatGrant,
+  hasCode,
+  isPassing,
+  isRetryable,
+  now,
+  readerDelay,
+  Scope,
+  sleep,
+  timer,
+  TransportError,
+} from "../core/index.js";
+import type { Event, Grant, Selector, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, ListEventsResponse, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
-import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
+import { fromConnect } from "./errors.js";
 import type * as t from "./types.js";
 import { checkURL } from "./url.js";
 
 export { checkURL };
-export { isRetryable, isUnreachable, TransportError } from "./errors.js";
-export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 
 /** The version of the schema this SDK speaks. */
@@ -617,7 +629,7 @@ function fromTimestamp(t: Timestamp | undefined): Date {
   return new Date(t ? Number(t.seconds) * 1000 + Math.floor(t.nanos / 1e6) : 0);
 }
 
-function toSelector(s: t.Selector): MessageInitShape<typeof SelectorSchema> {
+function toSelector(s: Selector): MessageInitShape<typeof SelectorSchema> {
   if ("thread" in s) return { rule: { case: "threadId", value: s.thread } };
   if ("tree" in s) return { rule: { case: "treeId", value: s.tree } };
   if ("under" in s) return { rule: { case: "under", value: { tiers: s.under } } };

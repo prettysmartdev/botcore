@@ -118,3 +118,46 @@ export function shortError(text: string): string {
 export function storableText(text: string): string {
   return text.toWellFormed().replaceAll("\0", "\ufffd");
 }
+
+/**
+ * botcore couldn't be reached or the connection broke. It isn't known whether
+ * botcore handled the call.
+ */
+export class TransportError extends Error {
+  override readonly name = "TransportError";
+
+  constructor(cause: unknown) {
+    super(`can't reach botcore: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+/**
+ * Reports whether err, or an error that caused it, says that botcore couldn't be reached or that
+ * the connection broke. It isn't known whether botcore handled the call. What botcore itself
+ * refuses is a {@link BotcoreError} instead, and so is `unavailable`: botcore was reached and its
+ * database was not.
+ */
+export function isUnreachable(err: unknown): boolean {
+  return findCause(err, (e): e is TransportError => e instanceof TransportError) !== undefined;
+}
+
+/**
+ * Reports whether the same call can work later without a change: botcore can't be reached, is
+ * `unavailable` or is `busy`. Wait before you try again, longer each time. For every other error, a
+ * retry fails the same way.
+ *
+ * It doesn't say that a retry does no harm. Unless the error is `busy`, the call may have taken
+ * effect, so repeat a `submit` only with the same key, and look first before you repeat a `create`,
+ * an `answer` or a `delete`.
+ */
+export function isRetryable(err: unknown): boolean {
+  return isPassing(err) || hasCode(err, "busy");
+}
+
+/**
+ * Reports whether a call that is safe to repeat is repeated after err. `busy` isn't among them: it
+ * can last, and the caller has to know.
+ */
+export function isPassing(err: unknown): boolean {
+  return isUnreachable(err) || hasCode(err, "unavailable");
+}

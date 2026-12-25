@@ -1,5 +1,5 @@
-import { BotcoreError } from "../core/index.js";
-import { Bell, crashed, now, onAbort, Scope, timer } from "../wire/index.js";
+import { Bell, BotcoreError, now, onAbort, Scope, timer } from "../core/index.js";
+import { crashed } from "../wire/index.js";
 import type { Conn, Held, Lease, Offer, RuntimeInfo } from "../wire/index.js";
 import type { Log } from "../core/index.js";
 
