@@ -55,7 +55,7 @@ func BenchmarkSubmit(b *testing.B) {
 				threads[i] = th.ID
 			}
 			for range bc.before {
-				if _, err := s.Submit(ctx, threads[0], store.Submission{Key: rand.Text()}); err != nil {
+				if _, _, err := s.Submit(ctx, threads[0], store.Submission{Key: rand.Text()}); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -66,7 +66,7 @@ func BenchmarkSubmit(b *testing.B) {
 			for _, thread := range threads {
 				wg.Go(func() {
 					for n := 1; left.Add(-1) >= 0; n++ {
-						if _, err := s.Submit(ctx, thread, store.Submission{MaxQueued: 1000, MaxTenant: bc.limit}); err != nil {
+						if _, _, err := s.Submit(ctx, thread, store.Submission{MaxQueued: 1000, MaxTenant: bc.limit}); err != nil {
 							b.Error(err)
 							return
 						}

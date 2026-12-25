@@ -30,7 +30,7 @@ func newMovedLog(t *testing.T) *movedLog {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+		if _, _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
 			t.Fatal(err)
 		}
 		l, err := db.Store.Claim(ctx, th.ID, "w", time.Minute)
@@ -112,7 +112,7 @@ func TestFeedBehindItsLog(t *testing.T) {
 func TestFeedInAnotherCluster(t *testing.T) {
 	m := newMovedLog(t)
 	var name string
-	m.db.Row(t, []any{&name}, `SELECT cluster FROM feed`)
+	m.db.Row(t, []any{&name}, `SELECT coalesce(cluster, '') FROM feed`)
 	if name == "" {
 		t.Skip("this role can't read the cluster's name")
 	}

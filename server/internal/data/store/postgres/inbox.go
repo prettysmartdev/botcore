@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ func appTx(tx driver.Tx) (pgx.Tx, error) {
 // SubmitIn implements store.Store. All it writes is a row of the inbox, and it
 // reads without locks. So nothing that botcore does waits for the caller.
 func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
+	if in.Room != nil {
+		return store.Submitted{}, store.ErrRoom
+	}
 	outer, err := appTx(tx)
 	if err != nil {
 		return store.Submitted{}, err
@@ -70,9 +74,9 @@ func putInInbox(ctx context.Context, tx pgx.Tx, thread string, scope model.Scope
 	if err := hasRoom(ctx, tx, thread, scope.Tenant(), in); err != nil {
 		return out, err
 	}
-	out.Turn, err = scanPending(tx.QueryRow(ctx, `INSERT INTO inbox (thread_id, tenant, scope, key, input, steer)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+pendingCols,
-		thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, in.Steer))
+	out.Turn, err = scanPending(tx.QueryRow(ctx, `INSERT INTO inbox (thread_id, tenant, scope, key, input, mode, origin)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+pendingCols,
+		thread, scope.Tenant(), scope.Path(), nullable(in.Key), in.Input, cmp.Or(in.Mode, model.SubmitQueue), store.OriginApp))
 	out.Created = err == nil
 	return out, err
 }
@@ -94,7 +98,7 @@ func hasRoom(ctx context.Context, q querier, thread, tenant string, in store.Sub
 		// As in submit, input for a turn that is running needs no place.
 		var full bool
 		if err := q.QueryRow(ctx, `SELECT `+tenantHas+` AND NOT ($3 AND EXISTS (SELECT FROM turns
-			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Steer, thread).Scan(&full); err != nil {
+			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Mode == model.SubmitSteer, thread).Scan(&full); err != nil {
 			return err
 		}
 		if full {
@@ -104,7 +108,7 @@ func hasRoom(ctx context.Context, q querier, thread, tenant string, in store.Sub
 	return nil
 }
 
-const pendingCols = `id::text, thread_id::text, coalesce(key, ''), input, refused, error`
+const pendingCols = `id::text, thread_id::text, coalesce(key, ''), input, refused IS NOT NULL, error`
 
 // scanPending reads a row of the inbox as a turn, and more columns after
 // pendingCols.
@@ -133,10 +137,11 @@ func (s *Store) FindTurn(ctx context.Context, tx driver.Tx, id string) (store.Fo
 // findTurn looks in the inbox first: a row goes from there to the turns, and
 // never back, so it isn't missed in between.
 func findTurn(ctx context.Context, q querier, id string) (out store.Found, err error) {
-	var scope, turn string
-	out.Turn, err = scanPending(q.QueryRow(ctx, `SELECT `+pendingCols+`, scope FROM inbox WHERE id = $1 AND turn_id IS NULL`, id), &scope)
+	var scope, turn, refused string
+	out.Turn, err = scanPending(q.QueryRow(ctx, `SELECT `+pendingCols+`, scope, coalesce(refused, '')
+		FROM inbox WHERE id = $1 AND turn_id IS NULL`, id), &scope, &refused)
 	if err == nil {
-		out.Created, out.Scope = true, model.ParseScope(scope)
+		out.Created, out.Scope, out.Refused = true, model.ParseScope(scope), store.Refusal(refused, out.Turn.Error)
 		return out, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -156,6 +161,37 @@ func findTurn(ctx context.Context, q querier, id string) (out store.Found, err e
 		return store.Found{}, notFound("turn", id)
 	}
 	return out, err
+}
+
+// Decisions implements store.Store.
+func (s *Store) Decisions(ctx context.Context, ids []string) (map[string]store.Submitted, error) {
+	out := map[string]store.Submitted{}
+	for _, id := range ids {
+		found, err := store.Found{}, notFound("submit", id)
+		if isID(id) {
+			found, err = findTurn(ctx, s.pool, id)
+		}
+		switch {
+		case errors.Is(err, model.ErrNotFound):
+			found.Refused = err
+		case err != nil:
+			return nil, dbErr(ctx, err)
+		case found.Turn.Status == model.TurnPending:
+			continue
+		}
+		found.ID = id
+		out[id] = found.Submitted
+	}
+	return out, nil
+}
+
+// Withdraw implements store.Store.
+func (s *Store) Withdraw(ctx context.Context, id string) (bool, error) {
+	if !isID(id) {
+		return false, nil
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM inbox WHERE id = $1 AND `+waits, id)
+	return tag.RowsAffected() > 0, dbErr(ctx, err)
 }
 
 // InboxThreads implements store.Store. It goes from one thread to the next in
@@ -243,8 +279,8 @@ func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn,
 	err = run(func(t *txn, r room) error {
 		var id string
 		var in store.Submission
-		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, steer FROM inbox
-			WHERE seq = $1 AND `+waits+` FOR UPDATE SKIP LOCKED`, seq).Scan(&id, &in.Key, &in.Input, &in.Steer)
+		err := t.QueryRow(ctx, `SELECT id::text, coalesce(key, ''), input, mode FROM inbox
+			WHERE seq = $1 AND `+waits+` FOR UPDATE SKIP LOCKED`, seq).Scan(&id, &in.Key, &in.Input, &in.Mode)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errTaken
 		}
@@ -252,13 +288,14 @@ func (s *Store) moveNext(ctx context.Context, thread string, run func(func(*txn,
 			return err
 		}
 		out, err = submit(ctx, t, r, thread, id, in)
+		out.ID = id
 		switch {
 		case errors.Is(err, model.ErrNotFound):
 			// The thread was deleted, so there is nothing to hold a turn. The row
 			// says so instead.
-			out = store.Submitted{Created: true}
+			out = store.Submitted{ID: id, Created: true, Refused: err}
 			out.Turn, err = scanPending(t.QueryRow(ctx, `UPDATE inbox SET decided_at = clock_timestamp(), input = '[]',
-				refused = true, error = $2 WHERE seq = $1 RETURNING `+pendingCols, seq, err.Error()))
+				refused = $3, error = $2 WHERE seq = $1 RETURNING `+pendingCols, seq, err.Error(), store.RefusedNotFound))
 			return err
 		case err != nil:
 			return err
@@ -365,12 +402,13 @@ func (s *Store) drainFor(ctx context.Context, target store.CancelTarget) error {
 }
 
 // PurgeInbox implements store.Store.
-func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
+func (s *Store) PurgeInbox(ctx context.Context, app, api time.Duration) error {
 	for {
 		// Each round is a transaction of its own, which is over soon.
 		tag, err := s.pool.Exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
-			WHERE decided_at < statement_timestamp() - $1::bigint * interval '1 microsecond'
-			ORDER BY decided_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, age.Microseconds(), store.PurgeBatch)
+			WHERE decided_at < statement_timestamp() - least($1::bigint, $2::bigint) * interval '1 microsecond'
+				AND decided_at < statement_timestamp() - CASE origin WHEN 'api' THEN $2::bigint ELSE $1::bigint END * interval '1 microsecond'
+			ORDER BY decided_at LIMIT $3 FOR UPDATE SKIP LOCKED)`, app.Microseconds(), api.Microseconds(), store.PurgeBatch)
 		if err != nil || tag.RowsAffected() < store.PurgeBatch {
 			return dbErr(ctx, err)
 		}

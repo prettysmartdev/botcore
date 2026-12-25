@@ -9,7 +9,7 @@ Storage location: none. State is in the database.
 ### Command structure
 Top level command groups:
 - `botcore serve`: run an instance
-- `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do.
+- `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them.
 - `botcore token`: create, list and revoke service, runner and admin tokens
 - `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
 

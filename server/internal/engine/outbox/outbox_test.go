@@ -304,7 +304,7 @@ func newRig(t *testing.T) *rig {
 	ctx := t.Context()
 	th, err := r.db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
 	r.ok(err)
-	sent, err := r.db.Store.Submit(ctx, th.ID, store.Submission{})
+	sent, _, err := r.db.Store.Submit(ctx, th.ID, store.Submission{})
 	r.ok(err)
 	l, err := r.db.Store.Claim(ctx, th.ID, "w", time.Hour)
 	r.ok(err)

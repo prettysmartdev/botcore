@@ -110,7 +110,7 @@ func (r *rig) thread(tiers ...string) string {
 	r.Helper()
 	th, err := r.db.Store.CreateThread(r.Context(), store.NewThread{Scope: tiers, Runtime: "r"})
 	r.ok(err)
-	_, err = r.db.Store.Submit(r.Context(), th.ID, store.Submission{})
+	_, _, err = r.db.Store.Submit(r.Context(), th.ID, store.Submission{})
 	r.ok(err)
 	l, err := r.db.Store.Claim(r.Context(), th.ID, "w", time.Hour)
 	r.ok(err)
@@ -442,7 +442,7 @@ func TestRestoreIsNoticed(t *testing.T) {
 	for s, at := range readers {
 		at.live(s)
 	}
-	r.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	r.db.Exec(t, `UPDATE feed SET database = 0`)
 	for s, at := range readers {
 		at.until(s, "it doesn't load its threads again", func() bool { return s.reloads > 0 })
 	}

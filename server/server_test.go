@@ -284,7 +284,7 @@ func TestOptions(t *testing.T) {
 // A program can tell what is wrong without reading the text, and the text says
 // the right thing to do.
 func TestStartErrors(t *testing.T) {
-	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrUnreachable, server.ErrConfig}
+	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrOldLayout, server.ErrUnreachable, server.ErrConfig}
 	check := func(what string, err, want error, says string) {
 		t.Helper()
 		if err == nil {
@@ -335,7 +335,7 @@ func TestStartErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO botcore_schema (version, applied_at) VALUES (99, 0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO botcore_schema (version, applied_at) VALUES (999, 0)`); err != nil {
 		t.Fatal(err)
 	}
 	both("on a newer schema", o, server.ErrSchemaTooNew, "at least as new")
@@ -343,14 +343,13 @@ func TestStartErrors(t *testing.T) {
 		t.Errorf("on a newer schema: %q tells to migrate, which fails", err)
 	}
 	var version *server.SchemaError
-	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 99 {
-		t.Errorf("on a newer schema: %v; want a SchemaError that has found 99", err)
+	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 999 {
+		t.Errorf("on a newer schema: %v; want a SchemaError that has found 999", err)
 	}
-	if _, err := db.Exec(`DELETE FROM botcore_schema WHERE version > 3`); err != nil {
+	if _, err := db.Exec(`UPDATE botcore_schema SET version = 11 WHERE version = 100; DELETE FROM botcore_schema WHERE version > 11`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = server.New(t.Context(), o)
-	check("on an older schema", err, server.ErrNotMigrated, "botcore migrate")
+	both("on a layout from before the first release", o, server.ErrOldLayout, "use a new, empty database")
 
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()

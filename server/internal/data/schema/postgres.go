@@ -22,8 +22,9 @@ type PostgresQuerier interface {
 // search_path selects to Version. It works in one transaction, so a failed
 // migration leaves nothing behind. Several instances may call it at once:
 // one migrates and the others wait and find nothing to do. A database that
-// is newer than Version is an error and is left alone. It returns the versions
-// that it applied, in order, and none if the tables were at Version already.
+// is newer than Version, or has a layout from before the first migration, is a
+// VersionError and is left alone. It returns the versions that it applied, in
+// order, and none if the tables were at Version already.
 func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
 	var applied []int
 	// Read committed, so that what is read after waiting for the lock is
@@ -38,7 +39,8 @@ func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) 
 		}
 		// One lock per Postgres schema, so separate installations in one
 		// database don't wait for each other.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('botcore schema ' || $1, 0))`, *target); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, oid::int) FROM pg_catalog.pg_namespace WHERE nspname = $2`,
+			MigrationLock, *target); err != nil {
 			return err
 		}
 		found, err := installedPostgres(ctx, tx)

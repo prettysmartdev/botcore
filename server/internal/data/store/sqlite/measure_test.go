@@ -32,7 +32,7 @@ func TestMeasureReady(t *testing.T) {
 			WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %[1]d)
 			INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, next_turn, created_at, ready_at)
 				SELECT i, i, 'tenant' || (i %% %[2]d), 'tenant' || (i %% %[2]d) || '/', 'r', '{}', 2, 0, i FROM n;
-			INSERT INTO turns (id, thread_id, tenant, n, input, created_at) SELECT id, id, tenant, 1, '[]', 0 FROM threads`,
+			INSERT INTO turns (id, thread_id, tenant, root_id, n, input, created_at) SELECT id, id, tenant, root_id, 1, '[]', 0 FROM threads`,
 			threads, tenants)); err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +73,7 @@ func BenchmarkWrite(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		thread := <-threads
 		for pb.Next() {
-			if _, err := s.Submit(ctx, thread, store.Submission{}); err != nil {
+			if _, _, err := s.Submit(ctx, thread, store.Submission{}); err != nil {
 				b.Error(err)
 				return
 			}

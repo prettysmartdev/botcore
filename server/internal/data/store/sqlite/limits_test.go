@@ -17,7 +17,7 @@ func newThread(t *testing.T, s *Store) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(t.Context(), th.ID, store.Submission{}); err != nil {
+	if _, _, err := s.Submit(t.Context(), th.ID, store.Submission{}); err != nil {
 		t.Fatal(err)
 	}
 	return th.ID

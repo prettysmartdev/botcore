@@ -311,6 +311,45 @@ func testFeedGeneration(t *suite) {
 	t.equal(p.Generation, again)
 }
 
+// Another history than the one that is written down is noted once, and raises the
+// generation.
+func testFeedHistory(t *suite) {
+	now, tracked, err := t.s.History(t.ctx)
+	t.ok(err)
+	if !tracked {
+		t.Skip("this database can't tell one history from another")
+	}
+	before, err := t.s.Tail(t.ctx, model.Position{}, 0) // from here on, it is written down
+	t.ok(err)
+	generation := func() (g int64) {
+		t.db.Row(t, []any{&g}, `SELECT generation FROM feed`)
+		return g
+	}
+	note := func(want bool) {
+		t.Helper()
+		raised, err := t.s.NoteHistory(t.ctx, &store.HistoryChanged{Generation: before.Generation, Is: now})
+		t.ok(err)
+		t.equal(raised, want)
+	}
+	note(false)
+	t.equal(generation(), before.Generation)
+	if t.db.Pool() != nil {
+		t.db.Exec(t, `UPDATE feed SET database = 0`)
+	} else {
+		t.db.Exec(t, `UPDATE feed SET file = 'another'`)
+	}
+	note(true)
+	raised := generation()
+	if raised <= before.Generation {
+		t.Fatalf("generation %d after %d; want it raised", raised, before.Generation)
+	}
+	note(false)
+	t.equal(generation(), raised)
+	again, _, err := t.s.History(t.ctx)
+	t.ok(err)
+	t.equal(again.String(), now.String())
+}
+
 // Each raise after a restore gives a number of its own, although all start from
 // the same backup, and also where the clock is behind the backup's.
 func testFeedGenerationsDiffer(t *suite) {

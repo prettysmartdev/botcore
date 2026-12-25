@@ -61,6 +61,9 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
+// ErrRoom is what a submit with a Room gets as long as the stores ask none.
+var ErrRoom = errors.New("limits by Submission.Room are not built yet")
+
 // ErrLocked is what MoveInbox returns when another transaction has the thread
 // locked. It is a model.ErrUnavailable.
 var ErrLocked = fmt.Errorf("%w: another transaction has the thread locked", model.ErrUnavailable)
@@ -74,6 +77,11 @@ type Store interface {
 	// SetLease says how long the leases last that Claim and Renew give out, here
 	// and in the other instances. It is called before any other method.
 	SetLease(ttl time.Duration)
+
+	// SetLimits says how much unfinished input a thread may have when MoveInbox
+	// decides a submit that came over the API. 0 means no limit, and so does
+	// never calling it. It is called before any other method.
+	SetLimits(maxQueued int)
 
 	// CreateThread stores a root thread. With Bot set and Runtime empty,
 	// the newest version of that bot gives the runtime; an unknown bot is
@@ -108,7 +116,7 @@ type Store interface {
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
-	// Submit queues a turn and makes the thread ready. With Steer set and a
+	// Submit queues a turn and makes the thread ready. With the mode steer and a
 	// running turn that can steer, it stores the input as a steer signal
 	// for that turn instead, and wakes nobody. With a key that a turn or a
 	// steer signal of the thread has, it changes nothing and says where the
@@ -124,7 +132,12 @@ type Store interface {
 	//
 	// A thread that is not in Within is model.ErrNotFound, as if it weren't
 	// there.
-	Submit(ctx context.Context, thread string, s Submission) (Submitted, error)
+	//
+	// own is what became of this submit. If its Turn is model.TurnPending, it
+	// waits in the inbox, and Decisions will tell. others are submits of others
+	// that were decided on the way. Today every submit is decided at once, and
+	// others is empty.
+	Submit(ctx context.Context, thread string, s Submission) (own Submitted, others []Submitted, err error)
 
 	// SubmitIn takes input in a transaction on the same database that the
 	// caller began and ends itself. It only puts a row into the inbox, with the
@@ -170,11 +183,20 @@ type Store interface {
 	// too long, they are model.ErrUnavailable, and can be tried again. Submit has
 	// stored nothing then, and Cancel has cancelled what is in the queue.
 	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)
-	// PurgeInbox forgets the submits that became no turn of their own longer
-	// than age ago: those of deleted threads, and those whose key had been used.
-	// FindTurn doesn't find their ids after that. It removes PurgeBatch of them
-	// at a time.
-	PurgeInbox(ctx context.Context, age time.Duration) error
+	// Decisions returns what became of submits, by the ids of their rows in the
+	// inbox. One that still waits is left out. One that is found nowhere has
+	// model.ErrNotFound as Refused: it was withdrawn, or its thread was deleted.
+	Decisions(ctx context.Context, ids []string) (map[string]Submitted, error)
+	// Withdraw removes a submit that still waits in the inbox, by its id. False
+	// means that it was decided before, or never there. It is for whoever put the
+	// row there and has told nobody that it was accepted.
+	Withdraw(ctx context.Context, id string) (bool, error)
+	// PurgeInbox forgets the submits that became no turn of their own longer ago
+	// than app, for those from apps' transactions, or api, for those over the API:
+	// those of deleted threads, those whose key had been used and those that were
+	// refused. FindTurn doesn't find their ids after that. It removes PurgeBatch
+	// of them at a time.
+	PurgeInbox(ctx context.Context, app, api time.Duration) error
 	// FindTurn reads, in a transaction as SubmitIn has it, what became of a
 	// submit that returned this id. It is the turn of that id, pending ones
 	// included, or the one that its input went to: with Steered the turn that
@@ -478,23 +500,77 @@ type NewThread struct {
 type Submission struct {
 	Input []model.Message
 	// Key makes a repeat harmless. Empty means every call is new.
-	Key   string
-	Steer bool
+	Key string
+	// Mode says whether the input can go to a running turn. Empty means
+	// model.SubmitQueue.
+	Mode model.SubmitMode
 	// MaxQueued is the limit on the thread's unfinished input. 0 means none.
 	MaxQueued int
 	// MaxTenant is the limit on the tenant's unfinished turns. 0 means none.
+	// It goes once there is Room.
 	MaxTenant int
+	// Room refuses the input with model.ErrBusy if its tenant has no place for
+	// it. It can call count, once or not at all. Nil means no limit. The stores
+	// don't ask it yet: until then, setting it is ErrRoom.
+	Room func(ctx context.Context, tenant string, count CountTenant) error
 	// Within is the scope that the thread has to be in. Nil means any.
 	Within model.Scope
 }
 
+// CountTenant counts the tenant's turns that have not ended and its rows that
+// wait in the inbox, up to most.
+type CountTenant func(ctx context.Context, most int) (int, error)
+
+// Where a row of the inbox comes from. One of an app is final once it is
+// committed, and nothing but the end of its thread refuses it.
+const (
+	OriginAPI = "api"
+	OriginApp = "app"
+)
+
+// Why a row of the inbox was refused, as it is stored.
+const (
+	RefusedBusy     = "busy"
+	RefusedNotFound = "not_found"
+)
+
+// Refusal is the error of a row that was refused, from what is stored: why, and
+// the text. Nil if why is empty.
+func Refusal(why, text string) error {
+	switch why {
+	case "":
+		return nil
+	case RefusedBusy:
+		return &refusal{model.ErrBusy, text}
+	}
+	return &refusal{model.ErrNotFound, text}
+}
+
+type refusal struct {
+	kind error
+	text string
+}
+
+func (r *refusal) Error() string { return r.text }
+func (r *refusal) Unwrap() error { return r.kind }
+
 // Submitted says where submitted input went.
 type Submitted struct {
+	// ID is the submit's own, that of its row in the inbox. Turn.ID is another one
+	// for steer that went to a running turn, and for a repeat. MoveInbox and
+	// Decisions set it.
+	ID string
 	// The new turn, or with Steered, the running turn that gets the input.
 	Turn model.Turn
 	// False when the key had been used and nothing was stored.
 	Created bool
 	Steered bool
+	// Refused is why a row of the inbox led to nothing: model.ErrBusy or
+	// model.ErrNotFound. Submit and SubmitIn return that as their error instead.
+	Refused error
+	// Running is set if the submit was cancelled while it waited, and led to a
+	// turn of its key that a runner has. Then that runner has to be told.
+	Running *RunningTurn
 }
 
 // Found is what became of a submit.

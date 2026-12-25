@@ -8,7 +8,7 @@ import (
 // The migrations themselves run in the store suite, where there is a
 // database.
 func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
-	for database, first := range map[string]int{"postgres": 1, "sqlite": 2} {
+	for _, database := range []string{"postgres", "sqlite"} {
 		all, err := migrations(database, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -23,9 +23,22 @@ func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
 				t.Errorf("%s at version %d needs %d migrations, %v; want %d", database, found, len(left), err, Version-found)
 			}
 		}
-		var wrong *VersionError
-		if _, err := migrations(database, Version+1); !errors.As(err, &wrong) || wrong.Found != Version+1 {
-			t.Errorf("%s at a newer version: %v; want a VersionError that names it", database, err)
+		for found, want := range map[int]error{1: ErrOldLayout, 11: ErrOldLayout, 99: ErrOldLayout, Version + 1: ErrNewer} {
+			_, err := migrations(database, found)
+			for _, err := range []error{err, checkVersion(found, nil)} {
+				var wrong *VersionError
+				if !errors.As(err, &wrong) || wrong.Found != found {
+					t.Errorf("%s at version %d: %v; want a VersionError that names it", database, found, err)
+				}
+				for _, kind := range []error{ErrNotMigrated, ErrNewer, ErrOldLayout} {
+					if errors.Is(err, kind) != (kind == want) {
+						t.Errorf("%s at version %d: %q is %q: %v", database, found, err, kind, kind != want)
+					}
+				}
+			}
 		}
+	}
+	if err := checkVersion(0, nil); !errors.Is(err, ErrNotMigrated) || errors.Is(err, ErrOldLayout) {
+		t.Errorf("without tables: %v; want ErrNotMigrated", err)
 	}
 }

@@ -96,7 +96,7 @@ func (r *rig) thread() string {
 
 func (r *rig) submit(thread string) string {
 	r.Helper()
-	sent, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+	sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	r.ok(err)
 	return sent.Turn.ID
 }

@@ -17,7 +17,7 @@ var steerStep = turn.Spec{Steer: &turn.Steer{}}
 
 func (r *rig) steer(thread, text, key string) store.Submitted {
 	r.Helper()
-	sent, err := r.st.Submit(r.ctx, thread, store.Submission{Steer: true, Key: key,
+	sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{Mode: model.SubmitSteer, Key: key,
 		Input: []model.Message{{Role: "user", Text: text}}})
 	r.ok(err)
 	return sent
@@ -417,7 +417,7 @@ func TestCancelASteerSubmit(t *testing.T) {
 	submit := func(text string) (steer string) {
 		t.Helper()
 		r.ok(r.db.InTx(r.ctx, func(tx driver.Tx) error {
-			sent, err := r.st.SubmitIn(r.ctx, tx, l.Thread, store.Submission{Steer: true,
+			sent, err := r.st.SubmitIn(r.ctx, tx, l.Thread, store.Submission{Mode: model.SubmitSteer,
 				Input: []model.Message{{Role: "user", Text: text}}})
 			steer = sent.Turn.ID
 			return err

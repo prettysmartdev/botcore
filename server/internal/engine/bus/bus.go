@@ -32,8 +32,11 @@ const (
 	Cancelled
 	// Freed says that a runner has a free slot again.
 	Freed
+	// Decided says that submits which waited in the inbox were decided. The callers
+	// that wait for them can be at another instance.
+	Decided
 
-	all = Stored | Work | Deleted | Cancelled | Freed
+	all = Stored | Work | Deleted | Cancelled | Freed | Decided
 )
 
 // Has reports whether one of the kinds is in the set.

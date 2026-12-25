@@ -48,7 +48,7 @@ func (f *fake) MoveInbox(_ context.Context, thread string, limit int) ([]store.S
 	return make([]store.Submitted, n), nil
 }
 
-func (f *fake) PurgeInbox(context.Context, time.Duration) error { return nil }
+func (f *fake) PurgeInbox(context.Context, time.Duration, time.Duration) error { return nil }
 
 // A thread that can't be moved doesn't keep the others back. It is left out for
 // longer each time, and moved once that works.

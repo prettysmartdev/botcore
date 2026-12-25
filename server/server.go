@@ -90,6 +90,9 @@ var (
 	// ErrSchemaTooNew: a newer version of botcore has migrated the database.
 	// Migrate doesn't help. The program needs a version that is at least as new.
 	ErrSchemaTooNew = command.ErrSchemaTooNew
+	// ErrOldLayout: botcore's tables are from before its first release. Migrate
+	// doesn't help. The program needs a new, empty database.
+	ErrOldLayout = command.ErrOldLayout
 	// ErrUnreachable: the database could not be reached or opened, was lost
 	// meanwhile, or is a standby now. The same call may work later.
 	ErrUnreachable = command.ErrUnreachable
@@ -98,8 +101,8 @@ var (
 	ErrConfig = command.ErrConfig
 )
 
-// SchemaError is behind ErrNotMigrated and ErrSchemaTooNew, for errors.As. Found
-// is the version of the tables, or 0 if there are none.
+// SchemaError is behind ErrNotMigrated, ErrSchemaTooNew and ErrOldLayout, for
+// errors.As. Found is the version of the tables, or 0 if there are none.
 type SchemaError = command.SchemaError
 
 func (o Options) config() (command.Config, error) {
@@ -123,7 +126,8 @@ func (o Options) config() (command.Config, error) {
 func CheckEnviron(environ []string) error { return command.CheckEnviron(environ) }
 
 // Migrate brings botcore's own tables in the database to this version. Call it
-// before New. It does nothing if they are.
+// before New. It does nothing if they are. Tables that it can't bring there stay
+// as they are: ErrSchemaTooNew and ErrOldLayout.
 func Migrate(ctx context.Context, o Options) error {
 	cfg, err := o.config()
 	if err != nil {

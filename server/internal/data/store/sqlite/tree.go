@@ -53,7 +53,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err != nil {
 		return model.Thread{}, err
 	}
-	if _, err := f.insertTurn(ctx, child.ID, child.Scope.Tenant(), "", 1, c.Input, ""); err != nil {
+	if _, err := f.insertTurn(ctx, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
 	if err := f.saveRefs(ctx, child.ID, c.Refs); err != nil {

@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -156,20 +155,47 @@ func (s *Store) checkFile(ctx context.Context) (raised string, err error) {
 		return "", dbErr(ctx, err)
 	}
 	if was != is {
-		if err := s.inTx(ctx, func(t *txn) error {
-			// Without a file, this can be a copy too: from before the first was
-			// written down. The original may have given out cursors since.
-			n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1`, is)
-			if n > 0 {
-				raised = fmt.Sprintf("from (%s) to (%s)", cmp.Or(was, "a file that was not noted"), is)
-			}
-			return err
-		}); err != nil {
+		did, err := s.raiseFor(ctx, is)
+		if err != nil {
 			return "", err
+		}
+		if did {
+			raised = fmt.Sprintf("from (%s) to (%s)", store.History{File: was}, store.History{File: is})
 		}
 	}
 	s.known = true
 	return raised, nil
+}
+
+// raiseFor writes down the file, and raises the generation if it had another one
+// or none: without a file, this can be a copy too, from before the first was
+// written down. The original may have given out cursors since.
+func (s *Store) raiseFor(ctx context.Context, file string) (raised bool, err error) {
+	err = s.inTx(ctx, func(t *txn) error {
+		n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1`, file)
+		raised = n > 0
+		return err
+	})
+	return raised && err == nil, err
+}
+
+// History implements store.Feeds.
+func (s *Store) History(context.Context) (now store.History, tracked bool, err error) {
+	file := fileID(s.path)
+	return store.History{File: file}, file != "", nil
+}
+
+// NoteHistory implements store.Feeds.
+func (s *Store) NoteHistory(ctx context.Context, c *store.HistoryChanged) (raised bool, err error) {
+	if c.Is.File == "" {
+		return false, nil
+	}
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if raised, err = s.raiseFor(ctx, c.Is.File); err == nil {
+		s.known = true
+	}
+	return raised, err
 }
 
 // Feed implements store.Feeds.

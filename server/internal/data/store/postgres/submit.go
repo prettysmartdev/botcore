@@ -21,13 +21,16 @@ import (
 const lockWait = 100 * time.Millisecond
 
 // Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
+func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (own store.Submitted, others []store.Submitted, err error) {
+	if in.Room != nil {
+		return own, nil, store.ErrRoom
+	}
 	place, err := locate(ctx, s.pool, thread, "")
 	if err != nil {
-		return store.Submitted{}, dbErr(ctx, err)
+		return own, nil, dbErr(ctx, err)
 	}
 	if in.Within != nil && !in.Within.Contains(place.Scope) {
-		return store.Submitted{}, notFound("thread", thread)
+		return own, nil, notFound("thread", thread)
 	}
 	waiting, cancel := context.WithTimeout(ctx, s.submitWait)
 	defer cancel()
@@ -35,11 +38,11 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	// however many wait for a thread, one of them asks the database.
 	leave, ok := s.threads.enter(waiting, thread)
 	if !ok {
-		return store.Submitted{}, tooLong(ctx)
+		return own, nil, tooLong(ctx)
 	}
 	defer leave()
 	if err := s.drain(ctx, waiting, thread); err != nil {
-		return store.Submitted{}, err
+		return own, nil, err
 	}
 	var out store.Submitted
 	err = s.submitting(ctx, waiting, thread, place.Scope.Tenant(), in.MaxTenant, func(t *txn, r room) (err error) {
@@ -47,9 +50,9 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		return err
 	})
 	if err != nil {
-		return store.Submitted{}, err
+		return own, nil, err
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // submit stores the input. An id is the one that its turn gets, and empty means
@@ -73,7 +76,7 @@ func submit(ctx context.Context, t *txn, r room, thread, id string, in store.Sub
 			return out, threadFull(thread, open, in.MaxQueued)
 		}
 	}
-	if in.Steer {
+	if in.Mode == model.SubmitSteer {
 		out.Turn, err = scanTurn(t.QueryRow(ctx, `SELECT `+turnCols+` FROM turns
 			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread))
 		if err == nil {

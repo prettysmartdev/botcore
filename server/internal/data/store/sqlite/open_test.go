@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +71,7 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{}); !errors.Is(err, model.ErrUnavailable) {
+	if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); !errors.Is(err, model.ErrUnavailable) {
 		t.Errorf("a write: %v; want ErrUnavailable", err)
 	}
 	if _, err := s.Peek(ctx, th.ID); err != nil {
@@ -80,13 +79,13 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
 	defer cancel()
-	if _, err := s.Submit(short, th.ID, store.Submission{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
+	if _, _, err := s.Submit(short, th.ID, store.Submission{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
 		t.Errorf("a caller that gives up while it waits: %v; want context.DeadlineExceeded alone", err)
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+	if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 		t.Errorf("a write after the lock is gone: %v", err)
 	}
 }
@@ -222,52 +221,6 @@ func TestQueryPlans(t *testing.T) {
 	}
 }
 
-// An upgrade keeps the jobs in the outbox, and gives each an id.
-func TestMigrateFromVersion2(t *testing.T) {
-	ctx := t.Context()
-	s, err := open(ctx, filepath.Join(t.TempDir(), "botcore.db"), true, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	first, err := os.ReadFile("../../schema/migrations/sqlite/0002_init.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const thread, turn = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	if _, err := s.write.ExecContext(ctx, string(first)+`;
-		CREATE TABLE botcore_schema (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
-		INSERT INTO botcore_schema VALUES (2, 0);
-		INSERT INTO threads (id, tenant, scope, runtime, root_id, labels, created_at) VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', '{}', 0);
-		INSERT INTO turns (id, thread_id, n, input, created_at) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 0);
-		INSERT INTO deletions (thread_id, runtime, scope, refs, created_at) VALUES ('gone', 'r', 'acme/eng/', '{}', 0);
-		INSERT INTO outbox (id, thread_id, turn_id, queue, kind, data, created_at)
-			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
-		t.Errorf("a turn from before doesn't count for its tenant: %v", err)
-	}
-	if d, err := s.TakeDeletions(ctx, []store.RuntimeVersion{{Name: "r", Tenant: "acme"}}, time.Minute, 10); err != nil || len(d) != 1 {
-		t.Errorf("a deletion from before isn't its tenant's: %+v, %v", d, err)
-	}
-	if err := s.Delete(ctx, thread, false); err != nil {
-		t.Fatal(err)
-	}
-	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
-	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
-		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
-	}
-	for _, j := range jobs {
-		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(j.ID) {
-			t.Errorf("the id %q is not a UUID", j.ID)
-		}
-	}
-}
-
 // Each look for ready threads goes on where the last one ended, and begins again
 // after the last tenant. So every tenant gets its turn, whatever is left lying.
 func TestReadyGoesRound(t *testing.T) {
@@ -280,7 +233,7 @@ func TestReadyGoesRound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+			if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 				t.Fatal(err)
 			}
 		}

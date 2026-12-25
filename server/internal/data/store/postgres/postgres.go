@@ -49,7 +49,9 @@ type Store struct {
 	near hints
 	// submitWait is how long a submit waits for others.
 	submitWait time.Duration
-	begins     begins
+	// maxQueued is what SetLimits has set. Nothing asks for it yet.
+	maxQueued int
+	begins    begins
 	// A write to a tree first waits for brief for the locks of its threads, then
 	// longer, and after treeTries as long as it takes. See FencedTree.
 	brief, treeTries time.Duration
@@ -117,6 +119,9 @@ func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 // be tried again before the lease is over, so it leaves most of that time.
 func (s *Store) SetLease(ttl time.Duration) { s.treeTries = ttl / 10 }
 
+// SetLimits implements store.Store.
+func (s *Store) SetLimits(maxQueued int) { s.maxQueued = maxQueued }
+
 // querier is a pool or a transaction.
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -147,20 +152,21 @@ func (t *txn) wake(thread, tenant string) {
 // An empty id is a new one. The caller has the thread locked.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
 	var n int64
-	var tenant string
+	at := home{thread: thread}
 	var parked bool
 	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1,
 			ready_at = CASE WHEN p.parked THEN ready_at ELSE `+readyNow+` END
 		FROM (SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked') AS parked) p
-		WHERE id = $1 RETURNING next_turn - 1, tenant, p.parked`, thread).Scan(&n, &tenant, &parked); err != nil {
+		WHERE id = $1 RETURNING next_turn - 1, tenant, root_id::text, coalesce(parent_id::text, ''), p.parked`,
+		thread).Scan(&n, &at.tenant, &at.root, &at.parent, &parked); err != nil {
 		return model.Turn{}, err
 	}
-	turn, err := insertTurn(ctx, t, thread, tenant, id, n, input, key)
+	turn, err := insertTurn(ctx, t, at, id, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
 	if !parked {
-		t.wake(thread, tenant)
+		t.wake(thread, at.tenant)
 	}
 	return turn, nil
 }
@@ -298,15 +304,18 @@ const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
+// home is the thread of a turn, and what the turn's row repeats of it.
+type home struct{ thread, tenant, root, parent string }
+
 // insertTurn stores a queued turn. An empty id is a new one. The caller has the
 // thread's row locked and has taken n from its next_turn.
-func insertTurn(ctx context.Context, t *txn, thread, tenant, id string, n int64, input []model.Message, key string) (model.Turn, error) {
+func insertTurn(ctx context.Context, t *txn, at home, id string, n int64, input []model.Message, key string) (model.Turn, error) {
 	if input == nil {
 		input = []model.Message{}
 	}
-	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (id, thread_id, tenant, n, key, input)
-		VALUES (coalesce($6::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5) RETURNING `+turnCols,
-		thread, tenant, n, nullable(key), input, nullable(id)))
+	return scanTurn(t.QueryRow(ctx, `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input)
+		VALUES (coalesce($8::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7) RETURNING `+turnCols,
+		at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)))
 }
 
 // checkRefs refuses values over the limit.

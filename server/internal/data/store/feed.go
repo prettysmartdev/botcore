@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"slices"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -36,6 +39,61 @@ type Feeds interface {
 	// that of what is there. Tail and Feed do it by themselves, once, where the
 	// database shows that it was restored.
 	RaiseGeneration(ctx context.Context) (int64, error)
+	// History is the one that the database has now. tracked is false if it can't
+	// tell all that would show a restore.
+	History(ctx context.Context) (now History, tracked bool, err error)
+	// NoteHistory writes down what a HistoryChanged says. If the log was moved to
+	// another cluster, that is all, and feeds can't be read until RaiseGeneration.
+	// Otherwise it raises the generation, unless somebody has done so since for the
+	// history that the database has now, and says whether it did.
+	NoteHistory(ctx context.Context, c *HistoryChanged) (raised bool, err error)
+}
+
+// History tells one history of a database from another. Where two differ, commits
+// can have been lost or taken back in between. On Postgres it has all but File,
+// and on SQLite only that.
+type History struct {
+	Cluster  string    // empty: unknown
+	Timeline int64     // 0: unknown
+	Since    time.Time // when Postgres began its statistics. Zero: unknown
+	// The oids of the events table and of the database.
+	Table, Database uint32
+	File            string // empty: unknown
+}
+
+// String is for the log.
+func (h History) String() string {
+	if h.Table == 0 {
+		return cmp.Or(h.File, "a file that was not noted")
+	}
+	timeline, since := "?", "?"
+	if h.Timeline != 0 {
+		timeline = fmt.Sprint(h.Timeline)
+	}
+	if !h.Since.IsZero() {
+		since = h.Since.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("cluster %s, timeline %s, statistics %s, table %d, database %d", cmp.Or(h.Cluster, "?"), timeline, since, h.Table, h.Database)
+}
+
+// HistoryChanged says that the generation belongs to another history of the
+// database than the one it has now, so its cursors can't be trusted.
+type HistoryChanged struct {
+	// Generation is the one that belongs to Was.
+	Generation int64
+	Was, Is    History
+	// Moved says that the log comes from another cluster. Only an operator can go
+	// on from there, with RaiseGeneration.
+	Moved bool
+	// Noted says that the store has that written down already.
+	Noted bool
+}
+
+func (c *HistoryChanged) Error() string {
+	if c.Moved {
+		return "the database was moved to another cluster"
+	}
+	return fmt.Sprintf("the database has another history than its generation: it was (%s) and is (%s)", c.Was, c.Is)
 }
 
 // Page is a part of a feed.

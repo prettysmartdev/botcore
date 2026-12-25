@@ -21,7 +21,7 @@ import (
 type Store interface {
 	InboxThreads(ctx context.Context, limit int) ([]string, error)
 	MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error)
-	PurgeInbox(ctx context.Context, age time.Duration) error
+	PurgeInbox(ctx context.Context, app, api time.Duration) error
 }
 
 // Options set how often to look.
@@ -52,9 +52,10 @@ const (
 	// logged, and again each time that this has doubled.
 	stuckAfter = 2 * time.Second
 	// What became of a submit that got no turn of its own can be read for this
-	// long.
-	keep  = 7 * 24 * time.Hour
-	purge = time.Hour
+	// long. Whoever submitted over the API has had the answer from the call.
+	keepApp = 7 * 24 * time.Hour
+	keepAPI = time.Hour
+	purge   = time.Hour
 	// It goes on in the next hour where it stopped.
 	purgeTimeout = time.Minute
 )
@@ -106,7 +107,7 @@ func (b *Inbox) Run(ctx context.Context) {
 		if time.Since(purged) >= purge {
 			purged = time.Now()
 			purging, cancel := context.WithTimeout(ctx, purgeTimeout)
-			err := b.st.PurgeInbox(purging, keep)
+			err := b.st.PurgeInbox(purging, keepApp, keepAPI)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				b.o.Logger.Error("inbox: forgetting old submits", "err", err)

@@ -5,17 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/storetest"
@@ -25,54 +26,70 @@ func TestStore(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) *dbtest.DB { return dbtest.Postgres(t) })
 }
 
-// An upgrade keeps what is there, including a turn that runs.
-func TestMigrateFromVersion1(t *testing.T) {
+// heldCommit begins transactions that wait before they commit.
+type heldCommit struct {
+	schema.PostgresBeginner
+	reached, goOn chan struct{}
+}
+
+func (h heldCommit) BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := h.PostgresBeginner.BeginTx(ctx, o)
+	return heldTx{tx, h}, err
+}
+
+type heldTx struct {
+	pgx.Tx
+	h heldCommit
+}
+
+func (t heldTx) Commit(ctx context.Context) error {
+	close(t.h.reached)
+	<-t.h.goOn
+	return t.Tx.Commit(ctx)
+}
+
+// Installations in two Postgres schemas of one database migrate side by side, and
+// two instances of one installation go one after the other. The lock for that is
+// one with two keys, which no other lock of botcore's or an app's can meet.
+func TestMigrationsOfTwoSchemas(t *testing.T) {
 	ctx := t.Context()
-	db := dbtest.Postgres(t)
-	pool := db.Pool()
-	first, err := os.ReadFile("../../schema/migrations/postgres/0001_init.sql")
-	if err != nil {
-		t.Fatal(err)
+	one, two := dbtest.Postgres(t), dbtest.Postgres(t)
+	held := heldCommit{one.Pool(), make(chan struct{}), make(chan struct{})}
+	errs := make(chan error, 2)
+	goOn := sync.OnceFunc(func() { close(held.goOn) })
+	defer goOn()
+	go func() { _, err := schema.MigratePostgres(ctx, held); errs <- err }()
+	select {
+	case <-held.reached:
+	case err := <-errs:
+		t.Fatalf("the first migration didn't get to its commit: %v", err)
 	}
-	const thread, turn = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	if _, err := pool.Exec(ctx, string(first)+`;
-		CREATE TABLE botcore_schema (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT clock_timestamp());
-		INSERT INTO botcore_schema (version) VALUES (1);
-		INSERT INTO threads (id, tenant, scope, runtime, root_id, epoch, owner, lease_until, ready_at, next_turn)
-			VALUES ('`+thread+`', 'acme', 'acme/', 'r', '`+thread+`', 3, 'w1', clock_timestamp() + interval '1 minute', clock_timestamp(), 2);
-		INSERT INTO turns (id, thread_id, n, input, status, attempts) VALUES ('`+turn+`', '`+thread+`', 1, '[]', 'running', 1);
-		INSERT INTO signals (thread_id, turn_id, kind) VALUES ('`+thread+`', '`+turn+`', 'cancel');
-		INSERT INTO outbox (thread_id, turn_id, queue, kind, data)
-			VALUES ('`+thread+`', '`+turn+`', 'mail', 'a', '1'), ('`+thread+`', '`+turn+`', 'mail', 'b', NULL)`); err != nil {
-		t.Fatal(err)
+
+	locks := func(granted bool) (n int) {
+		one.Row(t, []any{&n}, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid::bigint = $1 AND objsubid = 2
+			AND objid = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND granted = $2`,
+			schema.MigrationLock, granted)
+		return n
 	}
-	if err := db.Check(ctx); err == nil {
-		t.Fatal("Check accepted version 1")
+	if n := locks(true); n != 1 {
+		t.Errorf("%d locks with two keys are held; want one", n)
 	}
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatal(err)
+	other, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := two.Migrate(other); err != nil {
+		t.Errorf("the other schema, while the first is being migrated: %v", err)
 	}
-	if err := db.Check(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s := db.Store
-	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
-		t.Errorf("a turn from before doesn't count for its tenant: %v", err)
-	}
-	if err := s.Fenced(ctx, model.Lease{Thread: thread, Epoch: 3, Owner: "w1"}, func(f store.Fenced) error {
-		if err := f.EndTurn(ctx, turn, model.TurnDone, nil, ""); err != nil {
-			return err
+	go func() { errs <- one.Migrate(ctx) }()
+	until(t, "the second instance waits for the first", func() bool { return locks(false) == 1 })
+	goOn()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
 		}
-		return f.Hold(ctx, false)
-	}); err != nil {
-		t.Fatal(err)
 	}
-	if n, err := s.Held(ctx, "w1"); err != nil || n != 1 {
-		t.Fatalf("w1 holds %d threads, %v; want 1", n, err)
-	}
-	jobs, err := s.TakeOutbox(ctx, []string{"mail"}, time.Minute, 10)
-	if err != nil || len(jobs) != 2 || jobs[0].Kind != "a" || jobs[1].Kind != "b" || jobs[0].ID == jobs[1].ID {
-		t.Fatalf("the outbox has %+v, %v; want both jobs, with ids", jobs, err)
+	if err := one.Check(ctx); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -109,7 +126,7 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+	if _, _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
 		t.Fatal(err)
 	}
 	old, err := s.Claim(ctx, th.ID, "w1", time.Millisecond)
@@ -159,7 +176,7 @@ func TestReadyOnlyReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+		if _, _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
 			t.Fatal(err)
 		}
 		threads = append(threads, th.ID)
@@ -202,7 +219,7 @@ func TestTerminatedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sent, err := s.Submit(ctx, th.ID, store.Submission{})
+	sent, _, err := s.Submit(ctx, th.ID, store.Submission{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +247,7 @@ func TestTerminatedConnections(t *testing.T) {
 	}
 
 	for name, call := range map[string]func() error{
-		"Submit":     func() error { _, err := s.Submit(ctx, th.ID, store.Submission{}); return err },
+		"Submit":     func() error { _, _, err := s.Submit(ctx, th.ID, store.Submission{}); return err },
 		"Events":     func() error { _, _, err := s.Events(ctx, th.ID, 0, 1); return err },
 		"EventsHeld": func() error { _, _, err := s.EventsHeld(ctx, *l, th.ID, 0, 1); return err },
 		"Ready":      func() error { _, err := s.Ready(ctx, nil, nil, 1, 1); return err },
@@ -329,7 +346,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	}
 	limited := store.Submission{MaxTenant: 100}
 	busy, other := thread("acme"), thread("other")
-	_, err = s.Submit(ctx, other, limited)
+	_, _, err = s.Submit(ctx, other, limited)
 	ok(err)
 	lease, err := s.Claim(ctx, other, "w", time.Minute)
 	ok(err)
@@ -361,7 +378,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	for range 8 {
 		id := thread("acme")
 		wg.Go(func() {
-			if _, err := s.Submit(ctx, id, limited); err != nil {
+			if _, _, err := s.Submit(ctx, id, limited); err != nil {
 				t.Errorf("a submit that waited: %v", err)
 			}
 		})
@@ -386,7 +403,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	for range 5 {
 		quick("a heartbeat", renew)
 		quick("a token's lookup", find)
-		quick("a submit", func(ctx context.Context) error { _, err := s.Submit(ctx, other, limited); return err })
+		quick("a submit", func(ctx context.Context) error { _, _, err := s.Submit(ctx, other, limited); return err })
 	}
 
 	// More calls that wait for the thread than there are connections.
@@ -407,7 +424,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	release = hold()
 	s.SetSubmitWait(300 * time.Millisecond)
 	for _, id := range []string{busy, thread("acme")} {
-		if _, err := s.Submit(ctx, id, limited); !errors.Is(err, model.ErrUnavailable) {
+		if _, _, err := s.Submit(ctx, id, limited); !errors.Is(err, model.ErrUnavailable) {
 			t.Errorf("a submit that waited for too long: %v; want unavailable", err)
 		}
 	}
@@ -446,7 +463,7 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 			}
 			limited := store.Submission{MaxTenant: 10000}
 			other := thread("other")
-			_, err = s.Submit(ctx, other, limited)
+			_, _, err = s.Submit(ctx, other, limited)
 			ok(err)
 			lease, err := s.Claim(ctx, other, "w", time.Hour)
 			ok(err)
@@ -463,7 +480,7 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 					}
 					for range tc.each {
 						wg.Go(func() {
-							if _, err := s.Submit(ctx, id, limited); err != nil {
+							if _, _, err := s.Submit(ctx, id, limited); err != nil {
 								t.Errorf("a submit that waited: %v", err)
 							}
 						})
@@ -494,7 +511,7 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 					t.Errorf("another tenant's write takes %v", all/writes)
 				}
 				began := time.Now()
-				if _, err := s.Submit(ctx, thread("acme"), limited); err != nil {
+				if _, _, err := s.Submit(ctx, thread("acme"), limited); err != nil {
 					return err
 				}
 				if took := time.Since(began); took > 5*time.Second {

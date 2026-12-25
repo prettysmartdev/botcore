@@ -71,8 +71,8 @@ Description and Scope:
 | Table | Holds |
 |---|---|
 | `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease, whether the owner holds it idle |
-| `turns` | The queue: tenant, input, status, attempts, key against double submits |
-| `inbox` | Submits from apps' own transactions that are not in the queue yet, with the id that the turn will have |
+| `turns` | The queue: tenant, the root and the parent of the thread, input, status, attempts, key against double submits |
+| `inbox` | Submits from apps' own transactions that are not in the queue yet, with the id that the turn will have, whether each may steer, and where it comes from |
 | `steps` | Each turn's journal: key, effect, result |
 | `signals` | Cancel, steer, answers, a child finishing |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |

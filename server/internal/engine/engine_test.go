@@ -99,7 +99,7 @@ func (r *rig) submit(runtime string) (thread, turnID string) {
 	r.Helper()
 	th, err := r.st.CreateThread(r.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtime})
 	r.ok(err)
-	sent, err := r.st.Submit(r.ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
+	sent, _, err := r.st.Submit(r.ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}})
 	r.ok(err)
 	return th.ID, sent.Turn.ID
 }
@@ -731,7 +731,7 @@ func (rn *runner) wake(thread string) {
 
 func (r *rig) resubmit(thread string) string {
 	r.Helper()
-	sent, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "again"}}})
+	sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "again"}}})
 	r.ok(err)
 	return sent.Turn.ID
 }
@@ -995,7 +995,7 @@ func TestCancelBehindARunningTurnIsPrompt(t *testing.T) {
 	rn := r.connect("w", "agent", "", 1)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
-	sent, err := r.st.Submit(r.ctx, thread, store.Submission{})
+	sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{})
 	r.ok(err)
 	behind := sent.Turn.ID
 	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: behind}))

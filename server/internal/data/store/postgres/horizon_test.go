@@ -191,7 +191,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+		if _, _, err := m.db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
 			t.Fatal(err)
 		}
 		l, err := m.db.Store.Claim(ctx, th.ID, "w", time.Hour)
@@ -314,7 +314,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 func TestOneRaiseForARestore(t *testing.T) {
 	m := newMovedLog(t)
 	old := m.all(2)
-	m.db.Exec(t, `UPDATE feed SET history = 'another'`)
+	m.db.Exec(t, `UPDATE feed SET database = 0`)
 	var wg sync.WaitGroup
 	var raises atomic.Int64
 	generations := make([]int64, 6)

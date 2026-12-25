@@ -66,7 +66,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}}); err != nil {
+		if _, _, err := st.Submit(ctx, th.ID, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}}); err != nil {
 			t.Fatal(err)
 		}
 		return th.ID

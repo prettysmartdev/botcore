@@ -47,7 +47,7 @@ func submission(id Identity, thread string, input []model.Message, key string, m
 	if mode != model.SubmitQueue && mode != model.SubmitSteer {
 		return store.Submission{}, invalid("submit mode %q is not one botcore knows", mode)
 	}
-	s := store.Submission{Input: input, Key: key, Steer: mode == model.SubmitSteer, MaxQueued: most.queued, MaxTenant: most.tenant}
+	s := store.Submission{Input: input, Key: key, Mode: mode, MaxQueued: most.queued, MaxTenant: most.tenant}
 	if id.kind == model.TokenService {
 		s.Within = id.grant.Scope
 	}
@@ -96,7 +96,7 @@ func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread
 	var s store.Submitted
 	var err error
 	if tx == nil {
-		s, err = c.st.Submit(ctx, thread, in)
+		s, _, err = c.st.Submit(ctx, thread, in)
 	} else if s, err = c.st.SubmitIn(ctx, tx, thread, in); err == nil {
 		c.eng.ExpectSubmit()
 	}

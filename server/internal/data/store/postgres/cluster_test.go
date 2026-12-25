@@ -222,7 +222,7 @@ func (i *instance) install() *instance {
 	if err != nil {
 		i.Fatal(err)
 	}
-	if _, err := i.st.Submit(ctx, th.ID, store.Submission{}); err != nil {
+	if _, _, err := i.st.Submit(ctx, th.ID, store.Submission{}); err != nil {
 		i.Fatal(err)
 	}
 	l, err := i.st.Claim(ctx, th.ID, "w", time.Hour)

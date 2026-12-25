@@ -227,7 +227,7 @@ func testSteer(t *suite) {
 	l, turn := t.running("acme", "w1")
 	say := func(text string) []model.Message { return []model.Message{{Role: "user", Text: text}} }
 	steer := func(text, key string) store.Submission {
-		return store.Submission{Input: say(text), Key: key, Steer: true}
+		return store.Submission{Input: say(text), Key: key, Mode: model.SubmitSteer}
 	}
 	for _, in := range []store.Submission{steer("a", "ka"), steer("b", "")} {
 		sent := t.send(l.Thread, in)
@@ -241,8 +241,8 @@ func testSteer(t *suite) {
 	queued := t.send(l.Thread, store.Submission{Key: "kq"}).Turn.ID
 	t.equal(t.send(l.Thread, steer("x", "kq")), store.Submitted{Turn: t.turn(l, queued)})
 	// What waits for the turn counts against the limit.
-	for _, in := range []store.Submission{{MaxQueued: 4}, {MaxQueued: 4, Steer: true}} {
-		_, err := t.s.Submit(t.ctx, l.Thread, in)
+	for _, in := range []store.Submission{{MaxQueued: 4}, {MaxQueued: 4, Mode: model.SubmitSteer}} {
+		_, _, err := t.s.Submit(t.ctx, l.Thread, in)
 		t.is(err, model.ErrBusy)
 	}
 
@@ -289,7 +289,7 @@ func testSteer(t *suite) {
 
 // Where no running turn can be steered, the input is a turn like any other.
 func testSteerQueues(t *suite) {
-	in := store.Submission{Input: []model.Message{{Text: "x"}}, Steer: true}
+	in := store.Submission{Input: []model.Message{{Text: "x"}}, Mode: model.SubmitSteer}
 	idle := t.idle("w1").Thread
 	bareThread := t.thread("acme")
 	turn := t.submit(bareThread)
@@ -308,7 +308,7 @@ func testSteerQueues(t *suite) {
 func testSteerCancelled(t *suite) {
 	for _, whole := range []bool{true, false} {
 		l, turn := t.running("acme", "w1")
-		t.send(l.Thread, store.Submission{Key: "k", Steer: true})
+		t.send(l.Thread, store.Submission{Key: "k", Mode: model.SubmitSteer})
 		target := store.CancelTarget{Turn: turn}
 		if whole {
 			target = store.CancelTarget{Thread: l.Thread}
@@ -747,12 +747,12 @@ func testDeletionWaitsForTheLease(t *suite) {
 // The id of steer input cancels that input and never the turn it went to.
 func testCancelSteer(t *suite) {
 	l, turn := t.running("acme", "w1")
-	in := store.Submission{Input: []model.Message{{Role: "user", Text: "a"}}, Key: "a", Steer: true}
+	in := store.Submission{Input: []model.Message{{Role: "user", Text: "a"}}, Key: "a", Mode: model.SubmitSteer}
 	a := t.submitIn(l.Thread, in, nil).Turn.ID
 	repeat := "00000000-0000-4000-8000-00000000000b" // see testRepeatedSteer
-	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
-		SELECT $1, thread_id, tenant, scope, key, input, steer, created_at FROM inbox WHERE id = $2`, repeat, a)
-	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Steer: true}, nil).Turn.ID
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+		SELECT $1, thread_id, tenant, scope, key, input, mode, origin, created_at FROM inbox WHERE id = $2`, repeat, a)
+	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Mode: model.SubmitSteer}, nil).Turn.ID
 	cancel := func(id string) error {
 		t.Helper()
 		running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
@@ -774,7 +774,7 @@ func testCancelSteer(t *suite) {
 	}
 	full := func(most int) {
 		t.Helper()
-		_, err := t.s.Submit(t.ctx, l.Thread, store.Submission{MaxQueued: most})
+		_, _, err := t.s.Submit(t.ctx, l.Thread, store.Submission{MaxQueued: most})
 		t.is(err, model.ErrBusy)
 	}
 

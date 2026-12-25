@@ -276,10 +276,10 @@ func testSubmitWithin(t *suite) {
 		t.send(thread, store.Submission{Within: within})
 	}
 	n := t.turns(thread)
-	_, missing := t.s.Submit(t.ctx, unknownID, store.Submission{})
+	_, _, missing := t.s.Submit(t.ctx, unknownID, store.Submission{})
 	for _, within := range []model.Scope{{"other"}, {"acme", "engineering"}, {"acme", "en"}, {"acme", "eng", "u1"}, {"acme", "%"}, {}} {
 		for _, in := range []store.Submission{{Within: within}, {Within: within, MaxTenant: 1}, {Within: within, MaxQueued: 1}} {
-			_, err := t.s.Submit(t.ctx, thread, in)
+			_, _, err := t.s.Submit(t.ctx, thread, in)
 			t.is(err, model.ErrNotFound)
 			// It says the same as for a thread that isn't there.
 			t.equal(strings.ReplaceAll(err.Error(), thread, unknownID), missing.Error())
@@ -357,7 +357,7 @@ func testTenantLimit(t *suite) {
 	t.send(b, in)
 	busy := func(thread string, in store.Submission) {
 		t.Helper()
-		_, err := t.s.Submit(t.ctx, thread, in)
+		_, _, err := t.s.Submit(t.ctx, thread, in)
 		t.is(err, model.ErrBusy)
 		err = t.db.InTx(t.ctx, func(tx driver.Tx) error {
 			_, err := t.s.SubmitIn(t.ctx, tx, thread, in)
@@ -374,7 +374,7 @@ func testTenantLimit(t *suite) {
 	l := t.claim(a, "w1", long)
 	t.start(l, first)
 	busy(a, in)
-	t.equal(t.send(a, store.Submission{MaxTenant: 3, Steer: true}).Steered, true)
+	t.equal(t.send(a, store.Submission{MaxTenant: 3, Mode: model.SubmitSteer}).Steered, true)
 	// A child's turn counts, but isn't refused: the tree's limits are for that.
 	child := t.spawn(l, first, "c")
 	t.fenced(l, func(f store.Fenced) { t.ok(f.EndTurn(t.ctx, first, model.TurnDone, nil, "")) })
@@ -442,7 +442,7 @@ func testTenantLimitExact(t *suite) {
 		var in, busy atomic.Int64
 		t.parallel(callers, func(i int) error {
 			for range each {
-				_, err := t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
+				_, _, err := t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
 				switch {
 				case err == nil:
 					in.Add(1)
@@ -478,7 +478,7 @@ func testTenantLimitRace(t *suite) {
 		t.parallel(callers, func(i int) error {
 			submit := func() (err error) {
 				if i%2 == 0 {
-					_, err = t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
+					_, _, err = t.s.Submit(t.ctx, threads[i], store.Submission{MaxTenant: most})
 					return err
 				}
 				if err := t.db.InTx(t.ctx, func(tx driver.Tx) error {
@@ -513,7 +513,7 @@ func testTenantLimitRace(t *suite) {
 		for n := open(); n < most; n++ {
 			t.send(threads[0], store.Submission{MaxTenant: most})
 		}
-		_, err := t.s.Submit(t.ctx, threads[0], store.Submission{MaxTenant: most})
+		_, _, err := t.s.Submit(t.ctx, threads[0], store.Submission{MaxTenant: most})
 		t.is(err, model.ErrBusy)
 		t.parallel(callers, func(i int) error {
 			l, err := t.s.Claim(t.ctx, threads[i], "w", long)

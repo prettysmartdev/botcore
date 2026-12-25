@@ -38,7 +38,7 @@ func stressOwners(t *suite) {
 		if w >= workers { // submitters, each with a quarter of the threads
 			for n := range turns {
 				for i := w - workers; i < threads; i += 4 {
-					sent, err := t.s.Submit(t.ctx, ids[i], store.Submission{Key: fmt.Sprint(n)})
+					sent, _, err := t.s.Submit(t.ctx, ids[i], store.Submission{Key: fmt.Sprint(n)})
 					if err != nil {
 						return err
 					}
@@ -355,7 +355,7 @@ func stressShared(t *suite) {
 	leases := make([]model.Lease, writers)
 	for i := range leases {
 		id := t.thread("acme")
-		_, err := t.s.Submit(t.ctx, id, store.Submission{})
+		_, _, err := t.s.Submit(t.ctx, id, store.Submission{})
 		t.ok(err)
 		l, err := t.s.Claim(t.ctx, id, "w", long)
 		t.ok(err)

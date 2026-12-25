@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,11 +16,14 @@ import (
 )
 
 // Submit implements store.Store.
-func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (store.Submitted, error) {
+func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (own store.Submitted, others []store.Submitted, err error) {
+	if in.Room != nil {
+		return own, nil, store.ErrRoom
+	}
 	var out store.Submitted
 	var refused error
 	// What an app has submitted before this comes first.
-	err := s.drained(ctx, func(t *txn) ([]string, error) {
+	err = s.drained(ctx, func(t *txn) ([]string, error) {
 		_, err := t.placeWithin(ctx, thread, in.Within)
 		return []string{thread}, err
 	}, func(t *txn) (err error) {
@@ -34,9 +38,9 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		err = refused
 	}
 	if err != nil {
-		return store.Submitted{}, err
+		return own, nil, err
 	}
-	return out, nil
+	return out, nil, nil
 }
 
 // atOnce is how many rows of the inbox one transaction moves, because every
@@ -111,7 +115,7 @@ func (t *txn) submit(ctx context.Context, thread, id string, in store.Submission
 			return out, threadFull(thread, open, in.MaxQueued)
 		}
 	}
-	if in.Steer {
+	if in.Mode == model.SubmitSteer {
 		out.Turn, err = t.getTurn(ctx, `SELECT `+turnCols+` FROM turns
 			WHERE thread_id = $1 AND status = 'running' AND can_steer`, thread)
 		if err == nil {
@@ -191,6 +195,9 @@ func appTx(tx driver.Tx) (*sql.Tx, error) {
 // anyway. That the turn goes through the inbox here too makes both databases
 // behave the same.
 func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (store.Submitted, error) {
+	if in.Room != nil {
+		return store.Submitted{}, store.ErrRoom
+	}
 	outer, err := appTx(tx)
 	if err != nil {
 		return store.Submitted{}, err
@@ -231,9 +238,9 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 		if err := t.hasRoom(ctx, thread, tenant, in); err != nil {
 			return err
 		}
-		added, err := t.pending(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, steer, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, :now) RETURNING `+pendingCols, newID(), thread, tenant, place.Scope.Path(),
-			optional{key(in.Key)}, list(in.Input), in.Steer)
+		added, err := t.pending(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now) RETURNING `+pendingCols, newID(), thread, tenant, place.Scope.Path(),
+			optional{key(in.Key)}, list(in.Input), string(cmp.Or(in.Mode, model.SubmitQueue)), store.OriginApp)
 		if err != nil {
 			return err
 		}
@@ -262,7 +269,7 @@ func (t *txn) hasRoom(ctx context.Context, thread, tenant string, in store.Submi
 		// As in submit, input for a turn that is running needs no place.
 		var full bool
 		if err := t.get(ctx, []any{&full}, `SELECT `+tenantHas+` AND NOT ($3 AND EXISTS (SELECT 1 FROM turns
-			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Steer, thread); err != nil {
+			WHERE thread_id = $4 AND status = 'running' AND can_steer))`, tenant, in.MaxTenant, in.Mode == model.SubmitSteer, thread); err != nil {
 			return err
 		}
 		if full {
@@ -272,23 +279,24 @@ func (t *txn) hasRoom(ctx context.Context, thread, tenant string, in store.Submi
 	return nil
 }
 
-const pendingCols = `id, thread_id, coalesce(key, ''), input, refused, error, scope, seq, steer`
+const pendingCols = `id, thread_id, coalesce(key, ''), input, coalesce(refused, ''), error, scope, seq, mode`
 
 // pending is a row of the inbox.
 type pending struct {
 	model.Turn
-	scope string
-	seq   int64
-	in    store.Submission
+	scope   string
+	seq     int64
+	in      store.Submission
+	refused string
 }
 
 // pending reads rows of the inbox from a query for pendingCols.
 func (c *conn) pending(ctx context.Context, query string, args ...any) ([]pending, error) {
 	var out []pending
 	var p pending
-	err := c.each(ctx, []any{&p.ID, &p.ThreadID, &p.Key, fromJSON{&p.Input}, &p.Refused, &p.Error, &p.scope, &p.seq,
-		&p.in.Steer}, func() {
-		p.Status = model.TurnPending
+	err := c.each(ctx, []any{&p.ID, &p.ThreadID, &p.Key, fromJSON{&p.Input}, &p.refused, &p.Error, &p.scope, &p.seq,
+		&p.in.Mode}, func() {
+		p.Status, p.Refused = model.TurnPending, p.refused != ""
 		if p.Refused {
 			p.Status = model.TurnFailed
 		}
@@ -316,7 +324,8 @@ func (c *conn) findTurn(ctx context.Context, id string) (out store.Found, err er
 		return out, err
 	}
 	if len(waiting) > 0 {
-		out.Turn, out.Created, out.Scope = waiting[0].Turn, true, model.ParseScope(waiting[0].scope)
+		p := waiting[0]
+		out.Turn, out.Created, out.Scope, out.Refused = p.Turn, true, model.ParseScope(p.scope), store.Refusal(p.refused, p.Error)
 		return out, nil
 	}
 	var scope, turn string
@@ -334,6 +343,35 @@ func (c *conn) findTurn(ctx context.Context, id string) (out store.Found, err er
 		return store.Found{}, notFound("turn", id)
 	}
 	return out, err
+}
+
+// Decisions implements store.Store.
+func (s *Store) Decisions(ctx context.Context, ids []string) (map[string]store.Submitted, error) {
+	out := map[string]store.Submitted{}
+	for _, id := range ids {
+		found, err := s.reader().findTurn(ctx, id)
+		switch {
+		case errors.Is(err, model.ErrNotFound):
+			found.Refused = err
+		case err != nil:
+			return nil, dbErr(ctx, err)
+		case found.Turn.Status == model.TurnPending:
+			continue
+		}
+		found.ID = id
+		out[id] = found.Submitted
+	}
+	return out, nil
+}
+
+// Withdraw implements store.Store.
+func (s *Store) Withdraw(ctx context.Context, id string) (bool, error) {
+	var n int64
+	err := s.inTx(ctx, func(t *txn) (err error) {
+		n, err = t.exec(ctx, `DELETE FROM inbox WHERE id = $1 AND `+waits, ident(id))
+		return err
+	})
+	return err == nil && n > 0, err
 }
 
 // InboxThreads implements store.Store. It goes from one thread to the next in
@@ -397,13 +435,17 @@ func (t *txn) moveInbox(ctx context.Context, thread string, limit int) ([]store.
 // commit, and the app counts on the turn now.
 func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 	out, err := t.submit(ctx, p.ThreadID, p.ID, p.in)
+	out.ID = p.ID
 	switch {
 	case errors.Is(err, model.ErrNotFound):
 		// The thread was deleted, so there is nothing to hold a turn. The row
 		// says so instead.
-		p.Status, p.Refused, p.Error, p.Input = model.TurnFailed, true, err.Error(), nil
-		_, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = 1, error = $2 WHERE seq = $1`, p.seq, p.Error)
-		return store.Submitted{Turn: p.Turn, Created: true}, err
+		out.Refused, out.Created = err, true
+		p.Status, p.Turn.Refused, p.Error, p.Input = model.TurnFailed, true, err.Error(), nil
+		out.Turn = p.Turn
+		_, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = $3, error = $2 WHERE seq = $1`,
+			p.seq, p.Error, store.RefusedNotFound)
+		return out, err
 	case err != nil:
 		return out, err
 	case !out.Created:
@@ -415,13 +457,14 @@ func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 }
 
 // PurgeInbox implements store.Store.
-func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
+func (s *Store) PurgeInbox(ctx context.Context, app, api time.Duration) error {
 	for {
 		// Each round is a transaction of its own, which is over soon.
 		var n int64
 		err := s.inTx(ctx, func(t *txn) (err error) {
 			n, err = t.exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
-				WHERE decided_at < :now - $1 ORDER BY decided_at LIMIT $2)`, age.Microseconds(), store.PurgeBatch)
+				WHERE decided_at < :now - min($1, $2) AND decided_at < :now - CASE origin WHEN 'api' THEN $2 ELSE $1 END
+				ORDER BY decided_at LIMIT $3)`, app.Microseconds(), api.Microseconds(), store.PurgeBatch)
 			return err
 		})
 		if err != nil || n < store.PurgeBatch {

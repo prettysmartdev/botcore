@@ -12,8 +12,9 @@ import (
 // db must take the write lock as they begin, as those of the store's
 // connection do: then several instances may call it at once, and one
 // migrates while the others wait and find nothing to do. A database that is
-// newer than Version is an error and is left alone. It returns the versions
-// that it applied, in order, and none if the tables were at Version already.
+// newer than Version, or has a layout from before the first migration, is a
+// VersionError and is left alone. It returns the versions that it applied, in
+// order, and none if the tables were at Version already.
 func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
 	applied, err := migrateSQLite(ctx, db)
 	if err != nil {
