@@ -21,15 +21,15 @@ type Fenced struct {
 	// The last turn found to belong to the thread. A turn never moves, so one check
 	// for a run of calls is enough.
 	own string
-	// locked is nil unless the thread's parent and its children with unfinished turns
-	// are locked too. It reports whether that is so for one of them.
-	locked func(id string) bool
+	// family is nil unless the thread's parent and its children with unfinished turns
+	// are locked too. It lists the locked threads, these children among them.
+	family func(context.Context) ([]string, error)
 }
 
-// NewFenced is for a transaction that has the thread locked. locked is nil, or for
-// store.FencedTree reports which others are locked: what isn't can't be written to.
-func NewFenced(t Tx, thread model.Thread, locked func(id string) bool) *Fenced {
-	return &Fenced{t: t, thread: thread, locked: locked}
+// NewFenced is for a transaction that has the thread locked. family is nil, or for
+// store.FencedTree lists the locked threads: what isn't locked can't be written to.
+func NewFenced(t Tx, thread model.Thread, family func(context.Context) ([]string, error)) *Fenced {
+	return &Fenced{t: t, thread: thread, family: family}
 }
 
 // Thread implements store.Fenced.

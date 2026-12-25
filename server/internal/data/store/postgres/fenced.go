@@ -42,10 +42,13 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(
 	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.feed, list: tree, parent: tree != "", lease: &l}
 	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
 		thread := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == l.Thread })]
-		var locked func(string) bool
+		var locked func(context.Context) ([]string, error)
 		if tree != "" {
-			locked = func(id string) bool {
-				return slices.ContainsFunc(held, func(th model.Thread) bool { return th.ID == id })
+			locked = func(context.Context) (ids []string, _ error) {
+				for _, th := range held {
+					ids = append(ids, th.ID)
+				}
+				return ids, nil
 			}
 		}
 		return fn(&fenced{ops.NewFenced(t, thread, locked), t})

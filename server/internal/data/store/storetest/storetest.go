@@ -40,6 +40,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"StaleOwnerCannotWrite", testStaleOwner},
 		{"FencedRollsBack", testRollback},
 		{"FailedStatementRollsBack", testFailedStatement},
+		{"RefusedWriteRollsBack", testRefusedWrite},
 		{"Claim", testClaim},
 		{"ClaimDuringATransaction", testClaimDuringTx},
 		{"Ready", testReady},
@@ -1094,6 +1095,34 @@ func testRenewBesideALock(t *suite) {
 	t.equal(got.states[0].NotRenewed, during)
 	t.equal(during, t.db.Pool() != nil)
 	t.equal(t.renew(locked).NotRenewed, false) // it goes on once the transaction is over
+}
+
+// A start or a spawn that a unique index refuses can't be passed over: nothing that
+// the transaction did is stored, although its function returns no error.
+func testRefusedWrite(t *suite) {
+	l, turn := t.running("acme", "w1")
+	second := t.submit(l.Thread)
+	t.spawn(l, turn, "used")
+	for name, refused := range map[string]func(store.Fenced) error{
+		"start": func(f store.Fenced) error { _, err := f.StartTurn(t.ctx, second, "v1", full); return err },
+		"spawn": func(f store.Fenced) error {
+			_, err := f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "used", Runtime: "r1"})
+			return err
+		},
+	} {
+		if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+			t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: name}))
+			t.is(refused(f), model.ErrInvalid)
+			return nil
+		}); err == nil {
+			t.Errorf("%s: the transaction with the refused write was committed", name)
+		}
+		t.fenced(l, func(f store.Fenced) {
+			step, err := f.Step(t.ctx, turn, name)
+			t.ok(err)
+			t.equal(step, (*model.Step)(nil))
+		})
+	}
 }
 
 func testTurnLifecycle(t *suite) {
