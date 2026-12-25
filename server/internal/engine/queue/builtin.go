@@ -92,12 +92,12 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 		q.sweep(ctx, n, next)
 		return nil
 	}
-	slots := pace.NewPlaces(n)
+	places := pace.NewPlaces(n)
 	limited := func(ctx context.Context, w driver.Wake) error {
-		if err := slots.Take(ctx); err != nil {
+		if err := places.Take(ctx); err != nil {
 			return err
 		}
-		defer slots.Give()
+		defer places.Give()
 		return next(ctx, w)
 	}
 	running, cancel := context.WithCancel(ctx)
