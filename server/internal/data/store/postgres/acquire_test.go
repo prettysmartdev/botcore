@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	mrand "math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
@@ -539,6 +541,163 @@ func TestWaitingWriteIsNext(t *testing.T) {
 	if rounds < 50 || passed > 0 {
 		t.Errorf("%d writes got the thread before one that waited, in %d rounds; want none, in 50 at least", passed, rounds)
 	}
+}
+
+// turnOf is the key of a thread's turn lock.
+func turnOf(thread string) string {
+	return fmt.Sprintf(`%d, uuid_hash('%s')`, schema.TurnLock, thread)
+}
+
+// ends fails the test if the write doesn't end well in time.
+func ends(t *testing.T, what string, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Errorf("%s doesn't end", what)
+	}
+}
+
+// last is a store whose writes wait in Postgres at once, and the name of its
+// connections. Postgres looks for a deadlock when one has waited for so long.
+func (m *movedLog) last(deadlock string) (*postgres.Store, string) {
+	m.Helper()
+	cfg := m.db.Pool().Config()
+	name := fmt.Sprintf("botcore test %x", mrand.Uint64())
+	cfg.ConnConfig.RuntimeParams["application_name"] = name
+	cfg.ConnConfig.RuntimeParams["deadlock_timeout"] = deadlock
+	pool, err := pgxpool.NewWithConfig(m.Context(), cfg)
+	if err != nil {
+		m.Fatal(err)
+	}
+	m.Cleanup(pool.Close)
+	s := postgres.New(pool)
+	m.Cleanup(s.Close)
+	s.SetTimeouts(0, time.Minute)
+	s.SetLease(time.Hour)
+	s.SetTries(0)
+	return s, name
+}
+
+// A thread that comes to a family while a write waits for the others isn't waited
+// for out of order. Else the two writes here would wait for each other.
+func TestChildThatComesUpDuringTheLastResort(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	top := m.threads[0].Thread
+	middle := m.children(1)[0]
+	middles, err := m.db.Store.Claim(ctx, middle, "w", time.Hour)
+	if err != nil || middles == nil {
+		t.Fatal(middles, err)
+	}
+	var child string
+	if err := m.db.Store.Fenced(ctx, *middles, func(f store.Fenced) error {
+		turn, err := f.HeadTurn(ctx)
+		if err != nil {
+			return err
+		}
+		c, err := f.Spawn(ctx, store.NewChild{Turn: turn.ID, Key: "c", Runtime: "r"})
+		child = c.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.db.Exec(t, fmt.Sprintf(`UPDATE turns SET status = 'done' WHERE thread_id = '%s'`, child))
+
+	release := m.lock(top)
+	a, nameA := m.last("1h") // so a deadlock would stay
+	first := make(chan error, 1)
+	go func() { first <- a.FencedTree(ctx, *middles, nothing) }()
+	until(t, "the first write waits for the top", func() bool { return waiters(t, m.db, nameA) == 1 })
+	if _, _, err := m.db.Store.Submit(ctx, child, store.Submission{}); err != nil {
+		t.Fatal(err)
+	}
+	childs, err := m.db.Store.Claim(ctx, child, "w", time.Hour)
+	if err != nil || childs == nil {
+		t.Fatal(childs, err)
+	}
+	b, nameB := m.last("1h")
+	second := make(chan error, 1)
+	go func() { second <- b.FencedTree(ctx, *childs, nothing) }()
+	until(t, "the second write waits for the first", func() bool { return waiters(t, m.db, nameB) == 1 })
+	release()
+	ends(t, "the first write", first)
+	ends(t, "the second write", second)
+}
+
+// If Postgres ends a write that waits, because of a deadlock, it is tried again.
+func TestDeadlockIsAnotherTry(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	parent, child := m.threads[0].Thread, m.children(1)[0]
+	s, name := m.last("3s")
+
+	// Of another program, which locks the parent first.
+	other, _ := open(t, m.db.Pool(), fmt.Sprintf(`SET LOCAL deadlock_timeout = '1min'; SELECT FROM threads WHERE id = '%s' FOR UPDATE`, parent))
+	done := make(chan error, 1)
+	go func() { done <- s.FencedTree(ctx, m.threads[0], nothing) }()
+	until(t, "the write waits for the parent", func() bool { return waiters(t, m.db, name) == 1 })
+	if _, err := other.Exec(ctx, fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, child)); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ends(t, "the write", done)
+}
+
+// Of a tree with more threads than one write takes turn locks for, it takes those
+// at the top. What it sends to Postgres is the same text for every thread.
+func TestTurnsOfALargeTree(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	parent, child := m.threads[0].Thread, m.children(1)[0]
+	m.db.Exec(t, fmt.Sprintf(`INSERT INTO threads SELECT (jsonb_populate_record(t, jsonb_build_object('id', gen_random_uuid(), 'spawn_key', 'k' || i))).*
+		FROM threads t, generate_series(1, 600) i WHERE id = '%s'`, child))
+	release := m.lock(parent)
+	s, name := m.last("1s")
+	s.SetPatience(3 * time.Second) // it tries for so long, and then waits for so long
+	done := make(chan error, 1)
+	go func() { done <- s.Delete(ctx, parent, true) }()
+	until(t, "the delete waits for the parent", func() bool { return waiters(t, m.db, name) == 1 })
+	var all int
+	var top bool
+	var text string
+	m.db.Row(t, []any{&all, &top, &text}, `SELECT count(*), coalesce(bool_or(objid::bigint = uuid_hash($2::text::uuid)::bigint & 4294967295), false), max(a.query)
+		FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+		WHERE a.application_name = $1 AND locktype = 'advisory' AND classid::bigint = $3 AND mode = 'ExclusiveLock' AND granted`, name, parent, schema.TurnLock)
+	if all != 500 || !top {
+		t.Errorf("it has %d turn locks, and that of the parent: %v; want 500 with it", all, top)
+	}
+	if text == "" || strings.Contains(text, parent) {
+		t.Errorf("the statement has the thread's id in it: %s", text)
+	}
+	release()
+	ends(t, "the delete", done)
+}
+
+// A delete tells the parent, so it leaves the parent to a write that waits for it.
+func TestDeleteLeavesTheParentsTurn(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	parent, child := m.threads[0].Thread, m.children(1)[0]
+	s, _, _ := m.small(4)
+	s.SetPatience(time.Hour) // it only tries
+	s.SetTimeouts(0, time.Minute)
+	tx, _ := open(t, m.db.Pool(), `SELECT pg_advisory_xact_lock(`+turnOf(parent)+`)`)
+	done := make(chan error, 1)
+	go func() { done <- s.Delete(ctx, child, false) }()
+	until(t, "the delete has missed or is done", func() bool { return s.Missed() > 2 || len(done) > 0 })
+	if len(done) > 0 {
+		t.Error("the delete took the parent before the one that waits")
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ends(t, "the delete", done)
 }
 
 // How many of the pool's connections 50 writes of a runner have while they wait

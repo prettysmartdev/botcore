@@ -53,7 +53,7 @@ const family = `SELECT id FROM threads WHERE id = $1
 
 // fenced is Fenced, and with a list of threads to lock it is FencedTree.
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(store.Fenced) error) error {
-	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.feed, list: tree, lease: &l}
+	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.feed, list: tree, parent: tree != "", lease: &l}
 	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
 		f := &fenced{txn: t, tree: tree != ""}
 		for _, th := range held {

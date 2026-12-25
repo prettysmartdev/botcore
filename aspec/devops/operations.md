@@ -168,7 +168,7 @@ Long transactions on Postgres:
 - Transactions of other programs and other databases don't hold live events back, however long they are, prepared ones included.
 - While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
   - Its instance vanished or hangs in the middle of it. The server ends it after `BOTCORE_DB_IDLE_TIMEOUT`. Nothing needs to be set on the server or on botcore's role.
-  - It waits for something that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. It gives up after `BOTCORE_DB_LOCK_TIMEOUT` for each lock. For threads that are locked it waits with no transaction open, except for one write per instance that has tried for a tenth of a lease. An app that submits in its own transaction locks none of them.
+  - It waits for something that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. It gives up after `BOTCORE_DB_LOCK_TIMEOUT` for each lock. For threads that are locked it waits with no transaction open, except for one write per instance that has tried for a while: one of a runner for a tenth of a lease, any other for a second. An app that submits in its own transaction locks none of them.
 - A transaction that keeps a thread locked also keeps that thread's submits in the inbox. Other threads go on. botcore logs a warning that contains `another transaction has their thread locked`, with the thread, after 2 seconds and then at growing intervals.
 - Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 
@@ -184,12 +184,13 @@ ORDER BY age DESC;
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
 - `1651471459` is the class of this advisory lock.
 
-Advisory locks on Postgres. botcore takes these two and no others. They have two keys, which Postgres keeps apart from locks with one, and the second key is an id that only one installation in the database has. An app must not take locks of these classes:
+Advisory locks on Postgres. botcore takes these three and no others. They have two keys, which Postgres keeps apart from locks with one. For the first two, the second key is an id that only one installation in the database has. An app must not take locks of these classes. If one holds a turn lock, no write to that thread gets through, although its row is free: they fail with `a write had to wait for too long`, and `pg_locks` shows who has the lock.
 
 | Lock | Class | Second key | Taken |
 |---|---|---|---|
 | Feed | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
 | Migration | `1651471460` | The oid of the Postgres schema that the tables are in | Alone, by `botcore migrate`, until it is done |
+| Turn | `1651471461` | A hash of the thread's id: `uuid_hash(id)`, which `pg_locks` shows in `objid` as `uuid_hash(id)::bigint & 4294967295` | Shared, by a write to the thread, and alone by one that waits for it in Postgres. Until the transaction ends |
 
 Log lines to know. botcore logs to stderr, one line each, with the cause of trouble in `err`. A token itself is never in the log, only its id:
 

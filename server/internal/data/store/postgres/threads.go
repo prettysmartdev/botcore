@@ -265,7 +265,7 @@ func orphan(ctx context.Context, t *txn, children []string) error {
 // Delete implements store.Store. A spawn needs the lock of the parent, so no child
 // can appear once a thread and all below it are locked.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
-	w := want{rank: callersWrite, line: thread, begin: s.begins.plain, list: `SELECT id FROM threads WHERE id = $1`}
+	w := want{rank: callersWrite, line: thread, begin: s.begins.plain, list: `SELECT id FROM threads WHERE id = $1`, parent: true}
 	if tree {
 		w.list = subtree
 	}
