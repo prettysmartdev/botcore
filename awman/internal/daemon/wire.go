@@ -66,12 +66,13 @@ type wireNewCommand struct {
 }
 
 type wireCommand struct {
-	ID        string      `json:"id"`
-	CommandID string      `json:"command_id"`
-	Session   string      `json:"session_id"`
-	Status    string      `json:"status"`
-	Attempt   int         `json:"attempt"`
-	Result    *wireResult `json:"result"`
+	ID        string            `json:"id"`
+	CommandID string            `json:"command_id"`
+	Session   string            `json:"session_id"`
+	Status    string            `json:"status"`
+	Attempt   int               `json:"attempt"`
+	Labels    map[string]string `json:"labels"`
+	Result    *wireResult       `json:"result"`
 }
 
 type wireResult struct {
@@ -93,7 +94,7 @@ type wireResult struct {
 }
 
 func (w wireCommand) command() Command {
-	c := Command{ID: or(w.ID, w.CommandID), Session: w.Session, Status: w.Status, Attempt: max(w.Attempt, 1)}
+	c := Command{ID: or(w.ID, w.CommandID), Session: w.Session, Status: w.Status, Attempt: max(w.Attempt, 1), Labels: w.Labels}
 	if c.Status == "pending" {
 		// The older name.
 		c.Status = Queued

@@ -125,7 +125,8 @@ type NewCommand struct {
 	Traceparent string
 }
 
-// MaxPrompt is the longest prompt that awman takes, in bytes.
+// MaxPrompt is the longest prompt that awman takes, in bytes. A prompt that
+// begins with a dash is sent with one more byte before it.
 const MaxPrompt = 64 << 10
 
 // The states of a command.
@@ -145,6 +146,8 @@ type Command struct {
 	// Attempt is 1 unless awman took the command from its queue again after a
 	// restart.
 	Attempt int
+	// Labels are those that the command was submitted with.
+	Labels map[string]string
 	// Result is set once the command has ended.
 	Result *Result
 }

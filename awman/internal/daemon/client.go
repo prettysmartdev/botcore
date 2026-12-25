@@ -172,7 +172,7 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 	switch {
 	case key == "":
 		return Command{}, errNoKey
-	case len(n.Prompt) > MaxPrompt:
+	case len(literal(n.Prompt)) > MaxPrompt:
 		return Command{}, ErrPromptTooLong
 	}
 	h := http.Header{"Idempotency-Key": {key}}
