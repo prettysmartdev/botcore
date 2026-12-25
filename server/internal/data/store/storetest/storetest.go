@@ -59,6 +59,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OfferedAndLostCount", testOfferedAndLostCount},
 		{"CancelChildren", testCancelChildren},
 		{"NotifyNeedsTree", testNotifyNeedsTree},
+		{"TreeRules", testTreeRules},
 		{"Refs", testRefs},
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},

@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,6 +17,8 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
+	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
+	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // given keeps the queue that the engine gives the store.
@@ -116,4 +121,232 @@ func TestHearsOfDecisions(t *testing.T) {
 			t.Error("the message of another instance didn't make it poll")
 		}
 	})
+}
+
+// telling is a store that keeps what its instance would tell the others.
+type telling struct {
+	store.Store
+	sent []string
+}
+
+func (s *telling) Notifier() store.Notifier { return s }
+
+func (s *telling) Listen(ctx context.Context, _ func(), _ func(string)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *telling) Sender(context.Context) (store.Sender, error) { return s, nil }
+
+func (s *telling) Send(_ context.Context, message string) error {
+	s.sent = append(s.sent, message)
+	return nil
+}
+
+func (*telling) Close() {}
+
+// told returns the kinds that were published since the last call. Nothing runs, so
+// Flush sends them all, in one message.
+func (s *telling) told(t *testing.T, e *Engine) string {
+	t.Helper()
+	e.Flush(t.Context())
+	names := map[rune]string{'s': "stored", 'w': "work", 'd': "deleted", 'c': "cancelled", 'f': "freed", 'i': "decided"}
+	var kinds []string
+	for _, message := range s.sent {
+		_, letters, _ := strings.Cut(message, ":")
+		for _, c := range letters {
+			kinds = append(kinds, names[c])
+		}
+	}
+	s.sent = nil
+	return strings.Join(kinds, " ")
+}
+
+// What each operation of the engine tells the other instances: all that changed for
+// them, and nothing if nothing did.
+func TestAnnouncements(t *testing.T) {
+	db := dbtest.Open(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := &telling{Store: db.Store}
+	// Without Run, nothing looks at the threads, and the leases outlast the test.
+	e, err := New(st, Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
+		Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	does := func(what, want string, do func() error) {
+		t.Helper()
+		if err := do(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if got := st.told(t, e); got != want {
+			t.Errorf("%s told of %q; want %q", what, got, want)
+		}
+	}
+	rt := turn.Runtime{Version: "1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+	thread := func() string {
+		t.Helper()
+		th, err := st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "agent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	submit := func(thread, key string, mode model.SubmitMode) func() error {
+		return func() error {
+			_, err := e.Submit(ctx, thread, store.Submission{Input: []model.Message{{Role: "user", Text: "hi"}}, Key: key, Mode: mode})
+			return err
+		}
+	}
+	var l model.Lease
+	var head string // the turn that was offered last
+	offered := func(o *turn.Offer) {
+		if o != nil {
+			l, head = o.Lease, o.Turn
+		}
+	}
+	claim := func(thread string) func() error {
+		return func() error {
+			got, err := st.Claim(ctx, thread, "r", 10*time.Minute)
+			if err != nil || got == nil {
+				return fmt.Errorf("claim: %v, %w", got, err)
+			}
+			o, err := e.Turns.Offer(ctx, *got, &rt)
+			offered(o)
+			return err
+		}
+	}
+	accept := func() error { _, _, err := e.Accept(ctx, l, head, rt); return err }
+	begin := func(key string, spec turn.Spec) func() error {
+		return func() error { _, err := e.Turns.Begin(ctx, l, head, key, spec); return err }
+	}
+	commit := func(key string, events ...model.NewEvent) func() error {
+		return func() error {
+			_, err := e.Turns.Commit(ctx, l, head, key, json.RawMessage(`1`), nil, events, map[string]string{"dir": "x"}, []model.OutboxJob{{Queue: "mail"}})
+			return err
+		}
+	}
+	end := func(status model.TurnStatus) func() error {
+		return func() error {
+			o, err := e.Turns.End(ctx, l, head, status, nil, "", nil)
+			offered(o)
+			return err
+		}
+	}
+	remove := func(thread string, tree bool) func() error {
+		return func() error { return e.Delete(ctx, thread, tree) }
+	}
+	cancelled := func(target store.CancelTarget) func() error { return func() error { return e.Cancel(ctx, target) } }
+	row := func(thread, id, origin string) func() error {
+		return func() error {
+			db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, input, mode, origin, created_at)
+				VALUES ($1, $2, 'acme', 'acme/', '[]', 'queue', $3, $4)`, id, thread, origin, db.Time(time.Now()))
+			_, err := e.in.Look(ctx)
+			return err
+		}
+	}
+	pure := turn.Spec{Effect: model.EffectPure}
+
+	a := thread()
+	does("Submit", "work", submit(a, "k", model.SubmitQueue))
+	does("a repeated Submit", "", submit(a, "k", model.SubmitQueue))
+	does("Offer", "", claim(a))
+	does("Accept", "stored", accept)
+	does("a repeated Accept", "", accept)
+	does("Submit of steer", "", submit(a, "s", model.SubmitSteer))
+	does("Begin of a step", "", begin("step", pure))
+	does("Commit without events", "", commit("step"))
+	does("Begin of another", "", begin("events", pure))
+	does("Commit with events", "stored", commit("events", model.NewEvent{Type: "a"}))
+	does("a repeated Commit", "", commit("events", model.NewEvent{Type: "a"}))
+	does("Begin of a steer step", "stored", begin("steer", turn.Spec{Steer: &turn.Steer{}}))
+	does("Renew", "", func() error { _, err := e.Turns.Renew(ctx, []model.Lease{l}); return err })
+	does("SaveRefs", "", func() error { _, err := e.Turns.SaveRefs(ctx, l, map[string]string{"dir": "y"}, false, ""); return err })
+	does("EarlyText", "", func() error {
+		if err := begin("text", pure)(); err != nil {
+			return err
+		}
+		return e.EarlyText(ctx, l, head, "text", 0, "hi")
+	})
+	does("Text", "stored", func() error { _, err := e.Turns.Text(ctx, l, head, "text", 0, "hi"); return err })
+
+	// A child that waits, one that runs, and a parent that ends.
+	children := map[string]string{}
+	spawn := func(key string) func() error {
+		return func() error {
+			out, err := e.Turns.Begin(ctx, l, head, key, turn.Spec{Spawn: &turn.Spawn{Runtime: "agent"}})
+			if err != nil {
+				return err
+			}
+			var child struct {
+				ID string `json:"thread_id"`
+			}
+			err = json.Unmarshal(out.Done.Value, &child)
+			children[key] = child.ID
+			return err
+		}
+	}
+	does("Begin of a spawn", "stored work", spawn("ends"))
+	for _, key := range []string{"goes", "waits", "runs"} {
+		does("Begin of a spawn", "stored work", spawn(key))
+	}
+	parent, parentTurn := l, head
+	does("Offer to a child", "", claim(children["ends"]))
+	does("Accept of a child", "stored", accept)
+	does("End of a child", "stored work", end(model.TurnDone))
+	does("Delete of a child", "work deleted", remove(children["goes"], false))
+	does("Offer to a child", "", claim(children["runs"]))
+	does("Accept of a child", "stored", accept)
+	l, head = parent, parentTurn
+	does("End that cancels a child that runs", "stored work cancelled", end(model.TurnFailed))
+	does("a repeated End", "", end(model.TurnFailed))
+	does("Next without a turn", "", func() error { _, err := e.Turns.Next(ctx, l, rt); return err })
+	does("Delete of a tree", "deleted", remove(a, true))
+
+	// A question.
+	b := thread()
+	does("Submit", "work", submit(b, "", model.SubmitQueue))
+	does("Offer", "", claim(b))
+	does("Accept", "stored", accept)
+	ask := turn.Spec{Ask: &turn.Ask{Question: json.RawMessage(`"?"`)}}
+	does("Begin of a question", "stored", begin("ask", ask))
+	does("Cancel of a parked turn", "work", cancelled(store.CancelTarget{Turn: head}))
+
+	// Cancels.
+	c := thread()
+	does("Submit", "work", submit(c, "", model.SubmitQueue))
+	does("Cancel of a queued turn", "work", cancelled(store.CancelTarget{Thread: c}))
+	does("Offer that ends what was cancelled", "stored", claim(c))
+	c = thread()
+	does("Submit", "work", submit(c, "", model.SubmitQueue))
+	does("Offer", "", claim(c))
+	does("Accept", "stored", accept)
+	does("Cancel of a running turn", "work cancelled", cancelled(store.CancelTarget{Tree: c}))
+	does("a repeated Cancel", "work cancelled", cancelled(store.CancelTarget{Tree: c}))
+
+	// A thread that is given up.
+	d := thread()
+	does("Submit", "work", submit(d, "", model.SubmitQueue))
+	does("Offer", "", claim(d))
+	does("Withdraw", "work", func() error { return e.Turns.Withdraw(ctx, l) })
+	does("Offer", "", claim(d))
+	does("Accept", "stored", accept)
+	does("SaveRefs that hands a turn back", "stored work", func() error {
+		_, err := e.Turns.SaveRefs(ctx, l, nil, true, head)
+		return err
+	})
+	does("SlotFreed of a runner that is connected elsewhere", "freed", func() error { e.SlotFreed(ctx, "r"); return nil })
+	leave := e.Connect(ctx, &dispatch.Runner{ID: "r", MaxTurns: 1, Conn: deaf{}, Drop: func() {}})
+	does("SlotFreed of a runner here", "", func() error { e.SlotFreed(ctx, "r"); return nil })
+	leave()
+
+	// The inbox.
+	f := thread()
+	does("ExpectSubmit", "", func() error { e.ExpectSubmit(); return nil })
+	does("a row of an app", "work", row(f, "00000000-0000-4000-8000-000000000001", store.OriginApp))
+	does("a row whose call waits elsewhere", "work decided", row(f, "00000000-0000-4000-8000-000000000002", store.OriginAPI))
 }
