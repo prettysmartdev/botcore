@@ -23,6 +23,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/server"
 	"github.com/prettysmartdev/botcore/server/botcoretest"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 )
 
 // *client.Client is what the view is made for.
@@ -1025,24 +1026,17 @@ func TestRun(t *testing.T) {
 		}()
 		<-given
 		fmt.Fprintln(logs, "a line of the log")
-		for range 1000 {
-			if text := out.String(); strings.Contains(text, short(string(th))) && strings.Contains(text, "a line of the log") {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		await.Until(t, "the thread and the log on the terminal", func() bool {
+			text := out.String()
+			return strings.Contains(text, short(string(th))) && strings.Contains(text, "a line of the log")
+		})
 		if by == "key" {
 			fmt.Fprint(keys, "q")
 		} else {
 			cancel()
 		}
-		select {
-		case err := <-ended:
-			if err != nil {
-				t.Errorf("by %s: %v", by, err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatalf("by %s: it goes on", by)
+		if err := await.Get(t, "it to end by "+by, ended); err != nil {
+			t.Errorf("by %s: %v", by, err)
 		}
 		text := out.String()
 		for _, want := range []string{"\x1b[?1049h", short(string(th)), "a line of the log", "\x1b[?1049l"} {

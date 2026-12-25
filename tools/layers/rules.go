@@ -128,7 +128,7 @@ var rules = []rule{
 		layer: "L3 tui",
 		pkgs:  []string{tui},
 		may:   []string{core, "sdk/client"},
-		tests: []string{embedded, botcoretest, runtime},
+		tests: []string{embedded, botcoretest, runtime, await},
 	},
 	{
 		// The life of one botcore. Its tests make calls to it.

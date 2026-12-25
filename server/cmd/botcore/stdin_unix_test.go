@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/await"
 )
 
 // starter is a program that starts botcore dev, says so and waits to be killed. The
@@ -35,9 +36,17 @@ func starter(dir string) {
 	if err := cmd.Start(); err != nil {
 		panic(err)
 	}
-	go func() { _, _ = io.Copy(io.Discard, out) }()
-	lines := bufio.NewScanner(log)
-	for lines.Scan() {
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		copyLines(out)
+	}()
+	copyLines(log)
+	<-copied
+}
+
+func copyLines(from io.Reader) {
+	for lines := bufio.NewScanner(from); lines.Scan(); {
 		_, _ = os.Stdout.WriteString(lines.Text() + "\n")
 	}
 }
@@ -58,39 +67,30 @@ func TestDevOutlivesItsStarterOnlyToStop(t *testing.T) {
 	var log strings.Builder
 	serves := make(chan bool, 1)
 	go func() {
+		// It has nothing more to print once it has said both.
 		for lines := bufio.NewScanner(out); lines.Scan(); {
 			log.WriteString(lines.Text() + "\n")
-			if strings.Contains(lines.Text(), "is serving") {
+			if text := log.String(); strings.Contains(text, "is serving") && strings.Contains(text, "BOTCORE_TOKEN=") {
 				serves <- true
 				return
 			}
 		}
 		serves <- false
 	}()
-	select {
-	case ok := <-serves:
-		if !ok {
-			t.Fatalf("it doesn't serve:\n%s", &log)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("it doesn't serve in time")
+	if !await.Get(t, "it to serve", serves) {
+		t.Fatalf("it doesn't serve:\n%s", &log)
 	}
-	time.Sleep(100 * time.Millisecond) // it still has to print where it is
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		exit, err := os.ReadFile(filepath.Join(dir, "exit"))
-		if err == nil {
-			if got := strings.TrimSpace(string(exit)); got != "0" {
-				t.Errorf("it ended with %s", got)
-			}
-			break
-		}
-		if time.Since(began) > 30*time.Second {
-			t.Fatal("it goes on without its starter")
-		}
+	var exit []byte
+	await.Until(t, "it to stop without its starter", func() bool {
+		exit, err = os.ReadFile(filepath.Join(dir, "exit"))
+		return err == nil
+	})
+	if got := strings.TrimSpace(string(exit)); got != "0" {
+		t.Errorf("it ended with %s", got)
 	}
 	// SQLite removes these when the database is closed.
 	for _, name := range []string{"dev.db-wal", "dev.db-shm"} {

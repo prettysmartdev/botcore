@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -112,12 +113,10 @@ func TestListMigrationBesideWriters(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- db.Migrate(ctx) }()
-			for waits := false; !waits; time.Sleep(10 * time.Millisecond) {
+			await.Until(t, "the migration to wait for it", func() (waits bool) {
 				db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'threads'::regclass), false) FROM pg_locks`)
-				if ctx.Err() != nil {
-					t.Fatal("the migration doesn't wait for it")
-				}
-			}
+				return waits
+			})
 			var version string
 			db.Row(t, []any{&version}, `SELECT max(version)::text FROM botcore_schema`)
 			if version != begins.waits {
@@ -178,12 +177,10 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- db.Migrate(ctx) }()
-	for began, waits := time.Now(), false; !waits; time.Sleep(10 * time.Millisecond) {
+	await.Until(t, "the migration to get to its end", func() (waits bool) {
 		db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'botcore_schema'::regclass), false) FROM pg_locks`)
-		if time.Since(began) > 30*time.Second {
-			t.Fatal("the migration doesn't get to its end")
-		}
-	}
+		return waits
+	})
 	var modes []string
 	db.Row(t, []any{&modes}, `SELECT array_agg(DISTINCT mode) FROM pg_locks WHERE relation IN ('threads'::regclass, 'turns'::regclass) AND mode = 'AccessExclusiveLock'`)
 	if len(modes) > 0 {
