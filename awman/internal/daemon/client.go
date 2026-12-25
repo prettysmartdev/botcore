@@ -1,0 +1,306 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Client is the API of the awman daemon behind a Unix socket. Only the user
+// that the daemon runs as can use it.
+type Client struct {
+	http *http.Client
+	// limit is callLimit, and silence the longest wait for the next byte of an
+	// event stream. Tests shorten them.
+	limit, silence time.Duration
+}
+
+var _ API = (*Client)(nil)
+
+// Dial makes a client for the daemon at a socket. With an empty path it looks
+// for the daemon where awman keeps its data: in $AWMAN_HOME, in
+// $XDG_DATA_HOME/awman or in ~/.awman. It fails if no daemon has written its
+// address there, but it doesn't connect. Ask Status for that.
+func Dial(socket string) (*Client, error) {
+	find := discover
+	if socket != "" {
+		find = func() (string, error) { return socket, nil }
+	}
+	if _, err := find(); err != nil {
+		return nil, err
+	}
+	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit}, nil
+}
+
+// Close lets go of the connections that the client keeps for the next call.
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+// ErrPromptTooLong is why Submit refuses a prompt of more than MaxPrompt bytes.
+var ErrPromptTooLong = fmt.Errorf("the prompt is longer than the %d bytes that awman takes", MaxPrompt)
+
+var (
+	errNoKey = errors.New("a request that starts something needs an idempotency key")
+	errNoID  = errors.New("awman's answer has no id")
+)
+
+// Status asks the daemon about itself.
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	var w wireStatus
+	if _, err := c.call(ctx, request{method: "GET", path: "/status"}, &w); err != nil {
+		return Status{}, err
+	}
+	return w.status(), nil
+}
+
+// Sessions lists the active sessions that carry all the labels. A session that
+// is being closed is not among them.
+func (c *Client) Sessions(ctx context.Context, labels map[string]string) ([]Session, error) {
+	q := url.Values{"status": {"active"}}
+	for k, v := range labels {
+		q.Add("label", k+"="+v)
+	}
+	items, err := list[wireSession](ctx, c, "/worker/sessions", q)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Session, 0, len(items))
+	for _, w := range items {
+		s := w.session()
+		if s.ID == "" {
+			return nil, errNoID
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// CreateSession starts a clone. The answer to a key that was used before is the
+// one awman gave then, so its Setup can be out of date.
+func (c *Client) CreateSession(ctx context.Context, key string, s NewSession) (Session, error) {
+	if key == "" {
+		return Session{}, errNoKey
+	}
+	var w wireSession
+	_, err := c.call(ctx, request{
+		method: "POST", path: "/worker/sessions", header: http.Header{"Idempotency-Key": {key}},
+		body: wireNewSession{Type: "remote", Repo: s.Repo, Branch: s.Branch, Base: s.Base, Push: s.Push, Labels: s.Labels},
+	}, &w)
+	if err != nil {
+		return Session{}, err
+	}
+	out := w.session()
+	if out.ID == "" {
+		return Session{}, errNoID
+	}
+	return out, nil
+}
+
+// Session asks for one session. awman still knows a session that is closed, for
+// about a day.
+func (c *Client) Session(ctx context.Context, id string) (Session, error) {
+	path, err := item("/worker/sessions/", id, "")
+	if err != nil {
+		return Session{}, err
+	}
+	var w wireSession
+	if _, err := c.call(ctx, request{method: "GET", path: path}, &w); err != nil {
+		return Session{}, err
+	}
+	s := w.session()
+	if s.ID == "" {
+		return Session{}, errNoID
+	}
+	return s, nil
+}
+
+// CloseSession closes a session. It is no error if awman doesn't know it. awman
+// cancels what is queued, and deletes the clone once nothing runs in it.
+func (c *Client) CloseSession(ctx context.Context, id string) error {
+	path, err := item("/worker/sessions/", id, "")
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, request{method: "DELETE", path: path, header: repeatable()}, nil)
+	if NotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// Unfinished lists a session's queued and running commands.
+func (c *Client) Unfinished(ctx context.Context, session string) ([]Command, error) {
+	if session == "" {
+		return nil, errors.New("no session given")
+	}
+	var out []Command
+	seen := map[string]bool{}
+	// In this order, a command that starts between the two requests is found
+	// twice and not missed.
+	for _, status := range []string{Queued, Running} {
+		items, err := list[wireCommand](ctx, c, "/worker/commands", url.Values{"session_id": {session}, "status": {status}})
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range items {
+			cmd := w.command()
+			if cmd.ID == "" {
+				return nil, errNoID
+			}
+			if seen[cmd.ID] {
+				i := slices.IndexFunc(out, func(o Command) bool { return o.ID == cmd.ID })
+				out[i] = cmd
+				continue
+			}
+			seen[cmd.ID] = true
+			out = append(out, cmd)
+		}
+	}
+	return out, nil
+}
+
+// Submit queues a prompt. The answer to a key that was used before is the one
+// awman gave then, so it says Queued however far the command has come. awman
+// also repeats a refusal, for a day: after session_not_ready, only another key
+// gets another answer.
+func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command, error) {
+	switch {
+	case key == "":
+		return Command{}, errNoKey
+	case len(n.Prompt) > MaxPrompt:
+		return Command{}, ErrPromptTooLong
+	}
+	h := http.Header{"Idempotency-Key": {key}}
+	if n.Traceparent != "" {
+		h.Set("Traceparent", n.Traceparent)
+	}
+	var w wireCommand
+	_, err := c.call(ctx, request{
+		method: "POST", path: "/worker/commands", header: h,
+		body: wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels},
+	}, &w)
+	if err != nil {
+		return Command{}, err
+	}
+	cmd := w.command()
+	if cmd.ID == "" {
+		return Command{}, errNoID
+	}
+	return cmd, nil
+}
+
+// arguments are what "awman exec prompt" gets. A value is joined to its option,
+// so that one with a dash in front stays a value. After "--" awman reads no
+// options, and what follows is the prompt.
+//
+// --automation makes awman keep a record of the run, which is what stops it
+// from starting the command again after a crash, and what says in the end which
+// conversation it was and whether the sandbox is gone. Its value require_full
+// has awman go by the agent's own report of its state and nothing weaker. A run
+// without a terminal always does. The other value, auto, would let awman fall
+// back to guessing if it ever ran one of these commands with a terminal. awman
+// takes the option only with a profile, so a command without a profile has
+// neither, and awman does start that one again after a crash.
+func arguments(n NewCommand) []string {
+	var args []string
+	option := func(name, value string) {
+		if value != "" {
+			args = append(args, "--"+name+"="+value)
+		}
+	}
+	option("agent", n.Agent)
+	option("model", n.Model)
+	option("settings-profile", n.Profile)
+	if n.Profile != "" {
+		option("automation", "require_full")
+	}
+	option("agent-session", n.Resume)
+	return append(args, "--", literal(n.Prompt))
+}
+
+// literal puts an empty line before a prompt that begins with a dash. awman
+// 0.15 also looks behind "--", and refuses a prompt that as a whole reads as one
+// of its options, such as "--yolo" or "--model=x and more". The line also helps
+// where awman gives the prompt to an agent's own command line without a "--".
+func literal(prompt string) string {
+	if strings.HasPrefix(prompt, "-") {
+		return "\n" + prompt
+	}
+	return prompt
+}
+
+// Command asks for one command.
+func (c *Client) Command(ctx context.Context, id string) (Command, error) {
+	path, err := item("/worker/commands/", id, "")
+	if err != nil {
+		return Command{}, err
+	}
+	var w wireCommand
+	if _, err := c.call(ctx, request{method: "GET", path: path}, &w); err != nil {
+		return Command{}, err
+	}
+	cmd := w.command()
+	if cmd.ID == "" {
+		return Command{}, errNoID
+	}
+	return cmd, nil
+}
+
+// Cancel asks awman to stop a command. It is no error if the command has ended.
+func (c *Client) Cancel(ctx context.Context, id string) error {
+	path, err := item("/worker/commands/", id, "/cancel")
+	if err != nil {
+		return err
+	}
+	_, err = c.call(ctx, request{method: "POST", path: path, header: repeatable()}, nil)
+	return err
+}
+
+// item is the path of one thing. Without an id it would be the path of a list.
+func item(before, id, after string) (string, error) {
+	if id == "" {
+		return "", errors.New("no id given")
+	}
+	return before + url.PathEscape(id) + after, nil
+}
+
+// pageSize is the most that awman puts on a page.
+const pageSize = 500
+
+// list reads a list to its end.
+func list[T any](ctx context.Context, c *Client, path string, q url.Values) ([]T, error) {
+	q.Set("limit", strconv.Itoa(pageSize))
+	for try := 1; ; try++ {
+		out, moved, err := pages[T](ctx, c, path, q)
+		if !moved || try == 5 {
+			return out, err
+		}
+	}
+}
+
+// pages reads a list from its start. moved says that awman refused a cursor. It
+// does that if the last thing on a page has since left the list, for example
+// because the command has ended, and then only a new start helps.
+func pages[T any](ctx context.Context, c *Client, path string, q url.Values) (out []T, moved bool, err error) {
+	q.Del("cursor")
+	for {
+		var p page[T]
+		if _, err := c.call(ctx, request{method: "GET", path: path, query: q}, &p); err != nil {
+			var e *Error
+			return nil, q.Has("cursor") && errors.As(err, &e) && e.HTTP == http.StatusBadRequest, err
+		}
+		out = append(out, p.Items...)
+		if p.Next == "" {
+			return out, false, nil
+		}
+		if p.Next == q.Get("cursor") {
+			return nil, false, errors.New("awman's list doesn't end")
+		}
+		q.Set("cursor", p.Next)
+	}
+}
