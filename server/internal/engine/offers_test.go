@@ -265,6 +265,31 @@ func TestResultAfterAnOutage(t *testing.T) {
 	}
 }
 
+// A runner that can't store the end of its turn has no free slot, also when the
+// lease has run out in an outage.
+func TestSlotAfterAnOutage(t *testing.T) {
+	db := &away{}
+	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = 4 * time.Second }, func(st store.Store) store.Store { db.Store = st; return db })
+	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	r.attach(rn, "agent", "v1", 1)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	db.gone.Store(true)
+	r.eventually("the lease to run out", func() bool {
+		p, err := r.st.Peek(r.ctx, thread)
+		r.ok(err)
+		return p.LeaseExpired
+	})
+	db.gone.Store(false)
+	_, id := r.submit("agent")
+	r.barrier()
+	rn.idle()
+	rn.finish(a)
+	if of := rn.offer(); of.Turn != id {
+		t.Errorf("the runner was offered turn %s; want %s", of.Turn, id)
+	}
+}
+
 // stopper is a store that stops the engine after a claim, or after the
 // transaction that makes the offer.
 type stopper struct {

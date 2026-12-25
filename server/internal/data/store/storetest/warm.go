@@ -167,15 +167,22 @@ func testHeldBy(t *suite) {
 	t.idle("w1")
 	t.running("acme", "w1")
 	t.running("other", "w2")
-	gone, _ := t.running("acme", "w3")
+	// The leases of the others run out. That frees the slot of an idle thread and
+	// of a turn that wasn't accepted, and not of one that was: its owner may still
+	// store the end.
+	idle := t.idle("w3")
+	working, turn := t.running("acme", "w4")
+	offered := t.thread("acme")
+	t.submit(offered)
+	t.claim(offered, "w5", short)
 	t.running("acme", "not asked for")
-	_, err := t.s.Renew(t.ctx, []model.Lease{gone}, short)
+	_, err := t.s.Renew(t.ctx, []model.Lease{idle, working}, short)
 	t.ok(err)
-	time.Sleep(10 * short) // for its lease to end
-	owners := []string{"w1", "w2", "w3", "w4"}
+	time.Sleep(10 * short)
+	owners := []string{"w1", "w2", "w3", "w4", "w5", "w6"}
 	got, err := t.s.HeldBy(t.ctx, owners)
 	t.ok(err)
-	t.equal(got, map[string]int{"w1": 2, "w2": 1})
+	t.equal(got, map[string]int{"w1": 2, "w2": 1, "w4": 1})
 	for _, o := range owners {
 		n, err := t.s.Held(t.ctx, o)
 		t.ok(err)
@@ -184,6 +191,13 @@ func testHeldBy(t *suite) {
 	got, err = t.s.HeldBy(t.ctx, nil)
 	t.ok(err)
 	t.equal(len(got), 0)
+
+	// It ends with the turn, or when somebody else claims the thread.
+	other := t.claim(working.Thread, "w6", long)
+	t.start(other, turn)
+	got, err = t.s.HeldBy(t.ctx, owners)
+	t.ok(err)
+	t.equal(got, map[string]int{"w1": 2, "w2": 1, "w6": 1})
 }
 
 // The owner of an idle thread dies. Nothing happens until there is work, and

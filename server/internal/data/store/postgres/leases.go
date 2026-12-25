@@ -304,11 +304,15 @@ func (s *Store) collectLeases(ctx context.Context, leases []model.Lease, query s
 	return out, dbErr(ctx, err)
 }
 
+// heldNow is true for a thread that takes one of its owner's slots.
+const heldNow = `(lease_until > clock_timestamp() OR EXISTS (SELECT FROM turns
+	WHERE thread_id = threads.id AND status = 'running' AND epoch = threads.epoch))`
+
 // Held implements store.Store.
 func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM threads
-		WHERE owner = $1 AND lease_until > clock_timestamp()`, owner).Scan(&n)
+		WHERE owner = $1 AND `+heldNow, owner).Scan(&n)
 	return n, dbErr(ctx, err)
 }
 
@@ -316,7 +320,7 @@ func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
 	out := map[string]int{}
 	rows, err := s.pool.Query(ctx, `SELECT owner, count(*) FROM threads
-		WHERE owner = ANY ($1::text[]) AND lease_until > clock_timestamp() GROUP BY owner`, owners)
+		WHERE owner = ANY ($1::text[]) AND `+heldNow+` GROUP BY owner`, owners)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}

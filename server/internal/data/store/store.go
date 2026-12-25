@@ -321,7 +321,9 @@ type Store interface {
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
-	// too.
+	// too. One whose turn the owner has accepted counts for as long as nobody else
+	// has claimed the thread, also after the lease has run out: the owner may be
+	// about to store what the turn has done, and until then its slot is taken.
 	Held(ctx context.Context, owner string) (int, error)
 	// HeldBy is Held for many owners in one query. An owner that holds nothing
 	// is not in the result.

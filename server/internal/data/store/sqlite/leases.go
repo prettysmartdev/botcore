@@ -278,10 +278,14 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	return states, nil
 }
 
+// heldNow is true for a thread that takes one of its owner's slots.
+const heldNow = `(lease_until > :lease OR EXISTS (SELECT 1 FROM turns
+	WHERE thread_id = threads.id AND status = 'running' AND epoch = threads.epoch))`
+
 // Held implements store.Store.
 func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
-	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND lease_until > :lease`, owner)
+	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND `+heldNow, owner)
 	return n, dbErr(ctx, err)
 }
 
@@ -292,7 +296,7 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 	var n int
 	c := s.reader()
 	err := c.each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
-		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :lease GROUP BY owner`, owners)
+		WHERE owner IN (SELECT value FROM json_each($1)) AND `+heldNow+` GROUP BY owner`, owners)
 	return out, dbErr(ctx, err)
 }
 
