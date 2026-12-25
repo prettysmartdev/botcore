@@ -852,6 +852,40 @@ func (c *portions) ListThreads(_ context.Context, _ client.ThreadFilter, o clien
 	return p, nil
 }
 
+// A thread that is gone when a page is read again doesn't bring back those before it.
+func TestPageAfterAThreadThatIsGone(t *testing.T) {
+	c := &shrinking{Client: &portions{sizes: []int{50, 100, 100}}, gone: map[string]bool{}}
+	m := layout(t)
+	m.client = c
+	m.Update(m.loadThreads()())
+	seen := map[core.ThreadID]bool{}
+	for _, r := range m.threads.rows {
+		seen[r.ID] = true
+	}
+	m.Update(m.turnPage(1)())
+	c.gone[fmt.Sprintf("%012d", 99)], c.gone[fmt.Sprintf("%012d", 98)] = true, true // the last ones of the first page
+	m.Update(m.loadThreads()())
+	if len(m.threads.rows) != perPage {
+		t.Errorf("%d threads", len(m.threads.rows))
+	}
+	for _, r := range m.threads.rows {
+		if seen[r.ID] {
+			t.Fatalf("%s is on the first page and on the second", r.ID)
+		}
+	}
+}
+
+type shrinking struct {
+	Client
+	gone map[string]bool
+}
+
+func (c *shrinking) ListThreads(ctx context.Context, f client.ThreadFilter, o client.PageOptions) (client.ThreadPage, error) {
+	p, err := c.Client.ListThreads(ctx, f, o)
+	p.Threads = slices.DeleteFunc(p.Threads, func(t client.ThreadSummary) bool { return c.gone[string(t.ID)] })
+	return p, err
+}
+
 func TestUnserved(t *testing.T) {
 	now := time.Now()
 	m := New(t.Context(), nil, Settings{Now: func() time.Time { return now }})

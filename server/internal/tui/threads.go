@@ -40,10 +40,12 @@ type threads struct {
 }
 
 // place is where a page of the view begins: in the page of botcore's list that this
-// token gives, after this thread. The zero value is the start.
+// token gives, after these threads. The zero value is the start.
 type place struct {
 	token string
-	after core.ThreadID
+	// shown are the ids that came before it in that page, each with a space behind it.
+	// The last one alone isn't enough to find the place again: it can be gone.
+	shown string
 }
 
 type threadsMsg struct {
@@ -69,13 +71,19 @@ func (m *Model) loadThreads() tea.Cmd {
 			if err != nil {
 				return threadsMsg{asked: asked, err: err}
 			}
-			found := p.Threads
-			if i := slices.IndexFunc(found, func(t client.ThreadSummary) bool { return t.ID == from.after }); i >= 0 {
-				found = found[i+1:]
+			found, before := p.Threads, 0
+			for i, t := range found {
+				if strings.Contains(from.shown, string(t.ID)+" ") {
+					before = i + 1
+				}
 			}
+			found = found[before:]
 			if room := perPage - len(out.rows); len(found) > room {
 				found = found[:room]
-				out.next = place{from.token, found[room-1].ID}
+				out.next = place{token: from.token}
+				for _, t := range p.Threads[:before+room] {
+					out.next.shown += string(t.ID) + " "
+				}
 			} else {
 				out.next = place{token: p.Next}
 			}
