@@ -464,6 +464,63 @@ func TestSubmitAgain(t *testing.T) {
 	}
 }
 
+// If something else is asked when the failure comes, the text and its key wait
+// until that is over.
+func TestSubmitAgainLater(t *testing.T) {
+	m := layout(t)
+	f := &lost{}
+	m.client = f
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	send := func(text string) tea.Msg {
+		m.Update(pressed("i"))
+		for _, r := range text {
+			m.Update(pressed(string(r)))
+		}
+		_, cmd := m.Update(pressed("enter"))
+		return cmd()
+	}
+	one, two := send("one"), send("two")
+	m.Update(pressed("/"))
+	m.Update(pressed("a"))
+	m.Update(one)
+	m.Update(two)
+	if got := m.prompt.field.text(); got != "a" {
+		t.Fatalf("the failure took the prompt: it has %q", got)
+	}
+	m.Update(pressed("esc"))
+	if m.prompt == nil || m.prompt.field.text() != "one" {
+		t.Fatalf("the first text isn't back: %+v", m.prompt)
+	}
+	_, cmd := m.Update(pressed("enter"))
+	if m.prompt == nil || m.prompt.field.text() != "two" {
+		t.Fatalf("the second text isn't back: %+v", m.prompt)
+	}
+	m.Update(pressed("d")) // "twod", and a confirm can't open here
+	m.Update(cmd())
+	m.Update(pressed("esc")) // drops the second
+	if m.prompt == nil || m.prompt.field.text() != "one" {
+		t.Fatalf("the first text isn't back after it failed again: %+v", m.prompt)
+	}
+	m.Update(pressed("esc"))
+	if m.prompt != nil || len(m.unsure) != 0 {
+		t.Error("what was dropped comes back")
+	}
+	if len(f.keys) != 3 || f.keys[0] != f.keys[2] || f.keys[0] == f.keys[1] {
+		t.Errorf("the keys are %q", f.keys)
+	}
+}
+
+// lost is a botcore whose answers to a submit get lost.
+type lost struct {
+	Client
+	keys []string
+}
+
+func (l *lost) Submit(_ context.Context, _ core.ThreadID, in client.Input) (client.Submitted, error) {
+	l.keys = append(l.keys, in.Key)
+	return client.Submitted{}, core.ErrUnavailable
+}
+
 // A panic while a thread is followed is an error of that thread, and not the end of
 // the program with the terminal as it is.
 func TestPanicWhileFollowing(t *testing.T) {

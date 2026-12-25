@@ -74,6 +74,7 @@ type Model struct {
 
 	prompt  *prompt
 	confirm *confirm
+	unsure  []unsure
 	help    bool
 	said    string // what came of an action
 	saidAt  time.Time
@@ -86,6 +87,13 @@ type prompt struct {
 	field line
 	// send takes the text. If it returns false, the prompt stays.
 	send func(text string) (tea.Cmd, bool)
+}
+
+// unsure is input that may have got through. It is kept until somebody sends it
+// again or drops it.
+type unsure struct {
+	to        core.ThreadID
+	text, key string
 }
 
 // confirm asks whether to do something that can't be undone.
@@ -158,6 +166,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
+	cmd := m.take(msg)
+	// What the user was at comes first.
+	if len(m.unsure) > 0 && m.prompt == nil && m.confirm == nil {
+		in := m.unsure[0]
+		m.unsure = m.unsure[1:]
+		m.askInputAgain(in.to, in.text, in.key)
+	}
+	return cmd
+}
+
+func (m *Model) take(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = max(msg.Width, 0), max(msg.Height, 0)
@@ -471,7 +490,7 @@ func (m *Model) askInput(th core.ThreadID) tea.Cmd { return m.askInputAgain(th, 
 func (m *Model) askInputAgain(th core.ThreadID, sent, key string) tea.Cmd {
 	label := "Input for " + short(string(th))
 	if key != "" {
-		label = "It isn't known whether that got through. Enter sends it again, and it won't be there twice"
+		label = "It isn't known whether that got through to " + short(string(th)) + ". Enter sends it again, and it won't be there twice. esc drops it"
 	}
 	return m.ask(label, sent, func(text string) (tea.Cmd, bool) {
 		if strings.TrimSpace(text) == "" {
@@ -488,10 +507,8 @@ func (m *Model) askInputAgain(th core.ThreadID, sent, key string) tea.Cmd {
 				return doneMsg{said: "submitted to " + short(string(th))}
 			case client.IsRetryable(err) || errors.Is(err, context.DeadlineExceeded):
 				return doneMsg{err: err, then: func() tea.Cmd {
-					if m.prompt != nil || m.confirm != nil {
-						return nil
-					}
-					return m.askInputAgain(th, text, key)
+					m.unsure = append(m.unsure, unsure{th, text, key})
+					return nil
 				}}
 			}
 			return doneMsg{err: err}
