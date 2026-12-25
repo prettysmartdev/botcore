@@ -22,6 +22,11 @@ type rule struct {
 	pkgs  []string // the packages the rule is for
 	may   []string // what any of their files may import
 	tests []string // what only their test files may import, as well as may
+	// shows is whose names their exported declarations may have. Nil means all that
+	// they may import, which the check of the imports sees to. shows.go has more.
+	shows []string
+	// except are the exported names that shows doesn't hold for.
+	except []string
 }
 
 // The layers of the server, named once so the rules read like the tables in
@@ -78,7 +83,19 @@ var rules = []rule{
 	// The bridge suite runs a bridge on whole instances.
 	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest, await}},
 	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest, await}},
-	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}, tests: []string{await}},
+	{
+		// The layers above import it and not the ones below, so it shows them no
+		// type of those but plain values and the settings.
+		layer: "L2 command",
+		pkgs:  []string{l2},
+		may:   []string{driver, l0, l1, l2},
+		tests: []string{await},
+		shows: []string{driver, model, config},
+		// NewApp takes a store that is open. The bridge suite and the tests of the
+		// frontends open one themselves, and no other package can: it needs an import
+		// that its rule doesn't have.
+		except: []string{"NewApp"},
+	},
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
@@ -184,6 +201,8 @@ var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretes
 // import paths.
 type pkg struct {
 	path        string
+	dir, name   string
+	files       []string // its ordinary files, in dir
 	imports     []string // from its ordinary files
 	testImports []string // from its test files, in the package or beside it
 }

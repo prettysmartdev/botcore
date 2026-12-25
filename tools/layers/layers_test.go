@@ -188,7 +188,7 @@ func TestCheckPackageWithoutLayer(t *testing.T) {
 
 func TestParse(t *testing.T) {
 	const in = `
-{"ImportPath": "x/p", "Imports": ["fmt", "x/q"]}
+{"ImportPath": "x/p", "Dir": "/x/p", "Name": "p", "GoFiles": ["a.go"], "Imports": ["fmt", "x/q"]}
 {"ImportPath": "x/p.test", "Imports": ["os", "x/p [x/p.test]", "x/p_test [x/p.test]"]}
 {"ImportPath": "x/p [x/p.test]", "ForTest": "x/p", "Imports": ["fmt", "x/q", "testing"]}
 {"ImportPath": "x/p_test [x/p.test]", "ForTest": "x/p", "Imports": ["testing", "x/p [x/p.test]", "x/r [x/p.test]"]}
@@ -200,7 +200,7 @@ func TestParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []pkg{
-		{path: "x/p", imports: []string{"fmt", "x/q"}, testImports: []string{"testing", "x/p", "x/r"}},
+		{path: "x/p", dir: "/x/p", name: "p", files: []string{"a.go"}, imports: []string{"fmt", "x/q"}, testImports: []string{"testing", "x/p", "x/r"}},
 		{path: "x/q"},
 	}
 	if !reflect.DeepEqual(got, want) {
