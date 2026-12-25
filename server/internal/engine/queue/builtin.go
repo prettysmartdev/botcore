@@ -17,6 +17,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -50,7 +51,7 @@ type Options struct {
 type Builtin struct {
 	src   Source
 	opts  Options
-	nudge chan struct{}
+	nudge pace.Nudge
 }
 
 // New checks the options. The queue does nothing until Run.
@@ -63,7 +64,7 @@ func New(src Source, o Options) (*Builtin, error) {
 	if o.Runtimes == nil || o.Runners == nil || o.Logger == nil {
 		return nil, errors.New("the queue needs to know the runtimes and the runners that are here, and a logger")
 	}
-	return &Builtin{src: src, opts: o, nudge: make(chan struct{}, 1)}, nil
+	return &Builtin{src: src, opts: o, nudge: pace.NewNudge()}, nil
 }
 
 // Info implements driver.Queue.
@@ -75,10 +76,7 @@ func (q *Builtin) Wake(ctx context.Context, w driver.Wake) error {
 	if q.opts.Driver != nil && w.Thread != "" {
 		return q.opts.Driver.Wake(ctx, w)
 	}
-	select {
-	case q.nudge <- struct{}{}:
-	default:
-	}
+	q.nudge.Poke()
 	return nil
 }
 
@@ -91,23 +89,22 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 	n = max(n, 1)
 	d := q.opts.Driver
 	if d == nil {
-		return q.sweep(ctx, n, next)
+		q.sweep(ctx, n, next)
+		return nil
 	}
-	slots := make(chan struct{}, n)
+	slots := pace.NewPlaces(n)
 	limited := func(ctx context.Context, w driver.Wake) error {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := slots.Take(ctx); err != nil {
+			return err
 		}
-		defer func() { <-slots }()
+		defer slots.Give()
 		return next(ctx, w)
 	}
 	running, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
-	wg.Go(func() { _ = q.sweep(running, n, limited) })
+	wg.Go(func() { q.sweep(running, n, limited) })
 	err := d.Run(running, n, limited)
 	if err == nil && ctx.Err() == nil {
 		err = errors.New("it returned before it was told to stop")
@@ -118,10 +115,9 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 	return nil
 }
 
-func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) error {
-	t := time.NewTicker(q.opts.Sweep)
-	defer t.Stop()
-	for {
+func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
+	places := pace.NewPlaces(n)
+	pace.Poller{Every: q.opts.Sweep, Nudge: q.nudge}.Run(ctx, func(ctx context.Context) (bool, error) {
 		asking, cancel := store.Within(ctx)
 		wakes, err := q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
 		cancel()
@@ -131,25 +127,19 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) error {
 		if err != nil && ctx.Err() == nil {
 			q.opts.Logger.Error("queue: listing ready threads", "err", err)
 		}
-		sem := make(chan struct{}, n)
 		var wg sync.WaitGroup
 		for _, w := range wakes {
-			sem <- struct{}{}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
+			if places.Take(ctx) != nil {
+				break
+			}
+			wg.Go(func() {
+				defer places.Give()
 				if err := next(ctx, w); err != nil && ctx.Err() == nil {
 					q.opts.Logger.Error("queue: looking at a thread", "thread", w.Thread, "err", err)
 				}
-			}()
+			})
 		}
 		wg.Wait()
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-q.nudge:
-		case <-t.C:
-		}
-	}
+		return false, err
+	})
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 )
 
 // Store is what the outbox needs of the store.
@@ -69,7 +70,7 @@ const storeTimeout = 5 * time.Second
 type Outbox struct {
 	st      Store
 	o       Options
-	nudge   map[string]chan struct{} // one for each queue with a target
+	nudge   map[string]pace.Nudge // one for each queue with a target
 	mu      sync.Mutex
 	unknown map[string]bool // queues without a target that were logged
 }
@@ -84,7 +85,7 @@ func New(st Store, o Options) (*Outbox, error) {
 	if o.Logger == nil {
 		return nil, errors.New("the outbox needs a logger")
 	}
-	b := &Outbox{st: st, o: o, unknown: map[string]bool{}, nudge: map[string]chan struct{}{}}
+	b := &Outbox{st: st, o: o, unknown: map[string]bool{}, nudge: map[string]pace.Nudge{}}
 	owner := map[string]string{}
 	for _, t := range o.Targets {
 		if t.Send == nil || len(t.Queues) == 0 {
@@ -95,7 +96,7 @@ func New(st Store, o Options) (*Outbox, error) {
 				return nil, fmt.Errorf("the bridge %q can't take the queue %q; it is empty or belongs to %q", t.Name, q, other)
 			}
 			owner[q] = t.Name
-			b.nudge[q] = make(chan struct{}, 1)
+			b.nudge[q] = pace.NewNudge()
 		}
 	}
 	return b, nil
@@ -119,15 +120,11 @@ func (b *Outbox) Stored(queues []string) {
 
 // poke has the queue looked at now. It reports whether there is a target for it.
 func (b *Outbox) poke(queue string) bool {
-	nudge := b.nudge[queue]
-	if nudge == nil {
-		return false
+	nudge, ok := b.nudge[queue]
+	if ok {
+		nudge.Poke()
 	}
-	select {
-	case nudge <- struct{}{}:
-	default:
-	}
-	return true
+	return ok
 }
 
 // Run delivers until ctx ends.
@@ -142,25 +139,13 @@ func (b *Outbox) Run(ctx context.Context) {
 }
 
 func (b *Outbox) run(ctx context.Context, t Target, queue string) {
-	tick := time.NewTicker(b.o.Sweep)
-	defer tick.Stop()
-	for {
-		for {
-			n, err := b.deliver(ctx, t, queue)
-			if err != nil && ctx.Err() == nil {
-				b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
-			}
-			if n < b.o.Batch || ctx.Err() != nil {
-				break
-			}
+	pace.Poller{Every: b.o.Sweep, Nudge: b.nudge[queue]}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+		n, err := b.deliver(ctx, t, queue)
+		if err != nil && ctx.Err() == nil {
+			b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-b.nudge[queue]:
-		case <-tick.C:
-		}
-	}
+		return n >= b.o.Batch, err
+	})
 }
 
 // deliver sends the queue's jobs that are due, up to a batch, and returns how
@@ -252,10 +237,7 @@ func (b *Outbox) giveBack(ctx context.Context, jobs []model.OutboxEntry) {
 	}
 }
 
+// wait is how long a job waits after so many attempts.
 func (b *Outbox) wait(attempts int) time.Duration {
-	wait := b.o.Retry
-	for i := 1; i < attempts && wait < b.o.RetryMost; i++ {
-		wait *= 2
-	}
-	return min(wait, b.o.RetryMost)
+	return pace.Backoff{First: b.o.Retry, Most: b.o.RetryMost}.After(max(attempts, 1))
 }
