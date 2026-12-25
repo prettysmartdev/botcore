@@ -66,4 +66,13 @@ func TestListPlans(t *testing.T) {
 			t.Errorf("%s read a whole table:\n%s", what, got)
 		}
 	}
+	turns := plan(turnsQuery, id, 1<<62, 0, 11, "", 101)
+	for _, want := range []string{"sqlite_autoindex_turns_2 (thread_id=? AND n>? AND n<?)", "sqlite_autoindex_steps_1 (turn_id=? AND key>?)"} {
+		if !strings.Contains(turns, want) {
+			t.Errorf("the turns don't use %s:\n%s", want, turns)
+		}
+	}
+	if strings.Contains(turns, "TEMP B-TREE") || strings.Contains(turns, "SCAN turns") || strings.Contains(turns, "SCAN steps") {
+		t.Errorf("the turns are sorted or read whole:\n%s", turns)
+	}
 }

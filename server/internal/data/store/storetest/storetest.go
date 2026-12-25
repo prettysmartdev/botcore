@@ -144,6 +144,8 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ListStatus", testListStatus},
 		{"ListFilters", testListFilters},
 		{"ListSparse", testListSparse},
+		{"ListTurns", testListTurns},
+		{"ListTurnsPages", testListTurnsPages},
 		{"Runners", testRunners},
 		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},

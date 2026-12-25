@@ -57,6 +57,7 @@ const (
 const (
 	SummaryQuery = summaryQuery
 	RunnersQuery = runnersQuery
+	TurnsQuery   = turnsQuery
 )
 
 // WalkQueries returns the queries of a walk with their arguments.

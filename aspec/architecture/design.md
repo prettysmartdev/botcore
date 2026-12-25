@@ -116,6 +116,7 @@ Description and Scope:
   | Else, also for `idle` alone | The primary key | Id |
 
   - What is rare in what the index gives takes many pages: a runtime that few threads of a large scope have, or a narrow scope in a tenant with many unfinished turns.
+- **Lists of a thread's turns.** A page goes along the unique index on the thread and the turn's number, from the newest turn down, and reads the steps of each turn by the primary key of `steps`. It has at most 100 turns with 100 steps each, and is one statement, so a turn and its steps are of the same moment. What became of a step is not stored as such: it follows from the step's state and effect and from the status of its turn, by one rule for both stores.
 - **Connected runners.** Each instance writes its own runners to `runners`: when one connects, every 10 seconds, and it deletes the row when one leaves. A row that wasn't written for 30 seconds by the database's clock isn't listed, and is deleted later. This is done beside all other work. No turn, claim or connection waits for it, and a write that fails is logged once and made up for by the next.
   - A row names its connection, so an instance that is slow to notice that a runner left doesn't delete the row of the runner's new connection.
   - The table is no source of truth: it can be emptied at any time and fills again within 10 seconds. Leases alone say who has a thread.

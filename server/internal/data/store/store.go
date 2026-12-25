@@ -148,6 +148,10 @@ type Store interface {
 	// all the time is in the list once. A page takes a bounded time, so it can have
 	// fewer threads than the limit, or none, although more follow.
 	ListThreads(ctx context.Context, f ThreadFilter, after ThreadPlace, limit int) (ThreadPage, error)
+	// ListTurns returns up to limit turns of a thread, the newest first, each with up
+	// to steps of its steps by their keys, and where to go on with both. Both numbers
+	// are 1 or more.
+	ListTurns(ctx context.Context, thread string, after TurnPlace, limit, steps int) (TurnPage, error)
 	// PutRunners writes down that runners are connected, all or none. Of two
 	// connections of one runner, the newer one is kept, until it hasn't been seen
 	// for RunnerGone.

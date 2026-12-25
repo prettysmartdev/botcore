@@ -65,5 +65,13 @@ func TestListPlans(t *testing.T) {
 		}
 	}
 	read("the summaries", page*turns, postgres.SummaryQuery, []string{id, id})
+	// One thread with many turns, and turns with many steps.
+	db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, key, input, status)
+		SELECT id, tenant, root_id, i, 'k' || i, '[]', 'done' FROM threads, generate_series(5, 1000) i WHERE id = $1`, id)
+	db.Exec(t, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch)
+		SELECT id, 'k' || i, 'step', 1, 'done', 1, 1 FROM turns, generate_series(1, 200) i WHERE thread_id = $1 AND n > 900`, id)
+	db.Exec(t, `ANALYZE`)
+	read("the turns", page*page, postgres.TurnsQuery, id, 990, 0, page, "k1", page)
+	read("the turns, of which no more", page, postgres.TurnsQuery, id, 990, 990, page, "k1", page)
 	read("the runners", 2*page, postgres.RunnersQuery, store.RunnerGone.Microseconds(), "w1", page)
 }
