@@ -2,10 +2,11 @@ package engine
 
 import (
 	"context"
-	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 )
 
 // settleFor is how long the database must have answered before leases that ran
