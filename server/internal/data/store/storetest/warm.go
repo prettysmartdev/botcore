@@ -1068,3 +1068,64 @@ func testReleaseKeepsWhatIsLeft(t *suite) {
 	cancel(t.submit(l.Thread))
 	release(l, true, true)
 }
+
+// treeSize fails unless the thread has this many live children, in a tree of this
+// many live threads.
+func (t *suite) treeSize(l model.Lease, liveChildren, liveThreads int) {
+	t.Helper()
+	t.fenced(l, func(f store.Fenced) {
+		children, threads, err := f.TreeSize(t.ctx)
+		t.ok(err)
+		t.equal([]int{children, threads}, []int{liveChildren, liveThreads})
+	})
+}
+
+// Only threads with work that isn't finished count, so a thread can spawn for as
+// long as it lives.
+func testTreeSizeCountsLive(t *suite) {
+	l, turn := t.running("acme", "w1")
+	t.treeSize(l, 0, 1)
+	a, b := t.spawn(l, turn, "a").ID, t.spawn(l, turn, "b").ID
+	t.treeSize(l, 2, 3)
+	t.endChild(a, model.TurnDone, "", "")
+	t.treeSize(l, 1, 2)
+	next := t.submit(a)
+	t.submit(a) // one thread, however many turns
+	t.treeSize(l, 2, 3)
+
+	// What is parked isn't finished.
+	bl := t.claim(b, "w3", long)
+	first := t.head(bl).ID
+	t.start(bl, first)
+	grandchild := t.spawn(bl, first, "c").ID
+	t.fenced(bl, func(f store.Fenced) {
+		t.ok(f.ParkTurn(t.ctx, first))
+		t.ok(f.Release(t.ctx, true))
+	})
+	t.treeSize(l, 2, 4)
+
+	// A thread that has finished doesn't hide those below it, and has the same
+	// tree.
+	bl = t.claim(b, "w3", long)
+	t.end(bl, first, model.TurnDone)
+	t.treeSize(l, 1, 3)
+	t.treeSize(bl, 1, 3)
+	t.treeSize(t.claim(grandchild, "w4", long), 0, 3)
+	t.equal(t.head(t.claim(a, "w2", long)).ID, next)
+	t.ok(t.s.Delete(t.ctx, a, false))
+	t.treeSize(l, 0, 2)
+}
+
+// A turn that a runner was offered or has lost isn't finished.
+func testOfferedAndLostCount(t *suite) {
+	l, turn := t.running("acme", "w1")
+	offered, lost := t.spawn(l, turn, "offered").ID, t.spawn(l, turn, "lost").ID
+	t.claim(offered, "w2", long)
+	t.treeSize(l, 2, 3)
+	ll := t.claim(lost, "w3", long)
+	t.start(ll, t.head(ll).ID)
+	t.db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, lost, t.db.Time(time.Now().Add(-time.Hour)))
+	t.treeSize(l, 2, 3)
+	t.release(t.claim(lost, "w4", long), true)
+	t.treeSize(l, 2, 3)
+}

@@ -275,12 +275,13 @@ func stressSpawnCancel(t *suite) {
 }
 
 // stressTreeLimit lets the children of one root spawn at once, each only if
-// the tree has room, as the engine does. The tree must end up exactly full.
-// Meanwhile the root ends children, the tree is cancelled, leases are
-// renewed, children tell their parent, and one is deleted. Taking the root's
-// lock to count must not deadlock with any of them.
+// the tree has room, as the engine does. Nobody locks the tree for that, so each
+// may add one too many, and no more. How many children a thread has is exact,
+// however many calls spawn for it at once. Meanwhile the root ends children, the
+// tree is cancelled, leases are renewed, children tell their parent, and one is
+// deleted.
 func stressTreeLimit(t *suite) {
-	const rounds, children, limit = 40, 6, 16
+	const rounds, children, limit, each = 40, 6, 16, 3
 	for range rounds {
 		root, rootTurn := t.running("acme", "w1")
 		leases := []model.Lease{root}
@@ -298,30 +299,30 @@ func stressTreeLimit(t *suite) {
 		doomed := t.spawn(root, rootTurn, "doomed")
 
 		var spawned atomic.Int64
-		t.parallel(children+4, func(i int) error {
+		t.parallel(2*children+4, func(i int) error {
 			switch i {
-			case children:
+			case 2 * children:
 				return t.s.FencedTree(t.ctx, root, func(f store.Fenced) error { return f.CancelChildren(t.ctx, rootTurn) })
-			case children + 1:
+			case 2*children + 1:
 				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
 				return err
-			case children + 2:
+			case 2*children + 2:
 				_, err := t.s.Renew(t.ctx, leases, long)
 				return err
-			case children + 3:
+			case 2*children + 3:
 				return t.s.Delete(t.ctx, doomed.ID, true)
 			}
-			l, turn := leases[i+1], turns[i+1]
+			l, turn := leases[i%children+1], turns[i%children+1]
 			for n := range 4 {
 				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
-					_, threads, err := f.TreeSize(t.ctx)
+					own, threads, err := f.TreeSize(t.ctx)
 					if err != nil {
 						return err
 					}
-					if threads >= limit {
+					if threads >= limit || own >= each {
 						return model.ErrLimit
 					}
-					_, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: fmt.Sprint(n), Runtime: "r1"})
+					_, err = f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: fmt.Sprint(i, n), Runtime: "r1"})
 					return err
 				}); errors.Is(err, model.ErrLimit) {
 					continue
@@ -335,15 +336,24 @@ func stressTreeLimit(t *suite) {
 			}
 			return nil
 		})
-		// The deleted child may have counted against the limit until the end.
 		t.fenced(root, func(f store.Fenced) {
 			_, threads, err := f.TreeSize(t.ctx)
 			t.ok(err)
 			t.equal(threads, 1+children+int(spawned.Load()))
-			if threads > limit || threads < limit-1 {
-				t.Fatalf("the tree has %d threads; want its limit, %d, or one less", threads, limit)
+			// The child that was deleted may have taken a place meanwhile.
+			if threads >= limit+children || threads < limit-1 {
+				t.Fatalf("the tree has %d threads; want its limit, %d, and less than one more for each of the %d that spawn", threads, limit, children)
 			}
 		})
+		for _, l := range leases[1:] {
+			t.fenced(l, func(f store.Fenced) {
+				own, _, err := f.TreeSize(t.ctx)
+				t.ok(err)
+				if own > each {
+					t.Fatalf("a thread has %d children; want %d at most", own, each)
+				}
+			})
+		}
 	}
 }
 

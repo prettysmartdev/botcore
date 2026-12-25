@@ -11,12 +11,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// TreeSize implements store.Fenced.
-func (f *fenced) TreeSize(ctx context.Context) (children, threads int, err error) {
-	err = f.get(ctx, []any{&children, &threads}, `SELECT
-		(SELECT count(*) FROM threads WHERE parent_id = $1),
-		(SELECT count(*) FROM threads WHERE root_id = $2)`, f.thread.ID, f.thread.RootID)
-	return children, threads, err
+// TreeSize implements store.Fenced. Its index has only what is unfinished, so
+// what a tree has done before costs nothing.
+func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
+	err = f.get(ctx, []any{&liveChildren, &liveThreads}, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
+		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn, f.thread.ID, f.thread.RootID)
+	return liveChildren, liveThreads, err
 }
 
 // Spawn implements store.Fenced.

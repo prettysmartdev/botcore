@@ -699,11 +699,11 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 			return Outcome{}, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
 		}
 	}
-	children, threads, err := f.TreeSize(ctx)
+	liveChildren, liveThreads, err := f.TreeSize(ctx)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if err := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, children, threads); err != nil {
+	if err := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, liveChildren, liveThreads); err != nil {
 		return Outcome{}, err
 	}
 	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs})

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -380,6 +381,24 @@ func TestSpawnLimits(t *testing.T) {
 		refuse(r, cl, cid, "c")
 		refuse(r, l, id, "c")
 	})
+}
+
+// The limits are on what is unfinished. So a turn can start one child after
+// another without end, and is refused one too many at once.
+func TestSpawnsForever(t *testing.T) {
+	r := newRigWith(t, model.TreeLimits{Depth: 9, Children: 2, Threads: 3})
+	l, id := r.running(full)
+	for i := range 10 {
+		r.finish(r.spawn(l, id, fmt.Sprint(i)), model.TurnDone, "", "")
+	}
+	r.spawn(l, id, "one")
+	last := r.spawn(l, id, "two")
+	spawn := turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}}
+	if _, err := r.turns.Begin(r.ctx, l, id, "three", spawn); !errors.Is(err, model.ErrLimit) || !strings.Contains(err.Error(), "unfinished") {
+		t.Fatalf("a third child at once: %v; want it refused because of those that are unfinished", err)
+	}
+	r.finish(last, model.TurnFailed, "", "no luck")
+	r.spawn(l, id, "three")
 }
 
 func TestJoin(t *testing.T) {

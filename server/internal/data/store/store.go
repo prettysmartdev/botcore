@@ -434,8 +434,11 @@ type Fenced interface {
 	// new turn.
 	RequeueSteer(ctx context.Context, turn string) error
 
-	// TreeSize counts the thread's children and the threads in its tree.
-	TreeSize(ctx context.Context) (children, threads int, err error)
+	// TreeSize counts the thread's live children and the live threads in its tree.
+	// A thread is live if it has a turn that has not ended. The root always
+	// counts. The first number is exact, because only this lease can add to it.
+	// The second can miss a child that another thread of the tree is spawning.
+	TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error)
 	// Spawn creates a child thread one level deeper, with the parent's
 	// scope and labels, the given refs, and one queued turn, and makes it
 	// ready. It records which of the parent's turns spawned it. With a bot,

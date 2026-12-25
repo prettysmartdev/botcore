@@ -55,6 +55,8 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"CancelledTurns", testCancelledTurns},
 		{"SpawnAndJoin", testSpawn},
 		{"TurnsKnowTheirTree", testTurnsKnowTheirTree},
+		{"TreeSizeCountsLive", testTreeSizeCountsLive},
+		{"OfferedAndLostCount", testOfferedAndLostCount},
 		{"CancelChildren", testCancelChildren},
 		{"Refs", testRefs},
 		{"Delete", testDelete},

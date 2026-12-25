@@ -206,7 +206,9 @@ Description and Scope:
 - When a parent ends early, its children are cancelled, unless they are detached (planned).
 - Cancelling a tree stops running work and keeps the logs. Deleting a parent is refused while children exist, unless the whole tree is deleted.
 - A child's scope is the parent's or deeper, never outside it. It gets only the refs its parent passes, plus the bot's.
-- Default limits: 4 levels, 64 children per parent, 256 threads per tree. All are configurable.
+- Default limits: 4 levels, 64 unfinished children per parent, 256 unfinished threads per tree. All are configurable.
+  - A thread is unfinished while it has a turn that is queued, running or parked. The root always counts. So a parent can start one child after another for as long as it lives.
+  - The limits on levels and children are exact. Nobody locks the tree to count it, so its total can end up over the limit by as many threads as spawn at the same moment. A submit to a thread that had finished isn't checked against these limits either.
 
 ### Component 7:
 Name: Subscriptions

@@ -91,6 +91,7 @@ Tokens:
 
 How exact the limits are:
 - The limits per thread, per tenant and per tree are back-pressure. They keep a caller that submits too much, or an agent that spawns too much, from filling the database and starving others. They are not exact quotas: don't bill by them, and don't rely on them for a number that must never be passed.
+- The limits per tree count unfinished threads, those with a turn that is queued, running or parked. Threads that have finished stay in the database until they are deleted, so delete trees that nobody needs any more. A turn whose runner was lost counts until it has ended. If no runner comes for it, cancel it to make room.
 - A count can end up over its limit by what is stored at the same time or without a check: submits in apps' own transactions that commit together, instances with different values, and what botcore stores itself, such as a child's result. [`design.md`](../architecture/design.md) has the cases.
 - So set a limit below what the database and the runners can take, not at it. Over a limit nothing breaks: new submits are refused as `busy` until enough turns have ended, and what was accepted runs.
 - `busy` says to try again later. Callers should wait between attempts. If a tenant is busy for long, it needs more runners or a higher limit.

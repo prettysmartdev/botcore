@@ -12,23 +12,15 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// TreeSize implements store.Fenced. It locks the root, so both counts stay
-// true until the transaction ends and a limit on them is exact: whoever
-// else wants to spawn in the tree waits, and then counts our children too.
-// The root comes last in the common lock order, so after TreeSize the
-// transaction must not lock a thread it does not hold, as NotifyParent does.
-func (f *fenced) TreeSize(ctx context.Context) (children, threads int, err error) {
-	if f.thread.RootID != f.thread.ID {
-		if _, err := f.Exec(ctx, `SELECT FROM threads WHERE id = $1 FOR UPDATE`, f.thread.RootID); err != nil {
-			return 0, 0, err
-		}
-	}
-	// A new statement, so it sees what the lock's last holder committed.
-	err = f.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM threads WHERE parent_id = $1),
-		(SELECT count(*) FROM threads WHERE root_id = $2)`,
-		f.thread.ID, f.thread.RootID).Scan(&children, &threads)
-	return children, threads, err
+// TreeSize implements store.Fenced. The first count stays true until the
+// transaction ends, because only the lease holder spawns children. The second
+// doesn't: another thread of the tree may be spawning one now. Its index has only
+// what is unfinished, so what a tree has done before costs nothing.
+func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
+	err = f.QueryRow(ctx, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
+		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn,
+		f.thread.ID, f.thread.RootID).Scan(&liveChildren, &liveThreads)
+	return liveChildren, liveThreads, err
 }
 
 // Spawn implements store.Fenced.
