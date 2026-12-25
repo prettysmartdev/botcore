@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,6 +66,10 @@ type Options struct {
 // storeTimeout is how long the store has to take jobs, or for the last word on one,
 // when the instance is stopping.
 const storeTimeout = 5 * time.Second
+
+// together is how far apart the times of refused jobs may be for one look. It keeps
+// a whole batch that is refused from causing a look for each job.
+const together = 100 * time.Millisecond
 
 // Outbox delivers jobs.
 type Outbox struct {
@@ -157,7 +162,8 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 		return 0, err
 	}
 	limit := b.o.Redelivery / 4
-	var again time.Duration // until the first of those that failed is due
+	var due []time.Time // when each that failed is sent again
+	defer func() { b.pokeAt(queue, due) }()
 	for i, e := range jobs {
 		if ctx.Err() != nil || time.Since(took)+limit >= b.o.Redelivery {
 			// The send might not end before another instance may take the job.
@@ -175,17 +181,26 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 		wait := b.wait(e.Attempts)
 		b.o.Logger.Warn("outbox: a job was not accepted and is sent again", "bridge", t.Name, "queue", e.Queue, "job", e.ID,
 			"attempt", e.Attempts, "again_in", wait, "err", err)
-		// If this fails, the job is due again after the redelivery time.
-		_ = b.retry(ctx, e, wait)
-		if again == 0 || wait < again {
-			again = wait
+		if b.retry(ctx, e, wait) != nil {
+			wait = b.o.Redelivery // it is still taken for that long
 		}
-	}
-	if again > 0 {
-		// The next sweep can be much later.
-		time.AfterFunc(again, func() { b.poke(queue) })
+		due = append(due, time.Now().Add(wait))
 	}
 	return len(jobs), nil
+}
+
+// pokeAt has the queue looked at when jobs are due, because the next sweep can be much
+// later. Those that are due within a moment share a look.
+func (b *Outbox) pokeAt(queue string, due []time.Time) {
+	slices.SortFunc(due, time.Time.Compare)
+	for len(due) > 0 {
+		n := 1
+		for n < len(due) && due[n].Sub(due[0]) <= together {
+			n++
+		}
+		time.AfterFunc(time.Until(due[n-1]), func() { b.poke(queue) })
+		due = due[n:]
+	}
 }
 
 // settling is a context for the short writes that say who has a job. They

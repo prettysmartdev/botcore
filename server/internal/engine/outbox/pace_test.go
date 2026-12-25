@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -78,4 +79,47 @@ func TestHowLongARefusedJobWaits(t *testing.T) {
 			t.Errorf("it was sent at %v; want %v", sent, want)
 		}
 	})
+}
+
+// Jobs that were refused together are each sent again when they are due, however far
+// away the next sweep is.
+func TestRefusedJobsWaitForThemselves(t *testing.T) {
+	for name, tc := range map[string]struct {
+		attempts int           // that the second job has had
+		takes    time.Duration // to send one
+		want     []string
+	}{
+		"one waits longer":       {2, 0, []string{"a 0s", "b 0s", "a 1s", "b 4s"}},
+		"the sends take long":    {0, 3 * time.Second, []string{"a 0s", "b 3s", "a 6s", "b 9s"}},
+		"both wait equally long": {0, 0, []string{"a 0s", "b 0s", "a 1s", "b 1s"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := &timed{began: time.Now()}
+				m.add("q", "a", "b")
+				m.jobs[1].Attempts = tc.attempts
+				var sent []string
+				tried := map[string]bool{}
+				b, err := outbox.New(m, testOptions(outbox.Options{Sweep: time.Hour, Targets: []outbox.Target{{Name: "x", Queues: []string{"q"},
+					Send: func(_ context.Context, _ string, j driver.Job) error {
+						sent = append(sent, fmt.Sprint(j.ID, " ", time.Since(m.began)))
+						time.Sleep(tc.takes)
+						if tried[j.ID] {
+							return nil
+						}
+						tried[j.ID] = true
+						return errors.New("no")
+					}}}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+				defer cancel()
+				b.Run(ctx)
+				if !slices.Equal(sent, tc.want) {
+					t.Errorf("sent %q; want %q", sent, tc.want)
+				}
+			})
+		})
+	}
 }
