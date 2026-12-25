@@ -421,6 +421,9 @@ type Fenced interface {
 	// given turn spawned, and as in the cancel of a tree, those don't
 	// report to the parent with a new turn. It needs FencedTree.
 	CancelChildren(ctx context.Context, turn string) error
+	// CancelledRunning reports whether CancelChildren has cancelled a turn that a
+	// runner has. Once this is committed, the runner should hear of it.
+	CancelledRunning() bool
 	// NotifyParent, on a child, tells the parent that the child's turn has
 	// ended. A parked turn of the parent gets that as a reason to go on and
 	// makes the parent ready, whatever turn spawned the child, because it may

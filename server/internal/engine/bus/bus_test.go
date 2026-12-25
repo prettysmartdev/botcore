@@ -26,6 +26,7 @@ type wire struct {
 	next      int
 	broken    bool          // nothing can be opened or sent
 	mute      int           // how many times sending still fails
+	hang      bool          // sending takes until its context ends
 	cut       chan struct{} // closed to end the connections
 }
 
@@ -67,8 +68,13 @@ func (w *wire) Sender(context.Context) (store.Sender, error) {
 type wireSender struct{ w *wire }
 
 func (wireSender) Close() {}
-func (s wireSender) Send(_ context.Context, payload string) error {
+func (s wireSender) Send(ctx context.Context, payload string) error {
 	s.w.mu.Lock()
+	if s.w.hang {
+		s.w.mu.Unlock()
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	defer s.w.mu.Unlock()
 	if s.w.mute > 0 {
 		s.w.mute--
@@ -248,6 +254,56 @@ func TestNothingIsLostWhenSendingFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What is published while Run ends or after it goes out with Flush, and nothing
+// else does.
+func TestFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWire()
+		var hb heard
+		a, b := newNotify(w, func(Kind, bool) {}, slog.New(slog.DiscardHandler)), newNotify(w, hb.handle, slog.New(slog.DiscardHandler))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go b.Run(ctx)
+		run, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { a.Run(run); close(done) }()
+		synctest.Wait()
+		hb.take()
+
+		w.mu.Lock()
+		w.hang = true // so the stop comes in the middle of this one
+		w.mu.Unlock()
+		a.Publish(Cancelled)
+		synctest.Wait()
+		stop()
+		<-done
+		w.mu.Lock()
+		w.hang = false
+		w.mu.Unlock()
+		a.Publish(Work)
+		synctest.Wait()
+		if got := hb.take(); len(got) != 0 {
+			t.Fatalf("heard %b before the flush", got)
+		}
+		a.Flush(t.Context())
+		if got := hb.take(); !slices.Equal(got, []Kind{Work | Cancelled}) {
+			t.Errorf("heard %b", got)
+		}
+		w.mu.Lock()
+		w.sent = nil
+		w.mu.Unlock()
+		a.Flush(t.Context())
+		w.mu.Lock()
+		if len(w.sent) != 0 {
+			t.Errorf("sent %q although nothing waits", w.sent)
+		}
+		w.mu.Unlock()
+		w.set(true)
+		a.Publish(Work)
+		a.Flush(t.Context()) // tries once, and returns
+	})
 }
 
 // Anyone who is allowed into the database can send. What isn't botcore's has no

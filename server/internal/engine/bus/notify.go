@@ -161,6 +161,7 @@ func (b *notify) send(ctx context.Context) {
 			continue
 		}
 		if ctx.Err() != nil {
+			b.wait(k) // for Flush
 			return
 		}
 		if s != nil {
@@ -173,6 +174,21 @@ func (b *notify) send(ctx context.Context) {
 		retry(ctx, attempt)
 		attempt++
 		b.wait(k)
+	}
+}
+
+func (b *notify) Flush(ctx context.Context) {
+	k := b.take()
+	if k == 0 {
+		return
+	}
+	s, err := b.n.Sender(ctx)
+	if err == nil {
+		err = s.Send(ctx, encode(b.me, k))
+		s.Close()
+	}
+	if err != nil {
+		b.log.Warn("bus: can't tell other instances of the last changes; they look at the database instead", "err", err)
 	}
 }
 

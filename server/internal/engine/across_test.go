@@ -133,6 +133,55 @@ func TestCancelReachesARunnerElsewhere(t *testing.T) {
 	}
 }
 
+// The stream that a runner had here is dead, and nobody knows yet. It lives on at
+// the other instance.
+func TestCancelPassesADeadStream(t *testing.T) {
+	a, b, _ := two(t)
+	a.connect("r1", "nothing", "v1", 1)
+	rn := b.connect("r1", "agent", "v1", 1)
+	thread, id := a.submit("agent")
+	rn.assignment()
+	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Thread: thread}))
+	rn.cancelOf(id)
+}
+
+// A stream that can't take a cancel is not a stream any more.
+func TestCancelDropsABrokenStream(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 1)
+	thread, _ := r.submit("agent")
+	rn.assignment()
+	rn.broken.Store(true)
+	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Thread: thread}))
+	if rn.dropped.Load() != 1 || r.e.Runners.ByID("r1") != nil {
+		t.Errorf("the stream was dropped %d times", rn.dropped.Load())
+	}
+}
+
+// The end of a turn cancels those that its children run, wherever that is.
+func TestCancelOfAChildReachesItsRunner(t *testing.T) {
+	a, b, _ := two(t)
+	parent := a.connect("p", "agent", "v1", 1)
+	here, there := a.connect("c1", "here", "v1", 1), b.connect("c2", "there", "v1", 1)
+	a.submit("agent")
+	p := parent.assignment()
+	a.ok(a.st.Fenced(a.ctx, p.Lease, func(f store.Fenced) error {
+		for _, runtime := range []string{"here", "there"} {
+			if _, err := f.Spawn(a.ctx, store.NewChild{Turn: p.Turn.ID, Key: runtime, Runtime: runtime}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	a.e.Nudge(a.ctx)
+	b.e.Nudge(b.ctx)
+	first, second := here.assignment(), there.assignment()
+	_, err := a.e.Turns.End(a.ctx, p.Lease, p.Turn.ID, model.TurnFailed, nil, "it went wrong", nil)
+	a.ok(err)
+	here.cancelOf(first.Turn.ID)
+	there.cancelOf(second.Turn.ID)
+}
+
 // A runner has one slot, and hands a thread back through an instance that it
 // isn't connected to.
 func TestFreedSlotIsKnownElsewhere(t *testing.T) {

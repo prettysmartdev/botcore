@@ -177,6 +177,10 @@ func (a *App) Run(ctx context.Context) error {
 	return a.eng.Run(ctx)
 }
 
+// Flush tells the other instances what the last calls have done. It is for the
+// time between the end of Run and Close.
+func (a *App) Flush(ctx context.Context) { a.eng.Flush(ctx) }
+
 // checkDatabase refuses a configuration that names no database.
 func checkDatabase(cfg Config) error {
 	if cfg.DatabaseURL == "" {

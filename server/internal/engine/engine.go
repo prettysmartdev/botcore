@@ -77,7 +77,7 @@ type Engine struct {
 	owner string // this instance, as the owner of threads it settles itself
 
 	deletions chan struct{} // says to look for deletions now
-	cancels   chan struct{} // the same for turns that were cancelled elsewhere
+	cancels   chan struct{} // the same for running turns that were cancelled
 	waits     *waiting
 }
 
@@ -108,7 +108,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
-	told.bus = e.bus
+	told.bus, told.cancelled = e.bus, e.childrenCancelled
 	id := make([]byte, 6)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
@@ -149,6 +149,10 @@ func (e *Engine) Run(ctx context.Context) error {
 	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)
 }
+
+// Flush tells the other instances what was committed while Run was ending and
+// after it. Without it they find it with a poll, a sweep or a heartbeat.
+func (e *Engine) Flush(ctx context.Context) { e.bus.Flush(ctx) }
 
 // Connect registers a runner until the returned function is called, and
 // looks for what waits for it.

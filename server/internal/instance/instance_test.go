@@ -264,6 +264,52 @@ func TestOpenCallsFinish(t *testing.T) {
 }
 
 // Streams end at once, whatever time the other calls have.
+// The bus stops with the engine, and what the last calls do comes after that. The
+// other instances hear of it all the same.
+func TestLastCallsAreAnnounced(t *testing.T) {
+	r := newRig(t, false, command.AppOptions{}, nil)
+	if r.db.Pool() == nil {
+		r.free()
+		r.stop()
+		_ = r.result()
+		t.Skip("only Postgres has notifications")
+	}
+	heard, listening := make(chan string, 100), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) { heard <- p })
+	}()
+	defer func() { cancel(); <-done }()
+	wait(t, "the test to listen", listening)
+	th, e := r.in.app.Commands.CreateThread(t.Context(), command.Local(), []string{"acme"}, nil, "rt", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.bridge.last = func() {
+		// Only the test's own connection is left.
+		until(t, "the bus to end", func() bool {
+			var n int
+			r.db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'botcore_' || md5(current_schema()) || '/%'`)
+			return n == 1
+		})
+		if e := r.in.app.Commands.Delete(context.Background(), command.Local(), th, false); e != nil {
+			t.Error(e)
+		}
+	}
+	r.stop()
+	r.free()
+	if err := r.result(); err != nil {
+		t.Error(err)
+	}
+	for {
+		if _, kinds, _ := strings.Cut(wait(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
+			return
+		}
+	}
+}
+
 func TestStreamsEnd(t *testing.T) {
 	ways(t, func(t *testing.T, listen bool) {
 		r := newRig(t, listen, command.AppOptions{}, nil)

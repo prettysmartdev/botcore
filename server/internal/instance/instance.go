@@ -210,9 +210,18 @@ func (i *Instance) Run(ctx context.Context) error {
 	unfinished := i.finishCalls(asked)
 	<-listener.done
 	<-engine.done // and the bridges
+	i.flush()
 	i.close()
 	i.log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
 	return errors.Join(listener.err, engine.err, unfinished)
+}
+
+// flush lets the other instances know of what the last calls committed. They find
+// it without that too, only later, so it doesn't hold the end up for long.
+func (i *Instance) flush() {
+	ctx, cancel := context.WithTimeout(context.Background(), min(time.Second, i.grace))
+	defer cancel()
+	i.app.Flush(ctx)
 }
 
 func (i *Instance) listen() error {

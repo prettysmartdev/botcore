@@ -19,7 +19,8 @@ import (
 // database wait for each other.
 type announced struct {
 	store.Store
-	bus bus.Bus
+	bus       bus.Bus
+	cancelled func() // says that a running turn was cancelled
 }
 
 func (s *announced) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
@@ -31,10 +32,17 @@ func (s *announced) FencedTree(ctx context.Context, l model.Lease, fn func(store
 }
 
 func (s *announced) appending(fn func(store.Fenced) error, run func(func(store.Fenced) error) error) error {
-	stored := false
-	err := run(func(f store.Fenced) error { return fn(watched{f, &stored}) })
+	stored, cancelled := false, false
+	err := run(func(f store.Fenced) error {
+		err := fn(watched{f, &stored})
+		cancelled = f.CancelledRunning()
+		return err
+	})
 	if err == nil && stored {
 		s.bus.Publish(bus.Stored)
+	}
+	if err == nil && cancelled {
+		s.cancelled()
 	}
 	return err
 }
@@ -94,34 +102,44 @@ func poke(c chan struct{}) {
 	}
 }
 
-// Cancel marks turns as cancelled and tells the runners that run them. For
-// one that is connected elsewhere, the bus makes the other instances look. If that
-// gets lost, it hears of it with its next heartbeat.
+// Cancel marks turns as cancelled and tells the runners that run them. The bus
+// makes the other instances look too, also if a runner has a stream here: that one
+// can be dead without anybody knowing yet, and the runner connected elsewhere. If
+// all of it gets lost, a runner hears of it with its next heartbeat.
 func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
 	// With an error, there can be turns that were cancelled all the same.
 	running, err := e.st.Cancel(ctx, target)
-	elsewhere := false
 	for _, r := range running {
-		if rn := e.Runners.ByID(r.Owner); rn == nil {
-			elsewhere = true
-		} else {
-			_ = tellCancelled(ctx, rn, r)
+		if rn := e.Runners.ByID(r.Owner); rn != nil {
+			_ = e.tellCancelled(ctx, rn, r)
 		}
 	}
-	if elsewhere {
+	if len(running) > 0 {
 		e.bus.Publish(bus.Cancelled)
 	}
 	return err
 }
 
-// tellCancelled tells a runner that is connected here. If that fails, it hears
-// it with its next heartbeat.
-func tellCancelled(ctx context.Context, rn *dispatch.Runner, r store.RunningTurn) error {
-	return rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
+// tellCancelled tells a runner that is connected here. If its stream can't take
+// that, it can't take a turn either and goes. A runner that is alive dials in
+// again, and hears of the cancel with its next heartbeat.
+func (e *Engine) tellCancelled(ctx context.Context, rn *dispatch.Runner, r store.RunningTurn) error {
+	err := rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
+	if err != nil {
+		e.Runners.Drop(rn)
+	}
+	return err
+}
+
+// childrenCancelled makes this instance and the others look whom to tell. The end
+// of a turn can cancel those of its children.
+func (e *Engine) childrenCancelled() {
+	poke(e.cancels)
+	e.bus.Publish(bus.Cancelled)
 }
 
 // watchCancels tells the runners here of turns that were cancelled at another
-// instance, when the bus says that there are some.
+// instance or along with a parent's, when something says that there are some.
 func (e *Engine) watchCancels(ctx context.Context) {
 	// Whom it told, and over which connection. Anyone can wake this as often as
 	// they like, and a stream full of the same cancel has no room for turns.
@@ -149,7 +167,7 @@ func (e *Engine) watchCancels(ctx context.Context) {
 			}
 			for _, r := range cancelled {
 				rn := runners[r.Owner]
-				if told[r] == rn || tellCancelled(ctx, rn, r) == nil {
+				if told[r] == rn || e.tellCancelled(ctx, rn, r) == nil {
 					now[r] = rn
 				}
 			}
@@ -159,7 +177,8 @@ func (e *Engine) watchCancels(ctx context.Context) {
 }
 
 // SlotFreed says that a runner has a free slot again, so that a waiting thread
-// gets it now. The runner may be connected to another instance.
+// gets it now. The runner may be connected to another instance. If a dead stream
+// here hides that, the sweep there finds the thread.
 func (e *Engine) SlotFreed(ctx context.Context, runner string) {
 	e.Nudge(ctx)
 	if e.Runners.ByID(runner) == nil {

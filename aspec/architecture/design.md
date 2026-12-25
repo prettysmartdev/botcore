@@ -247,9 +247,11 @@ Description and Scope:
   | Something was stored | Reads the log for its live readers |
   | A thread may be ready | Looks for threads that its runners can run |
   | A thread was deleted | Compares the store's count of deletes with its own, and drops what is gone. Sends the deletion to a runner. |
-  | A running turn was cancelled | Reads which turns of the runners connected to it are cancelled, and tells each once |
-  | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. |
+  | A running turn was cancelled | Reads which turns of the runners connected to it are cancelled, and tells each once. This also goes for a child's turn that was cancelled when its parent's ended. |
+  | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. It is only sent if the runner has no stream at the instance that took the call. If that stream is dead and not yet known to be, the next sweep finds the thread. |
 
+- A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
+- An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
 - Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.
 - An instance acts on messages of others a limited number of times: for each kind 5 at once, and then one every 25 ms. What is over that melts into one that comes when there is room, so the last one always counts. [`security.md`](security.md) says why.
 - With any bus, a reader gets the same: every stored event, and early text only at the instance that the runner sent it to.

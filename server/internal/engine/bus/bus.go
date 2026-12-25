@@ -49,6 +49,8 @@ type Bus interface {
 	Publish(k Kind)
 	// Run keeps the bus connected until ctx ends.
 	Run(ctx context.Context)
+	// Flush tries once to send what still waits. It is for the time after Run.
+	Flush(ctx context.Context)
 }
 
 // The buses that the setting names.
@@ -86,9 +88,11 @@ type memory struct{ h Handler }
 
 func (b *memory) Publish(k Kind)          { b.h(k, true) }
 func (b *memory) Run(ctx context.Context) { <-ctx.Done() }
+func (b *memory) Flush(context.Context)   {}
 
 // poll carries nothing, so everybody finds out by looking.
 type poll struct{}
 
 func (poll) Publish(Kind)            {}
 func (poll) Run(ctx context.Context) { <-ctx.Done() }
+func (poll) Flush(context.Context)   {}
