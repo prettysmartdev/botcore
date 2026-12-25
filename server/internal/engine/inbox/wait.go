@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -34,11 +35,10 @@ const (
 	pollOld   = 250 * time.Millisecond
 	young     = 500 * time.Millisecond
 	pollGap   = 5 * time.Millisecond
-	// A thread that somebody waits for is tried again after tryFirst, and then
-	// twice as long each time, up to tryMost.
-	tryFirst = 5 * time.Millisecond
-	tryMost  = 250 * time.Millisecond
 )
+
+// tryAgain is how long a thread that somebody waits for waits for the next try.
+var tryAgain = pace.Backoff{First: 5 * time.Millisecond, Most: 250 * time.Millisecond}
 
 // waits are the submits that wait to be decided. They have rows in the inbox, and
 // hold no connection. One goroutine asks and tries for all of them, for as long as
@@ -47,7 +47,7 @@ type waits struct {
 	mu    sync.Mutex
 	open  map[string]*waiter // by the id of the row
 	ended chan struct{}      // closed when the goroutine has; nil if none runs
-	poll  chan struct{}      // says to ask now
+	poll  pace.Nudge         // says to ask now
 
 	stop     sync.Once
 	stopping chan struct{} // closed by Stop
@@ -71,7 +71,7 @@ func (s *waits) stopped() bool {
 }
 
 func newWaits() *waits {
-	w := &waits{open: map[string]*waiter{}, poll: make(chan struct{}, 1), stopping: make(chan struct{})}
+	w := &waits{open: map[string]*waiter{}, poll: pace.NewNudge(), stopping: make(chan struct{})}
 	w.life, w.end = context.WithCancel(context.Background())
 	return w
 }
@@ -175,10 +175,7 @@ func (b *Inbox) Settle(ctx context.Context) {
 func (b *Inbox) Decided() { b.waits.wake() }
 
 func (s *waits) wake() {
-	select {
-	case s.poll <- struct{}{}:
-	default:
-	}
+	s.poll.Poke()
 }
 
 func (b *Inbox) enter(w *waiter) {
@@ -231,7 +228,7 @@ func (b *Inbox) decided(rows []store.Submitted) {
 type try struct {
 	thread string
 	due    time.Time
-	wait   time.Duration
+	failed int // in a row
 }
 
 // decide asks for decisions, and tries to make them, until nobody waits.
@@ -282,7 +279,8 @@ func (b *Inbox) decide() {
 			t := tries[thread]
 			if t == nil {
 				// Submit has just found it locked.
-				t = &try{thread: thread, due: now.Add(tryFirst), wait: tryFirst}
+				t = &try{thread: thread, failed: 1}
+				t.due = now.Add(tryAgain.After(t.failed))
 				tries[thread] = t
 			}
 			if !t.due.After(now) {
@@ -300,7 +298,7 @@ func (b *Inbox) decide() {
 		}
 		timer := time.NewTimer(time.Until(next))
 		select {
-		case <-s.poll:
+		case <-s.poll.C():
 			soon = true
 		case <-timer.C:
 		}
@@ -337,11 +335,10 @@ func (b *Inbox) try(due []*try) (others bool) {
 				cancel()
 				b.decided(moved)
 				if len(moved) > 0 {
-					t.wait = tryFirst
-				} else {
-					t.wait = min(2*t.wait, tryMost)
+					t.failed = 0
 				}
-				t.due = time.Now().Add(t.wait)
+				t.failed++
+				t.due = time.Now().Add(tryAgain.After(t.failed))
 				if len(moved) == b.o.Rows {
 					t.due = time.Now() // there may be more
 				}

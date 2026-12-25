@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -19,7 +20,7 @@ var (
 // reader is one subscription while it is live. The feed's lock guards it.
 type reader struct {
 	sel    model.Selector
-	signal chan struct{}
+	signal pace.Nudge
 	mark   uint64
 	after  model.Position // what the reader has already when it joins
 	queue  []*item
@@ -48,13 +49,13 @@ func (r *reader) push(it *item, most int) {
 	}
 	r.queue = append(r.queue, it)
 	r.bytes += len(it.Data)
-	poke(r.signal)
+	r.signal.Poke()
 }
 
 func (r *reader) pushText(s *step) {
 	if r.left == nil {
 		r.dirty[s] = struct{}{}
-		poke(r.signal)
+		r.signal.Poke()
 	}
 }
 
@@ -63,7 +64,7 @@ func (r *reader) pushText(s *step) {
 func (r *reader) leave(why error) {
 	if r.left == nil {
 		r.left, r.queue, r.dirty = why, nil, nil
-		poke(r.signal)
+		r.signal.Poke()
 	}
 }
 
@@ -283,20 +284,20 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
 		f.deletes, f.confirmed = -1, time.Time{} // not known yet
 		f.since = time.Now()
-		poke(f.started)
+		f.started.Poke()
 	}
 	if f.generation != at.Generation {
 		if f.generation > at.Generation {
 			return nil, errReload
 		}
 		// The feed is about to find out. This reader waits for that.
-		poke(f.news)
+		f.news.Poke()
 	}
 	fresh := f.fresh()
 	if at.At.Before(f.from) || !fresh && !caughtUp {
 		return nil, nil
 	}
-	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
+	r := &reader{sel: sel, signal: pace.NewNudge(), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
 	for _, it := range f.recent {
 		if at.At.Before(it.At) && r.covers(it.ThreadID, it.Root, it.Scope) {
 			r.queue = append(r.queue, it)
@@ -313,7 +314,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 	if r.textless = !fresh; fresh {
 		f.offerTexts(r)
 	}
-	poke(r.signal)
+	r.signal.Poke()
 	return r, nil
 }
 
@@ -325,7 +326,7 @@ func (f *Feed) offerTexts(r *reader) {
 	for _, s := range f.texts {
 		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
 			r.dirty[s] = struct{}{}
-			poke(r.signal)
+			r.signal.Poke()
 		}
 	}
 }
@@ -403,7 +404,7 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-r.signal:
+		case <-r.signal.C():
 		case <-soon.C:
 		case <-quiet.C:
 			tick = true

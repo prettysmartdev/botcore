@@ -122,12 +122,12 @@ func TestLook(t *testing.T) {
 	if f.rows["a"]+f.rows["b"]+f.rows["c"] != 0 || f.rows["bad"] != 1 {
 		t.Errorf("left are %v; want only the bad one", f.rows)
 	}
-	for wait := backoff; ; wait = min(2*wait, maxBackoff) {
+	for wait := leftOut.First; ; wait = min(2*wait, leftOut.Most) {
 		l := b.late["bad"]
 		if l == nil || l.wait != wait {
 			t.Fatalf("the bad thread is left out as %+v; want for %v", l, wait)
 		}
-		if wait == maxBackoff {
+		if wait == leftOut.Most {
 			break
 		}
 		l.due = time.Now()

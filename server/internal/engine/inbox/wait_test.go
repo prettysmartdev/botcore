@@ -202,7 +202,7 @@ func TestSubmitWaits(t *testing.T) {
 		s.set(func() { s.blind = true }) // so the poll can't
 		time.Sleep(2 * time.Second)
 		s.set(func() { s.locked["a"] = false })
-		decided(t, <-got, 2*time.Second, 2*time.Second+tryMost)
+		decided(t, <-got, 2*time.Second, 2*time.Second+tryAgain.Most)
 		s.set(func() { s.blind = false })
 	})
 	in("told by a look", func(t *testing.T, s *stored, b *Inbox, _ context.Context, got <-chan answer) {

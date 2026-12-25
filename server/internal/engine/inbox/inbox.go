@@ -11,11 +11,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -46,11 +48,9 @@ type Options struct {
 }
 
 const (
+	// soonest is the time between two looks when something was expected just now. It
+	// doubles with each look until it is Idle.
 	soonest = time.Millisecond
-	// A thread that couldn't be moved is left out for a while: from backoff on,
-	// twice as long each time, up to maxBackoff.
-	backoff    = 50 * time.Millisecond
-	maxBackoff = time.Second
 	// A thread that is locked is normal. One that stays locked for this long is
 	// logged, and again each time that this has doubled.
 	stuckAfter = 2 * time.Second
@@ -63,11 +63,14 @@ const (
 	purgeTimeout = time.Minute
 )
 
+// leftOut is how long a thread that couldn't be moved is left out.
+var leftOut = pace.Backoff{First: 50 * time.Millisecond, Most: time.Second}
+
 // Inbox moves rows from the inbox to the queue.
 type Inbox struct {
 	st   Store
 	o    Options
-	soon chan struct{}
+	soon pace.Nudge
 	// late are the threads that couldn't be moved. Only Look uses it.
 	late map[string]*late
 
@@ -81,6 +84,7 @@ type Inbox struct {
 type late struct {
 	thread     string
 	since, due time.Time
+	times      int // in a row
 	wait, log  time.Duration
 }
 
@@ -94,7 +98,7 @@ func New(st Store, o Options) (*Inbox, error) {
 	if o.Logger == nil {
 		return nil, errors.New("the inbox needs a logger")
 	}
-	return &Inbox{st: st, o: o, soon: make(chan struct{}, 1), late: map[string]*late{}, expected: map[string]bool{}, waits: newWaits()}, nil
+	return &Inbox{st: st, o: o, soon: pace.NewNudge(), late: map[string]*late{}, expected: map[string]bool{}, waits: newWaits()}, nil
 }
 
 // Expect says that there is or will soon be something to move, such as from a
@@ -107,15 +111,14 @@ func (b *Inbox) Expect(thread string) {
 		b.expected[thread] = true
 		b.mu.Unlock()
 	}
-	select {
-	case b.soon <- struct{}{}:
-	default:
-	}
+	b.soon.Poke()
 }
 
 // Run looks until ctx ends.
 func (b *Inbox) Run(ctx context.Context) {
-	wait := b.o.Idle
+	// This is no pace.Poller, because its looks get further apart.
+	idle := pace.Backoff{First: soonest, Most: b.o.Idle}
+	looks := math.MaxInt32 // since something was expected, which is long ago
 	var purged time.Time
 	for ctx.Err() == nil {
 		if time.Since(purged) >= purge {
@@ -131,7 +134,7 @@ func (b *Inbox) Run(ctx context.Context) {
 		if more && err == nil {
 			continue
 		}
-		pause := wait
+		pause := idle.After(looks)
 		if err != nil {
 			if ctx.Err() == nil {
 				b.o.Logger.Error("inbox: looking for submits", "err", err)
@@ -141,10 +144,10 @@ func (b *Inbox) Run(ctx context.Context) {
 		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
-		case <-b.soon:
-			wait = soonest
+		case <-b.soon.C():
+			looks = 1
 		case <-timer.C:
-			wait = min(2*wait, b.o.Idle)
+			looks = min(looks+1, math.MaxInt32)
 		}
 		timer.Stop()
 	}
@@ -242,11 +245,11 @@ func (b *Inbox) leaveOut(results map[string]result) {
 		}
 		l := b.late[thread]
 		if l == nil {
-			l = &late{thread: thread, since: now, wait: backoff, log: stuckAfter}
+			l = &late{thread: thread, since: now, log: stuckAfter}
 			b.late[thread] = l
-		} else {
-			l.wait = min(2*l.wait, maxBackoff)
 		}
+		l.times++
+		l.wait = leftOut.After(l.times)
 		l.due = now.Add(l.wait)
 		if !errors.Is(r.err, store.ErrLocked) {
 			n++
