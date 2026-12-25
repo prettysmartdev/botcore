@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 import { archives } from "../../npm/cli/lib/binary.js";
-import { complete, parseSums } from "./npm.mjs";
-import { pack } from "./pack.mjs";
-import { checkFiles, publisher } from "./publish.mjs";
+import { checkPackage, complete, expected, filesOf, parseSums } from "./npm.mjs";
+import { archive, pack } from "./pack.mjs";
+import { checkDigest, checkFiles, digestOf, publisher } from "./publish.mjs";
 import { checkStamp } from "./stamp.mjs";
 import { isLatest, problems, versionOf } from "./tag.mjs";
 
@@ -102,7 +103,9 @@ function world(state) {
     if (state.broken?.test(line)) return bad("HTTP 503: try again");
     if (command === "gh" && args.includes("--slurp")) return good(JSON.stringify([state.releases, []]));
     if (command === "gh" && args[1] === "download") {
-      cpSync(of(args[2])[0].files, args.at(-1), { recursive: true });
+      const { files } = of(args[2])[0];
+      if (args.includes("--pattern")) cpSync(join(files, "checksums.txt"), join(args.at(-1), "checksums.txt"));
+      else cpSync(files, args.at(-1), { recursive: true });
       return good();
     }
     if (command === "npm" && args[0] === "view") {
@@ -118,8 +121,10 @@ function world(state) {
     }
     did.push(line);
     if (command === "skopeo") state.images[tagOf(args.at(-1))] = args.at(-2).startsWith("oci-archive:") ? commit : state.images[tagOf(args.at(-2))];
-    else if (command === "npm") (state.npm[/botcore-(sdk|cli)/.exec(args[1])[1] === "sdk" ? "@botcore/sdk" : "@botcore/cli"] ??= {})[/-(\d.*)\.tgz/.exec(args[1])[1]] = args.at(-1);
-    else if (args.includes("DELETE")) state.releases = state.releases.filter((r) => !line.endsWith(`/${r.id}`));
+    else if (command === "npm") {
+      const [, name, number] = /^botcore-(sdk|cli)-(.*)\.tgz$/.exec(basename(args[1]));
+      (state.npm[`@botcore/${name}`] ??= {})[number] = args.at(-1);
+    } else if (args.includes("DELETE")) state.releases = state.releases.filter((r) => !line.endsWith(`/${r.id}`));
     else if (args[1] === "create") {
       const files = args.filter((a) => /checksums\.txt$/.test(a))[0].slice(0, -"/checksums.txt".length);
       state.releases.push({ id: 99, tag_name: args[2], draft: args.includes("--draft"), prerelease: args.includes("--prerelease=true"), files });
@@ -133,6 +138,23 @@ function world(state) {
   const at = (version, more) => publisher({ version, commit, repository: "o/r", token: "t", run, say: () => {}, ...more });
   return { state, did, at };
 }
+/** What a package has to have, with a dist for the SDK, and then what change does to it. */
+function packageOf(name, version, sums, change = () => {}) {
+  const files = expected(name, version, sums);
+  if (name === "sdk") files.set("dist/index.js", Buffer.from("export {};\n"));
+  change(files);
+  return archive([...files].map(([file, content]) => [`package/${file}`, content, 0o644]));
+}
+
+const sumsOf = (files) => parseSums(readFileSync(join(files, "checksums.txt"), "utf8"));
+
+/** A directory with the packages of a version, for the release with those files. */
+function packed(version, files, change) {
+  const to = mkdtempSync(join(dir, "npm-"));
+  for (const name of ["sdk", "cli"]) writeFileSync(join(to, `botcore-${name}-${version}.tgz`), packageOf(name, version, sumsOf(files), (f) => change?.(name, f)));
+  return to;
+}
+
 const empty = (more) => ({ releases: [], images: {}, npm: {}, ...more });
 const public_ = (tag_name, more) => ({ id: 1, tag_name, draft: false, prerelease: tag_name.includes("-"), ...more });
 
@@ -143,7 +165,7 @@ test("a release publishes everything once, however often it runs", () => {
     at("v0.1.0").before();
     at("v0.1.0").github(files);
     at("v0.1.0").image("image.tar");
-    at("v0.1.0").npm("npm");
+    at("v0.1.0").npm(packed("0.1.0", files));
   };
   steps();
   assert.equal(state.latest, "v0.1.0");
@@ -162,14 +184,15 @@ test("a step that comes after a higher release doesn't take latest from it", () 
     releases: [public_("v0.2.0"), public_("v0.3.0-rc.1"), { ...public_("v0.9.0"), draft: true }] }));
   at("v0.1.5").github(files);
   at("v0.1.5").image("image.tar");
-  at("v0.1.5").npm("npm");
+  at("v0.1.5").npm(packed("0.1.5", files));
   assert.equal(state.latest, "v0.2.0");
   assert.deepEqual(state.images, { "0.2.0": "other", latest: "other", "0.1.5": commit });
   assert.equal(state.npm["@botcore/cli"]["0.1.5"], "previous");
   // Neither a prerelease nor a draft is one that everybody gets.
   at("v0.2.1").image("image.tar");
   assert.equal(state.images.latest, commit);
-  at("v0.4.0-rc.1").npm("npm");
+  state.releases.push(public_("v0.4.0-rc.1", { files }));
+  at("v0.4.0-rc.1").npm(packed("0.4.0-rc.1", files));
   assert.equal(state.npm["@botcore/sdk"]["0.4.0-rc.1"], "next");
 });
 
@@ -200,8 +223,9 @@ test("a complete draft is published, and any other is made again", () => {
 
 test("a question that fails is not a no", () => {
   const files = built("asked", `botcore of ${commit}`);
-  for (const [broken, step, from] of [[/--slurp/, "github", files], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", "x"], [/npm view/, "before"]]) {
-    const { did, at } = world(empty({ broken }));
+  for (const [broken, step, from] of [[/--slurp/, "github", files], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", packed("0.1.0", files)],
+    [/release download/, "npm", "x"], [/npm view/, "before"]]) {
+    const { did, at } = world(empty({ broken, releases: step === "npm" ? [public_("v0.1.0", { files })] : [] }));
     assert.throws(() => at("v0.1.0")[step](from), /503/);
     assert.ok(!did.some((l) => l.includes("latest") || l.startsWith("npm") || l.startsWith("gh")), did.join("\n"));
   }
@@ -214,9 +238,10 @@ test("an image of the version from another commit is refused", () => {
 });
 
 test("a prerelease can't be the first version on npm", () => {
-  const first = world(empty());
+  const files = built("rc", `botcore of ${commit}`);
+  const first = world(empty({ releases: [public_("v0.1.0-rc.1", { files })] }));
   assert.throws(() => first.at("v0.1.0-rc.1").before(), /@botcore\/sdk isn't on npm yet[^]*@botcore\/cli isn't on npm yet/);
-  assert.throws(() => first.at("v0.1.0-rc.1").npm("npm"), /makes the first version/);
+  assert.throws(() => first.at("v0.1.0-rc.1").npm(packed("0.1.0-rc.1", files)), /makes the first version/);
   first.at("v0.1.0").before();
   assert.deepEqual(first.did, []);
   world(empty({ npm: { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } } })).at("v0.2.0-rc.1").before();
@@ -245,4 +270,52 @@ test("the files of a release are checked one by one", () => {
   assert.throws(() => checkFiles(files, commit), /doesn't have the checksum/);
   writeFileSync(join(files, archives[1]), good);
   checkFiles(files, commit);
+});
+
+test("nothing goes to npm that the repository and the public release don't make", () => {
+  const files = built("public", `botcore of ${commit}`);
+  const other = built("other", `another botcore of ${commit}`);
+  const refused = (dir, error) => {
+    const { did, at } = world(empty({ releases: [public_("v0.1.0", { files })] }));
+    assert.throws(() => at("v0.1.0").npm(dir), error);
+    assert.deepEqual(did, [], "the other package is not published either");
+  };
+  refused(packed("0.1.0", other), /@botcore\/cli: checksums\.json is not what/);
+  const changed = (which, change) => packed("0.1.0", files, (name, f) => name === which && change(f));
+  refused(changed("cli", (f) => f.set("lib/binary.js", Buffer.from("evil()"))), /cli: lib\/binary\.js is not what/);
+  refused(changed("cli", (f) => f.set("lib/more.js", Buffer.from("evil()"))), /cli: lib\/more\.js doesn't belong/);
+  refused(changed("cli", (f) => f.delete("lib/path.js")), /cli: lib\/path\.js is missing/);
+  for (const name of ["sdk", "cli"]) {
+    const scripts = (f) => f.set("package.json", Buffer.from(JSON.stringify({ ...JSON.parse(f.get("package.json")), scripts: { postinstall: "evil" } })));
+    refused(changed(name, scripts), new RegExp(`${name}: package\\.json is not what`));
+  }
+  refused(changed("sdk", (f) => f.set("binding.gyp", Buffer.from("{}"))), /sdk: binding\.gyp doesn't belong/);
+});
+
+test("a package has one meaning for every reader", () => {
+  const sums = Object.fromEntries(archives.map((name) => [name, "a".repeat(64)]));
+  const good = packageOf("cli", "0.1.0", sums);
+  checkPackage("cli", good, "0.1.0", sums);
+  const evil = Buffer.from("{}");
+  const entries = [...expected("cli", "0.1.0", sums)].map(([file, content]) => [`package/${file}`, content, 0o644]);
+  // npm drops the first part of a name, whatever it is, and takes the last of two files.
+  for (const [name, error] of [["package/package.json", /package\.json is there twice/], ["other/package.json", /no name for/], ["package/./package.json", /no name for/],
+    ["package/lib/../package.json", /no name for/], ["package//package.json", /no name for/], ["/package.json", /no name for/]]) {
+    assert.throws(() => filesOf(archive([...entries, [name, evil, 0o644]])), error, name);
+  }
+  assert.throws(() => filesOf(gzipSync(Buffer.concat([gunzipSync(good), gunzipSync(good)]))), /more after the last file/);
+  const link = gunzipSync(good);
+  link.write("2", 156);
+  assert.throws(() => filesOf(gzipSync(link)), /no plain file/);
+});
+
+test("files that another job replaced are found", () => {
+  const files = built("handed", `botcore of ${commit}`);
+  const digest = digestOf(files);
+  checkDigest(files, digest);
+  checkDigest(join(files, archives[0]), digestOf(join(files, archives[0])));
+  const other = built("replaced", `another botcore of ${commit}`);
+  checkFiles(other, commit); // complete, and right in itself
+  assert.throws(() => checkDigest(other, digest), /not what the job before made/);
+  for (const none of ["", undefined]) assert.throws(() => checkDigest(files, none), /needs DIGEST/);
 });

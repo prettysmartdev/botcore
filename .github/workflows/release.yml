@@ -64,10 +64,14 @@ jobs:
             exit 1
           fi
 
+  # Nothing from npm runs here, because it could change the archives and their
+  # checksums together.
   build-binaries:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,16 +84,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts
-        working-directory: ts
       - run: make test-release
       - run: make dist
       - run: node tools/release/stamp.mjs "$VERSION" "$COMMIT" dist/bin/linux_amd64/botcore
-      # Only to see that they work. The job "packages" makes those that are published.
-      - run: make npm-packages
-      - run: node tools/release/trypackage.mjs dist/npm "$VERSION" "$COMMIT"
-        env:
-          BOTCORE_TEST_CLI_RELEASE: ${{ github.workspace }}/dist/release
+      - id: digest
+        run: echo "digest=$(node tools/release/publish.mjs digest dist/release)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -97,18 +96,46 @@ jobs:
           if-no-files-found: error
           overwrite: true # if all jobs are run again
 
+  # Only to see that the packages work, before anything is public. The job
+  # "packages" makes those that are published.
+  try-packages:
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist/release
+      - run: npm ci --ignore-scripts
+        working-directory: ts
+      - run: make npm-packages
+      - run: node tools/release/trypackage.mjs dist/npm "$VERSION" "$COMMIT"
+        env:
+          BOTCORE_TEST_CLI_RELEASE: ${{ github.workspace }}/dist/release
+
   # The image for both processors. The one for amd64 is tried here; nothing
   # starts the one for arm64.
   build-image:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: docker buildx create --use
       - run: make image-archive image-load test-image
+      - id: digest
+        run: echo "digest=$(node tools/release/publish.mjs digest dist/image.tar)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image
@@ -117,7 +144,7 @@ jobs:
           overwrite: true # if all jobs are run again
 
   publish-binaries:
-    needs: [build-binaries, build-image]
+    needs: [build-binaries, try-packages, build-image]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -134,10 +161,11 @@ jobs:
           path: dist/release
       - run: node tools/release/publish.mjs github dist/release
         env:
+          DIGEST: ${{ needs.build-binaries.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
 
   publish-image:
-    needs: publish-binaries
+    needs: [build-image, publish-binaries]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -158,6 +186,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: node tools/release/publish.mjs image dist/image.tar
         env:
+          DIGEST: ${{ needs.build-image.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
 
   # The npm packages, with the checksums of the release that is public now.
@@ -166,6 +195,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,6 +210,8 @@ jobs:
           curl --fail --silent --show-error --location --proto '=https' --retry 5 --create-dirs --output dist/release/checksums.txt \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/checksums.txt"
       - run: make npm-packages
+      - id: digest
+        run: echo "digest=$(node tools/release/publish.mjs digest dist/npm)" >> "$GITHUB_OUTPUT"
       # As a user's machine does it: this fetches the binary from the public release.
       - run: node tools/release/trypackage.mjs dist/npm "$VERSION" "$COMMIT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,5 +243,6 @@ jobs:
       - run: npm config set '//registry.npmjs.org/:_authToken' '${NODE_AUTH_TOKEN}' # npm fills it in
       - run: node tools/release/publish.mjs npm dist/npm
         env:
+          DIGEST: ${{ needs.packages.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

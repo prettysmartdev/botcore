@@ -7,19 +7,23 @@
 //        node publish.mjs github <directory>     the GitHub release, with the archives
 //        node publish.mjs image <OCI archive>    the image
 //        node publish.mjs npm <directory>        the npm packages
+//        node publish.mjs digest <path>          prints what DIGEST has to be for these files
+//
+// The last three steps take DIGEST from the environment too, which the job that made the files hands
+// over beside them. Every job of a run can replace the files that another one left for the next.
 //
 // It takes VERSION, COMMIT and GITHUB_REPOSITORY from the environment, and uses gh, skopeo and npm,
 // which find their credentials there by themselves. It needs no package of npm.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { unpack } from "../../npm/cli/lib/binary.js";
-import { complete, parseSums } from "./npm.mjs";
+import { checkPackage, complete, parseSums } from "./npm.mjs";
 import { isLatest, versionOf } from "./tag.mjs";
 
 /** Runs a program to its end, and doesn't mind how it ended. */
@@ -60,10 +64,10 @@ export function publisher({ version, commit, repository, token, run = start, say
   };
 
   /** The files of this version's release, in a directory of their own that use gets. */
-  const downloaded = (use) => {
+  const downloaded = (use, ...only) => {
     const dir = mkdtempSync(join(tmpdir(), "botcore-release-"));
     try {
-      must("gh", "release", "download", version, "--repo", repository, "--dir", dir);
+      must("gh", "release", "download", version, "--repo", repository, ...only, "--dir", dir);
       return use(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -143,6 +147,9 @@ export function publisher({ version, commit, repository, token, run = start, say
       }
       // A fix for an older version must not become what everybody gets.
       const tag = version.includes("-") ? "next" : latest() ? "latest" : "previous";
+      const sums = downloaded((there) => complete(parseSums(readFileSync(join(there, "checksums.txt"), "utf8"))), "--pattern", "checksums.txt");
+      const file = (name) => join(dir, `botcore-${name}-${number}.tgz`);
+      for (const name of ["sdk", "cli"]) checkPackage(name, readFileSync(file(name)), number, sums);
       for (const name of ["sdk", "cli"]) {
         const versions = onNPM(name);
         if (versions.includes(number)) {
@@ -151,7 +158,7 @@ export function publisher({ version, commit, repository, token, run = start, say
         }
         const refused = refusal(name, versions, tag);
         if (refused) throw new Error(refused);
-        must("npm", "publish", join(dir, `botcore-${name}-${number}.tgz`), "--ignore-scripts", "--access", "public", "--tag", tag);
+        must("npm", "publish", file(name), "--ignore-scripts", "--access", "public", "--tag", tag);
         say(`@botcore/${name} ${number} is on npm, as \`${tag}\`.`);
       }
     },
@@ -173,6 +180,20 @@ export function checkFiles(dir, commit) {
   }
 }
 
+/** The SHA-256 of a file, or of the names and SHA-256 of all files in a directory. */
+export function digestOf(path) {
+  const sha = (data) => createHash("sha256").update(data).digest("hex");
+  if (!statSync(path).isDirectory()) return sha(readFileSync(path));
+  return sha(readdirSync(path).sort().map((name) => `${sha(readFileSync(join(path, name)))}  ${name}\n`).join(""));
+}
+
+/** Fails if files aren't those that the job before this one made. */
+export function checkDigest(path, digest) {
+  if (!/^[0-9a-f]{64}$/.test(digest ?? "")) throw new Error("it needs DIGEST, from the job that made the files");
+  const got = digestOf(path);
+  if (got !== digest) throw new Error(`${basename(path)} is not what the job before made: its digest is ${got}, not ${digest}`);
+}
+
 function attempt(what) {
   try {
     what();
@@ -184,10 +205,15 @@ function attempt(what) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [step, from] = process.argv.slice(2);
-  const { VERSION: version, COMMIT: commit, GITHUB_REPOSITORY: repository, NODE_AUTH_TOKEN: token } = process.env;
+  const { VERSION: version, COMMIT: commit, GITHUB_REPOSITORY: repository, NODE_AUTH_TOKEN: token, DIGEST: digest } = process.env;
   try {
+    if (step === "digest") {
+      console.log(digestOf(from));
+      process.exit();
+    }
     if (!["before", "github", "image", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
     if (!/^[0-9a-f]{40}$/.test(commit ?? "") || !repository) throw new Error("it needs COMMIT and GITHUB_REPOSITORY");
+    if (step !== "before") checkDigest(from, digest);
     publisher({ version, commit, repository, token })[step](from);
   } catch (err) {
     for (const line of err.message.split("\n")) console.error(`::error::${line}`);
