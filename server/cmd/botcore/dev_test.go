@@ -148,6 +148,9 @@ func TestDev(t *testing.T) {
 	first, at := dev(t, a)
 	defer first.stop()
 	second, other := dev(t, b)
+	if at.Database != filepath.Join(a, "dev.db") || at.EnvFile != filepath.Join(a, "dev.env") {
+		t.Errorf("the files are %s and %s", at.Database, at.EnvFile)
+	}
 	if at.URL == other.URL || at.Token != command.DevToken {
 		t.Errorf("two projects: %+v and %+v", at, other)
 	}
@@ -166,10 +169,11 @@ func TestDev(t *testing.T) {
 	// The project keeps its port, and gets another one while that is taken.
 	first.end(t)
 	first, again := dev(t, a)
-	if again.URL != at.URL {
+	if again.URL != at.URL && instance.Probe(t.Context(), at.URL, at.Token).Other != nil { // else a botcore of another test took it
 		t.Errorf("it was at %s, and now is at %s", at.URL, again.URL)
 	}
 	first.end(t)
+	at, port = again, again.URL[strings.LastIndex(again.URL, ":")+1:]
 	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if err != nil {
 		t.Fatal(err)
@@ -396,5 +400,72 @@ func TestVersion(t *testing.T) {
 		if exit != 0 || strings.Join(strings.Fields(p.out.String()), "") != want {
 			t.Errorf("%q: exit %d, %s%s", args, exit, p.out.String(), p.log.String())
 		}
+	}
+}
+
+// It takes no directory with files that it didn't make.
+func TestDevForeignDirectory(t *testing.T) {
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "dev.env")
+	if err := os.WriteFile(mine, []byte("MINE=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exit, _, log := run(t, nil, "dev", "--dir", dir)
+	if exit != 1 || !strings.Contains(log, "other files") || !strings.Contains(log, "Fix: ") {
+		t.Errorf("exit %d, %q", exit, log)
+	}
+	if b, err := os.ReadFile(mine); err != nil || string(b) != "MINE=1\n" {
+		t.Errorf("the file is now %q, %v", b, err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Errorf("it left %v, %v", left, err)
+	}
+}
+
+// With --stop-with-stdin, botcore stops in order when its input closes. Without it,
+// the input doesn't matter.
+func TestDevStopsWithStdin(t *testing.T) {
+	in, hold := io.Pipe()
+	defer hold.Close()
+	serves := func(p *program) {
+		t.Helper()
+		for began := time.Now(); !strings.Contains(p.log.String(), "is serving"); time.Sleep(10 * time.Millisecond) {
+			if time.Since(began) > 30*time.Second {
+				t.Fatalf("it doesn't serve:\n%s", p.log.String())
+			}
+		}
+	}
+	p := start(t, nil, func(e *cli.Env) {
+		e.Stdin, e.Terminal = in, true
+		e.View = func(context.Context, cli.View) error { return errors.New("a view, although nobody can type") }
+	}, "dev", "--stop-with-stdin", "--dir", filepath.Join(t.TempDir(), "dev"))
+	serves(p)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		_, _ = hold.Write([]byte("what is written there doesn't matter\n"))
+	}()
+	select {
+	case <-wrote:
+	case <-time.After(30 * time.Second):
+		t.Fatal("nobody reads its input")
+	}
+	select {
+	case exit := <-p.exit:
+		t.Fatalf("it stopped with %d before its input closed:\n%s", exit, p.log.String())
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = hold.Close()
+	if exit := p.wait(t); exit != 0 || !strings.Contains(p.log.String(), "botcore has stopped") {
+		t.Errorf("exit %d:\n%s", exit, p.log.String())
+	}
+
+	p = start(t, nil, func(e *cli.Env) { e.Stdin = strings.NewReader("") }, "dev", "--dir", filepath.Join(t.TempDir(), "dev"))
+	serves(p)
+	select {
+	case exit := <-p.exit:
+		t.Errorf("without the flag it stopped with %d", exit)
+	case <-time.After(300 * time.Millisecond):
+		p.end(t)
 	}
 }

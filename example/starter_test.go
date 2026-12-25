@@ -202,7 +202,10 @@ func TestStarter(t *testing.T) {
 // Killing both sides loses nothing: the turn goes on once the lease has run out.
 func TestDevRestarts(t *testing.T) {
 	project := t.TempDir()
-	d := startDev(t, project, "--no-tui")
+	// One that no other botcore dev looks for. While this one is down, another test
+	// could take it otherwise, and the runner and the client would go there.
+	_, port, _ := strings.Cut(freeAddr(t), ":")
+	d := startDev(t, project, "--no-tui", "--port", port)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
@@ -242,7 +245,7 @@ func TestDevRestarts(t *testing.T) {
 	}
 	_ = d.cmd.Wait()
 	stopFirst()
-	d = startDev(t, project, "--no-tui")
+	d = startDev(t, project, "--no-tui", "--port", port)
 	if d.URL != url {
 		t.Fatalf("it was at %s and is at %s", url, d.URL)
 	}

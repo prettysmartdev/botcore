@@ -32,17 +32,18 @@ Help:
 - They work directly on the database in `BOTCORE_DATABASE_URL`. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
 
 ### `botcore dev`
-`botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--listen HOST] [--unsafe-listen]`
+`botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`
 
 It is the same instance as that of `serve`, with a database, a port and a token that nobody has to choose.
 - `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.lock` and a `.gitignore` that keeps the directory out of git.
+- It takes a `DIR` that is not there yet, that is empty, or that it made itself, which it sees by its `dev.lock`. It refuses any other one and changes nothing there, so `--dir .` in a project is an error. If `DIR` is a symbolic link, it uses the directory behind it, by the same rule. It refuses links in the place of `dev.lock`, `dev.db` and `dev.env`.
 - Every start brings the database to this version. If the tables are newer, or from before the first release, it stops and names `--reset`, which deletes the SQLite file.
 - `--postgres URL` uses that database instead. The start migrates it like any other, so don't name one that an older botcore still uses: that one can't go back. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`.
-- It listens on `127.0.0.1`. The port is the one in `--port`, else the one that the project had last, else the first free one from 8080 on. Another host needs `--listen`, and one that other machines can reach also `--unsafe-listen`.
+- It listens on `127.0.0.1`. The port is the one in `--port`, else the one that the project had last, else the first free one from the project's usual one on. That is one of 8080 to 8179, and comes from the path of `DIR`, so two projects seldom share it. After 8179 the search goes on at 8080. Another host needs `--listen`, and one that other machines can reach also `--unsafe-listen`.
 - The token is `botcore-dev-token-not-a-secret`, an admin token. No other botcore takes it. [`security.md`](../architecture/security.md) has more.
 - It prints the URL, the token, where the data is, and the two lines `BOTCORE_URL=…` and `BOTCORE_TOKEN=…`, which are also in `DIR/dev.env`. With `--json`, stdout gets one line of JSON with `pid`, `url`, `token`, `database` and `env_file` once it serves, and the log is in JSON.
 - The log, on stderr, has one line for each turn that starts, waits or ends, with its runtime, its thread and how long it took.
-- One directory has one `botcore dev`. A second one says where the first one serves and its process id, and exits with 1. The system frees the lock when the process ends, however that happens.
+- One directory has one `botcore dev`. A second one says where the first one serves and its process id, and exits with 1. The system frees the lock when the process ends, however that happens. The lock is one of the operating system on `dev.lock`. A network file system may not pass it on, and neither may Docker on macOS between a container and its host. There, take care yourself that a directory has only one: SQLite's own locks have the same limits, so two could damage the database.
 - A lease lasts 30 seconds, as with `serve`, so that a runner which is paused in a debugger for a moment keeps its turn. How soon a turn goes on after something ends:
   - The runner stops, for example with Ctrl-C: at once at the next runner, because it gives its threads up. That needs code which ends when its context or signal does.
   - The runner is killed: once its lease has run out, 20 to 30 seconds later. The new runner must also have been connected for 15 seconds.
@@ -51,7 +52,8 @@ It is the same instance as that of `serve`, with a database, a port and a token 
   - `BOTCORE_LEASE_TTL` changes the lease, as a test that kills runners may want.
 - It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` and `BOTCORE_TOKEN` are not used, and a warning says so if one is set.
 - Ctrl-C stops it. Turns that weren't finished go on after the next start.
-- In a terminal it shows the view of `botcore tui`, with the log in it. With `--no-tui` or `--json`, in a pipe, and in a terminal with `TERM=dumb`, it prints the log. Closing the view stops botcore, as Ctrl-C does.
+- With `--stop-with-stdin`, it also stops in order, as on SIGTERM, when its standard input closes. That is for a program that starts it and may die without stopping it, such as a test runner that is killed: it holds the other end of a pipe, which the system closes with it. What comes through the input is thrown away, and there is no view. Without the flag, the input doesn't matter, so `</dev/null` is fine.
+- In a terminal it shows the view of `botcore tui`, with the log in it. With `--no-tui`, `--json` or `--stop-with-stdin`, in a pipe, and in a terminal with `TERM=dumb`, it prints the log. Closing the view stops botcore, as Ctrl-C does.
 
 ### `botcore tui`
 `botcore tui [--url URL] [--token TOKEN]` shows a running botcore in the terminal. The URL and the token are the flags, else `BOTCORE_URL` and `BOTCORE_TOKEN`. The variable is the safer way for a token, because other users of the machine can see a command line, and the shell keeps it.

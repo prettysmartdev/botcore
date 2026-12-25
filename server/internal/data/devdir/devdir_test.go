@@ -130,3 +130,85 @@ func TestFiles(t *testing.T) {
 	}
 	read("dev.lock")
 }
+
+// It never takes over a directory with files of somebody else.
+func TestTakeForeign(t *testing.T) {
+	put := func(dir string, files map[string]string) {
+		t.Helper()
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	same := func(what, dir string, files map[string]string) {
+		t.Helper()
+		found, err := os.ReadDir(dir)
+		if err != nil || len(found) != len(files) {
+			t.Errorf("%s: it now has %v, %v", what, found, err)
+		}
+		for name, text := range files {
+			if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != text {
+				t.Errorf("%s: %s is now %q, %v", what, name, b, err)
+			}
+		}
+	}
+	for what, files := range map[string]map[string]string{
+		"a project":        {"dev.env": "MINE=1\n", "main.go": "package main\n"},
+		"a lock of others": {"dev.lock": "locked by me\n"},
+	} {
+		dir := t.TempDir()
+		put(dir, files)
+		if _, err := Take(dir); !errors.Is(err, ErrForeign) {
+			t.Errorf("%s: %v", what, err)
+		}
+		same(what, dir, files)
+	}
+
+	// A link is the directory that it leads to, with the same rule and the same lock.
+	real, links := t.TempDir(), t.TempDir()
+	link := filepath.Join(links, ".botcore")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	d, err := Take(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running *RunningError
+	if _, err := Take(real); !errors.As(err, &running) {
+		t.Errorf("the directory behind the link, which is taken: %v", err)
+	}
+	if want, _ := filepath.EvalSymlinks(real); d.Real() != want {
+		t.Errorf("it is %s; want %s", d.Real(), want)
+	}
+	_ = d.Close()
+	project := map[string]string{"main.go": "package main\n"}
+	other := t.TempDir()
+	put(other, project)
+	link = filepath.Join(links, "other")
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Take(link); !errors.Is(err, ErrForeign) {
+		t.Errorf("a link to a project: %v", err)
+	}
+	same("behind a link", other, project)
+
+	// A link in the place of one of the files leads to a file of somebody else.
+	for _, name := range []string{"dev.lock", "dev.db", "dev.env"} {
+		dir, precious := t.TempDir(), map[string]string{"precious": `{"pid":1}`}
+		away := t.TempDir()
+		put(away, precious)
+		if name != "dev.lock" {
+			put(dir, map[string]string{"dev.lock": ""})
+		}
+		if err := os.Symlink(filepath.Join(away, "precious"), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Take(dir); !errors.Is(err, ErrNoFile) {
+			t.Errorf("%s is a link: %v", name, err)
+		}
+		same(name, away, precious)
+	}
+}

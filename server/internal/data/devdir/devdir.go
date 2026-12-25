@@ -4,12 +4,14 @@
 package devdir
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -24,9 +26,6 @@ const (
 
 // Database is where the SQLite file in the directory is.
 func Database(dir string) string { return filepath.Join(dir, databaseFile) }
-
-// EnvFile is where the variables are.
-func EnvFile(dir string) string { return filepath.Join(dir, envFile) }
 
 // State is what the last "botcore dev" in the directory said about itself. It
 // stays there when that one has ended.
@@ -45,6 +44,13 @@ func (e *RunningError) Error() string {
 	return fmt.Sprintf("another botcore dev has the directory (process %d)", e.State.PID)
 }
 
+// ErrForeign: the directory has files, and botcore dev didn't make it.
+var ErrForeign = errors.New("the directory has other files, and botcore dev didn't make it")
+
+// ErrNoFile: something that isn't a plain file has the name of one of botcore dev's
+// files. What it points to belongs to somebody else.
+var ErrNoFile = errors.New("it is no plain file")
+
 // errLocked is what lock returns if another process has the lock.
 var errLocked = errors.New("locked")
 
@@ -58,12 +64,19 @@ type Dir struct {
 // Take makes the directory if it isn't there and takes it for this process. If
 // another process has it, the error is a *RunningError. The system frees it when
 // the process ends, however that happens.
+//
+// It takes only a directory that is new, empty or its own, so that it never writes
+// over a file of somebody else. A path that is a symbolic link stands for the
+// directory that it leads to, for which the same holds.
 func Take(path string) (*Dir, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
+		return nil, err
+	}
+	if err := own(path); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(path, lockFile), os.O_RDWR|os.O_CREATE, 0o644)
@@ -93,11 +106,52 @@ func Take(path string) (*Dir, error) {
 	return d, nil
 }
 
+// own checks that the files in the directory are botcore dev's, if there are any.
+// The lock tells, because it is always the first one.
+func own(path string) error {
+	for _, name := range []string{lockFile, databaseFile, databaseFile + "-wal", databaseFile + "-shm", envFile} {
+		if i, err := os.Lstat(filepath.Join(path, name)); err == nil && !i.Mode().IsRegular() {
+			return fmt.Errorf("%s: %w", filepath.Join(path, name), ErrNoFile)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(path, lockFile))
+	if err == nil && (len(b) == 0 || bytes.HasPrefix(b, []byte(`{"pid":`))) {
+		return nil
+	}
+	if err == nil {
+		return ErrForeign
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	files, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	// Another start can have made the lock since then, and the others after it.
+	if len(files) > 0 && !slices.ContainsFunc(files, func(f os.DirEntry) bool { return f.Name() == lockFile }) {
+		return ErrForeign
+	}
+	return nil
+}
+
 // Close gives the directory back.
 func (d *Dir) Close() error { return d.lock.Close() }
 
 // Database is where the SQLite file is.
 func (d *Dir) Database() string { return Database(d.path) }
+
+// EnvFile is where the variables are.
+func (d *Dir) EnvFile() string { return filepath.Join(d.path, envFile) }
+
+// Real is the path of the directory without symbolic links, which is the same
+// however it was named.
+func (d *Dir) Real() string {
+	if real, err := filepath.EvalSymlinks(d.path); err == nil {
+		return real
+	}
+	return d.path
+}
 
 // PID is this process.
 func (d *Dir) PID() int { return d.state.PID }
@@ -124,7 +178,7 @@ func (d *Dir) Serving(url string, port int, lines []string) error {
 	for _, l := range lines {
 		text = append(append(text, l...), '\n')
 	}
-	if err := replace(EnvFile(d.path), text); err != nil {
+	if err := replace(d.EnvFile(), text); err != nil {
 		return err
 	}
 	return d.note()
@@ -181,11 +235,16 @@ func Last(path string) (State, error) {
 
 // replace writes a file so that nobody reads half of it.
 func replace(path string, data []byte) error {
-	next := path + ".new"
-	if err := os.WriteFile(next, data, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
 		return err
 	}
-	err := os.Rename(next, path)
+	next := f.Name()
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Chmod(0o644), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(next))
+	}
+	err = os.Rename(next, path)
 	for range 20 { // on Windows, not while somebody reads the old one
 		if err == nil {
 			return nil
@@ -193,5 +252,5 @@ func replace(path string, data []byte) error {
 		time.Sleep(10 * time.Millisecond)
 		err = os.Rename(next, path)
 	}
-	return err
+	return errors.Join(err, os.Remove(next))
 }

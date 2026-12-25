@@ -27,9 +27,9 @@ type View struct {
 // command.Dev.
 func dev(ctx context.Context, e Env, args []string) int {
 	var o command.DevOptions
-	asJSON, plain := false, false
+	asJSON, plain, tied := false, false, false
 	if err := parse("dev", args, map[string]any{"dir": &o.Dir, "port": &o.Port, "reset": &o.Reset, "postgres": &o.Postgres,
-		"json": &asJSON, "no-tui": &plain, "listen": &o.Listen, "unsafe-listen": &o.UnsafeListen}); err != nil {
+		"json": &asJSON, "no-tui": &plain, "stop-with-stdin": &tied, "listen": &o.Listen, "unsafe-listen": &o.UnsafeListen}); err != nil {
 		return misused(e, "dev", err)
 	}
 	out := &redirect{to: e.Stderr}
@@ -42,6 +42,16 @@ func dev(ctx context.Context, e Env, args []string) int {
 	d, err := command.NewDev(o, e.Getenv, log)
 	if err != nil {
 		return misused(e, "dev", err)
+	}
+	if tied {
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		go func() {
+			// Also an input that can't be read is nobody's who could still stop botcore.
+			_, _ = io.Copy(io.Discard, e.Stdin)
+			stop()
+		}()
 	}
 	if err := d.Prepare(ctx); err != nil {
 		return failed(e, "dev", err)
@@ -63,7 +73,7 @@ func dev(ctx context.Context, e Env, args []string) int {
 		end()
 		return failed(e, "dev", errors.Join(err, i.Run(over))) // which closes the database
 	}
-	if e.View == nil || !e.canView() || plain || asJSON {
+	if e.View == nil || !e.canView() || plain || asJSON || tied {
 		err = i.Run(ctx)
 	} else {
 		err = watch(ctx, i, func(ctx context.Context) error {

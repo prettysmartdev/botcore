@@ -22,8 +22,10 @@ type Env struct {
 	// Environ is the whole environment, in the form of os.Environ. A name that
 	// is spelt wrong is only found there.
 	Environ []string
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// Stdin is only read by "botcore dev --stop-with-stdin".
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
 	// Terminal says that a person sits at Stdout and at the input.
 	Terminal bool
 	// Build is what the binary is.

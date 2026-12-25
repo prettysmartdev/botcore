@@ -274,10 +274,11 @@ func Catalogue() []CLICommand {
 		{Name: "serve", Flags: true, Help: "run an instance"},
 		{Name: "dev", NoDatabase: true, Help: "run a botcore for the project in this directory, with everything it needs", Options: []CLIOption{
 			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + DevDir + " in this directory"},
-			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else the first free one from " + strconv.Itoa(firstPort) + " on"},
+			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else a free one from " + strconv.Itoa(firstPort) + " to " + strconv.Itoa(firstPort+portsOf-1)},
 			{"reset", "", "delete the project's SQLite file first, with all its threads"},
 			{"postgres", "URL", "use this Postgres database instead of the SQLite file, and bring its tables to this version"},
 			{"json", "", "print where botcore serves as one line of JSON, and log in JSON"},
+			{"stop-with-stdin", "", "stop when the standard input closes; for a program that starts botcore dev and may end without stopping it"},
 			{"no-tui", "", "print the log also in a terminal, instead of a view of the threads"},
 			{"listen", "HOST", "the address to listen on, without a port; by default 127.0.0.1"},
 			{"unsafe-listen", "", "allow an address that other machines can reach, although everybody knows the token; for a container"},

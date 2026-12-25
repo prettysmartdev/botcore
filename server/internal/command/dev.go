@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -32,8 +33,8 @@ const (
 	LogTurnEnded   = engine.LogTurnEnded
 )
 
-// firstPort is where "botcore dev" begins to look for a free port, and portsOf
-// how many it tries.
+// firstPort is the lowest port that "botcore dev" takes by itself, and portsOf how
+// many there are.
 const (
 	firstPort = 8080
 	portsOf   = 100
@@ -140,6 +141,10 @@ func (d *Dev) Prepare(ctx context.Context) error {
 		return &Error{Code: CodeBusy, Message: fmt.Sprintf("botcore dev is already running for %s, %s (process %d)", d.o.Dir, where, running.State.PID),
 			Fix: "use that one, or stop it first; with --dir, another one has a directory and a database of its own"}
 	}
+	if errors.Is(err, devdir.ErrForeign) || errors.Is(err, devdir.ErrNoFile) {
+		return &Error{Code: CodeInvalid, Message: fmt.Sprintf("botcore dev doesn't use the directory %s, and changed nothing in it: %v", d.o.Dir, err),
+			Fix: "leave --dir out, or name a directory that is empty or not there yet, such as " + filepath.Join(d.o.Dir, "dev")}
+	}
 	if err != nil {
 		return fmt.Errorf("can't use the directory %s: %w", d.o.Dir, err)
 	}
@@ -195,17 +200,11 @@ func (d *Dev) advise(err error) error {
 
 // Open calls open with the configuration of the instance until one gets its port:
 // the one that was asked for, else the one that this project had last, else the
-// first that is free. So each project on a machine keeps one of its own.
+// first that is free from its usual one on.
 func (d *Dev) Open(open func(Config) error) error {
 	ports := []int{d.o.Port}
 	if d.o.Port == 0 {
-		ports = nil
-		if last := d.dir.Port(); last > 0 && last <= 65535 {
-			ports = append(ports, last)
-		}
-		for p := firstPort; p < firstPort+portsOf; p++ {
-			ports = append(ports, p)
-		}
+		ports = portsFor(d.dir.Real(), d.dir.Port())
 	}
 	for _, port := range ports {
 		cfg := d.cfg
@@ -214,7 +213,7 @@ func (d *Dev) Open(open func(Config) error) error {
 			continue
 		}
 		if err := open(cfg); !errors.Is(err, ErrPortTaken) {
-			return d.adviseLocked(err)
+			return err
 		}
 	}
 	if d.o.Port != 0 {
@@ -225,11 +224,24 @@ func (d *Dev) Open(open func(Config) error) error {
 		Fix: "name a free one with --port"}
 }
 
-func (d *Dev) adviseLocked(err error) error {
-	if errors.Is(err, database.ErrLocked) {
-		return withFix(err)
+// portsFor are the ports to try for a directory. Each directory begins at one of its
+// own. A runner that is left over from another project goes on calling the port that
+// it knows, with the token that is the same everywhere, and would get the turns of
+// whoever came there next.
+func portsFor(dir string, last int) []int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(dir))
+	usual := int(h.Sum32() % portsOf)
+	var ports []int
+	if last > 0 && last <= 65535 {
+		ports = append(ports, last)
 	}
-	return err
+	for i := range portsOf {
+		if p := firstPort + (usual+i)%portsOf; p != last {
+			ports = append(ports, p)
+		}
+	}
+	return ports
 }
 
 // answers reports whether somebody listens on the port already. On some systems a
@@ -267,13 +279,10 @@ func (d *Dev) Serving(addr string) (DevInfo, error) {
 		return DevInfo{}, err
 	}
 	url := "http://" + net.JoinHostPort(reachable(d.o.Listen), p)
-	info := DevInfo{PID: d.dir.PID(), URL: url, Token: DevToken, Database: devdir.Database(d.o.Dir), EnvFile: devdir.EnvFile(d.o.Dir),
+	info := DevInfo{PID: d.dir.PID(), URL: url, Token: DevToken, Database: d.dir.Database(), EnvFile: d.dir.EnvFile(),
 		Env: []string{"BOTCORE_URL=" + url, "BOTCORE_TOKEN=" + DevToken}}
 	if d.o.Postgres != "" {
 		info.Database = "the Postgres database that --postgres names"
-	}
-	if info.EnvFile, err = filepath.Abs(info.EnvFile); err != nil {
-		return DevInfo{}, err
 	}
 	if err := d.dir.Serving(url, port, info.Env); err != nil {
 		return DevInfo{}, fmt.Errorf("can't write to %s: %w", d.o.Dir, err)

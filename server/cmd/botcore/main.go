@@ -28,6 +28,7 @@ func main() {
 		Args:     os.Args[1:],
 		Getenv:   os.Getenv,
 		Environ:  os.Environ(),
+		Stdin:    os.Stdin,
 		Stdout:   os.Stdout,
 		Stderr:   os.Stderr,
 		Terminal: isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stdin.Fd()),
