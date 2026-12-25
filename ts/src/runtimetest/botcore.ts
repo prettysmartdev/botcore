@@ -55,6 +55,7 @@ export interface Settings {
   scope: string[];
   refs: Record<string, string>;
   askLimit: number;
+  spawns?: string[];
 }
 
 interface Runner {
@@ -464,6 +465,11 @@ export class Botcore implements Backend {
         const { runtime, bot, input, refs } = spec;
         if (!runtime === !bot) throw invalid(`spawn "${key}" needs a runtime or a bot, and not both`);
         checkRefs(refs);
+        const { spawns } = this.#settings;
+        if (spawns && runtime !== this.#runtime && !spawns.includes(bot || runtime)) {
+          const what = bot ? `the runtime of the bot "${bot}"` : `the runtime "${runtime}"`;
+          throw fail("denied", `denied: spawn "${key}": ${what} may not be spawned by this runner`);
+        }
         const id = `child-${this.children.length + 1}`;
         const agent = bot ? { bot } : { runtime };
         this.children.push({ id, turn: turn.id, key, ...agent, input: input.map((m) => m.text).join(""), refs });

@@ -301,6 +301,44 @@ test("children", async (t) => {
   }
 });
 
+// As botcore does for a runner whose token doesn't allow the child's runtime. The runtime can go
+// on, or fail with the error.
+test("spawns are refused", async (t) => {
+  for (const [name, spawns, child, denied] of [
+    ["all by default", undefined, { runtime: "helper" }, ""],
+    ["a bot by default", undefined, { bot: "helper" }, ""],
+    ["listed", ["helper"], { runtime: "helper" }, ""],
+    ["a listed bot", ["helper"], { bot: "helper" }, ""],
+    ["its own", [], { runtime: "agent" }, ""],
+    ["another", ["helper"], { runtime: "other" }, 'the runtime "other"'],
+    ["another bot", ["helper"], { bot: "other" }, 'the runtime of the bot "other"'],
+    ["none", [], { runtime: "helper" }, 'the runtime "helper"'],
+    ["a bot named like it is", [], { bot: "agent" }, 'the runtime of the bot "agent"'],
+  ] as [string, string[] | undefined, { runtime: string } | { bot: string }, string][]) {
+    await t.test(name, async () => {
+      const rt = custom("agent", all, async (turn) => {
+        try {
+          await turn.spawn("c", { ...child, input: "work" });
+        } catch (err) {
+          if (turn.input[0]!.text !== "go on" || !hasCode(err, "denied")) throw err;
+          turn.setResult("did it alone");
+        }
+      });
+      const th = await start(rt, spawns && { spawns });
+      const turn = th.submit("go");
+      const end = await th.wait(turn);
+      if (!denied) {
+        wantDone(end);
+        assert.equal(th.children().length, 1);
+        return;
+      }
+      assert.deepEqual(end, { status: "failed", error: `denied: spawn "c": ${denied} may not be spawned by this runner` });
+      assert.deepEqual([th.children(), th.steps(turn)], [[], []]);
+      wantDone(await th.wait(th.submit("go on")));
+    });
+  }
+});
+
 test("history and refusals", async () => {
   const rt = custom("agent", all, async (turn) => {
     await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake", "")), (err) => hasCode(err, "invalid"));

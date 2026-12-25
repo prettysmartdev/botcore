@@ -59,6 +59,11 @@ type Config struct {
 	// AskLimit is how long a question may wait for its answer if the runtime
 	// can't park. The default is 15 minutes.
 	AskLimit time.Duration
+	// Spawns are the runtimes that a turn may start children on besides its own,
+	// as "botcore token create runner --spawn" lists them. Any other spawn is
+	// refused with core.ErrDenied. Nil allows all, and an empty list only the
+	// runtime itself. There are no bots here, so to allow a bot, list its name.
+	Spawns []string
 	// Logger is the runner's. By default it writes to the test's log.
 	Logger *slog.Logger
 }

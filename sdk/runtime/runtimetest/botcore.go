@@ -666,6 +666,13 @@ func (b *botcore) spawn(t *turn, s *step, sp *wire.Spawn) (wire.Outcome, error) 
 	if (sp.Runtime == "") == (sp.Bot == "") {
 		return wire.Outcome{}, invalid("spawn %q needs a runtime or a bot, and not both", s.Key)
 	}
+	if name := sp.Runtime + sp.Bot; b.cfg.Spawns != nil && sp.Runtime != b.runtime && !slices.Contains(b.cfg.Spawns, name) {
+		what := fmt.Sprintf("the runtime %q", sp.Runtime)
+		if sp.Bot != "" {
+			what = fmt.Sprintf("the runtime of the bot %q", sp.Bot)
+		}
+		return wire.Outcome{}, &core.Error{Code: core.CodeDenied, Message: fmt.Sprintf("denied: spawn %q: %s may not be spawned by this runner", s.Key, what)}
+	}
 	c := &child{Child: Child{
 		ID: core.ThreadID("child-" + strconv.Itoa(len(b.children)+1)), Turn: t.id, Key: s.Key,
 		Child: runtime.Child{Runtime: sp.Runtime, Bot: sp.Bot, Refs: sp.Refs},

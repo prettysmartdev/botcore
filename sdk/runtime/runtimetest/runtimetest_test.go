@@ -421,3 +421,54 @@ func TestHistoryAndRefusals(t *testing.T) {
 		t.Errorf("got %+v, result %s", end, end.Result)
 	}
 }
+
+// A test can refuse spawns as botcore does for a runner whose token doesn't
+// allow the child's runtime. The runtime can go on, or fail with the error.
+func TestSpawnsAreRefused(t *testing.T) {
+	const no = " may not be spawned by this runner"
+	for name, tt := range map[string]struct {
+		spawns []string
+		child  runtime.Child
+		denied string // what the error names; empty if the spawn works
+	}{
+		"all by default":         {nil, runtime.Child{Runtime: "helper"}, ""},
+		"a bot by default":       {nil, runtime.Child{Bot: "helper"}, ""},
+		"listed":                 {[]string{"helper"}, runtime.Child{Runtime: "helper"}, ""},
+		"a listed bot":           {[]string{"helper"}, runtime.Child{Bot: "helper"}, ""},
+		"its own":                {[]string{}, runtime.Child{Runtime: "agent"}, ""},
+		"another":                {[]string{"helper"}, runtime.Child{Runtime: "other"}, `the runtime "other"`},
+		"another bot":            {[]string{"helper"}, runtime.Child{Bot: "other"}, `the runtime of the bot "other"`},
+		"none":                   {[]string{}, runtime.Child{Runtime: "helper"}, `the runtime "helper"`},
+		"a bot named like it is": {[]string{}, runtime.Child{Bot: "agent"}, `the runtime of the bot "agent"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := runtime.Custom("agent", all, func(ctx context.Context, tn runtime.Turn) error {
+				child := tt.child
+				child.Input = "work"
+				_, err := tn.Spawn(ctx, "c", child)
+				if tn.Input()[0].Text == "go on" && errors.Is(err, core.ErrDenied) {
+					tn.SetResult("did it alone")
+					return nil
+				}
+				return err
+			})
+			th := runtimetest.Start(t, rt, runtimetest.Config{Spawns: tt.spawns})
+			turn := th.Submit("go")
+			end := th.Wait(turn)
+			if tt.denied == "" {
+				wantDone(t, end)
+				if n := len(th.Children()); n != 1 {
+					t.Errorf("%d children", n)
+				}
+				return
+			}
+			if want := `denied: spawn "c": ` + tt.denied + no; end.Status != runtimetest.Failed || end.Error != want {
+				t.Errorf("the turn %s: %q; want failed: %q", end.Status, end.Error, want)
+			}
+			if len(th.Children()) != 0 || len(th.Steps(turn)) != 0 {
+				t.Errorf("the refusal left children %+v and steps %+v", th.Children(), th.Steps(turn))
+			}
+			wantDone(t, th.Wait(th.Submit("go on")))
+		})
+	}
+}
