@@ -36,8 +36,8 @@ func TestConformanceCancelLocked(t *testing.T) {
 	})
 }
 
-// A runner whose thread is locked while a step commits, and again while the turn
-// ends, stores both once the thread is free. The work of the step runs once.
+// A runner whose thread is locked while a step commits, or while the turn ends,
+// stores it once the thread is free. The work of the step runs once.
 func TestConformanceRunnerLocked(t *testing.T) {
 	t.Parallel()
 	needsRowLocks(t)
@@ -46,40 +46,39 @@ func TestConformanceRunnerLocked(t *testing.T) {
 	d := deploy(t, settings{lease: 15 * time.Second})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		th := w.thread("root", "script")
-		held := make(chan struct{}, 2)
-		var a *runner
-		started := make(chan struct{})
-		a = w.start(s, "a", options{net: network{lose: func(point string) bool {
-			switch point {
-			case "before CommitStep root one (turn 1, #1)":
-			case "before EndTurn root (turn 1, #1)":
-				// The lease was not renewed while the thread was locked. Once it is,
-				// the runner has the time again that the scenario needs.
-				<-started
-				before := a.answeredBeats()
-				w.until("a heartbeat", func() bool { return a.answeredBeats() > before+1 })
-			default:
-				return false
+		// Two threads at once, each with a lease that is new when it is locked. None
+		// is renewed while its thread is locked, so with one thread the second lock
+		// would depend on when the heartbeats come.
+		threads := map[string]*thread{
+			"before CommitStep first one (turn 1, #1)": w.thread("first", "script"),
+			"before EndTurn second (turn 1, #1)":       w.thread("second", "script"),
+		}
+		held := make(chan string, 2)
+		w.start(s, "a", options{net: network{lose: func(point string) bool {
+			if th := threads[point]; th != nil {
+				time.AfterFunc(6500*time.Millisecond, d.lock(t, th))
+				held <- point
 			}
-			unlock := d.lock(t, th)
-			time.AfterFunc(6500*time.Millisecond, unlock)
-			held <- struct{}{}
 			return false
 		}}})
-		close(started)
-		turn := th.run(work("one"))
-		same(t, "the result", th.end(turn, "done").Result, op{"one": "one"})
-		if n := len(held); n != 2 {
-			t.Errorf("the thread was locked %d times, want twice", n)
+		turns := map[string]string{}
+		for point, th := range threads {
+			turns[point] = th.run(work("one"))
 		}
-		if runs := w.runs(turn, "one"); len(runs) != 1 {
-			t.Errorf("the work ran %d times, want once", len(runs))
-		}
-		for _, typ := range []string{"turn.started", "worked", "turn.ended"} {
-			if n := len(find(th.events(), turn, typ)); n != 1 {
-				t.Errorf("the log has %d events %s, want one", n, typ)
+		for point, th := range threads {
+			turn := turns[point]
+			same(t, "the result", th.end(turn, "done").Result, op{"one": "one"})
+			if runs := w.runs(turn, "one"); len(runs) != 1 {
+				t.Errorf("locked %s: the work ran %d times, want once", point, len(runs))
 			}
+			for _, typ := range []string{"turn.started", "worked", "turn.ended"} {
+				if n := len(find(th.events(), turn, typ)); n != 1 {
+					t.Errorf("locked %s: the log has %d events %s, want one", point, n, typ)
+				}
+			}
+		}
+		if n := len(held); n != 2 {
+			t.Errorf("%d threads were locked, want both", n)
 		}
 	})
 }
@@ -143,13 +142,6 @@ func TestConformanceRefusedSpawnReplay(t *testing.T) {
 			t.Errorf("there are %d children, want those of the two spawns that were let in", n)
 		}
 	})
-}
-
-// answeredBeats is how many heartbeats of the runner botcore has answered.
-func (r *runner) answeredBeats() int {
-	r.wiring.mu.Lock()
-	defer r.wiring.mu.Unlock()
-	return r.beats
 }
 
 // children are the threads that the thread has spawned.
