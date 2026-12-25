@@ -244,9 +244,9 @@ func TestConformanceOfferBeforeTheSlotIsFree(t *testing.T) {
 }
 
 // The end of a turn can't be stored for longer than a lease lasts, while the
-// runner's other calls work, heartbeats too: without them, botcore would take the
-// thread back after a lease. The runner keeps the thread and the result, and
-// stores it when it can.
+// runner's other calls work, heartbeats too: without them, botcore would give the
+// thread to the other runner that waits here after a lease. The runner keeps the
+// thread and the result, and stores it when it can.
 func TestConformanceEndTurnLate(t *testing.T) {
 	t.Parallel()
 	d := deploy(t, settings{lease: shortLease})
@@ -363,4 +363,44 @@ func TestConformanceCutOffAfterATurn(t *testing.T) {
 			t.Errorf("the calls were %q; want the first instance closed without a pause, and then the second opened", got)
 		}
 	})
+}
+
+// A runner that is alone can't end its turn and can't renew its lease for two
+// leases, or can't reach botcore at all. Nobody else could run the turn, so
+// botcore leaves the thread with it, and the result is stored when the runner is
+// back.
+func TestConformanceCutOffAlone(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	for name, all := range map[string]bool{"stream open": false, "nothing gets through": true} {
+		t.Run(name, func(t *testing.T) {
+			eachSDK(t, func(t *testing.T, s sdk) {
+				w := d.world(t)
+				var tries atomic.Int32
+				var away atomic.Bool
+				away.Store(true)
+				w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{fail: func(method string) error {
+					if method == "EndTurn" {
+						tries.Add(1)
+					}
+					if !away.Load() || tries.Load() == 0 {
+						return nil
+					}
+					if all || method == "EndTurn" || method == "Heartbeat" {
+						return errAway
+					}
+					return nil
+				}}})
+				th := w.thread("root", "script")
+				turn := th.run(work("one"))
+				w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
+				time.Sleep(2 * shortLease)
+				if owner, idle := th.holder(); owner != "a" || idle {
+					t.Errorf("%q holds the thread, idle: %v; want a, at work", owner, idle)
+				}
+				away.Store(false)
+				th.wantOnce(turn, "one")
+			})
+		})
+	}
 }

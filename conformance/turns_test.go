@@ -296,7 +296,12 @@ func TestConformanceVersions(t *testing.T) {
 
 		w.start(s, "b", on("v2"))
 		parked.answer(p, "q", "1")
-		crashed.released()
+		// No runner here can take the crashed turn, so it stays with the one that
+		// had it, past the end of its lease.
+		time.Sleep(2 * shortLease)
+		if owner, _ := crashed.holder(); owner == "" {
+			t.Error("the crashed thread was taken from its runner, and nobody here can run it")
+		}
 		other := w.thread("other", "script")
 		for range 3 {
 			other.end(other.run(work("on v2")), "done")
