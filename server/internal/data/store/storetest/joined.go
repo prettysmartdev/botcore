@@ -191,7 +191,7 @@ func testInboxComesFirst(t *suite) {
 	}
 
 	// A cancel of a pending turn, of a thread and of a tree gets what is there.
-	cancelled := func(target store.CancelTarget, id string) {
+	cancelled := func(target model.CancelTarget, id string) {
 		t.Helper()
 		_, err := t.s.Cancel(t.ctx, target)
 		t.ok(err)
@@ -199,11 +199,11 @@ func testInboxComesFirst(t *suite) {
 		t.equal(t.find(id).Turn.CancelRequested, true)
 	}
 	id := t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Turn: id}, id)
+	cancelled(model.CancelTarget{Turn: id}, id)
 	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Thread: thread}, id)
+	cancelled(model.CancelTarget{Thread: thread}, id)
 	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Tree: thread}, id)
+	cancelled(model.CancelTarget{Tree: thread}, id)
 }
 
 // A submit decides only so many rows before its own, because the thread is locked
@@ -296,7 +296,7 @@ func testSubmitInHoldsNothing(t *suite) {
 			return err
 		}))
 		t.equal(len(t.move(thread)), 1)
-		_, err = t.s.Cancel(ctx, store.CancelTarget{Thread: l.Thread})
+		_, err = t.s.Cancel(ctx, model.CancelTarget{Thread: l.Thread})
 		t.ok(err)
 		t.ok(t.s.Delete(ctx, thread, false))
 		return nil
@@ -559,7 +559,7 @@ func testRepeatInInbox(t *suite) {
 	t.move(thread)
 	t.equal([]any{t.turns(thread), t.find(two.Turn.ID).Turn.ID}, []any{2, one.Turn.ID})
 	t.equal([]bool{t.find(one.Turn.ID).Created, t.find(two.Turn.ID).Created}, []bool{true, false})
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: sent.Turn.ID})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: sent.Turn.ID})
 	t.ok(err)
 	var asked bool
 	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, first)
@@ -595,7 +595,7 @@ func testRepeatedSteer(t *suite) {
 	})
 	leads(a, a, true, false)
 	leads(b, a, false, false)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: b})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: b})
 	t.ok(err)
 	var asked bool
 	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, a)

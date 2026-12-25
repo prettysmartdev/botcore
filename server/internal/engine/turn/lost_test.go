@@ -18,7 +18,7 @@ func TestLostRunnersAreLogged(t *testing.T) {
 	turns, err := turn.New(r.st, testOptions(turn.Options{MaxAttempts: 2, Logger: slog.New(slog.NewTextHandler(&out, nil))}))
 	r.ok(err)
 	// advance is one runner that takes the thread and is lost at once.
-	advance := func(thread, owner string, rt *turn.Runtime) *turn.Assignment {
+	advance := func(thread, owner string, rt *model.RuntimeInfo) *model.Assignment {
 		t.Helper()
 		var l *model.Lease
 		for began := time.Now(); l == nil; time.Sleep(5 * time.Millisecond) {

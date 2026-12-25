@@ -15,6 +15,7 @@ import (
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
@@ -32,15 +33,15 @@ type server struct {
 	client  botcorev1connect.ClientServiceClient
 }
 
-func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
+func newServer(t *testing.T, cfg config.Config, o command.AppOptions) *server {
 	t.Helper()
 	return newServerOn(t, dbtest.Open(t), cfg, o)
 }
 
 // newServerOn is another instance on a database.
-func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppOptions) *server {
+func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOptions) *server {
 	t.Helper()
-	usual, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	usual, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +243,7 @@ func ended(evs []*botcorev1.Event) int {
 // With every wake deleted, the sweep over ready threads still finishes
 // every turn, in order.
 func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{
+	s := newServer(t, config.Config{}, command.AppOptions{
 		Queue: queuetest.NewThrowaway(t, queuetest.Mode{Copies: 0})})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -293,7 +294,7 @@ func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 
 // Every failure a caller can see carries a code.
 func TestErrorsCarryCodes(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	ctx := context.Background()
 	code := func(err error) botcorev1.ErrorCode {
 		var ce *connect.Error

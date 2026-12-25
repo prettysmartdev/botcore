@@ -381,7 +381,7 @@ func testTenantLimit(t *suite) {
 	busy(b, in)
 
 	// Room comes from a cancel and from a deletion.
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: child.ID})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: child.ID})
 	t.ok(err)
 	t.ok(t.s.Delete(t.ctx, b, false))
 	t.send(a, in)

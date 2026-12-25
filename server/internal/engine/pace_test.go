@@ -13,7 +13,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // timed is a store that notes when the loops of the engine ask it.
@@ -67,7 +66,7 @@ func loops(t *testing.T) (*timed, *Engine) {
 		t.Fatal(err)
 	}
 	e.Runners.Add(&dispatch.Runner{ID: "r", MaxTurns: 1, Conn: deaf{}, Drop: func() {},
-		Runtimes: map[string]turn.Runtime{"agent": {Version: "1"}}})
+		Runtimes: map[string]model.RuntimeInfo{"agent": {Version: "1"}}})
 	return s, e
 }
 

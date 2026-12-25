@@ -21,6 +21,7 @@ import (
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
@@ -118,7 +119,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	t.Helper()
 	r := &rig{T: t, db: dbtest.Open(t), out: &output{}, ended: make(chan error, 1), closed: make(chan struct{}),
 		bridge: &bridge{started: make(chan struct{}), told: make(chan struct{}), release: make(chan struct{}), last: func() {}}}
-	cfg, _, err := command.ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+	cfg, _, err := config.Resolve([]string{"--listen=127.0.0.1:0"}, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_DATABASE_URL": r.db.URL}[k]
 	})
 	if err != nil {
@@ -545,9 +546,7 @@ func TestOpenFails(t *testing.T) {
 	}
 	defer ln.Close()
 	db := dbtest.Open(t)
-	cfg, _, err := command.ResolveConfig([]string{"--listen=" + ln.Addr().String()}, func(k string) string {
-		return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k]
-	})
+	cfg, _, err := config.Resolve([]string{"--listen=" + ln.Addr().String()}, func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}

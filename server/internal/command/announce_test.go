@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // telling is a store that keeps what its instance would tell the others.
@@ -48,7 +48,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := ResolveConfig(nil, func(k string) string {
+	cfg, _, err := config.Resolve(nil, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_LEASE_TTL": "10m"}[k]
 	})
 	if err != nil {
@@ -87,7 +87,7 @@ func TestOperationsAnnounce(t *testing.T) {
 		}
 	}
 	input := []model.Message{{Role: "user", Text: "hi"}}
-	rt := RuntimeInfo{Version: "1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+	rt := model.RuntimeInfo{Version: "1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
 	var thread, head string
 	var l model.Lease
 	create := func() (e *Error) {
@@ -109,10 +109,10 @@ func TestOperationsAnnounce(t *testing.T) {
 		l, head = o.Lease, o.Turn
 	}
 	accept := func() *Error { _, _, e := c.AcceptTurn(ctx, id, l, head, rt); return e }
-	begin := func(key string, spec turn.Spec) func() *Error {
+	begin := func(key string, spec model.StepSpec) func() *Error {
 		return func() *Error { _, e := c.BeginStep(ctx, id, l, head, key, spec); return e }
 	}
-	pure := turn.Spec{Effect: model.EffectPure}
+	pure := model.StepSpec{Effect: model.EffectPure}
 	jobs := []model.OutboxJob{{Queue: "mail"}}
 
 	does("PutBot", "", func() *Error { _, _, e := c.PutBot(ctx, id, "b", "agent", nil); return e })
@@ -136,7 +136,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	does("ListEvents", "", func() *Error { _, _, e := c.ListEvents(ctx, id, thread, 0, 0, nil); return e })
 	does("Heartbeat", "", func() *Error { _, e := c.Heartbeat(ctx, id, "r", []model.Lease{l}); return e })
 	does("SaveRefs", "", func() *Error { _, e := c.SaveRefs(ctx, id, l, map[string]string{"dir": "x"}, false, ""); return e })
-	does("BeginStep of a spawn", "stored work", begin("c", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent"}}))
+	does("BeginStep of a spawn", "stored work", begin("c", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent"}}))
 	does("EndTurn", "stored work", func() *Error {
 		_, e := c.EndTurn(ctx, id, l, head, TurnEnd{Status: model.TurnDone, Outbox: jobs})
 		return e
@@ -152,7 +152,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	does("WithdrawOffer", "", func() *Error { return c.WithdrawOffer(ctx, id, l) })
 	does("AcceptTurn", "stored", accept)
 	// The turn gives its runner's slot back while it waits.
-	does("BeginStep that parks", "stored freed", begin("q", turn.Spec{Ask: &turn.Ask{Question: json.RawMessage(`"?"`)}}))
+	does("BeginStep that parks", "stored freed", begin("q", model.StepSpec{Ask: &model.Ask{Question: json.RawMessage(`"?"`)}}))
 	answer := func() *Error {
 		refused, e := c.Answer(ctx, id, thread, head, "q", json.RawMessage(`1`))
 		if e == nil && refused != "" {
@@ -163,7 +163,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	does("Answer", "work", answer)
 	offer()
 	does("AcceptTurn", "stored", accept)
-	does("Cancel of a running turn", "work cancelled", func() *Error { return c.Cancel(ctx, id, store.CancelTarget{Thread: thread}) })
+	does("Cancel of a running turn", "work cancelled", func() *Error { return c.Cancel(ctx, id, model.CancelTarget{Thread: thread}) })
 
 	// An app that submits with its own transaction commits after the call, so all
 	// that others can hear of is the move from the inbox.

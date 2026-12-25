@@ -310,7 +310,7 @@ func (p *cluster) url() string {
 func (p *cluster) refused() {
 	p.Helper()
 	ctx := p.Context()
-	if db, err := database.Open(ctx, p.url(), database.Options{}); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, database.ErrUnreachable) {
+	if db, err := database.Open(ctx, p.url(), database.Options{}); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, model.ErrUnreachable) {
 		p.Errorf("opening a standby: %v; want ErrStandby and ErrUnreachable", err)
 		if err == nil {
 			db.Close()

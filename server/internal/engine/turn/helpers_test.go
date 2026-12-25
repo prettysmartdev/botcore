@@ -25,10 +25,10 @@ const (
 )
 
 // full is a runtime with every capability the engine asks about.
-var full = &turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+var full = &model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
 
 // bare is one with none.
-var bare = &turn.Runtime{Version: "v1"}
+var bare = &model.RuntimeInfo{Version: "v1"}
 
 // rig is a turn engine on a database of its own.
 type rig struct {
@@ -113,7 +113,7 @@ func (r *rig) submit(thread string) string {
 
 func (r *rig) cancel(turnID string) {
 	r.Helper()
-	_, err := r.st.Cancel(r.ctx, store.CancelTarget{Turn: turnID})
+	_, err := r.st.Cancel(r.ctx, model.CancelTarget{Turn: turnID})
 	r.ok(err)
 }
 
@@ -144,7 +144,7 @@ func (r *rig) lose(thread, next string) model.Lease {
 
 // offer is what a runner that has just claimed the thread is offered. Nil means
 // that the thread was released.
-func (r *rig) offer(l model.Lease, rt *turn.Runtime) *turn.Offer {
+func (r *rig) offer(l model.Lease, rt *model.RuntimeInfo) *model.Offer {
 	r.Helper()
 	o, err := r.turns.Offer(r.ctx, l, rt)
 	r.ok(err)
@@ -152,7 +152,7 @@ func (r *rig) offer(l model.Lease, rt *turn.Runtime) *turn.Offer {
 }
 
 // accept accepts a turn, which must start or have started under this lease.
-func (r *rig) accept(l model.Lease, rt *turn.Runtime, turnID string) *turn.Assignment {
+func (r *rig) accept(l model.Lease, rt *model.RuntimeInfo, turnID string) *model.Assignment {
 	r.Helper()
 	a, next, err := r.turns.Accept(r.ctx, l, turnID, *rt)
 	r.ok(err)
@@ -163,7 +163,7 @@ func (r *rig) accept(l model.Lease, rt *turn.Runtime, turnID string) *turn.Assig
 }
 
 // taken accepts what was offered, if anything was.
-func (r *rig) taken(o *turn.Offer, rt *turn.Runtime) *turn.Assignment {
+func (r *rig) taken(o *model.Offer, rt *model.RuntimeInfo) *model.Assignment {
 	r.Helper()
 	if o == nil {
 		return nil
@@ -173,13 +173,13 @@ func (r *rig) taken(o *turn.Offer, rt *turn.Runtime) *turn.Assignment {
 
 // advance is a runner that has just claimed the thread and accepts what it is
 // offered. Nil means that the thread was released.
-func (r *rig) advance(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+func (r *rig) advance(l model.Lease, rt *model.RuntimeInfo) *model.Assignment {
 	r.Helper()
 	return r.taken(r.offer(l, rt), rt)
 }
 
 // settle fails if a claimed thread has a turn to offer.
-func (r *rig) settle(l model.Lease, rt *turn.Runtime) {
+func (r *rig) settle(l model.Lease, rt *model.RuntimeInfo) {
 	r.Helper()
 	if o := r.offer(l, rt); o != nil {
 		r.Fatalf("got the offer %+v; want none", o)
@@ -187,7 +187,7 @@ func (r *rig) settle(l model.Lease, rt *turn.Runtime) {
 }
 
 // run starts the thread's next turn, which must be the one given.
-func (r *rig) run(l model.Lease, rt *turn.Runtime, turnID string) *turn.Assignment {
+func (r *rig) run(l model.Lease, rt *model.RuntimeInfo, turnID string) *model.Assignment {
 	r.Helper()
 	a := r.advance(l, rt)
 	if a == nil {
@@ -209,7 +209,7 @@ func (r *rig) start(thread, owner string) (l model.Lease, turnID string) {
 }
 
 // running is a new thread with one turn that runs under the lease.
-func (r *rig) running(rt *turn.Runtime) (l model.Lease, turnID string) {
+func (r *rig) running(rt *model.RuntimeInfo) (l model.Lease, turnID string) {
 	r.Helper()
 	th := r.thread()
 	turnID = r.submit(th)
@@ -218,9 +218,9 @@ func (r *rig) running(rt *turn.Runtime) (l model.Lease, turnID string) {
 	return l, turnID
 }
 
-func (r *rig) begin(l model.Lease, turnID, key string, spec turn.Spec) turn.Outcome {
+func (r *rig) begin(l model.Lease, turnID, key string, spec model.StepSpec) model.Outcome {
 	r.Helper()
-	out, err := r.turns.Begin(r.ctx, l, turnID, key, spec)
+	out, err := r.turns.Begin(r.ctx, l, turnID, key, spec, nil)
 	r.ok(err)
 	return out
 }
@@ -233,11 +233,11 @@ func (r *rig) commit(l model.Lease, turnID, key, value string) {
 
 func (r *rig) spawn(l model.Lease, turnID, key string) string {
 	r.Helper()
-	return r.spawned(r.begin(l, turnID, key, turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}}))
+	return r.spawned(r.begin(l, turnID, key, model.StepSpec{Spawn: &model.Spawn{Runtime: runtimeName}}))
 }
 
 // spawned is the thread id in a spawn's outcome.
-func (r *rig) spawned(out turn.Outcome) string {
+func (r *rig) spawned(out model.Outcome) string {
 	r.Helper()
 	if out.Done == nil {
 		r.Fatalf("a spawn gave %+v; want its thread", out)
@@ -308,7 +308,7 @@ func (r *rig) held(l model.Lease) {
 	r.Helper()
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: l.Thread}})
+	r.equal(states, []model.LeaseState{{Thread: l.Thread}})
 	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true})
 }
 
@@ -323,7 +323,7 @@ func (r *rig) end(l model.Lease, turnID string, status model.TurnStatus) {
 }
 
 // idle is a new thread that r1 holds with nothing to run, and its last turn.
-func (r *rig) idle(rt *turn.Runtime) (l model.Lease, last string) {
+func (r *rig) idle(rt *model.RuntimeInfo) (l model.Lease, last string) {
 	r.Helper()
 	l, last = r.running(rt)
 	r.end(l, last, model.TurnDone)
@@ -338,7 +338,7 @@ func (r *rig) expire(thread string) {
 }
 
 // next asks for the next turn of a thread that is held idle, and accepts it.
-func (r *rig) next(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+func (r *rig) next(l model.Lease, rt *model.RuntimeInfo) *model.Assignment {
 	r.Helper()
 	o, err := r.turns.Next(r.ctx, l, *rt)
 	r.ok(err)

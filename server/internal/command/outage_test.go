@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -55,7 +56,7 @@ func (s *unplugged) CreateThread(ctx context.Context, n store.NewThread) (model.
 
 func TestOneLineForALostDatabase(t *testing.T) {
 	st, out := &unplugged{Store: dbtest.Open(t).Store}, &output{}
-	cfg, _, err := ResolveConfig(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "10ms"}[k] })
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "10ms"}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}

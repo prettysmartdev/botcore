@@ -149,7 +149,7 @@ func TestEmptyFlag(t *testing.T) {
 func TestShortToken(t *testing.T) {
 	const short = "fifteen bytes.."
 	_, _, err := config.Resolve(nil, env("BOTCORE_TOKEN", short))
-	if !errors.Is(err, config.ErrInvalid) || !strings.Contains(err.Error(), "BOTCORE_TOKEN") || !strings.Contains(err.Error(), "16 bytes") || strings.Contains(err.Error(), short) {
+	if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), "BOTCORE_TOKEN") || !strings.Contains(err.Error(), "16 bytes") || strings.Contains(err.Error(), short) {
 		t.Errorf("a token of %d bytes: %v; want an error that names the variable and the limit, and not the token", len(short), err)
 	}
 	if got, _, err := config.Resolve(nil, env("BOTCORE_TOKEN", short+".")); err != nil || got.Token != short+"." {

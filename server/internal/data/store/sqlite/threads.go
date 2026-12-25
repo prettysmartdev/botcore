@@ -95,7 +95,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 }
 
 // Cancel implements store.Store.
-func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.RunningTurn, error) {
+func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.RunningTurn, error) {
 	if err := target.Check(); err != nil {
 		return nil, err
 	}

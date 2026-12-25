@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // What a caller reads about each wrong input, wherever the check is. People and
@@ -32,7 +30,7 @@ func TestTextsForWrongInput(t *testing.T) {
 		t.Fatalf("claim: %v, %v", got, err)
 	}
 	l := *got
-	rt := RuntimeInfo{Version: "1", Caps: model.Capabilities{Replay: true, Park: true}}
+	rt := model.RuntimeInfo{Version: "1", Caps: model.Capabilities{Replay: true, Park: true}}
 	of, err := r.app.eng.Turns.Offer(ctx, l, &rt)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +39,7 @@ func TestTextsForWrongInput(t *testing.T) {
 	if _, _, e := c.AcceptTurn(ctx, id, l, head, rt); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := c.BeginStep(ctx, id, l, head, "s", turn.Spec{Effect: model.EffectPure}); e != nil {
+	if _, e := c.BeginStep(ctx, id, l, head, "s", model.StepSpec{Effect: model.EffectPure}); e != nil {
 		t.Fatal(e)
 	}
 	// Texts that differ from one run to the next have these in place of the ids.
@@ -65,13 +63,13 @@ func TestTextsForWrongInput(t *testing.T) {
 	answer := func(thread, turn, key string, answer json.RawMessage) func() *Error {
 		return func() *Error { _, e := c.Answer(ctx, id, thread, turn, key, answer); return e }
 	}
-	stop := func(target store.CancelTarget) func() *Error {
+	stop := func(target model.CancelTarget) func() *Error {
 		return func() *Error { return c.Cancel(ctx, id, target) }
 	}
-	begin := func(key string, spec turn.Spec) func() *Error {
+	begin := func(key string, spec model.StepSpec) func() *Error {
 		return func() *Error { _, e := c.BeginStep(ctx, id, l, head, key, spec); return e }
 	}
-	spawn := func(s turn.Spawn) func() *Error { return begin("spawn", turn.Spec{Spawn: &s}) }
+	spawn := func(s model.Spawn) func() *Error { return begin("spawn", model.StepSpec{Spawn: &s}) }
 	commit := func(sc StepCommit) func() *Error {
 		return func() *Error { _, e := c.CommitStep(ctx, id, l, head, "s", sc); return e }
 	}
@@ -123,12 +121,12 @@ func TestTextsForWrongInput(t *testing.T) {
 		{"answer to an unknown turn", answer(thread, none, "q", one), CodeNotFound, `not found: turn 00000000-0000-4000-8000-000000000000 of thread THREAD has not asked a question "q"`},
 		{"answer to a malformed turn", answer(thread, "nope", "q", one), CodeNotFound, `not found: turn nope of thread THREAD has not asked a question "q"`},
 
-		{"cancel of nothing", stop(store.CancelTarget{}), CodeInvalid, "cancel names one turn, one thread or one tree"},
-		{"cancel of two", stop(store.CancelTarget{Turn: head, Thread: thread}), CodeInvalid, "cancel names one turn, one thread or one tree"},
-		{"cancel of three", stop(store.CancelTarget{Turn: head, Thread: thread, Tree: thread}), CodeInvalid, "cancel names one turn, one thread or one tree"},
-		{"cancel of an unknown turn", stop(store.CancelTarget{Turn: none}), CodeNotFound, `not found: there is no turn "00000000-0000-4000-8000-000000000000"`},
-		{"cancel of an unknown thread", stop(store.CancelTarget{Thread: none}), CodeNotFound, `not found: there is no thread "00000000-0000-4000-8000-000000000000"`},
-		{"cancel of a malformed tree", stop(store.CancelTarget{Tree: "nope"}), CodeNotFound, `not found: there is no thread "nope"`},
+		{"cancel of nothing", stop(model.CancelTarget{}), CodeInvalid, "cancel names one turn, one thread or one tree"},
+		{"cancel of two", stop(model.CancelTarget{Turn: head, Thread: thread}), CodeInvalid, "cancel names one turn, one thread or one tree"},
+		{"cancel of three", stop(model.CancelTarget{Turn: head, Thread: thread, Tree: thread}), CodeInvalid, "cancel names one turn, one thread or one tree"},
+		{"cancel of an unknown turn", stop(model.CancelTarget{Turn: none}), CodeNotFound, `not found: there is no turn "00000000-0000-4000-8000-000000000000"`},
+		{"cancel of an unknown thread", stop(model.CancelTarget{Thread: none}), CodeNotFound, `not found: there is no thread "00000000-0000-4000-8000-000000000000"`},
+		{"cancel of a malformed tree", stop(model.CancelTarget{Tree: "nope"}), CodeNotFound, `not found: there is no thread "nope"`},
 		{"delete of nothing", func() *Error { return c.Delete(ctx, id, "", false) }, CodeInvalid, "delete needs a thread"},
 		{"delete of an unknown thread", func() *Error { return c.Delete(ctx, id, none, false) }, CodeNotFound, `not found: there is no thread "00000000-0000-4000-8000-000000000000"`},
 
@@ -136,17 +134,17 @@ func TestTextsForWrongInput(t *testing.T) {
 		{"events after -1", events(thread, -1, 0), CodeInvalid, "after_seq and limit can't be negative"},
 		{"events up to -1", events(thread, 0, -1), CodeInvalid, "after_seq and limit can't be negative"},
 
-		{"step without a key", begin("", turn.Spec{Effect: model.EffectPure}), CodeInvalid, "invalid: a step needs a key"},
-		{"step without an effect", begin("x", turn.Spec{}), CodeInvalid, `invalid: step "x" needs an effect: pure, idempotent or once`},
-		{"step of another kind", begin("s", turn.Spec{Steer: &turn.Steer{}}), CodeInvalid, `invalid: step "s" was a step step before and is a steer step now; a rerun must ask for the same steps`},
-		{"step with another effect", begin("s", turn.Spec{Effect: model.EffectOnce}), CodeInvalid, `invalid: step "s" changed its effect between runs`},
-		{"question that is empty", begin("ask", turn.Spec{Ask: &turn.Ask{}}), CodeInvalid, `invalid: the question of step "ask" is not JSON`},
-		{"question that is not JSON", begin("ask", turn.Spec{Ask: &turn.Ask{Question: bad}}), CodeInvalid, `invalid: the question of step "ask" is not JSON`},
-		{"join of a stranger", begin("join", turn.Spec{Join: &turn.Join{Threads: []string{thread}}}), CodeInvalid, `invalid: "THREAD" is not a child of thread THREAD`},
-		{"spawn without a runtime or a bot", spawn(turn.Spawn{}), CodeInvalid, `invalid: spawn "spawn" needs a runtime or a bot, and not both`},
-		{"spawn with both", spawn(turn.Spawn{Runtime: "agent", Bot: "helper"}), CodeInvalid, `invalid: spawn "spawn" needs a runtime or a bot, and not both`},
-		{"spawn with an unknown bot", spawn(turn.Spawn{Bot: "nobody"}), CodeNotFound, `not found: there is no bot "nobody"`},
-		{"spawn with a long ref", spawn(turn.Spawn{Runtime: "agent", Refs: map[string]string{"dir": long}}), CodeInvalid, `invalid: ref "dir" is 4097 bytes; the limit is 4096`},
+		{"step without a key", begin("", model.StepSpec{Effect: model.EffectPure}), CodeInvalid, "invalid: a step needs a key"},
+		{"step without an effect", begin("x", model.StepSpec{}), CodeInvalid, `invalid: step "x" needs an effect: pure, idempotent or once`},
+		{"step of another kind", begin("s", model.StepSpec{Steer: &model.Steer{}}), CodeInvalid, `invalid: step "s" was a step step before and is a steer step now; a rerun must ask for the same steps`},
+		{"step with another effect", begin("s", model.StepSpec{Effect: model.EffectOnce}), CodeInvalid, `invalid: step "s" changed its effect between runs`},
+		{"question that is empty", begin("ask", model.StepSpec{Ask: &model.Ask{}}), CodeInvalid, `invalid: the question of step "ask" is not JSON`},
+		{"question that is not JSON", begin("ask", model.StepSpec{Ask: &model.Ask{Question: bad}}), CodeInvalid, `invalid: the question of step "ask" is not JSON`},
+		{"join of a stranger", begin("join", model.StepSpec{Join: &model.Join{Threads: []string{thread}}}), CodeInvalid, `invalid: "THREAD" is not a child of thread THREAD`},
+		{"spawn without a runtime or a bot", spawn(model.Spawn{}), CodeInvalid, `invalid: spawn "spawn" needs a runtime or a bot, and not both`},
+		{"spawn with both", spawn(model.Spawn{Runtime: "agent", Bot: "helper"}), CodeInvalid, `invalid: spawn "spawn" needs a runtime or a bot, and not both`},
+		{"spawn with an unknown bot", spawn(model.Spawn{Bot: "nobody"}), CodeNotFound, `not found: there is no bot "nobody"`},
+		{"spawn with a long ref", spawn(model.Spawn{Runtime: "agent", Refs: map[string]string{"dir": long}}), CodeInvalid, `invalid: ref "dir" is 4097 bytes; the limit is 4096`},
 
 		{"commit that is empty", commit(StepCommit{}), CodeInvalid, `invalid: the result of step "s" is not JSON`},
 		{"commit that is not JSON", commit(StepCommit{Value: bad}), CodeInvalid, `invalid: the result of step "s" is not JSON`},

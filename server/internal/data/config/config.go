@@ -199,15 +199,12 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 	}
 }
 
-// ErrInvalid is what every error about the configuration is, for errors.Is.
-var ErrInvalid = model.ErrConfig
-
-// Invalid makes err an ErrInvalid. Its text stays the same.
+// Invalid makes err a model.ErrConfig. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }
 
 type invalid struct{ error }
 
-func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
 // TLS reads the certificate and its key. It is nil if there is none.
 func (c Config) TLS() (*tls.Config, error) {
@@ -223,7 +220,7 @@ func (c Config) TLS() (*tls.Config, error) {
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
+// that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	c, rest, err := resolve(args, getenv)
 	if err == nil {

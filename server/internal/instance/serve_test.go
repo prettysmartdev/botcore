@@ -23,13 +23,14 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // serving runs an instance on a new SQLite database until stop, and returns it
 // and its log. If handler is there, it answers in place of botcore.
 func serving(t *testing.T, env map[string]string, handler http.Handler, args ...string) (in *Instance, out *output, stop func()) {
 	t.Helper()
-	cfg, _, err := command.ResolveConfig(append(args, "--listen=127.0.0.1:0"), func(k string) string { return env[k] })
+	cfg, _, err := config.Resolve(append(args, "--listen=127.0.0.1:0"), func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestTLS(t *testing.T) {
 
 	// Files that don't work stop it before it opens anything.
 	for _, bad := range [][2]string{{cert + "x", key}, {cert, cert}} {
-		cfg := command.Config{TLSCert: bad[0], TLSKey: bad[1]}
+		cfg := config.Config{TLSCert: bad[0], TLSKey: bad[1]}
 		if _, err := Open(t.Context(), cfg, Options{Listen: true}); !errors.Is(err, command.ErrConfig) || !strings.Contains(err.Error(), bad[0]) {
 			t.Errorf("with %q: %v; want an ErrConfig that names the file", bad, err)
 		}
@@ -189,7 +190,7 @@ func TestLogsItsStartAndItsEnd(t *testing.T) {
 // needs a token.
 func TestWarnsAnEmbeddedOneOfNoToken(t *testing.T) {
 	for token, want := range map[string]int{"": 1, testToken: 0} {
-		cfg, _, err := command.ResolveConfig(nil, func(k string) string { return map[string]string{"BOTCORE_TOKEN": token}[k] })
+		cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_TOKEN": token}[k] })
 		if err != nil {
 			t.Fatal(err)
 		}

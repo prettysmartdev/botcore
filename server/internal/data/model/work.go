@@ -44,6 +44,34 @@ type Outcome struct {
 	Wait    time.Duration
 }
 
+// StepSpec says what kind of step begins. Exactly one of the pointers is set,
+// or none for a step whose work the runner does.
+type StepSpec struct {
+	Effect Effect
+	Ask    *Ask
+	Spawn  *Spawn
+	Join   *Join
+	Steer  *Steer
+	// Rerun says that the runner ran this step before under the same lease,
+	// and that it failed.
+	Rerun bool
+}
+
+// Kind is the kind of step that begins.
+func (s StepSpec) Kind() StepKind {
+	switch {
+	case s.Ask != nil:
+		return KindAsk
+	case s.Spawn != nil:
+		return KindSpawn
+	case s.Join != nil:
+		return KindJoin
+	case s.Steer != nil:
+		return KindSteer
+	}
+	return KindStep
+}
+
 // Ask is a question to store.
 type Ask struct{ Question json.RawMessage }
 

@@ -200,7 +200,7 @@ func stressLockOrder(t *suite) {
 					return f.EndTurn(t.ctx, turn, model.TurnDone, nil, "")
 				})
 			case children + 1:
-				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+				_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: parent.Thread})
 				return err
 			case children + 2:
 				_, err := t.s.Renew(t.ctx, leases, long)
@@ -228,7 +228,7 @@ func stressSpawnCancel(t *suite) {
 			if i == 4 {
 				time.Sleep(time.Duration(rand.IntN(4000)) * time.Microsecond)
 				if round%2 == 0 {
-					_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+					_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: parent.Thread})
 					return err
 				}
 				return t.s.FencedTree(t.ctx, parent, func(f store.Fenced) error {
@@ -306,7 +306,7 @@ func stressTreeLimit(t *suite) {
 			case 2 * children:
 				return t.s.FencedTree(t.ctx, root, func(f store.Fenced) error { return f.CancelChildren(t.ctx, rootTurn) })
 			case 2*children + 1:
-				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
+				_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: root.Thread})
 				return err
 			case 2*children + 2:
 				_, err := t.s.Renew(t.ctx, leases, long)

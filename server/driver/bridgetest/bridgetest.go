@@ -24,11 +24,10 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // maxQueued is the limit on a thread's queue.
@@ -167,7 +166,7 @@ func (t *suite) ok(err error) {
 // instance builds a botcore with the bridge.
 func (t *suite) instance() *command.App {
 	t.Helper()
-	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	t.ok(err)
 	cfg.Token, cfg.LeaseTTL, cfg.SweepInterval, cfg.Workers, cfg.MaxQueued = "bridgetest", time.Minute, 20*time.Millisecond, 2, maxQueued
 	app, err := command.NewApp(t.db.Store, cfg,
@@ -249,7 +248,7 @@ func (t *suite) eventually(what string, ok func() bool) {
 // worker is a runner that ends each turn and sends its input to the app.
 type worker struct{ c *command.Commands }
 
-func (w worker) Send(_ context.Context, work dispatch.Work) error {
+func (w worker) Send(_ context.Context, work model.Work) error {
 	if o := work.Offer; o != nil {
 		go w.turns(o)
 	}
@@ -257,11 +256,11 @@ func (w worker) Send(_ context.Context, work dispatch.Work) error {
 }
 
 // turns runs a thread's turns. A failure shows as a job that never arrives.
-func (w worker) turns(o *turn.Offer) {
+func (w worker) turns(o *model.Offer) {
 	ctx := context.Background()
 	lease := o.Lease
 	for o != nil {
-		a, next, e := w.c.AcceptTurn(ctx, command.Local(), lease, o.Turn, turn.Runtime{})
+		a, next, e := w.c.AcceptTurn(ctx, command.Local(), lease, o.Turn, model.RuntimeInfo{})
 		if e != nil {
 			return
 		}
@@ -284,7 +283,7 @@ func (t *suite) work(app *command.App) {
 	go func() {
 		defer close(done)
 		_ = app.Commands.Work(ctx, command.Local(), command.RunnerHello{RunnerID: "r1", MaxTurns: 2,
-			Runtimes: map[string]command.RuntimeInfo{runtimeName: {}}}, worker{app.Commands})
+			Runtimes: map[string]model.RuntimeInfo{runtimeName: {}}}, worker{app.Commands})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 }

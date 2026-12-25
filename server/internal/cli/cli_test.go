@@ -13,6 +13,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
@@ -24,7 +25,7 @@ func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 
 // open is as much of an instance as these tests need: it checks the
 // configuration and opens the database.
-func open(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+func open(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Logger: log})
 	if err == nil {
 		app.Close()

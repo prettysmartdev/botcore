@@ -8,12 +8,13 @@ import (
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func TestFieldLimits(t *testing.T) {
-	l := limiter{command.Limits{Input: 20, Result: 21, Event: 22, Outbox: 23, Text: 24, Name: 25, LabelKey: 5, LabelValue: 6,
+	l := limiter{config.Limits{Input: 20, Result: 21, Event: 22, Outbox: 23, Text: 24, Name: 25, LabelKey: 5, LabelValue: 6,
 		Tiers: 2, Labels: 2, Items: 3}}
 	long := func(n int) string { return strings.Repeat("x", n) }
 	said := func(texts ...string) (out []*botcorev1.Message) {
@@ -85,7 +86,7 @@ func TestFieldLimits(t *testing.T) {
 // bytes in a message are data of somebody's, for which a name's limit is a
 // wrong one. So each such field has a rule.
 func TestDataHasRules(t *testing.T) {
-	l := limiter{command.Limits{}.OrDefault()}
+	l := limiter{config.Limits{}.OrDefault()}
 	var seen []protoreflect.FullName
 	var visit func(m protoreflect.MessageDescriptor)
 	visit = func(m protoreflect.MessageDescriptor) {

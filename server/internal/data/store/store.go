@@ -255,7 +255,7 @@ type Store interface {
 	// cancels that input and leaves the running turn alone. If a step has
 	// taken it, it is model.ErrInvalid. In a tree, a child is cancelled along with its parent,
 	// so it doesn't report to it with a new turn.
-	Cancel(ctx context.Context, target CancelTarget) ([]RunningTurn, error)
+	Cancel(ctx context.Context, target model.CancelTarget) ([]RunningTurn, error)
 
 	// Delete removes a thread and everything it owns. A thread with
 	// children is model.ErrHasChildren unless tree is set, which removes
@@ -376,7 +376,7 @@ type Store interface {
 	// the owner holds the thread idle. Such a lease is reported as NotRenewed
 	// too. So an owner that is there and accepts nothing can't keep a turn from
 	// the others.
-	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
+	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]model.LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
 	// too. One whose turn the owner has accepted counts for as long as nobody else
@@ -851,9 +851,3 @@ type RuntimeVersion struct {
 	// Tenant is whose threads. Empty means everyone's.
 	Tenant string
 }
-
-// The values that callers name are in model. These are their older names.
-type (
-	CancelTarget = model.CancelTarget
-	LeaseState   = model.LeaseState
-)

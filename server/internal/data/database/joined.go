@@ -27,7 +27,7 @@ type Joined struct {
 }
 
 // Submit is store.Store's SubmitIn. If the tables are not at schema.Version,
-// it is a schema.VersionError.
+// it is a model.SchemaError.
 func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, in store.Submission) (out store.Submitted, err error) {
 	err = j.with(ctx, tx, func(s store.Store) (err error) {
 		out, err = s.SubmitIn(ctx, tx, thread, in)

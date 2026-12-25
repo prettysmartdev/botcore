@@ -29,6 +29,7 @@ type rule struct {
 const (
 	driver = "server/driver"
 	model  = "server/internal/data/model"
+	config = "server/internal/data/config"
 	l0     = "server/internal/data/..."
 	// dbtest gives the tests of every layer a real database.
 	dbtest    = "server/internal/data/dbtest"
@@ -81,7 +82,7 @@ var rules = []rule{
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
-		may:   []string{driver, model, l2, rpc, schemas},
+		may:   []string{driver, model, config, l2, rpc, schemas},
 		// End-to-end tests build a real server on the layers below.
 		tests: []string{l0, l1, queuetest, await},
 	},
@@ -91,12 +92,12 @@ var rules = []rule{
 		may:   []string{driver, model, l2},
 		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}, tests: []string{await}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, config, l2, cli}, tests: []string{await}},
 	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
-		may:   []string{driver, model, l2, rpc},
+		may:   []string{driver, model, config, l2, rpc},
 		tests: []string{dbtest, schemas, await},
 	},
 	// The entry points don't get the RPC frontend, so neither can put an instance
@@ -104,14 +105,14 @@ var rules = []rule{
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, l2, cli, instance},
+		may:   []string{driver, config, l2, cli, instance},
 		tests: []string{await},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
 		layer: "L4 entry",
 		pkgs:  []string{embedded},
-		may:   []string{driver, l2, instance},
+		may:   []string{driver, config, l2, instance},
 		tests: []string{schemas, await},
 	},
 

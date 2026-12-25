@@ -103,12 +103,12 @@ func TestCommitIsAllOrNothing(t *testing.T) {
 		map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)}, nil)
 	r.is(err, model.ErrInvalid)
 	r.log(l.Thread, model.EventTurnStarted)
-	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), turn.Outcome{Run: 1})
+	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), model.Outcome{Run: 1})
 }
 
 func TestCommitRefusesBadInput(t *testing.T) {
 	r := newRig(t)
-	l, id := r.running(&turn.Runtime{Version: "v1"})
+	l, id := r.running(&model.RuntimeInfo{Version: "v1"})
 	r.begin(l, id, "k", effect(model.EffectPure))
 	r.begin(l, id, "q", ask(`"?"`))
 	refuse := func(what, key, value string, events ...model.NewEvent) {
@@ -126,7 +126,7 @@ func TestCommitRefusesBadInput(t *testing.T) {
 	refuse("a step that never began", "never", `1`)
 	refuse("a value for a question", "q", `"my own answer"`)
 	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion)
-	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), turn.Outcome{Run: 1})
+	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), model.Outcome{Run: 1})
 
 	// Names that only look like botcore's own are the runtime's.
 	_, err := r.turns.Commit(r.ctx, l, id, "k", json.RawMessage(`1`), nil, []model.NewEvent{{Type: "turning"}, {Type: "questions"}}, nil, nil)
@@ -187,7 +187,7 @@ func TestText(t *testing.T) {
 	// The runner runs the step again: its text starts over, and says so.
 	again := effect(model.EffectPure)
 	again.Rerun = true
-	r.equal(r.begin(l, id, "k", again), turn.Outcome{Run: 2})
+	r.equal(r.begin(l, id, "k", again), model.Outcome{Run: 2})
 	_, err = r.turns.Text(r.ctx, l, id, "k", 0, "hi")
 	r.ok(err)
 	evs = r.log(l.Thread, model.EventTurnStarted, model.EventStepText, model.EventStepText, model.EventStepText,
@@ -468,7 +468,7 @@ func TestAttemptLimitWithoutARunner(t *testing.T) {
 
 func TestLostRunnerWithoutReplay(t *testing.T) {
 	r := newRig(t)
-	rt := &turn.Runtime{Version: "v1", Caps: model.Capabilities{Park: true}}
+	rt := &model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Park: true}}
 	l, first := r.running(rt)
 	second := r.submit(l.Thread)
 	l = r.lose(l.Thread, "r2")
@@ -483,7 +483,7 @@ func TestLostRunnerWithoutReplay(t *testing.T) {
 
 func TestVersionMismatch(t *testing.T) {
 	r := newRig(t)
-	v2 := &turn.Runtime{Version: "v2", Caps: full.Caps}
+	v2 := &model.RuntimeInfo{Version: "v2", Caps: full.Caps}
 	l, id := r.running(full)
 	r.settle(r.lose(l.Thread, "r2"), v2)
 	r.free(l.Thread, true)
@@ -583,7 +583,7 @@ func TestEndCancelsChildrenAndWakesParent(t *testing.T) {
 	r.equal(r.turnState(leafTurn), turnState{Status: model.TurnRunning, Attempts: 1, Cancel: true})
 	states, err := r.turns.Renew(r.ctx, []model.Lease{leaf}) // how the leaf's runner hears it
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: running, CancelledTurn: leafTurn, RunningTurn: leafTurn}})
+	r.equal(states, []model.LeaseState{{Thread: running, CancelledTurn: leafTurn, RunningTurn: leafTurn}})
 
 	r.settle(r.claim(queued, "engine"), nil)
 	r.log(queued, model.EventTurnEnded)
@@ -619,7 +619,7 @@ func TestEndOffersTheNextTurn(t *testing.T) {
 	for range 2 { // the answer to the first call was lost
 		o, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "", nil)
 		r.ok(err)
-		r.equal(o, &turn.Offer{Lease: l, Turn: third, Runtime: runtimeName, TTL: time.Minute})
+		r.equal(o, &model.Offer{Lease: l, Turn: third, Runtime: runtimeName, TTL: time.Minute})
 		r.equal(r.turnState(third), turnState{Status: model.TurnQueued})
 		r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
 		r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded, model.EventTurnEnded)
@@ -637,7 +637,7 @@ func TestEndOffersTheNextTurn(t *testing.T) {
 	r.equal(r.turnState(second), cancelled)
 
 	// It has the runtime's abilities: it can park.
-	r.equal(r.begin(l, third, "q", ask(`"?"`)), turn.Outcome{Parked: true})
+	r.equal(r.begin(l, third, "q", ask(`"?"`)), model.Outcome{Parked: true})
 }
 
 func TestEndHoldsTheThread(t *testing.T) {

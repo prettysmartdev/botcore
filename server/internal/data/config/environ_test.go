@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 func TestUnknownVariables(t *testing.T) {
@@ -16,8 +17,8 @@ func TestUnknownVariables(t *testing.T) {
 		"BOTCORE_PORT": "", "BOTCORE_lease_ttl": "",
 	} {
 		err := config.CheckEnviron([]string{"PATH=/bin", name + "=hunter2"})
-		if !errors.Is(err, config.ErrInvalid) || !strings.Contains(err.Error(), name+" ") {
-			t.Errorf("%s: %v; want an ErrInvalid that names it", name, err)
+		if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), name+" ") {
+			t.Errorf("%s: %v; want a model.ErrConfig that names it", name, err)
 			continue
 		}
 		if _, got, _ := strings.Cut(err.Error(), "did you mean "); strings.TrimSuffix(got, "?") != near {
@@ -57,7 +58,7 @@ func TestEmptyVariables(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-		} else if !errors.Is(err, config.ErrInvalid) || !strings.Contains(err.Error(), s.Env+" is empty") {
+		} else if !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), s.Env+" is empty") {
 			t.Errorf("%s=: %v; want it refused", s.Env, err)
 		}
 	}

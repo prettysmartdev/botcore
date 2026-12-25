@@ -18,35 +18,24 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 )
 
-// Config is the resolved configuration.
-type Config = config.Config
-
-// ResolveConfig reads the settings from flags and the environment.
-func ResolveConfig(args []string, getenv func(string) string) (Config, []string, error) {
-	return config.Resolve(args, getenv)
-}
-
-// CheckEnviron refuses an environment, in the form of os.Environ, with a
-// BOTCORE_ variable that is no setting, or a setting that is empty.
-func CheckEnviron(environ []string) error { return config.CheckEnviron(environ) }
-
-// What is wrong when botcore can't start, for errors.Is.
+// What is wrong when botcore can't start, for errors.Is. The values are in model,
+// which the entry points don't import.
 var (
 	// ErrNotMigrated: botcore's tables are not there, or older than this build.
-	ErrNotMigrated = schema.ErrNotMigrated
+	ErrNotMigrated = model.ErrNotMigrated
 	// ErrSchemaTooNew: botcore's tables are newer than this build.
-	ErrSchemaTooNew = schema.ErrNewer
+	ErrSchemaTooNew = model.ErrSchemaTooNew
 	// ErrOldLayout: botcore's tables are from before its first release.
-	ErrOldLayout = schema.ErrOldLayout
+	ErrOldLayout = model.ErrOldLayout
 	// ErrUnreachable: the database could not be reached or opened.
-	ErrUnreachable = database.ErrUnreachable
+	ErrUnreachable = model.ErrUnreachable
 	// ErrConfig: a setting or an option is wrong.
-	ErrConfig = config.ErrInvalid
+	ErrConfig = model.ErrConfig
 )
 
 // SchemaError has the version of the tables that ErrNotMigrated, ErrSchemaTooNew
 // and ErrOldLayout are about.
-type SchemaError = schema.VersionError
+type SchemaError = model.SchemaError
 
 // App is one botcore instance without a frontend: the operations, the
 // access check and the engine behind them.
@@ -73,7 +62,7 @@ type AppOptions struct {
 }
 
 // NewApp checks the configuration and connects the parts on a store.
-func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
+func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
@@ -85,7 +74,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 		}
 	}()
 	o.Logger = watchOutages(life, st, o.Logger)
-	access := NewAccess(st, cfg.Token, o.Logger)
+	access := newAccess(st, cfg.Token, o.Logger)
 	access.limits = cfg.Limits.OrDefault()
 	access.life = life
 	if o.TokenTTL > 0 {
@@ -107,7 +96,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger})
+	cmds, err := newCommands(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +107,7 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 
 // OpenApp opens the configured database and connects an App to it. It
 // refuses a schema version it doesn't know. The caller closes the App.
-func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
+func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error) {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -135,7 +124,7 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 	return app, nil
 }
 
-func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
+func openDatabase(ctx context.Context, cfg config.Config) (*database.Database, error) {
 	if err := checkDatabase(cfg); err != nil {
 		return nil, err
 	}
@@ -143,9 +132,9 @@ func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
 	return db, withFix(err)
 }
 
-// withFix adds to a VersionError what to do about it.
+// withFix adds to a SchemaError what to do about it.
 func withFix(err error) error {
-	var version *schema.VersionError
+	var version *model.SchemaError
 	if !errors.As(err, &version) {
 		return err
 	}
@@ -154,11 +143,11 @@ func withFix(err error) error {
 
 // versionFix is what to do about tables of another version. If they are newer, or
 // from before the first release, "botcore migrate" alone would only fail.
-func versionFix(e *schema.VersionError) string {
+func versionFix(e *model.SchemaError) string {
 	switch {
-	case errors.Is(e, schema.ErrNewer):
+	case errors.Is(e, model.ErrSchemaTooNew):
 		return "use a botcore that is at least as new as the one that migrated the database, because a schema never goes back"
-	case errors.Is(e, schema.ErrOldLayout):
+	case errors.Is(e, model.ErrOldLayout):
 		return "use a new, empty database or Postgres schema, or drop botcore's tables and run \"botcore migrate\""
 	}
 	return "run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it"
@@ -189,7 +178,7 @@ func (a *App) Run(ctx context.Context) error {
 func (a *App) Flush(ctx context.Context) { a.eng.Flush(ctx) }
 
 // checkDatabase refuses a configuration that names no database.
-func checkDatabase(cfg Config) error {
+func checkDatabase(cfg config.Config) error {
 	if cfg.DatabaseURL == "" {
 		return config.Invalid(errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db"))
 	}
@@ -198,7 +187,7 @@ func checkDatabase(cfg Config) error {
 
 // Migrate brings botcore's own tables to this version, and says to out what it
 // did.
-func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
+func Migrate(ctx context.Context, cfg config.Config, out io.Writer) error {
 	if err := checkDatabase(cfg); err != nil {
 		return err
 	}
@@ -219,7 +208,7 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 
 // RaiseGeneration makes every cursor that readers have an old one. It works on
 // the database itself, whether instances run or not.
-func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
+func RaiseGeneration(ctx context.Context, cfg config.Config, out io.Writer) error {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return err

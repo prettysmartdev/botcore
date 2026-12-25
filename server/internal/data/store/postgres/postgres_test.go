@@ -391,7 +391,7 @@ func TestCallsThatWaitLeaveConnections(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 { // more than there are connections
 		wg.Go(func() {
-			if _, err := s.Cancel(ctx, store.CancelTarget{Thread: busy}); err != nil {
+			if _, err := s.Cancel(ctx, model.CancelTarget{Thread: busy}); err != nil {
 				t.Errorf("a cancel that waited: %v", err)
 			}
 		})

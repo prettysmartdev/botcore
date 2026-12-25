@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // Env is everything the CLI takes from the process.
@@ -25,7 +26,7 @@ type Env struct {
 	Stderr  io.Writer
 	// Serve runs an instance until ctx ends. The entry point passes it in,
 	// because an instance has the RPC frontend, and no frontend knows another.
-	Serve func(ctx context.Context, cfg command.Config, log *slog.Logger) error
+	Serve func(ctx context.Context, cfg config.Config, log *slog.Logger) error
 }
 
 // Run runs one command and returns the exit code.
@@ -72,7 +73,7 @@ func Run(ctx context.Context, e Env) int {
 		commandUsage(e.Stderr, c)
 		return 2
 	}
-	if err := command.CheckEnviron(e.Environ); err != nil {
+	if err := config.CheckEnviron(e.Environ); err != nil {
 		return misused(e, c.Name, err)
 	}
 	if strings.HasPrefix(c.Name, "token ") {
@@ -84,7 +85,7 @@ func Run(ctx context.Context, e Env) int {
 	} else if len(args) > 0 {
 		return misused(e, c.Name, fmt.Errorf("unexpected argument %q", args[0]))
 	}
-	cfg, rest, err := command.ResolveConfig(settings, e.Getenv)
+	cfg, rest, err := config.Resolve(settings, e.Getenv)
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
 	}

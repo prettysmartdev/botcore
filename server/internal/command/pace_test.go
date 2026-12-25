@@ -57,7 +57,7 @@ func TestHowOftenTheCommandLayerLooks(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			for _, unwell := range []int{0, 2} { // a failure changes nothing
 				s := &timed{began: time.Now(), unwell: unwell}
-				a := NewAccess(s, "", quiet)
+				a := newAccess(s, "", quiet)
 				leave := a.watch("a", func() {})
 				time.Sleep(7 * time.Second)
 				also := a.watch("b", func() {}) // which let a caller in that nobody has looked at

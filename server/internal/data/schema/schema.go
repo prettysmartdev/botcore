@@ -24,23 +24,13 @@ const Version = model.SchemaVersion
 // first is the version of the first migration, which makes all tables.
 const first = model.FirstSchemaVersion
 
-// The errors are in model. These are their older names.
-var (
-	ErrNotMigrated = model.ErrNotMigrated
-	ErrNewer       = model.ErrSchemaTooNew
-	ErrOldLayout   = model.ErrOldLayout
-)
-
-// VersionError says that a database is not at Version.
-type VersionError = model.SchemaError
-
-// checkVersion returns a VersionError unless found is Version.
+// checkVersion returns a model.SchemaError unless found is Version.
 func checkVersion(found int, err error) error {
 	if err != nil {
 		return fmt.Errorf("read the database schema version: %w", err)
 	}
 	if found != Version {
-		return &VersionError{Found: found}
+		return &model.SchemaError{Found: found}
 	}
 	return nil
 }
@@ -61,7 +51,7 @@ type migration struct {
 // The files of a database are numbered from first up to Version with none
 // missing.
 func migrations(database string, found int) ([]migration, error) {
-	if wrong := (&VersionError{Found: found}); found > Version || wrong.Is(ErrOldLayout) {
+	if wrong := (&model.SchemaError{Found: found}); found > Version || wrong.Is(model.ErrOldLayout) {
 		return nil, wrong
 	}
 	dir := path.Join("migrations", database)

@@ -10,6 +10,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // sentJobs is a bridge that hands on what it is sent.
@@ -26,7 +27,7 @@ func (b sentJobs) Send(_ context.Context, queue string, j driver.Job) error {
 // repeat of either call adds none.
 func TestJobsOverTheWire(t *testing.T) {
 	sent := make(sentJobs, 10)
-	s := newServer(t, command.Config{SweepInterval: time.Hour},
+	s := newServer(t, config.Config{SweepInterval: time.Hour},
 		command.AppOptions{Bridges: []command.BridgeOptions{{Bridge: sent, Send: []string{"mail", "log"}}}})
 	work := s.work(t, "r1", &botcorev1.Capabilities{Replay: true})
 	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},

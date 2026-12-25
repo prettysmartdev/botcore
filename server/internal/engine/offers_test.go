@@ -15,7 +15,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
 
 // offerLapses makes offers run out soon, whoever has them.
@@ -59,7 +58,7 @@ func (l *log) String() string {
 func TestUnacceptedTurnIsNotCounted(t *testing.T) {
 	var out log
 	r := newRig(t, func(o *engine.Options) { o.Logger = slog.New(slog.NewTextHandler(&out, nil)) })
-	silent := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	silent := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(silent, "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	o := silent.offer()
@@ -69,7 +68,7 @@ func TestUnacceptedTurnIsNotCounted(t *testing.T) {
 	r.offerLapses(o.Lease)
 	r.eventually("the silent runner to lose its stream", func() bool { return silent.dropped.Load() == 1 })
 	silent.remove()
-	other := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	other := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(silent, "agent", "v1", 5)
 	r.attach(other, "agent", "v1", 5)
 	a := other.assignment()
@@ -238,11 +237,11 @@ func TestResultAfterAnOutage(t *testing.T) {
 	const lease = 10 * time.Second // the runner has that long to get through
 	db := &away{}
 	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = lease }, func(st store.Store) store.Store { db.Store = st; return db })
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(rn, "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	a := rn.assignment()
-	other := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	other := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(other, "agent", "v1", 5)
 
 	db.gone.Store(true)
@@ -270,7 +269,7 @@ func TestResultAfterAnOutage(t *testing.T) {
 func TestSlotAfterAnOutage(t *testing.T) {
 	db := &away{}
 	r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(rn, "agent", "v1", 1)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
@@ -331,7 +330,7 @@ func TestStopDuringTheHandOver(t *testing.T) {
 		t.Run(after, func(t *testing.T) {
 			db := &stopper{after: after}
 			r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
-			rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+			rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 			r.attach(rn, "agent", "v1", 5)
 			stop := func() { // the streams end too
 				rn.gone.Store(true)
@@ -355,7 +354,7 @@ func TestStopDuringTheHandOver(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- e.Run(ctx) }()
 			t.Cleanup(func() { cancel(); <-done })
-			other := &runner{rig: &next, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+			other := &runner{rig: &next, id: "r2", work: make(chan model.Work, 100), bare: true}
 			next.attach(other, "agent", "v1", 5)
 			if a := other.assignment(); a.Turn.ID != id || a.Attempt != 1 {
 				t.Fatalf("got %+v; want the first attempt of turn %s", a, id)

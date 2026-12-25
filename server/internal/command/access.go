@@ -19,7 +19,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
 
 // The values of access that a frontend and the public packages name.
@@ -204,16 +203,16 @@ func (id Identity) lease(l *model.Lease) *Error {
 
 // ownConn gives a runner its leases with the id that it knows itself by.
 type ownConn struct {
-	dispatch.RunnerConn
+	RunnerConn
 	id Identity
 }
 
-func (c ownConn) Send(ctx context.Context, w dispatch.Work) error {
+func (c ownConn) Send(ctx context.Context, w model.Work) error {
 	w.Offer = c.id.ownOffer(w.Offer)
 	return c.RunnerConn.Send(ctx, w)
 }
 
-func (id Identity) own(a *Assignment) *Assignment {
+func (id Identity) own(a *model.Assignment) *model.Assignment {
 	if a == nil {
 		return nil
 	}
@@ -222,7 +221,7 @@ func (id Identity) own(a *Assignment) *Assignment {
 	return &out
 }
 
-func (id Identity) ownOffer(o *Offer) *Offer {
+func (id Identity) ownOffer(o *model.Offer) *model.Offer {
 	if o == nil {
 		return nil
 	}
@@ -291,9 +290,9 @@ type cached struct {
 	read  time.Time
 }
 
-// NewAccess checks calls against the tokens in the store. bootstrap is an admin
+// newAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
-func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
+func newAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries(),
@@ -318,7 +317,7 @@ func (a *Access) Closed(ctx context.Context) bool {
 
 // Limits are what a caller may send to this instance. The frontend that reads a
 // message checks it against them, before anything is done with it.
-func (a *Access) Limits() Limits { return a.limits }
+func (a *Access) Limits() config.Limits { return a.limits }
 
 // Credentials are what a call carries.
 type Credentials struct {

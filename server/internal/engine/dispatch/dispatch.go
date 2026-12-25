@@ -13,14 +13,6 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
-)
-
-// What is sent is in model. These are its older names.
-type (
-	Work   = model.Work
-	Cancel = model.WorkCancel
-	Wake   = model.WorkWake
 )
 
 // RunnerConn sends work to one connected runner. The frontend that holds
@@ -29,13 +21,13 @@ type (
 // ends with an offer that the runner may not have got, the frontend withdraws
 // it.
 type RunnerConn interface {
-	Send(ctx context.Context, w Work) error
+	Send(ctx context.Context, w model.Work) error
 }
 
 // Runner is one connected runner.
 type Runner struct {
 	ID       string
-	Runtimes map[string]turn.Runtime
+	Runtimes map[string]model.RuntimeInfo
 	// Tenants are those whose threads the runner may have. Nil means all. The
 	// runner gets nothing about any other: no turn, no wake and no deletion.
 	Tenants  []string

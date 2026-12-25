@@ -21,7 +21,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 	"reflect"
 )
 
@@ -120,16 +119,16 @@ func (r *rig) eventually(what string, ok func() bool) {
 type runner struct {
 	*rig
 	id      string
-	work    chan dispatch.Work
+	work    chan model.Work
 	dropped atomic.Int32
 	broken  atomic.Bool
 	gone    atomic.Bool // its stream has ended, so nothing can be sent
 	bare    bool        // its runtime can do nothing
-	rt      turn.Runtime
+	rt      model.RuntimeInfo
 	remove  func()
 }
 
-func (rn *runner) Send(_ context.Context, w dispatch.Work) error {
+func (rn *runner) Send(_ context.Context, w model.Work) error {
 	if rn.broken.Load() || rn.gone.Load() {
 		return errors.New("the stream is broken")
 	}
@@ -138,7 +137,7 @@ func (rn *runner) Send(_ context.Context, w dispatch.Work) error {
 }
 
 func (r *rig) connect(id, runtime, version string, maxTurns int) *runner {
-	rn := &runner{rig: r, id: id, work: make(chan dispatch.Work, 100)}
+	rn := &runner{rig: r, id: id, work: make(chan model.Work, 100)}
 	r.attach(rn, runtime, version, maxTurns)
 	return rn
 }
@@ -149,9 +148,9 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 		caps = model.Capabilities{}
 	}
 	rn.gone.Store(false)
-	rn.rt = turn.Runtime{Version: version, Caps: caps}
+	rn.rt = model.RuntimeInfo{Version: version, Caps: caps}
 	remove := r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
-		Runtimes: map[string]turn.Runtime{runtime: rn.rt},
+		Runtimes: map[string]model.RuntimeInfo{runtime: rn.rt},
 		Drop:     func() { rn.dropped.Add(1) }})
 	rn.remove = func() {
 		rn.gone.Store(true)
@@ -159,20 +158,20 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 	}
 }
 
-func (rn *runner) next() dispatch.Work {
+func (rn *runner) next() model.Work {
 	rn.Helper()
 	select {
 	case w := <-rn.work:
 		return w
 	case <-time.After(patience):
 		rn.Fatalf("runner %s was sent nothing", rn.id)
-		return dispatch.Work{}
+		return model.Work{}
 	}
 }
 
 // offer is the next thing that the runner is sent, which must be a turn. The
 // runner doesn't answer.
-func (rn *runner) offer() *turn.Offer {
+func (rn *runner) offer() *model.Offer {
 	rn.Helper()
 	w := rn.next()
 	if w.Offer == nil {
@@ -182,12 +181,12 @@ func (rn *runner) offer() *turn.Offer {
 }
 
 // assignment is a turn that the runner was offered and has accepted.
-func (rn *runner) assignment() *turn.Assignment {
+func (rn *runner) assignment() *model.Assignment {
 	rn.Helper()
 	return rn.accept(rn.offer())
 }
 
-func (rn *runner) accept(o *turn.Offer) *turn.Assignment {
+func (rn *runner) accept(o *model.Offer) *model.Assignment {
 	rn.Helper()
 	a, _, err := rn.e.Accept(rn.ctx, o.Lease, o.Turn, rn.rt)
 	rn.ok(err)
@@ -207,7 +206,7 @@ func (rn *runner) idle() {
 }
 
 // end ends the thread's last turn, after which the runner holds it idle.
-func (rn *runner) end(a *turn.Assignment) {
+func (rn *runner) end(a *model.Assignment) {
 	rn.Helper()
 	next, err := rn.e.Turns.End(rn.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
 	rn.ok(err)
@@ -217,14 +216,14 @@ func (rn *runner) end(a *turn.Assignment) {
 }
 
 // finish ends the thread's last turn and gives the thread up.
-func (rn *runner) finish(a *turn.Assignment) {
+func (rn *runner) finish(a *model.Assignment) {
 	rn.Helper()
 	rn.end(a)
 	rn.release(a)
 }
 
 // release gives a thread up.
-func (rn *runner) release(a *turn.Assignment) {
+func (rn *runner) release(a *model.Assignment) {
 	rn.Helper()
 	_, err := rn.e.Turns.SaveRefs(rn.ctx, a.Lease, nil, true, "")
 	rn.ok(err)
@@ -476,7 +475,7 @@ func TestFullRunnerGetsNothing(t *testing.T) {
 		r.submit("agent")
 	}
 	seen := map[string]bool{}
-	var held []*turn.Assignment
+	var held []*model.Assignment
 	for len(seen) < threads {
 		for len(held) < limit && len(seen) < threads {
 			a := rn.assignment()
@@ -499,7 +498,7 @@ func TestFullRunnerGetsNothing(t *testing.T) {
 func TestCancelledTurnEndsWithoutARunner(t *testing.T) {
 	r := newRig(t, nil)
 	thread, id := r.submit("agent")
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: id}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: id}))
 	var evs []model.Event
 	r.eventually("the turn to end", func() bool {
 		var err error
@@ -518,13 +517,13 @@ func TestCancelReachesTheRunner(t *testing.T) {
 	rn, other := r.connect("r1", "agent", "v1", 5), r.connect("r2", "something-else", "v1", 5)
 	thread, id := r.submit("agent")
 	rn.assignment()
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Thread: thread}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Thread: thread}))
 	w := rn.next()
-	if w.Cancel == nil || *w.Cancel != (dispatch.Cancel{Thread: thread, Turn: id}) {
+	if w.Cancel == nil || *w.Cancel != (model.WorkCancel{Thread: thread, Turn: id}) {
 		t.Fatalf("got %+v; want the cancel of turn %s", w, id)
 	}
 	other.idle()
-	if err := r.e.Cancel(r.ctx, store.CancelTarget{Turn: "nothing"}); !errors.Is(err, model.ErrNotFound) {
+	if err := r.e.Cancel(r.ctx, model.CancelTarget{Turn: "nothing"}); !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("cancel of an unknown turn: %v; want ErrNotFound", err)
 	}
 }
@@ -562,12 +561,12 @@ func TestSilentRunnerIsDropped(t *testing.T) {
 // once, although its runtime can't replay.
 func TestBrokenStreamIsDropped(t *testing.T) {
 	r := newRig(t, nil)
-	broken := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 1), bare: true}
+	broken := &runner{rig: r, id: "r1", work: make(chan model.Work, 1), bare: true}
 	broken.broken.Store(true)
 	r.attach(broken, "agent", "v1", 5)
 	_, id := r.submit("agent")
 	r.eventually("the broken runner to be dropped", func() bool { return broken.dropped.Load() == 1 })
-	second := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	second := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(second, "agent", "v1", 5)
 	if a := second.assignment(); a.Turn.ID != id || a.Attempt != 1 {
 		t.Fatalf("got %+v; want attempt 1 of turn %s", a, id)
@@ -585,7 +584,7 @@ func TestStrandedVersionsDoNotBlockATenant(t *testing.T) {
 		thread, id := r.submit("agent")
 		started[id] = thread
 	}
-	var held []*turn.Assignment
+	var held []*model.Assignment
 	for range stranded {
 		held = append(held, old.assignment())
 	}
@@ -669,7 +668,7 @@ func TestTurnsRunInOrder(t *testing.T) {
 		rn := r.connect(fmt.Sprintf("r%d", i), "agent", "v1", 3)
 		wg.Go(func() {
 			for {
-				var w dispatch.Work
+				var w model.Work
 				select {
 				case <-stop:
 					return
@@ -839,7 +838,7 @@ func TestIdleOwnerDies(t *testing.T) {
 	r.ok(err)
 
 	cancelled := r.resubmit(two)
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: cancelled}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: cancelled}))
 	r.eventually("the cancelled turn to end without a runner", func() bool {
 		evs, _, err := r.st.Events(r.ctx, two, 0, 10)
 		r.ok(err)
@@ -1023,7 +1022,7 @@ func TestCancelBehindARunningTurnIsPrompt(t *testing.T) {
 	sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{})
 	r.ok(err)
 	behind := sent.Turn.ID
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: behind}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: behind}))
 	r.eventually("the end of the turn in the log", func() bool {
 		evs, _, err := r.st.Events(r.ctx, thread, 0, 100)
 		r.ok(err)

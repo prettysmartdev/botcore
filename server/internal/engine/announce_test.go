@@ -18,7 +18,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // given keeps the function that the engine gives the store.
@@ -217,7 +216,7 @@ func TestAnnouncements(t *testing.T) {
 			t.Errorf("%s told of %q; want %q", what, got, want)
 		}
 	}
-	rt := turn.Runtime{Version: "1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+	rt := model.RuntimeInfo{Version: "1", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
 	thread := func() string {
 		t.Helper()
 		th, err := st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "agent"})
@@ -234,7 +233,7 @@ func TestAnnouncements(t *testing.T) {
 	}
 	var l model.Lease
 	var head string // the turn that was offered last
-	offered := func(o *turn.Offer) {
+	offered := func(o *model.Offer) {
 		if o != nil {
 			l, head = o.Lease, o.Turn
 		}
@@ -251,8 +250,8 @@ func TestAnnouncements(t *testing.T) {
 		}
 	}
 	accept := func() error { _, _, err := e.Accept(ctx, l, head, rt); return err }
-	begin := func(key string, spec turn.Spec) func() error {
-		return func() error { _, err := e.Turns.Begin(ctx, l, head, key, spec); return err }
+	begin := func(key string, spec model.StepSpec) func() error {
+		return func() error { _, err := e.Turns.Begin(ctx, l, head, key, spec, nil); return err }
 	}
 	commit := func(key string, events ...model.NewEvent) func() error {
 		return func() error {
@@ -270,7 +269,7 @@ func TestAnnouncements(t *testing.T) {
 	remove := func(thread string, tree bool) func() error {
 		return func() error { return e.Delete(ctx, thread, tree) }
 	}
-	cancelled := func(target store.CancelTarget) func() error { return func() error { return e.Cancel(ctx, target) } }
+	cancelled := func(target model.CancelTarget) func() error { return func() error { return e.Cancel(ctx, target) } }
 	row := func(thread, id, origin string) func() error {
 		return func() error {
 			db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, input, mode, origin, created_at)
@@ -279,7 +278,7 @@ func TestAnnouncements(t *testing.T) {
 			return err
 		}
 	}
-	pure := turn.Spec{Effect: model.EffectPure}
+	pure := model.StepSpec{Effect: model.EffectPure}
 
 	a := thread()
 	does("Submit", "work", submit(a, "k", model.SubmitQueue))
@@ -293,7 +292,7 @@ func TestAnnouncements(t *testing.T) {
 	does("Begin of another", "", begin("events", pure))
 	does("Commit with events", "stored", commit("events", model.NewEvent{Type: "a"}))
 	does("a repeated Commit", "", commit("events", model.NewEvent{Type: "a"}))
-	does("Begin of a steer step", "stored", begin("steer", turn.Spec{Steer: &turn.Steer{}}))
+	does("Begin of a steer step", "stored", begin("steer", model.StepSpec{Steer: &model.Steer{}}))
 	does("Renew", "", func() error { _, err := e.Turns.Renew(ctx, []model.Lease{l}); return err })
 	does("SaveRefs", "", func() error { _, err := e.Turns.SaveRefs(ctx, l, map[string]string{"dir": "y"}, false, ""); return err })
 	does("EarlyText", "", func() error {
@@ -308,7 +307,7 @@ func TestAnnouncements(t *testing.T) {
 	children := map[string]string{}
 	spawn := func(key string) func() error {
 		return func() error {
-			out, err := e.Turns.Begin(ctx, l, head, key, turn.Spec{Spawn: &turn.Spawn{Runtime: "agent"}})
+			out, err := e.Turns.Begin(ctx, l, head, key, model.StepSpec{Spawn: &model.Spawn{Runtime: "agent"}}, nil)
 			if err != nil {
 				return err
 			}
@@ -342,21 +341,21 @@ func TestAnnouncements(t *testing.T) {
 	does("Submit", "work", submit(b, "", model.SubmitQueue))
 	does("Offer", "", claim(b))
 	does("Accept", "stored", accept)
-	ask := turn.Spec{Ask: &turn.Ask{Question: json.RawMessage(`"?"`)}}
+	ask := model.StepSpec{Ask: &model.Ask{Question: json.RawMessage(`"?"`)}}
 	does("Begin of a question", "stored", begin("ask", ask))
-	does("Cancel of a parked turn", "work", cancelled(store.CancelTarget{Turn: head}))
+	does("Cancel of a parked turn", "work", cancelled(model.CancelTarget{Turn: head}))
 
 	// Cancels.
 	c := thread()
 	does("Submit", "work", submit(c, "", model.SubmitQueue))
-	does("Cancel of a queued turn", "work", cancelled(store.CancelTarget{Thread: c}))
+	does("Cancel of a queued turn", "work", cancelled(model.CancelTarget{Thread: c}))
 	does("Offer that ends what was cancelled", "stored", claim(c))
 	c = thread()
 	does("Submit", "work", submit(c, "", model.SubmitQueue))
 	does("Offer", "", claim(c))
 	does("Accept", "stored", accept)
-	does("Cancel of a running turn", "work cancelled", cancelled(store.CancelTarget{Tree: c}))
-	does("a repeated Cancel", "work cancelled", cancelled(store.CancelTarget{Tree: c}))
+	does("Cancel of a running turn", "work cancelled", cancelled(model.CancelTarget{Tree: c}))
+	does("a repeated Cancel", "work cancelled", cancelled(model.CancelTarget{Tree: c}))
 
 	// A thread that is given up.
 	d := thread()

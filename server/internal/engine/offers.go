@@ -11,7 +11,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // offers remembers which turns were offered here, and which runners didn't
@@ -71,7 +70,7 @@ func newOffers(due func()) *offers {
 }
 
 // made notes an offer.
-func (o *offers) made(of *turn.Offer) {
+func (o *offers) made(of *model.Offer) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := time.Now()

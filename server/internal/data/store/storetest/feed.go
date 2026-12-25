@@ -538,7 +538,7 @@ func testCancelledOf(t *suite) {
 	}
 	cancel := func(thread string) {
 		t.Helper()
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: thread})
 		t.ok(err)
 	}
 	a, turnA := t.running("acme", "w1")
@@ -556,7 +556,7 @@ func testCancelledOf(t *suite) {
 	// A turn that waits behind another one, or that a claim before this one
 	// started, is nothing to tell the owner of.
 	queued := t.submit(a.Thread)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: queued})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: queued})
 	t.ok(err)
 	t.equal(list("w1"), []store.RunningTurn{ofA})
 	t.release(a, true)

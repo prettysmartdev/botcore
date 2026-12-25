@@ -72,7 +72,7 @@ func TestTries(t *testing.T) {
 // has never seen, as after a failover.
 func TestWrongTokensDontKeepOutRightOnes(t *testing.T) {
 	r := newAccessRig(t)
-	a := NewAccess(r.st, testToken, slog.New(slog.DiscardHandler))
+	a := newAccess(r.st, testToken, slog.New(slog.DiscardHandler))
 	a.holdBack = time.Hour
 	now := time.Now()
 	a.tries.now = func() time.Time { return now }
@@ -152,7 +152,7 @@ func (s *slow) Token(ctx context.Context, id string) (model.Token, error) {
 func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	r := newAccessRig(t)
 	st := &slow{Store: r.st, unknown: map[string]bool{}, answer: make(chan struct{})}
-	a := NewAccess(st, testToken, slog.New(slog.DiscardHandler))
+	a := newAccess(st, testToken, slog.New(slog.DiscardHandler))
 	a.holdBack = 0
 	a.ttl = 0 // a known token is read again each time
 	_, known := r.create(NewToken{Kind: "admin"})
@@ -203,7 +203,7 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 func TestUnknownTokensAreRemembered(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
-	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
+	a := newAccess(st, "", slog.New(slog.DiscardHandler))
 	a.holdBack = 0
 	id, token := newToken()
 	try := func() *Error {
@@ -238,7 +238,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 func TestRefusedTokensAreLogged(t *testing.T) {
 	r := newAccessRig(t)
 	out := &output{}
-	a := NewAccess(r.st, testToken, out.log())
+	a := newAccess(r.st, testToken, out.log())
 	now := time.Now()
 	a.refused.now = func() time.Time { return now }
 	id, gone := r.create(NewToken{Kind: "admin"})

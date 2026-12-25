@@ -11,6 +11,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
@@ -28,7 +29,7 @@ func main() {
 	os.Exit(code)
 }
 
-func serve(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	i, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Logger: log}, Listen: true})
 	if err != nil {
 		return err

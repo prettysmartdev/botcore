@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -53,7 +54,7 @@ func TestBridgeStartsAgain(t *testing.T) {
 // How often botcore looks for work has nothing to do with how long it waits after a
 // failure.
 func TestBridgeStartsAgainWhateverTheSweep(t *testing.T) {
-	cfg, _, err := ResolveConfig(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "1h"}[k] })
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "1h"}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func TestBridgeRefusesJobs(t *testing.T) {
 
 func TestCheckBridges(t *testing.T) {
 	q, st := make(brittle), dbtest.Open(t).Store
-	cfg, _, err := ResolveConfig(nil, func(string) string { return "" })
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}

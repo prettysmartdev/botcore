@@ -13,8 +13,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // shortLease is also how long a runner must have been here before it takes a lost
@@ -49,7 +47,7 @@ func TestLostTurnStaysWithItsRunner(t *testing.T) {
 	for _, back := range []bool{false, true} {
 		t.Run(map[bool]string{false: "still away", true: "back"}[back], func(t *testing.T) {
 			r := newRig(t, short)
-			rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+			rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 			r.attach(rn, "agent", "v1", 5)
 			thread, id := r.submit("agent")
 			a := rn.assignment()
@@ -76,7 +74,7 @@ func TestLostTurnStaysWithItsRunner(t *testing.T) {
 // its result through.
 func TestLostTurnOfAConnectedRunner(t *testing.T) {
 	r := newRig(t, short)
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100)}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100)}
 	r.attach(rn, "agent", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
@@ -104,7 +102,7 @@ func TestLostTurnOfAConnectedRunner(t *testing.T) {
 // the slot is never lost for good.
 func TestLostTurnInTheLastSlot(t *testing.T) {
 	r := newRig(t, short)
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100)}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100)}
 	r.attach(rn, "agent", "v1", 1)
 	_, id := r.submit("agent")
 	rn.assignment()
@@ -175,7 +173,7 @@ func (r *rig) another(change func(*engine.Options)) *rig {
 
 // What needs no runner goes on without one.
 func TestLostTurnEndsWithoutARunner(t *testing.T) {
-	lose := func(r *rig) (*turn.Assignment, string) {
+	lose := func(r *rig) (*model.Assignment, string) {
 		rn := r.connect("r1", "agent", "v1", 5)
 		thread, _ := r.submit("agent")
 		a := rn.assignment()
@@ -190,7 +188,7 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 		r := newRig(t, short)
 		a, thread := lose(r)
 		r.expired(thread, 0)
-		r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: a.Turn.ID}))
+		r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: a.Turn.ID}))
 		ended(r, a.Turn.ID, model.TurnCancelled)
 	})
 	t.Run("another one cancelled", func(t *testing.T) {
@@ -199,7 +197,7 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 		sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{})
 		r.ok(err)
 		r.expired(thread, 0)
-		r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: sent.Turn.ID}))
+		r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: sent.Turn.ID}))
 		ended(r, sent.Turn.ID, model.TurnCancelled)
 		if _, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil); err != nil {
 			t.Errorf("the end of the lost turn: %v", err)

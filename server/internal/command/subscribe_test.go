@@ -10,7 +10,6 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // noSink takes a subscription's messages. It says when the first one comes, and
@@ -203,7 +202,7 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 	in, _ := r.work(other, "same", 1, "agent")
 	r.submit(r.thread("agent", "other"))
 	a := r.accept(other, r.got(in).Offer)
-	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", turn.Spec{Effect: model.EffectPure}); e != nil {
+	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", model.StepSpec{Effect: model.EffectPure}); e != nil {
 		t.Fatal(e)
 	}
 	sink := textSink{noSink{}, make(chan struct{}, 1), make(chan model.EarlyText, 100)}

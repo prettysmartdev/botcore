@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // edge stands before the services. It lets a caller in by the headers alone and
@@ -22,7 +23,7 @@ import (
 type edge struct {
 	next   http.Handler
 	access *command.Access
-	limits command.Limits
+	limits config.Limits
 	errs   *connect.ErrorWriter
 }
 

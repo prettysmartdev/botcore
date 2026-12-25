@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
@@ -53,7 +54,7 @@ func TestClosed(t *testing.T) {
 	if r.app.Access.Closed(t.Context()) {
 		t.Error("closed with a token in the environment")
 	}
-	a := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
+	a := newAccess(r.st, "", slog.New(slog.DiscardHandler))
 	if !a.Closed(t.Context()) {
 		t.Error("open without any token")
 	}
@@ -105,7 +106,7 @@ func TestRaiseThatCannotLock(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), `LOCK TABLE events IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{DatabaseURL: db.URL, DBLockTimeout: time.Second}
+	cfg := config.Config{DatabaseURL: db.URL, DBLockTimeout: time.Second}
 	err = RaiseGeneration(t.Context(), cfg, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "run it again") {
 		t.Errorf("%v; want it to say that nothing was changed and to run it again", err)

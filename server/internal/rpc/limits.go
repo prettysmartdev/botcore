@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -17,7 +18,7 @@ import (
 // goes over all fields, so one that is new has a limit too: text may be as long
 // as a name, a list may have as many entries as any other, and bytes may be
 // none. What may be more has a rule in fields.
-type limiter struct{ command.Limits }
+type limiter struct{ config.Limits }
 
 func (l limiter) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
@@ -69,16 +70,16 @@ const noLimit = math.MaxInt
 func (l limiter) fields(name protoreflect.FullName) rule {
 	switch name {
 	case "botcore.v1.Message.text", "botcore.v1.Message.role":
-		return rule{bytes: l.Input, env: command.EnvMaxInput, together: true}
+		return rule{bytes: l.Input, env: config.EnvMaxInput, together: true}
 	case "botcore.v1.StepResult.value", "botcore.v1.StepError.message", "botcore.v1.EndTurnRequest.result", "botcore.v1.EndTurnRequest.error",
 		"botcore.v1.AskSpec.question", "botcore.v1.AnswerRequest.answer":
-		return rule{bytes: l.Result, env: command.EnvMaxResult}
+		return rule{bytes: l.Result, env: config.EnvMaxResult}
 	case "botcore.v1.NewEvent.data":
-		return rule{bytes: l.Event, env: command.EnvMaxEvent}
+		return rule{bytes: l.Event, env: config.EnvMaxEvent}
 	case "botcore.v1.OutboxJob.data":
-		return rule{bytes: l.Outbox, env: command.EnvMaxOutbox}
+		return rule{bytes: l.Outbox, env: config.EnvMaxOutbox}
 	case "botcore.v1.StreamTextRequest.text":
-		return rule{bytes: l.Text, env: command.EnvMaxText}
+		return rule{bytes: l.Text, env: config.EnvMaxText}
 	case "botcore.v1.CreateThreadRequest.labels":
 		return rule{bytes: l.LabelValue, key: l.LabelKey, entries: l.Labels}
 	case "botcore.v1.CreateThreadRequest.scope", "botcore.v1.ScopePath.tiers":

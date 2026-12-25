@@ -15,6 +15,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
@@ -34,7 +35,7 @@ func with(header http.Header) connect.ClientOption {
 
 // The headers of a call decide what it may do, on a connection and in memory.
 func TestGrantHeader(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	create := func(header http.Header, scope ...string) botcorev1.ErrorCode {
 		t.Helper()
 		_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, with(header)).CreateThread(t.Context(),
@@ -88,7 +89,7 @@ func errorCode(t *testing.T, err error) botcorev1.ErrorCode {
 // threads, until the token is revoked.
 func TestRunnerTokenOverTheWire(t *testing.T) {
 	db := dbtest.Open(t)
-	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +179,7 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 // A flood of wrong tokens keeps no right one out that comes from the same address,
 // also none that the instance has not seen yet.
 func TestWrongTokensOverTheWire(t *testing.T) {
-	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}

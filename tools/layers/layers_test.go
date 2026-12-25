@@ -30,6 +30,13 @@ func TestCheck(t *testing.T) {
 
 		{"rpc uses command", "server/internal/rpc", "server/internal/command", true, true},
 		{"rpc uses model", "server/internal/rpc", "server/internal/data/model", true, true},
+		{"rpc uses config", "server/internal/rpc", "server/internal/data/config", true, true},
+		{"cli uses config", "server/internal/cli", "server/internal/data/config", true, true},
+		{"instance uses config", "server/internal/instance", "server/internal/data/config", true, true},
+		{"main uses config", "server/cmd/botcore", "server/internal/data/config", true, true},
+		{"library uses config", "server", "server/internal/data/config", true, true},
+		{"library not model", "server", "server/internal/data/model", false, false},
+		{"submit not config", "server/submit", "server/internal/data/config", false, true},
 		{"rpc uses proto", "server/internal/rpc", "proto/gen/botcore/v1", true, true},
 		{"rpc uses store in tests", "server/internal/rpc", "server/internal/data/store/postgres", false, true},
 		{"rpc uses engine in tests", "server/internal/rpc", "server/internal/engine", false, true},

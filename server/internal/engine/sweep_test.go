@@ -14,7 +14,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // hiccup is a store that can't list the inbox a few times.
@@ -59,7 +58,7 @@ func TestSweepIntervalDrivesOnlyLooks(t *testing.T) {
 	a := rn.assignment()
 
 	// The outbox.
-	_, err := r.e.Turns.Begin(r.ctx, a.Lease, a.Turn.ID, "s", turn.Spec{Effect: model.EffectPure})
+	_, err := r.e.Turns.Begin(r.ctx, a.Lease, a.Turn.ID, "s", model.StepSpec{Effect: model.EffectPure}, nil)
 	r.ok(err)
 	_, err = r.e.Turns.Commit(r.ctx, a.Lease, a.Turn.ID, "s", json.RawMessage(`1`), nil, nil, nil, []model.OutboxJob{{Queue: "mail"}})
 	r.ok(err)

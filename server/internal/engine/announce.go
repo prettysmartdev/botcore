@@ -12,7 +12,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // announceWithin is how long it may take to announce a commit. Only the queue driver
@@ -76,7 +75,7 @@ func (e *Engine) heard(k bus.Kind, here bool) {
 }
 
 // Cancel marks turns as cancelled. Their runners hear of it from committed.
-func (e *Engine) Cancel(ctx context.Context, target store.CancelTarget) error {
+func (e *Engine) Cancel(ctx context.Context, target model.CancelTarget) error {
 	_, err := e.st.Cancel(ctx, target)
 	// What still waits in the inbox is only marked, which no commit reports. It ends
 	// when it is moved.
@@ -103,7 +102,7 @@ func (e *Engine) tellRunning(ctx context.Context, running []store.RunningTurn) {
 // that, it can't take a turn either and goes. A runner that is alive dials in
 // again, and hears of the cancel with its next heartbeat.
 func (e *Engine) tellCancelled(ctx context.Context, rn *dispatch.Runner, r store.RunningTurn) error {
-	err := rn.Conn.Send(ctx, dispatch.Work{Cancel: &dispatch.Cancel{Thread: r.Thread, Turn: r.Turn}})
+	err := rn.Conn.Send(ctx, model.Work{Cancel: &model.WorkCancel{Thread: r.Thread, Turn: r.Turn}})
 	if err != nil {
 		e.Runners.Drop(rn)
 	}
@@ -159,9 +158,9 @@ func (e *Engine) SlotFreed(ctx context.Context, runner string) {
 }
 
 // BeginStep records the intent to run a step, or returns its outcome. A turn that
-// parks gives its runner's slot back.
-func (e *Engine) BeginStep(ctx context.Context, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, error) {
-	out, err := e.Turns.Begin(ctx, l, turnID, key, spec)
+// parks gives its runner's slot back. spawnable is that of Turns.Begin.
+func (e *Engine) BeginStep(ctx context.Context, l model.Lease, turnID, key string, spec model.StepSpec, spawnable func(runtime string) bool) (model.Outcome, error) {
+	out, err := e.Turns.Begin(ctx, l, turnID, key, spec, spawnable)
 	if err == nil && out.Parked {
 		e.SlotFreed(ctx, l.Owner)
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // blind is an engine that finds nothing by itself for as long as a test takes.
@@ -38,7 +37,7 @@ func TestWriteThroughTheStoreIsAnnounced(t *testing.T) {
 		r.eventually(fmt.Sprintf("the reader to get event %d", n), func() bool { return len(reader.types()) == n })
 	}
 
-	_, err := r.st.Cancel(r.ctx, store.CancelTarget{Thread: a.Thread.ID})
+	_, err := r.st.Cancel(r.ctx, model.CancelTarget{Thread: a.Thread.ID})
 	r.ok(err)
 	rn.cancelOf(a.Turn.ID)
 	free := r.thread("agent") // the deletion of one that is held waits for the lease
@@ -70,7 +69,7 @@ func TestAFailedWakeFailsNothing(t *testing.T) {
 	r.ok(err)
 	a := rn.assignment()
 	reader, _ := r.follow(model.Selector{Thread: thread})
-	_, err = r.e.Turns.Begin(r.ctx, a.Lease, a.Turn.ID, "child", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent"}})
+	_, err = r.e.Turns.Begin(r.ctx, a.Lease, a.Turn.ID, "child", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent"}}, nil)
 	r.ok(err)
 	r.eventually("the reader to hear of the child", func() bool { return len(reader.types()) > 0 })
 	if child := rn.assignment(); child.Thread.ParentID != thread {

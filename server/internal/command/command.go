@@ -45,8 +45,8 @@ type Commands struct {
 	tenants *tenants.Gauge
 }
 
-// New checks the options.
-func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
+// newCommands checks the options.
+func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.MaxQueued < 1 {
 		return nil, fmt.Errorf("the queue limit must be at least 1")
 	}
@@ -173,7 +173,7 @@ func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key 
 }
 
 // Cancel stops a turn, a thread's turns or a tree's turns. Logs are kept.
-func (c *Commands) Cancel(ctx context.Context, id Identity, target store.CancelTarget) *Error {
+func (c *Commands) Cancel(ctx context.Context, id Identity, target model.CancelTarget) *Error {
 	if e := id.can(model.VerbWrite); e != nil {
 		return e
 	}
@@ -248,14 +248,14 @@ func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, a
 // RunnerHello is what a runner says when it dials in.
 type RunnerHello struct {
 	RunnerID string
-	Runtimes map[string]RuntimeInfo
+	Runtimes map[string]model.RuntimeInfo
 	MaxTurns int
 }
 
 // Work registers a connected runner until ctx ends or its token is revoked.
 // Offers, cancels, wakes and deletions go to conn. A runner token gets only
 // those of the tenants it names, and may offer only the runtimes it names.
-func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn dispatch.RunnerConn) *Error {
+func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn RunnerConn) *Error {
 	if e := id.runs(); e != nil {
 		return e
 	}
@@ -325,7 +325,7 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 // AcceptTurn starts a turn that the runner was offered under the lease, and
 // returns it. A repeat returns the same. Without an assignment, the turn is not to
 // be run any more, and another one may be offered in its place.
-func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, turnID string, rt RuntimeInfo) (*turn.Assignment, *turn.Offer, *Error) {
+func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, turnID string, rt model.RuntimeInfo) (*model.Assignment, *model.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, nil, e
 	}
@@ -350,22 +350,23 @@ func (c *Commands) WithdrawOffer(ctx context.Context, id Identity, l model.Lease
 
 // BeginStep records the intent to run a step, or returns its stored
 // outcome. A runner token starts children only on the runtimes that it names.
-func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, *Error) {
+func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec model.StepSpec) (model.Outcome, *Error) {
 	runner := l.Owner
 	if e := id.lease(&l); e != nil {
-		return turn.Outcome{}, e
+		return model.Outcome{}, e
 	}
+	var spawnable func(runtime string) bool // all
 	if id.kind == model.TokenRunner {
-		spec.Spawnable = id.serves.MaySpawn
+		spawnable = id.serves.MaySpawn
 	}
-	out, err := c.eng.BeginStep(ctx, l, turnID, key, spec)
+	out, err := c.eng.BeginStep(ctx, l, turnID, key, spec, spawnable)
 	var no *turn.NotSpawnable
 	if errors.As(err, &no) {
 		c.log.WarnContext(ctx, "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
 			"runtime", no.On, "bot", no.Bot, "step", no.Key, "thread", l.Thread, "turn", turnID, "runner", runner, "token", id.tokenName())
 	}
 	if err != nil {
-		return turn.Outcome{}, c.fail(ctx, "begin step", err)
+		return model.Outcome{}, c.fail(ctx, "begin step", err)
 	}
 	return out, nil
 }
@@ -418,7 +419,7 @@ type TurnEnd struct {
 
 // EndTurn ends a turn and offers the thread's next one. Without one, the
 // runner goes on holding the thread.
-func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Offer, *Error) {
+func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*model.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
@@ -431,7 +432,7 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 
 // NextTurn offers the next turn of a thread the runner holds between turns.
 // Without one, the runner goes on holding the thread.
-func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt RuntimeInfo) (*turn.Offer, *Error) {
+func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt model.RuntimeInfo) (*model.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
@@ -462,7 +463,7 @@ func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string,
 
 // Heartbeat renews a runner's leases and reports lost ones, cancelled
 // turns, and idle threads that have a turn waiting.
-func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, leases []model.Lease) ([]store.LeaseState, *Error) {
+func (c *Commands) Heartbeat(ctx context.Context, id Identity, runner string, leases []model.Lease) ([]model.LeaseState, *Error) {
 	if e := id.runs(); e != nil {
 		return nil, e
 	}

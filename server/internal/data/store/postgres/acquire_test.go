@@ -208,8 +208,8 @@ func TestLockWaitEnds(t *testing.T) {
 			_, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
 			return err
 		}},
-		{"Cancel", thread, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, store.CancelTarget{Thread: thread}); return err }},
-		{"Cancel of a tree", child, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, store.CancelTarget{Tree: thread}); return err }},
+		{"Cancel", thread, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, model.CancelTarget{Thread: thread}); return err }},
+		{"Cancel of a tree", child, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, model.CancelTarget{Tree: thread}); return err }},
 		{"Delete", child, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, child, false) }},
 		{"Delete whose parent is locked", thread, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, child, false) }},
 		{"Delete of a tree", child, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, thread, true) }},
@@ -257,7 +257,7 @@ func TestLockWaitEndsBeforeTheCall(t *testing.T) {
 			return err
 		},
 		"Cancel": func(ctx context.Context) error {
-			_, err := s.Cancel(ctx, store.CancelTarget{Thread: thread})
+			_, err := s.Cancel(ctx, model.CancelTarget{Thread: thread})
 			return err
 		},
 		"Delete": func(ctx context.Context) error { return s.Delete(ctx, thread, true) },

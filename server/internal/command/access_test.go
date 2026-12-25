@@ -12,11 +12,10 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // accessRig is an instance and the tokens of its database.
@@ -36,7 +35,7 @@ func newAccessRig(t *testing.T) *accessRig {
 // newLeasingRig is newAccessRig with a length for the leases.
 func newLeasingRig(t *testing.T, lease string) *accessRig {
 	t.Helper()
-	cfg, _, err := ResolveConfig(nil, func(k string) string {
+	cfg, _, err := config.Resolve(nil, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_SWEEP_INTERVAL": "50ms", "BOTCORE_LEASE_TTL": lease}[k]
 	})
 	if err != nil {
@@ -130,7 +129,7 @@ func TestIdentify(t *testing.T) {
 	}
 
 	// Without BOTCORE_TOKEN, nothing but a stored token gets in.
-	bare := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
+	bare := newAccess(r.st, "", slog.New(slog.DiscardHandler))
 	for _, token := range []string{"", testToken} {
 		_, e := bare.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "no bootstrap token", e, CodeUnauthenticated)
@@ -238,13 +237,13 @@ var clientOps = []struct {
 		return e
 	}},
 	{"cancel a turn", VerbWrite, func(ctx context.Context, c *Commands, id Identity, _, turn string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Turn: turn})
+		return c.Cancel(ctx, id, model.CancelTarget{Turn: turn})
 	}},
 	{"cancel a thread", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Thread: thread})
+		return c.Cancel(ctx, id, model.CancelTarget{Thread: thread})
 	}},
 	{"cancel a tree", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Tree: thread})
+		return c.Cancel(ctx, id, model.CancelTarget{Tree: thread})
 	}},
 	{"delete a tree", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
 		return c.Delete(ctx, id, thread, true)
@@ -392,15 +391,15 @@ func TestTokenOperationsNeedAnAdmin(t *testing.T) {
 }
 
 // mail takes what a runner is sent.
-type mail chan dispatch.Work
+type mail chan model.Work
 
-func (b mail) Send(_ context.Context, w dispatch.Work) error { b <- w; return nil }
+func (b mail) Send(_ context.Context, w model.Work) error { b <- w; return nil }
 
 func (r *accessRig) work(id Identity, name string, slots int, runtimes ...string) (mail, chan *Error) {
 	in, done := make(mail, 100), make(chan *Error, 1)
-	h := RunnerHello{RunnerID: name, MaxTurns: slots, Runtimes: map[string]RuntimeInfo{}}
+	h := RunnerHello{RunnerID: name, MaxTurns: slots, Runtimes: map[string]model.RuntimeInfo{}}
 	for _, rt := range runtimes {
-		h.Runtimes[rt] = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+		h.Runtimes[rt] = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 	}
 	go func() { done <- r.app.Commands.Work(r.Context(), id, h, in) }()
 	return in, done
@@ -413,19 +412,19 @@ func (r *accessRig) run() {
 	r.Cleanup(func() { cancel(); <-done })
 }
 
-func (r *accessRig) got(in mail) dispatch.Work {
+func (r *accessRig) got(in mail) model.Work {
 	r.Helper()
 	select {
 	case w := <-in:
 		return w
 	case <-time.After(15 * time.Second):
 		r.Fatal("the runner was sent nothing")
-		return dispatch.Work{}
+		return model.Work{}
 	}
 }
 
 // accept accepts a turn for the runner that was offered it.
-func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
+func (r *accessRig) accept(id Identity, o *model.Offer) *model.Assignment {
 	r.Helper()
 	if o == nil {
 		r.Fatal("the runner was offered nothing")
@@ -437,7 +436,7 @@ func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
 	return a
 }
 
-var testRuntime = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+var testRuntime = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 
 func (r *accessRig) nothing(what string, in mail) {
 	r.Helper()
@@ -498,7 +497,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 
 	// Another token's runner under the same id is another runner.
 	otherIn, _ := r.work(other, "same", 5, "agent")
-	var theirs *Offer
+	var theirs *model.Offer
 	var deletion *model.Deletion
 	for theirs == nil || deletion == nil {
 		w := r.got(otherIn)
@@ -520,7 +519,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	calls := func(id Identity, l model.Lease, turnID string) map[string]*Error {
 		out := map[string]*Error{}
 		_, _, out["accept"] = c.AcceptTurn(ctx, id, l, turnID, testRuntime)
-		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", turn.Spec{Effect: model.EffectPure})
+		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", model.StepSpec{Effect: model.EffectPure})
 		_, out["text"] = c.StreamText(ctx, id, l, turnID, "k", 0, "x", false)
 		_, out["early text"] = c.StreamText(ctx, id, l, turnID, "k", 1, "y", true)
 		_, out["commit"] = c.CommitStep(ctx, id, l, turnID, "k", StepCommit{Value: json.RawMessage(`1`)})
@@ -646,7 +645,7 @@ func (r *accessRig) take(id Identity, thread, runner string) (_ model.Lease, tur
 	return *l, turnID
 }
 
-func spawned(t *testing.T, out turn.Outcome, e *Error) string {
+func spawned(t *testing.T, out model.Outcome, e *Error) string {
 	t.Helper()
 	if e != nil || out.Done == nil {
 		t.Fatalf("spawn: %+v, %v", out, e)
@@ -669,7 +668,7 @@ func TestRunnerReadsOnlyWhatItHolds(t *testing.T) {
 	_, twin := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	id := r.identify(token)
 	spawn := func(l model.Lease, turnID, key string) string {
-		out, e := c.BeginStep(ctx, id, l, turnID, key, turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}})
+		out, e := c.BeginStep(ctx, id, l, turnID, key, model.StepSpec{Spawn: &model.Spawn{Runtime: "agent", Input: hi}})
 		return spawned(t, out, e)
 	}
 	parent, parentTurn := r.heldBy(id, "r1")
@@ -734,28 +733,28 @@ func TestSpawnWithinTheToken(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		who, token string
-		child      turn.Spawn
+		child      model.Spawn
 		ok         bool
 	}{
-		{"plain", plain, turn.Spawn{Runtime: "agent"}, true},
-		{"plain", plain, turn.Spawn{Bot: "own-bot"}, true},
-		{"plain", plain, turn.Spawn{Runtime: "listed"}, false},
-		{"plain", plain, turn.Spawn{Bot: "listed-bot"}, false},
-		{"plain", plain, turn.Spawn{Bot: "other-bot"}, false},
-		{"listing", more, turn.Spawn{Runtime: "agent"}, true},
-		{"listing", more, turn.Spawn{Runtime: "listed"}, true},
-		{"listing", more, turn.Spawn{Bot: "listed-bot"}, true},
-		{"listing", more, turn.Spawn{Runtime: "secret-runtime"}, false},
-		{"listing", more, turn.Spawn{Runtime: "Listed"}, false},
-		{"listing", more, turn.Spawn{Bot: "other-bot"}, false},
-		{"admin", testToken, turn.Spawn{Runtime: "secret-runtime"}, true},
+		{"plain", plain, model.Spawn{Runtime: "agent"}, true},
+		{"plain", plain, model.Spawn{Bot: "own-bot"}, true},
+		{"plain", plain, model.Spawn{Runtime: "listed"}, false},
+		{"plain", plain, model.Spawn{Bot: "listed-bot"}, false},
+		{"plain", plain, model.Spawn{Bot: "other-bot"}, false},
+		{"listing", more, model.Spawn{Runtime: "agent"}, true},
+		{"listing", more, model.Spawn{Runtime: "listed"}, true},
+		{"listing", more, model.Spawn{Bot: "listed-bot"}, true},
+		{"listing", more, model.Spawn{Runtime: "secret-runtime"}, false},
+		{"listing", more, model.Spawn{Runtime: "Listed"}, false},
+		{"listing", more, model.Spawn{Bot: "other-bot"}, false},
+		{"admin", testToken, model.Spawn{Runtime: "secret-runtime"}, true},
 	} {
 		t.Run(tc.who+" "+tc.child.Runtime+tc.child.Bot, func(t *testing.T) {
 			id := r.identify(tc.token)
 			l, turnID := r.heldBy(id, "r")
 			before, logged := stored(), len(out.String())
 			tc.child.Input = hi
-			begun, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &tc.child})
+			begun, e := c.BeginStep(ctx, id, l, turnID, "s", model.StepSpec{Spawn: &tc.child})
 			if tc.ok {
 				spawned(t, begun, e)
 				if line := out.String()[logged:]; line != "" {
@@ -787,7 +786,7 @@ func TestSpawnWithinTheToken(t *testing.T) {
 				}
 			}
 			// The runner has the thread and the turn as before.
-			if _, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}}); e != nil {
+			if _, e := c.BeginStep(ctx, id, l, turnID, "s", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent", Input: hi}}); e != nil {
 				t.Errorf("another spawn after the refusal: %v", e)
 			}
 			if _, e := c.EndTurn(ctx, id, l, turnID, TurnEnd{Status: model.TurnDone}); e != nil {
@@ -806,7 +805,7 @@ func TestStoredSpawnIsNotCheckedAgain(t *testing.T) {
 	_, plain := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	first, second := r.identify(more), r.identify(plain)
 	l, turnID := r.heldBy(first, "r")
-	spec := turn.Spec{Spawn: &turn.Spawn{Runtime: "listed", Input: hi}}
+	spec := model.StepSpec{Spawn: &model.Spawn{Runtime: "listed", Input: hi}}
 	out, e := c.BeginStep(ctx, first, l, turnID, "s", spec)
 	child := spawned(t, out, e)
 	if _, e := c.SaveRefs(ctx, first, l, nil, true, ""); e != nil {
@@ -953,7 +952,7 @@ func TestTokensDuringAnOutage(t *testing.T) {
 
 	// A token whose row is gone is no good either.
 	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
-	gone, cancelGone := (Identity{token: "x", access: NewAccess(without, "", slog.Default())}).Watch(t.Context())
+	gone, cancelGone := (Identity{token: "x", access: newAccess(without, "", slog.Default())}).Watch(t.Context())
 	defer cancelGone()
 	select {
 	case <-gone.Done():
@@ -982,7 +981,7 @@ func (s *asked) GoodTokens(ctx context.Context, ids []string) ([]string, error) 
 func TestWatchesShareTheirReads(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
-	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
+	a := newAccess(st, "", slog.New(slog.DiscardHandler))
 	a.ttl = 200 * time.Millisecond
 	watch := func(token string, n int) (calls []context.Context) {
 		id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
@@ -1027,7 +1026,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 }
 
 func TestTenantLimit(t *testing.T) {
-	cfg, _, err := ResolveConfig([]string{"--max-tenant-turns=2"}, func(string) string { return "" })
+	cfg, _, err := config.Resolve([]string{"--max-tenant-turns=2"}, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1158,7 +1157,7 @@ func (s *flaky) GoodTokens(ctx context.Context, ids []string) ([]string, error) 
 func TestLogOfTokensThatCantBeChecked(t *testing.T) {
 	r := newAccessRig(t)
 	st, out := &flaky{Store: r.st}, &output{}
-	a := NewAccess(st, "", out.log())
+	a := newAccess(st, "", out.log())
 	a.ttl = 20 * time.Millisecond
 	_, token := r.create(NewToken{Kind: "admin"})
 	id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})

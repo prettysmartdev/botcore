@@ -31,16 +31,12 @@ import (
 // connectTimeout is how long opening may take.
 const connectTimeout = 10 * time.Second
 
-// ErrUnreachable is what an error is, for errors.Is, if the database could not
-// be reached or opened, or was lost meanwhile. The same call may work later.
-var ErrUnreachable = model.ErrUnreachable
-
-// unreachable makes err an ErrUnreachable. Its text stays the same.
+// unreachable makes err a model.ErrUnreachable. Its text stays the same.
 type unreachable struct{ error }
 
-func (e unreachable) Unwrap() []error { return []error{e.error, ErrUnreachable} }
+func (e unreachable) Unwrap() []error { return []error{e.error, model.ErrUnreachable} }
 
-// marked makes err an ErrUnreachable if it is an outage.
+// marked makes err a model.ErrUnreachable if it is an outage.
 func marked(outage bool, err error) error {
 	if outage {
 		return unreachable{err}
@@ -67,8 +63,8 @@ type Options struct {
 }
 
 // Open connects to the database. One that is not at schema.Version is a
-// schema.VersionError, one that can't be reached is ErrUnreachable, and a URL
-// that can't work is config.ErrInvalid.
+// model.SchemaError, one that can't be reached is model.ErrUnreachable, and a URL
+// that can't work is model.ErrConfig.
 func Open(ctx context.Context, url string, o Options) (*Database, error) {
 	path, isFile, err := sqliteFile(url)
 	if err != nil {
@@ -77,7 +73,7 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 	if isFile {
 		s, err := sqlite.Open(ctx, path, false)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("there is no file %s: %w", path, &schema.VersionError{})
+			return nil, fmt.Errorf("there is no file %s: %w", path, &model.SchemaError{})
 		}
 		if err != nil {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))

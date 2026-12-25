@@ -14,6 +14,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -99,7 +100,7 @@ func nextEvent(t *testing.T, in <-chan *botcorev1.SubscribeResponse) (*botcorev1
 }
 
 func TestSubscribe(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	go s.runner(ctx, t, "r", 4)
@@ -151,7 +152,7 @@ func TestSubscribe(t *testing.T) {
 }
 
 func TestSubscribeRefuses(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	deep := byThread("x")
@@ -192,7 +193,7 @@ func TestSubscribeRefuses(t *testing.T) {
 // in what a subscriber gets.
 func TestSubscribersGetNoRefs(t *testing.T) {
 	const secret = "hunter2"
-	s := newServer(t, command.Config{LeaseTTL: time.Minute}, command.AppOptions{})
+	s := newServer(t, config.Config{LeaseTTL: time.Minute}, command.AppOptions{})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	ok := func(err error) {
@@ -267,7 +268,7 @@ func TestInstancesTellEachOther(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 	defer cancel()
-	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
 	// Until both listen.
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
@@ -276,7 +277,7 @@ func TestInstancesTellEachOther(t *testing.T) {
 	// The runner has a token of its own, which is a part of its name in the
 	// database.
 	log := slog.New(slog.DiscardHandler)
-	tokens, err := command.OpenTokens(ctx, command.Config{DatabaseURL: db.URL}, log)
+	tokens, err := command.OpenTokens(ctx, config.Config{DatabaseURL: db.URL}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	if db.Pool() == nil {
 		t.Skip("only on Postgres")
 	}
-	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
@@ -410,7 +411,7 @@ func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
 	if db.Pool() == nil {
 		t.Skip("only on Postgres")
 	}
-	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)

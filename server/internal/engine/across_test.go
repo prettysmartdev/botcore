@@ -17,9 +17,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // looks is a store that counts the looks that the bus can cause, and whose
@@ -143,7 +141,7 @@ func TestCancelReachesARunnerElsewhere(t *testing.T) {
 		thread, id := a.submit("agent")
 		rn.assignment()
 		a.muted(broken) // what can't be sent is sent later
-		a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Thread: thread}))
+		a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Thread: thread}))
 		rn.cancelOf(id)
 	}
 }
@@ -156,7 +154,7 @@ func TestCancelPassesADeadStream(t *testing.T) {
 	rn := b.connect("r1", "agent", "v1", 1)
 	thread, id := a.submit("agent")
 	rn.assignment()
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Thread: thread}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Thread: thread}))
 	rn.cancelOf(id)
 }
 
@@ -167,7 +165,7 @@ func TestCancelDropsABrokenStream(t *testing.T) {
 	thread, _ := r.submit("agent")
 	rn.assignment()
 	rn.broken.Store(true)
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Thread: thread}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Thread: thread}))
 	if rn.dropped.Load() != 1 || r.e.Runners.ByID("r1") != nil {
 		t.Errorf("the stream was dropped %d times", rn.dropped.Load())
 	}
@@ -371,7 +369,7 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 	rn := b.connect("a runner with a name", "agent", "v1", 1)
 	thread, id := a.submit("agent")
 	l := rn.assignment().Lease
-	_, err := b.e.Turns.Begin(b.ctx, l, id, "k", turn.Spec{Effect: model.EffectPure})
+	_, err := b.e.Turns.Begin(b.ctx, l, id, "k", model.StepSpec{Effect: model.EffectPure}, nil)
 	b.ok(err)
 	b.ok(b.e.EarlyText(b.ctx, l, id, "k", 0, "secret"))
 	b.eventually("the text at the same instance", func() bool { here.mu.Lock(); defer here.mu.Unlock(); return len(here.text) == 1 })
@@ -391,7 +389,7 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 		t.Errorf("the stored text is %q, %v", text.Text, err)
 	}
 	there.mu.Unlock()
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Turn: id}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Turn: id}))
 	rn.cancelOf(id)
 	a.e.SlotFreed(a.ctx, l.Owner)
 	a.ok(a.e.Delete(a.ctx, thread, true))
@@ -450,7 +448,7 @@ func TestForgedNotices(t *testing.T) {
 	reader.mu.Unlock()
 
 	// What is true gets through as before, and once however often it is told.
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Turn: id}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Turn: id}))
 	rn.cancelOf(id)
 	for range 5 {
 		seen := onB.cancelled.Load()
@@ -459,7 +457,7 @@ func TestForgedNotices(t *testing.T) {
 	}
 	rn.idle()
 	// A stream that is new hasn't heard it.
-	again := &runner{rig: b, id: rn.id, work: make(chan dispatch.Work, 100)}
+	again := &runner{rig: b, id: rn.id, work: make(chan model.Work, 100)}
 	b.attach(again, "agent", "v1", 1)
 	send(`VALUES ('AAAAAAAAAAAA:c')`)
 	again.cancelOf(id)
@@ -475,7 +473,7 @@ func TestTextOfAStaleRunnerIsNotPassedOn(t *testing.T) {
 	l := rn.assignment().Lease
 	begin := func(l model.Lease) {
 		t.Helper()
-		_, err := r.e.Turns.Begin(r.ctx, l, id, "k", turn.Spec{Effect: model.EffectPure})
+		_, err := r.e.Turns.Begin(r.ctx, l, id, "k", model.StepSpec{Effect: model.EffectPure}, nil)
 		r.ok(err)
 	}
 	begin(l)

@@ -166,18 +166,18 @@ func testCommitted(t *suite) {
 
 	// Cancels.
 	did("Cancel of a queued turn", woke(a), func() {
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: a})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: a})
 		t.ok(err)
 	})
 	mine := []store.RunningTurn{{Thread: l.Thread, Turn: turn, Owner: "w1"}}
 	for range 2 { // a repeat tells again: the first may have got lost
 		did("Cancel of a running turn", store.Committed{Wakes: wakes(l.Thread), Running: mine}, func() {
-			_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+			_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 			t.ok(err)
 		})
 	}
 	did("Cancel of an unknown turn", nothing, func() {
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: unknownID})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: unknownID})
 		t.is(err, model.ErrNotFound)
 	})
 

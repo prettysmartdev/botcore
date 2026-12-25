@@ -31,7 +31,7 @@ var (
 // CheckEnviron refuses an environment, in the form of os.Environ, that has a
 // BOTCORE_ variable which is no setting, or a setting that is empty although
 // that means nothing. Resolve can't see either: it asks for the names it knows,
-// and takes an empty value for none. The error is an ErrInvalid, names all of
+// and takes an empty value for none. The error is a model.ErrConfig, names all of
 // them and shows no value.
 func CheckEnviron(environ []string) error {
 	settings := Settings()

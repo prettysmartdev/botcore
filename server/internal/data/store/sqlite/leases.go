@@ -255,21 +255,21 @@ const extendable = `(CASE WHEN idle THEN coalesce(ready_at > :now - $4, 1)
 
 // Renew implements store.Store. A lease that ran out is still renewed if
 // nobody else has claimed the thread.
-func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]store.LeaseState, error) {
-	states := make([]store.LeaseState, len(leases))
+func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]model.LeaseState, error) {
+	states := make([]model.LeaseState, len(leases))
 	if len(leases) == 0 {
 		return states, nil
 	}
 	s.clock.leases(ttl)
 	err := s.inTx(ctx, func(t *txn) error {
 		for i, l := range leases {
-			st := store.LeaseState{Thread: l.Thread}
+			st := model.LeaseState{Thread: l.Thread}
 			var extended bool
 			err := t.get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END
 				WHERE id = $1 AND epoch = $2 AND owner = $3
 				RETURNING idle AND coalesce(ready_at <= :now, 0), `+extendable, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
 			if errors.Is(err, sql.ErrNoRows) {
-				states[i] = store.LeaseState{Thread: l.Thread, Lost: true}
+				states[i] = model.LeaseState{Thread: l.Thread, Lost: true}
 				continue
 			}
 			if err != nil {

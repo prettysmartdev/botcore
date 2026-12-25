@@ -7,7 +7,6 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
 )
@@ -87,7 +86,7 @@ const ProtocolVersion = "2"
 // full and shown without detail.
 func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Error {
 	var ce *Error
-	var version *schema.VersionError
+	var version *model.SchemaError
 	switch {
 	case err == nil:
 		return nil

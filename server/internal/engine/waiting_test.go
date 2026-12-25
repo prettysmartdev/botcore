@@ -14,7 +14,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 type output struct {
@@ -42,7 +41,7 @@ func (o *output) lines(text string) (out []string) {
 // deaf takes everything and does nothing.
 type deaf struct{}
 
-func (deaf) Send(context.Context, dispatch.Work) error { return nil }
+func (deaf) Send(context.Context, model.Work) error { return nil }
 
 func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	t.Parallel()
@@ -59,7 +58,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	// One slot, which the first of its turns takes for good.
 	defer e.Connect(ctx, &dispatch.Runner{ID: "r", MaxTurns: 1, Conn: deaf{},
-		Runtimes: map[string]turn.Runtime{"served": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()
+		Runtimes: map[string]model.RuntimeInfo{"served": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()
 	submit := func(runtime, tenant string) string {
 		t.Helper()
 		th, err := st.CreateThread(ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: runtime})
@@ -95,7 +94,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	}
 	// A runner that comes ends it.
 	defer e.Connect(ctx, &dispatch.Runner{ID: "s", MaxTurns: 10, Conn: deaf{},
-		Runtimes: map[string]turn.Runtime{"misspelled": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()
+		Runtimes: map[string]model.RuntimeInfo{"misspelled": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()
 	for began := time.Now(); left() != 0; time.Sleep(5 * time.Millisecond) {
 		if time.Since(began) > 30*time.Second {
 			t.Fatalf("%d threads are still remembered", left())

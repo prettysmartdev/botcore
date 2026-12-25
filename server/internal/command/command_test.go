@@ -11,19 +11,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/inbox"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 const testToken = "the right admin token"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()
-	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken, Version: ProtocolVersion})
+	id, e := newAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken, Version: ProtocolVersion})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -135,7 +135,7 @@ func TestErrorsOfWaitingSubmits(t *testing.T) {
 
 func TestNewChecksOptions(t *testing.T) {
 	usual := Options{MaxQueued: 1, MaxTenant: 1, PageSize: 500, Logger: slog.New(slog.DiscardHandler)}
-	if _, err := New(nil, nil, usual); err != nil {
+	if _, err := newCommands(nil, nil, usual); err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*Options){
@@ -146,7 +146,7 @@ func TestNewChecksOptions(t *testing.T) {
 	} {
 		o := usual
 		change(&o)
-		if _, err := New(nil, nil, o); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
+		if _, err := newCommands(nil, nil, o); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
 			t.Errorf("New with %s: %v", name, err)
 		}
 	}
@@ -156,29 +156,29 @@ func TestNewChecksOptions(t *testing.T) {
 // are nil here.
 func TestCallsRefusedUpFront(t *testing.T) {
 	ctx := t.Context()
-	c, err := New(nil, nil, Options{MaxQueued: 1, MaxTenant: 1, PageSize: 500, Logger: slog.New(slog.DiscardHandler)})
+	c, err := newCommands(nil, nil, Options{MaxQueued: 1, MaxTenant: 1, PageSize: 500, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := func(id Identity) map[string]*Error {
 		msg := []model.Message{{Text: "hi"}}
 		lease := model.Lease{Thread: "t", Epoch: 1, Owner: "r"}
-		runtimes := map[string]RuntimeInfo{"agent": {}}
+		runtimes := map[string]model.RuntimeInfo{"agent": {}}
 		work := func(h RunnerHello) *Error { return c.Work(ctx, id, h, nil) }
 		out := map[string]*Error{
-			"cancel of nothing": c.Cancel(ctx, id, store.CancelTarget{}),
-			"cancel of two":     c.Cancel(ctx, id, store.CancelTarget{Turn: "a", Thread: "b"}),
+			"cancel of nothing": c.Cancel(ctx, id, model.CancelTarget{}),
+			"cancel of two":     c.Cancel(ctx, id, model.CancelTarget{Turn: "a", Thread: "b"}),
 			"delete of nothing": c.Delete(ctx, id, "", true),
 
 			"work without an id":        work(RunnerHello{Runtimes: runtimes, MaxTurns: 1}),
 			"work with a long id":       work(RunnerHello{RunnerID: strings.Repeat("x", 201), Runtimes: runtimes, MaxTurns: 1}),
 			"work with a zero byte":     work(RunnerHello{RunnerID: "r\x00", Runtimes: runtimes, MaxTurns: 1}),
-			"work: zero in a name":      work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a\x00": {}}, MaxTurns: 1}),
-			"work: zero in a version":   work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a": {Version: "1\x00"}}, MaxTurns: 1}),
+			"work: zero in a name":      work(RunnerHello{RunnerID: "r", Runtimes: map[string]model.RuntimeInfo{"a\x00": {}}, MaxTurns: 1}),
+			"work: zero in a version":   work(RunnerHello{RunnerID: "r", Runtimes: map[string]model.RuntimeInfo{"a": {Version: "1\x00"}}, MaxTurns: 1}),
 			"work without runtimes":     work(RunnerHello{RunnerID: "r", MaxTurns: 1}),
-			"work with a nameless one":  work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"": {}}, MaxTurns: 1}),
+			"work with a nameless one":  work(RunnerHello{RunnerID: "r", Runtimes: map[string]model.RuntimeInfo{"": {}}, MaxTurns: 1}),
 			"work without slots":        work(RunnerHello{RunnerID: "r", Runtimes: runtimes}),
-			"work: park without replay": work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a": {Caps: model.Capabilities{Park: true}}}, MaxTurns: 1}),
+			"work: park without replay": work(RunnerHello{RunnerID: "r", Runtimes: map[string]model.RuntimeInfo{"a": {Caps: model.Capabilities{Park: true}}}, MaxTurns: 1}),
 		}
 		add := func(name string, e *Error) { out[name] = e }
 		create := func(name string, scope []string, runtime, bot string) {
@@ -215,9 +215,9 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		add("deletion done without a runner", c.DeletionDone(ctx, id, "", 1, "t"))
 		add("deletion done without an id", c.DeletionDone(ctx, id, "r", 0, "t"))
 		add("deletion done without a take", c.DeletionDone(ctx, id, "r", 1, ""))
-		_, e = c.NextTurn(ctx, id, lease, RuntimeInfo{Caps: model.Capabilities{Park: true}})
+		_, e = c.NextTurn(ctx, id, lease, model.RuntimeInfo{Caps: model.Capabilities{Park: true}})
 		add("next turn: park without replay", e)
-		_, _, e = c.AcceptTurn(ctx, id, lease, "u", RuntimeInfo{Caps: model.Capabilities{Park: true}})
+		_, _, e = c.AcceptTurn(ctx, id, lease, "u", model.RuntimeInfo{Caps: model.Capabilities{Park: true}})
 		add("accept: park without replay", e)
 		_, e = c.SaveRefs(ctx, id, lease, nil, false, "t")
 		add("a turn handed back without release", e)
@@ -238,7 +238,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		for name, l := range map[string]model.Lease{
 			"no lease": {}, "no epoch": {Thread: "t", Owner: "r"}, "no owner": {Thread: "t", Epoch: 1}, "no thread": {Owner: "r", Epoch: 1},
 		} {
-			_, e = c.BeginStep(ctx, id, l, "u", "k", turn.Spec{Effect: model.EffectPure})
+			_, e = c.BeginStep(ctx, id, l, "u", "k", model.StepSpec{Effect: model.EffectPure})
 			add("begin with "+name, e)
 			_, e = c.CommitStep(ctx, id, l, "u", "k", StepCommit{})
 			add("commit with "+name, e)
@@ -250,9 +250,9 @@ func TestCallsRefusedUpFront(t *testing.T) {
 			add("refs with "+name, e)
 			_, _, e = c.ListEvents(ctx, id, "t", 0, 0, &l)
 			add("events with "+name, e)
-			_, e = c.NextTurn(ctx, id, l, RuntimeInfo{})
+			_, e = c.NextTurn(ctx, id, l, model.RuntimeInfo{})
 			add("next turn with "+name, e)
-			_, _, e = c.AcceptTurn(ctx, id, l, "u", RuntimeInfo{})
+			_, _, e = c.AcceptTurn(ctx, id, l, "u", model.RuntimeInfo{})
 			add("accept with "+name, e)
 			add("withdraw with "+name, c.WithdrawOffer(ctx, id, l))
 			_, e = c.Heartbeat(ctx, id, l.Owner, []model.Lease{l})
@@ -271,9 +271,7 @@ func TestCallsRefusedUpFront(t *testing.T) {
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	cfg, _, err := ResolveConfig([]string{"--max-queued=2"}, func(k string) string {
-		return map[string]string{"BOTCORE_TOKEN": testToken}[k]
-	})
+	cfg, _, err := config.Resolve([]string{"--max-queued=2"}, func(k string) string { return map[string]string{"BOTCORE_TOKEN": testToken}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +313,7 @@ func TestClientOperations(t *testing.T) {
 		code(t, "a submit to an unknown thread", e, CodeNotFound)
 		_, _, e = c.ListEvents(ctx, id, unknown, 0, 0, nil)
 		code(t, "events of an unknown thread", e, CodeNotFound)
-		code(t, "cancel of an unknown tree", c.Cancel(ctx, id, store.CancelTarget{Tree: unknown}), CodeNotFound)
+		code(t, "cancel of an unknown tree", c.Cancel(ctx, id, model.CancelTarget{Tree: unknown}), CodeNotFound)
 		code(t, "delete of an unknown thread", c.Delete(ctx, id, unknown, false), CodeNotFound)
 	}
 	if e := c.Delete(ctx, id, thread, false); e != nil {
@@ -361,11 +359,11 @@ func TestFix(t *testing.T) {
 
 type sink struct{}
 
-func (sink) Send(context.Context, dispatch.Work) error { return nil }
+func (sink) Send(context.Context, model.Work) error { return nil }
 
 func TestWorkRegistersUntilItEnds(t *testing.T) {
 	app, id := testApp(t), testIdentity(t)
-	hello := RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"agent": {Version: "v1"}}, MaxTurns: 1}
+	hello := RunnerHello{RunnerID: "r", Runtimes: map[string]model.RuntimeInfo{"agent": {Version: "v1"}}, MaxTurns: 1}
 	start := func(ctx context.Context) chan *Error {
 		done := make(chan *Error, 1)
 		go func() { done <- app.Commands.Work(ctx, id, hello, sink{}) }()

@@ -70,15 +70,17 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | L0 data | `internal/data/…` | `driver` |
 | L1 engine | `internal/engine/…` | `driver`, L0 |
 | L2 command | `internal/command` | `driver`, L0, L1 |
-| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
-| L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model` |
-| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`; `cmd/botcore` also `internal/cli` |
+| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config`, and `rpc` also `proto/` |
+| L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model`, `internal/data/config` |
+| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`, `internal/data/config`; `cmd/botcore` also `internal/cli` |
 | Test helper | `internal/await` | nothing of botcore's |
 | Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, `await`, L0, L1; `bridgetest` also L2 |
 
 `internal/await` is how tests wait: for a condition or a value from a channel, with one deadline that is far longer than anything takes. The tests of every layer and the suites use it, and no other code.
 
-`internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
+`internal/data/model` holds plain values, and `internal/data/config` the settings. They are the only parts of Layer 0 that the layers above 2 may use. No frontend imports another.
+
+An import is not the only way to a lower layer: a type alias, a field or a result hands its types on. So what Layer 2 exports names only `driver`, `model`, `config` and its own types. If a frontend has to implement something for a lower layer, Layer 2 declares an interface with the same methods. The one exception is `NewApp`, which connects the parts on a store that is open already, for the bridge suite and for tests. The entry points don't import `model`, so Layer 2 has the names of the few values that an embedding program needs: the grant, the verbs and what is wrong when botcore can't start.
 
 ### The driver contract (`server/driver`)
 The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `Next` and `QueueInfo`; `Bridge`, `OnJob`, `Job` and `BridgeInfo`; and `Tx`, the store's transaction with the `pgx.Tx` or `*sql.Tx` underneath. It holds no behaviour. A change here is a breaking change for every driver, so it is treated like a change to the schema.

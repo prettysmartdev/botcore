@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -20,7 +21,7 @@ type Tokens struct {
 }
 
 // OpenTokens opens the configured database. The caller closes it.
-func OpenTokens(ctx context.Context, cfg Config, log *slog.Logger) (*Tokens, error) {
+func OpenTokens(ctx context.Context, cfg config.Config, log *slog.Logger) (*Tokens, error) {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err

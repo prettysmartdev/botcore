@@ -11,10 +11,9 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-var steerStep = turn.Spec{Steer: &turn.Steer{}}
+var steerStep = model.StepSpec{Steer: &model.Steer{}}
 
 func (r *rig) steer(thread, text, key string) store.Submitted {
 	r.Helper()
@@ -43,7 +42,7 @@ func TestNext(t *testing.T) {
 	for range 2 { // the answer to the first call was lost
 		o, err := r.turns.Next(r.ctx, l, *bare)
 		r.ok(err)
-		r.equal(o, &turn.Offer{Lease: l, Turn: first, Runtime: runtimeName, TTL: time.Minute})
+		r.equal(o, &model.Offer{Lease: l, Turn: first, Runtime: runtimeName, TTL: time.Minute})
 		r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
 		r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded)
 	}
@@ -59,7 +58,7 @@ func TestNext(t *testing.T) {
 	evs := r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded, model.EventTurnStarted)
 	r.sameJSON(evs[2].Data, `{"attempt":1,"input":[{"role":"user","text":"hi"}]}`)
 	// It runs with the capabilities the call named.
-	r.equal(r.begin(l, first, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
+	r.equal(r.begin(l, first, "q", ask(`"?"`)), model.Outcome{Wait: waitRetry})
 }
 
 func TestNextEndsCancelledTurns(t *testing.T) {
@@ -69,7 +68,7 @@ func TestNextEndsCancelledTurns(t *testing.T) {
 	r.cancel(id)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: l.Thread, Waiting: true}})
+	r.equal(states, []model.LeaseState{{Thread: l.Thread, Waiting: true}})
 	if a := r.next(l, full); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
@@ -147,7 +146,7 @@ func TestReleaseAnUnstartedTurn(t *testing.T) {
 	later := r.submit(l.Thread)
 	handBack(l, id)
 	r.equal(r.turnState(id), turnState{Status: model.TurnQueued})
-	other := &turn.Runtime{Version: "v2"} // no code of v1 has seen it
+	other := &model.RuntimeInfo{Version: "v2"} // no code of v1 has seen it
 	now := r.claim(l.Thread, "r2")
 	a := r.run(now, other, id)
 	r.equal([]any{a.Attempt, a.Refs["snap"].Value}, []any{1, "s1"})
@@ -232,10 +231,10 @@ func TestBotRefs(t *testing.T) {
 	r.equal(r.run(l, full, id).Refs, want)
 
 	// A child of a bot has its newest version.
-	child := r.spawned(r.begin(l, id, "s", turn.Spec{Spawn: &turn.Spawn{Bot: "helper", Refs: map[string]string{"doc": "d"}}}))
+	child := r.spawned(r.begin(l, id, "s", model.StepSpec{Spawn: &model.Spawn{Bot: "helper", Refs: map[string]string{"doc": "d"}}}))
 	r.equal(r.advance(r.claim(child, "c"), full).Refs,
 		map[string]model.Ref{"model": {Value: "new"}, "skills": {Value: "s2"}, "doc": {Value: "d"}})
-	_, err = r.turns.Begin(r.ctx, l, id, "s2", turn.Spec{Spawn: &turn.Spawn{Bot: "nobody"}})
+	_, err = r.turns.Begin(r.ctx, l, id, "s2", model.StepSpec{Spawn: &model.Spawn{Bot: "nobody"}}, nil)
 	r.is(err, model.ErrNotFound)
 }
 
@@ -263,12 +262,12 @@ func TestCancelBehindARunningTurn(t *testing.T) {
 
 func TestAskFailsAtTheHoldLimit(t *testing.T) {
 	r := newRig(t)
-	l, id := r.running(&turn.Runtime{Version: "v1", Caps: model.Capabilities{Replay: true}})
+	l, id := r.running(&model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true}})
 	later := func(key string) {
 		r.db.Exec(r, `UPDATE steps SET created_at = $2 WHERE key = $1`, key, r.db.Time(time.Now().Add(-holdLimit-time.Minute)))
 	}
-	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
-	r.equal(r.begin(l, id, "answered", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
+	r.equal(r.begin(l, id, "q", ask(`"?"`)), model.Outcome{Wait: waitRetry})
+	r.equal(r.begin(l, id, "answered", ask(`"?"`)), model.Outcome{Wait: waitRetry})
 	later("q")
 	later("answered")
 	r.answer(l.Thread, id, "answered", `1`)
@@ -310,7 +309,7 @@ func TestParkedAskHasNoLimit(t *testing.T) {
 	r.finish(child, model.TurnDone, `1`, "") // wakes it
 	l = r.claim(l.Thread, "r2")
 	r.run(l, full, id)
-	r.equal(r.begin(l, id, "q", ask(`"?"`)), turn.Outcome{Parked: true})
+	r.equal(r.begin(l, id, "q", ask(`"?"`)), model.Outcome{Parked: true})
 }
 
 func TestCancelWhileAnAskHoldsTheRunner(t *testing.T) {
@@ -320,13 +319,13 @@ func TestCancelWhileAnAskHoldsTheRunner(t *testing.T) {
 	r.cancel(id)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l}) // how the runner hears it
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: l.Thread, CancelledTurn: id, RunningTurn: id}})
+	r.equal(states, []model.LeaseState{{Thread: l.Thread, CancelledTurn: id, RunningTurn: id}})
 	r.end(l, id, model.TurnCancelled)
 	r.held(l)
 	refused, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
 	r.ok(err)
 	r.equal(refused, model.AnswerTurnEnded)
-	_, err = r.turns.Begin(r.ctx, l, id, "q", ask(`"?"`))
+	_, err = r.turns.Begin(r.ctx, l, id, "q", ask(`"?"`), nil)
 	r.is(err, model.ErrInvalid)
 	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion, model.EventTurnEnded)
 }
@@ -384,7 +383,7 @@ func TestSteerThatNobodyTook(t *testing.T) {
 	r.end(l, a.Turn.ID, model.TurnDone)
 
 	// A turn that lost its last runner, too.
-	noReplay := &turn.Runtime{Version: "v1", Caps: model.Capabilities{Steer: true}}
+	noReplay := &model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Steer: true}}
 	l, _ = r.running(noReplay)
 	r.steer(l.Thread, "one", "k1")
 	r.equal(r.advance(r.lose(l.Thread, "r2"), noReplay).Turn.Key, "k1")
@@ -396,7 +395,7 @@ func TestCancelAndSteer(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(full)
 	r.steer(l.Thread, "one", "k")
-	_, err := r.st.Cancel(r.ctx, store.CancelTarget{Thread: l.Thread})
+	_, err := r.st.Cancel(r.ctx, model.CancelTarget{Thread: l.Thread})
 	r.ok(err)
 	r.end(l, id, model.TurnCancelled)
 	r.held(l)
@@ -432,12 +431,12 @@ func TestCancelASteerSubmit(t *testing.T) {
 	waiting := submit("two")
 	r.cancel(waiting)
 	r.sameJSON(r.begin(l, id, "s2", steerStep).Done.Value, `[]`)
-	_, err := r.st.Cancel(r.ctx, store.CancelTarget{Turn: taken})
+	_, err := r.st.Cancel(r.ctx, model.CancelTarget{Turn: taken})
 	r.is(err, model.ErrInvalid)
 
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: l.Thread, RunningTurn: id}})
+	r.equal(states, []model.LeaseState{{Thread: l.Thread, RunningTurn: id}})
 	r.end(l, id, model.TurnDone)
 	r.equal(r.turnState(id).Status, model.TurnDone)
 	r.equal(r.turnState(waiting), cancelled)
@@ -451,7 +450,7 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	o, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
 	a := r.taken(o, bare)
-	expect := func(a *turn.Assignment, child, want string) {
+	expect := func(a *model.Assignment, child, want string) {
 		t.Helper()
 		if a == nil {
 			t.Fatal("the parent has no turn")
@@ -498,7 +497,7 @@ func TestSettleTellsTheParent(t *testing.T) {
 	l, id := r.running(full)
 	child := r.spawn(l, id, "a")
 	cl, first := r.start(child, "c1")
-	r.equal(r.begin(l, id, "j", turn.Spec{Join: &turn.Join{Threads: []string{child}}}).Parked, true)
+	r.equal(r.begin(l, id, "j", model.StepSpec{Join: &model.Join{Threads: []string{child}}}).Parked, true)
 	r.equal(r.state(l.Thread).Ready, false)
 	second := r.submit(child)
 	r.cancel(second)
@@ -555,9 +554,9 @@ func TestJoinOfAnOlderChild(t *testing.T) {
 			r.release(l, nil)
 			second := r.submit(l.Thread)
 			l = r.claim(l.Thread, "r2")
-			able := &turn.Runtime{Version: "v2", Caps: full.Caps}
+			able := &model.RuntimeInfo{Version: "v2", Caps: full.Caps}
 			r.run(l, able, second)
-			join := turn.Spec{Join: &turn.Join{Threads: []string{c}}}
+			join := model.StepSpec{Join: &model.Join{Threads: []string{c}}}
 			r.equal(r.begin(l, second, "j", join).Parked, true)
 			r.free(l.Thread, false)
 			if tc.remove {

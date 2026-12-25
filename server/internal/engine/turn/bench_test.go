@@ -85,7 +85,7 @@ func BenchmarkTreeWrite(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			rt := turn.Runtime{Version: "v", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
+			rt := model.RuntimeInfo{Version: "v", Caps: model.Capabilities{Replay: true, Steer: true, Park: true}}
 			var mu sync.Mutex
 			var accepts, ends []time.Duration
 			var wg sync.WaitGroup

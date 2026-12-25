@@ -240,7 +240,7 @@ func (e *Engine) sendDeletions(ctx context.Context) (more bool, err error) {
 	sent := 0
 	for _, d := range due {
 		for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
-			if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
+			if rn.Conn.Send(ctx, model.Work{Deleted: &d}) == nil {
 				sent++
 				break
 			}
@@ -345,7 +345,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// itself. If it is connected elsewhere, or this fails, it hears of
 		// the turn with its next heartbeat.
 		if rn := e.Runners.ByID(p.Owner); rn != nil {
-			_ = rn.Conn.Send(ctx, dispatch.Work{Wake: &dispatch.Wake{Thread: w.Thread}})
+			_ = rn.Conn.Send(ctx, model.Work{Wake: &model.WorkWake{Thread: w.Thread}})
 		}
 		return nil
 	}
@@ -394,7 +394,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		if of != nil {
 			e.offers.made(of)
-			if err := rn.Conn.Send(ctx, dispatch.Work{Offer: of}); err != nil {
+			if err := rn.Conn.Send(ctx, model.Work{Offer: of}); err != nil {
 				// The runner never saw the offer, so the thread goes back. The
 				// runner goes first, or it would be offered the turn again.
 				e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
@@ -492,12 +492,12 @@ func (e *Engine) claim(ctx context.Context, thread, owner string) (*model.Lease,
 	})
 }
 
-func (e *Engine) offer(ctx context.Context, l model.Lease, rt *turn.Runtime) (*turn.Offer, error) {
-	return within(ctx, func(ctx context.Context) (*turn.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+func (e *Engine) offer(ctx context.Context, l model.Lease, rt *model.RuntimeInfo) (*model.Offer, error) {
+	return within(ctx, func(ctx context.Context) (*model.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
 }
 
 // Accept starts a turn for the runner that it was offered to.
-func (e *Engine) Accept(ctx context.Context, l model.Lease, turnID string, rt turn.Runtime) (*turn.Assignment, *turn.Offer, error) {
+func (e *Engine) Accept(ctx context.Context, l model.Lease, turnID string, rt model.RuntimeInfo) (*model.Assignment, *model.Offer, error) {
 	a, next, err := e.Turns.Accept(ctx, l, turnID, rt)
 	if err == nil {
 		e.offers.accepted(l)
