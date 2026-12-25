@@ -135,25 +135,42 @@ var rules = []rule{
 		tests: []string{schemas, await},
 	},
 
+	// Every package of the SDK but those of wire is public, so what one shows is API,
+	// and Go keeps nobody from showing a type of an internal package.
 	{layer: "S0 core", pkgs: []string{core}},
-	{layer: "S1 wire", pkgs: []string{wire + "/..."}, may: []string{core, wire + "/...", schemas}},
-	{layer: "S2 runtimetest", pkgs: []string{runtimetest}, may: []string{core, wire, wire + "/wiretest", runtime}},
+	{
+		layer: "S1 wire",
+		pkgs:  []string{wire + "/..."},
+		may:   []string{core, wire + "/...", schemas},
+		shows: []string{core, wire + "/..."},
+	},
+	{
+		layer: "S2 runtimetest",
+		pkgs:  []string{runtimetest},
+		may:   []string{core, wire, wire + "/wiretest", runtime},
+		shows: []string{core, runtime},
+	},
 	{
 		layer: "S2 runtime",
 		pkgs:  []string{"sdk/runtime/..."},
 		may:   []string{core, wire, "sdk/runtime/..."},
 		tests: []string{wire + "/wiretest"},
+		shows: []string{core, "sdk/runtime/..."},
+		// They are of the type Effect, which is the runtime's own. Only their values
+		// come from wire, so that the two can't differ.
+		except: []string{"Pure", "Idempotent", "Once"},
 	},
 	{
 		layer: "S2 client",
 		pkgs:  []string{"sdk/client/..."},
 		may:   []string{core, wire, "sdk/client/..."},
 		tests: []string{wire + "/wiretest"},
+		shows: []string{core, "sdk/client/..."},
 	},
-	// The adapters use only what a user's own runtime can use.
 	// Stand-ins for what an adapter talks to. They speak only the other side's
 	// protocol, so an example can use them as well as the adapter's tests.
 	{layer: "S3 stand-in", pkgs: []string{"sdk/openresponses/openresponsestest", "sdk/acp/testagent"}},
+	// The adapters use only what a user's own runtime can use, and may show all of it.
 	{
 		layer: "S3 openresponses",
 		pkgs:  []string{"sdk/openresponses/..."},

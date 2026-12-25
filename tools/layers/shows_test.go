@@ -42,6 +42,7 @@ func TestShows(t *testing.T) {
 		{"type made of one", `type A turn.Offer`, []string{offer + "A"}},
 		{"constant", `const A = sch.Version`, []string{"server/internal/data/schema.Version in A"}},
 		{"variable", `var A = sch.ErrNewer`, []string{"server/internal/data/schema.ErrNewer in A"}},
+		{"constant that repeats the one above", "const (\n\ta sch.V = iota\n\tB\n\t_\n\tC\n)", []string{"server/internal/data/schema.V in B", "server/internal/data/schema.V in C"}},
 		{"type of a variable", `var A *turn.Offer`, []string{offer + "A"}},
 		{"only the variable that has it", `var A, B = 1, turn.Offer{}`, []string{offer + "B"}},
 		{"field", `type A struct{ O []turn.Offer }`, []string{offer + "A"}},
@@ -108,9 +109,15 @@ func TestShows(t *testing.T) {
 
 func problemsIn(t *testing.T, code string) []string {
 	t.Helper()
+	return problemsOf(t, "server/internal/command", code)
+}
+
+// problemsOf returns what checkShows says of a package that has one file.
+func problemsOf(t *testing.T, path, code string) []string {
+	t.Helper()
 	dir := t.TempDir()
 	write(t, dir, map[string]string{"a.go": code})
-	got, err := checkShows(pkg{path: root + "/server/internal/command", dir: dir, files: []string{"a.go"}}, nil)
+	got, err := checkShows(pkg{path: root + "/" + path, dir: dir, files: []string{"a.go"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,5 +182,46 @@ func write(t *testing.T, dir string, files map[string]string) {
 		if err := os.WriteFile(file, []byte(code), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestShowsSDK has the same for the layers of the SDK. Their packages are public but
+// for wire, so whatever one shows is the API of the SDK.
+func TestShowsSDK(t *testing.T) {
+	const (
+		conn = "sdk/internal/wire.Conn in "
+		only = ": it may show only "
+	)
+	for _, tt := range []struct {
+		name, pkg, code string
+		want            string // empty for none
+	}{
+		{"wire in the client", "sdk/client", `type Conn = wire.Conn`, conn + "Conn" + only + "sdk/core, sdk/client/..."},
+		{"wire in a field of the client", "sdk/client", `type Config struct{ Conn *wire.Conn }`, conn + "Config" + only + "sdk/core, sdk/client/..."},
+		{"wire in a result of the runtime", "sdk/runtime", `func Dial() *wire.Conn { return nil }`, conn + "Dial" + only + "sdk/core, sdk/runtime/..."},
+		{"wire in runtimetest", "sdk/runtime/runtimetest", `type Conn = wire.Conn`, conn + "Conn" + only + "sdk/core, sdk/runtime"},
+		{"the schema in wiretest", "sdk/internal/wire/wiretest", `type Event = botcorev1.Event`, "proto/botcore/v1.Event in Event" + only + "sdk/core, sdk/internal/wire/..."},
+		{"the schema in wire", "sdk/internal/wire", `type Event = botcorev1.Event`, "proto/botcore/v1.Event in Event" + only + "sdk/core, sdk/internal/wire/..."},
+
+		{"core", "sdk/client", `type Event = core.Event`, ""},
+		{"wire where nobody sees it", "sdk/client", `type Client struct{ conn *wire.Conn }`, ""},
+		{"wire in the body", "sdk/client", `func IsRetryable(err error) bool { return wire.IsRetryable(err) }`, ""},
+		{"core in wire", "sdk/internal/wire", `type Offer struct{ Thread core.ThreadID }`, ""},
+		{"the runtime in an adapter", "sdk/acp", `func New() runtime.Runtime { return nil }`, ""},
+		{"the client in the bff", "sdk/bff", `type Config struct{ Client *client.Client }`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			name := tt.pkg[strings.LastIndex(tt.pkg, "/")+1:]
+			code := "package " + name + "\n\nimport (\n"
+			for _, imp := range []string{"sdk/core", "sdk/client", "sdk/runtime", "sdk/internal/wire"} {
+				code += "\t\"" + root + "/" + imp + "\"\n"
+			}
+			code += "\tbotcorev1 \"" + root + "/proto/botcore/v1\"\n)\n\n" + tt.code
+			got := problemsOf(t, tt.pkg, code)
+			got = slices.DeleteFunc(got, func(m string) bool { return strings.Contains(m, "has an exception for") })
+			if tt.want == "" && len(got) > 0 || tt.want != "" && (len(got) != 1 || !strings.Contains(got[0], tt.want)) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

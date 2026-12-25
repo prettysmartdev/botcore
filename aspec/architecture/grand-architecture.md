@@ -146,7 +146,7 @@ The two entry points do assembly and nothing else. What they start is the same.
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
 
 ## SDK layers
-The SDK has the same layers in every language. The implementations share no code. They share the schema, these rules and the conformance suite. Embedding is for Go programs, so only the Go SDK has an in-memory transport.
+The SDK has the same layers in every language. The implementations share no code. They share the schema, these rules and the conformance suite. Embedding is for Go programs, so only the Go SDK has an in-memory transport. One more thing differs: the selector of a subscription, the error for a botcore that can't be reached, and the checks whether an error is that or worth a retry are in core in TypeScript, and in wire in Go. Go's `core` is a public package, so there they would be API. The Go client has its own `Selector`, `IsUnreachable` and `IsRetryable` around them.
 
 | Layer | Go, in `sdk/` | TypeScript, in `@botcore/sdk` | May import |
 |---|---|---|---|
@@ -158,7 +158,12 @@ The SDK has the same layers in every language. The implementations share no code
 
 The Rust crate (planned) has the same parts as modules, under the same rules.
 
-In TypeScript nothing but these rules keeps an internal module internal, so a layer passes on no names of another. The exceptions are the parts, `bff` and `/browser`, which pass on those of core that are in their API, and `bff` also those of the client.
+A layer doesn't show what a layer above it may not import, or an internal type gets into the public API without anyone deciding so. Go keeps others from importing `internal/wire`, and not from getting its types by an alias or a field.
+
+- In Go, no exported declaration names a type or a value of wire, but in wire itself. The runtime's `Pure`, `Idempotent` and `Once` take only their values from there. Wire doesn't show the generated code.
+- In TypeScript nothing but these rules keeps an internal module internal, so a layer passes on no names of another. The exceptions are the parts, `bff` and `/browser`, which pass on those of core that are in their API, and `bff` also those of the client.
+
+The layers do this:
 
 - **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
 - **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`. If the handler has a method `InMemory() http.Handler`, it calls what that returns.
@@ -178,7 +183,7 @@ A change to the SDK is finished when it exists in every language and the conform
 - `testkit/`: what tests that run whole processes share, those of `example/` and the conformance suite: it reserves an address, makes a token and an empty database, and starts, stops and kills a botcore or a runner. It is a module because the two are, and one of them may import neither side. It imports nothing of botcore's, only tests import it, and it is never published. `server` and `sdk` don't use it, because their `go.mod` is for others.
 
 ## Enforcing the structure
-- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. For Layer 2 it also checks what the package shows: it reads the exported declarations, and refuses an alias, a field, a parameter, a result or a value of a lower layer. It reads them as text, so it can't see a value behind an interface or `any`. For the npm package, where a layer is a directory in `ts/src/`, `ts/scripts/layers.mjs` does the same with the imports, and refuses an export of another layer's name that the rules don't allow. It sees a name that is exported as it is or under a new one, and no type in a signature. CI runs both with the linters.
+- `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. For Layer 2 and the layers of the Go SDK it also checks what a package shows: it reads the exported declarations, and refuses an alias, a field, a parameter, a result or a value of a layer that it may not show. It reads them as text, so it can't see a value behind an interface or `any`. For the npm package, where a layer is a directory in `ts/src/`, `ts/scripts/layers.mjs` does the same with the imports, and refuses an export of another layer's name that the rules don't allow. It sees a name that is exported as it is or under a new one, and no type in a signature. CI runs both with the linters.
 - Each SDK has a `runtimetest` (`/runtimetest` in TypeScript), which runs a runtime against a stand-in for botcore, for people who write one. It uses the public API of `runtime`, and nothing but tests may import it.
 - Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`, `await`, `testkit`), which only tests may import.
 - Test runs on one machine don't disturb each other, also if one was interrupted. Each deployment has a token of its own, a server has its address for as long as its test runs or takes a free one and says which, and what a test starts ends with it.

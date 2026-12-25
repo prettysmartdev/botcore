@@ -164,6 +164,7 @@ func (s *shown) collect(f *ast.File, imports map[string]string) (exported []stri
 				exported = append(exported, name)
 			}
 		case *ast.GenDecl:
+			var last *ast.ValueSpec // the constant whose type and values are repeated
 			for _, spec := range d.Specs {
 				switch spec := spec.(type) {
 				case *ast.TypeSpec:
@@ -173,15 +174,20 @@ func (s *shown) collect(f *ast.File, imports map[string]string) (exported []stri
 					}
 					add(spec.Name, nodes...)
 				case *ast.ValueSpec:
+					from := spec
+					if d.Tok == token.CONST && len(spec.Values) == 0 && last != nil {
+						from = last
+					}
+					last = from
 					for i, id := range spec.Names {
 						var nodes []ast.Node
-						if spec.Type != nil {
-							nodes = append(nodes, spec.Type)
+						if from.Type != nil {
+							nodes = append(nodes, from.Type)
 						}
-						if len(spec.Values) == len(spec.Names) {
-							nodes = append(nodes, spec.Values[i])
+						if len(from.Values) == len(spec.Names) {
+							nodes = append(nodes, from.Values[i])
 						} else {
-							for _, v := range spec.Values { // one call that returns them all
+							for _, v := range from.Values { // one call that returns them all
 								nodes = append(nodes, v)
 							}
 						}
