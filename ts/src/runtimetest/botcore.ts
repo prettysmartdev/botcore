@@ -190,7 +190,7 @@ export class Botcore implements Backend {
     const turn = this.turn(id);
     if (!turn) throw fail("not_found", `there is no turn ${id}`);
     if (turn.status !== "running") throw invalid(`turn ${id} is ${turn.status}, not running`);
-    if (!this.#accepted(turn)) throw invalid(`turn ${id} was not accepted under this lease`);
+    if (!this.#accepted(turn)) throw invalid(`turn ${id} has not been accepted under this lease`);
     return turn;
   }
 
@@ -647,9 +647,12 @@ export class Botcore implements Backend {
     return leases.map((l) => {
       try {
         return this.#fenced(l, () => {
-          this.#renew();
           const turn = this.#head;
+          // Nobody waits for ever for a runner that doesn't accept.
+          const renew = this.#idle || (turn !== undefined && this.#accepted(turn));
+          if (renew) this.#renew();
           return state(l.thread, {
+            notRenewed: !renew,
             waiting: this.#idle && turn !== undefined,
             cancelled: turn?.cancelled && this.#accepted(turn) ? turn.id : "",
           });
@@ -670,6 +673,7 @@ export class Botcore implements Backend {
    */
   async listEvents(lease: t.Lease | undefined, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
     if (!lease) throw fail("denied", "a runner token reads events only under a lease");
+    if (after < 0 || limit < 0) throw invalid("after_seq and limit can't be negative");
     this.#check(lease);
     if (thread !== threadId) {
       if (!this.children.some((c) => c.id === thread)) throw fail("not_found", `there is no thread "${thread}"`);

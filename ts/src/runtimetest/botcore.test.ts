@@ -38,6 +38,9 @@ test("an offer starts nothing, and only what was accepted can run", async (c) =>
   assert.deepEqual({ ...offer, ttl: 0 }, { lease: { thread: "thread-1", epoch: 1n, runnerId: "r1" }, turn, runtime: "agent", ttl: 0 });
   assert.deepEqual(b.events, []);
   assert.equal(b.turn(turn)!.attempts, 0);
+  // Nobody waits for ever for the runner.
+  const beat = async () => (({ lost, notRenewed }) => ({ lost, notRenewed }))((await b.heartbeat([lease]))[0]!);
+  assert.deepEqual(await beat(), { lost: false, notRenewed: true });
 
   const begin: t.Begin = { turn, key: "k", step: { kind: "step", effect: "pure" } };
   await assert.rejects(b.beginStep(lease, begin), { code: "invalid" });
@@ -50,8 +53,11 @@ test("an offer starts nothing, and only what was accepted can run", async (c) =>
   assert.deepEqual((await b.acceptTurn(lease, { turn, runtime })).assignment!.turn, { id: turn, input });
   assert.deepEqual(types(b), ["turn-1 turn.started"]);
   assert.equal(b.turn(turn)!.attempts, 1);
+  assert.deepEqual(await beat(), { lost: false, notRenewed: false });
   assert.deepEqual(await b.beginStep(lease, begin), { decision: "run", attempt: 1 });
   assert.equal(await b.endTurn(lease, { turn, status: "done" }), undefined);
+  assert.deepEqual(await beat(), { lost: false, notRenewed: false });
+  await assert.rejects(b.listEvents(lease, "thread-1", -1, 0), { code: "invalid" });
 });
 
 test("the next turn of a warm thread is offered too", async (c) => {
@@ -136,4 +142,16 @@ test("a lost turn that can replay runs again once it is accepted", async (c) => 
   await b.acceptTurn(last.lease, { turn, runtime });
   assert.equal(b.turn(turn)!.attempts, 2);
   assert.deepEqual(types(b), ["turn-1 turn.started", "turn-1 turn.started"]);
+});
+
+// It is still the running one, so input goes to it, as with botcore.
+test("a turn that has lost its runner can be steered", async (c) => {
+  const { b, runtime, dial } = await setUp(c, true);
+  await dial("r2", { ...runtime, steer: true, version: "2" });
+  b.retire("r1", false);
+  const turn = b.submit(input);
+  const lease = { thread: "thread-1", epoch: 1n, runnerId: "r2" };
+  await b.acceptTurn(lease, { turn, runtime: { ...runtime, steer: true, version: "2" } });
+  b.retire("r2", true);
+  assert.deepEqual(b.steer(input), { turn, steered: true });
 });

@@ -37,4 +37,7 @@ func TestReadsNeedTheLease(t *testing.T) {
 			t.Errorf("%s: %d events, %v; want %d, %v", tc.name, len(events), err, tc.events, tc.want)
 		}
 	}
+	if _, _, err := b.ListEvents(l, threadID, -1, 0); !errors.Is(err, core.ErrInvalid) {
+		t.Errorf("reading after -1: %v; want invalid", err)
+	}
 }

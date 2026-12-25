@@ -185,6 +185,21 @@ func (b *botcore) accepted(t *turn) bool {
 	return t.status == isRunning && b.owner != "" && t.epoch == b.epoch
 }
 
+// running is the turn that a runner says it runs, or an error if it doesn't run
+// there.
+func (b *botcore) running(id core.TurnID) (*turn, error) {
+	t := b.turn(id)
+	switch {
+	case t == nil:
+		return nil, &core.Error{Code: core.CodeNotFound, Message: fmt.Sprintf("there is no turn %s", id)}
+	case t.status != isRunning:
+		return nil, invalid("turn %s is %s, not running", id, t.status)
+	case !b.accepted(t):
+		return nil, invalid("turn %s has not been accepted under this lease", id)
+	}
+	return t, nil
+}
+
 func (b *botcore) append(turn core.TurnID, stepKey, typ, id string, data json.RawMessage) int64 {
 	seq := int64(len(b.events) + 1)
 	b.events = append(b.events, core.Event{
@@ -455,7 +470,8 @@ func (b *botcore) submit(input []core.Message) (id core.TurnID) {
 
 func (b *botcore) steer(input []core.Message) (id core.TurnID, steered bool) {
 	b.update(func() {
-		if t := b.head(); t != nil && b.accepted(t) && t.rt.Steer {
+		// As in botcore, one that has lost its runner can still be steered.
+		if t := b.head(); t != nil && t.status == isRunning && t.rt.Steer {
 			t.steer = append(t.steer, input)
 			id, steered = t.id, true
 			return
@@ -605,9 +621,9 @@ func (b *botcore) BeginStep(l wire.Lease, req wire.Begin) (o wire.Outcome, err e
 }
 
 func (b *botcore) begin(req wire.Begin) (wire.Outcome, error) {
-	t := b.turn(req.Turn)
-	if t == nil || !b.accepted(t) {
-		return wire.Outcome{}, invalid("turn %s has not been accepted under this lease", req.Turn)
+	t, err := b.running(req.Turn)
+	if err != nil {
+		return wire.Outcome{}, err
 	}
 	if req.Key == "" {
 		return wire.Outcome{}, invalid("a step needs a key")
@@ -637,7 +653,6 @@ func (b *botcore) begin(req wire.Begin) (wire.Outcome, error) {
 		s = &step{Step: Step{Key: req.Key, Kind: kind, State: begun, Attempts: 1}, epoch: b.epoch, join: req.Join}
 	}
 	var o wire.Outcome
-	var err error
 	switch kind {
 	case "ask":
 		o = b.ask(t, s, fresh, req.Ask)
@@ -726,6 +741,9 @@ func (b *botcore) spawn(t *turn, s *step, sp *wire.Spawn) (wire.Outcome, error) 
 	if (sp.Runtime == "") == (sp.Bot == "") {
 		return wire.Outcome{}, invalid("spawn %q needs a runtime or a bot, and not both", s.Key)
 	}
+	if err := checkRefs(sp.Refs); err != nil {
+		return wire.Outcome{}, err
+	}
 	if name := sp.Runtime + sp.Bot; b.cfg.Spawns != nil && sp.Runtime != b.runtime && !slices.Contains(b.cfg.Spawns, name) {
 		what := fmt.Sprintf("the runtime %q", sp.Runtime)
 		if sp.Bot != "" {
@@ -785,8 +803,8 @@ func (b *botcore) CommitStep(l wire.Lease, c wire.Commit) error {
 		if s.State != begun {
 			return nil
 		}
-		if !b.accepted(t) {
-			return invalid("turn %s has not been accepted under this lease", c.Turn)
+		if _, err := b.running(c.Turn); err != nil {
+			return err
 		}
 		if !c.Result.Failed && !json.Valid(c.Result.Value) {
 			return invalid("the result of step %q is not JSON", c.Key)
@@ -864,18 +882,17 @@ func (b *botcore) StreamText(l wire.Lease, id core.TurnID, text wiretest.Text) e
 func (b *botcore) EndTurn(l wire.Lease, e wire.End) (next *wire.Offer, err error) {
 	err = b.fenced(l, func() error {
 		t := b.turn(e.Turn)
-		switch {
-		case t == nil:
-			return core.ErrNotFound
-		case b.accepted(t):
+		if t == nil || !t.ended() { // one that has ended may be the turn of a repeated call
+			var err error
+			if t, err = b.running(e.Turn); err != nil {
+				return err
+			}
 			if err := checkJobs(e.Outbox); err != nil {
 				return err
 			}
 			b.saveJobs(t.id, "", e.Outbox)
 			status := map[wire.Status]string{wire.TurnDone: Done, wire.TurnFailed: Failed, wire.TurnCancelled: Cancelled}[e.Status]
 			b.end(t, End{Status: status, Result: nonEmpty(e.Result), Error: e.Error})
-		case !t.ended():
-			return invalid("turn %s has not been accepted under this lease", t.id)
 		}
 		next = b.next(t.rt)
 		return nil
@@ -949,6 +966,8 @@ func (b *botcore) ListEvents(l wire.Lease, th core.ThreadID, after int64, limit 
 	switch {
 	case l == wire.Lease{}:
 		return nil, 0, &core.Error{Code: core.CodeDenied, Message: "a runner token reads events only under a lease"}
+	case after < 0 || limit < 0:
+		return nil, 0, invalid("after_seq and limit can't be negative")
 	case !b.held(l):
 		return nil, 0, core.ErrLeaseLost
 	case th == threadID:
@@ -957,10 +976,10 @@ func (b *botcore) ListEvents(l wire.Lease, th core.ThreadID, after int64, limit 
 	default:
 		return nil, 0, &core.Error{Code: core.CodeNotFound, Message: fmt.Sprintf("there is no thread %q", th)}
 	}
-	if limit <= 0 || limit > eventsPage {
+	if limit == 0 || limit > eventsPage {
 		limit = eventsPage
 	}
 	last := int64(len(b.events))
-	from := min(max(after, 0), last)
+	from := min(after, last)
 	return slices.Clone(b.events[from:min(from+int64(limit), last)]), last, nil
 }

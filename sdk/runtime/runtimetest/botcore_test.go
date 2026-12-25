@@ -1,7 +1,9 @@
 package runtimetest
 
 import (
+	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,12 +75,26 @@ func TestHandOver(t *testing.T) {
 	first := b.submit([]core.Message{{Text: "one"}})
 	beat(wire.LeaseState{NotRenewed: true}) // nobody waits for ever for the runner
 	started(0)
+	refused := func(what string, err error, want *core.Error) {
+		t.Helper()
+		var got *core.Error
+		if !errors.As(err, &got) || got.Code != want.Code || got.Message != want.Message {
+			t.Errorf("%s: %v; want %v", what, err, want)
+		}
+	}
+	begin := func(turn core.TurnID) error {
+		_, err := b.BeginStep(l, wire.Begin{Turn: turn, Key: "k", Effect: wire.Pure})
+		return err
+	}
+	refused("a step of a turn that was only offered", begin(first), &core.Error{Code: core.CodeInvalid, Message: "turn turn-1 is queued, not running"})
+	refused("a step of no turn", begin("turn-9"), &core.Error{Code: core.CodeNotFound, Message: "there is no turn turn-9"})
 	accept(first, first, "")
 	accept(first, first, "") // the answer was lost
 	started(1)
 	next("") // it is running already
 	beat(wire.LeaseState{})
 	end(first, "")
+	refused("a step of a turn that is over", begin(first), &core.Error{Code: core.CodeInvalid, Message: "turn turn-1 is done, not running"})
 	next("")
 	second := b.submit([]core.Message{{Text: "two"}})
 	beat(wire.LeaseState{Waiting: true})
@@ -115,5 +131,32 @@ func TestHandOver(t *testing.T) {
 	}
 	if _, _, err := b.AcceptTurn(l, fourth, rt); err == nil {
 		t.Error("a turn was accepted after its release")
+	}
+}
+
+// A turn that has lost its runner is still the running one, so input goes to it,
+// as with botcore.
+func TestSteerALostTurn(t *testing.T) {
+	b := newBotcore("agent", Config{})
+	defer b.close()
+	b.addRunner("r")
+	rt := wire.RuntimeInfo{Name: "agent", Replay: true, Steer: true}
+	b.update(func() { b.runners["r"].rt = &rt })
+	turn := b.submit([]core.Message{{Text: "one"}})
+	if _, _, err := b.AcceptTurn(wire.Lease{Thread: threadID, Epoch: 1, RunnerID: "r"}, turn, rt); err != nil {
+		t.Fatal(err)
+	}
+	b.retire("r", true)
+	if id, steered := b.steer([]core.Message{{Text: "two"}}); id != turn || !steered {
+		t.Errorf("the input went to %s, steered: %v; want %s", id, steered, turn)
+	}
+}
+
+func TestSpawnChecksRefs(t *testing.T) {
+	b := newBotcore("agent", Config{})
+	defer b.close()
+	_, err := b.spawn(&turn{id: "turn-1"}, &step{}, &wire.Spawn{Runtime: "agent", Refs: map[string]string{"a": strings.Repeat("x", maxRefBytes+1)}})
+	if !errors.Is(err, core.ErrInvalid) || len(b.children) != 0 {
+		t.Errorf("got %v and %d children; want invalid and none", err, len(b.children))
 	}
 }
