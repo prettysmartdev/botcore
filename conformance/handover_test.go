@@ -209,7 +209,7 @@ func TestConformanceOfferBeforeTheSlotIsFree(t *testing.T) {
 	d := deploy(t, settings{})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		w.limit(30 * time.Second)
+		w.limit(time.Minute) // before the lease could run out and help
 		var held atomic.Bool
 		a := w.start(s, "a", options{slots: 1, net: network{lose: func(point string) bool {
 			if strings.HasPrefix(point, "after BeginStep root q ") {
@@ -334,6 +334,8 @@ func TestConformanceStopWhileEnding(t *testing.T) {
 		w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
 		a.Signal(syscall.SIGTERM)
 		time.Sleep(shortLease + shortLease/2)
+		n := tries.Load()
+		w.until("two more tries", func() bool { return tries.Load() >= n+2 })
 		if saves.Load() != 0 {
 			t.Errorf("%d calls of SaveRefs before the end is stored", saves.Load())
 		}

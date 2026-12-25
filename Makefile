@@ -33,6 +33,11 @@ WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_D
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
 GOTESTFLAGS ?=
 
+# How long the tests of one package may take. The store suite on SQLite with the race
+# detector takes several minutes on a busy machine. A test that is stuck ends sooner:
+# each has a limit of its own.
+TEST_TIMEOUT ?= 20m
+
 # The tests in example/ that kill processes. test-failure and
 # test-failure-sqlite run these; test-db and test skip them.
 FAILURE_TESTS   ?= Chaos|Failure
@@ -156,13 +161,13 @@ test-real: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
 # Everything except the failure tests and the conformance suite, on SQLite. The
 # tests of ts/ that need a botcore are in test-db.
 test: $(NPM_INSTALLED)
-	$(call each_module,$(SKIP_SLOW) && $(WITH_SQLITE) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
+	$(call each_module,$(SKIP_SLOW) && $(WITH_SQLITE) go test -timeout $(TEST_TIMEOUT) $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
 	@echo "== ts" && cd ts && $(WITH_SQLITE) npm test --silent
 
 # The same on Postgres. The SQLite store's own tests run here too, and the tests
 # of ts/ that start bin/botcore.
 test-db: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
-	$(call each_module,$(SKIP_SLOW) && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+	$(call each_module,$(SKIP_SLOW) && $(WITH_DB) go test -timeout $(TEST_TIMEOUT) $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
 	@echo "== ts" && cd ts && $(WITH_DB) npm test --silent
 
 # The failure tests: botcore and runner processes killed at random.

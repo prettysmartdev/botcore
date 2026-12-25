@@ -10,6 +10,7 @@ import (
 	"time"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // pausing is the scripted runtime with a ref from its pause, which names the
@@ -350,7 +351,7 @@ func TestConformanceDeleted(t *testing.T) {
 // it doesn't clean up twice, and confirms the last take it got.
 func TestConformanceSlowCleanUp(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=4s"}})
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=1h"}})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
@@ -360,8 +361,16 @@ func TestConformanceSlowCleanUp(t *testing.T) {
 		w.hold("deleted", "cleaned")
 		must(call(w.ctx, w.api.Delete, &botcorev1.DeleteRequest{ThreadId: th.id}))(t)
 		w.awaitNote(th, "deleted", 1)
+		// An hour goes by in the database, so the second notice comes. There is no third
+		// one before the next hour is over.
+		if _, err := testkit.Writer(t, d.database).ExecContext(w.ctx, `UPDATE deletions SET sent_until = NULL WHERE thread_id = $1`, th.id); err != nil {
+			t.Fatal(err)
+		}
 		w.until("the second notice", func() bool { noticed, _ := a.deletions(th); return len(noticed) >= 2 })
-		time.Sleep(time.Second) // the runner reads it, and the third isn't near
+		// The runner reads its stream in order, so it has read the notice when it runs a
+		// turn that it was offered after that.
+		other := w.thread("other", "script")
+		other.end(other.run(work("one")), "done")
 		w.open("cleaned")
 		w.until("the clean-up to be confirmed", func() bool {
 			return d.query(w.ctx, "count(*) FROM deletions", "thread_id", th.id, "")[0][0] == "0"

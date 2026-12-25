@@ -40,7 +40,8 @@ type deployment struct {
 	url      string
 	token    string // of an administrator; no other deployment knows it
 	lease    time.Duration
-	db       *sql.DB
+	database string  // its URL
+	db       *sql.DB // which only reads
 	log      string
 	worlds   atomic.Int64
 	env      []string // of the commands of botcore
@@ -59,7 +60,7 @@ func deploy(t *testing.T, s settings) *deployment {
 func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 	t.Helper()
 	url := testkit.Database(t, "conformance")
-	d := &deployment{t: t, programs: build(t), token: testkit.Token(tokenName), lease: s.lease,
+	d := &deployment{t: t, database: url, programs: build(t), token: testkit.Token(tokenName), lease: s.lease,
 		db: testkit.Reader(t, url), log: filepath.Join(t.TempDir(), "botcore.log")}
 	if d.lease == 0 {
 		d.lease = 2 * time.Minute
