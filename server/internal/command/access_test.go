@@ -675,6 +675,8 @@ func TestRunnerReadsOnlyWhatItHolds(t *testing.T) {
 func TestSpawnWithinTheToken(t *testing.T) {
 	r := newAccessRig(t)
 	c, ctx := r.app.Commands, t.Context()
+	var out output
+	c.log = out.log()
 	for name, runtime := range map[string]string{"own-bot": "agent", "listed-bot": "listed", "other-bot": "secret-runtime"} {
 		if _, _, e := c.PutBot(ctx, Local(), name, runtime, nil); e != nil {
 			t.Fatal(e)
@@ -682,6 +684,7 @@ func TestSpawnWithinTheToken(t *testing.T) {
 	}
 	_, plain := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	_, more := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}, Spawns: []string{"listed"}})
+	runtimes := map[string]string{"listed-bot": "listed", "other-bot": "secret-runtime"}
 	stored := func() (n [3]int) {
 		r.db.Row(t, []any{&n[0], &n[1], &n[2]}, `SELECT (SELECT count(*) FROM threads), (SELECT count(*) FROM steps), (SELECT count(*) FROM events)`)
 		return n
@@ -707,11 +710,14 @@ func TestSpawnWithinTheToken(t *testing.T) {
 		t.Run(tc.who+" "+tc.child.Runtime+tc.child.Bot, func(t *testing.T) {
 			id := r.identify(tc.token)
 			l, turnID := r.heldBy(id, "r")
-			before := stored()
+			before, logged := stored(), len(out.String())
 			tc.child.Input = hi
-			out, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &tc.child})
+			begun, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &tc.child})
 			if tc.ok {
-				spawned(t, out, e)
+				spawned(t, begun, e)
+				if line := out.String()[logged:]; line != "" {
+					t.Errorf("it logged %q", line)
+				}
 				return
 			}
 			code(t, "the spawn", e, CodeDenied)
@@ -721,11 +727,21 @@ func TestSpawnWithinTheToken(t *testing.T) {
 			if e == nil {
 				return
 			}
-			if !strings.Contains(e.Message, tc.child.Runtime+tc.child.Bot) || !strings.Contains(e.Fix, "--spawn") {
-				t.Errorf("it says %q and %q; want what was asked for, and the flag", e.Message, e.Fix)
+			// The turn may fail with this, and then everyone who reads the thread
+			// gets it. What to do about it, and the bot's runtime, are for the
+			// operator.
+			what, runtime := fmt.Sprintf("the runtime %q", tc.child.Runtime), tc.child.Runtime
+			if tc.child.Bot != "" {
+				what, runtime = fmt.Sprintf("the runtime of the bot %q", tc.child.Bot), runtimes[tc.child.Bot]
 			}
-			if tc.child.Bot != "" && strings.Contains(e.Message+e.Fix, "secret-runtime") {
-				t.Errorf("it tells the bot's runtime: %q, %q", e.Message, e.Fix)
+			if want := "denied: spawn \"s\": " + what + " may not be spawned by this runner"; e.Message != want || e.Fix != "" {
+				t.Errorf("it says %q, with the fix %q; want %q and no fix", e.Message, e.Fix, want)
+			}
+			line := out.String()[logged:]
+			for _, want := range []string{"level=WARN", "a spawn was refused", "--spawn", "runtime=" + runtime + " ", "thread=" + l.Thread, "turn=" + turnID, "runner=r ", "token=" + id.tokenName()} {
+				if !strings.Contains(line, want) {
+					t.Errorf("the log has no %q: %s", want, line)
+				}
 			}
 			// The runner has the thread and the turn as before.
 			if _, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}}); e != nil {

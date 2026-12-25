@@ -194,6 +194,7 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `calls that were cut off go on` | At the end: such a call didn't return either, and botcore closes the database without it |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
 | `a token was refused` | With the address and why: `wrong`, `unknown` or `revoked`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
+| `a spawn was refused` | A turn wanted a child on a runtime that its runner's token doesn't allow. With the child's `runtime`, also for a bot, the thread, the runner and its token. If it should be allowed, give the runner a token that also has `--spawn` with that runtime: a token can't be changed. The turn itself is only told that the runtime may not be spawned. |
 | `another one takes it over` | A turn lost its runner and goes on with another one |
 | `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
 | `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |

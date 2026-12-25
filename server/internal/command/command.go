@@ -334,6 +334,7 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 // BeginStep records the intent to run a step, or returns its stored
 // outcome. A runner token starts children only on the runtimes that it names.
 func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, *Error) {
+	runner := l.Owner
 	if e := id.lease(&l); e != nil {
 		return turn.Outcome{}, e
 	}
@@ -341,6 +342,11 @@ func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, tu
 		spec.Spawnable = id.serves.MaySpawn
 	}
 	out, err := c.eng.Turns.Begin(ctx, l, turnID, key, spec)
+	var no *turn.NotSpawnable
+	if errors.As(err, &no) {
+		c.log.WarnContext(ctx, "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
+			"runtime", no.On, "bot", no.Bot, "step", no.Key, "thread", l.Thread, "turn", turnID, "runner", runner, "token", id.tokenName())
+	}
 	if err != nil {
 		return turn.Outcome{}, c.fail(ctx, "begin step", err)
 	}

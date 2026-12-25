@@ -98,7 +98,7 @@
         },
         {
           "status": "failed",
-          "error": "denied: spawn \"elsewhere\" starts a child on the runtime \"other\", and the runner's token doesn't allow that (give the runner a token that names it with --spawn)"
+          "error": "denied: spawn \"elsewhere\": the runtime \"other\" may not be spawned by this runner"
         },
         {
           "status": "done",
@@ -208,7 +208,7 @@
           "turn": 2,
           "type": "turn.ended",
           "data": {
-            "error": "denied: spawn \"elsewhere\" starts a child on the runtime \"other\", and the runner's token doesn't allow that (give the runner a token that names it with --spawn)",
+            "error": "denied: spawn \"elsewhere\": the runtime \"other\" may not be spawned by this runner",
             "status": "failed"
           }
         },

@@ -582,7 +582,7 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	}
 	// Only now is the runtime of a bot known. The error undoes the child.
 	if spawnable != nil && !spawnable(child.Runtime) {
-		return Outcome{}, notSpawnable(key, sp)
+		return Outcome{}, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime}
 	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
@@ -596,17 +596,26 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	return Outcome{Done: &s}, nil
 }
 
-// notSpawnable names what the caller asked for: a bot's runtime is not the
-// runner's to know.
-func notSpawnable(key string, sp *Spawn) error {
-	on, name := fmt.Sprintf("on the runtime %q", sp.Runtime), "it"
-	if sp.Bot != "" {
-		on, name = fmt.Sprintf("from the bot %q", sp.Bot), "the bot's runtime"
-	}
-	return &model.FixError{
-		Err: fmt.Errorf("%w: spawn %q starts a child %s, and the runner's token doesn't allow that", model.ErrDenied, key, on),
-		Fix: "give the runner a token that names " + name + " with --spawn"}
+// NotSpawnable refuses a child on a runtime that Spec.Spawnable doesn't allow.
+// Its text can end up in the thread's log, for everyone who reads the thread. So
+// it names what the turn asked for, and neither a bot's runtime nor what the
+// operator can do.
+type NotSpawnable struct {
+	Key          string
+	Runtime, Bot string // as the turn asked
+	On           string // the runtime of the child, also for a bot
 }
+
+func (e *NotSpawnable) Error() string {
+	what := fmt.Sprintf("the runtime %q", e.Runtime)
+	if e.Bot != "" {
+		what = fmt.Sprintf("the runtime of the bot %q", e.Bot)
+	}
+	return fmt.Sprintf("%v: spawn %q: %s may not be spawned by this runner", model.ErrDenied, e.Key, what)
+}
+
+// Unwrap returns model.ErrDenied.
+func (e *NotSpawnable) Unwrap() error { return model.ErrDenied }
 
 func (t *Turns) beginJoin(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, j *Join) (Outcome, error) {
 	if !cur.CanPark {
