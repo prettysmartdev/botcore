@@ -109,16 +109,11 @@ func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
-	running, err := f.markCancelled(ctx, children, "")
-	if err != nil {
+	if _, err := f.markCancelled(ctx, children, ""); err != nil {
 		return err
 	}
-	f.cancelled = f.cancelled || len(running) > 0
 	return f.orphan(ctx, children)
 }
-
-// CancelledRunning implements store.Fenced.
-func (f *fenced) CancelledRunning() bool { return f.cancelled }
 
 // parentOf reads a child's parent.
 func (t *txn) parentOf(ctx context.Context, child string) (tree.Parent, error) {

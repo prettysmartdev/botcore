@@ -1460,16 +1460,18 @@ func testCancelChildren(t *suite) {
 	if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }); err == nil {
 		t.Fatal("CancelChildren worked without FencedTree")
 	}
-	cancel := func(running bool) {
+	h := t.listen()
+	cancel := func(running ...store.RunningTurn) {
 		t.Helper()
-		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
-			t.equal(f.CancelledRunning(), false)
-			err := f.CancelChildren(t.ctx, turn)
-			t.equal(f.CancelledRunning(), running)
-			return err
-		}))
+		h.all()
+		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+		var said []store.RunningTurn
+		for _, did := range h.all() {
+			said = append(said, did.Running...)
+		}
+		t.equal(said, running)
 	}
-	cancel(false) // they are queued
+	cancel() // they are queued
 	for id, want := range map[string]bool{mine.ID: true, other.ID: false} {
 		t.equal(t.isReady(id), want)
 		cl := t.claim(id, "w2", long)
@@ -1488,7 +1490,7 @@ func testCancelChildren(t *suite) {
 		head = turn.ID
 	})
 	t.start(runs, head)
-	cancel(true)
+	cancel(store.RunningTurn{Thread: runs.Thread, Turn: head, Owner: "w3"})
 	got, err := t.s.CancelledOf(t.ctx, []string{"w3"})
 	t.ok(err)
 	t.equal(got, []store.RunningTurn{{Thread: runs.Thread, Turn: head, Owner: "w3"}})

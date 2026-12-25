@@ -21,7 +21,7 @@ var announceNothing = map[string]string{
 		Events EventsHeld Threads TextSteps Tail Feed RaiseGeneration History NoteHistory
 		Ready Peek Claim Renew Held HeldBy CancelledOf`,
 	"Fenced": `Thread HeadTurn Turn CancelledTurns StartTurn UnstartTurn ParkTurn EndTurn
-		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children CancelledRunning
+		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children
 		Settled Idle Hold Extend`,
 }
 

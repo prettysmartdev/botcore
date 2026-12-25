@@ -151,16 +151,11 @@ func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
-	running, err := markCancelled(ctx, f.txn, children, "")
-	if err != nil {
+	if _, err := markCancelled(ctx, f.txn, children, ""); err != nil {
 		return err
 	}
-	f.cancelled = f.cancelled || len(running) > 0
 	return orphan(ctx, f.txn, children)
 }
-
-// CancelledRunning implements store.Fenced.
-func (f *fenced) CancelledRunning() bool { return f.cancelled }
 
 // parentOf reads a child's parent. The caller has the child and the parent locked,
 // so nobody can delete the parent or park its turn. The turn that spawned the child

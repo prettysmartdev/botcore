@@ -24,8 +24,6 @@ type fenced struct {
 	// The last turn found to belong to the thread. A turn never moves, so
 	// one check for a run of calls is enough.
 	own string
-	// Whether CancelChildren has cancelled a turn that a runner has.
-	cancelled bool
 }
 
 var _ store.Fenced = (*fenced)(nil)
