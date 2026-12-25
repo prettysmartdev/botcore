@@ -373,30 +373,36 @@ func (m *movedLog) children(n int) (ids []string) {
 	return ids
 }
 
-// A write to a tree gets its turn although others always wait for a child of it
-// and have it for longer than a first try waits. Otherwise the result of a turn
-// could be lost.
+// A write to a tree gets its turn although other instances always write to a child
+// of it, without a break and for longer than a first try waits. Otherwise the
+// result of a turn could be lost.
 func TestTreeWriteGetsItsTurn(t *testing.T) {
 	m := newMovedLog(t)
-	child := m.children(1)[0]
-	cfg := m.db.Pool().Config()
-	const writers = 3
-	cfg.MaxConns = writers
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
+	ctx := t.Context()
+	const (
+		writers = 3
+		hold    = 1500 * time.Millisecond
+		// The write tries for a tenth of this and waits for the thread after that.
+		// It has a third in all. Before it are the one that has the thread and those
+		// that wait already: 3s and 3 times 1.5s are less than the 10s.
+		lease = 30 * time.Second
+	)
+	child, err := m.db.Store.Claim(ctx, m.children(1)[0], "w", time.Hour)
+	if err != nil || child == nil {
+		t.Fatal(child, err)
 	}
-	defer pool.Close()
 	var stop atomic.Bool
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer stop.Store(true)
 	var busy atomic.Int64
 	for range writers {
+		s, _, _ := m.small(2)
+		s.SetLease(lease)
 		wg.Go(func() {
 			for !stop.Load() {
-				if _, err := pool.Exec(context.Background(), fmt.Sprintf(`BEGIN; SELECT FROM threads WHERE id = '%s' FOR UPDATE;
-					SELECT pg_sleep(1.5); COMMIT`, child)); err != nil {
+				err := s.Fenced(context.Background(), *child, func(store.Fenced) error { time.Sleep(hold); return nil })
+				if err != nil && !errors.Is(err, store.ErrThreadsLocked) {
 					t.Error(err)
 					return
 				}
@@ -404,15 +410,12 @@ func TestTreeWriteGetsItsTurn(t *testing.T) {
 			}
 		})
 	}
-	for busy.Load() == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	m.db.Store.SetLease(30 * time.Second)
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second) // less than the lease
-	defer cancel()
+	until(t, "a writer has had the child", func() bool { return busy.Load() > 0 })
+	s, _, _ := m.small(4)
+	s.SetLease(lease)
 	began := time.Now()
 	calls := 0
-	if err := m.db.Store.FencedTree(ctx, m.threads[0], func(store.Fenced) error { calls++; return nil }); err != nil || calls != 1 {
+	if err := s.FencedTree(ctx, m.threads[0], func(store.Fenced) error { calls++; return nil }); err != nil || calls != 1 {
 		t.Errorf("the write: %v after %d calls and %s; want it done by one", err, calls, time.Since(began))
 	}
 }

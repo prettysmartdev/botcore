@@ -242,8 +242,9 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	return own, others, nil
 }
 
-// tryThread locks the thread $1 if nobody else has it locked. It never waits.
-const tryThread = `SELECT true FROM threads WHERE id = $1 FOR UPDATE SKIP LOCKED`
+// tryThread locks the thread $1 if nobody else has it locked or waits for it. It
+// never waits.
+var tryThread = `SELECT true FROM threads WHERE id = $1 AND ` + notWaitedFor(itself) + ` FOR UPDATE SKIP LOCKED`
 
 // locked reads the answer to tryThread.
 func locked(row pgx.Row) (got bool, err error) {

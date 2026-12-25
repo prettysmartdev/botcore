@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -23,14 +25,22 @@ import (
 //
 // Such tries stand in no line of Postgres's, and where others want the threads
 // all the time, somebody may have them at each try. So there is a last resort:
-// after a while, one write of the instance at a time waits in Postgres like any
-// other transaction, in the common order. If it may store events, it has the
-// feed's lock and holds the feeds up from its first thread on until it has the
-// last. Late events do less harm than a result that isn't stored before the lease
-// is over.
+// after a while, one write of the instance at a time waits in Postgres. If it may
+// store events, it has the feed's lock and holds the feeds up from its first thread
+// on until it has the last. Late events do less harm than a result that isn't
+// stored before the lease is over.
 //
-// Nothing can deadlock: whoever waits does so in the common order, and all others
-// hold locks without waiting for more.
+// To wait for a row is not enough. Whoever comes right after a commit gets the row
+// before Postgres has woken the one that waits for it, and that can happen many
+// times in a row. So each thread has a turn lock too, an advisory one. Whoever
+// writes to a thread shares it, or doesn't try. The last resort takes it alone, and
+// Postgres lets nobody share it any more once somebody waits for that. So the last
+// resort comes after those that have the thread and other last resorts that were
+// there before it, and after nobody else.
+//
+// Nothing can deadlock: whoever waits does so in the common order, for the turn of
+// each thread and then for the thread itself. All others hold locks without waiting
+// for more.
 
 // rank says who goes first in this process.
 type rank int
@@ -223,28 +233,74 @@ func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, 
 	return t, ids, ran, err
 }
 
+// itself is a query for the thread $1.
+const itself = `SELECT $1::uuid`
+
+// notWaitedFor is a condition that shares the turn locks of the threads that the
+// query selects. It is false if somebody waits for one of them. It doesn't refer to
+// a row, so Postgres checks it once and before it locks any.
+func notWaitedFor(query string) string {
+	return fmt.Sprintf(`(SELECT bool_and(pg_try_advisory_xact_lock_shared(%d, uuid_hash(id))) FROM (%s) q (id))`, schema.TurnLock, query)
+}
+
+// shares is a query for the threads whose turn locks a try shares: that of the
+// write, and in a family also the parent. The others can be many, and no write comes
+// again and again for them.
+func (w want) shares() string {
+	if w.list == family {
+		return itself + ` UNION SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL`
+	}
+	return itself
+}
+
+// waitForAll is a statement that waits for the turn of each wanted thread and then
+// for the thread, one by one in the common order. So while it waits for a child,
+// the thread of the write itself stays free. Turn locks go into Postgres's table of
+// locks, which has room for some thousands, so it takes 500 of them at most. That is
+// far above the default limits on a tree. A DO has no parameters: line is an id.
+func (w want) waitForAll() string {
+	return fmt.Sprintf(`DO $do$ DECLARE thread uuid; n int := 0; BEGIN
+		FOR thread IN SELECT id FROM threads WHERE id = ANY (ARRAY(%s)) ORDER BY depth DESC, id LOOP
+			n := n + 1;
+			IF n <= 500 THEN PERFORM pg_advisory_xact_lock(%d, uuid_hash(thread)); END IF;
+			PERFORM FROM threads WHERE id = thread FOR UPDATE;
+		END LOOP; END $do$`, strings.ReplaceAll(cmp.Or(w.list, itself), "$1", "'"+w.line+"'"), schema.TurnLock)
+}
+
 // lock locks those of the wanted threads that are free, deepest first, which is
 // the order for all who wait. If insist is not 0, it does wait, for that long.
 // wanted are the ids of all, looked up after that: a statement of its own sees
 // what was committed until then. Both go to the server at once.
 func (t *txn) lock(ctx context.Context, w want, insist time.Duration) (held []model.Thread, wanted []string, err error) {
-	which, skip, before := `id = $1`, ` SKIP LOCKED`, ""
+	which, before := `id = $1`, ""
+	how := ` AND ` + notWaitedFor(w.shares()) + ` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`
 	if w.list != "" {
 		// As an array, so that the threads are always looked up by their ids.
 		which = `id = ANY (ARRAY(` + w.list + `))`
 	}
 	if insist > 0 {
-		skip = ""
+		how = ` ORDER BY depth DESC, id FOR UPDATE`
 		// A limit on waiting for a lock would count for each thread anew.
 		if err := t.QueryRow(ctx, `SELECT current_setting('statement_timeout')`).Scan(&before); err != nil {
 			return nil, nil, err
 		}
-		if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, max(insist.Milliseconds(), 1))); err != nil {
+		end := time.Now().Add(insist)
+		limit := func() error {
+			_, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, max(time.Until(end).Milliseconds(), 1)))
+			return err
+		}
+		if err := limit(); err != nil {
+			return nil, nil, err
+		}
+		if _, err := t.Exec(ctx, w.waitForAll()); err != nil {
+			return nil, nil, err
+		}
+		if err := limit(); err != nil {
 			return nil, nil, err
 		}
 	}
 	var b pgx.Batch
-	b.Queue(`SELECT `+threadCols+` FROM threads WHERE `+which+` ORDER BY depth DESC, id FOR UPDATE`+skip, w.line).
+	b.Queue(`SELECT `+threadCols+` FROM threads WHERE `+which+how, w.line).
 		Query(func(rows pgx.Rows) (err error) {
 			held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Thread, error) { return scanThread(row) })
 			return err

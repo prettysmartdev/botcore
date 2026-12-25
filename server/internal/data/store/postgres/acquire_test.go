@@ -7,6 +7,7 @@ import (
 	"fmt"
 	mrand "math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -435,6 +436,82 @@ func TestSubmitWithoutAPlace(t *testing.T) {
 	close(free)
 	if err := <-other; err != nil {
 		t.Error(err)
+	}
+}
+
+// Once a tree write waits in Postgres for a thread, nobody else of botcore's gets
+// the thread before it, however quickly they come after each other.
+func TestWaitingWriteIsNext(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	child, err := m.db.Store.Claim(ctx, m.children(1)[0], "w", time.Hour)
+	if err != nil || child == nil {
+		t.Fatal(child, err)
+	}
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stop.Store(true)
+	var others atomic.Int64
+	var inside atomic.Bool
+	for range 2 { // instances, of which none gets to its own last resort
+		s, _, _ := m.small(4)
+		s.SetLease(time.Hour)
+		s.SetTimeouts(0, time.Minute)
+		for range 2 {
+			wg.Go(func() {
+				for !stop.Load() {
+					if err := s.Fenced(context.Background(), *child, func(store.Fenced) error {
+						others.Add(1)
+						inside.Store(true)
+						time.Sleep(30 * time.Millisecond)
+						inside.Store(false)
+						return nil
+					}); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+	}
+	s, _, name := m.small(4)
+	s.SetTimeouts(0, time.Minute)
+	s.SetLease(time.Hour)
+	s.SetTries(0) // it waits at once
+	passed, rounds := int64(0), 0
+	for range 100 {
+		had := others.Load()
+		until(t, "one of the others has the thread", func() bool { return others.Load() > had })
+		var at atomic.Int64
+		var before int64
+		done := make(chan error, 1)
+		go func() {
+			done <- s.FencedTree(ctx, m.threads[0], func(store.Fenced) error { at.Store(others.Load()); return nil })
+		}()
+		var err error
+		for ended := false; !ended; {
+			select {
+			case err = <-done:
+				ended = true
+			case <-time.After(time.Millisecond):
+				// The one that has the thread may not have counted itself yet, and
+				// it isn't one that came later.
+				if before == 0 && waiters(t, m.db, name) == 1 && inside.Load() {
+					before = others.Load()
+				}
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before > 0 && at.Load() >= before {
+			rounds++
+			passed += at.Load() - before
+		}
+	}
+	if rounds < 50 || passed > 0 {
+		t.Errorf("%d writes got the thread before one that waited, in %d rounds; want none, in 50 at least", passed, rounds)
 	}
 }
 

@@ -278,8 +278,9 @@ func testFeedOrderInThread(t *suite) {
 		})
 	}()
 	for deadline, waits := time.Now().Add(time.Minute), false; !waits; time.Sleep(5 * time.Millisecond) {
-		// The one that is next for a row has a lock on it while it waits.
-		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'tuple' AND relation = 'threads'::regclass AND granted)`)
+		// It waits for its turn, which is a lock that goes with the child.
+		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND objid::bigint = uuid_hash('`+children[1]+`')::bigint & 4294967295)`)
 		if time.Now().After(deadline) {
 			t.Fatal("nobody waits for the second child")
 		}
