@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -252,9 +253,18 @@ func TestAcceptedNothing(t *testing.T) {
 	t.Run("the lease is lost", func(t *testing.T) {
 		b := &box{}
 		s := wiretest.New(t, wiretest.Hooks{Accept: func(wiretest.Accept) (*wire.Assignment, *wire.Offer, error) { return nil, nil, core.ErrLeaseLost }})
-		stop := start(t, s, b, warm)
+		// A stop before the answer is there would rightly give the turn back, so
+		// the stop waits until the runner has the answer: it logs that.
+		told := make(chan struct{})
+		stop := start(t, s, b, warm, func(c *runtime.Config) {
+			c.Logger = slog.New(tell{"the offered turn is not this runner's any more", sync.OnceFunc(func() { close(told) })})
+		})
 		s.Assign(on("th", 4, "t1", longTTL))
-		wiretest.Wait(t, "the accept", func() bool { return len(s.Accepts()) == 1 })
+		select {
+		case <-told:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the runner never said that the turn is not its own")
+		}
 		stop()
 		equal(t, "calls", b.noted(), []string(nil))
 		equal(t, "saves", len(s.Saves()), 0)
@@ -931,3 +941,19 @@ func TestDeleter(t *testing.T) {
 		equal(t, "confirmed", s.Confirmed(), []string{"7/a"})
 	})
 }
+
+// tell is a log that calls fn at a line with this message.
+type tell struct {
+	msg string
+	fn  func()
+}
+
+func (tell) Enabled(context.Context, slog.Level) bool { return true }
+func (l tell) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == l.msg {
+		l.fn()
+	}
+	return nil
+}
+func (l tell) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l tell) WithGroup(string) slog.Handler      { return l }
