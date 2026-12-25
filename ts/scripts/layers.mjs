@@ -4,19 +4,20 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shownBy } from "./exports.mjs";
 
 const wireLibraries = ["@bufbuild/protobuf", "@connectrpc/connect", "@connectrpc/connect-node"];
 
 // What each layer may import besides itself, Node's own modules and, for one that is a part
 // or an adapter, its guard. An adapter's own library goes in its `packages`, and nowhere
-// else. `test` is what tests may import on top. `passesOn` is whose names it may export as
-// they are. Without it, that is nobody's: an importer of the layer would get at a layer that
+// else. `test` is what tests may import on top. `passesOn` is whose names it may export, as
+// they are or in a type or a value made of them. Without it, that is nobody's: an importer of the layer would get at a layer that
 // it may not import itself.
 const rules = {
   core: {},
   guard: { layers: ["core"] },
   browser: { layers: ["core"], passesOn: ["core"], test: ["bff", "client", "wiretest"] }, // /browser, and what browsers get for the others
-  gen: { packages: wireLibraries },
+  gen: { packages: wireLibraries, passesOn: ["@bufbuild/protobuf"] }, // each generated type is made of one of its
   wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
   runtime: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
   client: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
@@ -25,7 +26,7 @@ const rules = {
   bff: { layers: ["core"], entries: ["client"], passesOn: ["core", "client"], test: ["wiretest"] },
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
-  runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"] },
+  runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"], passesOn: ["core", "runtime"] },
   openresponsestest: { layers: ["core"] }, // a scripted model endpoint, for tests
   conformance: { packages: ["@botcore/sdk"] }, // the runner for ../conformance
   // Tests that start programs. They use the package as an app would, and the schema.
@@ -49,48 +50,35 @@ const importing = [
 // An `import()` or `require()` of something that isn't written there.
 const unknown = new RegExp(String.raw`\b(?:import|require)\s*\((?!${gap}(?:["']|\`[^\`$]*\`))`, "g");
 
-// Exports of a name as it is: in braces, as the default, or under a new name. The last has to
-// be all there is on the right, or it is a value of the layer's own.
-const listed = new RegExp(String.raw`\bexport\s+(?:type\s+)?\{(?<list>(?:[^{}/]|${comment})*)\}(?!${gap}from\b)`, "g");
-const renamed = [
-  /\bexport\s+default\s+(?<name>[\w$]+)(?:\s*\.\s*[\w$]+)*\s*(?:;|$)/gm,
-  /\bexport\s+(?:type|const|let|var|import)\s+[\w$]+[^=;]*(?:=>[^=;]*)*=\s*(?<name>[\w$]+)(?:\s*\.\s*[\w$]+)*\s*(?:;|$)/gm,
-];
-const renamedModule = new RegExp(String.raw`\bexport\s+type\s+[\w$]+[^=;]*=\s*import${gap}\(${gap}${quoted}${gap}\)`, "g");
-
 /** The modules that code imports, in their order. */
 function importsOf(code) {
   const found = importing.flatMap((pattern) => [...code.matchAll(pattern)].map((m) => ({ at: m.index, spec: m.groups.spec })));
   return found.sort((a, b) => a.at - b.at).map(({ spec }) => spec);
 }
 
-/**
- * The modules whose names code exports as they are. It reads the text and doesn't work out
- * types, so it doesn't see a type of another module in the signature of a function, or in a
- * field, or what a value was made from.
- */
+/** The modules whose names code exports, as they are or in a type or a value made of them. */
 function passedOnBy(code) {
-  const modules = [...code.matchAll(renamedModule)].map((m) => m.groups.spec);
+  const { names, modules } = shownBy(code);
   const from = new Map(); // the module by the name that it has in this file
   for (const { groups } of code.matchAll(importing[0])) {
-    if (groups.word === "export") {
-      modules.push(groups.spec);
-      continue;
-    }
-    for (const name of namesIn(groups.names ?? "")) from.set(name.at(-1), groups.spec);
+    if (groups.word === "export") modules.push(groups.spec);
+    else for (const name of namesIn(groups.names ?? "")) from.set(name.at(-1), groups.spec);
   }
-  const exported = renamed.flatMap((pattern) => [...code.matchAll(pattern)].map((m) => m.groups.name));
-  for (const { groups } of code.matchAll(listed)) exported.push(...namesIn(groups.list).map((name) => name[0]));
-  return [...new Set([...modules, ...exported.flatMap((name) => from.get(name) ?? [])])];
+  return [...new Set([...modules, ...names.flatMap((name) => from.get(name) ?? [])])];
 }
 
-/** The names in an import or in the braces of an export: each by itself, or as [there, here]. */
+/** The names in an import: each by itself, or as [there, here]. */
 function namesIn(text) {
   const plain = text.replace(new RegExp(comment, "g"), " ").replace(/^\s*type\s+(?!,|from\b|$)/, "");
   return plain
     .split(/[{},]/)
     .map((part) => part.trim().replace(/^type\s+(?!as\s+\w+$)/, "").split(/\s+as\s+/))
     .filter(([name]) => name);
+}
+
+/** The npm package of a module that isn't a file. */
+function packageOf(spec) {
+  return spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
 }
 
 /** Returns what breaks the rules in files, which has the code by path in src/. */
@@ -124,8 +112,7 @@ function checkFile(file, code) {
       continue;
     }
     if (!spec.startsWith(".")) {
-      const pkg = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
-      if (!rule.packages?.includes(pkg)) refuse(`${layer} may not use this package`);
+      if (!rule.packages?.includes(packageOf(spec))) refuse(`${layer} may not use this package`);
       continue;
     }
     const [target, ...rest] = posix.join(posix.dirname(file), spec).split("/");
@@ -137,7 +124,7 @@ function checkFile(file, code) {
   }
   for (const spec of passedOnBy(code)) {
     if (spec.startsWith("node:") || refused.has(spec)) continue;
-    const target = spec.startsWith(".") ? posix.join(posix.dirname(file), spec).split("/")[0] : spec;
+    const target = spec.startsWith(".") ? posix.join(posix.dirname(file), spec).split("/")[0] : packageOf(spec);
     if (target === layer || rule.passesOn?.includes(target)) continue;
     const may = rule.passesOn ? `only ${rule.passesOn.join(" and ")}` : "no other layer";
     problems.push(`${name}: passes on names of ${spec}: ${layer} may pass on ${may}`);
