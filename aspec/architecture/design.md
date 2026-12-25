@@ -81,6 +81,7 @@ Description and Scope:
 | `refs`, `bots` | Opaque refs and shared definitions |
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
+| `runners` | The runners that are connected to any instance, only for the list of them |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
@@ -103,6 +104,21 @@ Description and Scope:
   - A write that can't have its threads fails as unavailable and has changed nothing: after `BOTCORE_DB_LOCK_TIMEOUT`, and one of a runner after a third of a lease if that is less. It always ends a quarter of a second before the call's own time is up, or a quarter of what is left if that is less, so that the caller hears it.
   - A runner's write whose thread is deleted while it waits fails at once: its lease is lost.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
+- **Status of a thread.** It isn't stored. A thread has at most one turn that is running or parked, and its status is that turn's. Without one it is `queued` if a turn waits, else `idle`. The lease doesn't count: a turn whose runner has died is `running` until another runner or the end of its attempts settles it, and the list says that the lease has run out. Both stores have to give the same, which the store suite checks.
+- **Lists of threads.** A page goes along one index, checks the other filters on what it finds, and looks at 1000 threads at most. Then it ends, even with nothing found, and says where to go on. So a page costs the same with a thousand threads and with millions.
+
+  | What is set | Index | Order |
+  |---|---|---|
+  | An id prefix of 4 characters or more, or a shorter one without a scope | The primary key | Id |
+  | Else: the status `queued`, `running` or `parked` | Unfinished turns by status, tenant and thread: `turns_status`, on SQLite `turns_tenant` | Tenant, id |
+  | Else: a scope, of the filter or the grant | `threads_scope` | Scope, id |
+  | Else: a runtime | `threads_runtime` | Id |
+  | Else, also for `idle` alone | The primary key | Id |
+
+  - What is rare in what the index gives takes many pages: a runtime that few threads of a large scope have, or a narrow scope in a tenant with many unfinished turns.
+- **Connected runners.** Each instance writes its own runners to `runners`: when one connects, every 10 seconds, and it deletes the row when one leaves. A row that wasn't written for 30 seconds by the database's clock isn't listed, and is deleted later. This is done beside all other work. No turn, claim or connection waits for it, and a write that fails is logged once and made up for by the next.
+  - A row names its connection, so an instance that is slow to notice that a runner left doesn't delete the row of the runner's new connection.
+  - The table is no source of truth: it can be emptied at any time and fills again within 10 seconds. Leases alone say who has a thread.
 
 | | Postgres | SQLite |
 |---|---|---|

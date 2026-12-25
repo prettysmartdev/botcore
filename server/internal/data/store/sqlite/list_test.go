@@ -1,0 +1,69 @@
+package sqlite
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// Each walk of a list goes through its index in order, and what a page reads
+// besides is found by key.
+func TestListPlans(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	plan := func(query string, args ...any) string {
+		t.Helper()
+		args, err := bind(&s.clock, query, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.read.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+query, args...)
+		if err != nil {
+			t.Fatal(query, err)
+		}
+		defer rows.Close()
+		var out strings.Builder
+		for rows.Next() {
+			var a, b, c int
+			var line string
+			if err := rows.Scan(&a, &b, &c, &line); err != nil {
+				t.Fatal(err)
+			}
+			out.WriteString(line + "\n")
+		}
+		return out.String()
+	}
+	const id = "00000000-0000-4000-8000-000000000000"
+	eng := model.Scope{"acme", "eng"}
+	for _, tc := range []struct {
+		f             store.ThreadFilter
+		first, second string
+	}{
+		{store.ThreadFilter{}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{store.ThreadFilter{Status: model.ThreadIdle}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{store.ThreadFilter{IDPrefix: "abcd", Under: eng}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{store.ThreadFilter{Under: eng, IDPrefix: "abc"}, "threads_scope (scope>? AND scope<?)", ""},
+		{store.ThreadFilter{Runtime: "r"}, "threads_runtime (runtime=?)", "threads_runtime (runtime=? AND id>?)"},
+		{store.ThreadFilter{Status: model.ThreadParked}, "turns_tenant (status=?)", "turns_tenant (status=? AND (tenant,thread_id)>(?,?))"},
+		{store.ThreadFilter{Status: model.ThreadQueued, Under: eng}, "turns_tenant (status=? AND tenant=?", ""},
+	} {
+		for _, after := range []store.ThreadPlace{{}, {Key: "acme/eng/", ID: id}} {
+			query, args := walkQuery(tc.f, tc.f.Walk(), after, 10)
+			want := tc.first
+			if after.ID != "" && tc.second != "" {
+				want = tc.second
+			}
+			if got := plan(query, args...); !strings.Contains(got, want) || strings.Contains(got, "TEMP B-TREE") || strings.Contains(got, "SCAN") {
+				t.Errorf("%+v after %+v\ndoesn't use %s:\n%s", tc.f, after, want, got)
+			}
+		}
+	}
+	for what, got := range map[string]string{"summaries": plan(summaryQuery, []string{id}), "runners": plan(runnersQuery, runnerGone, "a", 10)} {
+		if strings.Contains(strings.ReplaceAll(got, "SCAN json_each", ""), "SCAN") {
+			t.Errorf("%s read a whole table:\n%s", what, got)
+		}
+	}
+}

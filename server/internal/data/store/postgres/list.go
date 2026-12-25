@@ -1,0 +1,243 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
+)
+
+// ListThreads implements store.Store.
+func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
+	return store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.ThreadPlace, error) {
+		var out []store.ThreadPlace
+		// The first query of two goes on within a scope, and the second with the
+		// scopes after it.
+		for _, q := range walkQueries(f, w, after, n) {
+			rows, err := s.pool.Query(ctx, q.sql, q.args...)
+			if err != nil {
+				return nil, dbErr(ctx, err)
+			}
+			found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p store.ThreadPlace, err error) {
+				err = row.Scan(&p.Key, &p.ID)
+				return p, err
+			})
+			if err != nil {
+				return nil, dbErr(ctx, err)
+			}
+			if out = append(out, found...); len(out) >= n {
+				return out[:n], nil
+			}
+		}
+		return out, nil
+	}, func(ids []string) ([]model.ThreadSummary, error) { return s.summaries(ctx, ids) })
+}
+
+type query struct {
+	sql  string
+	args []any
+}
+
+// arg adds an argument and returns its name in the text.
+func (q *query) arg(v any) string {
+	q.args = append(q.args, v)
+	return fmt.Sprintf("$%d", len(q.args))
+}
+
+// walkQueries are what a walk asks, one after the other. Each reads the places
+// after the given one from an index, in its order. A column has its table's name, or
+// ORDER BY would take the text of the same name that the query returns.
+func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) []query {
+	var q query
+	var where []string
+	and := func(format string, args ...any) {
+		for i, a := range args {
+			args[i] = q.arg(a)
+		}
+		where = append(where, fmt.Sprintf(format, args...))
+	}
+	scoped := func() {
+		if len(f.Under) > 0 {
+			from, to := f.Under.PathRange()
+			and("threads.scope ~>=~ %s::text AND threads.scope ~<~ %s::text", from, to)
+		}
+	}
+	build := func(cols, from, order string) query {
+		out := q
+		out.sql = `SELECT ` + cols + ` FROM ` + from + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + order + ` LIMIT ` + out.arg(n)
+		return out
+	}
+	switch w {
+	case store.WalkTurns:
+		and("turns.status = %s::text", string(f.Status))
+		where = append(where, "turns."+openTurn)
+		from := "turns"
+		if len(f.Under) > 1 {
+			from = "turns JOIN threads ON threads.id = turns.thread_id"
+			scoped()
+		}
+		if len(f.Under) > 0 {
+			and("turns.tenant = %s::text", f.Under.Tenant())
+			if after.ID != "" {
+				and("turns.thread_id > %s::uuid", after.ID)
+			}
+			return []query{build("turns.tenant, turns.thread_id::text", from, "turns.thread_id")}
+		}
+		if after.ID != "" {
+			and("(turns.tenant, turns.thread_id) > (%s::text, %s::uuid)", after.Key, after.ID)
+		}
+		return []query{build("turns.tenant, turns.thread_id::text", from, "turns.tenant, turns.thread_id")}
+	case store.WalkScope:
+		const cols, order = "threads.scope, threads.id::text", "threads.scope USING ~<~, threads.id"
+		from, to := f.Under.PathRange()
+		if after.ID == "" || after.Key < from {
+			scoped()
+			return []query{build(cols, "threads", order)}
+		}
+		if after.Key >= to {
+			return nil
+		}
+		and("threads.scope = %s::text AND threads.id > %s::uuid", after.Key, after.ID)
+		same := build(cols, "threads", "threads.id")
+		q, where = query{}, nil
+		and("threads.scope ~>~ %s::text AND threads.scope ~<~ %s::text", after.Key, to)
+		return []query{same, build(cols, "threads", order)}
+	case store.WalkRuntime:
+		and("threads.runtime = %s::text", f.Runtime)
+	default:
+		from, to, _ := f.IDRange()
+		and("threads.id >= %s::uuid AND threads.id <= %s::uuid", from, to)
+		scoped()
+	}
+	if after.ID != "" {
+		and("threads.id > %s::uuid", after.ID)
+	}
+	return []query{build("''::text, threads.id::text", "threads", "threads.id")}
+}
+
+// summaryQuery reads the threads $1. Each part finds its rows through an index. The
+// question is looked for among the steps of the head turn.
+const summaryQuery = `SELECT threads.id::text, scope, runtime, coalesce(bot_name, ''), coalesce(bot_version, 0),
+		coalesce(head.status, ''), open.n, coalesce(head.runtime_version, ''),
+		EXISTS (SELECT FROM steps WHERE turn_id = head.id AND kind = 'ask' AND state = 'begun'
+			AND NOT EXISTS (SELECT FROM signals WHERE turn_id = steps.turn_id AND key = steps.key AND kind = 'answer')),
+		coalesce(owner, ''), owner IS NOT NULL AND coalesce(lease_until <= clock_timestamp(), true), threads.created_at,
+		greatest(threads.created_at, open.last, (SELECT created_at FROM events WHERE thread_id = threads.id AND seq = threads.last_seq))
+	FROM threads
+	CROSS JOIN LATERAL (SELECT count(*) AS n, max(created_at) AS last FROM turns WHERE thread_id = threads.id AND ` + openTurn + `) open
+	LEFT JOIN LATERAL (SELECT id, status, runtime_version FROM turns WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `) head ON true
+	WHERE threads.id = ANY ($1::uuid[])`
+
+func (s *Store) summaries(ctx context.Context, ids []string) ([]model.ThreadSummary, error) {
+	rows, err := s.pool.Query(ctx, summaryQuery, ids)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (t model.ThreadSummary, err error) {
+		var scope string
+		var head model.TurnStatus
+		err = row.Scan(&t.ID, &scope, &t.Runtime, &t.Bot, &t.BotVersion, &head, &t.Unfinished, &t.RuntimeVersion,
+			&t.QuestionOpen, &t.Owner, &t.LeaseExpired, &t.CreatedAt, &t.ActiveAt)
+		t.Scope, t.Status = model.ParseScope(scope), model.StatusOfThread(head)
+		return t, err
+	})
+	return out, dbErr(ctx, err)
+}
+
+// seenLately is true for a runner that counts as connected. A time that lies ahead
+// is from before the clock was set back.
+const seenLately = `runners.seen_at BETWEEN clock_timestamp() - $1::bigint * interval '1 microsecond'
+	AND clock_timestamp() + $1::bigint * interval '1 microsecond'`
+
+var runnerGone = store.RunnerGone.Microseconds()
+
+// putRow is a row of runners as PutRunners passes it.
+type putRow struct {
+	Owner    string                 `json:"owner"`
+	Conn     string                 `json:"conn"`
+	Instance string                 `json:"instance"`
+	Token    string                 `json:"token_id"`
+	Name     string                 `json:"runner_id"`
+	Runtimes []model.OfferedRuntime `json:"runtimes"`
+	Tenants  []string               `json:"tenants"`
+	MaxTurns int                    `json:"max_turns"`
+	Protocol string                 `json:"protocol"`
+	For      int64                  `json:"age"`
+}
+
+// PutRunners implements store.Store.
+func (s *Store) PutRunners(ctx context.Context, runners []store.RunnerSeen) error {
+	if len(runners) == 0 {
+		return nil
+	}
+	in := make([]putRow, len(runners))
+	for i, r := range runners {
+		in[i] = putRow{Owner: r.Owner, Conn: r.Conn, Instance: r.Instance, Token: r.Token, Name: r.Name, Runtimes: r.Runtimes,
+			Tenants: r.Tenants, MaxTurns: r.MaxTurns, Protocol: r.Protocol, For: r.For.Microseconds()}
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	// In the order of the owners, so that two instances don't wait for each other.
+	_, err = s.pool.Exec(ctx, `INSERT INTO runners (owner, conn, instance, token_id, runner_id, runtimes, tenants, max_turns, protocol, connected_at, seen_at)
+		SELECT owner, conn, instance, token_id, runner_id, coalesce(nullif(runtimes, 'null'), '[]'), tenants, max_turns, protocol,
+			clock_timestamp() - age * interval '1 microsecond', clock_timestamp()
+		FROM jsonb_to_recordset($2::jsonb) AS r (owner text, conn text, instance text, token_id text, runner_id text,
+			runtimes jsonb, tenants text[], max_turns integer, protocol text, age bigint)
+		ORDER BY owner
+		ON CONFLICT (owner) DO UPDATE SET conn = excluded.conn, instance = excluded.instance, token_id = excluded.token_id,
+			runner_id = excluded.runner_id, runtimes = excluded.runtimes, tenants = excluded.tenants, max_turns = excluded.max_turns,
+			protocol = excluded.protocol, seen_at = excluded.seen_at,
+			connected_at = CASE WHEN runners.conn = excluded.conn THEN runners.connected_at ELSE excluded.connected_at END
+		WHERE runners.conn = excluded.conn OR runners.connected_at < excluded.connected_at OR NOT (`+seenLately+`)`,
+		runnerGone, string(raw))
+	return dbErr(ctx, err)
+}
+
+// RemoveRunners implements store.Store.
+func (s *Store) RemoveRunners(ctx context.Context, conns []store.RunnerConn) error {
+	if len(conns) == 0 {
+		return nil
+	}
+	owners, names := make([]string, len(conns)), make([]string, len(conns))
+	for i, c := range conns {
+		owners[i], names[i] = c.Owner, c.Conn
+	}
+	// The rows are locked in the order in which PutRunners writes them.
+	_, err := s.pool.Exec(ctx, `DELETE FROM runners WHERE owner IN (SELECT owner FROM runners
+		WHERE (owner, conn) IN (SELECT * FROM unnest($1::text[], $2::text[])) ORDER BY owner FOR UPDATE)`, owners, names)
+	return dbErr(ctx, err)
+}
+
+// runnersQuery reads the runners after the name $2, and counts the threads of each
+// through threads_owner.
+const runnersQuery = `SELECT owner, conn, instance, token_id, runner_id, runtimes, tenants, max_turns, protocol, connected_at, seen_at,
+		(SELECT count(*) FROM threads WHERE threads.owner = runners.owner AND ` + heldNow + `)
+	FROM runners WHERE owner > $2::text AND ` + seenLately + ` ORDER BY owner LIMIT $3`
+
+// ConnectedRunners implements store.Store.
+func (s *Store) ConnectedRunners(ctx context.Context, after string, limit int) ([]model.ConnectedRunner, error) {
+	rows, err := s.pool.Query(ctx, runnersQuery, runnerGone, after, limit)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r model.ConnectedRunner, err error) {
+		err = row.Scan(&r.Owner, &r.Conn, &r.Instance, &r.Token, &r.Name, &r.Runtimes, &r.Tenants, &r.MaxTurns, &r.Protocol,
+			&r.ConnectedAt, &r.SeenAt, &r.Held)
+		return r, err
+	})
+	return out, dbErr(ctx, err)
+}
+
+// PurgeRunners implements store.Store. It leaves a row that somebody is writing.
+func (s *Store) PurgeRunners(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM runners WHERE owner IN (SELECT owner FROM runners
+		WHERE NOT (`+seenLately+`) FOR UPDATE SKIP LOCKED)`, runnerGone)
+	return dbErr(ctx, err)
+}

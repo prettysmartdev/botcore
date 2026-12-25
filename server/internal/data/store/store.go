@@ -140,6 +140,24 @@ type Store interface {
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
+	// ListThreads returns up to limit threads that fit the filter, and where to go
+	// on. The order depends on the filter alone. A thread that is there and fits
+	// all the time is in the list once. A page takes a bounded time, so it can have
+	// fewer threads than the limit, or none, although more follow.
+	ListThreads(ctx context.Context, f ThreadFilter, after ThreadPlace, limit int) (ThreadPage, error)
+	// PutRunners writes down that runners are connected, all or none. Of two
+	// connections of one runner, the newer one is kept, until it hasn't been seen
+	// for RunnerGone.
+	PutRunners(ctx context.Context, runners []RunnerSeen) error
+	// RemoveRunners deletes the rows of these connections. The row of another
+	// connection of the same runner stays.
+	RemoveRunners(ctx context.Context, conns []RunnerConn) error
+	// ConnectedRunners lists up to limit runners that were seen within RunnerGone,
+	// in the order of their owner names, from the one after the given name on.
+	ConnectedRunners(ctx context.Context, after string, limit int) ([]model.ConnectedRunner, error)
+	// PurgeRunners deletes the rows of runners that are no longer listed.
+	PurgeRunners(ctx context.Context) error
+
 	// Submit puts a row into the inbox and, if nobody has the thread locked,
 	// decides what waits there, in the order of the rows, as MoveInbox does. It
 	// never waits for a thread.

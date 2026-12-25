@@ -56,6 +56,7 @@ What one call may carry has limits too. botcore checks them before it does anyth
 | | 16 | Tiers of a scope, with up to 128 bytes each |
 | | 10000 | Entries of any other list in a request, except the leases in a heartbeat |
 | | 2600 | Bytes in any other text, such as a name, a key or an id |
+| | 16384 | Bytes in the page token of a list |
 | | 65536 | Bytes in a request's headers. More is status 431. |
 | | 1m | How long a caller may take to send a request's body, and 10s for its headers |
 
@@ -119,6 +120,7 @@ Stopping:
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
 - The first version is 100. The layouts below it are from before the first release, and there is no upgrade from them. `botcore migrate` and `botcore serve` refuse such a database and change nothing in it. Use a new, empty database or Postgres schema, or drop botcore's tables, and run `botcore migrate`.
+- Version 101 adds what the lists of threads and runners need: the table `runners`, two indexes on `threads`, of which one replaces an older one, and one on `turns`. Building them reads both tables whole, so it takes longer the more threads and turns there are. On Postgres nobody can write to these tables meanwhile.
 - An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. Nothing makes it safe to leave an old instance running, and no version is tested next to a newer schema.
 - On Postgres, two `botcore migrate` for one schema go one after the other. Installations in other schemas of the same database don't wait for them.
 - botcore migrates only its own tables, never those of an app behind a bridge.

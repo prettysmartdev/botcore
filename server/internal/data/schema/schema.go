@@ -18,7 +18,7 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 100
+const Version = 101
 
 // first is the version of the first migration, which makes all tables. The
 // layouts below it are from before the first release. Nothing upgrades them.

@@ -140,6 +140,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TextSteps", testTextSteps},
 		{"CancelledOf", testCancelledOf},
 		{"Notifier", testNotifier},
+		{"ListStatus", testListStatus},
+		{"ListFilters", testListFilters},
+		{"ListSparse", testListSparse},
+		{"Runners", testRunners},
 		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},
 		{"StressLockOrder", stressLockOrder},
@@ -165,6 +169,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	t.Run("FirstVersion", func(t *testing.T) {
 		t.Parallel()
 		testFirstVersion(t, open(t))
+	})
+	t.Run("Upgrade", func(t *testing.T) {
+		t.Parallel()
+		testUpgrade(t, open(t))
 	})
 	t.Run("OldLayout", func(t *testing.T) {
 		t.Parallel()

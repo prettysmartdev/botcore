@@ -81,6 +81,7 @@ type Engine struct {
 
 	deletions chan struct{} // says to look for deletions now
 	cancels   chan struct{} // the same for running turns that were cancelled
+	joined    chan struct{} // says that a runner has connected or left
 	waits     *waiting
 	offers    *offers
 	outage    *outage
@@ -112,7 +113,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), joined: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
@@ -159,6 +160,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
+	wg.Go(func() { e.writePresence(ctx) })
 	wg.Go(func() {
 		e.outage.watch(ctx, func(ctx context.Context) error {
 			_, err := within(ctx, func(ctx context.Context) (map[string]int, error) { return e.st.HeldBy(ctx, nil) })
@@ -184,11 +186,13 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 	leave := e.Runners.Add(rn)
 	e.Nudge(ctx)
 	e.nudgeDeletions()
+	poke(e.joined)
 	// From then on it can take over what others have lost.
 	later := time.AfterFunc(time.Until(rn.Known().Add(e.outage.wait)), e.outage.over)
 	return func() {
 		later.Stop()
 		leave()
+		poke(e.joined)
 	}
 }
 
