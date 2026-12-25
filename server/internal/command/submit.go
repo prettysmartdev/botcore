@@ -105,8 +105,8 @@ func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread
 	return submitted(s), nil
 }
 
-// JoinedOptions configure Joined.
-type JoinedOptions struct {
+// InAppTxOptions configure InAppTx.
+type InAppTxOptions struct {
 	// MaxQueued is the limit on a thread's unfinished turns. 0 means the
 	// default of the setting max-queued.
 	MaxQueued int
@@ -121,17 +121,17 @@ type JoinedOptions struct {
 	Logger *slog.Logger
 }
 
-// Joined is the submit operation for a program that shares the store's
-// database and runs no instance.
-type Joined struct {
-	o       JoinedOptions
+// InAppTx is the submit operation in an app's own transaction, for a program that
+// shares the store's database and runs no instance.
+type InAppTx struct {
+	o       InAppTxOptions
 	id      Identity
-	db      database.Joined
+	db      database.InAppTx
 	tenants *tenants.Gauge
 }
 
-// NewJoined checks the options.
-func NewJoined(o JoinedOptions) (*Joined, error) {
+// NewInAppTx checks the options.
+func NewInAppTx(o InAppTxOptions) (*InAppTx, error) {
 	if o.MaxQueued < 0 {
 		return nil, fmt.Errorf("the queue limit must be at least 1")
 	}
@@ -151,7 +151,7 @@ func NewJoined(o JoinedOptions) (*Joined, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Joined{o: o, id: id, db: database.Joined{Schema: o.Schema}, tenants: tenants.New(o.MaxTenant)}, nil
+	return &InAppTx{o: o, id: id, db: database.InAppTx{Schema: o.Schema}, tenants: tenants.New(o.MaxTenant)}, nil
 }
 
 // localWith is Local with a grant, if there is one.
@@ -167,21 +167,21 @@ func localWith(g *Grant) (Identity, error) {
 }
 
 // Submit does what Commands.SubmitIn does, under the grant in the options.
-func (j *Joined) Submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
+func (a *InAppTx) Submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
 	if tx == nil {
 		return Submitted{}, invalid("submit needs the transaction to join")
 	}
 	if e := callersKey(key); e != nil {
 		return Submitted{}, e
 	}
-	in, e := submission(j.id, thread, input, key, mode)
+	in, e := submission(a.id, thread, input, key, mode)
 	if e != nil {
 		return Submitted{}, e
 	}
-	in.MaxQueued, in.Room = j.o.MaxQueued, j.tenants.Room
-	s, err := j.db.Submit(ctx, tx, thread, in)
+	in.MaxQueued, in.Room = a.o.MaxQueued, a.tenants.Room
+	s, err := a.db.Submit(ctx, tx, thread, in)
 	if err != nil {
-		return Submitted{}, errorFrom(ctx, j.o.Logger, "submit", err)
+		return Submitted{}, errorFrom(ctx, a.o.Logger, "submit", err)
 	}
 	return submitted(s), nil
 }
@@ -197,8 +197,8 @@ type Found struct {
 }
 
 // Turn reads what became of a submit by the id that it returned.
-func (j *Joined) Turn(ctx context.Context, tx driver.Tx, turn string) (Found, *Error) {
-	if e := j.id.can(model.VerbRead); e != nil {
+func (a *InAppTx) Turn(ctx context.Context, tx driver.Tx, turn string) (Found, *Error) {
+	if e := a.id.can(model.VerbRead); e != nil {
 		return Found{}, e
 	}
 	if tx == nil {
@@ -207,12 +207,12 @@ func (j *Joined) Turn(ctx context.Context, tx driver.Tx, turn string) (Found, *E
 	if turn == "" {
 		return Found{}, invalid("reading a turn needs its id")
 	}
-	found, err := j.db.FindTurn(ctx, tx, turn)
-	if err == nil && !j.id.Allows(model.VerbRead, found.Scope) {
+	found, err := a.db.FindTurn(ctx, tx, turn)
+	if err == nil && !a.id.Allows(model.VerbRead, found.Scope) {
 		err = fmt.Errorf("%w: turn %q", model.ErrNotFound, turn)
 	}
 	if err != nil {
-		return Found{}, errorFrom(ctx, j.o.Logger, "read turn", err)
+		return Found{}, errorFrom(ctx, a.o.Logger, "read turn", err)
 	}
 	out := Found{Turn: found.Turn, Created: found.Created, Steered: found.Steered}
 	if found.Turn.Refused {
