@@ -5,6 +5,7 @@
 package turn
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -527,8 +528,9 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return Outcome{}, fmt.Errorf("%w: the question of step %q is not JSON", model.ErrInvalid, key)
 	}
 	var out Outcome
+	var refused error // which is stored too
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		out = Outcome{}
+		out, refused = Outcome{}, nil
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
@@ -545,9 +547,12 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 				model.ErrInvalid, key, st.Kind, kind)
 		}
 		if st != nil && st.Final() {
-			if st.State == model.StepUnknown {
+			switch {
+			case st.State == model.StepUnknown:
 				out.Unknown = true
-			} else {
+			case kind == model.KindSpawn && st.State == model.StepFailed:
+				refused = overLimit(st.Error)
+			default:
 				out.Done = st
 			}
 			return nil
@@ -556,7 +561,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindAsk:
 			out, err = t.beginAsk(ctx, f, l, cur, key, st, spec.Ask)
 		case model.KindSpawn:
-			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spec.Spawnable)
+			out, refused, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spec.Spawnable)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
 		case model.KindSteer:
@@ -566,7 +571,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		}
 		return err
 	})
-	if err != nil {
+	if err = cmp.Or(err, refused); err != nil {
 		return Outcome{}, err
 	}
 	return out, nil
@@ -689,40 +694,49 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 	return Outcome{Done: &s}, nil
 }
 
-func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn, spawnable func(string) bool) (Outcome, error) {
+// beginSpawn starts a child. If a limit is reached, it stores that as the outcome
+// of the step, and refused says so: a rerun must not get a child where this run
+// got none, however many have finished by then.
+func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn, spawnable func(string) bool) (out Outcome, refused, err error) {
 	if (sp.Runtime == "") == (sp.Bot == "") {
-		return Outcome{}, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
+		return Outcome{}, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
 	for k, v := range sp.Refs {
 		if len(v) > model.MaxRefBytes {
-			return Outcome{}, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
+			return Outcome{}, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
 		}
 	}
 	liveChildren, liveThreads, err := f.TreeSize(ctx)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
-	if err := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, liveChildren, liveThreads); err != nil {
-		return Outcome{}, err
+	if over := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, liveChildren, liveThreads); over != nil {
+		s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepFailed, Attempts: 1, Epoch: l.Epoch, Error: over.Error()}
+		return Outcome{}, overLimit(s.Error), f.PutStep(ctx, s)
 	}
 	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs})
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
 	// Only now is the runtime of a bot known. The error undoes the child.
 	if spawnable != nil && !spawnable(child.Runtime) {
-		return Outcome{}, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime}
+		return Outcome{}, nil, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime}
 	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
 	if err := f.PutStep(ctx, s); err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
 	ev := event(model.EventChildSpawned, map[string]any{"key": key, "thread_id": child.ID})
 	if _, err := f.Append(ctx, cur.ID, key, ev); err != nil {
-		return Outcome{}, err
+		return Outcome{}, nil, err
 	}
-	return Outcome{Done: &s}, nil
+	return Outcome{Done: &s}, nil, nil
+}
+
+// overLimit is the refusal of a spawn from what its step has stored.
+func overLimit(stored string) error {
+	return fmt.Errorf("%w: %s", model.ErrLimit, strings.TrimPrefix(stored, model.ErrLimit.Error()+": "))
 }
 
 // NotSpawnable refuses a child on a runtime that Spec.Spawnable doesn't allow.

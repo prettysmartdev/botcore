@@ -355,6 +355,7 @@ func TestSpawnLimits(t *testing.T) {
 				r.count(`SELECT count(*) FROM steps`), r.count(`SELECT count(*) FROM events`)}
 		}
 		before := stored()
+		before[2]++ // the refusal is the outcome of a step
 		_, err := r.turns.Begin(r.ctx, l, id, key, turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}})
 		r.is(err, model.ErrLimit)
 		r.equal(stored(), before)
@@ -398,7 +399,37 @@ func TestSpawnsForever(t *testing.T) {
 		t.Fatalf("a third child at once: %v; want it refused because of those that are unfinished", err)
 	}
 	r.finish(last, model.TurnFailed, "", "no luck")
+	r.spawn(l, id, "four")
+}
+
+// A refused spawn is a stored outcome like any other. A rerun gets the same one,
+// however many children have finished meanwhile, or it would do other things than
+// the first run. Only a new step asks again.
+func TestRefusedSpawnStaysRefused(t *testing.T) {
+	r := newRigWith(t, model.TreeLimits{Depth: 9, Children: 1, Threads: 9})
+	l, id := r.running(full)
+	child := r.spawn(l, id, "one")
+	refused := func(l model.Lease) string {
+		t.Helper()
+		_, err := r.turns.Begin(r.ctx, l, id, "two", turn.Spec{Spawn: &turn.Spawn{Runtime: runtimeName}})
+		r.is(err, model.ErrLimit)
+		return err.Error()
+	}
+	first := refused(l)
+	r.equal(r.begin(l, id, "j", join(child)).Parked, true)
+	r.finish(child, model.TurnDone, "", "")
+
+	l = r.claim(l.Thread, "r2")
+	r.run(l, full, id)
+	r.equal(r.spawn(l, id, "one"), child)
+	r.equal(refused(l), first)
+	r.equal(refused(l), first) // its answer was lost
+	r.equal(r.begin(l, id, "j", join(child)).Done != nil, true)
+	r.equal(r.count(`SELECT count(*) FROM threads`), 2)
 	r.spawn(l, id, "three")
+	// The key belongs to a spawn, as after any other.
+	_, err := r.turns.Begin(r.ctx, l, id, "two", effect(model.EffectPure))
+	r.is(err, model.ErrInvalid)
 }
 
 func TestJoin(t *testing.T) {

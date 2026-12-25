@@ -218,6 +218,7 @@ Description and Scope:
 - A child's scope is the parent's or deeper, never outside it. It gets only the refs its parent passes, plus the bot's.
 - Default limits: 4 levels, 64 unfinished children per parent, 256 unfinished threads per tree. All are configurable.
   - A thread is unfinished while it has a turn that is queued, running or parked. The root always counts. So a parent can start one child after another for as long as it lives.
+  - A spawn over a limit fails with `limit_exceeded`, which the runtime can handle. The refusal is stored as a failed step. So a turn that runs again, or a call that is repeated because its answer was lost, gets the same refusal under that key, also if there is room by then. A spawn with a new key is checked anew.
   - The limits on levels and children are exact. Nobody locks the tree to count it, so its total can end up over the limit by as many threads as spawn at the same moment. A submit to a thread that had finished isn't checked against these limits either.
 
 ### Component 7:

@@ -188,7 +188,10 @@ export interface Turn {
   ask<T = unknown>(key: string, question: Question, options?: CallOptions): Promise<T>;
   /**
    * Starts a child thread and returns its id. It doesn't wait for it. It throws an error with
-   * the code `denied` if the runner's token doesn't allow the child's runtime.
+   * the code `denied` if the runner's token doesn't allow the child's runtime, and with
+   * `limit_exceeded` if the tree is at one of its limits. That is stored: a rerun of the
+   * turn gets it again for the same key, even if there is room by then. To try again, use a
+   * new key.
    */
   spawn(key: string, child: Child, options?: CallOptions): Promise<string>;
   /**

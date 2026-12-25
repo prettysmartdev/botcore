@@ -257,7 +257,8 @@ export enum ErrorCode {
   INVALID = 8,
 
   /**
-   * A tree limit is reached: depth, children per parent or threads per tree.
+   * A tree limit is reached: depth, unfinished children per parent or unfinished
+   * threads per tree. For a spawn, a repeat with the same key gets this again.
    *
    * @generated from enum value: ERROR_CODE_LIMIT_EXCEEDED = 9;
    */

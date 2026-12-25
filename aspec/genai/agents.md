@@ -63,6 +63,7 @@ func (s *Step) Text(chunk string)                   // shown early, before the s
 - The order of the parameters is the same in every SDK, with the data last: `step.emit(type, id, data)` in TypeScript.
 - `History` reads the turn's own thread, under its lease. If the lease is lost, it fails like any other call and the turn stops.
 - `Spawn` fails with `denied` if the runner's token names the child's runtime neither as one that it runs nor with `--spawn`. The runtime can handle that and go on. If it doesn't, the turn fails with it. In a test, `Spawns` of `runtimetest.Config` (`spawns` in TypeScript) lists what may be spawned, and the stand-in refuses the rest in the same way.
+- `Spawn` fails with `limit_exceeded` if the tree is at one of its limits. The runtime can handle that and go on. The refusal is part of the turn's journal: a rerun gets it again under the same key, even if there is room by then, so the turn takes the same way as before. To try again later in the turn, spawn with a new key.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:

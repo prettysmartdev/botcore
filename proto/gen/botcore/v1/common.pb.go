@@ -43,7 +43,8 @@ const (
 	ErrorCode_ERROR_CODE_OUTCOME_UNKNOWN ErrorCode = 7
 	// The request itself is wrong and a retry won't help.
 	ErrorCode_ERROR_CODE_INVALID ErrorCode = 8
-	// A tree limit is reached: depth, children per parent or threads per tree.
+	// A tree limit is reached: depth, unfinished children per parent or unfinished
+	// threads per tree. For a spawn, a repeat with the same key gets this again.
 	ErrorCode_ERROR_CODE_LIMIT_EXCEEDED ErrorCode = 9
 	// A thread with children can only be deleted as a whole tree.
 	ErrorCode_ERROR_CODE_HAS_CHILDREN ErrorCode = 10
