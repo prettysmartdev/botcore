@@ -25,9 +25,6 @@ var (
 const (
 	// DefaultWait is how long a submit waits at most until it is decided.
 	DefaultWait = 10 * time.Second
-	// It ends this much before the call does, so that the caller still gets the
-	// answer. For a call with little time left, that is a quarter of it.
-	early = 250 * time.Millisecond
 	// withdrawWithin is how long it may take to give up. The call can be over by
 	// then, and an instance that stops waits for its calls for 3 seconds.
 	withdrawWithin = time.Second
@@ -87,12 +84,7 @@ func (b *Inbox) Submit(ctx context.Context, thread string, s store.Submission) (
 	w := &waiter{id: cmp.Or(own.ID, own.Turn.ID), thread: thread, since: time.Now(), told: make(chan store.Submitted, 1)}
 	b.enter(w)
 	defer b.leave(w)
-	most := b.o.Wait
-	if end, ok := ctx.Deadline(); ok {
-		left := end.Sub(began)
-		most = min(most, left-min(early, left/4))
-	}
-	timer := time.NewTimer(time.Until(began.Add(most)))
+	timer := time.NewTimer(time.Until(began.Add(store.WaitFor(ctx, began, b.o.Wait))))
 	defer timer.Stop()
 	select {
 	case d := <-w.told:

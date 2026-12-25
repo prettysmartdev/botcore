@@ -95,7 +95,7 @@ Description and Scope:
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
 - **Lock order.** A transaction locks all the threads that it writes to before it writes, all of them or none. A write that ends a turn also needs the thread's parent and the children that have unfinished turns. The one that waits in line locks the deepest thread first, and threads of one depth in the order of their ids. All others hold no lock while they wait, so none of this can deadlock.
   - Within an instance, writes that want the same thread take turns. Those of the thread's runner go first, because its lease can run out. Any other counts as much as a runner's once it has waited for a second.
-  - A write that can't have its threads fails as unavailable and has changed nothing: after `BOTCORE_DB_LOCK_TIMEOUT`, and one of a runner after a third of a lease if that is less.
+  - A write that can't have its threads fails as unavailable and has changed nothing: after `BOTCORE_DB_LOCK_TIMEOUT`, and one of a runner after a third of a lease if that is less. It always ends a quarter of a second before the call's own time is up, or a quarter of what is left if that is less, so that the caller hears it.
   - A runner's write whose thread is deleted while it waits fails at once: its lease is lost.
 - **Scope** is one text column, such as `acme/eng/u17/`, with a prefix index.
 

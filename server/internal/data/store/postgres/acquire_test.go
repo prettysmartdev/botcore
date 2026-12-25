@@ -215,8 +215,8 @@ func TestLockWaitEnds(t *testing.T) {
 		s.SetLease(tc.lease)
 		release := m.lock(tc.locked)
 		began := time.Now()
-		if err := tc.call(); !errors.Is(err, model.ErrUnavailable) {
-			t.Errorf("%s: %v; want unavailable", tc.name, err)
+		if err := tc.call(); !errors.Is(err, store.ErrThreadsLocked) {
+			t.Errorf("%s: %v; want that the thread is locked", tc.name, err)
 		}
 		if took := time.Since(began); took < time.Second || took > 20*time.Second {
 			t.Errorf("%s took %s; want about 2s", tc.name, took)
@@ -233,6 +233,37 @@ func TestLockWaitEnds(t *testing.T) {
 	m.db.Row(t, []any{&threads, &cancelled}, `SELECT (SELECT count(*) FROM threads), (SELECT count(*) FROM turns WHERE cancel_requested)`)
 	if threads != 3 || cancelled != 0 {
 		t.Errorf("%d threads are left and %d turns cancelled; want 3 and none", threads, cancelled)
+	}
+}
+
+// A call with a deadline of its own gets a definite answer before that, or its
+// caller couldn't tell a locked thread from a botcore that is gone.
+func TestLockWaitEndsBeforeTheCall(t *testing.T) {
+	m := newMovedLog(t)
+	s, _, _ := m.small(8)
+	s.SetLease(time.Hour)
+	s.SetTimeouts(0, time.Hour)
+	thread := m.threads[0].Thread
+	m.lock(thread)
+	did := func(store.Fenced) error { t.Error("a write ran without its thread"); return nil }
+	for name, call := range map[string]func(context.Context) error{
+		"Fenced":     func(ctx context.Context) error { return s.Fenced(ctx, m.threads[0], did) },
+		"FencedTree": func(ctx context.Context) error { return s.FencedTree(ctx, m.threads[0], did) },
+		"Answer": func(ctx context.Context) error {
+			_, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
+			return err
+		},
+		"Cancel": func(ctx context.Context) error {
+			_, err := s.Cancel(ctx, store.CancelTarget{Thread: thread})
+			return err
+		},
+		"Delete": func(ctx context.Context) error { return s.Delete(ctx, thread, true) },
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		if err := call(ctx); !errors.Is(err, store.ErrThreadsLocked) || ctx.Err() != nil {
+			t.Errorf("%s: %v, with the call's time %v; want to hear in time that the thread is locked", name, err, ctx.Err())
+		}
+		cancel()
 	}
 }
 
@@ -313,6 +344,38 @@ func TestDeletedDuringTheLastResort(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Error("the write still tries to get a thread that is gone")
+	}
+}
+
+// The last resort counts its time from when the write came, and not from when it
+// found a connection.
+func TestLastResortKeepsTheTime(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	s, _, _ := m.small(2) // one place for a transaction
+	s.SetTimeouts(0, 8*time.Second)
+	s.SetLease(time.Hour)
+	m.lock(m.threads[0].Thread)
+	holds, free := make(chan struct{}), make(chan struct{})
+	other := make(chan error, 1)
+	go func() {
+		other <- s.Fenced(ctx, m.threads[1], func(store.Fenced) error { close(holds); <-free; return nil })
+	}()
+	<-holds
+	s.SetTries(0) // the next one waits in Postgres from the start
+	began := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- s.Fenced(ctx, m.threads[0], nothing) }()
+	time.Sleep(6 * time.Second) // for so long there is no place
+	close(free)
+	if err := <-other; err != nil {
+		t.Error(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrThreadsLocked) {
+		t.Errorf("%v; want that the thread is locked", err)
+	}
+	if took := time.Since(began); took > 12*time.Second {
+		t.Errorf("it took %s; want about 8s", took)
 	}
 }
 

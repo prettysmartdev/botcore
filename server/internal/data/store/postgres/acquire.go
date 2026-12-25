@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // Every write locks all the threads that it touches before it writes, all in one
@@ -74,11 +75,12 @@ var errMissed = errors.New("one of the threads is locked, gone or new")
 
 // acquire runs fn at most once, in a transaction that has every wanted thread
 // locked. held are these threads, as they were then. It gives up with
-// model.ErrUnavailable if it can't have them in time, and then fn hasn't run.
+// store.ErrThreadsLocked or store.ErrNoConnection if it can't have them in time, and
+// then fn hasn't run.
 //
 // A try and its pause are short, so that a thread that gets free isn't left lying.
 // For a runner the time ends early enough for another call before the lease is
-// over.
+// over, and for everybody before the call itself is over.
 func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []model.Thread) error) error {
 	if !isID(w.line) {
 		return w.lost()
@@ -88,6 +90,7 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 		most, insistAfter, pause = min(most, s.lease/3), s.treeTries, backoff{2 * time.Millisecond, 50 * time.Millisecond}
 	}
 	began := time.Now()
+	most = store.WaitFor(ctx, began, most)
 	waiting, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
 
@@ -122,14 +125,14 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 					s.last.overdue(1)
 				}
 				if s.last.take(w.rank) {
-					insist = max(most-waited, time.Millisecond)
+					insist = most
 					if w.rank == callersWrite {
 						// It may have come at a bad moment for everybody else.
 						insist, insistAfter = min(insist, s.patience), waited+2*s.patience
 					}
 				}
 			}
-			t, wanted, ran, err := s.try(ctx, waiting, w, insist, fn)
+			t, wanted, ran, err := s.try(ctx, waiting, w, insist, began.Add(most), fn)
 			if insist > 0 {
 				s.last.free()
 			}
@@ -177,9 +180,13 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 
 // try is one try. ran is true if it got to fn, and then ids are the threads that
 // it had. If it is errMissed, ids are those that it wanted. It waits for them for
-// about insist.
-func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, fn func(*txn, []model.Thread) error) (_ *txn, ids []string, ran bool, err error) {
+// about insist, and not after until.
+func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, until time.Time, fn func(*txn, []model.Thread) error) (_ *txn, ids []string, ran bool, err error) {
 	t, err := s.run(ctx, waiting, w.rank, w.begin, func(t *txn) (err error) {
+		if insist > 0 {
+			// The place for the transaction may have taken a while.
+			insist = max(min(insist, time.Until(until)), time.Millisecond)
+		}
 		held, wanted, err := t.lock(ctx, w, insist)
 		if err != nil {
 			return err
@@ -298,7 +305,7 @@ func tookTooLong(ctx context.Context, thread string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("%w: other transactions have thread %s, or one of its tree, locked for too long", model.ErrUnavailable, thread)
+	return fmt.Errorf("%w (thread %s)", store.ErrThreadsLocked, thread)
 }
 
 // backoff is how long to wait between tries, each time about twice as long.

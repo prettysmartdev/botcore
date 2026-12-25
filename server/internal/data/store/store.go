@@ -67,6 +67,30 @@ import (
 // locked. It is a model.ErrUnavailable.
 var ErrLocked = fmt.Errorf("%w: another transaction has the thread locked", model.ErrUnavailable)
 
+// ErrThreadsLocked is what a write returns that couldn't have its threads in
+// time, because others had them locked. Nothing of it was stored. It is a
+// model.ErrUnavailable, and not an outage: the database answers.
+var ErrThreadsLocked = fmt.Errorf("%w: the thread, or another one of its tree, is busy with other writes, so nothing was stored", model.ErrUnavailable)
+
+// ErrNoConnection is the same for a write that didn't get to the database, because
+// others used all the connections that there are for writes.
+var ErrNoConnection = fmt.Errorf("%w: other writes use all of botcore's connections to its database, so nothing was stored", model.ErrUnavailable)
+
+// early is how much sooner than the call a wait ends. For a call with little time
+// left, that is a quarter of it.
+const early = 250 * time.Millisecond
+
+// WaitFor is how long a call under ctx that began then may wait: for most, or
+// less if its own time is up sooner. Then it still gets a definite answer to its
+// caller, who otherwise can't tell this from a botcore that is gone.
+func WaitFor(ctx context.Context, began time.Time, most time.Duration) time.Duration {
+	if end, ok := ctx.Deadline(); ok {
+		left := end.Sub(began)
+		most = min(most, left-min(early, left/4))
+	}
+	return most
+}
+
 // Store holds all state and enforces ownership.
 type Store interface {
 	// SetQueue names the queue that Wake goes to. It is called once,

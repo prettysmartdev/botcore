@@ -130,6 +130,13 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		log.WarnContext(ctx, "a submit could not be withdrawn, so it may still become a turn", "op", op, "err", err)
 		return &Error{Code: CodeUnavailable, Message: inbox.ErrUnknown.Error(),
 			Fix: "submit it again with the same key; without a key it can run twice"}
+	case errors.Is(err, store.ErrThreadsLocked), errors.Is(err, store.ErrNoConnection):
+		log.WarnContext(ctx, "a write had to wait for too long and was given up", "op", op, "err", err)
+		e := &Error{Code: CodeUnavailable, Message: store.ErrThreadsLocked.Error(), Fix: "try again"}
+		if errors.Is(err, store.ErrNoConnection) {
+			e.Message = store.ErrNoConnection.Error()
+		}
+		return e
 	case errors.Is(err, model.ErrUnavailable):
 		log.WarnContext(ctx, "the database is not available", "op", op, "err", err)
 		return &Error{Code: CodeUnavailable, Message: "botcore can't reach its database right now"}

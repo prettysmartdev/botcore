@@ -87,6 +87,29 @@ func TestErrorFrom(t *testing.T) {
 	}
 }
 
+// A write that had to wait for too long is no outage. Its caller learns that it is
+// safe to repeat, and the log says which thread it was.
+func TestErrorsOfWaitingWrites(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		says string
+	}{
+		{store.ErrThreadsLocked, "busy with other writes, so nothing was stored"},
+		{store.ErrNoConnection, "connections to its database, so nothing was stored"},
+	} {
+		var out bytes.Buffer
+		e := errorFrom(t.Context(), slog.New(slog.NewTextHandler(&out, nil)), "cancel", fmt.Errorf("%w (thread t1)", tc.err))
+		code(t, tc.err.Error(), e, CodeUnavailable)
+		if !strings.Contains(e.Message, tc.says) || e.Fix != "try again" {
+			t.Errorf("%v became %q, %q", tc.err, e.Message, e.Fix)
+		}
+		if log := out.String(); !strings.Contains(log, "had to wait for too long") || !strings.Contains(log, "thread t1") ||
+			!strings.Contains(log, "op=cancel") || strings.Contains(log, "not available") {
+			t.Errorf("%v: the log says %q", tc.err, log)
+		}
+	}
+}
+
 // Whoever submitted learns whether something can be stored, and what to do.
 func TestErrorsOfWaitingSubmits(t *testing.T) {
 	for _, tc := range []struct {

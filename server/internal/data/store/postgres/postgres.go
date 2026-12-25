@@ -222,7 +222,7 @@ func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, errNoPlace
+			return nil, store.ErrNoConnection
 		}
 		defer func() { <-p }()
 	}
@@ -235,8 +235,6 @@ func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(
 		return t.refused
 	})
 }
-
-var errNoPlace = fmt.Errorf("%w: all connections for transactions were in use for too long", model.ErrUnavailable)
 
 // send sends the wakes of a transaction that is committed.
 func (s *Store) send(ctx context.Context, t *txn) {
