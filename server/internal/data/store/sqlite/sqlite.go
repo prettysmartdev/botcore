@@ -262,46 +262,6 @@ func (t *txn) All(ctx context.Context, stmts ...ops.Stmt) error {
 	return nil
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
-// parked turn it only stores it, because its place comes when that one has ended.
-// An empty id is a new one.
-func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
-	var n int64
-	at := home{thread: thread}
-	var parked bool
-	if err := t.Get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
-		return model.Turn{}, err
-	}
-	ready := makeReady
-	if parked {
-		ready = `ready_at = ready_at`
-	}
-	if err := t.Get(ctx, []any{&n, &at.tenant, &at.root, &at.parent}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant, root_id, coalesce(parent_id, '')`, thread); err != nil {
-		return model.Turn{}, err
-	}
-	turn, err := t.insertTurn(ctx, at, id, n, input, submitKey)
-	if err != nil {
-		return model.Turn{}, err
-	}
-	if !parked {
-		t.did.Wake(thread, at.tenant)
-	}
-	return turn, nil
-}
-
-// resume makes a thread ready and wakes it, for a reason that concerns its
-// parked turn if it has one.
-func (t *txn) resume(ctx context.Context, thread string) error {
-	var tenant string
-	if err := t.Get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
-		return err
-	}
-	t.did.Wake(thread, tenant)
-	_, err := t.Do(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
-	return err
-}
-
 // opsTx is inTx for an operation of package ops.
 func (s *Store) opsTx(ctx context.Context, fn func(ops.Tx) error) error {
 	return s.inTx(ctx, func(t *txn) error { return fn(t) })
@@ -458,7 +418,7 @@ func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) 
 
 // openTurn is true for a turn that has not ended. The text matches the
 // predicate of the turns_open index.
-const openTurn = `status IN ('queued', 'running', 'parked')`
+const openTurn = ops.OpenTurn
 
 // makeReady is the assignment that makes a thread ready now, unless it
 // already was.
@@ -527,7 +487,7 @@ func (c *conn) getTurn(ctx context.Context, query string, args ...any) (model.Tu
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.
-const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
+const headOrder = ops.HeadOrder
 
 // headVersion is the runtime version that the head turn of a row of threads
 // started on. Empty if it has not started or there is no turn.

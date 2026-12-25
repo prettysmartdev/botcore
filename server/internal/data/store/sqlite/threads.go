@@ -89,7 +89,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, ops.Key(question), answer); err != nil {
 			return err
 		}
-		return t.resume(ctx, thread)
+		return ops.Resume(ctx, t, thread)
 	})
 	return refused, err
 }

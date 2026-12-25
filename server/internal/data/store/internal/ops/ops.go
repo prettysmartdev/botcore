@@ -72,12 +72,18 @@ type Dialect struct {
 	// unique index. These are the indexes' names, as the schema for Postgres has them.
 	IsUnique func(err error, index string) bool
 
+	// StepAge reads for how many microseconds the turn $1 has had the step $2.
+	StepAge string
+	// Extend makes the lease of the thread $1 end $2 microseconds from now.
+	Extend string
+
 	texts []string
 }
 
 // The unique indexes that IsUnique is asked for.
 const (
-	BotVersions = "bots_pkey"
+	BotVersions   = "bots_pkey"
+	OneActiveTurn = "turns_one_active"
 )
 
 // New returns the dialect with the texts of all queries, which are made once.

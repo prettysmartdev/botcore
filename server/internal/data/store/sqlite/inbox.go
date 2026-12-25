@@ -402,7 +402,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 			out = append(out, store.RefusedRow(r.id, r.origin, thread, r.key, full))
 			continue // the key was not used
 		default:
-			if d.Turn, err = t.queueTurn(ctx, thread, r.id, r.input, r.key); err != nil {
+			if d.Turn, err = ops.QueueTurn(ctx, t, thread, r.id, r.input, r.key); err != nil {
 				return nil, err
 			}
 			if r.cancelled {

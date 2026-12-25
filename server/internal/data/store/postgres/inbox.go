@@ -504,8 +504,8 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 	used := map[string]bool{} // by the rows before
 	for _, r := range waiting {
 		d := store.Submitted{ID: r.id, Origin: r.origin, Created: true}
-		var gone pgx.Batch // the row, once it has led to something else
-		gone.Queue(`DELETE FROM inbox WHERE seq = $1`, r.seq)
+		// The row, once it has led to something else.
+		gone := ops.Stmt{Query: `DELETE FROM inbox WHERE seq = $1`, Args: []any{r.seq}}
 		switch {
 		case r.used || used[r.key]:
 			if d, err = repeat(ctx, t, thread, r); err != nil {
@@ -527,9 +527,8 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 				}
 			}
 			d.Turn, d.Steered = running, true
-			gone.Queue(`INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id)
-				VALUES ($1, $2, 'steer', $3, $4, $5)`, thread, steerable, r.key, r.input, r.id)
-			if err := t.SendBatch(ctx, &gone).Close(); err != nil {
+			if err := t.All(ctx, gone, ops.Stmt{Query: `INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id)
+				VALUES ($1, $2, 'steer', $3, $4, $5)`, Args: []any{thread, steerable, r.key, r.input, r.id}}); err != nil {
 				return nil, err
 			}
 		case r.origin == store.OriginAPI && s.maxQueued > 0 && open >= s.maxQueued && !r.cancelled:
@@ -543,7 +542,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 			out = append(out, store.RefusedRow(r.id, r.origin, thread, r.key, full))
 			continue // the key was not used
 		default:
-			if d.Turn, err = t.queueWith(ctx, &gone, thread, r.id, r.input, r.key); err != nil {
+			if d.Turn, err = ops.QueueTurn(ctx, t, thread, r.id, r.input, r.key, gone); err != nil {
 				return nil, err
 			}
 			if r.cancelled {

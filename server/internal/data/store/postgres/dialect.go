@@ -20,6 +20,9 @@ var dialect = ops.New(ops.Dialect{
 	Rows:     `SELECT unnest(%s::text[]::uuid[]) AS id`,
 	Lock:     `FOR UPDATE OF %s`,
 	IsUnique: isUnique,
+	StepAge: `SELECT (extract(epoch FROM clock_timestamp() - created_at) * 1000000)::bigint
+		FROM steps WHERE turn_id = $1 AND key = $2`,
+	Extend: `UPDATE threads SET lease_until = clock_timestamp() + $2::bigint * interval '1 microsecond' WHERE id = $1`,
 })
 
 // isUnique implements ops.Dialect.IsUnique.

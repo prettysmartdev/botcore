@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // The feed is in the order of positions, which follow transaction ids. What
@@ -439,7 +440,7 @@ func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, erro
 			known = append(known, id)
 		}
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+threadCols+` FROM threads WHERE id = ANY ($1::text[]::uuid[])`, known)
+	rows, err := s.pool.Query(ctx, `SELECT `+ops.ThreadCols+` FROM threads WHERE id = ANY ($1::text[]::uuid[])`, known)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}

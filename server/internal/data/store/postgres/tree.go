@@ -20,7 +20,7 @@ import (
 func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
 	err = f.QueryRow(ctx, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
 		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn,
-		f.thread.ID, f.thread.RootID).Scan(&liveChildren, &liveThreads)
+		f.Thread().ID, f.Thread().RootID).Scan(&liveChildren, &liveThreads)
 	return liveChildren, liveThreads, err
 }
 
@@ -32,12 +32,12 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err := model.CheckAgent(c.Runtime, c.Bot); err != nil {
 		return model.Thread{}, err
 	}
-	if err := f.check(ctx, c.Turn); err != nil {
+	if err := f.Check(ctx, c.Turn); err != nil {
 		return model.Thread{}, err
 	}
 	var version *int
 	if c.Bot != "" {
-		bot, err := ops.ReadBot(ctx, f, c.Bot, 0)
+		bot, err := ops.ReadBot(ctx, f.txn, c.Bot, 0)
 		if err != nil {
 			return model.Thread{}, err
 		}
@@ -49,7 +49,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 			parent_turn_id, spawn_key, next_turn, ready_at)
 		SELECT id, root_id, depth + 1, tenant, scope, labels, $2, $5, $6, $3, $4, 2, clock_timestamp()
 		FROM threads WHERE id = $1
-		RETURNING `+threadCols, f.thread.ID, c.Runtime, c.Turn, c.Key, nullable(c.Bot), version))
+		RETURNING `+ops.ThreadCols, f.Thread().ID, c.Runtime, c.Turn, c.Key, nullable(c.Bot), version))
 	if isUnique(err, "threads_spawn_key") {
 		return model.Thread{}, fmt.Errorf("%w: turn %s already spawned a child with key %q", model.ErrInvalid, c.Turn, c.Key)
 	}
@@ -59,7 +59,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if _, err := insertTurn(ctx, f.txn, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
-	if err := ops.SaveRefs(ctx, f, child.ID, c.Refs); err != nil {
+	if err := ops.SaveRefs(ctx, f.txn, child.ID, c.Refs); err != nil {
 		return model.Thread{}, err
 	}
 	f.did.Wake(child.ID, child.Scope.Tenant())
@@ -77,7 +77,7 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 		SELECT DISTINCT ON (c.id) c.id::text, t.status, t.result, t.error
 		FROM threads c JOIN turns t ON t.thread_id = c.id
 		WHERE c.id = ANY ($1::text[]::uuid[]) AND c.parent_id = $2
-		ORDER BY c.id, t.n`, ids, f.thread.ID)
+		ORDER BY c.id, t.n`, ids, f.Thread().ID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (f *fenced) addDeleted(ctx context.Context, ids []string, found map[string]
 		WHERE EXISTS (SELECT FROM steps s JOIN turns t ON t.id = s.turn_id
 				WHERE t.thread_id = $1 AND s.kind = $3 AND s.value ->> 'thread_id' = m.id)
 		  AND NOT EXISTS (SELECT FROM threads WHERE id = m.id::uuid)`,
-		f.thread.ID, missing, string(model.KindSpawn))
+		f.Thread().ID, missing, string(model.KindSpawn))
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func (f *fenced) addDeleted(ctx context.Context, ids []string, found map[string]
 }
 
 func (f *fenced) notChild(id string) error {
-	return fmt.Errorf("%w: %q is not a child of thread %s", model.ErrInvalid, id, f.thread.ID)
+	return fmt.Errorf("%w: %q is not a child of thread %s", model.ErrInvalid, id, f.Thread().ID)
 }
 
 // CancelChildren implements store.Fenced. A child without an unfinished turn isn't
@@ -145,7 +145,7 @@ func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 	if !f.tree {
 		return errors.New("CancelChildren needs FencedTree, which locks the children")
 	}
-	if err := f.check(ctx, turn); err != nil {
+	if err := f.Check(ctx, turn); err != nil {
 		return err
 	}
 	children, err := f.ids(ctx, `SELECT id::text FROM threads WHERE parent_turn_id = $1 AND id = ANY ($2::text[]::uuid[])`, turn, f.held)
@@ -174,7 +174,7 @@ func parentOf(ctx context.Context, t *txn, child string) (tree.Parent, error) {
 // the child's turn that has ended, if there is one.
 func (t *txn) tell(ctx context.Context, parent, child, turn string, n tree.News) error {
 	if n.Resume {
-		if err := t.resume(ctx, parent); err != nil {
+		if err := ops.Resume(ctx, t, parent); err != nil {
 			return err
 		}
 	}
@@ -193,7 +193,7 @@ func (t *txn) tell(ctx context.Context, parent, child, turn string, n tree.News)
 	if _, seen, err := submitted(ctx, t, parent, n.Report.Key); err != nil || seen {
 		return err
 	}
-	_, err := t.queueTurn(ctx, parent, "", n.Report.Input, n.Report.Key)
+	_, err := ops.QueueTurn(ctx, t, parent, "", n.Report.Input, n.Report.Key)
 	return err
 }
 
@@ -203,17 +203,17 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 		return errors.New("NotifyParent needs FencedTree, which locks the parent")
 	}
 	ended, err := f.Turn(ctx, turn)
-	if err != nil || f.thread.ParentID == "" {
+	if err != nil || f.Thread().ParentID == "" {
 		return err
 	}
-	p, err := parentOf(ctx, f.txn, f.thread.ID)
+	p, err := parentOf(ctx, f.txn, f.Thread().ID)
 	if err != nil {
 		return err
 	}
 	news, err := tree.Ended(p, ended.N, model.ChildResult{
-		ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
+		ThreadID: f.Thread().ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
 	if err != nil {
 		return err
 	}
-	return f.tell(ctx, p.Thread, f.thread.ID, turn, news)
+	return f.tell(ctx, p.Thread, f.Thread().ID, turn, news)
 }

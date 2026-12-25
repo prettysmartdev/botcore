@@ -316,7 +316,7 @@ func (t *txn) lock(ctx context.Context, w want, insist time.Duration) (held []mo
 		}
 	}
 	var b pgx.Batch
-	b.Queue(`SELECT `+threadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
+	b.Queue(`SELECT `+ops.ThreadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
 		Query(func(rows pgx.Rows) (err error) {
 			held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Thread, error) { return scanThread(row) })
 			return err

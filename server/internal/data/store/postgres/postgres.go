@@ -139,53 +139,6 @@ type txn struct {
 	refused error
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
-// parked turn it only stores it, because its place comes when that one has ended.
-// An empty id is a new one. The caller has the thread locked.
-func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
-	return t.queueWith(ctx, &pgx.Batch{}, thread, id, input, key)
-}
-
-// queueWith is queueTurn that also runs what is in the batch. That saves a round
-// trip while the thread is locked.
-func (t *txn) queueWith(ctx context.Context, batch *pgx.Batch, thread, id string, input []model.Message, key string) (model.Turn, error) {
-	var n int64
-	at := home{thread: thread}
-	var parked bool
-	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1,
-			ready_at = CASE WHEN p.parked THEN ready_at ELSE `+readyNow+` END
-		FROM (SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked') AS parked) p
-		WHERE id = $1 RETURNING next_turn - 1, tenant, root_id::text, coalesce(parent_id::text, ''), p.parked`,
-		thread).Scan(&n, &at.tenant, &at.root, &at.parent, &parked); err != nil {
-		return model.Turn{}, err
-	}
-	var turn model.Turn
-	batch.Queue(insertTurnQuery, turnArgs(at, id, n, input, key)...).QueryRow(func(row pgx.Row) (err error) {
-		turn, err = scanTurn(row)
-		return err
-	})
-	if err := t.SendBatch(ctx, batch).Close(); err != nil {
-		return model.Turn{}, err
-	}
-	if !parked {
-		t.did.Wake(thread, at.tenant)
-	}
-	return turn, nil
-}
-
-// resume makes a thread ready and wakes it, for a reason that concerns its
-// parked turn if it has one. The caller has the thread locked.
-func (t *txn) resume(ctx context.Context, thread string) error {
-	var tenant string
-	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
-		thread).Scan(&tenant); err != nil {
-		return err
-	}
-	t.did.Wake(thread, tenant)
-	_, err := t.Exec(ctx, `UPDATE turns SET resume = true WHERE thread_id = $1 AND status = 'parked'`, thread)
-	return err
-}
-
 // opsTx is inTx for an operation of package ops.
 func (s *Store) opsTx(ctx context.Context, fn func(ops.Tx) error) error {
 	return s.inTx(ctx, func(t *txn) error { return fn(t) })
@@ -299,7 +252,7 @@ func nullable(s string) *string {
 
 // openTurn is true for a turn that has not ended. The text matches the
 // predicate of the turns_open index.
-const openTurn = `status IN ('queued', 'running', 'parked')`
+const openTurn = ops.OpenTurn
 
 // makeReady is the assignment that makes a thread ready now, unless it
 // already was.
@@ -310,16 +263,10 @@ const readyNow = `least(ready_at, clock_timestamp())`
 // claimable is true for a thread that has work and no live owner.
 const claimable = `ready_at <= clock_timestamp() AND (owner IS NULL OR lease_until < clock_timestamp())`
 
-const threadCols = `id::text, scope, labels, runtime, coalesce(parent_id::text, ''), root_id::text,
-	depth, last_seq, epoch, coalesce(owner, '')`
-
 func scanThread(row pgx.Row) (model.Thread, error) {
-	var t model.Thread
-	var scope string
-	err := row.Scan(&t.ID, &scope, &t.Labels, &t.Runtime, &t.ParentID, &t.RootID,
-		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner)
-	t.Scope = model.ParseScope(scope)
-	return t, err
+	var r ops.ThreadRow
+	err := row.Scan(scans(r.Dst())...)
+	return r.Thread(), err
 }
 
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
@@ -336,7 +283,7 @@ func scanTurn(row pgx.Row, before ...any) (model.Turn, error) {
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.
-const headOrder = `ORDER BY status = 'queued', n LIMIT 1`
+const headOrder = ops.HeadOrder
 
 // headVersion is the runtime version that the head turn of a row of threads
 // started on. Empty if it has not started or there is no turn.

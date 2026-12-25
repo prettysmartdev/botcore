@@ -42,7 +42,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 		out, err = scanThread(t.QueryRow(ctx, `WITH new AS MATERIALIZED (SELECT gen_random_uuid() AS id)
 			INSERT INTO threads (id, root_id, tenant, scope, labels, runtime, bot_name, bot_version)
 			SELECT id, id, $1, $2, $3, $4, $5, $6 FROM new
-			RETURNING `+threadCols,
+			RETURNING `+ops.ThreadCols,
 			n.Scope.Tenant(), n.Scope.Path(), n.Labels, n.Runtime, nullable(n.Bot), version))
 		return err
 	})
@@ -86,7 +86,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			VALUES ($1, $2, 'answer', $3, $4)`, thread, turn, key, jsonArg(answer)); err != nil {
 			return err
 		}
-		return t.resume(ctx, thread)
+		return ops.Resume(ctx, t, thread)
 	})
 	return refused, err
 }
