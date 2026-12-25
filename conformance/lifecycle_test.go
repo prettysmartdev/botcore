@@ -89,7 +89,7 @@ func TestConformanceCrashWhileIdle(t *testing.T) {
 		th := w.thread("root", "script")
 		th.end(th.run(box("b-1")), "done")
 		th.idleOn(a)
-		a.kill()
+		a.Kill()
 		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
 		th.end(th.run(work("restored")), "done")
 		wantRefs(t, "opened", w.awaitNote(th, "open", 2).refs(w), map[string]string{"box": "b-1"})
@@ -294,7 +294,7 @@ func TestConformanceStalePause(t *testing.T) {
 		a.isolate(deceived)
 		b := w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
 		th.end(th.run(box("new")), "done")
-		_ = a.cmd.Process.Signal(syscall.SIGTERM)
+		a.Signal(syscall.SIGTERM)
 		a.exit()
 		if n := a.refusals("SaveRefs"); n != 1 {
 			t.Errorf("botcore refused %d pauses, want 1", n)

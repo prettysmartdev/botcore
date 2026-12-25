@@ -9,12 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // world is the surroundings of one scenario on a deployment: threads, runners,
@@ -77,9 +80,9 @@ type toolCall struct {
 
 func (d *deployment) world(t *testing.T) *world {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	w := &world{
-		t: t, d: d, ctx: ctx, api: newAPI(d.url, protocolVersion), suffix: fmt.Sprintf(".w%d", d.worlds.Add(1)), dir: t.TempDir(),
+		t: t, d: d, ctx: ctx, api: apiOf(d.url, protocolVersion, d.token), suffix: fmt.Sprintf(".w%d", d.worlds.Add(1)), dir: t.TempDir(),
 		gates: map[string]chan struct{}{}, refused: map[string]string{}, held: map[string]string{},
 	}
 	t.Cleanup(func() {
@@ -88,7 +91,7 @@ func (d *deployment) world(t *testing.T) *world {
 		runners := slices.Clone(w.runners)
 		w.mu.Unlock()
 		for _, r := range runners {
-			r.kill()
+			r.Kill()
 			_ = r.server.Close()
 		}
 		w.mu.Lock()
@@ -100,9 +103,10 @@ func (d *deployment) world(t *testing.T) *world {
 			for _, n := range w.notes {
 				t.Logf("%s: %s thread %s turn %s %s", n.runner, n.What, n.Thread, n.Turn, n.Code)
 			}
-			showLog(t, filepath.Join(d.dir, "botcore.log"))
+			testkit.ShowLog(t, d.log)
 			for _, r := range runners {
-				showLog(t, r.log)
+				testkit.ShowLog(t, r.log)
+				r.starved()
 			}
 		}
 	})
@@ -127,12 +131,8 @@ func (w *world) unscoped(s string) string { return suffixes.ReplaceAllString(s, 
 // until polls until something is so.
 func (w *world) until(what string, ok func() bool) {
 	w.t.Helper()
-	for !ok() {
-		select {
-		case <-w.ctx.Done():
-			w.t.Fatalf("timed out waiting for %s%s", what, w.d.held())
-		case <-time.After(15 * time.Millisecond):
-		}
+	if !testkit.Poll(w.ctx, ok) {
+		w.t.Fatalf("timed out waiting for %s%s", what, w.d.held())
 	}
 }
 
@@ -274,12 +274,13 @@ type options struct {
 // runner is a conformance runner of one language: a process, and the only
 // connection it has to botcore and to the suite.
 type runner struct {
-	*process
+	*testkit.Process
 	w      *world
 	sdk    sdk
 	id     string
 	token  string
 	log    string
+	url    string // where it calls the suite, which takes the calls for botcore too
 	server interface{ Close() error }
 	*wiring
 }
@@ -309,7 +310,7 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.server = server
+	r.server, r.url = server, url
 	runtimes := slices.Clone(o.runtimes)
 	for i := range runtimes {
 		runtimes[i].Name = w.runtime(runtimes[i].Name)
@@ -321,15 +322,15 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	if o.zeros {
 		o.slots, idle = 0, 0
 	}
-	r.token = cmp.Or(o.token, token)
+	r.token = cmp.Or(o.token, w.d.token)
 	cfg := encode(map[string]any{
-		"botcore_url": cmp.Or(o.url, url), "suite_url": url + "/suite", "token": r.token, "runner_id": w.runtime(id),
+		"botcore_url": cmp.Or(o.url, url), "suite_url": url + r.path, "token": r.token, "runner_id": w.runtime(id),
 		"max_turns": o.slots, "idle_ms": idle, "runtimes": runtimes,
 	})
 	cmd := exec.Command(s.Run[0], s.Run[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(cfg))
-	r.process, err = startProcess(w.t, cmd, r.log)
+	r.Process, err = testkit.Start(w.t, cmd, r.log)
 	close(r.started)
 	if err != nil {
 		_ = server.Close()
@@ -341,40 +342,51 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	return r, nil
 }
 
-// terminate asks the runner to stop, as a deploy does, and waits until it has.
+// terminate asks the runner to stop, as a deploy does, and waits until it has and
+// botcore knows. Until then botcore can still offer the runner a turn, and the next
+// runner gets that a little later.
 func (r *runner) terminate() {
 	r.w.t.Helper()
-	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		r.w.t.Fatal(err)
-	}
+	r.Signal(syscall.SIGTERM)
 	if code := r.exit(); code != 0 {
 		r.w.t.Errorf("runner %s ended with code %d after SIGTERM, want 0", r.id, code)
 	}
-	// botcore learns a moment later that the stream has ended. Until then it can
-	// still offer the runner a turn, and the next runner gets that a little later.
-	time.Sleep(time.Second)
+	r.w.until("botcore to see that "+r.id+" has left", func() bool {
+		streams := 0
+		for line := range strings.Lines(r.w.d.Process().Said()) {
+			if !strings.Contains(line, " runner="+r.w.runtime(r.id)+" ") {
+				continue
+			}
+			if strings.Contains(line, `msg="a runner has connected"`) {
+				streams++
+			} else if strings.Contains(line, `msg="a runner has left"`) {
+				streams--
+			}
+		}
+		return streams == 0
+	})
 }
 
 // exit waits until the runner has ended by itself, and returns its code.
 func (r *runner) exit() int {
 	r.w.t.Helper()
-	select {
-	case <-r.dead:
-	case <-time.After(20 * time.Second):
+	if !r.Wait(time.Minute) {
 		r.w.t.Fatalf("runner %s didn't stop", r.id)
 	}
-	return r.code
+	return r.Code()
 }
 
-// parallel runs a subtest per name, several at a time: they mostly wait for a
-// lease to run out.
+// places is how many of the subtests of all calls of parallel run at a time. They
+// mostly wait for a lease to run out, but each has processes of its own.
+var places = make(chan struct{}, 3*goruntime.NumCPU())
+
+// parallel runs a subtest per name, several at a time.
 func parallel(t *testing.T, names []string, fn func(t *testing.T, i int)) {
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 12)
 	for i, name := range names {
-		slots <- struct{}{}
+		places <- struct{}{}
 		wg.Go(func() {
-			defer func() { <-slots }()
+			defer func() { <-places }()
 			t.Run(strings.ReplaceAll(name, "/", "."), func(t *testing.T) { fn(t, i) })
 		})
 	}

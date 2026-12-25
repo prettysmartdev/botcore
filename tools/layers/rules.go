@@ -58,6 +58,8 @@ const (
 	// runtimetest is the public helper for testing a runtime. It builds on
 	// wiretest, so that a runtime's author needs neither.
 	runtimetest = "sdk/runtime/runtimetest"
+	// testkit is for tests that run whole processes.
+	testkit = "testkit"
 )
 
 // rules covers every package in the repository. The first rule that matches a
@@ -180,7 +182,7 @@ var rules = []rule{
 		layer: "example",
 		pkgs:  []string{"example/..."},
 		may:   []string{"sdk/...", "example/...", embedded, driver},
-		tests: []string{queuetest, bridgetest},
+		tests: []string{queuetest, bridgetest, testkit},
 	},
 	// A conformance runner is a program on an SDK's public packages.
 	{
@@ -189,13 +191,15 @@ var rules = []rule{
 		may:   []string{core, runtime, "sdk/client", "sdk/openresponses", "sdk/acp", "sdk/bff", "conformance/runners/go/..."},
 	},
 	// The suite imports neither side of what it tests.
-	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
+	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}, tests: []string{testkit}},
+	// testkit runs the programs of both sides, and imports neither.
+	{layer: "test kit", pkgs: []string{testkit}},
 	{layer: "tools", pkgs: []string{"tools/layers", "tools/outside"}},
 }
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await", "testkit"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.

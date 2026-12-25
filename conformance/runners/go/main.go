@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -57,6 +58,12 @@ type tool struct {
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	go func() {
+		// Nothing is written to it. It ends with the suite, also if that is killed.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		log.Error("the suite is gone")
+		os.Exit(1)
+	}()
 	if err := run(log); err != nil {
 		log.Error("runner stopped", "err", err)
 		os.Exit(1)

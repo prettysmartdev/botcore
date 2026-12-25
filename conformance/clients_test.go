@@ -20,12 +20,14 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // client is a conformance client of one language: a program that makes the
 // calls the suite asks for with the SDK's client part, and serves its BFF part.
 type client struct {
-	*process
+	*testkit.Process
 	w     *world
 	log   string
 	relay *relay
@@ -113,7 +115,7 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	if o.streamAge == 0 {
 		o.streamAge = 10 * time.Minute
 	}
-	o.token = cmp.Or(o.token, token)
+	o.token = cmp.Or(o.token, w.d.token)
 	way := w.relay
 	if o.slow {
 		way = w.slowRelay
@@ -129,19 +131,19 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	if c.in, err = cmd.StdinPipe(); err != nil {
 		w.t.Fatal(err)
 	}
-	if c.process, err = startProcess(w.t, cmd, c.log); err != nil {
+	if c.Process, err = testkit.Start(w.t, cmd, c.log); err != nil {
 		w.t.Fatal(err)
 	}
 	w.t.Cleanup(func() {
-		c.kill()
+		c.Kill()
 		if w.t.Failed() {
-			showLog(w.t, c.log)
+			testkit.ShowLog(w.t, c.log)
 		}
 	})
 	select {
 	case <-c.ready:
-	case <-c.dead:
-		w.t.Fatalf("client %s ended with code %d", name, c.code)
+	case <-c.Dead():
+		w.t.Fatalf("client %s ended with code %d", name, c.Code())
 	case <-w.ctx.Done():
 		w.t.Fatalf("client %s didn't start", name)
 	}
@@ -207,8 +209,8 @@ func (c *client) ask(g *grant, name string, fields op) returned {
 	select {
 	case r := <-answer:
 		return r
-	case <-c.dead:
-		c.w.t.Fatalf("the client ended with code %d at %s", c.code, encode(command))
+	case <-c.Dead():
+		c.w.t.Fatalf("the client ended with code %d at %s", c.Code(), encode(command))
 	case <-c.w.ctx.Done():
 		c.w.t.Fatalf("the client didn't answer %s", encode(command))
 	}
@@ -305,13 +307,11 @@ func (c *client) awaitEnd(sub string) string {
 func (c *client) stop() {
 	c.w.t.Helper()
 	_ = c.in.Close()
-	select {
-	case <-c.dead:
-	case <-time.After(20 * time.Second):
+	if !c.Wait(time.Minute) {
 		c.w.t.Fatal("the client didn't end with its input")
 	}
-	if c.code != 0 {
-		c.w.t.Errorf("the client ended with code %d, want 0", c.code)
+	if code := c.Code(); code != 0 {
+		c.w.t.Errorf("the client ended with code %d, want 0", code)
 	}
 }
 
@@ -372,6 +372,10 @@ func (w *world) relay(token string) *relay {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 	srv := &http.Server{Protocols: protocols, ConnState: r.track, Handler: http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		if foreign(req.Header, token) {
+			_ = connect.NewErrorWriter().Write(rw, req, errStranger)
+			return
+		}
 		if got := req.Header.Get("Authorization"); got != "Bearer "+token {
 			w.complain("the client sent %s with Authorization %q", req.URL.Path, got)
 		}

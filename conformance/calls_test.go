@@ -331,17 +331,17 @@ func TestConformanceClientBroken(t *testing.T) {
 		th := w.thread("root", "script")
 		c.do("events", op{"thread": th.id})
 		// botcore is gone when the call is made.
-		d.process().kill()
+		d.Crash()
 		again := make(chan struct{})
-		go func() { time.Sleep(300 * time.Millisecond); d.start(); close(again) }()
+		go func() { time.Sleep(300 * time.Millisecond); d.Start(); close(again) }()
 		same(t, "the log", c.do("events", op{"thread": th.id}), op{"events": []op{}, "last_seq": 0})
 		<-again
-		d.process().kill()
+		d.Crash()
 		// Nobody knows whether this one arrived.
 		if got := c.ask(nil, "submit", op{"thread": th.id, "text": "[]"}).outcome(); got != "" {
 			t.Errorf("a submit without a key while botcore is down: %s", got)
 		}
-		d.start()
+		d.Start()
 		if n := len(w.turns(th)); n != 0 {
 			t.Errorf("there are %d turns, want none", n)
 		}
