@@ -63,6 +63,15 @@ type waiter struct {
 	told       chan store.Submitted // has room for one
 }
 
+func (s *waits) stopped() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
 func newWaits() *waits {
 	w := &waits{open: map[string]*waiter{}, poll: make(chan struct{}, 1), stopping: make(chan struct{})}
 	w.life, w.end = context.WithCancel(context.Background())
@@ -73,8 +82,12 @@ func newWaits() *waits {
 // this instance stops, the input is withdrawn.
 func (b *Inbox) Submit(ctx context.Context, thread string, s store.Submission) (store.Submitted, error) {
 	began := time.Now()
+	s.Stopping = b.waits.stopping
 	own, others, err := b.st.Submit(ctx, thread, s)
 	b.decided(ctx, others)
+	if errors.Is(err, store.ErrNoConnection) && b.waits.stopped() {
+		err = ErrStopping
+	}
 	if err != nil {
 		return store.Submitted{}, err
 	}

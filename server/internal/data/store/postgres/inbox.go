@@ -187,6 +187,15 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (own store.Submitted, others []store.Submitted, err error) {
 	waiting, cancel := context.WithTimeout(ctx, store.WaitFor(ctx, time.Now(), s.lockTimeout))
 	defer cancel()
+	if in.Stopping != nil {
+		go func() {
+			select {
+			case <-in.Stopping:
+				cancel()
+			case <-waiting.Done():
+			}
+		}()
+	}
 	a, err := admit(ctx, s.pool, thread, in, false)
 	if err != nil {
 		return own, nil, dbErr(ctx, err)

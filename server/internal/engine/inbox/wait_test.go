@@ -328,6 +328,18 @@ func TestSubmitWaits(t *testing.T) {
 	})
 }
 
+// noPlace has no connection for a submit, for as long as that can wait.
+type noPlace struct{ *stored }
+
+func (*noPlace) Submit(ctx context.Context, _ string, s store.Submission) (own store.Submitted, others []store.Submitted, _ error) {
+	select {
+	case <-s.Stopping:
+	case <-time.After(10 * time.Second):
+	case <-ctx.Done():
+	}
+	return own, nil, store.ErrNoConnection
+}
+
 // When the instance stops, no submit uses up the time that its calls have.
 func TestSubmitAtTheStop(t *testing.T) {
 	at := func(name string, prepare func(*stored), want error, left int) {
@@ -363,6 +375,18 @@ func TestSubmitAtTheStop(t *testing.T) {
 			})
 		})
 	}
+	t.Run("without a connection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := New(&noPlace{stored: newStored()}, Options{Logger: slog.New(slog.DiscardHandler)})
+			got := submitting(t.Context(), b, "a")
+			synctest.Wait()
+			time.Sleep(time.Second)
+			b.Stop()
+			if a := <-got; !errors.Is(a.err, ErrStopping) || a.took != time.Second {
+				t.Errorf("a submit that waited for a connection got %v after %v; want %v at once", a.err, a.took, ErrStopping)
+			}
+		})
+	})
 	at("withdrawn", func(*stored) {}, ErrStopping, 0)
 	at("just decided", func(s *stored) { s.move("a", 1) }, nil, 0)
 	at("the database is away", func(s *stored) { s.stuck = fmt.Errorf("%w: away", model.ErrUnavailable) }, ErrUnknown, 1)

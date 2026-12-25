@@ -231,7 +231,7 @@ func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // run runs fn in a transaction when there is a place for one. It waits for the
-// place until waiting ends.
+// place until waiting ends, and needs no wait if there is one.
 func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(*txn) error) (*txn, error) {
 	places := []chan struct{}{s.txs}
 	if r != runnersWrite {
@@ -239,12 +239,16 @@ func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(
 	}
 	for _, p := range places {
 		select {
-		case p <- struct{}{}:
-		case <-waiting.Done():
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		case p <- struct{}{}: // also if waiting has ended
+		default:
+			select {
+			case p <- struct{}{}:
+			case <-waiting.Done():
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, store.ErrNoConnection
 			}
-			return nil, store.ErrNoConnection
 		}
 		defer func() { <-p }()
 	}

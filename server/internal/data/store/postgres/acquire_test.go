@@ -433,9 +433,35 @@ func TestSubmitWithoutAPlace(t *testing.T) {
 	if _, _, err := s.Submit(ctx, m.threads[0].Thread, store.Submission{}); !errors.Is(err, store.ErrNoConnection) {
 		t.Errorf("%v; want that there was no connection", err)
 	}
+	// At a stop, one that would have to wait is over at once.
+	s.SetTimeouts(0, time.Minute)
+	stopping := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := s.Submit(ctx, m.threads[0].Thread, store.Submission{Stopping: stopping})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Errorf("%v before the stop", err)
+	case <-time.After(time.Second):
+	}
+	close(stopping)
+	select {
+	case err := <-done:
+		if !errors.Is(err, store.ErrNoConnection) {
+			t.Errorf("at the stop: %v; want that there was no connection", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a submit still waits for a connection after the stop")
+	}
 	close(free)
 	if err := <-other; err != nil {
 		t.Error(err)
+	}
+	// One that needs no wait goes on.
+	if own, _, err := s.Submit(t.Context(), m.threads[0].Thread, store.Submission{Stopping: stopping}); err != nil || own.ID == "" {
+		t.Errorf("a submit with a free connection after the stop: %+v, %v", own, err)
 	}
 }
 

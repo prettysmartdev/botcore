@@ -547,6 +547,10 @@ type Submission struct {
 	Room func(ctx context.Context, tenant string, count CountTenant) error
 	// Within is the scope that the thread has to be in. Nil means any.
 	Within model.Scope
+	// Stopping ends the wait for a connection when it is closed: the submit is
+	// ErrNoConnection if there is none for it at once. One that has a connection
+	// goes on. SQLite has no such wait. Nil means never.
+	Stopping <-chan struct{}
 }
 
 // CountTenant counts the tenant's turns that have not ended and its rows that
