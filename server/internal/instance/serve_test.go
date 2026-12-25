@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
@@ -60,7 +61,7 @@ func serving(t *testing.T, env map[string]string, handler http.Handler, args ...
 		}
 	})
 	t.Cleanup(stop)
-	until(t, "it to serve", func() bool { return strings.Contains(out.String(), "botcore is serving") })
+	await.Until(t, "it to serve", func() bool { return strings.Contains(out.String(), "botcore is serving") })
 	return in, out, stop
 }
 

@@ -71,6 +71,9 @@ func start(t *testing.T, s *wiretest.Server, a runtime.Runtime, change ...func(*
 		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxThreads: 3,
 		IdleTimeout: -1, Logger: slog.New(slog.DiscardHandler),
 	}
+	if s.URL == "" {
+		cfg.Handler = s.Handler
+	}
 	for _, fn := range change {
 		fn(&cfg)
 	}

@@ -14,6 +14,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -270,16 +271,10 @@ func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 	}
 	for _, id := range ids {
 		var evs []*botcorev1.Event
-		for {
-			if evs = s.events(ctx, t, id); ended(evs) == turns {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("thread %s: %d of %d turns ended", id, ended(evs), turns)
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
+		await.Until(t, fmt.Sprintf("%d turns of thread %s to end", turns, id), func() bool {
+			evs = s.events(ctx, t, id)
+			return ended(evs) == turns
+		})
 		n := 0
 		for _, e := range evs {
 			if e.GetType() == "message" {

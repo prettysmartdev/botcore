@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -66,6 +67,16 @@ func (s *server) subscribe(ctx context.Context, t *testing.T, req *botcorev1.Sub
 			return errors.New("the stream didn't end")
 		}
 	}
+}
+
+// awaitListeners waits until two instances listen on the database.
+func awaitListeners(t *testing.T, db *dbtest.DB) {
+	t.Helper()
+	await.Until(t, "both instances to listen", func() bool {
+		var n int
+		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
+		return n >= 2
+	})
 }
 
 func under(tiers ...string) *botcorev1.Selector {
@@ -270,10 +281,7 @@ func TestInstancesTellEachOther(t *testing.T) {
 	defer cancel()
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	// Until both listen.
-	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
-		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
-	}
+	awaitListeners(t, db)
 	// The runner has a token of its own, which is a part of its name in the
 	// database.
 	log := slog.New(slog.DiscardHandler)
@@ -374,9 +382,7 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
-		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
-	}
+	awaitListeners(t, db)
 	caps := &botcorev1.Capabilities{Replay: true, Park: true}
 	work := b.workWith(t, "r", 1, caps)
 	assigned := func(turn string) *botcorev1.Lease {
@@ -413,9 +419,7 @@ func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
 	}
 	slow := config.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
 	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
-	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
-		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
-	}
+	awaitListeners(t, db)
 	ctx, leave := context.WithCancel(t.Context())
 	defer leave()
 	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})

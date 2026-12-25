@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -502,10 +503,20 @@ func TestSettleTellsTheParent(t *testing.T) {
 	second := r.submit(child)
 	r.cancel(second)
 	done := make(chan error, 1)
+	var missed int64
+	if st, ok := r.st.(interface{ Missed() int64 }); ok {
+		missed = st.Missed()
+	}
 	r.ok(r.db.InTx(r.ctx, func(tx driver.Tx) error {
 		err := dbtest.ExecTx(r.ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, l.Thread)
 		go func() { done <- r.turns.Settle(r.ctx, cl) }()
-		time.Sleep(100 * time.Millisecond) // so that it most likely meets the lock
+		if st, ok := r.st.(interface{ Missed() int64 }); ok {
+			await.Until(t, "the write to meet the lock", func() bool { return st.Missed() > missed })
+		} else {
+			// SQLite has one lock for all, and nothing says that somebody waits for it. If
+			// the write comes later, the test shows less and passes.
+			time.Sleep(100 * time.Millisecond)
+		}
 		return err
 	}))
 	r.ok(<-done)

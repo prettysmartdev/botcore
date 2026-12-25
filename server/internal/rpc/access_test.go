@@ -14,6 +14,7 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -166,13 +167,8 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 		}
 		ended <- stream.Err()
 	}()
-	select {
-	case err := <-ended:
-		if err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_DENIED {
-			t.Errorf("the stream ended with %v; want denied, which stops the runner", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stream went on with a revoked token")
+	if err := await.Get(t, "the stream with a revoked token to end", ended); err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_DENIED {
+		t.Errorf("the stream ended with %v; want denied, which stops the runner", err)
 	}
 }
 

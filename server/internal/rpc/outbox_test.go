@@ -2,6 +2,7 @@ package rpc_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
@@ -39,12 +41,7 @@ func TestJobsOverTheWire(t *testing.T) {
 		t.Helper()
 		var got []string
 		for range want {
-			select {
-			case j := <-sent:
-				got = append(got, j)
-			case <-time.After(15 * time.Second):
-				t.Fatalf("got only the jobs %q; want %q", got, want)
-			}
+			got = append(got, await.Get(t, fmt.Sprintf("the rest of the jobs %q after %q", want, got), sent))
 		}
 		if slices.Sort(got); !slices.Equal(got, want) {
 			t.Fatalf("got the jobs %q; want %q", got, want)

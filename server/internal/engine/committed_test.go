@@ -10,6 +10,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -34,7 +35,7 @@ func TestWriteThroughTheStoreIsAnnounced(t *testing.T) {
 			_, err := f.Append(r.ctx, a.Turn.ID, "", model.NewEvent{Type: "note"})
 			return err
 		}))
-		r.eventually(fmt.Sprintf("the reader to get event %d", n), func() bool { return len(reader.types()) == n })
+		await.Until(r, fmt.Sprintf("the reader to get event %d", n), func() bool { return len(reader.types()) == n })
 	}
 
 	_, err := r.st.Cancel(r.ctx, model.CancelTarget{Thread: a.Thread.ID})
@@ -71,7 +72,7 @@ func TestAFailedWakeFailsNothing(t *testing.T) {
 	reader, _ := r.follow(model.Selector{Thread: thread})
 	_, err = r.e.Turns.Begin(r.ctx, a.Lease, a.Turn.ID, "child", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent"}}, nil)
 	r.ok(err)
-	r.eventually("the reader to hear of the child", func() bool { return len(reader.types()) > 0 })
+	await.Until(r, "the reader to hear of the child", func() bool { return len(reader.types()) > 0 })
 	if child := rn.assignment(); child.Thread.ParentID != thread {
 		t.Errorf("the runner got thread %s; want the child", child.Thread.ID)
 	}

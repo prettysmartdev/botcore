@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -302,11 +303,7 @@ func TestEarlyTextInBatches(t *testing.T) {
 	cancel()
 	piece(gone, l) // it waits no longer than its caller
 	r.is(<-answers, context.Canceled)
-	for deadline := time.Now().Add(30 * time.Second); turns.EarlyWaiting() < many; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d pieces wait", turns.EarlyWaiting())
-		}
-	}
+	await.Until(t, "all pieces to wait", func() bool { return turns.EarlyWaiting() >= many })
 	g.pass <- struct{}{}
 	r.ok(<-answers)
 	r.equal(<-g.asked, many) // without the one that nobody waits for

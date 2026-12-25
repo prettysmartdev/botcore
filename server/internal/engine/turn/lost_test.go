@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -21,11 +22,11 @@ func TestLostRunnersAreLogged(t *testing.T) {
 	advance := func(thread, owner string, rt *model.RuntimeInfo) *model.Assignment {
 		t.Helper()
 		var l *model.Lease
-		for began := time.Now(); l == nil; time.Sleep(5 * time.Millisecond) {
-			if l, err = r.st.Claim(r.ctx, thread, owner, time.Millisecond); err != nil || time.Since(began) > 30*time.Second {
-				t.Fatalf("claiming: %v, %v", l, err)
-			}
-		}
+		await.Until(t, "the thread to be free", func() bool {
+			l, err = r.st.Claim(r.ctx, thread, owner, time.Millisecond)
+			r.ok(err)
+			return l != nil
+		})
 		o, err := turns.Offer(r.ctx, *l, rt)
 		r.ok(err)
 		if o == nil {

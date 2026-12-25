@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -174,11 +175,7 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	for _, token := range made {
 		go func() { wrong <- try(token) }()
 	}
-	for began := time.Now(); st.now.Load() < looksAtOnce; time.Sleep(time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatalf("only %d reads go on", st.now.Load())
-		}
-	}
+	await.Until(t, "as many reads as may go on at once", func() bool { return st.now.Load() >= looksAtOnce })
 	for name, token := range map[string]string{"the static token": testToken, "a known token": known} {
 		if e := try(token); e != nil {
 			t.Errorf("%s: %v", name, e)
@@ -222,11 +219,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	if _, err := r.st.CreateToken(t.Context(), model.Token{ID: id, Kind: model.TokenAdmin, Hash: hex.EncodeToString(sum[:])}); err != nil {
 		t.Fatal(err)
 	}
-	for began := time.Now(); try() != nil; time.Sleep(10 * time.Millisecond) {
-		if time.Since(began) > 20*missTTL {
-			t.Fatal("the new token doesn't work")
-		}
-	}
+	await.Until(t, "the new token to work", func() bool { return try() == nil })
 	for i := range 3 * missesOf {
 		a.miss(strings.Repeat("x", i%7)+fmt.Sprint(i), time.Now())
 	}

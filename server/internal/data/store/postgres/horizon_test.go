@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
@@ -410,7 +411,7 @@ func TestTreeWriteGetsItsTurn(t *testing.T) {
 			}
 		})
 	}
-	until(t, "a writer has had the child", func() bool { return busy.Load() > 0 })
+	await.Until(t, "a writer to have had the child", func() bool { return busy.Load() > 0 })
 	s, _, _ := m.small(4)
 	s.SetLease(lease)
 	began := time.Now()
@@ -493,21 +494,16 @@ func TestTreeWriteThatWaitsHoldsNothingUp(t *testing.T) {
 				return err
 			})
 		}()
-		until(t, "the write has tried", func() bool { return st.Missed() > missed })
+		await.Until(t, "the write to try", func() bool { return st.Missed() > missed })
 		m.add(1, "other")
 		stored++
-		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		await.Until(t, fmt.Sprintf("a reader to have %d events while a write waits for %s", stored, held), func() bool {
 			p, err := st.Tail(ctx, model.Position{}, 1000)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(p.Events) == stored {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("a reader has %d events while a write waits for %s; want %d", len(p.Events), held, stored)
-			}
-		}
+			return len(p.Events) == stored
+		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -542,18 +538,13 @@ func TestHungWriterIsEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.add(1, "c")
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	await.Until(t, "the server to end the writer, and a reader to have all 3 events", func() bool {
 		p, err := m.db.Store.Tail(ctx, model.Position{}, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Events) == 3 && !p.Waiting() {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting())
-		}
-	}
+		return len(p.Events) == 3 && !p.Waiting()
+	})
 	wake()
 	if err := <-done; !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("the writer that hung: %v; want ErrUnavailable", err)

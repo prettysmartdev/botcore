@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -66,7 +67,7 @@ func TestUnacceptedTurnIsNotCounted(t *testing.T) {
 		t.Fatalf("got the offer %+v; want turn %s for at most 10 s", o, id)
 	}
 	r.offerLapses(o.Lease)
-	r.eventually("the silent runner to lose its stream", func() bool { return silent.dropped.Load() == 1 })
+	await.Until(r, "the silent runner to lose its stream", func() bool { return silent.dropped.Load() == 1 })
 	silent.remove()
 	other := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(silent, "agent", "v1", 5)
@@ -99,7 +100,7 @@ func TestTurnIsOfferedAgain(t *testing.T) {
 		}
 		last = time.Now()
 		r.offerLapses(o.Lease)
-		r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == int32(n+1) })
+		await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == int32(n+1) })
 		rn.remove()
 		r.attach(rn, "agent", "v1", 5) // it dials in again
 	}
@@ -211,7 +212,8 @@ func TestStartWaitsForRunners(t *testing.T) {
 // away is a database that can be gone for a while.
 type away struct {
 	store.Store
-	gone atomic.Bool
+	gone  atomic.Bool
+	peeks atomic.Int64 // of any thread, while it is there
 }
 
 var errGone = errors.New("the database is gone")
@@ -221,6 +223,14 @@ func (a *away) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []
 		return nil, errGone
 	}
 	return a.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (a *away) Peek(ctx context.Context, thread string) (store.Peeked, error) {
+	p, err := a.Store.Peek(ctx, thread)
+	if !a.gone.Load() {
+		a.peeks.Add(1)
+	}
+	return p, err
 }
 
 func (a *away) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
@@ -245,7 +255,7 @@ func TestResultAfterAnOutage(t *testing.T) {
 	r.attach(other, "agent", "v1", 5)
 
 	db.gone.Store(true)
-	r.eventually("the lease to run out", func() bool {
+	await.Until(r, "the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
 		return p.LeaseExpired
@@ -253,8 +263,10 @@ func TestResultAfterAnOutage(t *testing.T) {
 	if _, err := r.e.Turns.End(r.ctx, a.Lease, id, model.TurnDone, nil, "", nil); !errors.Is(err, errGone) {
 		t.Fatalf("got %v; want the outage", err)
 	}
+	looked := db.peeks.Load()
 	db.gone.Store(false)
-	time.Sleep(time.Second) // a runner's longest pause between two tries
+	await.Until(t, "the engine to look at the lost thread twice", func() bool { return db.peeks.Load() >= looked+2 })
+	r.barrier() // what it did about it is done
 	rn.end(a)
 	other.idle()
 	evs, _, err := r.st.Events(r.ctx, thread, 0, 10)
@@ -276,7 +288,7 @@ func TestSlotAfterAnOutage(t *testing.T) {
 	db.gone.Store(true)
 	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
 	r.ok(err)
-	r.eventually("the lease to run out", func() bool {
+	await.Until(r, "the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
 		return p.LeaseExpired

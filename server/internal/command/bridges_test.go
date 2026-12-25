@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -38,13 +39,8 @@ func TestBridgeStartsAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); b.run(ctx) }()
 	for range 3 {
-		select {
-		case q := <-calls:
-			if q != "in" {
-				t.Errorf("Receive was called for the queue %q", q)
-			}
-		case <-time.After(15 * time.Second):
-			t.Fatal("Receive was not called again")
+		if q := await.Get(t, "Receive to be called again", calls); q != "in" {
+			t.Errorf("Receive was called for the queue %q", q)
 		}
 	}
 	cancel()

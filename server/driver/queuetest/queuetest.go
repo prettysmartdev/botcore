@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -141,15 +142,6 @@ func (t *suite) submit(st store.Store, thread string) string {
 	return sent.Turn.ID
 }
 
-func (t *suite) eventually(what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting until %s", what)
-		}
-	}
-}
-
 // ended counts the turns that have ended.
 func (t *suite) ended() (n int) {
 	t.Helper()
@@ -231,7 +223,7 @@ func testTurns(t *suite) {
 			order[id] = append(order[id], t.submit(stores[(n+i)%2], id))
 		}
 	}
-	t.eventually("every turn has ended", func() bool { return t.ended() == threads*turns })
+	await.Until(t, "every turn to end", func() bool { return t.ended() == threads*turns })
 	for _, stop := range stops {
 		stop()
 	}
@@ -274,10 +266,12 @@ func testLimit(t *suite) {
 		}
 		return t.work(ctx, t.db.Store, "me", w.Thread, func() {})
 	})
-	t.eventually("as many calls run as may", func() bool { return most.Load() >= limit })
-	time.Sleep(3 * sweep) // time enough for one too many
+	await.Until(t, "as many calls to run as may", func() bool { return most.Load() >= limit })
+	// Time enough for one too many. A driver may never look again while it is full, so
+	// nothing that it does says when it would have made that call.
+	time.Sleep(max(time.Second, 3*sweep))
 	close(gate)
-	t.eventually("every turn has ended", func() bool { return t.ended() == threads })
+	await.Until(t, "every turn to end", func() bool { return t.ended() == threads })
 	if m := most.Load(); m != limit {
 		t.Fatalf("%d calls ran at once; want %d", m, limit)
 	}
@@ -302,13 +296,8 @@ func testDelayed(t *suite) {
 	})
 	defer stop()
 	t.ok(q.Wake(t.ctx, driver.Wake{Thread: thread, Tenant: "acme"})) // which is too early
-	select {
-	case at := <-ran:
-		if at.Before(due) {
-			t.Errorf("turn %s ran %s early", turn, due.Sub(at))
-		}
-	case <-time.After(30 * time.Second):
-		t.Error("the turn never ran")
+	if at := await.Get(t, "the turn to run", ran); at.Before(due) {
+		t.Errorf("turn %s ran %s early", turn, due.Sub(at))
 	}
 }
 
@@ -321,7 +310,7 @@ func testRedelivery(t *suite) {
 		return t.work(ctx, t.db.Store, "me", w.Thread, func() {})
 	})
 	t.submit(t.db.Store, t.thread("acme"))
-	t.eventually("the turn has ended", func() bool { return t.ended() == 1 })
+	await.Until(t, "the turn to end", func() bool { return t.ended() == 1 })
 }
 
 // A submit in a caller's transaction gets to the queue when botcore moves it
@@ -346,7 +335,7 @@ func testSubmitIn(t *suite) {
 	if _, err := t.db.Store.MoveInbox(t.ctx, thread, 10); err != nil {
 		t.Fatal(err)
 	}
-	t.eventually("the committed turn has ended", func() bool { return t.ended() == 1 })
+	await.Until(t, "the committed turn to end", func() bool { return t.ended() == 1 })
 	var turns int
 	t.db.Row(t, []any{&turns}, `SELECT count(*) FROM turns`)
 	if turns != 1 {
@@ -368,11 +357,7 @@ func testStop(t *suite) {
 		return ctx.Err()
 	})
 	t.submit(t.db.Store, t.thread("acme"))
-	select {
-	case <-began:
-	case <-time.After(30 * time.Second):
-		t.Fatal("next was never called")
-	}
+	await.Get(t, "next to be called", began)
 	stop()
 	if n := inside.Load(); n != 0 {
 		t.Fatalf("Run returned while %d calls it made were running", n)

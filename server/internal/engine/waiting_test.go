@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -82,11 +83,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	}
 	const text = "no runner that is connected here serves its runtime"
 	// Two threads stay in mind, one for each tenant. The rest is dealt with.
-	for began := time.Now(); left() != 2 || len(out.lines(text)) != 2; time.Sleep(5 * time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatalf("%d threads are remembered, and the log has %q", left(), out.lines(text))
-		}
-	}
+	await.Until(t, "two threads to be remembered, and two lines in the log", func() bool { return left() == 2 && len(out.lines(text)) == 2 })
 	for _, l := range out.lines(text) {
 		if !strings.Contains(l, "runtime=misspelled") || !strings.Contains(l, "tenant=acme") && !strings.Contains(l, "tenant=other") {
 			t.Errorf("the line is %s", l)
@@ -95,11 +92,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	// A runner that comes ends it.
 	defer e.Connect(ctx, &dispatch.Runner{ID: "s", MaxTurns: 10, Conn: deaf{},
 		Runtimes: map[string]model.RuntimeInfo{"misspelled": {Version: "v1", Caps: model.Capabilities{Replay: true}}}})()
-	for began := time.Now(); left() != 0; time.Sleep(5 * time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatalf("%d threads are still remembered", left())
-		}
-	}
+	await.Until(t, "no thread to be remembered", func() bool { return left() == 0 })
 }
 
 func TestWaitingIsBounded(t *testing.T) {

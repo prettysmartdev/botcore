@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -31,7 +32,7 @@ func (r *rig) peek(thread string) store.Peeked {
 // expired waits until the thread's lease ran out so long ago.
 func (r *rig) expired(thread string, ago time.Duration) {
 	r.Helper()
-	r.eventually("the lease to run out", func() bool { p := r.peek(thread); return p.LeaseExpired && p.ExpiredFor >= ago })
+	await.Until(r, "the lease to run out", func() bool { p := r.peek(thread); return p.LeaseExpired && p.ExpiredFor >= ago })
 }
 
 func (r *rig) status(id string) (out model.TurnStatus) {
@@ -78,7 +79,7 @@ func TestLostTurnOfAConnectedRunner(t *testing.T) {
 	r.attach(rn, "agent", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
 	r.attach(rn, "agent", "v1", 5)
 	r.expired(thread, shortLease)
 	rn.idle()
@@ -91,7 +92,7 @@ func TestLostTurnOfAConnectedRunner(t *testing.T) {
 	// One that holds nothing any more gets the turn again after that.
 	thread, id := r.submit("agent")
 	first := rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 2 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 2 })
 	r.attach(rn, "agent", "v1", 5)
 	if b := rn.assignment(); b.Turn.ID != id || b.Attempt != 2 || b.Lease.Epoch != first.Lease.Epoch+1 {
 		t.Fatalf("got %+v; want the second attempt of the turn", b)
@@ -106,7 +107,7 @@ func TestLostTurnInTheLastSlot(t *testing.T) {
 	r.attach(rn, "agent", "v1", 1)
 	_, id := r.submit("agent")
 	rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
 	r.attach(rn, "agent", "v1", 1)
 	_, fresh := r.submit("agent")
 	a := rn.assignment()
@@ -185,7 +186,7 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 	}
 	ended := func(r *rig, id string, want model.TurnStatus) {
 		r.Helper()
-		r.eventually("the turn to end", func() bool { return r.status(id) == want })
+		await.Until(r, "the turn to end", func() bool { return r.status(id) == want })
 	}
 	t.Run("cancelled", func(t *testing.T) {
 		r := newRig(t, short)
@@ -233,7 +234,7 @@ func TestTakeOverOnASlowDatabase(t *testing.T) {
 	r := newRigOn(t, short, func(st store.Store) store.Store { return slow{st} })
 	thread, id := r.lost("r0", shortLease)
 	rn := r.connect("r1", "agent", "v1", 5)
-	r.eventually("the turn to be taken over", func() bool { return r.peek(thread).Epoch == 2 })
+	await.Until(r, "the turn to be taken over", func() bool { return r.peek(thread).Epoch == 2 })
 	if a := rn.assignment(); a.Turn.ID != id || a.Attempt != 2 {
 		t.Fatalf("got %+v; want the second attempt", a)
 	}

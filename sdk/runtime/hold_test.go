@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -197,7 +198,10 @@ func TestAcceptOutlastsTheOffer(t *testing.T) {
 	})
 	start(t, s, b, warm)
 	s.Assign(on("th", 4, "t1", ttl))
-	time.Sleep(3 * ttl)
+	began := time.Now()
+	wiretest.Wait(t, "three leases and three refused tries", func() bool {
+		return time.Since(began) > 3*ttl && s.Calls("AcceptTurn") >= 3
+	})
 	equal(t, "calls while botcore is away", b.noted(), []string(nil))
 	away.Store(false)
 	b.await(t, "open th", "run t1")
@@ -298,26 +302,30 @@ func TestCancelWhileAccepting(t *testing.T) {
 // A thread that comes back to the runner while its last instance still closes
 // waits for that.
 func TestReclaimedThreadWaitsForItsOldInstance(t *testing.T) {
-	replaced, release := make(chan struct{}), make(chan struct{})
-	b := &box{run: func(ctx context.Context, _ core.ThreadID, tn runtime.Turn) error {
-		if tn.ID() == "t1" {
-			<-ctx.Done()
-			close(replaced)
-			<-release
-		}
-		return nil
-	}}
-	s := wiretest.New(t, wiretest.Hooks{})
-	start(t, s, b, warm)
-	s.Assign(on("th", 1, "t1", longTTL))
-	b.await(t, "open th", "run t1")
-	s.Assign(on("th", 2, "t2", longTTL))
-	<-replaced
-	time.Sleep(100 * time.Millisecond) // for an Open that doesn't wait
-	b.await(t, "open th", "run t1")
-	close(release)
-	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 1 })
-	b.await(t, "open th", "run t1", "close th", "open th", "run t2")
+	synctest.Test(t, func(t *testing.T) {
+		replaced, release := make(chan struct{}), make(chan struct{})
+		b := &box{run: func(ctx context.Context, _ core.ThreadID, tn runtime.Turn) error {
+			if tn.ID() == "t1" {
+				<-ctx.Done()
+				close(replaced)
+				<-release
+			}
+			return nil
+		}}
+		s := wiretest.InMemory(wiretest.Hooks{})
+		stop := start(t, s, b, warm)
+		s.Assign(on("th", 1, "t1", longTTL))
+		b.await(t, "open th", "run t1")
+		s.Assign(on("th", 2, "t2", longTTL))
+		<-replaced
+		synctest.Wait() // an Open that doesn't wait would have come by now
+		b.await(t, "open th", "run t1")
+		close(release)
+		wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) == 1 })
+		b.await(t, "open th", "run t1", "close th", "open th", "run t2")
+		stop()
+		time.Sleep(5 * time.Minute) // until the idle connections are closed
+	})
 }
 
 func TestIdleTimeout(t *testing.T) {
@@ -577,19 +585,25 @@ func TestPauseTimeout(t *testing.T) {
 
 // A Pause that ignores its context can't hold the thread forever.
 func TestPauseThatHangs(t *testing.T) {
-	hang := make(chan struct{})
-	b := &box{pause: func(context.Context) (map[string]string, error) { <-hang; return nil, nil }}
-	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves})
-	start(t, s, b, func(c *runtime.Config) { c.PauseTimeout = 50 * time.Millisecond })
-	s.Assign(on("th", 1, "t1", 300*time.Millisecond))
-	b.await(t, "open th", "run t1", "pause th")
-	wiretest.Wait(t, "the heartbeats to stop", func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		const ttl, limit = 30 * time.Second, 5 * time.Second
+		hang := make(chan struct{})
+		b := &box{pause: func(context.Context) (map[string]string, error) { <-hang; return nil, nil }}
+		s := wiretest.InMemory(wiretest.Hooks{SaveRefs: b.saves})
+		stop := start(t, s, b, func(c *runtime.Config) { c.PauseTimeout = limit })
+		s.Assign(on("th", 1, "t1", ttl))
+		b.await(t, "open th", "run t1", "pause th")
+		time.Sleep(limit + ttl)
 		n := s.Calls("Heartbeat")
-		time.Sleep(250 * time.Millisecond)
-		return s.Calls("Heartbeat") == n
+		time.Sleep(10 * ttl)
+		if more := s.Calls("Heartbeat") - n; more > 0 {
+			t.Errorf("%d heartbeats for a thread whose Pause had to end long ago", more)
+		}
+		close(hang)
+		b.await(t, "open th", "run t1", "pause th", "the context from Open ended early", "close th")
+		stop()
+		time.Sleep(5 * time.Minute) // until the idle connections are closed
 	})
-	close(hang)
-	b.await(t, "open th", "run t1", "pause th", "the context from Open ended early", "close th")
 }
 
 func TestNoPauseWithoutTheLease(t *testing.T) {
@@ -739,11 +753,11 @@ func TestEndTurnOutlastsTheLease(t *testing.T) {
 	start(t, s, b, warm)
 	s.Assign(on("th", 1, "t1", ttl))
 	b.await(t, "open th", "run t1")
-	time.Sleep(3 * ttl)
+	began := time.Now()
+	wiretest.Wait(t, "three leases and three refused ends", func() bool {
+		return time.Since(began) > 3*ttl && len(s.Ends()) >= 3
+	})
 	b.await(t, "open th", "run t1")
-	if n := len(s.Ends()); n < 3 {
-		t.Errorf("the end was sent %d times in all that time", n)
-	}
 	away.Store(false)
 	b.await(t, "open th", "run t1", `stored "t1"`)
 	s.Send(wiretest.Notice{Wake: "th"})

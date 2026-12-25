@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
@@ -363,14 +364,7 @@ func (r *rig) counts() (stored, left int) {
 
 func (r *rig) empty() {
 	r.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(2 * time.Millisecond) {
-		if _, left := r.counts(); left == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.Fatal("the outbox never became empty")
-		}
-	}
+	await.Until(r, "the outbox to be empty", func() bool { _, left := r.counts(); return left == 0 })
 }
 
 // Two instances deliver from one outbox, each through a store of its own.

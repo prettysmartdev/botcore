@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,13 +16,13 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"reflect"
 )
 
 // patience is how long a test waits for something that must happen. An engine that
@@ -105,16 +106,6 @@ func (r *rig) submit(runtime string) (thread, turnID string) {
 	return th.ID, sent.Turn.ID
 }
 
-// eventually polls until ok returns true.
-func (r *rig) eventually(what string, ok func() bool) {
-	r.Helper()
-	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			r.Fatalf("timed out waiting for %s", what)
-		}
-	}
-}
-
 // runner is a connected runner that records what it is sent.
 type runner struct {
 	*rig
@@ -160,13 +151,7 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 
 func (rn *runner) next() model.Work {
 	rn.Helper()
-	select {
-	case w := <-rn.work:
-		return w
-	case <-time.After(patience):
-		rn.Fatalf("runner %s was sent nothing", rn.id)
-		return model.Work{}
-	}
+	return await.Get(rn, "something for runner "+rn.id, rn.work)
 }
 
 // offer is the next thing that the runner is sent, which must be a turn. The
@@ -184,6 +169,21 @@ func (rn *runner) offer() *model.Offer {
 func (rn *runner) assignment() *model.Assignment {
 	rn.Helper()
 	return rn.accept(rn.offer())
+}
+
+// assignmentAfter is assignment, after what was sent of a deletion before it.
+func (rn *runner) assignmentAfter(deletion int64) *model.Assignment {
+	rn.Helper()
+	for {
+		w := rn.next()
+		if w.Deleted != nil && w.Deleted.ID == deletion {
+			continue
+		}
+		if w.Offer == nil {
+			rn.Fatalf("runner %s was sent %+v; want an offer", rn.id, w)
+		}
+		return rn.accept(w.Offer)
+	}
 }
 
 func (rn *runner) accept(o *model.Offer) *model.Assignment {
@@ -353,7 +353,7 @@ func TestLookAsksOnceForAllRunners(t *testing.T) {
 		r.connect(fmt.Sprint("r", i), "agent", "v1", 1)
 	}
 	from := c.looks.Load() + 1 // that one can have begun before the last runner came
-	r.eventually("some looks", func() bool { return c.looks.Load() >= from+10 })
+	await.Until(r, "some looks", func() bool { return c.looks.Load() >= from+10 })
 	looks, single, grouped := c.looks.Load(), c.single.Load(), c.grouped.Load()
 	if single != 0 || grouped > looks+1 {
 		t.Fatalf("%d looks with %d runners made %d queries for one runner and %d for all", looks, runners, single, grouped)
@@ -427,7 +427,7 @@ func TestEachCallOfALookHasItsTime(t *testing.T) {
 	rn.broken.Store(true) // so that the turn is given back
 	r.submit("agent")
 	want := []string{"Peek", "Held", "Claim", "FencedTree", "Peek", "Fenced"}
-	r.eventually("the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
+	await.Until(r, "the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if got := s.calls[:len(want)]; !slices.Equal(got, want) {
@@ -500,7 +500,7 @@ func TestCancelledTurnEndsWithoutARunner(t *testing.T) {
 	thread, id := r.submit("agent")
 	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: id}))
 	var evs []model.Event
-	r.eventually("the turn to end", func() bool {
+	await.Until(r, "the turn to end", func() bool {
 		var err error
 		evs, _, err = r.st.Events(r.ctx, thread, 0, 10)
 		r.ok(err)
@@ -550,7 +550,7 @@ func TestSilentRunnerIsDropped(t *testing.T) {
 	silent := r.connect("r1", "agent", "v1", 5)
 	_, id := r.submit("agent")
 	silent.assignment()
-	r.eventually("the silent runner to be dropped", func() bool { return silent.dropped.Load() == 1 })
+	await.Until(r, "the silent runner to be dropped", func() bool { return silent.dropped.Load() == 1 })
 	if a := r.connect("r2", "agent", "v1", 5).assignment(); a.Turn.ID != id {
 		t.Fatalf("got turn %s; want %s", a.Turn.ID, id)
 	}
@@ -565,7 +565,7 @@ func TestBrokenStreamIsDropped(t *testing.T) {
 	broken.broken.Store(true)
 	r.attach(broken, "agent", "v1", 5)
 	_, id := r.submit("agent")
-	r.eventually("the broken runner to be dropped", func() bool { return broken.dropped.Load() == 1 })
+	await.Until(r, "the broken runner to be dropped", func() bool { return broken.dropped.Load() == 1 })
 	second := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(second, "agent", "v1", 5)
 	if a := second.assignment(); a.Turn.ID != id || a.Attempt != 1 {
@@ -706,7 +706,7 @@ func TestTurnsRunInOrder(t *testing.T) {
 			order[thread] = append(order[thread], r.resubmit(thread))
 		}
 	}
-	r.eventually("every turn to end", func() bool { return left.Load() == 0 })
+	await.Until(r, "every turn to end", func() bool { return left.Load() == 0 })
 	close(stop)
 	wg.Wait()
 	for thread, want := range order {
@@ -839,7 +839,7 @@ func TestIdleOwnerDies(t *testing.T) {
 
 	cancelled := r.resubmit(two)
 	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: cancelled}))
-	r.eventually("the cancelled turn to end without a runner", func() bool {
+	await.Until(r, "the cancelled turn to end without a runner", func() bool {
 		evs, _, err := r.st.Events(r.ctx, two, 0, 10)
 		r.ok(err)
 		return len(evs) == 3 && evs[2].Type == model.EventTurnEnded && evs[2].TurnID == cancelled
@@ -860,7 +860,7 @@ func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
 	rn.end(a)
 	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
 	r.ok(err)
-	time.Sleep(5 * time.Millisecond)
+	r.expired(thread, 0)
 	id := r.resubmit(thread)
 	if again := rn.assignment(); again.Turn.ID != id || again.Lease.Epoch <= a.Lease.Epoch {
 		t.Fatalf("got %+v; want turn %s under a new lease", again, id)
@@ -882,7 +882,7 @@ func TestAbandonedIdleThreadGoesOnAtOnce(t *testing.T) {
 		rn.end(a)
 		_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
 		r.ok(err)
-		time.Sleep(5 * time.Millisecond)
+		r.expired(thread, 0)
 		began := time.Now()
 		id := r.resubmit(thread)
 		if a = rn.assignment(); a.Turn.ID != id {
@@ -905,7 +905,7 @@ func TestPauseOutlastsItsLease(t *testing.T) {
 	rn.end(a)
 	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
 	r.ok(err)
-	r.eventually("the lease to run out", func() bool {
+	await.Until(r, "the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
 		return p.LeaseExpired
@@ -995,20 +995,23 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	// It is sent until the last notice is confirmed, and on a slow machine that
 	// may be a later one by now.
 	last := again.Take
-	for deadline := time.Now().Add(time.Minute); ; {
-		r.ok(r.st.DeletionDone(r.ctx, d.ID, last, nil))
-		time.Sleep(300 * time.Millisecond)
-		if len(second.work) == 0 {
-			break
-		}
+	await.Until(t, "the deletion to be gone", func() bool {
 		for len(second.work) > 0 {
 			last = second.deletion().Take
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("it is still sent")
-		}
+		r.ok(r.st.DeletionDone(r.ctx, d.ID, last, nil))
+		var left int
+		r.db.Row(t, []any{&left}, `SELECT count(*) FROM deletions`)
+		return left == 0
+	})
+	// Without the row there is nothing to send. One notice can have been on its way,
+	// and the one of another thread that is deleted now comes after it.
+	next, _ := r.submit("agent")
+	second.finish(second.assignmentAfter(d.ID))
+	r.ok(r.e.Delete(r.ctx, next, false))
+	if d := second.deletion(); d.Thread != next {
+		t.Errorf("thread %s was sent again after the confirmation; want only %s", d.Thread, next)
 	}
-	time.Sleep(300 * time.Millisecond)
 	second.idle()
 }
 
@@ -1023,7 +1026,7 @@ func TestCancelBehindARunningTurnIsPrompt(t *testing.T) {
 	r.ok(err)
 	behind := sent.Turn.ID
 	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: behind}))
-	r.eventually("the end of the turn in the log", func() bool {
+	await.Until(r, "the end of the turn in the log", func() bool {
 		evs, _, err := r.st.Events(r.ctx, thread, 0, 100)
 		r.ok(err)
 		last := evs[len(evs)-1]

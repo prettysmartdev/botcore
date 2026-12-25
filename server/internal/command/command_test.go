@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -371,25 +371,15 @@ func TestWorkRegistersUntilItEnds(t *testing.T) {
 	}
 	returned := func(done chan *Error) {
 		t.Helper()
-		select {
-		case e := <-done:
-			if e != nil {
-				t.Fatal(e)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("Work did not return")
+		if e := await.Get(t, "Work to return", done); e != nil {
+			t.Fatal(e)
 		}
 	}
 	registered := func(not *dispatch.Runner) *dispatch.Runner {
 		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-			if rn := app.eng.Runners.ByID("r"); rn != nil && rn != not {
-				return rn
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the runner was not registered")
-			}
-		}
+		var rn *dispatch.Runner
+		await.Until(t, "the runner to be registered", func() bool { rn = app.eng.Runners.ByID("r"); return rn != nil && rn != not })
+		return rn
 	}
 	first := start(t.Context())
 	old := registered(nil)

@@ -208,7 +208,8 @@ func untilStopped(ctx context.Context, _ *runtime.Step) (any, error) {
 // turns. A thread has one owner at a time, its turns run in the order they
 // were submitted and don't mix in the log, and each ends exactly once.
 func TestFailureManyWorkersManyThreads(t *testing.T) {
-	e := newEnv(t, envOptions{instances: 2, leaseTTL: 2 * time.Second})
+	// Nobody is killed here, so on a slow machine too nobody may lose a lease.
+	e := newEnv(t, envOptions{instances: 2, leaseTTL: 10 * time.Second})
 	ctx := testContext(t)
 	const threads, turns = 60, 5
 

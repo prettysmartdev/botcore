@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -25,6 +26,31 @@ type accessRig struct {
 	db  *dbtest.DB
 	st  store.Store
 	tok *Tokens
+
+	looks *looks // what the app asks st
+}
+
+// looks counts what tells a test that something had its chance.
+type looks struct {
+	store.Store
+	ready, tokens atomic.Int64 // calls of Ready and of GoodTokens that are over
+}
+
+func (l *looks) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	defer l.ready.Add(1)
+	return l.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (l *looks) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	defer l.tokens.Add(1)
+	return l.Store.GoodTokens(ctx, ids)
+}
+
+// more waits until n has grown by so many.
+func more(t testing.TB, what string, n *atomic.Int64, by int64) {
+	t.Helper()
+	from := n.Load()
+	await.Until(t, what, func() bool { return n.Load() >= from+by })
 }
 
 func newAccessRig(t *testing.T) *accessRig {
@@ -43,12 +69,13 @@ func newLeasingRig(t *testing.T, lease string) *accessRig {
 	}
 	db := dbtest.Open(t)
 	st := db.Store
+	counts := &looks{Store: st}
 	log := slog.New(slog.DiscardHandler)
-	app, err := NewApp(st, cfg, AppOptions{Logger: log, TokenTTL: 100 * time.Millisecond})
+	app, err := NewApp(counts, cfg, AppOptions{Logger: log, TokenTTL: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}}
+	return &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}, looks: counts}
 }
 
 func (r *accessRig) create(n NewToken) (id, token string) {
@@ -414,13 +441,7 @@ func (r *accessRig) run() {
 
 func (r *accessRig) got(in mail) model.Work {
 	r.Helper()
-	select {
-	case w := <-in:
-		return w
-	case <-time.After(15 * time.Second):
-		r.Fatal("the runner was sent nothing")
-		return model.Work{}
-	}
+	return await.Get(r, "something for the runner", in)
 }
 
 // accept accepts a turn for the runner that was offered it.
@@ -440,10 +461,12 @@ var testRuntime = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Repl
 
 func (r *accessRig) nothing(what string, in mail) {
 	r.Helper()
+	// Each look for work comes after what the one before it found was handed out.
+	more(r, "the app to look for work ten times", &r.looks.ready, 10)
 	select {
 	case w := <-in:
 		r.Errorf("%s: the runner was sent %+v", what, w)
-	case <-time.After(500 * time.Millisecond): // ten sweeps
+	default:
 	}
 }
 
@@ -896,17 +919,14 @@ func TestRevokedToken(t *testing.T) {
 		}
 	}
 	for _, done := range ended {
-		select {
-		case e := <-done:
-			code(t, "a connected runner", e, CodeUnauthenticated)
-			if e != nil && !strings.Contains(e.Message, "revoked") {
-				t.Errorf("it was told %v", e)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("a runner stayed connected with a revoked token")
+		e := await.Get(t, "a runner with a revoked token to be ended", done)
+		code(t, "a connected runner", e, CodeUnauthenticated)
+		if e != nil && !strings.Contains(e.Message, "revoked") {
+			t.Errorf("it was told %v", e)
 		}
 	}
-	time.Sleep(2 * r.app.Access.ttl)
+	time.Sleep(2 * r.app.Access.ttl) // as long as the cache may still know the service's token
+	more(t, "the tokens to be read twice", &r.looks.tokens, 2)
 	for _, token := range []string{service, runner, admin} {
 		_, e := r.app.Access.Identify(ctx, Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "a revoked token", e, CodeUnauthenticated)
@@ -939,10 +959,11 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	_, token := r.create(NewToken{Kind: "admin"})
 	id := r.identify(token)
 	a := r.app.Access
-	a.st = failing{r.st, model.ErrUnavailable}
+	down := &looks{Store: failing{r.st, model.ErrUnavailable}}
+	a.st = down
 	ctx, cancel := id.Watch(t.Context())
 	defer cancel()
-	time.Sleep(3 * a.ttl)
+	more(t, "the tokens to be read three times", &down.tokens, 3)
 	if ctx.Err() != nil {
 		t.Errorf("the call ended: %v", context.Cause(ctx))
 	}
@@ -954,11 +975,7 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
 	gone, cancelGone := (Identity{token: "x", access: newAccess(without, "", slog.Default())}).Watch(t.Context())
 	defer cancelGone()
-	select {
-	case <-gone.Done():
-	case <-time.After(10 * time.Second):
-		t.Error("the call went on without its token")
-	}
+	await.Get(t, "the call without its token to end", gone.Done())
 }
 
 // asked counts the reads of tokens.
@@ -998,9 +1015,9 @@ func TestWatchesShareTheirReads(t *testing.T) {
 	bad, badToken := r.create(NewToken{Kind: "admin"})
 	_, goodToken := r.create(NewToken{Kind: "admin"})
 	ends, stays := watch(badToken, 200), watch(goodToken, 200)
-	time.Sleep(a.ttl / 2)
+	more(t, "a first read", &st.many, 1)
 	one, many, began := st.one.Load(), st.many.Load(), time.Now()
-	time.Sleep(5 * a.ttl)
+	more(t, "five reads", &st.many, 5)
 	if n, most := st.many.Load()-many, int64(time.Since(began)/a.ttl)+2; n == 0 || n > most || st.one.Load() != one {
 		t.Errorf("%d reads of all tokens and %d of one while 400 calls went on; want at most %d and none", n, st.one.Load()-one, most)
 	}
@@ -1008,11 +1025,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, ctx := range ends {
-		select {
-		case <-ctx.Done():
-		case <-time.After(30 * time.Second):
-			t.Fatal("a call went on with a revoked token")
-		}
+		await.Get(t, "a call with a revoked token to end", ctx.Done())
 		var e *Error
 		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeUnauthenticated {
 			t.Fatalf("the call ended with %v", context.Cause(ctx))
@@ -1092,11 +1105,7 @@ func TestStreamsPerToken(t *testing.T) {
 	}
 	until := func(name string, want int) {
 		t.Helper()
-		for deadline := time.Now().Add(15 * time.Second); open(name) != want; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d streams of %q are open; want %d", open(name), name, want)
-			}
-		}
+		await.Until(t, fmt.Sprintf("%d open streams of %q", want, name), func() bool { return open(name) == want })
 	}
 	for _, token := range []string{one, testToken} {
 		id := r.identify(token)
@@ -1168,11 +1177,7 @@ func TestLogOfTokensThatCantBeChecked(t *testing.T) {
 	defer cancel()
 	looks := func(n int64) {
 		t.Helper()
-		for from, began := st.looks.Load(), time.Now(); st.looks.Load() < from+n; time.Sleep(time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatal("nobody looks after the token")
-			}
-		}
+		more(t, "somebody to look after the token", &st.looks, n)
 	}
 	for n := 1; n <= 2; n++ {
 		st.down.Store(true)
@@ -1203,11 +1208,7 @@ func TestWatchEndsWithTheInstance(t *testing.T) {
 	run, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.app.Run(run) }()
-	for began := time.Now(); st.looks.Load() < 2; time.Sleep(time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatal("nobody looks after the token")
-		}
-	}
+	await.Until(t, "somebody to look after the token", func() bool { return st.looks.Load() >= 2 })
 	stop()
 	<-done
 	// One look can be on its way. Then there are no more, however long it takes.

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
@@ -81,7 +82,7 @@ func TestMigrationsOfTwoSchemas(t *testing.T) {
 		t.Errorf("the other schema, while the first is being migrated: %v", err)
 	}
 	go func() { errs <- one.Migrate(ctx) }()
-	until(t, "the second instance waits for the first", func() bool { return locks(false) == 1 })
+	await.Until(t, "the second instance to wait for the first", func() bool { return locks(false) == 1 })
 	goOn()
 	for range 2 {
 		if err := <-errs; err != nil {
@@ -90,18 +91,6 @@ func TestMigrationsOfTwoSchemas(t *testing.T) {
 	}
 	if err := one.Check(ctx); err != nil {
 		t.Error(err)
-	}
-}
-
-// until waits for something that happens by itself.
-func until(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for end := time.Now().Add(30 * time.Second); !done(); <-tick.C {
-		if time.Now().After(end) {
-			t.Fatalf("waited 30s until %s", what)
-		}
 	}
 }
 
@@ -133,7 +122,7 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	if err != nil || old == nil {
 		t.Fatal(old, err)
 	}
-	until(t, "the lease lapses", func() (lapsed bool) {
+	await.Until(t, "the lease to lapse", func() (lapsed bool) {
 		db.Row(t, []any{&lapsed}, `SELECT lease_until < clock_timestamp() FROM threads WHERE id = $1`, th.ID)
 		return lapsed
 	})
@@ -396,7 +385,7 @@ func TestCallsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	until(t, "all cancels wait", func() bool { return s.Waiting() == 8 })
+	await.Until(t, "all cancels to wait", func() bool { return s.Waiting() == 8 })
 	quick := func(what string, fn func(context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
