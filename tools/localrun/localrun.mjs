@@ -223,6 +223,7 @@ async function upgrade(binary) {
   const { program } = goStarter(binary);
   const project = join(work, "old-app");
   mkdirSync(join(project, ".botcore"), { recursive: true });
+  writeFileSync(join(project, ".botcore", "dev.lock"), ""); // by which botcore dev knows its own directory
   writeFileSync(join(project, ".botcore", "dev.db"), gunzipSync(readFileSync(new URL(`testdata/${old.file}`, import.meta.url))));
   const schema = JSON.parse(run(project, binary, ["version", "--json"])).schema_version;
   assert.ok(schema > old.schema, `testdata/${old.file} is not older than this botcore, whose schema is ${schema}`);
