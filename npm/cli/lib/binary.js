@@ -19,8 +19,17 @@ const processors = { x64: "amd64", arm64: "arm64" };
 // Far more than a release has. It only keeps a wrong answer from filling the memory.
 const largest = 300 << 20;
 
-/** The network failed. Trying again later can help, unlike with any other error here. */
+// How long a fetch may take with all its tries, in milliseconds, also if a little comes all the time.
+const patience = 5 * 60_000;
+
+/** The network failed. Trying again can help. */
 export class Unreachable extends Error {}
+
+/** What came is not what was released. */
+export class WrongChecksum extends Error {}
+
+/** The names of all the archives that a release has to have. */
+export const archives = Object.keys(systems).flatMap((system) => Object.keys(processors).map((processor) => archiveFor(system, processor)));
 
 /** The name of the release's archive for a machine. */
 export function archiveFor(platform = process.platform, arch = process.arch) {
@@ -33,30 +42,26 @@ export function archiveFor(platform = process.platform, arch = process.arch) {
   return `botcore_${systems[platform]}_${processors[arch]}.tar.gz`;
 }
 
-/** Where archives come from, and the checksums that they must have. */
-function source() {
-  // Only for botcore's own tests: a directory with archives and their checksums.txt. It stands
-  // for a release that isn't there yet, and what it has is checked in the same way.
+/** Reads an archive from where it is. What it has to be never comes from there. */
+function read(archive, say) {
+  // For botcore's own tests, and to try a release that isn't public: a directory with its archives.
   const local = process.env.BOTCORE_TEST_CLI_RELEASE;
   if (local) {
-    const dir = local.startsWith("file:") ? fileURLToPath(local) : local;
-    const lines = readFileSync(join(dir, "checksums.txt"), "utf8").split(/\r?\n/).filter(Boolean);
-    return {
-      sums: Object.fromEntries(lines.map((line) => line.split(/ [ *]/).reverse())),
-      read: (name) => readFile(join(dir, name)),
-    };
+    say(`BOTCORE_TEST_CLI_RELEASE is set, so ${archive} comes from ${local} and not from the release`);
+    return readFile(join(local.startsWith("file:") ? fileURLToPath(local) : local, archive));
   }
+  say(`fetching ${archive}`);
   const { version } = JSON.parse(readFileSync(join(home, "package.json"), "utf8"));
-  return {
-    sums: JSON.parse(readFileSync(join(home, "checksums.json"), "utf8")),
-    read: (name) => fetchRetrying(`${releases}/v${version}/${name}`),
-  };
+  return fetchRetrying(`${releases}/v${version}/${archive}`);
 }
 
-/** Returns the path of the binary. It says so with `say` if it has to fetch it. */
+/**
+ * Returns the path of the binary. If it isn't there yet it is fetched, checked and stored, which
+ * `say` is told.
+ */
 export async function binary(say = () => {}) {
   const archive = archiveFor();
-  const { sums, read } = source();
+  const sums = JSON.parse(readFileSync(join(home, "checksums.json"), "utf8"));
   const sum = Object.hasOwn(sums, archive) ? sums[archive] : "";
   if (!/^[0-9a-f]{64}$/.test(sum)) {
     throw new Error(`this copy of @botcore/cli has no checksum for ${archive}, so it fetches nothing. Install it from npm`);
@@ -66,8 +71,7 @@ export async function binary(say = () => {}) {
   const path = join(home, "vendor", sum.slice(0, 16), name);
   if (existsSync(path)) return path;
 
-  say(`fetching ${archive}`);
-  const packed = await read(archive);
+  const packed = await read(archive, say);
   verify(archive, packed, sum);
   await place(path, unpack(packed, name));
   return path;
@@ -77,7 +81,7 @@ export async function binary(say = () => {}) {
 export function verify(name, data, sum) {
   const got = createHash("sha256").update(data).digest("hex");
   if (got !== sum) {
-    throw new Error(`${name} is not what was released, so it was thrown away: its SHA-256 is ${got} and has to be ${sum}`);
+    throw new WrongChecksum(`${name} is not what was released, so it was thrown away: its SHA-256 is ${got} and has to be ${sum}`);
   }
 }
 
@@ -114,23 +118,24 @@ async function place(path, data) {
   }
 }
 
-/** Fetches a file, and tries again if the network fails. */
-async function fetchRetrying(url) {
+/** Fetches a file, and tries again if the network fails and there is time. */
+export async function fetchRetrying(url, { get = https.get, limit = patience, pause = 1000 } = {}) {
+  const deadline = performance.now() + limit;
   for (let tries = 1; ; tries++) {
     try {
-      return await download(url);
+      return await download(url, { get, deadline });
     } catch (err) {
-      if (!(err instanceof Unreachable) || tries === 3) throw err;
-      await sleep(1000 * tries);
+      if (!(err instanceof Unreachable) || tries === 3 || performance.now() + pause * tries >= deadline) throw err;
+      await sleep(pause * tries);
     }
   }
 }
 
 /** Fetches a file over HTTPS and nothing else, also after a redirect. */
-export async function download(url, get = https.get) {
+export async function download(url, { get = https.get, deadline = performance.now() + patience } = {}) {
   for (let hops = 0; hops <= 5; hops++) {
     if (new URL(url).protocol !== "https:") throw new Error(`refused to fetch ${url}: it is not https`);
-    const { status, location, body } = await request(url, get);
+    const { status, location, body } = await request(url, get, deadline);
     if (status === 200) return body;
     if (status >= 300 && status < 400 && location) {
       url = new URL(location, url).href;
@@ -142,23 +147,32 @@ export async function download(url, get = https.get) {
   throw new Error(`too many redirects, the last one to ${new URL(url).host}`);
 }
 
-function request(url, get) {
+function request(url, get, deadline) {
   return new Promise((resolve, reject) => {
-    const fail = (err) => reject(new Unreachable(`can't reach ${new URL(url).host}: ${err.message || err.code}`));
+    const { host } = new URL(url);
+    let req;
+    let late;
+    const end = (settle, value) => {
+      clearTimeout(late);
+      settle(value);
+      req?.destroy(); // nothing, if the answer is complete
+    };
+    const fail = (err) => end(reject, new Unreachable(`can't reach ${host}: ${err.message || err.code}`));
+    late = setTimeout(() => fail(new Error("it took too long")), Math.max(0, deadline - performance.now()));
     // Node versions that don't know proxyEnv connect directly.
     const agent = new https.Agent({ proxyEnv: process.env });
-    const req = get(url, { agent, headers: { "User-Agent": "botcore-cli" }, timeout: 30_000 }, (res) => {
+    req = get(url, { agent, headers: { "User-Agent": "botcore-cli" }, timeout: 30_000 }, (res) => {
       const parts = [];
       let size = 0;
       res.on("data", (part) => {
         size += part.length;
-        if (size > largest) req.destroy(new Error("the answer is too large"));
+        if (size > largest) end(reject, new Error(`the answer of ${host} is far too large for a botcore`));
         else parts.push(part);
       });
-      res.once("error", fail);
-      res.once("end", () => resolve({ status: res.statusCode, location: res.headers.location, body: Buffer.concat(parts) }));
+      res.on("error", fail);
+      res.once("end", () => end(resolve, { status: res.statusCode, location: res.headers.location, body: Buffer.concat(parts) }));
     });
-    req.once("timeout", () => req.destroy(new Error("nothing came for 30 seconds")));
-    req.once("error", fail);
+    req.once("timeout", () => fail(new Error("nothing came for 30 seconds")));
+    req.on("error", fail);
   });
 }

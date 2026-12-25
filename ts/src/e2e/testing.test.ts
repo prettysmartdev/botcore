@@ -3,8 +3,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { test } from "node:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { Client } from "@botcore/sdk/client";
 import { custom, run } from "@botcore/sdk/runtime";
@@ -67,5 +70,27 @@ test("with a short lease the turn of a killed runner soon goes on", { skip: !exi
     stop.abort();
     await running;
     await botcore.stop();
+  }
+});
+
+test("botcore stops when the test process is killed", { skip: !existsSync(bin) && !required && `${bin} is not there` }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "botcore-killed-"));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const program = `
+    const { startBotcore } = await import(${JSON.stringify(import.meta.resolve("@botcore/sdk/testing"))});
+    const botcore = await startBotcore({ binary: ${JSON.stringify(bin)} });
+    console.log(botcore.url + ";");
+    setInterval(() => {}, 1000);`;
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, TMPDIR: dir } });
+  const ended = new Promise((resolve) => parent.once("exit", resolve));
+  let out = "";
+  for await (const part of parent.stdout) if ((out += part).includes(";")) break;
+  const url = out.slice(0, out.indexOf(";"));
+  await fetch(url);
+  parent.kill("SIGKILL");
+  await ended;
+  const serves = () => fetch(url).then(() => true, () => false);
+  for (const deadline = performance.now() + 20_000; await serves(); await sleep(50)) {
+    assert.ok(performance.now() < deadline, "botcore is left");
   }
 });

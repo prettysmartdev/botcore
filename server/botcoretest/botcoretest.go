@@ -44,6 +44,7 @@ type Botcore struct {
 
 	ending sync.Once
 	mu     sync.Mutex
+	over   bool         // after Stop
 	srv    *http.Server // nil until Listen
 	url    string
 }
@@ -54,8 +55,9 @@ type Botcore struct {
 //
 // The options are those of an embedded botcore, and an empty Options is fine:
 //
-//   - Without DatabaseURL, also none from Getenv, the database is a new SQLite
-//     file in a directory of the test.
+//   - Without DatabaseURL, the database is a new SQLite file in a directory of
+//     the test. A BOTCORE_DATABASE_URL from Getenv isn't used: with os.Getenv as
+//     Getenv, a test would migrate and fill whatever database the shell names.
 //   - Without Logger, the log goes to the test's output.
 //   - Without a BOTCORE_TOKEN from Getenv, Listen makes a token.
 //
@@ -72,12 +74,15 @@ func Start(t testing.TB, o server.Options) *Botcore {
 	}
 	b.token = cmp.Or(given("BOTCORE_TOKEN"), rand.Text())
 	o.Getenv = func(name string) string {
-		if name == "BOTCORE_TOKEN" {
+		switch name {
+		case "BOTCORE_TOKEN":
 			return b.token
+		case "BOTCORE_DATABASE_URL":
+			return ""
 		}
 		return given(name)
 	}
-	if o.DatabaseURL == "" && given("BOTCORE_DATABASE_URL") == "" {
+	if o.DatabaseURL == "" {
 		o.DatabaseURL = "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")
 	}
 	if o.Logger == nil {
@@ -111,11 +116,15 @@ func Start(t testing.TB, o server.Options) *Botcore {
 func (b *Botcore) Handler() http.Handler { return b.bc.Handler() }
 
 // Listen makes botcore answer on a free port of 127.0.0.1 too, and returns its
-// URL and an admin token. If it is called again, it returns the same.
+// URL and an admin token. If it is called again, it returns the same. After Stop
+// it fails the test.
 func (b *Botcore) Listen() (url, token string) {
 	b.t.Helper()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.over {
+		b.t.Fatal("botcoretest: Listen after Stop: this botcore is gone")
+	}
 	if b.srv != nil {
 		return b.url, b.token
 	}
@@ -148,6 +157,7 @@ func (b *Botcore) Stop() {
 		<-b.stopped
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		b.over = true
 		if b.srv != nil {
 			_ = b.srv.Close() // Run has ended its calls
 		}

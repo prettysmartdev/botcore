@@ -96,12 +96,12 @@ class Program {
   }
 }
 
-/** Waits until get returns something. */
-async function until(what, program, get) {
+/** Waits until get returns something. Only if it is over may the program have ended. */
+async function until(what, program, get, over = false) {
   for (const deadline = performance.now() + 60_000; ; ) {
     const got = await get();
     if (got !== undefined) return got;
-    if (program.ended !== undefined) throw new Error(`${program.command} ended with ${program.ended} instead of ${what}\n${program.output}`);
+    if (!over && program.ended !== undefined) throw new Error(`${program.command} ended with ${program.ended} instead of ${what}\n${program.output}`);
     if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}\n${program.output}`);
     await sleep(50);
   }
@@ -203,6 +203,20 @@ client.close();
 await botcore.stop();
 `);
   assert.match(run(project, process.execPath, ["helper.mjs"]), /^thread /);
+
+  // Nothing stays behind if the tests' own process is killed.
+  writeFileSync(join(project, "killed.mjs"), `
+import { startBotcore } from "@botcore/sdk/testing";
+console.log((await startBotcore()).url + ";");
+setInterval(() => {}, 1000);
+`);
+  const killed = new Program(project, process.execPath, ["killed.mjs"], { TMPDIR: work, TEMP: work, TMP: work });
+  const url = await until("the helper", killed, () => /^(http\S+);/m.exec(killed.output)?.[1]);
+  await fetch(url);
+  killed.process.kill("SIGKILL");
+  await killed.closed;
+  programs.delete(killed);
+  await until("botcore to stop", killed, () => fetch(url).then(() => undefined, () => true), true);
 }
 
 async function upgrade(binary) {

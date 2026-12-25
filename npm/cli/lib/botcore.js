@@ -20,14 +20,14 @@ try {
 function start(path) {
   const child = spawn(path, process.argv.slice(2), { stdio: "inherit" });
 
-  // This process has to outlive the binary, to pass on how it ended. A terminal sends its signals
-  // to both, so what comes from there is not sent on. Windows has no other ones that can be.
+  // This process has to outlive the binary, to pass on how it ended. A signal from a terminal comes
+  // to both, and is sent on all the same: nobody can tell it from one for this process alone, and to
+  // botcore the second one means nothing. Windows can't send them on, and gives them to both.
   const handlers = Object.fromEntries(
     ["SIGINT", "SIGQUIT", "SIGHUP", "SIGTERM"].map((signal) => [
       signal,
       () => {
-        const fromTerminal = process.platform === "win32" || (process.stdin.isTTY && (signal === "SIGINT" || signal === "SIGQUIT"));
-        if (!fromTerminal) child.kill(signal);
+        if (process.platform !== "win32") child.kill(signal);
       },
     ]),
   );

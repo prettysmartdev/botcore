@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -78,9 +80,10 @@ func TestOptions(t *testing.T) {
 	var log strings.Builder // read once botcore has stopped
 	o := server.Options{
 		Getenv: func(name string) string {
-			return map[string]string{"BOTCORE_DATABASE_URL": file, "BOTCORE_TOKEN": own, "BOTCORE_MAX_QUEUED": "1"}[name]
+			return map[string]string{"BOTCORE_TOKEN": own, "BOTCORE_MAX_QUEUED": "1"}[name]
 		},
-		Logger: slog.New(slog.NewTextHandler(&log, nil)),
+		DatabaseURL: file,
+		Logger:      slog.New(slog.NewTextHandler(&log, nil)),
 	}
 	first := botcoretest.Start(t, o)
 	url, token := first.Listen()
@@ -115,8 +118,39 @@ type spy struct {
 	failed []string
 }
 
+// Fatal ends the goroutine, as that of a test does.
+func (s *spy) Fatal(args ...any) { s.failed = append(s.failed, fmt.Sprint(args...)); runtime.Goexit() }
+
 func (s *spy) Errorf(format string, args ...any) {
 	s.failed = append(s.failed, fmt.Sprintf(format, args...))
+}
+
+// The database that the shell names for something else stays as it is.
+func TestOtherDatabase(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "production.db")
+	t.Setenv("BOTCORE_DATABASE_URL", "sqlite:"+file)
+	url, token := botcoretest.Start(t, server.Options{Getenv: os.Getenv}).Listen()
+	if status, answer := call(t, url, token, "CreateThread", thread); status != http.StatusOK {
+		t.Errorf("%d %s", status, answer)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the database of the environment was used: %v", err)
+	}
+}
+
+func TestListenAfterStop(t *testing.T) {
+	s := &spy{TB: t}
+	bc := botcoretest.Start(s, server.Options{})
+	bc.Stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		bc.Listen()
+	}()
+	<-done
+	if len(s.failed) != 1 || !strings.Contains(s.failed[0], "after Stop") {
+		t.Errorf("the test failed with %q", s.failed)
+	}
 }
 
 // If botcore fails during the test, the test does.

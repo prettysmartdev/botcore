@@ -2,10 +2,11 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { startBotcore } from "./index.js";
@@ -31,7 +32,8 @@ ${then}`);
   return file;
 }
 
-const normal = `env(); serve(() => console.error(JSON.stringify({ msg: "botcore is serving" })));`;
+const normal = `process.stdin.on("end", () => process.exit()).resume();
+env(); serve(() => console.error(JSON.stringify({ msg: "botcore is serving" })));`;
 const ask = async (url: string) => (await (await fetch(url)).json()) as string[];
 
 test("it starts and stops one, and removes its directory", async () => {
@@ -39,9 +41,9 @@ test("it starts and stops one, and removes its directory", async () => {
   const botcore = await startBotcore({ binary: fake("normal", normal), log: (text) => (log += text) });
   const args = await ask(botcore.url);
   assert.equal(botcore.token, "a-token");
-  assert.deepEqual(args.slice(0, 4), ["dev", "--no-tui", "--json", "--dir"]);
+  assert.deepEqual(args.slice(0, 5), ["dev", "--no-tui", "--json", "--stop-with-stdin", "--dir"]);
   assert.match(log, /botcore is serving/);
-  const home = args[4]!;
+  const home = args[5]!;
   assert.ok(existsSync(home));
   await Promise.all([botcore.stop(), botcore.stop()]);
   assert.ok(!existsSync(home));
@@ -114,18 +116,70 @@ if (!fs.existsSync(${JSON.stringify(mark)})) {
   await botcore.stop();
 });
 
+test("nothing is left if it can't be started at all", async () => {
+  const temporary = join(dir, "temporary");
+  mkdirSync(temporary);
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = temporary;
+  try {
+    await assert.rejects(startBotcore({ binary: "bot\0core" }), /null bytes/);
+    assert.deepEqual(readdirSync(temporary), []);
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+});
+
+const alive = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/** Waits until no process has the id. */
+async function gone(pid: number): Promise<void> {
+  for (const deadline = performance.now() + 20_000; alive(pid); await sleep(20)) {
+    assert.ok(performance.now() < deadline, `process ${pid} is left`);
+  }
+}
+
+// A botcore that started another process, which holds its output.
+const parent = `
+const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });
+console.error("child " + child.pid + ".");`;
+
+test("stop has an end if something else holds the output, and leaves nothing", { skip: process.platform === "win32" && "it has no process groups" }, async () => {
+  let log = "";
+  const botcore = await startBotcore({ binary: fake("parent", `${parent}\n${normal}`), log: (text) => (log += text) });
+  await botcore.stop();
+  await gone(Number(/child (\d+)\./.exec(log)![1]));
+});
+
+test("stop kills a botcore that doesn't stop", async () => {
+  let log = "";
+  const deaf = fake("deaf", `${parent}\n${normal.replace("process.exit()", "{}")}\nconsole.error("self " + process.pid + ".");`);
+  const botcore = await startBotcore({ binary: deaf, log: (text) => (log += text) });
+  await botcore.stop();
+  for (const name of ["child", "self"]) await gone(Number(new RegExp(`${name} (\\d+)\\.`).exec(log)![1]));
+});
+
 test("stop says if it had ended by itself", async () => {
   const botcore = await startBotcore({ binary: fake("dies", `${normal}\nsetTimeout(() => { console.error("out of luck"); process.exit(7); }, 300);`) });
   await new Promise((resolve) => setTimeout(resolve, 1500));
   await assert.rejects(botcore.stop(), /ended by itself, with the exit code 7\n[^]*out of luck/);
 });
 
-test("it finds the one of the project, and a test that forgets to stop it ends", async () => {
+test("it finds the one of the project, and a test that forgets to stop it ends", { skip: process.platform === "win32" && "a script is no program there" }, async () => {
   const cli = join(dir, "app", "node_modules", "@botcore", "cli");
   mkdirSync(cli, { recursive: true });
-  writeFileSync(join(cli, "package.json"), JSON.stringify({ name: "@botcore/cli", version: "1.0.0", bin: { botcore: "bin/run.cjs" } }));
-  mkdirSync(join(cli, "bin"));
-  writeFileSync(join(cli, "bin", "run.cjs"), readFileSync(fake("project", normal)));
+  writeFileSync(join(cli, "package.json"), JSON.stringify({ name: "@botcore/cli", version: "1.0.0", type: "module" }));
+  mkdirSync(join(cli, "lib"));
+  // path.js prints a path, and the test starts that file by itself.
+  const binary = join(dir, "botcore");
+  writeFileSync(binary, `#!${process.execPath}\n${readFileSync(fake("project", normal), "utf8")}`, { mode: 0o755 });
+  writeFileSync(join(cli, "lib", "path.js"), `console.log(${JSON.stringify(binary)});`);
   const module = JSON.stringify(new URL("./index.js", import.meta.url).href);
   const program = `
     const { startBotcore } = await import(${module});
@@ -133,6 +187,6 @@ test("it finds the one of the project, and a test that forgets to stop it ends",
     console.log(JSON.stringify([botcore.url, await (await fetch(botcore.url)).json()]));`;
   const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", program], { cwd: join(dir, "app"), timeout: 60_000 });
   const [url, args] = JSON.parse(stdout) as [string, string[]];
-  assert.ok(!existsSync(args[4]!), "its directory is left");
+  assert.ok(!existsSync(args[5]!), "its directory is left");
   await assert.rejects(fetch(url));
 });
