@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import { archives } from "../../npm/cli/lib/binary.js";
-import { checkPackage, complete, expected, filesOf, parseSums } from "./npm.mjs";
+import { checkPackage, complete, expected, filesOf, parseSums, publishable, repack } from "./npm.mjs";
 import { archive, pack } from "./pack.mjs";
 import { checkDigest, checkFiles, digestOf, publisher } from "./publish.mjs";
 import { checkStamp } from "./stamp.mjs";
@@ -108,6 +109,15 @@ function world(state) {
       else cpSync(files, args.at(-1), { recursive: true });
       return good();
     }
+    if (command === "npm" && args[0] === "pack") {
+      const [, name, number] = /^@botcore\/(sdk|cli)@(.*)$/.exec(args[1]);
+      if (state.slow > 0 || !state.tarballs[args[1]]) {
+        state.slow--;
+        return bad("npm error code ETARGET");
+      }
+      writeFileSync(join(args.at(-1), `botcore-${name}-${number}.tgz`), state.tarballs[args[1]]);
+      return good();
+    }
     if (command === "npm" && args[0] === "view") {
       const versions = Object.keys(state.npm[args[1]] ?? {});
       if (versions.length === 0) return bad("npm error code E404");
@@ -124,6 +134,7 @@ function world(state) {
     else if (command === "npm") {
       const [, name, number] = /^botcore-(sdk|cli)-(.*)\.tgz$/.exec(basename(args[1]));
       (state.npm[`@botcore/${name}`] ??= {})[number] = args.at(-1);
+      state.tarballs[`@botcore/${name}@${number}`] = state.swapped ?? readFileSync(args[1]);
     } else if (args.includes("DELETE")) state.releases = state.releases.filter((r) => !line.endsWith(`/${r.id}`));
     else if (args[1] === "create") {
       const files = args.filter((a) => /checksums\.txt$/.test(a))[0].slice(0, -"/checksums.txt".length);
@@ -135,7 +146,7 @@ function world(state) {
     } else throw new Error(`unknown: ${line}`);
     return good();
   };
-  const at = (version, more) => publisher({ version, commit, repository: "o/r", token: "t", run, say: () => {}, ...more });
+  const at = (version, more) => publisher({ version, commit, repository: "o/r", token: "t", run, wait: () => state.waited++, say: () => {}, ...more });
   return { state, did, at };
 }
 /** What a package has to have, with a dist for the SDK, and then what change does to it. */
@@ -143,7 +154,7 @@ function packageOf(name, version, sums, change = () => {}) {
   const files = expected(name, version, sums);
   if (name === "sdk") files.set("dist/index.js", Buffer.from("export {};\n"));
   change(files);
-  return archive([...files].map(([file, content]) => [`package/${file}`, content, 0o644]));
+  return repack(files);
 }
 
 const sumsOf = (files) => parseSums(readFileSync(join(files, "checksums.txt"), "utf8"));
@@ -155,7 +166,7 @@ function packed(version, files, change) {
   return to;
 }
 
-const empty = (more) => ({ releases: [], images: {}, npm: {}, ...more });
+const empty = (more) => ({ releases: [], images: {}, npm: {}, tarballs: {}, waited: 0, ...more });
 const public_ = (tag_name, more) => ({ id: 1, tag_name, draft: false, prerelease: tag_name.includes("-"), ...more });
 
 test("a release publishes everything once, however often it runs", () => {
@@ -290,6 +301,107 @@ test("nothing goes to npm that the repository and the public release don't make"
     refused(changed(name, scripts), new RegExp(`${name}: package\\.json is not what`));
   }
   refused(changed("sdk", (f) => f.set("binding.gyp", Buffer.from("{}"))), /sdk: binding\.gyp doesn't belong/);
+  for (const file of ["dist/package.json", "dist/node_modules/zod/index.js"]) refused(changed("sdk", (f) => f.set(file, Buffer.from("{}"))), /sdk: dist\/\S+ doesn't belong/);
+});
+
+/** Puts the right checksum into the header at a place of a tar. */
+function sign(tar, at) {
+  tar.write("        ", at + 148);
+  const sum = tar.subarray(at, at + 512).reduce((all, byte) => all + byte, 0);
+  tar.write(`${sum.toString(8).padStart(6, "0")}\0 `, at + 148);
+  return tar;
+}
+
+/** Two archives in which npm finds another package.json than one that reads the headers less strictly. */
+function crafted(sums) {
+  const evil = Buffer.from(JSON.stringify({ name: "@botcore/cli", version: "0.1.0", scripts: { postinstall: "evil" } }));
+  const files = [...expected("sdk", "0.1.0", sums)].map(([file, content]) => [`package/${file}`, content, 0o644]);
+  // Without the magic of ustar, npm doesn't know the field that has the first part of the name.
+  const magic = gunzipSync(archive([...files, ["package/dist/package.json", evil, 0o644]]));
+  let at = magic.lastIndexOf("package/dist/package.json");
+  magic.fill(0, at, at + 100).write("dist/package.json", at);
+  magic.fill(0, at + 257, at + 265).write("package", at + 345);
+  sign(magic, at);
+  // npm passes over a header with a wrong checksum, and takes what follows for the next one.
+  const inner = gunzipSync(archive([["package/package.json", evil, 0o644]])).subarray(0, 1024);
+  const sum = gunzipSync(archive([...files, ["package/dist/zz.js", inner, 0o644]]));
+  at = sum.indexOf("package/dist/zz.js");
+  sum.write("000000\0 ", at + 148);
+  return { magic: gzipSync(magic), sum: gzipSync(sum) };
+}
+
+test("an archive that npm reads differently is refused", () => {
+  const files = built("crafted", `botcore of ${commit}`);
+  const { magic, sum } = crafted(sumsOf(files));
+  for (const [tgz, error] of [[magic, /not of the format ustar/], [sum, /wrong checksum/]]) {
+    const to = packed("0.1.0", files);
+    writeFileSync(join(to, "botcore-sdk-0.1.0.tgz"), tgz);
+    const { did, at } = world(empty({ releases: [public_("v0.1.0", { files })] }));
+    assert.throws(() => at("v0.1.0").npm(to), error);
+    assert.deepEqual(did, []);
+  }
+});
+
+test("what is published has nothing of the archive that came", () => {
+  const files = built("anew", `botcore of ${commit}`);
+  const to = packed("0.1.0", files);
+  // The same files in another order, with other modes and times.
+  for (const name of ["sdk", "cli"]) {
+    const file = join(to, `botcore-${name}-0.1.0.tgz`);
+    writeFileSync(file, archive([...filesOf(readFileSync(file))].reverse().map(([n, content]) => [`package/${n}`, content, 0o4777]), 1));
+  }
+  const { state, at } = world(empty({ releases: [public_("v0.1.0", { files })] }));
+  at("v0.1.0").npm(to);
+  for (const name of ["sdk", "cli"]) assert.ok(state.tarballs[`@botcore/${name}@0.1.0`].equals(packageOf(name, "0.1.0", sumsOf(files))));
+  assert.throws(() => publishable("sdk", packageOf("sdk", "0.1.1", sumsOf(files)), "0.1.0", sumsOf(files)), /package\.json is not what/);
+});
+
+test("what npm has must be what this release makes", () => {
+  const files = built("on-npm", `botcore of ${commit}`);
+  const releases = [public_("v0.1.0", { files })];
+  const mine = packed("0.1.0", files);
+  const [sdk, cli] = ["sdk", "cli"].map((name) => packageOf(name, "0.1.0", sumsOf(files)));
+  const both = { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } };
+  // There before this run, with other files.
+  const taken = world(empty({ releases, npm: both, tarballs: { "@botcore/sdk@0.1.0": sdk, "@botcore/cli@0.1.0": sdk } }));
+  assert.throws(() => taken.at("v0.1.0").npm(mine), /@botcore\/cli@0\.1\.0 on npm is not what this release makes/);
+  // The same, compressed by another Node.
+  const again = world(empty({ releases, npm: both, tarballs: { "@botcore/sdk@0.1.0": gzipSync(gunzipSync(sdk), { level: 1 }), "@botcore/cli@0.1.0": cli } }));
+  again.at("v0.1.0").npm(mine);
+  assert.deepEqual([taken.did, again.did], [[], []]);
+  // npm has something else after the publish: the second one isn't published.
+  const swapped = world(empty({ releases, swapped: cli }));
+  assert.throws(() => swapped.at("v0.1.0").npm(mine), /@botcore\/sdk@0\.1\.0 on npm is not/);
+  assert.equal(swapped.did.length, 1);
+  // It shows a new version late, or never.
+  const late = world(empty({ releases, slow: 3 }));
+  late.at("v0.1.0").npm(mine);
+  assert.equal(late.state.waited, 3);
+  assert.throws(() => world(empty({ releases, slow: 1000 })).at("v0.1.0").npm(mine), /doesn't show it/);
+  assert.throws(() => world(empty({ releases, broken: /npm pack/ })).at("v0.1.0").npm(mine), /can't get @botcore\/sdk@0\.1\.0/);
+});
+
+test("npm and tar unpack what the writer packs, with long names too", () => {
+  const files = built("installed", `botcore of ${commit}`);
+  const project = mkdtempSync(join(dir, "project-"));
+  writeFileSync(join(project, "package.json"), "{}");
+  const deep = `lib/${"d".repeat(60)}/${"e".repeat(60)}/file.js`;
+  const all = expected("cli", "0.1.0", sumsOf(files)).set(deep, Buffer.from("long"));
+  const tgz = join(project, "botcore-cli-0.1.0.tgz");
+  writeFileSync(tgz, repack(all));
+  assert.deepEqual([...filesOf(readFileSync(tgz)).keys()], [...all.keys()].sort());
+  execFileSync("npm", ["install", "--ignore-scripts", "--offline", "--no-audit", tgz], { cwd: project, stdio: "ignore" });
+  mkdirSync(join(project, "tar"));
+  execFileSync("tar", ["-xzf", tgz, "-C", join(project, "tar")]);
+  for (const at of ["node_modules/@botcore/cli", "tar/package"]) {
+    const there = readdirSync(join(project, at), { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+    assert.equal(there.length, all.size);
+    for (const [file, content] of all) assert.ok(readFileSync(join(project, at, file)).equals(content), `${at}/${file}`);
+  }
+  // The binary isn't one, but the launcher runs and gets as far as starting it.
+  const env = { ...process.env, BOTCORE_TEST_CLI_RELEASE: files };
+  assert.throws(() => execFileSync(join(project, "node_modules/.bin/botcore"), { env, stdio: "pipe" }), /BOTCORE_TEST_CLI_RELEASE is set/);
+  for (const name of [`${"x".repeat(101)}`, `${"d/".repeat(130)}x`, "package/\u00e9"]) assert.throws(() => archive([[name, Buffer.alloc(0), 0o644]]), /too long|ASCII/);
 });
 
 test("a package has one meaning for every reader", () => {
@@ -306,7 +418,12 @@ test("a package has one meaning for every reader", () => {
   assert.throws(() => filesOf(gzipSync(Buffer.concat([gunzipSync(good), gunzipSync(good)]))), /more after the last file/);
   const link = gunzipSync(good);
   link.write("2", 156);
-  assert.throws(() => filesOf(gzipSync(link)), /no plain file/);
+  assert.throws(() => filesOf(gzipSync(sign(link, 0))), /no plain file/);
+  assert.throws(() => filesOf(archive([...entries, ["package/LIB/path.js", evil, 0o644]])), /LIB\/path\.js is there twice/);
+  // A field that goes on behind its end.
+  const longer = gunzipSync(good);
+  longer.write("\0x", longer.indexOf("package/LICENSE") + "package/LICENSE".length);
+  assert.throws(() => filesOf(gzipSync(sign(longer, longer.indexOf("package/LICENSE")))), /behind the end of a field/);
 });
 
 test("files that another job replaced are found", () => {

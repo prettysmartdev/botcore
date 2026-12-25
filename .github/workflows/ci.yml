@@ -253,5 +253,5 @@ jobs:
       - run: node tools/release/trypackage.mjs dist/npm v0.0.0-ci.1 "$GITHUB_SHA"
         env:
           BOTCORE_TEST_CLI_RELEASE: ${{ github.workspace }}/dist/release
-      - run: docker buildx create --use
+      - run: make image-builder
       - run: make image-archive image-load test-image VERSION=v0.0.0-ci.1

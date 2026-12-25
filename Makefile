@@ -213,7 +213,7 @@ postgres-stop:
 
 ## Releases, the npm packages and the local run
 
-.PHONY: binary dist image image-archive image-load npm-packages test-release test-image test-localrun
+.PHONY: binary dist image image-builder image-archive image-load npm-packages test-release test-image test-localrun
 
 # What a release is built with. VERSION is a tag such as v0.1.0. Without it the
 # binary says what Go knows about the build. This is the one place that names the
@@ -245,9 +245,12 @@ image:
 	docker buildx build --load --tag '$(IMAGE_TAG)' --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 
 # What a release pushes: the image for both processors in one file. That needs a
-# builder of its own, which `docker buildx create --use` makes. image-load takes
+# builder of its own, which image-builder makes and selects. image-load takes
 # the one for this machine out of it with skopeo, so what is tried is what is
 # pushed.
+BUILDKIT := moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+image-builder:
+	docker buildx create --use --driver docker-container --driver-opt 'image=$(BUILDKIT)'
 image-archive:
 	@mkdir -p dist
 	docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --output type=oci,dest=dist/image.tar \

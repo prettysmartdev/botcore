@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 import { archives } from "../../npm/cli/lib/binary.js";
+import { archive } from "./pack.mjs";
 import { versionOf } from "./tag.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -51,18 +52,35 @@ function written(name, version, sums) {
   return files;
 }
 
-/** The files of a .tgz as npm unpacks them. It fails on anything that readers could see differently. */
+/**
+ * The files of a .tgz by their names in the package. It fails on what a package that `npm pack` made
+ * doesn't have. Other readers can still see something else in the same bytes, so only what repack
+ * makes of the result is ever published.
+ */
 export function filesOf(packed) {
-  const tar = gunzipSync(packed);
+  const tar = gunzipSync(packed, { maxOutputLength: 256 << 20 });
   const files = new Map();
+  const names = new Set();
   let at = 0;
   for (; at + 512 <= tar.length && tar[at] !== 0; ) {
-    const text = (from, length) => tar.toString("latin1", at + from, at + from + length).replace(/\0.*$/s, "");
+    const text = (from, length) => {
+      const [value, ...rest] = tar.toString("latin1", at + from, at + from + length).split("\0");
+      if (rest.some(Boolean)) throw new Error("a header has something behind the end of a field");
+      return value;
+    };
+    const header = tar.subarray(at, at + 512);
+    if (header.toString("latin1", 257, 265) !== "ustar\x0000") throw new Error("a header is not of the format ustar");
+    const sum = header.reduce((all, byte, i) => all + (i >= 148 && i < 156 ? 32 : byte), 0);
+    if (!/^[0-7]{6}(\0 | \0)$/.test(header.toString("latin1", 148, 156)) || parseInt(header.toString("latin1", 148, 154), 8) !== sum) {
+      throw new Error("a header has a wrong checksum");
+    }
     const name = [text(345, 155), text(0, 100)].filter(Boolean).join("/");
     if (text(156, 1) !== "0") throw new Error(`${name} is no plain file`);
     if (!/^package\/[\w@.-]+(\/[\w@.-]+)*$/.test(name) || /\/\.\.?(\/|$)/.test(name)) throw new Error(`${name} is no name for a file of a package`);
     const inside = name.slice("package/".length);
-    if (files.has(inside)) throw new Error(`${inside} is there twice`);
+    // Some systems take names that differ in capitals for the same.
+    if (names.has(inside.toLowerCase())) throw new Error(`${inside} is there twice`);
+    names.add(inside.toLowerCase());
     const size = text(124, 12).trim();
     const start = at + 512;
     const end = start + parseInt(size, 8);
@@ -87,9 +105,9 @@ export function expected(name, version, sums) {
 }
 
 /**
- * Fails if a packed package isn't what the repository and those checksums make. The job that packs
- * runs tools from npm, so what it hands over is not taken on trust. Of @botcore/sdk, dist can't be
- * compared, because those tools made it.
+ * Returns the files of a packed package, and fails if they aren't what the repository and those
+ * checksums make. The job that packs runs tools from npm, so what it hands over is not taken on
+ * trust. Of @botcore/sdk, dist can't be compared, because those tools made it.
  */
 export function checkPackage(name, packed, version, sums) {
   const files = filesOf(packed);
@@ -99,7 +117,26 @@ export function checkPackage(name, packed, version, sums) {
   }
   for (const file of files.keys()) {
     if (!right.has(file) && !(packages[name].parts.includes("dist") && file.startsWith("dist/"))) throw new Error(`@botcore/${name}: ${file} doesn't belong there`);
+    // The build makes neither. They would change what the files around them mean.
+    if (file.startsWith("dist/") && /\/(package\.json|node_modules)(\/|$)/i.test(file)) throw new Error(`@botcore/${name}: ${file} doesn't belong there`);
   }
+  return files;
+}
+
+/** Packs files anew, always into the same tar. The modes and the time are those of `npm pack`. */
+export function repack(files) {
+  const all = [...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([file, content]) => [`package/${file}`, content, 0o644]);
+  return archive(all, Date.UTC(1985, 9, 26, 8, 15) / 1000);
+}
+
+/** The package to publish, made from what was handed over: nothing of its archive is left in it. */
+export function publishable(name, packed, version, sums) {
+  const again = repack(checkPackage(name, packed, version, sums));
+  const manifest = JSON.parse(checkPackage(name, again, version, sums).get("package.json"));
+  if (manifest.name !== `@botcore/${name}` || manifest.version !== version) {
+    throw new Error(`the package is ${manifest.name} ${manifest.version}, not @botcore/${name} ${version}`);
+  }
+  return again;
 }
 
 export function makePackages(version, sums, to) {
@@ -113,6 +150,10 @@ export function makePackages(version, sums, to) {
       for (const [file, content] of written(name, version, sums)) writeFileSync(join(dir, file), content);
       // On Windows npm is a script, which only a shell starts.
       execFileSync("npm", ["pack", "--silent", "--pack-destination", `"${resolve(to)}"`], { cwd: dir, stdio: "inherit", shell: true });
+      // What is tried from here on is what publish.mjs publishes, which does this once more. If npm
+      // ever packs in another way, it shows here first.
+      const packed = join(to, `botcore-${name}-${version}.tgz`);
+      writeFileSync(packed, publishable(name, readFileSync(packed), version, sums));
     }
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -123,6 +164,4 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [tag, file, to] = process.argv.slice(2);
   const [version, sums] = [versionOf(tag), complete(parseSums(readFileSync(file, "utf8")))];
   makePackages(version, sums, to);
-  // publish.mjs does the same. If npm ever packs in another way, it shows here first.
-  for (const name of Object.keys(packages)) checkPackage(name, readFileSync(join(to, `botcore-${name}-${version}.tgz`)), version, sums);
 }

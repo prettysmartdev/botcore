@@ -35,7 +35,7 @@ Both SDKs have a helper that gives a test a real botcore on a temporary SQLite f
 
 - `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore init` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
 - `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
-- `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `docker buildx create --use`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
+- `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version. `make image-archive` builds the image for both processors as a release does, after `make image-builder`, and `make image-load`, which needs skopeo, loads the one for this machine out of it.
 - `BOTCORE_TEST_CLI_RELEASE` has `@botcore/cli` take the binary from a local directory with archives and `checksums.txt`, such as `dist/release`. It is for these tests and for trying a build. It prints a line whenever it is used. The checksum always comes from the package itself, which `make npm-packages` puts there, and never from that directory.
 
 ## Against real agents and endpoints:

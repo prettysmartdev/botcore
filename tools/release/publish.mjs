@@ -17,13 +17,14 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 import { unpack } from "../../npm/cli/lib/binary.js";
-import { checkPackage, complete, parseSums } from "./npm.mjs";
+import { complete, parseSums, publishable } from "./npm.mjs";
 import { isLatest, versionOf } from "./tag.mjs";
 
 /** Runs a program to its end, and doesn't mind how it ended. */
@@ -33,8 +34,10 @@ function start(command, ...args) {
   return { ok: status === 0, stdout, stderr };
 }
 
-/** The steps for one version. `run` stands for start in tests. */
-export function publisher({ version, commit, repository, token, run = start, say = console.log }) {
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** The steps for one version. `run` and `wait` stand for start and sleep in tests. */
+export function publisher({ version, commit, repository, token, run = start, wait = sleep, say = console.log }) {
   const number = versionOf(version);
   const must = (...command) => {
     const { ok, stdout, stderr } = run(...command);
@@ -51,10 +54,34 @@ export function publisher({ version, commit, repository, token, run = start, say
 
   /** The versions of a package on npm, none if there is no such package. */
   const onNPM = (name) => {
-    const { ok, stdout, stderr } = run("npm", "view", `@botcore/${name}`, "versions", "--json");
+    const { ok, stdout, stderr } = run("npm", "view", `@botcore/${name}`, "versions", "--json", "--prefer-online");
     if (ok) return [JSON.parse(stdout)].flat();
     if (/\bE404\b/.test(stdout + stderr)) return [];
     throw new Error(`can't ask npm for @botcore/${name}: ${stderr.trim() || stdout.trim()}`);
+  };
+
+  /**
+   * Fails if the version of a package on npm isn't, byte for byte, the tar in `ours`. Only the
+   * compression may differ, which changes with Node. npm can take a while to show what is new.
+   */
+  const checkOnNPM = (name, ours) => {
+    const spec = `@botcore/${name}@${number}`;
+    for (let tries = 1; ; tries++) {
+      const dir = mkdtempSync(join(tmpdir(), "botcore-npm-"));
+      try {
+        const { ok, stdout, stderr } = run("npm", "pack", spec, "--ignore-scripts", "--prefer-online", "--pack-destination", dir);
+        if (ok) {
+          const [file] = readdirSync(dir);
+          if (gunzipSync(readFileSync(join(dir, file))).equals(gunzipSync(ours))) return;
+          throw new Error(`${spec} on npm is not what this release makes. Find out who published it, and take a new version`);
+        }
+        if (!/\b(E404|ETARGET)\b/.test(stdout + stderr)) throw new Error(`can't get ${spec} from npm: ${stderr.trim() || stdout.trim()}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      if (tries === 30) throw new Error(`npm took ${spec}, but doesn't show it after 5 minutes. Run this job again`);
+      wait(10_000);
+    }
   };
 
   /** What npm must not be given, for a package with those versions. */
@@ -148,18 +175,28 @@ export function publisher({ version, commit, repository, token, run = start, say
       // A fix for an older version must not become what everybody gets.
       const tag = version.includes("-") ? "next" : latest() ? "latest" : "previous";
       const sums = downloaded((there) => complete(parseSums(readFileSync(join(there, "checksums.txt"), "utf8"))), "--pattern", "checksums.txt");
-      const file = (name) => join(dir, `botcore-${name}-${number}.tgz`);
-      for (const name of ["sdk", "cli"]) checkPackage(name, readFileSync(file(name)), number, sums);
-      for (const name of ["sdk", "cli"]) {
-        const versions = onNPM(name);
-        if (versions.includes(number)) {
-          say(`@botcore/${name} ${number} is on npm already.`);
-          continue;
+      // Both are looked at before one is published. What was handed over is never published itself.
+      const ours = ["sdk", "cli"].map((name) => [name, publishable(name, readFileSync(join(dir, `botcore-${name}-${number}.tgz`)), number, sums)]);
+      const made = mkdtempSync(join(tmpdir(), "botcore-publish-"));
+      try {
+        for (const [name, packed] of ours) {
+          const versions = onNPM(name);
+          if (versions.includes(number)) {
+            // From an earlier run, or from somebody else: only the content tells.
+            checkOnNPM(name, packed);
+            say(`@botcore/${name} ${number} is on npm already, and is the same.`);
+            continue;
+          }
+          const refused = refusal(name, versions, tag);
+          if (refused) throw new Error(refused);
+          const file = join(made, `botcore-${name}-${number}.tgz`);
+          writeFileSync(file, packed);
+          must("npm", "publish", file, "--ignore-scripts", "--access", "public", "--tag", tag);
+          checkOnNPM(name, packed);
+          say(`@botcore/${name} ${number} is on npm, as \`${tag}\`.`);
         }
-        const refused = refusal(name, versions, tag);
-        if (refused) throw new Error(refused);
-        must("npm", "publish", file(name), "--ignore-scripts", "--access", "public", "--tag", tag);
-        say(`@botcore/${name} ${number} is on npm, as \`${tag}\`.`);
+      } finally {
+        rmSync(made, { recursive: true, force: true });
       }
     },
   };
