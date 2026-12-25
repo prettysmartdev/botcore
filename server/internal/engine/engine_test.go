@@ -910,11 +910,26 @@ func TestAbandonedIdleThreadGoesOnAtOnce(t *testing.T) {
 	}
 }
 
+// unsettled is a store that fails whenever the engine asks if the database is there,
+// until it is back. So until then, its runners never had the time to get through for
+// the engine, however slow the test is. Everything else works.
+type unsettled struct {
+	store.Store
+	back atomic.Bool
+}
+
+func (u *unsettled) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	if len(owners) == 0 && !u.back.Load() {
+		return nil, errors.New("the database is gone")
+	}
+	return u.Store.HeldBy(ctx, owners)
+}
+
 // The lease of an idle thread ran out while botcore was away, and a turn waits. The
 // runner may have been giving the thread back, with the refs of its pause. So botcore
 // waits with this thread too, or the turn would go on without them.
 func TestPauseOutlastsItsLease(t *testing.T) {
-	r := newRig(t, nil)
+	r := newRigOn(t, nil, func(st store.Store) store.Store { return &unsettled{Store: st} })
 	rn := r.connect("r1", "agent", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
