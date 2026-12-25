@@ -501,7 +501,7 @@ func layout(t *testing.T) *Model {
 			Runtime: "écho-with-a-very-long-name", Status: statuses[1+i%4], UnfinishedTurns: i, Runner: "runner", Active: now, QuestionOpen: i%5 == 0})
 	}
 	m.threads.asked = 1
-	m.gotThreads(threadsMsg{asked: 1, page: client.ThreadPage{Threads: rows, Next: "more"}})
+	m.gotThreads(threadsMsg{asked: 1, rows: rows, next: place{token: "more"}})
 	m.gotRunners(runnersMsg{asked: true, running: rows, list: []client.ConnectedRunner{{ID: "runner", Runtimes: []client.RuntimeInfo{{Name: rows[0].Runtime, Version: "1"}}}}})
 	return m
 }
@@ -696,6 +696,58 @@ func (c *many) ListThreads(_ context.Context, _ client.ThreadFilter, o client.Pa
 	}
 	if at+o.Limit < c.total {
 		p.Next = fmt.Sprint(at + o.Limit)
+	}
+	return p, nil
+}
+
+// Threads that come in odd portions fill whole pages, without one missing or there
+// twice, and botcore is always asked for a whole page.
+func TestPagesOfPortions(t *testing.T) {
+	c := &portions{sizes: []int{99, 0, 100, 3, 57, 100, 1, 40}}
+	m := layout(t)
+	m.client = c
+	m.Update(m.loadThreads()())
+	var all, pages []string
+	for {
+		m.Update(m.loadThreads()()) // the same again
+		for _, r := range m.threads.rows {
+			all = append(all, string(r.ID))
+		}
+		pages = append(pages, fmt.Sprint(len(m.threads.rows)))
+		next := m.turnPage(1)
+		if next == nil {
+			break
+		}
+		m.Update(next())
+	}
+	if got := strings.Join(pages, " "); got != "100 100 100 100" || len(all) != 400 || !slices.IsSorted(all) || len(slices.Compact(all)) != 400 {
+		t.Errorf("%d threads on pages of %s", len(all), got)
+	}
+	if c.small {
+		t.Error("botcore was asked for less than a page")
+	}
+}
+
+// portions is a list whose pages have as many threads as sizes says.
+type portions struct {
+	Client
+	sizes []int
+	small bool
+}
+
+func (c *portions) ListThreads(_ context.Context, _ client.ThreadFilter, o client.PageOptions) (client.ThreadPage, error) {
+	c.small = c.small || o.Limit != perPage
+	at, first := 0, 0
+	fmt.Sscan(o.Page, &at)
+	for _, n := range c.sizes[:at] {
+		first += n
+	}
+	var p client.ThreadPage
+	for i := range c.sizes[at] {
+		p.Threads = append(p.Threads, client.ThreadSummary{ID: core.ThreadID(fmt.Sprintf("%012d", first+i)), Scope: core.Scope{"a"}})
+	}
+	if at+1 < len(c.sizes) {
+		p.Next = fmt.Sprint(at + 1)
 	}
 	return p, nil
 }

@@ -112,7 +112,7 @@ func New(ctx context.Context, c Client, s Settings) *Model {
 		s.Now = time.Now
 	}
 	return &Model{ctx: ctx, client: c, url: s.URL, now: s.Now, theme: newTheme(s.Plain), log: s.Log,
-		threads: threads{pages: []string{""}}, unserved: map[core.ThreadID]time.Time{}}
+		threads: threads{pages: []place{{}}}, unserved: map[core.ThreadID]time.Time{}}
 }
 
 // Wait waits for what the view started by itself. Its context has to be over.

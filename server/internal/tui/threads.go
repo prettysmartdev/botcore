@@ -26,9 +26,9 @@ const (
 // threads is the list: one page of the threads that fit the filter.
 type threads struct {
 	filter client.ThreadFilter
-	// pages are the tokens of the pages up to this one, whose first is empty.
-	pages []string
-	next  string
+	// pages are where the pages up to this one begin.
+	pages []place
+	next  place // where the next one begins, or zero if there is none
 	rows  []client.ThreadSummary
 	at    int // the chosen row
 
@@ -39,9 +39,17 @@ type threads struct {
 	err     error
 }
 
+// place is where a page of the view begins: in the page of botcore's list that this
+// token gives, after this thread. The zero value is the start.
+type place struct {
+	token string
+	after core.ThreadID
+}
+
 type threadsMsg struct {
 	asked int
-	page  client.ThreadPage
+	rows  []client.ThreadSummary
+	next  place
 	err   error
 }
 
@@ -51,17 +59,28 @@ func (m *Model) loadThreads() tea.Cmd {
 	l := &m.threads
 	l.asked++
 	l.waiting = true
-	asked, filter, page := l.asked, l.filter, l.pages[len(l.pages)-1]
+	asked, filter, from := l.asked, l.filter, l.pages[len(l.pages)-1]
 	return m.call(func(ctx context.Context) tea.Msg {
 		out := threadsMsg{asked: asked}
 		for range callsPerPage {
-			var p client.ThreadPage
-			if p, out.err = m.client.ListThreads(ctx, filter, client.PageOptions{Limit: perPage - len(out.page.Threads), Page: page}); out.err != nil {
-				return out
+			// Always for a whole page: to find a few costs botcore no less than to find
+			// many. What is too much is the beginning of the next page.
+			p, err := m.client.ListThreads(ctx, filter, client.PageOptions{Limit: perPage, Page: from.token})
+			if err != nil {
+				return threadsMsg{asked: asked, err: err}
 			}
-			out.page.Threads = append(out.page.Threads, p.Threads...)
-			page, out.page.Next = p.Next, p.Next
-			if page == "" || len(out.page.Threads) >= perPage {
+			found := p.Threads
+			if i := slices.IndexFunc(found, func(t client.ThreadSummary) bool { return t.ID == from.after }); i >= 0 {
+				found = found[i+1:]
+			}
+			if room := perPage - len(out.rows); len(found) > room {
+				found = found[:room]
+				out.next = place{from.token, found[room-1].ID}
+			} else {
+				out.next = place{token: p.Next}
+			}
+			out.rows = append(out.rows, found...)
+			if from = out.next; from == (place{}) || len(out.rows) == perPage {
 				break
 			}
 		}
@@ -82,7 +101,7 @@ func (m *Model) gotThreads(msg threadsMsg) {
 	if t, ok := l.chosen(); ok {
 		chosen = t.ID
 	}
-	l.loaded, l.rows, l.next = true, msg.page.Threads, msg.page.Next
+	l.loaded, l.rows, l.next = true, msg.rows, msg.next
 	// botcore's order needn't be that of the scopes.
 	slices.SortStableFunc(l.rows, func(a, b client.ThreadSummary) int { return slices.Compare(a.Scope, b.Scope) })
 	if i := slices.IndexFunc(l.rows, func(t client.ThreadSummary) bool { return t.ID == chosen }); i >= 0 {
@@ -104,21 +123,21 @@ func (l *threads) chosen() (client.ThreadSummary, bool) {
 
 // filterBy goes to the first page, with another filter.
 func (m *Model) filterBy(f client.ThreadFilter) tea.Cmd {
-	m.threads = threads{filter: f, pages: []string{""}, asked: m.threads.asked}
+	m.threads = threads{filter: f, pages: []place{{}}, asked: m.threads.asked}
 	return m.loadThreads()
 }
 
 func (m *Model) turnPage(by int) tea.Cmd {
 	l := &m.threads
 	switch {
-	case by > 0 && l.next != "" && !l.waiting:
+	case by > 0 && l.next != (place{}) && !l.waiting:
 		l.pages = append(l.pages, l.next)
 	case by < 0 && len(l.pages) > 1:
 		l.pages = l.pages[:len(l.pages)-1]
 	default:
 		return nil
 	}
-	l.rows, l.next, l.at, l.loaded = nil, "", 0, false
+	l.rows, l.next, l.at, l.loaded = nil, place{}, 0, false
 	return m.loadThreads()
 }
 
@@ -142,10 +161,10 @@ func describe(f client.ThreadFilter) string {
 func (m *Model) viewThreads(w, h int) []string {
 	l, t := &m.threads, m.theme
 	about := count(len(l.rows), "thread", "threads")
-	if len(l.pages) > 1 || l.next != "" {
+	if len(l.pages) > 1 || l.next != (place{}) {
 		about = fmt.Sprintf("page %d, %s", len(l.pages), about)
 	}
-	if l.next != "" {
+	if l.next != (place{}) {
 		about += ", more follow"
 	}
 	if f := describe(l.filter); f != "" {
@@ -174,7 +193,7 @@ func (m *Model) viewThreads(w, h int) []string {
 	}
 	if l.loaded && len(l.rows) == 0 {
 		switch {
-		case l.next != "":
+		case l.next != (place{}):
 			lines = append(lines, "  None so far. Press n to look further.")
 		case describe(l.filter) != "":
 			lines = append(lines, "  No thread fits the filter. Press x to clear it.")
