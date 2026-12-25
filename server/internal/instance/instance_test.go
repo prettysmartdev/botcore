@@ -354,6 +354,55 @@ func TestStreamsEnd(t *testing.T) {
 	})
 }
 
+// What a runner was offered and hasn't accepted goes back before the database
+// closes, so that another instance can give the turn to somebody else at once.
+func TestStopGivesOffersBack(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.free()
+		header := func(h http.Header) {
+			h.Set("Authorization", "Bearer "+testToken)
+			h.Set(rpc.VersionHeader, command.ProtocolVersion)
+		}
+		hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
+		header(hello.Header())
+		work, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(t.Context(), hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.Close()
+		client := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url)
+		create := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
+		header(create.Header())
+		made, err := client.CreateThread(t.Context(), create)
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread := made.Msg.GetThreadId()
+		submit := connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: thread, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}})
+		header(submit.Header())
+		if _, err := client.Submit(t.Context(), submit); err != nil {
+			t.Fatal(err)
+		}
+		for work.Receive() && work.Msg().GetOffer() == nil {
+		}
+		if work.Msg().GetOffer().GetLease().GetThreadId() != thread {
+			t.Fatalf("no offer came: %v", work.Err())
+		}
+		r.stop()
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+		p, err := r.db.Store.Peek(t.Context(), thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Owned || !p.Ready || p.Accepted || p.RuntimeVersion != "" {
+			t.Errorf("the thread is %+v; want it free, with a turn that waits", p)
+		}
+	})
+}
+
 // A call that doesn't finish in time is cut off, and the database waits for it
 // to return. That is no failure of a stop that was asked for.
 func TestSlowCallsAreCutOff(t *testing.T) {

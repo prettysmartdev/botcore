@@ -264,3 +264,72 @@ func TestResultAfterAnOutage(t *testing.T) {
 		t.Fatalf("the log is %+v; want the turn done", evs)
 	}
 }
+
+// stopper is a store that stops the engine after a claim, or after the
+// transaction that makes the offer.
+type stopper struct {
+	store.Store
+	after string
+	stop  atomic.Pointer[func()]
+}
+
+func (s *stopper) now(at string) {
+	if stop := s.stop.Load(); stop != nil && s.after == at {
+		(*stop)()
+	}
+}
+
+func (s *stopper) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
+	l, err := s.Store.Claim(ctx, thread, owner, ttl)
+	if l != nil {
+		s.now("the claim")
+	}
+	return l, err
+}
+
+func (s *stopper) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	err := s.Store.FencedTree(ctx, l, fn)
+	s.now("the offer")
+	return err
+}
+
+// An instance that is told to stop while it hands a turn over gives the thread
+// back before its engine ends. The turn counts nothing, and another instance has
+// it at once, also if its runtime can't replay.
+func TestStopDuringTheHandOver(t *testing.T) {
+	for _, after := range []string{"the claim", "the offer"} {
+		t.Run(after, func(t *testing.T) {
+			db := &stopper{after: after}
+			r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
+			rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+			r.attach(rn, "agent", "v1", 5)
+			stop := func() { // the streams end too
+				rn.gone.Store(true)
+				r.stop()
+			}
+			db.stop.Store(&stop)
+			thread, id := r.submit("agent")
+			<-r.ended
+			p, err := r.st.Peek(r.ctx, thread)
+			r.ok(err)
+			if p.Owned || !p.Ready || p.Epoch != 1 || p.Head != id || r.starts(thread) != 0 {
+				t.Fatalf("the thread is %+v after %d starts; want it claimed once, free, and its turn waiting", p, r.starts(thread))
+			}
+
+			e, err := engine.New(db.Store, engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
+				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+			r.ok(err)
+			next := *r
+			next.e = e
+			ctx, cancel := context.WithCancel(r.ctx)
+			done := make(chan error, 1)
+			go func() { done <- e.Run(ctx) }()
+			t.Cleanup(func() { cancel(); <-done })
+			other := &runner{rig: &next, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+			next.attach(other, "agent", "v1", 5)
+			if a := other.assignment(); a.Turn.ID != id || a.Attempt != 1 {
+				t.Fatalf("got %+v; want the first attempt of turn %s", a, id)
+			}
+		})
+	}
+}

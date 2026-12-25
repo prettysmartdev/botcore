@@ -55,7 +55,7 @@ service RuntimeService {
   rpc EndTurn(EndTurnRequest) returns (EndTurnResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
   rpc SaveRefs(SaveRefsRequest) returns (SaveRefsResponse);
-  // Accepts a turn that was offered (planned).
+  // Accepts a turn that was offered.
   rpc AcceptTurn(AcceptTurnRequest) returns (AcceptTurnResponse);
   // For a thread the runner holds between turns.
   rpc NextTurn(NextTurnRequest) returns (NextTurnResponse);

@@ -30,6 +30,9 @@ type rig struct {
 	db  *dbtest.DB
 	st  store.Store
 	e   *engine.Engine
+	// stop ends the engine, and ended is closed when it has.
+	stop  context.CancelFunc
+	ended chan struct{}
 }
 
 func newRig(t *testing.T, change func(*engine.Options)) *rig {
@@ -58,15 +61,19 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	done := make(chan error, 1)
-	go func() { done <- e.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
+	running, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		if err := e.Run(running); err != nil {
 			t.Errorf("Run: %v", err)
 		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
 	})
-	return &rig{T: t, ctx: ctx, db: db, st: st, e: e}
+	return &rig{T: t, ctx: ctx, db: db, st: st, e: e, stop: stop, ended: ended}
 }
 
 func (r *rig) ok(err error) {

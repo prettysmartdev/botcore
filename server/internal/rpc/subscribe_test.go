@@ -403,3 +403,42 @@ func TestFreedSlotIsUsedAtOnce(t *testing.T) {
 	call(t, a.runtime.SaveRefs, &botcorev1.SaveRefsRequest{Lease: l, Release: true})
 	assigned(third)
 }
+
+// An offer whose stream has ended goes to a runner at another instance at once.
+func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
+	db := dbtest.Open(t)
+	if db.Pool() == nil {
+		t.Skip("only on Postgres")
+	}
+	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
+	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
+		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
+	req.Header().Set("Authorization", "Bearer "+token)
+	stream, err := a.runtime.Work(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := a.thread(t.Context(), t, "acme")
+	turn := a.submit(t.Context(), t, thread, "go")
+	for stream.Receive() && stream.Msg().GetOffer() == nil {
+	}
+	if stream.Msg().GetOffer().GetTurnId() != turn {
+		t.Fatalf("no offer came: %v", stream.Err())
+	}
+	caps := &botcorev1.Capabilities{}
+	work := b.workWith(t, "next", 2, caps)
+	// Once it has a turn, it is connected, and looks no more for what waits.
+	other := b.submit(t.Context(), t, b.thread(t.Context(), t, "acme"), "go")
+	if got := b.assigned(t, work, caps); got.GetTurn().GetId() != other {
+		t.Fatalf("got %v; want the other thread's turn", got)
+	}
+	leave()
+	if got := b.assigned(t, work, caps); got.GetTurn().GetId() != turn || got.GetTurn().GetAttempt() != 1 {
+		t.Fatalf("got %v; want the first attempt of the turn", got)
+	}
+}

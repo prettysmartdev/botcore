@@ -345,7 +345,15 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		return err
 	}
+	// Once it is claimed, the thread waits for what follows. So a stop of this
+	// instance doesn't cut that off.
+	working := ctx
+	ctx, done := finishing(ctx)
+	defer done()
 	for _, rn := range e.offers.order(w.Thread, p.Head, e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) {
+		if working.Err() != nil {
+			return nil // it has claimed nothing yet
+		}
 		lease, err := e.claimFor(ctx, rn, w.Thread)
 		if err != nil {
 			return err
@@ -443,6 +451,22 @@ func (e *Engine) Withdraw(ctx context.Context, l model.Lease) error {
 	}
 	e.Nudge(ctx)
 	return nil
+}
+
+// handOverGrace is how long a hand-over may go on after a stop.
+const handOverGrace = 3 * time.Second
+
+// finishing is a context that goes on for a moment after ctx has ended.
+func finishing(ctx context.Context) (context.Context, context.CancelFunc) {
+	late, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-time.After(handOverGrace):
+			cancel()
+		case <-late.Done():
+		}
+	})
+	return late, func() { stop(); cancel() }
 }
 
 // within runs one call to the store with the time that it may take.
