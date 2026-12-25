@@ -15,6 +15,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
+	"github.com/prettysmartdev/botcore/server/internal/tui"
 )
 
 // A release sets these with -ldflags "-X main.version=v1.2.3 -X main.commit=…".
@@ -33,6 +34,7 @@ func main() {
 		Build:    command.BuildOf(version, commit, info),
 		Open:     open,
 		Probe:    instance.Probe,
+		View:     view,
 	})
 	stop()
 	os.Exit(code)
@@ -44,4 +46,8 @@ func open(ctx context.Context, cfg command.Config, log *slog.Logger) (cli.Instan
 		return nil, err // not i, which would be a value in the interface
 	}
 	return i, nil
+}
+
+func view(ctx context.Context, v cli.View) error {
+	return tui.Run(ctx, tui.Options{URL: v.URL, Token: v.Token, Logs: v.Logs, Input: os.Stdin, Output: os.Stdout, Environ: os.Environ()})
 }

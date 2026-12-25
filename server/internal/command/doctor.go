@@ -182,9 +182,9 @@ func (d *doctor) address(ctx context.Context) error {
 			token = cmp.Or(token, DevToken)
 		}
 	}
-	u, err := url.Parse(at)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
-		return config.Invalid(errors.New("the URL has to be such as http://127.0.0.1:8080")) // it could hold a password
+	u, err := address(at)
+	if err != nil {
+		return err
 	}
 	at = u.Redacted()
 	port := cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[u.Scheme])
@@ -226,6 +226,16 @@ func (d *doctor) address(ctx context.Context) error {
 		d.connects("runner", got.Runner, "the token is one for clients, so runners need another")
 	}
 	return nil
+}
+
+// address reads the URL of a botcore. The error doesn't repeat it, because it could
+// hold a password.
+func address(at string) (*url.URL, error) {
+	u, err := url.Parse(at)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return nil, config.Invalid(errors.New("the URL has to be such as http://127.0.0.1:8080"))
+	}
+	return u, nil
 }
 
 func (d *doctor) connects(who string, refused *Error, other string) {

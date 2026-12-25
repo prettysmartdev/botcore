@@ -12,14 +12,14 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/command"
 )
 
-// DevView is what a view of a running "botcore dev" gets.
-type DevView struct {
-	// URL and Token are for a client. The token may do everything.
+// View is what a view of a running botcore gets.
+type View struct {
+	// URL and Token are for a client.
 	URL, Token string
 	// Logs sends the lines of the log to w, one Write for each, instead of to the
 	// terminal, which is the view's while it runs. Writes come from any goroutine,
 	// one at a time, and hold botcore up, so w must not block. When the view returns,
-	// the log goes to the terminal again.
+	// the log goes to the terminal again. Nil if botcore runs in another process.
 	Logs func(w io.Writer)
 }
 
@@ -63,12 +63,12 @@ func dev(ctx context.Context, e Env, args []string) int {
 		end()
 		return failed(e, "dev", errors.Join(err, i.Run(over))) // which closes the database
 	}
-	if e.View == nil || !e.Terminal || plain || asJSON {
+	if e.View == nil || !e.canView() || plain || asJSON {
 		err = i.Run(ctx)
 	} else {
 		err = watch(ctx, i, func(ctx context.Context) error {
 			defer out.set(e.Stderr)
-			return e.View(ctx, DevView{URL: info.URL, Token: info.Token, Logs: out.set})
+			return e.View(ctx, View{URL: info.URL, Token: info.Token, Logs: out.set})
 		})
 	}
 	if err != nil {

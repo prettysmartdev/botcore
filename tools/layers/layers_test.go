@@ -38,6 +38,15 @@ func TestCheck(t *testing.T) {
 		{"cli not proto", "server/internal/cli", "proto/gen/botcore/v1", false, false},
 		{"cli not store", "server/internal/cli", "server/internal/data/store", false, false},
 
+		{"tui uses the client", "server/internal/tui", "sdk/client", true, true},
+		{"tui uses a runner in tests", "server/internal/tui", "sdk/runtime", false, true},
+		{"tui uses botcoretest in tests", "server/internal/tui", "server/botcoretest", false, true},
+		{"tui not wire", "server/internal/tui", "sdk/internal/wire", false, false},
+		{"tui not command", "server/internal/tui", "server/internal/command", false, false},
+		{"cli not tui", "server/internal/cli", "server/internal/tui", false, false},
+		{"cli not client", "server/internal/cli", "sdk/client", false, false},
+		{"main uses tui", "server/cmd/botcore", "server/internal/tui", true, true},
+
 		{"submit uses command", "server/submit", "server/internal/command", true, true},
 		{"submit not database", "server/submit", "server/internal/data/database", false, true},
 		{"submit not rpc", "server/submit", "server/internal/rpc", false, false},

@@ -282,6 +282,10 @@ func Catalogue() []CLICommand {
 			{"listen", "HOST", "the address to listen on, without a port; by default 127.0.0.1"},
 			{"unsafe-listen", "", "allow an address that other machines can reach, although everybody knows the token; for a container"},
 		}},
+		{Name: "tui", NoDatabase: true, Help: "show the threads and the runners of a running botcore in the terminal", Options: []CLIOption{
+			{"url", "URL", "the botcore to show; by default BOTCORE_URL"},
+			{"token", "TOKEN", "the token to connect with; by default BOTCORE_TOKEN, which is safer, because others on this machine can see a command line"},
+		}},
 		{Name: "init", NoDatabase: true, Help: "write a small runner and a client into a project, to start with", Options: []CLIOption{
 			{"lang", "LANG", "go or ts; by default the language of the project's go.mod or package.json"},
 			{"dir", "DIR", "the project's directory; by default this one"},

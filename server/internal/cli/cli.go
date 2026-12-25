@@ -33,9 +33,9 @@ type Env struct {
 	// for the same reason.
 	Open  func(ctx context.Context, cfg command.Config, log *slog.Logger) (Instance, error)
 	Probe command.Prober
-	// View shows a running "botcore dev" in a terminal until ctx ends or the user
-	// closes it, which stops botcore too. Nil if there is no such view.
-	View func(ctx context.Context, v DevView) error
+	// View shows a botcore in the terminal until ctx ends or the user closes it. That
+	// stops botcore too if it is "botcore dev". Nil if there is no such view.
+	View func(ctx context.Context, v View) error
 }
 
 // Instance is a botcore that has its port. Run has to be called, and works until
@@ -106,6 +106,8 @@ func Run(ctx context.Context, e Env) int {
 		return dev(ctx, e, args)
 	case "doctor":
 		return doctor(ctx, e, args)
+	case "tui":
+		return tui(ctx, e, args)
 	}
 	if getenv := e.Getenv; c.Name != "serve" {
 		// These commands take no calls. Somebody who has the variables of dev.env in

@@ -279,11 +279,12 @@ func TestDevView(t *testing.T) {
 		"broken": {nil, failure, 1, true},
 		"no tui": {[]string{"--no-tui"}, nil, 0, false},
 		"json":   {[]string{"--json"}, nil, 0, false},
+		"dumb":   {nil, nil, 0, false},
 	} {
 		shown := make(chan struct{})
-		p := start(t, nil, func(e *cli.Env) {
+		p := start(t, map[string]string{"TERM": name}, func(e *cli.Env) {
 			e.Terminal = true
-			e.View = func(ctx context.Context, v cli.DevView) error {
+			e.View = func(ctx context.Context, v cli.View) error {
 				defer close(shown)
 				v.Logs(&log)
 				if got := instance.Probe(ctx, v.URL, v.Token); got != (command.Probed{}) {

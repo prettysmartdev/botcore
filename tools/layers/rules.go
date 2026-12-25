@@ -41,6 +41,7 @@ const (
 	l2         = "server/internal/command"
 	rpc        = "server/internal/rpc/..."
 	cli        = "server/internal/cli/..."
+	tui        = "server/internal/tui"
 	instance   = "server/internal/instance"
 	embedded   = "server"
 	// botcoretest is for the tests of programs outside.
@@ -89,6 +90,14 @@ var rules = []rule{
 	},
 	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
 	{
+		// The view in a terminal is a client like any other. Its tests give it a
+		// botcore and a runner.
+		layer: "L3 tui",
+		pkgs:  []string{tui},
+		may:   []string{core, "sdk/client"},
+		tests: []string{embedded, botcoretest, runtime},
+	},
+	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
@@ -100,7 +109,7 @@ var rules = []rule{
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, l2, cli, instance},
+		may:   []string{driver, l2, cli, tui, instance},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.

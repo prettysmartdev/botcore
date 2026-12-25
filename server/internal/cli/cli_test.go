@@ -293,3 +293,38 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("a clean environment: exit %d, stderr %q", exit, errs)
 	}
 }
+
+func TestTUI(t *testing.T) {
+	const at = "http://127.0.0.1:8080"
+	broke := errors.New("the view broke")
+	for name, tc := range map[string]struct {
+		args  []string
+		env   map[string]string
+		pipe  bool // no terminal
+		ends  error
+		exit  int
+		says  string
+		shows cli.View
+	}{
+		"flags":           {args: []string{"--url", at, "--token", "a"}, shows: cli.View{URL: at, Token: "a"}},
+		"variables":       {env: map[string]string{"BOTCORE_URL": at, "BOTCORE_TOKEN": "b"}, shows: cli.View{URL: at, Token: "b"}},
+		"both":            {args: []string{"--url=" + at}, env: map[string]string{"BOTCORE_URL": "http://other", "BOTCORE_TOKEN": "b"}, shows: cli.View{URL: at, Token: "b"}},
+		"no URL":          {args: []string{"--token=a"}, exit: 2, says: "BOTCORE_URL"},
+		"no token":        {args: []string{"--url", at}, exit: 2, says: "BOTCORE_TOKEN"},
+		"empty":           {args: []string{"--url="}, exit: 2, says: "--url is empty"},
+		"a bad URL":       {args: []string{"--url=x:secret@here", "--token=a"}, exit: 2, says: "http://"},
+		"an argument":     {args: []string{"what"}, exit: 2, says: "unexpected"},
+		"a pipe":          {args: []string{"--url", at, "--token=a"}, pipe: true, exit: 1, says: "Fix: run it in a terminal"},
+		"a dumb terminal": {args: []string{"--url", at, "--token=a"}, env: map[string]string{"TERM": "dumb"}, exit: 1, says: "Fix: run it in a terminal"},
+		"a broken view":   {args: []string{"--url", at, "--token=a"}, ends: broke, exit: 1, says: "the view broke", shows: cli.View{URL: at, Token: "a"}},
+	} {
+		var out, errs bytes.Buffer
+		var shown cli.View
+		exit := cli.Run(t.Context(), cli.Env{Args: append([]string{"tui"}, tc.args...), Getenv: func(k string) string { return tc.env[k] },
+			Stdout: &out, Stderr: &errs, Terminal: !tc.pipe, View: func(_ context.Context, v cli.View) error { shown = v; return tc.ends }})
+		if exit != tc.exit || !strings.Contains(errs.String(), tc.says) || strings.Contains(errs.String(), "secret") || out.Len() > 0 ||
+			shown.URL != tc.shows.URL || shown.Token != tc.shows.Token || shown.Logs != nil {
+			t.Errorf("%s: exit %d, %q, shown %+v", name, exit, errs.String(), shown)
+		}
+	}
+}
