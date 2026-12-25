@@ -464,6 +464,25 @@ func TestSubmitAgain(t *testing.T) {
 	}
 }
 
+// A panic while a thread is followed is an error of that thread, and not the end of
+// the program with the terminal as it is.
+func TestPanicWhileFollowing(t *testing.T) {
+	m := layout(t)
+	m.client = panics{}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	t1 := m.threads.rows[0]
+	m.openThread(t1)
+	m.Update(receive(m.open.view, m.open.from)())
+	m.Wait()
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "a mistake in the view: oh no") || !m.open.over {
+		t.Errorf("after a panic:\n%s", text)
+	}
+}
+
+type panics struct{ Client }
+
+func (panics) Subscribe(client.Selector, client.From) *client.Subscription { panic("oh no") }
+
 func TestDeleteTree(t *testing.T) {
 	m := layout(t)
 	m.Update(doneMsg{then: nil})

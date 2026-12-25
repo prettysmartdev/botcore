@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -53,6 +54,13 @@ func (m *Model) follow(ctx context.Context, th core.ThreadID) <-chan live {
 	}
 	m.streams.Go(func() {
 		defer close(out)
+		// Bubble Tea gives the terminal back after a panic in its own goroutines, and
+		// this isn't one.
+		defer func() {
+			if p := recover(); p != nil {
+				send(live{err: fmt.Errorf("a mistake in the view: %v. Fix: open the thread again, and report it", p), over: true})
+			}
+		}()
 		sub := m.client.Subscribe(client.Thread(th), client.Now())
 		read := false
 		for {
