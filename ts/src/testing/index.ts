@@ -153,6 +153,8 @@ class Run {
         resolve();
       });
       this.#process.once("exit", (code, signal) => {
+        // What it left behind ends now, while its process id can't be somebody else's yet.
+        this.#kill();
         this.ended = signal ? `the signal ${signal}` : `the exit code ${code}`;
         resolve();
       });
@@ -207,11 +209,15 @@ class Run {
     this.#remove();
   }
 
-  /** Kills the process and what it started. */
+  /**
+   * Kills the process and what it started. Once it has ended, this does nothing: the system can
+   * have given its id to a process of somebody else.
+   */
   #kill(): void {
     const { pid } = this.#process;
-    if (pid === undefined) return;
+    if (pid === undefined || this.ended) return;
     if (windows) {
+      if (this.#process.exitCode !== null || this.#process.signalCode !== null) return; // taskkill needs it to find the others
       spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true });
       return;
     }

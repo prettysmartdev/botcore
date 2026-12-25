@@ -108,7 +108,7 @@ if (!fs.existsSync(${JSON.stringify(mark)})) {
   fs.writeFileSync(${JSON.stringify(mark)}, option("--port"));
   const other = require("node:child_process").spawn(process.execPath, ["-e",
     "require('node:net').createServer().listen(" + option("--port") + ", '127.0.0.1', () => { console.log('up'); setTimeout(() => process.exit(), 3000); })"],
-    { stdio: ["ignore", "pipe", "ignore"] });
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] }); // not a part of this one
   other.stdout.once("data", () => process.exit(1));
 } else { ${normal} }`);
   const botcore = await startBotcore({ binary });
@@ -163,6 +163,28 @@ test("stop kills a botcore that doesn't stop", async () => {
   const botcore = await startBotcore({ binary: deaf, log: (text) => (log += text) });
   await botcore.stop();
   for (const name of ["child", "self"]) await gone(Number(new RegExp(`${name} (\\d+)\\.`).exec(log)![1]));
+});
+
+test("the end of the test process signals only a botcore that still runs", { skip: process.platform === "win32" && "it has no process groups" }, async () => {
+  const module = JSON.stringify(new URL("./index.js", import.meta.url).href);
+  const signalled = async (binary: string, wait: string) => {
+    const program = `
+      const { startBotcore } = await import(${module});
+      const botcore = await startBotcore({ binary: ${JSON.stringify(binary)} });
+      ${wait}
+      const signals = [], kill = process.kill;
+      process.kill = (...args) => { signals.push(args); return kill(...args); };
+      process.once("exit", () => console.log(JSON.stringify(signals)));
+      process.exit();`;
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", program], { timeout: 60_000 });
+    return JSON.parse(stdout) as [number, string][];
+  };
+  const [one, ...others] = await signalled(fake("lives", normal), "");
+  assert.ok(one![0] < 0 && one![1] === "SIGKILL" && others.length === 0);
+  const dies = fake("dies-early", `${normal}\nsetTimeout(() => process.exit(7), 300);`);
+  // stop would say so too, but this is a test that forgot it.
+  assert.deepEqual(await signalled(dies, `while (await fetch(botcore.url).then(() => true, () => false));
+      await new Promise((resolve) => setTimeout(resolve, 500));`), []);
 });
 
 test("stop says if it had ended by itself", async () => {
