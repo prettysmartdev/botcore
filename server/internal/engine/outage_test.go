@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// SettleFor is for the tests outside this package.
+const SettleFor = settleFor
+
 // asking runs an outage's loop on a database that takes some time for each
 // answer, and gives the answer that is set.
 type asking struct {

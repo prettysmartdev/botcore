@@ -23,6 +23,11 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
+// patience is how long a test waits for something that must happen. An engine that
+// has just started leaves leases that ran out alone for SettleFor, so a test must
+// wait for clearly longer than that.
+const patience = engine.SettleFor + 15*time.Second
+
 // rig is a running engine on a database of its own.
 type rig struct {
 	*testing.T
@@ -60,7 +65,9 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// Only for a test that hangs where nothing else limits it. A whole test may take
+	// long: SQLite is 30 times slower under the race detector.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	running, stop := context.WithCancel(ctx)
 	ended := make(chan struct{})
 	go func() {
@@ -95,7 +102,7 @@ func (r *rig) submit(runtime string) (thread, turnID string) {
 // eventually polls until ok returns true.
 func (r *rig) eventually(what string, ok func() bool) {
 	r.Helper()
-	for deadline := time.Now().Add(15 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			r.Fatalf("timed out waiting for %s", what)
 		}
@@ -150,7 +157,7 @@ func (rn *runner) next() dispatch.Work {
 	select {
 	case w := <-rn.work:
 		return w
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		rn.Fatalf("runner %s was sent nothing", rn.id)
 		return dispatch.Work{}
 	}
@@ -827,6 +834,32 @@ func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
 	}
 	if rn.dropped.Load() != 0 {
 		t.Fatal("the runner was dropped")
+	}
+}
+
+// The lease of an idle thread ran out while botcore was away, and a turn waits. The
+// runner may have been giving the thread back, with the refs of its pause. So botcore
+// waits with this thread too, or the turn would go on without them.
+func TestPauseOutlastsItsLease(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	rn.end(a)
+	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+	r.ok(err)
+	r.eventually("the lease to run out", func() bool {
+		p, err := r.st.Peek(r.ctx, thread)
+		r.ok(err)
+		return p.LeaseExpired
+	})
+	id := r.resubmit(thread)
+	r.barrier()
+	rn.idle()
+	_, err = r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, true, "")
+	r.ok(err)
+	if again := rn.assignment(); again.Turn.ID != id || again.Refs["snap"].Value != "s1" {
+		t.Fatalf("got %+v; want turn %s with the refs of the pause", again, id)
 	}
 }
 
