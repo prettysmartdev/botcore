@@ -64,6 +64,10 @@ func TestCheck(t *testing.T) {
 		{"library not database", "server", "server/internal/data/database", false, false},
 		{"library not sdk", "server", "sdk/client", false, false},
 
+		{"test helper uses the library", "server/botcoretest", "server", true, true},
+		{"test helper not instance", "server/botcoretest", "server/internal/instance", false, false},
+		{"test helper only in tests", "example", "server/botcoretest", false, true},
+
 		{"suite only in tests", "server/internal/data/store/postgres", "server/internal/data/store/storetest", false, true},
 		{"suite uses dbtest", "server/internal/data/store/storetest", "server/internal/data/dbtest", true, true},
 		{"queue suite uses dbtest", "server/driver/queuetest", "server/internal/data/dbtest", true, true},

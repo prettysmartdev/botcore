@@ -31,6 +31,11 @@
       "browser": "./dist/browser/runtimetest.js",
       "default": "./dist/runtimetest/index.js"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "browser": "./dist/browser/testing.js",
+      "default": "./dist/testing/index.js"
+    },
     "./openresponses": {
       "types": "./dist/openresponses/index.d.ts",
       "browser": "./dist/browser/openresponses.js",

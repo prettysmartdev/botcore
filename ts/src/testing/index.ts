@@ -1,0 +1,241 @@
+/**
+ * Gives the tests of a program a real botcore: the `botcore` binary, with an empty database in a
+ * temporary directory, on a free port of this machine.
+ *
+ * ```ts
+ * const botcore = await startBotcore();
+ * after(() => botcore.stop());
+ * const client = new Client({ url: botcore.url, token: botcore.token });
+ * ```
+ *
+ * The binary comes from the package `@botcore/cli`, which a project adds as a dev dependency. It
+ * is started as `botcore dev`, so runners get their turns back within seconds.
+ *
+ * To test a runtime alone, without a botcore, there is `@botcore/sdk/runtimetest`.
+ *
+ * @packageDocumentation
+ */
+
+import "../guard/testing.js";
+
+import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/** Changes the defaults, which are fine for most tests. */
+export interface StartOptions {
+  /**
+   * The path of the binary, or of a script for Node that starts it. By default it is the one of
+   * `@botcore/cli` in the project that the test runs in, else `botcore` on the PATH.
+   */
+  binary?: string;
+  /**
+   * How long the start may take, in milliseconds. The default is a minute, because `@botcore/cli`
+   * may have to fetch the binary first.
+   */
+  timeout?: number;
+  /** Gets what botcore logs, as it comes. By default that is only in the error of a failed start. */
+  log?: (text: string) => void;
+}
+
+// How long botcore has to stop before it is killed. It seldom takes more than 7 seconds.
+const patience = 15_000;
+
+/** Starts a botcore with an empty database. Call its `stop` when the tests are done. */
+export async function startBotcore(options: StartOptions = {}): Promise<Botcore> {
+  const command = find(options.binary);
+  const deadline = performance.now() + (options.timeout ?? 60_000);
+  for (;;) {
+    const port = await freePort();
+    const run = new Run(command, port, options.log);
+    try {
+      const { url, token } = await run.ready(deadline);
+      let stopping: Promise<void> | undefined;
+      const stop = () => (stopping ??= stopRun(run));
+      return { url, token, stop, [Symbol.asyncDispose]: stop };
+    } catch (err) {
+      await run.end();
+      // Somebody else can take the port before botcore does. Then another one may do.
+      if (run.timedOut || performance.now() > deadline || (await isFree(port))) throw err;
+    }
+  }
+}
+
+/** A botcore that runs until it is stopped. */
+export interface Botcore extends AsyncDisposable {
+  /** For the `url` of a runner and a client. */
+  readonly url: string;
+  /** An admin token. */
+  readonly token: string;
+  /**
+   * Stops botcore and removes its database. It fails if botcore had ended by itself. Stop the
+   * runners first: they try to reach botcore until they are stopped.
+   */
+  stop(): Promise<void>;
+}
+
+async function stopRun(run: Run): Promise<void> {
+  const before = run.ended;
+  await run.end();
+  if (before) throw new Error(`botcore ended by itself, with ${before}${run.said()}`);
+}
+
+/** One `botcore dev` and its directory. */
+class Run {
+  readonly #dir = mkdtempSync(join(tmpdir(), "botcore-test-"));
+  readonly #process: ChildProcess;
+  readonly #closed: Promise<void>;
+  readonly #atExit: () => void;
+  #output = "";
+  #serving = false;
+  /** How the process ended, once it has. */
+  ended: string | undefined;
+  timedOut = false;
+
+  constructor([program, ...args]: Command, port: number, log?: (text: string) => void) {
+    this.#process = spawn(program, [...args, "dev", "--no-tui", "--json", "--dir", this.#dir, "--port", String(port)], {
+      env: environment(),
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    for (const out of [this.#process.stdout!, this.#process.stderr!]) {
+      out.setEncoding("utf8");
+      out.on("data", (text: string) => {
+        this.#output += text;
+        // The line that every botcore logs once it has its port.
+        this.#serving ||= this.#output.includes("botcore is serving");
+        if (this.#output.length > 100_000) this.#output = this.#output.slice(-50_000);
+        log?.(text);
+      });
+    }
+    this.#closed = new Promise((resolve) => {
+      this.#process.once("error", (err) => {
+        this.ended = `the error "${err.message}"`;
+        resolve();
+      });
+      this.#process.once("close", (code, signal) => {
+        this.ended ??= signal ? `the signal ${signal}` : `the exit code ${code}`;
+        resolve();
+      });
+    });
+    // A test that forgets to stop botcore neither hangs nor leaves it behind.
+    this.#hold(false);
+    this.#atExit = () => {
+      this.#process.kill("SIGKILL");
+      this.#remove();
+    };
+    process.once("exit", this.#atExit);
+  }
+
+  /** Waits until botcore serves, and returns how to reach it. */
+  async ready(deadline: number): Promise<{ url: string; token: string }> {
+    for (;;) {
+      if (this.ended) throw new Error(`botcore did not start: it ended with ${this.ended}${this.said()}`);
+      const found = this.#serving ? this.#address() : undefined;
+      if (found) return found;
+      if (performance.now() > deadline) {
+        this.timedOut = true;
+        throw new Error(`botcore did not start in time${this.said()}`);
+      }
+      await sleep(20);
+    }
+  }
+
+  /** Reads what botcore wrote for the programs that use it. */
+  #address(): { url: string; token: string } | undefined {
+    const file = join(this.#dir, "dev.env");
+    if (!existsSync(file)) return undefined;
+    const lines = readFileSync(file, "utf8").split(/\r?\n/);
+    const value = (name: string) => lines.find((line) => line.startsWith(`${name}=`))?.slice(name.length + 1).trim();
+    const [url, token] = [value("BOTCORE_URL"), value("BOTCORE_TOKEN")];
+    return url && token ? { url, token } : undefined;
+  }
+
+  /** Stops the process if it still runs, and removes the directory. */
+  async end(): Promise<void> {
+    this.#hold(true);
+    if (!this.ended) this.#process.kill("SIGTERM");
+    const kill = setTimeout(() => this.#process.kill("SIGKILL"), patience);
+    await this.#closed;
+    clearTimeout(kill);
+    process.off("exit", this.#atExit);
+    this.#remove();
+  }
+
+  /** The end of what botcore wrote, for an error. */
+  said(): string {
+    return this.#output ? `\n${this.#output.slice(-5000).trimEnd()}` : "";
+  }
+
+  #remove(): void {
+    // On Windows, a file can stay locked for a moment after its process has ended.
+    rmSync(this.#dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  /** Whether the process keeps this one from ending. */
+  #hold(on: boolean): void {
+    for (const it of [this.#process, this.#process.stdout, this.#process.stderr] as { ref?(): void; unref?(): void }[]) {
+      if (on) it.ref?.();
+      else it.unref?.();
+    }
+  }
+}
+
+/** A program and its first arguments. */
+type Command = [string, ...string[]];
+
+/** Finds what to start. */
+function find(binary?: string): Command {
+  if (binary !== undefined) {
+    if (/[\\/]/.test(binary) && !existsSync(binary)) throw new Error(`there is no ${resolve(binary)}`);
+    return /\.[cm]?js$/.test(binary) ? [process.execPath, binary] : [binary];
+  }
+  // Not the file in node_modules/.bin: on Windows that is a script for a shell.
+  const project = createRequire(join(process.cwd(), "package.json"));
+  let manifest: string | undefined;
+  try {
+    manifest = project.resolve("@botcore/cli/package.json");
+  } catch {
+    // The project doesn't have it.
+  }
+  if (manifest) {
+    const { bin } = JSON.parse(readFileSync(manifest, "utf8")) as { bin: { botcore: string } };
+    return [process.execPath, join(dirname(manifest), bin.botcore)];
+  }
+  const name = process.platform === "win32" ? "botcore.exe" : "botcore";
+  const path = (process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":");
+  const found = path.map((dir) => join(dir, name)).find((file) => existsSync(file));
+  if (found) return [found];
+  throw new Error("there is no botcore to start: run `npm install --save-dev @botcore/cli`, or give the path of one as `binary`");
+}
+
+/** This process's environment without settings for some other botcore. */
+function environment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^BOTCORE_(?!TEST_)/i.test(name)));
+}
+
+/**
+ * A port that nobody listens on. It is not from the range that systems give out by themselves,
+ * where another connection could take it before botcore does.
+ */
+async function freePort(): Promise<number> {
+  for (let tries = 0; tries < 100; tries++) {
+    const port = 10_000 + randomInt(22_000);
+    if (await isFree(port)) return port;
+  }
+  throw new Error("found no port that is free");
+}
+
+function isFree(port: number): Promise<boolean> {
+  const probe = createServer();
+  return new Promise((resolve) => {
+    probe.once("error", () => resolve(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
+  });
+}

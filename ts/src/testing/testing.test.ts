@@ -1,0 +1,113 @@
+// With a stand-in for the binary. The real one is in ../e2e/testing.test.ts.
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { promisify } from "node:util";
+
+import { startBotcore } from "./index.js";
+
+const dir = mkdtempSync(join(tmpdir(), "botcore-testing-"));
+after(() => rmSync(dir, { recursive: true }));
+
+/** Writes a program that `botcore dev` could be. `args` has its options, and it runs `then`. */
+function fake(name: string, then: string): string {
+  const file = join(dir, `${name}.cjs`);
+  writeFileSync(file, `
+const fs = require("node:fs"), http = require("node:http"), path = require("node:path");
+const args = process.argv.slice(2);
+const option = (name) => args[args.indexOf(name) + 1];
+const url = "http://127.0.0.1:" + option("--port");
+const home = option("--dir");
+function serve(then) {
+  http.createServer((_, res) => res.end(JSON.stringify(args))).listen(option("--port"), "127.0.0.1", then)
+    .on("error", () => { console.error("the port is taken"); process.exit(1); });
+}
+const env = () => fs.writeFileSync(path.join(home, "dev.env"), "# for a runner\\r\\nBOTCORE_URL=" + url + "\\r\\nBOTCORE_TOKEN=a-token\\r\\n");
+${then}`);
+  return file;
+}
+
+const normal = `env(); serve(() => console.error(JSON.stringify({ msg: "botcore is serving" })));`;
+const ask = async (url: string) => (await (await fetch(url)).json()) as string[];
+
+test("it starts and stops one, and removes its directory", async () => {
+  let log = "";
+  const botcore = await startBotcore({ binary: fake("normal", normal), log: (text) => (log += text) });
+  const args = await ask(botcore.url);
+  assert.equal(botcore.token, "a-token");
+  assert.deepEqual(args.slice(0, 4), ["dev", "--no-tui", "--json", "--dir"]);
+  assert.match(log, /botcore is serving/);
+  const home = args[4]!;
+  assert.ok(existsSync(home));
+  await Promise.all([botcore.stop(), botcore.stop()]);
+  assert.ok(!existsSync(home));
+  await assert.rejects(fetch(botcore.url));
+});
+
+test("several at once are apart", async () => {
+  const binary = fake("several", normal);
+  const all = await Promise.all([1, 2, 3].map(() => startBotcore({ binary })));
+  assert.equal(new Set(all.map((b) => b.url)).size, 3);
+  await Promise.all(all.map((b) => b.stop()));
+});
+
+test("it doesn't get the settings of another botcore", async () => {
+  process.env.BOTCORE_DATABASE_URL = "postgres://production/botcore";
+  try {
+    const binary = fake("settings", `if (process.env.BOTCORE_DATABASE_URL) process.exit(3);\n${normal}`);
+    await (await startBotcore({ binary })).stop();
+  } finally {
+    delete process.env.BOTCORE_DATABASE_URL;
+  }
+});
+
+test("it says why there is none", async () => {
+  await assert.rejects(startBotcore({ binary: fake("broken", `console.error("the schema is odd"); process.exit(1);`) }), /exit code 1\nthe schema is odd/);
+  await assert.rejects(startBotcore({ binary: join(dir, "nothing") }), /there is no .*nothing/);
+  await assert.rejects(startBotcore({ binary: "no-such-botcore" }), /ENOENT/);
+  const slow = fake("slow", `console.log("still at it"); setInterval(() => {}, 1000);`);
+  await assert.rejects(startBotcore({ binary: slow, timeout: 1000 }), /not start in time\nstill at it/);
+});
+
+test("it takes another port if somebody was faster", async () => {
+  const mark = join(dir, "tried");
+  const binary = fake("race", `
+if (!fs.existsSync(${JSON.stringify(mark)})) {
+  // Another process has the port, and this one ends because of it.
+  fs.writeFileSync(${JSON.stringify(mark)}, option("--port"));
+  const other = require("node:child_process").spawn(process.execPath, ["-e",
+    "require('node:net').createServer().listen(" + option("--port") + ", '127.0.0.1', () => { console.log('up'); setTimeout(() => process.exit(), 3000); })"],
+    { stdio: ["ignore", "pipe", "ignore"] });
+  other.stdout.once("data", () => process.exit(1));
+} else { ${normal} }`);
+  const botcore = await startBotcore({ binary });
+  assert.ok(!botcore.url.endsWith(`:${readFileSync(mark, "utf8")}`));
+  await botcore.stop();
+});
+
+test("stop says if it had ended by itself", async () => {
+  const botcore = await startBotcore({ binary: fake("dies", `${normal}\nsetTimeout(() => { console.error("out of luck"); process.exit(7); }, 300);`) });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await assert.rejects(botcore.stop(), /ended by itself, with the exit code 7\n[^]*out of luck/);
+});
+
+test("it finds the one of the project, and a test that forgets to stop it ends", async () => {
+  const cli = join(dir, "app", "node_modules", "@botcore", "cli");
+  mkdirSync(cli, { recursive: true });
+  writeFileSync(join(cli, "package.json"), JSON.stringify({ name: "@botcore/cli", version: "1.0.0", bin: { botcore: "bin/run.cjs" } }));
+  mkdirSync(join(cli, "bin"));
+  writeFileSync(join(cli, "bin", "run.cjs"), readFileSync(fake("project", normal)));
+  const module = JSON.stringify(new URL("./index.js", import.meta.url).href);
+  const program = `
+    const { startBotcore } = await import(${module});
+    const botcore = await startBotcore();
+    console.log(JSON.stringify([botcore.url, await (await fetch(botcore.url)).json()]));`;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", program], { cwd: join(dir, "app"), timeout: 60_000 });
+  const [url, args] = JSON.parse(stdout) as [string, string[]];
+  assert.ok(!existsSync(args[4]!), "its directory is left");
+  await assert.rejects(fetch(url));
+});
