@@ -182,7 +182,14 @@ ORDER BY age DESC;
 
 - `xact_start` of other roles needs `pg_read_all_stats` or the same role. botcore itself needs neither.
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
-- `1651471459` is the class of this advisory lock, in the form with two keys. The second key is the id of its `events` table. `botcore migrate` takes a lock of class `1651471460`, with the id of the Postgres schema that its tables are in. An app must not take locks of these classes.
+- `1651471459` is the class of this advisory lock.
+
+Advisory locks on Postgres. botcore takes these two and no others. They have two keys, which Postgres keeps apart from locks with one, and the second key is an id that only one installation in the database has. An app must not take locks of these classes:
+
+| Lock | Class | Second key | Taken |
+|---|---|---|---|
+| Feed | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
+| Migration | `1651471460` | The oid of the Postgres schema that the tables are in | Alone, by `botcore migrate`, until it is done |
 
 Log lines to know. botcore logs to stderr, one line each, with the cause of trouble in `err`. A token itself is never in the log, only its id:
 
