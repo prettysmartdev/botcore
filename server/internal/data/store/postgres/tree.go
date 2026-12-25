@@ -58,7 +58,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if err := saveRefs(ctx, f.txn, child.ID, c.Refs); err != nil {
 		return model.Thread{}, err
 	}
-	f.wake(child.ID, child.Scope.Tenant())
+	f.did.Wake(child.ID, child.Scope.Tenant())
 	return child, nil
 }
 

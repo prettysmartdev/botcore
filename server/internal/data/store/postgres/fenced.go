@@ -294,6 +294,7 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 		)
 		SELECT last_seq FROM t`,
 		f.thread.ID, nullable(turn), stepKey, len(events), types, ids, data).Scan(&last)
+	f.did.Events = f.did.Events || len(events) > 0
 	return last, err
 }
 
@@ -343,6 +344,7 @@ func (f *fenced) Outbox(ctx context.Context, turn string, jobs []model.OutboxJob
 			VALUES ($1, $2, $3, $4, $5)`, f.thread.ID, turn, j.Queue, j.Kind, jsonArg(j.Data)); err != nil {
 			return err
 		}
+		f.did.Job(j.Queue)
 	}
 	return nil
 }
@@ -469,7 +471,7 @@ func (f *fenced) Release(ctx context.Context, ready bool) error {
 			FROM turns WHERE thread_id = $1 AND `+openTurn+`) o
 		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready).Scan(&ready)
 	if err == nil && ready {
-		f.wake(f.thread.ID, f.thread.Scope.Tenant())
+		f.did.Wake(f.thread.ID, f.thread.Scope.Tenant())
 	}
 	return err
 }

@@ -189,7 +189,7 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	s.send(ctx, t)
+	s.committed(ctx, t)
 	return nil
 }
 

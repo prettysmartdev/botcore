@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -26,8 +25,9 @@ import (
 // Store implements store.Store on a pool. The tables must be there already;
 // see package schema.
 type Store struct {
-	pool  *pgxpool.Pool
-	queue driver.Queue
+	pool *pgxpool.Pool
+	// announce is what SetAnnouncer has set.
+	announce func(context.Context, store.Committed)
 	// feeds is a small pool for reading feeds, opened when it is first needed.
 	// Live readers shouldn't wait behind everything that is being stored.
 	feeds func() (*pgxpool.Pool, error)
@@ -114,8 +114,8 @@ func (s *Store) CatchUps(n int) int {
 // them, and the size of the pool says how much of it is for this instance.
 func catchUps(pool *pgxpool.Pool) int { return max(int(pool.Config().MaxConns)/2, 2) }
 
-// SetQueue implements store.Store.
-func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+// SetAnnouncer implements store.Store.
+func (s *Store) SetAnnouncer(fn func(context.Context, store.Committed)) { s.announce = fn }
 
 // SetLease implements store.Store. A write under a lease that couldn't be made
 // must be tried again before the lease is over, so it leaves most of that time.
@@ -130,24 +130,13 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// txn is one transaction and the wakes it has to send.
+// txn is one transaction and what it has to announce.
 type txn struct {
 	pgx.Tx
-	wakes []driver.Wake
+	did store.Committed
 	// refused is set when a value was refused before it got to the database.
 	// Then the transaction fails, as it does if the database refuses one.
 	refused error
-}
-
-// wake records that the transaction made a thread ready. Several wakes for
-// one thread become one.
-func (t *txn) wake(thread, tenant string) {
-	for _, w := range t.wakes {
-		if w.Thread == thread {
-			return
-		}
-	}
-	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
 // queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
@@ -179,7 +168,7 @@ func (t *txn) queueWith(ctx context.Context, batch *pgx.Batch, thread, id string
 		return model.Turn{}, err
 	}
 	if !parked {
-		t.wake(thread, at.tenant)
+		t.did.Wake(thread, at.tenant)
 	}
 	return turn, nil
 }
@@ -192,12 +181,12 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 		thread).Scan(&tenant); err != nil {
 		return err
 	}
-	t.wake(thread, tenant)
+	t.did.Wake(thread, tenant)
 	_, err := t.Exec(ctx, `UPDATE turns SET resume = true WHERE thread_id = $1 AND status = 'parked'`, thread)
 	return err
 }
 
-// inTx runs fn in one transaction and sends its wakes after the commit. fn must
+// inTx runs fn in one transaction and announces it after the commit. fn must
 // not wait for a thread's lock: what needs one goes through acquire.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
 	return s.inTxWithin(ctx, ctx, fn)
@@ -209,7 +198,7 @@ func (s *Store) inTxWithin(ctx, waiting context.Context, fn func(*txn) error) er
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	s.send(ctx, t)
+	s.committed(ctx, t)
 	return nil
 }
 
@@ -269,14 +258,10 @@ func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(
 	})
 }
 
-// send sends the wakes of a transaction that is committed.
-func (s *Store) send(ctx context.Context, t *txn) {
-	if s.queue == nil {
-		return
-	}
-	for _, w := range t.wakes {
-		// The work is committed. If this fails, the sweep finds it.
-		_ = s.queue.Wake(ctx, w)
+// committed announces a transaction that is committed.
+func (s *Store) committed(ctx context.Context, t *txn) {
+	if s.announce != nil && !t.did.Nothing() {
+		s.announce(ctx, t.did)
 	}
 }
 

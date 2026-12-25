@@ -21,13 +21,13 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// given keeps the queue that the engine gives the store.
+// given keeps the function that the engine gives the store.
 type given struct {
-	store.Store
-	q driver.Queue
+	telling
+	announce func(context.Context, store.Committed)
 }
 
-func (g *given) SetQueue(q driver.Queue) { g.q = q }
+func (g *given) SetAnnouncer(fn func(context.Context, store.Committed)) { g.announce = fn }
 
 // named is a driver with a name of its choice.
 type named struct {
@@ -49,11 +49,13 @@ func TestWhoTellsOtherInstances(t *testing.T) {
 		"a driver":                   {throwaway, false},
 		"a driver named \"builtin\"": {named{throwaway, "builtin"}, false},
 	} {
-		st := &given{Store: dbtest.Open(t).Store}
-		if _, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue}); err != nil {
+		st := &given{telling: telling{Store: dbtest.Open(t).Store}}
+		e, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: tc.queue})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, tells := st.q.(tellingQueue); tells != tc.want {
+		st.announce(t.Context(), store.Committed{Wakes: []driver.Wake{{Thread: "t", Tenant: "acme"}}})
+		if tells := st.told(t, e) == "work"; tells != tc.want {
 			t.Errorf("%s: the engine tells others of wakes: %v; want %v", name, tells, tc.want)
 		}
 	}
@@ -65,10 +67,10 @@ type waited struct {
 	decided atomic.Bool
 }
 
-func (*waited) SetLease(time.Duration)   {}
-func (*waited) SetQueue(driver.Queue)    {}
-func (*waited) Notifier() store.Notifier { return nil }
-func (*waited) CatchUps(n int) int       { return n }
+func (*waited) SetLease(time.Duration)                              {}
+func (*waited) SetAnnouncer(func(context.Context, store.Committed)) {}
+func (*waited) Notifier() store.Notifier                            { return nil }
+func (*waited) CatchUps(n int) int                                  { return n }
 
 func (*waited) Submit(context.Context, string, store.Submission) (own store.Submitted, others []store.Submitted, _ error) {
 	return store.Submitted{ID: "row", Turn: model.Turn{ID: "row", Status: model.TurnPending}}, nil, nil

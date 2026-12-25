@@ -248,6 +248,7 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 			f.thread.Scope.Tenant(), optional{key(turn)}, stepKey, e.Type, e.ID, raw(e.Data)); err != nil {
 			return 0, err
 		}
+		f.did.Events = true
 	}
 	return last, nil
 }
@@ -272,6 +273,7 @@ func (f *fenced) Outbox(ctx context.Context, turn string, jobs []model.OutboxJob
 			VALUES ($1, $2, $3, $4, $5, $6, :now)`, newID(), f.thread.ID, turn, j.Queue, j.Kind, raw(j.Data)); err != nil {
 			return err
 		}
+		f.did.Job(j.Queue)
 	}
 	return nil
 }
@@ -393,7 +395,7 @@ func (f *fenced) Release(ctx context.Context, ready bool) error {
 			FROM turns WHERE thread_id = $1 AND `+openTurn+`) o
 		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready)
 	if err == nil && ready {
-		f.wake(f.thread.ID, f.thread.Scope.Tenant())
+		f.did.Wake(f.thread.ID, f.thread.Scope.Tenant())
 	}
 	return err
 }

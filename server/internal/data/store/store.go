@@ -36,9 +36,9 @@
 //     the same meaning, and not always as the same text: SQLite keeps the
 //     text, and Postgres orders keys, keeps the last of two that are the
 //     same, and writes spaces and numbers its own way.
-//   - Waking. An operation that makes a thread ready calls the queue's
-//     Wake after the commit. If that fails, it is ignored: the sweep finds
-//     the thread.
+//   - Announcing. After a commit, and never in the transaction, the store
+//     calls the function that SetAnnouncer was given with what others have to
+//     hear of: see Committed. A transaction that rolls back announces nothing.
 //
 // A thread is claimable when ready_at <= now and it has no owner or its
 // lease has run out. ready_at is null when the thread has nothing to do.
@@ -57,6 +57,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -93,9 +94,11 @@ func WaitFor(ctx context.Context, began time.Time, most time.Duration) time.Dura
 
 // Store holds all state and enforces ownership.
 type Store interface {
-	// SetQueue names the queue that Wake goes to. It is called once,
-	// before any other method. Without it, nothing is woken.
-	SetQueue(q driver.Queue)
+	// SetAnnouncer has the store call fn after each commit that did something others
+	// have to hear of. fn runs on the goroutine of the caller, and with its context,
+	// after its connection and its locks are given back. It is called once, before
+	// any other method. Without it, nobody hears.
+	SetAnnouncer(fn func(context.Context, Committed))
 
 	// SetLease says how long the leases last that Claim and Renew give out, here
 	// and in the other instances. It is called before any other method.
@@ -734,6 +737,57 @@ type RunningTurn struct {
 	Thread string
 	Turn   string
 	Owner  string
+}
+
+// Committed is what one transaction of the store did that others have to hear of.
+type Committed struct {
+	// Wakes are the threads that became ready, each once.
+	Wakes []driver.Wake
+	// Events says that events were stored.
+	Events bool
+	// Deleted says that threads were deleted, and their runtimes have to be told.
+	Deleted bool
+	// Running are the turns that a runner has under a live lease and that were
+	// cancelled, each once.
+	Running []RunningTurn
+	// Jobs are the queues that got jobs, each once.
+	Jobs []string
+	// Decided says that rows of the inbox that came over the API were decided. Their
+	// calls may wait at another instance. A submit that is decided in the
+	// transaction that stores it doesn't count.
+	Decided bool
+}
+
+// Nothing reports whether nobody has to hear of the transaction.
+func (c *Committed) Nothing() bool {
+	return len(c.Wakes)+len(c.Running)+len(c.Jobs) == 0 && !c.Events && !c.Deleted && !c.Decided
+}
+
+// Wake adds a thread that became ready.
+func (c *Committed) Wake(thread, tenant string) {
+	c.Wakes = once(c.Wakes, driver.Wake{Thread: thread, Tenant: tenant})
+}
+
+// Cancelled adds a running turn that was cancelled.
+func (c *Committed) Cancelled(r RunningTurn) { c.Running = once(c.Running, r) }
+
+// Job adds the queue of a job.
+func (c *Committed) Job(queue string) { c.Jobs = once(c.Jobs, queue) }
+
+// Decide notes the rows of the inbox that were decided. own is the row that the same
+// transaction has stored, if there is one: its caller hears of it from here.
+func (c *Committed) Decide(rows []Submitted, own string) {
+	for _, d := range rows {
+		c.Decided = c.Decided || d.Origin == OriginAPI && d.ID != own
+	}
+}
+
+// once adds v to those that are there, unless it is one of them.
+func once[T comparable](all []T, v T) []T {
+	if slices.Contains(all, v) {
+		return all
+	}
+	return append(all, v)
 }
 
 // TextKey names a step and the lease under which it produces text.

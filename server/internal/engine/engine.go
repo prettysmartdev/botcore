@@ -134,14 +134,18 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger,
 		Elsewhere: func() { e.bus.Publish(bus.Decided) }, Cancelled: e.tellRunning})
-	noted := noting{e.q, e.waits}
+	var q driver.Queue = noting{e.q, e.waits}
 	if o.Queue == nil {
 		// A wake that stays in this process also goes to the other instances,
 		// which may have the runner that is free. A driver reaches them itself.
-		st.SetQueue(tellingQueue{noted, e.bus})
-	} else {
-		st.SetQueue(noted)
+		q = tellingQueue{q, e.bus}
 	}
+	st.SetAnnouncer(func(ctx context.Context, did store.Committed) {
+		for _, w := range did.Wakes {
+			// The work is committed. If this fails, the sweep finds it.
+			_ = q.Wake(ctx, w)
+		}
+	})
 	return e, nil
 }
 

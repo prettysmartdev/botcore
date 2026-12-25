@@ -229,6 +229,7 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 			err = checkThread(ctx, t, thread)
 		} else {
 			decided, err = s.moveRows(ctx, t, thread, store.MoveRows)
+			t.did.Decide(decided, own.ID)
 		}
 		return cmp.Or(err, call.Err()) // nobody to answer: nothing is stored
 	})
@@ -412,11 +413,13 @@ func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) (out []
 		}
 		if free {
 			out, err = s.moveRows(ctx, t, thread, limit)
+			t.did.Decide(out, "")
 			return err
 		}
 		gone := checkThread(ctx, t, thread)
 		if errors.Is(gone, model.ErrNotFound) {
 			out, err = refuseRows(ctx, t, thread, limit, gone)
+			t.did.Decide(out, "")
 			return err
 		}
 		return cmp.Or(gone, store.ErrLocked)

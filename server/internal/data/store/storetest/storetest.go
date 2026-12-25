@@ -64,6 +64,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
+		{"Committed", testCommitted},
 		{"ReadyLater", testReadyLater},
 		{"SubmitIn", testSubmitIn},
 		{"SubmitInFails", testSubmitInFails},
@@ -1212,8 +1213,7 @@ func testAnswer(t *suite) {
 		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
 		t.ok(f.Release(t.ctx, false))
 	})
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerTurnEnded)
@@ -1536,8 +1536,7 @@ func testDelete(t *suite) {
 // A parent that waits for a child wakes up when the child is deleted, and
 // finds it cancelled.
 func testDeletedChild(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	l, turn := t.running("acme", "w1")
 	var ids []string
 	for _, tree := range []bool{false, true} {
@@ -1587,32 +1586,42 @@ func testDeletedChild(t *suite) {
 	t.equal(len(q.take()), 0)
 }
 
-// lossyQueue records the wakes it gets, and fails every one.
-type lossyQueue struct {
-	mu    sync.Mutex
-	wakes []driver.Wake
+// heard keeps what the store announces.
+type heard struct {
+	mu  sync.Mutex
+	did []store.Committed
 }
 
-func (q *lossyQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{Name: "lossy"} }
-func (q *lossyQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *lossyQueue) Wake(_ context.Context, w driver.Wake) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.wakes = append(q.wakes, w)
-	return errors.New("lost")
+// listen has the store announce to what it returns.
+func (t *suite) listen() *heard {
+	h := &heard{}
+	t.s.SetAnnouncer(func(_ context.Context, did store.Committed) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.did = append(h.did, did)
+	})
+	return h
 }
 
-func (q *lossyQueue) take() []driver.Wake {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	w := q.wakes
-	q.wakes = nil
-	return w
+// all returns what was announced since the last call.
+func (h *heard) all() []store.Committed {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	did := h.did
+	h.did = nil
+	return did
+}
+
+// take is all for a test that only looks at the wakes.
+func (h *heard) take() (wakes []driver.Wake) {
+	for _, did := range h.all() {
+		wakes = append(wakes, did.Wakes...)
+	}
+	return wakes
 }
 
 func testWake(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	woken := func(what string, threads ...string) {
 		t.Helper()
 		var want []driver.Wake
@@ -1625,7 +1634,7 @@ func testWake(t *suite) {
 	}
 	thread := t.thread("acme")
 	woken("CreateThread")
-	turn := t.submit(thread) // stored, although the wake fails
+	turn := t.submit(thread)
 	woken("Submit", thread)
 	_, _, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 1})
 	t.is(err, model.ErrBusy)

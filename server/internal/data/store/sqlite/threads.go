@@ -229,9 +229,10 @@ func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) 
 	var tenant string
 	var live bool
 	err := t.each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() {
-		t.wake(r.Thread, tenant)
+		t.did.Wake(r.Thread, tenant)
 		if live {
 			running = append(running, r)
+			t.did.Cancelled(r)
 		}
 	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
 		FROM (SELECT id, thread_id, n, status`+marked+`) m JOIN threads w ON w.id = m.thread_id
@@ -294,6 +295,7 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 	if _, err := t.exec(ctx, `DELETE FROM inbox WHERE thread_id IN (SELECT value FROM json_each($1)) AND decided_at IS NOT NULL`, ids); err != nil {
 		return err
 	}
+	t.did.Deleted = true
 	// One statement, so parents and children go together.
 	if _, err := t.exec(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
 		return err

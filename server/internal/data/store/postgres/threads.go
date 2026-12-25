@@ -246,9 +246,10 @@ func markCancelled(ctx context.Context, t *txn, threads []string, turn string) (
 	var tenant string
 	var live bool
 	_, err = pgx.ForEachRow(rows, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() error {
-		t.wake(r.Thread, tenant)
+		t.did.Wake(r.Thread, tenant)
 		if live {
 			running = append(running, r)
+			t.did.Cancelled(r)
 		}
 		return nil
 	})
@@ -303,6 +304,7 @@ func remove(ctx context.Context, t *txn, top string, ids []string) error {
 	}
 	// Last, because deletes wait for each other from here to the commit.
 	_, err := t.Exec(ctx, `UPDATE feed SET deletes = deletes + 1`)
+	t.did.Deleted = true
 	return err
 }
 

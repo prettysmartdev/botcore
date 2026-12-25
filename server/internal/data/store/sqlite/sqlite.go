@@ -34,7 +34,6 @@ import (
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -63,8 +62,9 @@ const (
 type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
-	queue driver.Queue
-	busy  time.Duration // how long a transaction waits for one of another process
+	// announce is what SetAnnouncer has set.
+	announce func(context.Context, store.Committed)
+	busy     time.Duration // how long a transaction waits for one of another process
 	// maxQueued is what SetLimits has set.
 	maxQueued int
 
@@ -144,8 +144,8 @@ func (s *Store) Close() error { return errors.Join(s.read.Close(), s.write.Close
 // lock from the start. It is for package schema.
 func (s *Store) DB() *sql.DB { return s.write }
 
-// SetQueue implements store.Store.
-func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+// SetAnnouncer implements store.Store.
+func (s *Store) SetAnnouncer(fn func(context.Context, store.Committed)) { s.announce = fn }
 
 // SetLimits implements store.Store.
 func (s *Store) SetLimits(maxQueued int) { s.maxQueued = maxQueued }
@@ -234,22 +234,11 @@ func (c *conn) texts(ctx context.Context, query string, args ...any) ([]string, 
 	return out, err
 }
 
-// txn is one transaction, which holds the write lock, and the wakes it has
-// to send.
+// txn is one transaction, which holds the write lock, and what it has to
+// announce.
 type txn struct {
 	conn
-	wakes []driver.Wake
-}
-
-// wake records that the transaction made a thread ready. Several wakes for
-// one thread become one.
-func (t *txn) wake(thread, tenant string) {
-	for _, w := range t.wakes {
-		if w.Thread == thread {
-			return
-		}
-	}
-	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
+	did store.Committed
 }
 
 // queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
@@ -275,7 +264,7 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 		return model.Turn{}, err
 	}
 	if !parked {
-		t.wake(thread, at.tenant)
+		t.did.Wake(thread, at.tenant)
 	}
 	return turn, nil
 }
@@ -287,38 +276,35 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 	if err := t.get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
 		return err
 	}
-	t.wake(thread, tenant)
+	t.did.Wake(thread, tenant)
 	_, err := t.exec(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
 	return err
 }
 
-// inTx runs fn in one transaction and sends its wakes after the commit.
+// inTx runs fn in one transaction and announces it after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	wakes, err := s.commit(ctx, fn)
+	did, err := s.commit(ctx, fn)
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	if s.queue != nil {
-		for _, w := range wakes {
-			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, w)
-		}
+	if s.announce != nil && !did.Nothing() {
+		s.announce(ctx, did)
 	}
 	return nil
 }
 
-func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake, error) {
+func (s *Store) commit(ctx context.Context, fn func(*txn) error) (did store.Committed, err error) {
 	c, err := s.write.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return did, err
 	}
 	defer func() { _ = c.Close() }() // gives it to the next writer
 	if err := s.rest(ctx, c); err != nil {
-		return nil, err
+		return did, err
 	}
 	tx, err := s.begin(ctx, c)
 	if err != nil {
-		return nil, err
+		return did, err
 	}
 	began := time.Now()
 	defer func() {
@@ -328,9 +314,9 @@ func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake,
 	}()
 	t := &txn{conn: conn{q: tx, clock: &s.clock}}
 	if err := t.run(fn); err != nil {
-		return nil, err
+		return did, err
 	}
-	return t.wakes, tx.Commit()
+	return t.did, tx.Commit()
 }
 
 // begin begins a transaction. While nobody else seems to use the file, it asks

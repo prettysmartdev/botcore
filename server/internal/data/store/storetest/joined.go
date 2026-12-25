@@ -743,12 +743,11 @@ func testSubmitInRace(t *suite) {
 // The queue is woken when the turn is moved to it, and never by the submit.
 func testSubmitInWakes(t *suite) {
 	thread := t.thread("acme")
-	lossy := &lossyQueue{}
-	t.s.SetQueue(lossy)
+	q := t.listen()
 	t.submitIn(thread, store.Submission{}, nil)
-	t.equal(len(lossy.take()), 0)
+	t.equal(len(q.take()), 0)
 	t.move(thread)
-	t.equal(len(lossy.take()), 1)
+	t.equal(len(q.take()), 1)
 }
 
 func (t *suite) takeOutbox(redelivery time.Duration, limit int, queues ...string) []model.OutboxEntry {

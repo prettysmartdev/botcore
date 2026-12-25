@@ -362,8 +362,7 @@ func (t *suite) childTurn(turn model.Turn, child string) (r model.ChildResult) {
 }
 
 func testChildTurn(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	l, turn, ids := t.bareParent("a", "b")
 	t.end(l, turn, model.TurnDone)
 	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
@@ -1024,8 +1023,7 @@ func testParkedTurnWakesInATree(t *suite) {
 // Whoever gives a thread up may not know of a cancel or an answer that came
 // after its last look. So a release never puts such a thread to sleep.
 func testReleaseKeepsWhatIsLeft(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	release := func(l model.Lease, ready, settle bool) {
 		t.Helper()
 		q.take()

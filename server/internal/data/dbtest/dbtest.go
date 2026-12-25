@@ -120,7 +120,7 @@ func Postgres(t testing.TB) *DB {
 }
 
 // Another is the same Postgres database with a store of its own, for a second
-// instance: a store has one queue, so two instances can't share one.
+// instance: a store has one announcer, so two instances can't share one.
 func (d *DB) Another(t testing.TB) *DB {
 	t.Helper()
 	if d.pool == nil {

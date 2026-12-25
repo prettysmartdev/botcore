@@ -37,6 +37,7 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		}
 		own.ID, own.Origin = own.Turn.ID, store.OriginAPI
 		decided, err = s.moveRows(ctx, t, thread, store.MoveRows)
+		t.did.Decide(decided, own.ID)
 		return err
 	})
 	if err != nil {
@@ -310,6 +311,7 @@ func (s *Store) InboxThreads(ctx context.Context, limit int) ([]string, error) {
 func (s *Store) MoveInbox(ctx context.Context, thread string, limit int) (out []store.Submitted, err error) {
 	err = s.inTx(ctx, func(t *txn) error {
 		out, err = s.moveRows(ctx, t, thread, limit)
+		t.did.Decide(out, "")
 		return err
 	})
 	if err != nil {
