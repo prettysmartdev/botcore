@@ -743,15 +743,15 @@ type Committed struct {
 	Running []RunningTurn
 	// Jobs are the queues that got jobs, each once.
 	Jobs []string
-	// Decided says that rows of the inbox that came over the API were decided. Their
-	// calls may wait at another instance. A submit that is decided in the
-	// transaction that stores it doesn't count.
-	Decided bool
+	// Decided are the rows of the inbox that came over the API and were decided.
+	// Their calls may wait at another instance. A submit that is decided in the
+	// transaction that stores it isn't one of them.
+	Decided []string
 }
 
 // Nothing reports whether nobody has to hear of the transaction.
 func (c *Committed) Nothing() bool {
-	return len(c.Wakes)+len(c.Running)+len(c.Jobs) == 0 && !c.Events && !c.Deleted && !c.Decided
+	return len(c.Wakes)+len(c.Running)+len(c.Jobs)+len(c.Decided) == 0 && !c.Events && !c.Deleted
 }
 
 // Wake adds a thread that became ready.
@@ -769,7 +769,9 @@ func (c *Committed) Job(queue string) { c.Jobs = once(c.Jobs, queue) }
 // transaction has stored, if there is one: its caller hears of it from here.
 func (c *Committed) Decide(rows []Submitted, own string) {
 	for _, d := range rows {
-		c.Decided = c.Decided || d.Origin == OriginAPI && d.ID != own
+		if d.Origin == OriginAPI && d.ID != own {
+			c.Decided = append(c.Decided, d.ID)
+		}
 	}
 }
 

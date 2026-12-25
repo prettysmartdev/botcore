@@ -174,6 +174,13 @@ func (b *Inbox) Settle(ctx context.Context) {
 // Decided says that another instance has decided submits.
 func (b *Inbox) Decided() { b.waits.wake() }
 
+// Waits reports whether a call waits here for a row to be decided.
+func (b *Inbox) Waits(id string) bool {
+	b.waits.mu.Lock()
+	defer b.waits.mu.Unlock()
+	return b.waits.open[id] != nil
+}
+
 func (s *waits) wake() {
 	s.poll.Poke()
 }

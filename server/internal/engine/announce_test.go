@@ -191,6 +191,21 @@ func (s *telling) told(t *testing.T, e *Engine) string {
 	return strings.Join(kinds, " ")
 }
 
+// pending is a store that leaves a submit with the key "here" in the inbox, as if its
+// thread were locked for a moment.
+type pending struct {
+	store.Store
+	put func(thread string) (id string)
+}
+
+func (p pending) Submit(ctx context.Context, thread string, s store.Submission) (own store.Submitted, others []store.Submitted, _ error) {
+	if s.Key != "here" {
+		return p.Store.Submit(ctx, thread, s)
+	}
+	id := p.put(thread)
+	return store.Submitted{ID: id, Turn: model.Turn{ID: id, ThreadID: thread, Status: model.TurnPending}}, nil, nil
+}
+
 // What each operation of the engine tells the other instances: all that changed for
 // them, and nothing if nothing did.
 func TestAnnouncements(t *testing.T) {
@@ -200,7 +215,17 @@ func TestAnnouncements(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	st := &telling{Store: db.Store}
+	put := func(thread, id, origin string) {
+		db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, input, mode, origin, created_at)
+			VALUES ($1, $2, 'acme', 'acme/', '[]', 'queue', $3, $4)`, id, thread, origin, db.Time(time.Now()))
+	}
+	rows := 0
+	st := &telling{Store: pending{db.Store, func(thread string) string {
+		rows++
+		id := fmt.Sprintf("00000000-0000-4000-8000-0000000001%02d", rows)
+		put(thread, id, store.OriginAPI)
+		return id
+	}}}
 	// Without Run, nothing looks at the threads, and the leases outlast the test.
 	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: 10 * time.Minute, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
 		Logger: slog.New(slog.DiscardHandler)}))
@@ -272,8 +297,7 @@ func TestAnnouncements(t *testing.T) {
 	cancelled := func(target model.CancelTarget) func() error { return func() error { return e.Cancel(ctx, target) } }
 	row := func(thread, id, origin string) func() error {
 		return func() error {
-			db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, input, mode, origin, created_at)
-				VALUES ($1, $2, 'acme', 'acme/', '[]', 'queue', $3, $4)`, id, thread, origin, db.Time(time.Now()))
+			put(thread, id, origin)
 			_, err := e.in.Look(ctx)
 			return err
 		}
@@ -378,4 +402,7 @@ func TestAnnouncements(t *testing.T) {
 	does("ExpectSubmit", "", func() error { e.ExpectSubmit(); return nil })
 	does("a row of an app", "work", row(f, "00000000-0000-4000-8000-000000000001", store.OriginApp))
 	does("a row whose call waits elsewhere", "work decided", row(f, "00000000-0000-4000-8000-000000000002", store.OriginAPI))
+	does("a row whose call waits here", "work", submit(f, "here", model.SubmitQueue))
+	put(f, "00000000-0000-4000-8000-000000000003", store.OriginAPI)
+	does("one that waits here and one that waits elsewhere", "work decided", submit(f, "here", model.SubmitQueue))
 }

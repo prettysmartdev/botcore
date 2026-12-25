@@ -47,7 +47,8 @@ func (e *Engine) committed(ctx context.Context, did store.Committed) {
 		e.nudgeDeletions()
 	}
 	e.out.Stored(did.Jobs)
-	if did.Decided {
+	if slices.ContainsFunc(did.Decided, func(id string) bool { return !e.in.Waits(id) }) {
+		// Those that wait here get their answer from the inbox next.
 		e.bus.Publish(bus.Decided)
 	}
 }
