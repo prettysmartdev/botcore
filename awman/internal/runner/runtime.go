@@ -1,0 +1,337 @@
+// Package runner is the botcore runtime that gives each thread a coding agent
+// in a sandbox, by driving the awman daemon on the same machine. A thread has
+// one awman session, which is a Git clone, and a turn is one awman command.
+//
+// The runner stays outside the sandbox. It holds botcore's lease, and nothing of
+// botcore is inside an agent's image.
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/prettysmartdev/botcore/awman/internal/config"
+	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+// The refs that say what a thread works on. They come from its bot or from the
+// thread itself.
+const (
+	// RefRepo is the address of the repository to clone.
+	RefRepo = "repo"
+	// RefBase is the branch, tag or commit that the thread's branch starts
+	// from. Without it, that is the repository's default branch.
+	RefBase = "base"
+	// RefPromptPrefix is text that comes before the input of every turn.
+	RefPromptPrefix = "prompt_prefix"
+)
+
+// The refs that the runtime keeps on a thread.
+const (
+	// RefConversation is the awman session and the agent's own id of the
+	// conversation in it, with a space between. The conversation's files are on
+	// the machine of that session and nowhere else.
+	RefConversation = "awman.conversation"
+	// RefCommit is the last commit of the thread's branch that awman pushed.
+	RefCommit = "awman.commit"
+)
+
+// LabelThread is the label that a thread's awman session carries, with the
+// thread's id as its value. LabelTurn is the same for a command and its turn.
+const (
+	LabelThread = "botcore/thread"
+	LabelTurn   = "botcore/turn"
+)
+
+// Options are the times that the runtime keeps. A zero value has its default.
+type Options struct {
+	// Poll is how often awman is asked while the runner waits for a clone or
+	// for a command to end. The default is half a second.
+	Poll time.Duration
+	// Settle is how long what the agent did waits before it is stored. The
+	// default is one second, so a crash costs about that much of the log.
+	Settle time.Duration
+	// CancelWait is how long the runner waits for awman to stop a command. The
+	// default is 8 seconds: a turn is told to stop when a third of botcore's
+	// lease is left, and that is 10 seconds of the default 30.
+	CancelWait time.Duration
+	// DaemonWait is for how long the awman daemon may be away during a turn
+	// before the turn fails. The default is 30 seconds.
+	DaemonWait time.Duration
+	// Logger is optional. The default is slog.Default().
+	Logger *slog.Logger
+}
+
+func (o Options) withDefaults() Options {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.Poll, 500*time.Millisecond)
+	def(&o.Settle, time.Second)
+	def(&o.CancelWait, 8*time.Second)
+	def(&o.DaemonWait, 30*time.Second)
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return o
+}
+
+// Runtime is one [[runtime]] entry of the configuration, as botcore sees it.
+type Runtime struct {
+	cfg config.Runtime
+	api daemon.API
+	o   Options
+	log *slog.Logger
+}
+
+// New makes the runtime for an entry of the configuration.
+func New(cfg config.Runtime, api daemon.API, o Options) *Runtime {
+	o = o.withDefaults()
+	return &Runtime{cfg: cfg, api: api, o: o, log: o.Logger.With("runtime", cfg.Name)}
+}
+
+// Name is the entry's name.
+func (r *Runtime) Name() string { return r.cfg.Name }
+
+// Capabilities are all off. Without Replay, botcore fails a turn that lost its
+// runner instead of starting it again, which is what on_interrupt = "stop"
+// promises: the agent may have acted outside its workspace, and nothing here
+// knows how far it got.
+func (r *Runtime) Capabilities() runtime.Capabilities { return runtime.Capabilities{} }
+
+// Version is the version of what the runtime stores in steps and refs, not of
+// the build.
+func (r *Runtime) Version() string { return "1" }
+
+// Open finds the thread's awman session on this machine, or has awman clone
+// the repository for a new one, and stops what an earlier owner left running
+// in it.
+func (r *Runtime) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	// Nothing in an error may give away a ref's value: everyone who can read
+	// the thread sees the error.
+	repo := th.Refs[RefRepo].Value
+	if repo == "" {
+		return nil, fmt.Errorf("the thread has no ref %q, so there is no repository to work on", RefRepo)
+	}
+	if !r.cfg.Allows(repo) {
+		return nil, fmt.Errorf("the runtime %q may not work on the repository in the thread's ref %q", r.cfg.Name, RefRepo)
+	}
+	base := th.Refs[RefBase].Value
+	if err := checkRevision(base); err != nil {
+		return nil, fmt.Errorf("the thread's ref %q %w", RefBase, err)
+	}
+
+	log := r.log.With("thread", th.ID, "epoch", th.Epoch)
+	s := &session{rt: r, thread: th, log: log, pushed: th.Refs[RefCommit].Value != ""}
+	id, err := r.attach(ctx, th, s.pushed, log)
+	if err != nil {
+		return nil, err
+	}
+	s.id = id
+	if err := s.quiet(ctx); err != nil {
+		return nil, err
+	}
+	if sess, conv, ok := strings.Cut(th.Refs[RefConversation].Value, " "); ok && sess == id {
+		s.stored = conv
+		if s.conversation == "" {
+			s.conversation = conv
+		}
+	}
+	return s, nil
+}
+
+// attach returns the thread's session on this machine, which it has awman
+// make if there is none. pushed says that the thread's branch is on the
+// remote.
+func (r *Runtime) attach(ctx context.Context, th runtime.Thread, pushed bool, log *slog.Logger) (string, error) {
+	id, err := r.find(ctx, th, log)
+	if err != nil || id != "" {
+		return id, err
+	}
+	repo, base := th.Refs[RefRepo].Value, th.Refs[RefBase].Value
+	// Once the branch is on the remote, the clone goes on from it, and the base
+	// is only where it once began.
+	if pushed {
+		base = ""
+	}
+	return r.create(ctx, th, repo, base, log)
+}
+
+// find returns the thread's session on this machine that is ready, or "" if
+// there is none. It closes one whose setup failed.
+func (r *Runtime) find(ctx context.Context, th runtime.Thread, log *slog.Logger) (string, error) {
+	found, err := r.api.Sessions(ctx, map[string]string{LabelThread: string(th.ID)})
+	if err != nil {
+		return "", fmt.Errorf("asking awman for the thread's session: %w", clean(err))
+	}
+	var live []daemon.Session
+	for _, s := range found {
+		switch {
+		case s.Closing:
+		case s.Setup == daemon.SetupFailed:
+			log.Warn("closing a session whose setup failed", "session", s.ID, "error", s.SetupError)
+			if err := r.api.CloseSession(ctx, s.ID); err != nil {
+				return "", fmt.Errorf("closing a session that awman could not set up: %w", clean(err))
+			}
+		default:
+			live = append(live, s)
+		}
+	}
+	switch len(live) {
+	case 0:
+		return "", nil
+	case 1:
+		return live[0].ID, r.ready(ctx, live[0].ID, log)
+	}
+	// Each could have files that the other lacks, and nothing says which one
+	// the last turn ran in. Somebody has to look.
+	ids := make([]string, len(live))
+	for i, s := range live {
+		ids[i] = s.ID
+	}
+	log.Error("awman has more than one session for the thread; close all but the right one", "sessions", ids)
+	return "", fmt.Errorf("awman has %d sessions for this thread on the runner's machine, and the runner can't tell which one is right", len(live))
+}
+
+// create has awman clone the repository, and waits until that is done.
+func (r *Runtime) create(ctx context.Context, th runtime.Thread, repo, base string, log *slog.Logger) (string, error) {
+	req := daemon.NewSession{
+		Repo: repo, Branch: "botcore/" + string(th.ID), Base: base, Push: true,
+		Labels: map[string]string{LabelThread: string(th.ID)},
+	}
+	var last error
+	for try := 1; try <= 2; try++ {
+		// awman answers a key that it has seen with what it answered then, also
+		// when that session failed or was closed since. So each clone has a key
+		// of its own, which only protects the one request.
+		var nonce [8]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return "", err
+		}
+		key := fmt.Sprintf("botcore/%s/e%d/%x", th.ID, th.Epoch, nonce)
+		s, err := r.api.CreateSession(ctx, key, req)
+		if err != nil {
+			return "", fmt.Errorf("asking awman for a clone: %w", clean(err))
+		}
+		if last = r.ready(ctx, s.ID, log); last == nil {
+			return s.ID, nil
+		}
+		if ctx.Err() != nil {
+			return "", last
+		}
+		if err := r.api.CloseSession(ctx, s.ID); err != nil {
+			log.Warn("could not close a session whose setup failed", "session", s.ID, "error", err)
+		}
+	}
+	if last == nil {
+		last = errors.New("awman closed the clone as soon as it was made")
+	}
+	return "", last
+}
+
+// ready waits until awman has set the session up.
+func (r *Runtime) ready(ctx context.Context, id string, log *slog.Logger) error {
+	for {
+		s, err := r.api.Session(ctx, id)
+		switch {
+		case err != nil:
+			return fmt.Errorf("asking awman about the clone: %w", clean(err))
+		case s.Closing:
+			return errors.New("the thread's awman session was closed while the runner waited for it")
+		case s.Setup == daemon.SetupReady:
+			return nil
+		case s.Setup == daemon.SetupFailed:
+			// What awman says can hold the repository's address, which is a ref.
+			log.Error("awman could not set up the clone", "session", id, "error", s.SetupError)
+			return errors.New("awman could not clone the repository or set up its branch; the runner's log says why")
+		}
+		if err := sleep(ctx, r.o.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// Deleted closes the thread's sessions on this machine. What runs in them is
+// stopped first, because awman lets a running command finish otherwise.
+func (r *Runtime) Deleted(ctx context.Context, th runtime.Thread) error {
+	found, err := r.api.Sessions(ctx, map[string]string{LabelThread: string(th.ID)})
+	if err != nil {
+		return clean(err)
+	}
+	log := r.log.With("thread", th.ID)
+	for _, s := range found {
+		if s.Closing {
+			continue
+		}
+		sess := &session{rt: r, thread: th, id: s.ID, log: log}
+		if err := sess.quiet(ctx); err != nil {
+			return err
+		}
+		if err := r.api.CloseSession(ctx, s.ID); err != nil {
+			return clean(err)
+		}
+		log.Info("closed the session of a deleted thread", "session", s.ID)
+	}
+	return nil
+}
+
+// checkRevision refuses a name that Git could read as an option or as more
+// than one revision.
+func checkRevision(rev string) error {
+	switch {
+	case strings.HasPrefix(rev, "-"):
+		return errors.New("starts with a dash")
+	case strings.Contains(rev, ".."):
+		return errors.New(`holds ".."`)
+	case strings.ContainsFunc(rev, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }):
+		return errors.New("holds a space or a control character")
+	}
+	return nil
+}
+
+// clean makes an error fit for a thread's log. A refusal by awman keeps its
+// code and loses its text, which can name a path, an id or a repository.
+// Anything else is about the connection to the daemon.
+func clean(err error) error {
+	var e *daemon.Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, daemon.ErrPromptTooLong):
+		return err
+	case errors.As(err, &e):
+		return fmt.Errorf("awman refused (%s)", code(e.Code))
+	}
+	return errors.New("the awman daemon did not answer")
+}
+
+// code returns awman's name for a problem if it looks like one.
+func code(c string) string {
+	if c == "" || len(c) > 64 || strings.ContainsFunc(c, func(r rune) bool {
+		return !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		return "no code"
+	}
+	return c
+}
+
+// sleep waits, unless ctx ends first.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
