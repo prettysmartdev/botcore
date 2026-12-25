@@ -411,6 +411,11 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 			if err := f.Outbox(ctx, turnID, jobs); err != nil {
 				return err
 			}
+			// The lease may be about to run out, or have run out. The next
+			// turn is offered for a whole one.
+			if err := f.Extend(ctx, t.o.LeaseTTL); err != nil {
+				return err
+			}
 		case !cur.Status.Ended():
 			return notRunning(cur)
 		}

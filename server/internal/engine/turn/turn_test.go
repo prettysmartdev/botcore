@@ -656,3 +656,17 @@ func TestEndRefusesBadInput(t *testing.T) {
 	r.equal(r.turnState(id).Status, model.TurnRunning)
 	r.log(l.Thread, model.EventTurnStarted)
 }
+
+// A result can come after the lease ran out. The turn that is offered with the
+// answer then has a whole lease, as the offer says, and nobody else gets it.
+func TestEndExtendsTheLease(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	r.submit(l.Thread)
+	r.expire(l.Thread)
+	next, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", nil)
+	r.ok(err)
+	if p, err := r.st.Peek(r.ctx, l.Thread); err != nil || p.LeaseExpired || next == nil {
+		t.Fatalf("the thread is %+v, %v, and the offer %+v; want a whole lease", p, err, next)
+	}
+}
