@@ -14,31 +14,33 @@ Download:
 The npm package `@botcore/cli`:
 - The name `botcore` on npm belongs to someone else.
 - It is a launcher without dependencies. When it is installed it fetches the binary of its own version from the GitHub release, over HTTPS, and checks it against the SHA-256 that is in the package. Nothing else comes from the network, and what doesn't match is never stored or run.
-- If install scripts are off or the network failed, the first `npx botcore` fetches it. A wrong checksum fails the install.
+- If install scripts are off or the fetch failed, the first `npx botcore` fetches it. Only a wrong checksum fails an install, because a project has more in it than botcore. A fetch ends after 5 minutes at the latest.
 - It passes on arguments, signals and the exit code.
+- For a program that starts botcore itself, `node node_modules/@botcore/cli/lib/path.js` prints the path of the binary, and fetches it first if it isn't there.
 - `HTTPS_PROXY` is honoured from Node 22.21 and 24.5 on. A mirror can't be set.
 
 Quickstarts, from nothing to a first reply: [Go](../../docs/quickstart-go.md) and [TypeScript](../../docs/quickstart-typescript.md).
 
 In a container:
 - The image has the static binary, the certificates of public authorities and nothing else: no shell, no package manager. It runs as user 65532. Its entry point is `botcore`, and its working directory is `/data`.
-- `botcore dev`, with the data in the project like without a container:
+- `botcore dev`, with the data in a named volume:
 
   ```sh
-  docker run --rm --user "$(id -u):$(id -g)" -p 127.0.0.1:8080:8080 -v "$PWD:/data" \
+  docker run --rm -p 127.0.0.1:8080:8080 -v botcore-dev:/data \
     ghcr.io/prettysmartdev/botcore dev --listen 0.0.0.0 --unsafe-listen --port 8080
   ```
 
 - `--unsafe-listen` is needed there, because a published port arrives at the container's own address and not at its loopback. The token of `botcore dev` is no secret, so what keeps others out is the `127.0.0.1:` in `-p`. Without it, everybody who can reach the machine can do anything with this botcore. Other containers on the same Docker network can reach it in any case. Use the same port on both sides, because the URL that it prints and writes to `.botcore/dev.env` has the inner one.
-- A named volume (`-v botcore:/data`) belongs to user 65532 by itself and needs no `--user`.
+- A named volume belongs to user 65532 by itself. On Linux it can be the project instead, with `--user "$(id -u):$(id -g)" -v "$PWD:/data"`. Don't do that with Docker Desktop on macOS or Windows: there the directory is shared with a virtual machine, and SQLite's WAL and the lock on `.botcore` need locks and shared memory, which such a share doesn't promise. The database could be damaged, above all if a program outside the container opens it too.
 - To serve with a token of your own, the container has to listen on its own address too:
 
   ```sh
   docker run --rm -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db ghcr.io/prettysmartdev/botcore migrate
-  docker run -p 8080:8080 -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db \
+  docker run -p 127.0.0.1:8080:8080 -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db \
     -e BOTCORE_LISTEN=0.0.0.0:8080 -e BOTCORE_TOKEN ghcr.io/prettysmartdev/botcore serve
   ```
 
+- That is plain HTTP, so with `-p 8080:8080` in its place, tokens and conversations cross the network for everybody on the way to read, and Docker opens the port on all addresses, often past the firewall of the machine. To serve other machines, put a proxy with TLS in front of it.
 - `docker stop` waits 10 seconds before it kills, and botcore seldom needs more than 7. With `--stop-timeout 20` it always has enough.
 
 On a developer's machine:

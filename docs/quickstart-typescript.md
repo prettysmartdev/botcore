@@ -74,6 +74,8 @@ test("the agent", async () => {
 
 The option `env` has settings of botcore by the names of their variables. The turn of a runner that is killed goes on once its lease has run out, which takes 30 seconds. A test that kills runners sets a shorter one: `startBotcore({ env: { BOTCORE_LEASE_TTL: "4s" } })`.
 
+If a test ends without `stop`, or is killed, its botcore stops too.
+
 ## If something is wrong
 
 - `npx botcore doctor` checks the database, the port and the connection, and says what to change.
@@ -88,12 +90,14 @@ In a clone of this repository, build both packages and the binaries they need. T
 
 ```sh
 make dist npm-packages VERSION=v0.0.0-local.1
-export BOTCORE_TEST_CLI_RELEASE="$PWD/dist/release"
 ```
 
-In your project, with that variable set, install the two files instead of the names:
+In your project, install the two files instead of the names. The variable says where the binary is, in place of a release on GitHub, and only this one command needs it:
 
 ```sh
 npm install /path/to/botcore/dist/npm/botcore-sdk-0.0.0-local.1.tgz
-npm install --save-dev /path/to/botcore/dist/npm/botcore-cli-0.0.0-local.1.tgz
+BOTCORE_TEST_CLI_RELEASE=/path/to/botcore/dist/release \
+  npm install --save-dev /path/to/botcore/dist/npm/botcore-cli-0.0.0-local.1.tgz
 ```
+
+The checksums are in the package here too, so build both again together: a binary from another build is refused.
