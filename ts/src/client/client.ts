@@ -19,7 +19,10 @@ export interface Config {
 }
 
 export interface CallOptions {
-  /** Gives the call up when it ends. The call then throws its reason. */
+  /**
+   * Gives the call up when it ends. The call then throws its reason. botcore isn't told of a
+   * timeout beforehand, so the call may have taken effect.
+   */
   signal?: AbortSignal | undefined;
 }
 
@@ -51,7 +54,8 @@ export interface Input {
   messages?: Message[] | undefined;
   /**
    * Makes the submit safe to repeat: a second one with the same key adds nothing and returns the
-   * first one's turn.
+   * first one's turn. If the first was not stored, the repeat comes after what was submitted
+   * meanwhile.
    */
   key?: string | undefined;
   /**
@@ -158,7 +162,18 @@ export class Client {
     return this.#conn.createThread(signal, { scope, labels, runtime, bot });
   }
 
-  /** Sends input to a thread and doesn't wait for the turn to run. A string is one message from the user. */
+  /**
+   * Sends input to a thread and doesn't wait for the turn to run. A string is one message from the
+   * user.
+   *
+   * While other writes have the thread, it waits for its place in the queue: about 10 seconds
+   * at most without a key, and with one 5 to 7.5 over several tries. After that it fails with
+   * `unavailable`. Repeat it with the same key then: the input is never stored twice.
+   *
+   * A repeat takes a new place in the order, also one that the SDK makes by itself, and comes after
+   * what was submitted to the thread meanwhile. If the order matters, wait for each `submit` to
+   * succeed before the next.
+   */
   async submit(thread: string, input: string | Input, { signal = never }: CallOptions = {}): Promise<Submitted> {
     const { text = "", messages = [], key = "", mode = "queue" } = typeof input === "string" ? { text: input } : input;
     if (mode !== "queue" && mode !== "steer") throw new BotcoreError("invalid", `there is no submit mode ${JSON.stringify(mode)}`);

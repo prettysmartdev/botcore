@@ -127,7 +127,7 @@ export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=token-for-trying-it-out
 (cd example && go run ./cmd/minimal)   # or: node ts/dist/e2e/minimal.js
 ```
 
-Then create a thread for it, submit a turn and read what it said. An app does that with the client of the SDK, but every call also works as plain JSON:
+Then create a thread for it, submit a turn and read what it said. An app does that with the client of the SDK, and gives each submit a `key`: a submit can wait some seconds while other writes have the thread, and with the same key it is safe to repeat. Every call also works as plain JSON:
 
 ```sh
 call() { curl -s -H 'Authorization: Bearer dev' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }

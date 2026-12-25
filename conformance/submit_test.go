@@ -3,6 +3,7 @@ package conformance
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +13,19 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
-// waiting is how many submits to the thread are not decided yet.
-func (w *world) waiting(th *thread) int {
+// waitingIDs are the submits to the thread that are not decided yet.
+func (w *world) waitingIDs(th *thread) (ids []string) {
 	w.t.Helper()
-	return len(w.d.query(w.ctx, "CAST(id AS text) FROM inbox", "thread_id", th.id, "AND decided_at IS NULL"))
+	for _, row := range w.d.query(w.ctx, "CAST(id AS text) FROM inbox", "thread_id", th.id, "AND decided_at IS NULL ORDER BY seq") {
+		ids = append(ids, row[0])
+	}
+	return ids
 }
 
-// submitting has the client submit with a key, and gives its answer later.
+func (w *world) waiting(th *thread) int { w.t.Helper(); return len(w.waitingIDs(th)) }
+
+// submitting has the client submit, and gives its answer later. An empty key is
+// none.
 func (c *client) submitting(th *thread, key string) <-chan returned {
 	answer := make(chan returned, 1)
 	go func() { answer <- c.ask(nil, "submit", op{"thread": th.id, "text": "[]", "key": key}) }()
@@ -96,6 +103,108 @@ func TestConformanceSubmitWaits(t *testing.T) {
 	})
 }
 
+// Without a key, nothing is tried again. So the one try has to last for as long as
+// botcore waits, and not only for as long as one of several tries does.
+func TestConformanceSubmitWaitsWithoutAKey(t *testing.T) {
+	t.Parallel()
+	needsRowLocks(t)
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		unlock := d.lock(t, th)
+		answer := c.submitting(th, "")
+		w.until("the submit to wait", func() bool { return w.waiting(th) == 1 })
+		first := w.waitingIDs(th)
+		time.Sleep(4 * time.Second) // for so long the thread is locked
+		if got := w.waitingIDs(th); !slices.Equal(got, first) {
+			t.Errorf("%v waits, want still %v", got, first)
+		}
+		unlock()
+		got := <-answer
+		if got.Error != nil {
+			t.Fatalf("the submit failed with %+v", *got.Error)
+		}
+		if turns := w.turns(th); len(turns) != 1 || turns[0][0] != read[submitted](t, got.OK).Turn {
+			t.Errorf("the turns are %v, want the one of the answer %s", turns, got.OK)
+		}
+	})
+}
+
+// A submit with a key goes on when its first try has run out of time, and its
+// caller sees nothing of that. What was submitted meanwhile comes first.
+func TestConformanceSubmitTriedAgain(t *testing.T) {
+	t.Parallel()
+	needsRowLocks(t)
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		unlock := d.lock(t, th)
+		answer := c.submitting(th, "k")
+		w.until("the first try to wait", func() bool { return w.waiting(th) == 1 })
+		first := w.waitingIDs(th)[0]
+		other := make(chan string, 1) // the suite's own, which is one try
+		go func() {
+			res, err := w.api.Submit(w.ctx, connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: th.id, Input: user("[]")}))
+			if err != nil {
+				w.complain("the submit of the suite: %v", err)
+				other <- ""
+				return
+			}
+			other <- res.Msg.GetTurnId()
+		}()
+		w.until("the second try to wait behind the other submit", func() bool {
+			ids := w.waitingIDs(th)
+			return len(ids) == 2 && !slices.Contains(ids, first)
+		})
+		unlock()
+		got := <-answer
+		if got.Error != nil {
+			t.Fatalf("the submit failed with %+v", *got.Error)
+		}
+		want := []string{<-other, read[submitted](t, got.OK).Turn}
+		var turns []string
+		for _, turn := range w.turns(th) {
+			turns = append(turns, turn[0])
+		}
+		if !slices.Equal(turns, want) || w.waiting(th) != 0 {
+			t.Errorf("the turns are %v, and %d submits wait; want %v and none", turns, w.waiting(th), want)
+		}
+	})
+}
+
+// While botcore is unavailable, a submit with a key is sent again, with the same
+// key. If botcore is busy, the caller has to know at once.
+func TestConformanceSubmitRepeats(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		submit := op{"thread": th.id, "text": "[]", "key": "k"}
+		c.relay.fail(coded(connect.CodeResourceExhausted, botcorev1.ErrorCode_ERROR_CODE_BUSY), 2)
+		if got := c.ask(nil, "submit", submit); got.Error == nil || *got.Error != (failure{Code: "busy", Retryable: true}) {
+			t.Errorf("a submit while botcore is busy gave %s, want busy", encode(got))
+		}
+		if n := c.relay.left(); n != 1 {
+			t.Errorf("a submit while botcore is busy was sent %d times, want once", 2-n)
+		}
+		c.relay.fail(coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE), 2)
+		got := read[submitted](t, c.do("submit", submit))
+		if n := c.relay.left(); n != 0 || !got.Created {
+			t.Errorf("a submit while botcore was unavailable twice gave %+v, with %d failures to come", got, n)
+		}
+		turns := d.query(w.ctx, "CAST(id AS text), key FROM turns", "thread_id", th.id, "")
+		if len(turns) != 1 || turns[0][0] != got.Turn || turns[0][1] != "k" {
+			t.Errorf("the turns and their keys are %v, want %s with the key k", turns, got.Turn)
+		}
+	})
+}
+
 // A submit whose thread stays locked for longer than the client tries is
 // unavailable, and leaves nothing that becomes a turn later. The same call then
 // makes one turn.
@@ -131,20 +240,24 @@ func TestConformanceSubmitAtTheStop(t *testing.T) {
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		c := w.client(s, "c", clientOptions{})
-		th, other := w.thread("root", "script"), w.thread("other", "script")
-		unlock, unlockOther := d.lock(t, th), d.lock(t, other)
-		answer := c.submitting(th, "k")
+		th, other, once := w.thread("root", "script"), w.thread("other", "script"), w.thread("once", "script")
+		unlock, unlockOther, unlockOnce := d.lock(t, th), d.lock(t, other), d.lock(t, once)
+		answer, tried := c.submitting(th, "k"), c.submitting(once, "")
 		plain := make(chan error, 1) // once, and without the shorter limit of an SDK
 		go func() {
 			_, err := w.api.Submit(w.ctx, connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: other.id, Input: user("[]")}))
 			plain <- err
 		}()
-		w.until("the submits to wait", func() bool { return w.waiting(th) == 1 && w.waiting(other) == 1 })
+		w.until("the submits to wait", func() bool { return w.waiting(th) == 1 && w.waiting(other) == 1 && w.waiting(once) == 1 })
 		d.process().stop(t)
 		if code := codeOf(<-plain); code != botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE {
 			t.Errorf("the submit without an SDK got %v, want unavailable", code)
 		}
-		if n := w.waiting(th) + w.waiting(other); n != 0 {
+		// The SDK has the same answer of botcore, and not a connection that broke.
+		if got := <-tried; got.Error == nil || *got.Error != (failure{Code: "unavailable", Retryable: true}) {
+			t.Errorf("the SDK's submit without a key gave %s, want unavailable from botcore", encode(got))
+		}
+		if n := w.waiting(th) + w.waiting(other) + w.waiting(once); n != 0 {
 			t.Errorf("%d submits are left in the inbox of a botcore that has stopped", n)
 		}
 		if log, err := os.ReadFile(filepath.Join(d.dir, "botcore.log")); err != nil || strings.Contains(string(log), "were cut off") {
@@ -153,16 +266,20 @@ func TestConformanceSubmitAtTheStop(t *testing.T) {
 		d.start()
 		unlock()
 		unlockOther()
+		unlockOnce()
 		// The SDK repeats it by itself, unless the start took too long.
 		got := <-answer
 		if got.Error != nil {
+			if !got.Error.Retryable || got.Error.Code != "unavailable" && !got.Error.Unreachable {
+				t.Errorf("the SDK's submit with a key gave %s, want an error that can pass", encode(got))
+			}
 			got = c.ask(nil, "submit", op{"thread": th.id, "text": "[]", "key": "k"})
 		}
 		if turns := w.turns(th); got.Error != nil || len(turns) != 1 || turns[0][0] != read[submitted](t, got.OK).Turn {
 			t.Errorf("the turns are %v, want the one of the answer %s", turns, encode(got))
 		}
-		if n := len(w.turns(other)); n != 0 {
-			t.Errorf("a submit that was unavailable became %d turns", n)
+		if n := len(w.turns(other)) + len(w.turns(once)); n != 0 {
+			t.Errorf("submits that were unavailable became %d turns", n)
 		}
 	})
 }
