@@ -213,7 +213,7 @@ func (b *acpBench) Use(h realagent.Host) error {
 		runner, args = "node", []string{"--enable-source-maps", "../ts/dist/e2e/acprunner.js"}
 	}
 	b.run = b.e.acpRunner(runner, []string{
-		"BOTCORE_URL=" + b.e.urls[0], "BOTCORE_TOKEN=" + token, "EXAMPLE_ACP_HOST=" + string(raw),
+		"BOTCORE_URL=" + b.e.urls[0], "BOTCORE_TOKEN=" + b.e.token, "EXAMPLE_ACP_HOST=" + string(raw),
 	}, args...)
 	return nil
 }

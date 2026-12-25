@@ -4,10 +4,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { randomBytes, randomInt } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import * as http from "node:http";
-import type { AddressInfo } from "node:net";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,33 +29,46 @@ export const skip = !database && !required && "BOTCORE_TEST_DATABASE_URL is not 
 export const inRepository = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 export const bin = process.env.BOTCORE_TEST_BIN ?? inRepository("bin/botcore");
 
-export const token = "token-of-the-e2e-tests";
 export const text = (b: Uint8Array) => new TextDecoder().decode(b);
 export const user = (input: string) => [{ role: "user", text: input }];
 
 /** Listens on a free port, and returns where. */
-export async function listen(server: http.Server): Promise<string> {
+export async function listen(server: net.Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
 }
 
 /**
- * An address that nobody listens on. Its port is one that the system gives to nobody by itself, so
- * that it stays free while botcore is restarted, unless another World happens to choose it too.
+ * Passes connections on to a botcore that can come and go. The system can give the port of a server
+ * that is down to somebody else, and Node can't keep one without listening on it. This one listens
+ * until the end, and breaks each connection while botcore is away.
  */
-async function freeAddress(): Promise<string> {
-  for (let tries = 0; tries < 100; tries++) {
-    const port = 10_000 + randomInt(22_000);
-    const probe = http.createServer();
-    const free = await new Promise<boolean>((resolve) => {
-      probe.once("error", () => resolve(false));
-      probe.listen(port, "127.0.0.1", () => resolve(true));
-    });
-    if (!free) continue;
-    await new Promise((resolve) => probe.close(resolve));
-    return `127.0.0.1:${port}`;
+class Relay {
+  readonly #server = net.createServer((near) => {
+    if (!this.target) return void near.destroy();
+    const { hostname, port } = new URL(this.target);
+    const far = net.connect(Number(port), hostname);
+    for (const [from, to] of [[near, far], [far, near]] as const) {
+      from.on("error", () => to.destroy()).once("close", () => to.destroy()).pipe(to);
+    }
+  });
+  /** Where botcore is, if it is there. */
+  target: string | undefined;
+
+  start(): Promise<string> {
+    return listen(this.#server);
   }
-  throw new Error("found no port that is free");
+
+  stop(): void {
+    this.#server.close();
+  }
+}
+
+export interface StartOptions {
+  /** Where botcore listens. By default the system chooses a free port. */
+  address?: string;
+  /** Whether the test calls restart(). */
+  restarts?: boolean;
 }
 
 /** Waits until a program has ended, and returns its exit code. */
@@ -69,6 +81,8 @@ export async function ended(p: ChildProcess): Promise<number | null> {
 export class World {
   /** Is part of every name that others on the database could also use. */
   readonly id = randomBytes(6).toString("hex");
+  /** The token of an administrator. No other deployment knows it, so a runner that another run left behind gets nothing here. */
+  readonly token = `e2e-${randomBytes(32).toString("hex")}`;
   /** What the programs wrote. */
   readonly logs: string[] = [];
   readonly db = new pg.Client(database);
@@ -79,8 +93,8 @@ export class World {
   readonly #programs = new Set<ChildProcess>();
   #connected = false;
   #dir: string | undefined;
-  #serve!: () => ChildProcess;
   #botcore!: ChildProcess;
+  #relay: Relay | undefined;
 
   /** The settings that botcore runs with. */
   env: Record<string, string> = {};
@@ -88,24 +102,23 @@ export class World {
   /** On sqlite, there is no `db`. */
   constructor(readonly database: "postgres" | "sqlite" = "postgres") {}
 
-  /** address is where to try to listen first. */
-  async start(address?: string): Promise<void> {
+  async start({ address = "127.0.0.1:0", restarts = false }: StartOptions = {}): Promise<void> {
     assert.ok(existsSync(bin), `${bin} is not there; run make build`);
-    this.env = { BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(), BOTCORE_TOKEN: token };
+    this.env = { BOTCORE_DATABASE_URL: this.database === "sqlite" ? this.#sqlite() : await this.#postgres(), BOTCORE_TOKEN: this.token };
 
     assert.equal(await ended(this.program(bin, ["migrate"], this.env)), 0, this.logs.join(""));
-    this.#serve = () => this.program(bin, ["serve", "--listen", new URL(this.url).host, "--lease-ttl", "5s", "--sweep-interval", "100ms"], this.env);
-    this.url = `http://${address ?? (await freeAddress())}`;
-    for (let tries = 1; !(await this.#serves()); tries++) {
-      assert.ok(tries < 10, `ten addresses were taken, ${this.url} last`);
-      this.url = `http://${await freeAddress()}`;
+    this.url = await this.#serve(address);
+    if (restarts) {
+      this.#relay = new Relay();
+      this.#relay.target = this.url;
+      this.url = await this.#relay.start();
     }
     const transport = createConnectTransport({
       baseUrl: this.url,
       httpVersion: "1.1",
       interceptors: [
         (next) => (req) => {
-          req.header.set("Authorization", `Bearer ${token}`);
+          req.header.set("Authorization", `Bearer ${this.token}`);
           req.header.set("Botcore-Protocol-Version", "2");
           return next(req);
         },
@@ -116,21 +129,21 @@ export class World {
   }
 
   /**
-   * Starts botcore and waits until it serves. False if somebody else has the address. That is not
-   * enough to know that somebody answers there: it could be the botcore of another World, which
-   * takes the same calls and has another database.
+   * Starts botcore, waits until it says that it serves, and returns where. That somebody answers at
+   * an address is not enough: it could be the botcore of another World, which takes the same calls
+   * and has another database.
    */
-  async #serves(): Promise<boolean> {
-    const p = this.#serve();
-    this.#botcore = p;
+  async #serve(address: string): Promise<string> {
+    const p = (this.#botcore = this.program(bin, ["serve", "--listen", address, "--lease-ttl", "5s", "--sweep-interval", "100ms"], this.env));
     let said = "";
     for (const out of [p.stdout!, p.stderr!]) out.on("data", (b: Buffer) => (said += b.toString()));
     let closed = false;
     p.once("close", () => (closed = true));
-    await this.until("botcore to serve", () => said.includes("botcore is serving") || closed || undefined);
-    if (said.includes("botcore is serving")) return true;
-    assert.match(said, /address already in use/, "botcore ended instead of serving");
-    return false;
+    const serving = /botcore is serving.*\blisten=(\S+).*\n/;
+    await this.until("botcore to serve", () => serving.test(said) || closed || undefined);
+    const at = serving.exec(said)?.[1];
+    assert.ok(at, `botcore ended instead of serving at ${address}: ${said}`);
+    return `http://${at}`;
   }
 
   #sqlite(): string {
@@ -149,26 +162,29 @@ export class World {
     return own.href;
   }
 
-  /** Kills botcore the way a crash does, and starts it again on the same port. */
+  /** Kills botcore the way a crash does, and starts it again. Clients find it where it was. */
   async restart(): Promise<void> {
+    assert.ok(this.#relay, "start was not told that botcore restarts");
+    this.#relay.target = undefined;
     await this.kill(this.#botcore, "SIGKILL");
-    for (const deadline = performance.now() + 20_000; !(await this.#serves()); ) {
-      assert.ok(performance.now() < deadline, `somebody else has taken ${this.url}`);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    this.#relay.target = await this.#serve("127.0.0.1:0");
   }
 
   async stop(): Promise<void> {
     for (const p of [...this.#programs].reverse()) await this.kill(p, "SIGKILL");
+    this.#relay?.stop();
     if (this.#dir) rmSync(this.#dir, { recursive: true, force: true });
     if (!this.#connected) return;
     await this.db.query(`DROP SCHEMA IF EXISTS ${this.#schema} CASCADE`);
     await this.db.end();
   }
 
-  /** Starts a program, which is killed at the end if it still runs. */
+  /**
+   * Starts a program, which is killed at the end if it still runs. Nothing is written to its stdin.
+   * That ends with this process, also if it is killed, and a runner ends then: see orphan.ts.
+   */
   program(path: string, args: string[], env: Record<string, string>): ChildProcess {
-    const p = spawn(path, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(path, args, { env: { ...process.env, EXAMPLE_END_WITH_STDIN: "1", ...env }, stdio: "pipe" });
     p.stdout.on("data", (b: Buffer) => this.logs.push(b.toString()));
     p.stderr.on("data", (b: Buffer) => this.logs.push(b.toString()));
     p.once("exit", () => this.#programs.delete(p));

@@ -6,6 +6,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/prettysmartdev/botcore/sdk v0.0.0
 	github.com/prettysmartdev/botcore/server v0.0.0
+	github.com/prettysmartdev/botcore/testkit v0.0.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -34,4 +35,5 @@ replace (
 	github.com/prettysmartdev/botcore/proto => ../proto
 	github.com/prettysmartdev/botcore/sdk => ../sdk
 	github.com/prettysmartdev/botcore/server => ../server
+	github.com/prettysmartdev/botcore/testkit => ../testkit
 )

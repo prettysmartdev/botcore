@@ -14,7 +14,7 @@ import type { Event, Feed, StepText, Update } from "@botcore/sdk/browser";
 import { Client } from "@botcore/sdk/client";
 
 import { bundle } from "./bundle.js";
-import { bin, listen, skip, text as decode, token, World } from "./harness.js";
+import { bin, listen, skip, text as decode, World } from "./harness.js";
 
 const script = await bundle(`export * from "@botcore/sdk/browser";`, { format: "esm" });
 const { Feed: BrowserFeed, readEvents } = (await import(
@@ -64,13 +64,13 @@ for (const database of ["postgres", "sqlite"] as const) {
     let bff: Bff;
 
     before(async () => {
-      await world.start();
+      await world.start({ restarts: true });
       app = new Client({ url: world.url, token: await serviceToken(world) });
       const login = (request: Request) => users[/user=(\w+)/.exec(request.headers.get("Cookie") ?? "")?.[1] ?? ""];
       bff = new Bff({ client: app, login, path: "/botcore" });
       handler = nodeHandler(bff);
       base = await listen(server);
-      world.script("runner.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: token, RUNTIME: runtime, TEST_URL: await listen(control) });
+      world.script("runner.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: world.token, RUNTIME: runtime, TEST_URL: await listen(control) });
     });
 
     after(async () => {
@@ -226,7 +226,7 @@ for (const database of ["postgres", "sqlite"] as const) {
     });
 
     test("only the administrator is told the refs of a bot", async () => {
-      const admin = new Client({ url: world.url, token });
+      const admin = new Client({ url: world.url, token: world.token });
       const name = `bot-${world.id}`;
       await admin.putBot({ name, runtime, refs: { box: "hidden" } });
       const alice = await bff.client(new Request("http://app/", { headers: { Cookie: "user=alice" } }));

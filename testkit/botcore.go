@@ -56,11 +56,16 @@ type Botcore struct {
 // it listen at an address. It returns an error if botcore doesn't get the address.
 func Serve(t testing.TB, addr *Addr, log string, cmd func(listen string) *exec.Cmd) (*Botcore, error) {
 	b := &Botcore{t: t, addr: addr, cmd: cmd, log: log}
+	t.Cleanup(func() {
+		if p := b.Process(); p != nil {
+			p.Kill()
+		}
+	})
 	return b, b.try()
 }
 
 func (b *Botcore) try() error {
-	p, err := Start(b.t, b.cmd(b.addr.String()), b.log)
+	p, err := Start(b.cmd(b.addr.String()), b.log)
 	if err != nil {
 		return err
 	}

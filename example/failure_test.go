@@ -112,7 +112,7 @@ func (e *env) local(instance int, id string, hc *http.Client, maxTurns int, rts 
 		defer close(r.done)
 		defer f.Close()
 		if err := runtime.Run(ctx, runtime.Config{
-			URL: e.urls[instance%len(e.urls)], Token: token, RunnerID: id, Runtimes: rts,
+			URL: e.urls[instance%len(e.urls)], Token: e.token, RunnerID: id, Runtimes: rts,
 			MaxThreads: maxTurns, HTTPClient: &http.Client{Transport: net}, Logger: slog.New(slog.NewTextHandler(f, nil)),
 		}); err != nil {
 			e.t.Errorf("runner %s: %v", id, err)
@@ -925,14 +925,21 @@ func TestFailureClientCallsAppendNoEvents(t *testing.T) {
 	e := newEnv(t, envOptions{instances: 2})
 	ctx := testContext(t)
 	c := e.client(0)
-	// The instances sweep every 100 ms, so half a second shows whether one of
-	// them reacts to a call.
+	// Each instance is given something later that it has to react to, the cancel of a
+	// turn in another thread. When that has its end, a reaction to the call would be
+	// there too.
 	unchanged := func(after string, th core.ThreadID, want int) {
 		t.Helper()
-		for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-			if evs := must(readLog(ctx, c, th))(t); len(evs) != want {
-				t.Fatalf("after %s with no runner connected, the log went from %d to %d events", after, want, len(evs))
+		for i := range e.botcores {
+			c := e.client(i)
+			other, turns := newThread(ctx, t, c, "nobody", "go")
+			if err := c.CancelTurn(ctx, turns[0]); err != nil {
+				t.Fatal(err)
 			}
+			wantEnd(ctx, t, c, other, turns[0], "cancelled")
+		}
+		if evs := must(readLog(ctx, c, th))(t); len(evs) != want {
+			t.Fatalf("after %s with no runner connected, the log went from %d to %d events", after, want, len(evs))
 		}
 	}
 

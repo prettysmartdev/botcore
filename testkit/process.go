@@ -35,14 +35,14 @@ var running struct {
 }
 
 // Start starts a program that writes to the end of the file log, unless its output
-// goes elsewhere. The test kills it when it ends.
+// goes elsewhere. Whoever starts it has to kill it when the test ends.
 //
 // The program is a process group of its own, so that what it starts dies with it.
 // Therefore it doesn't get the signal of a Ctrl-C. This process kills it then. For
 // when this one is killed itself, the program gets a standard input that nothing
 // is written to and that ends with this process. A runner that must not outlive its
 // test ends when that does.
-func Start(t testing.TB, cmd *exec.Cmd, log string) (*Process, error) {
+func Start(cmd *exec.Cmd, log string) (*Process, error) {
 	f, err := os.OpenFile(log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
@@ -75,7 +75,6 @@ func Start(t testing.TB, cmd *exec.Cmd, log string) (*Process, error) {
 	}
 	running.all[p] = true
 	go p.wait()
-	t.Cleanup(p.Kill)
 	return p, nil
 }
 

@@ -330,7 +330,7 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	cmd := exec.Command(s.Run[0], s.Run[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(cfg))
-	r.Process, err = testkit.Start(w.t, cmd, r.log)
+	r.Process, err = testkit.Start(cmd, r.log)
 	close(r.started)
 	if err != nil {
 		_ = server.Close()

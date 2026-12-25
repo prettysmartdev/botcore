@@ -12,11 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prettysmartdev/botcore/example/orphan"
+
 	"github.com/prettysmartdev/botcore/example/probe"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 func main() {
+	orphan.Watch()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	caps := os.Getenv("PROBE_CAPS")
 	maxTurns, _ := strconv.Atoi(os.Getenv("PROBE_MAX_TURNS"))

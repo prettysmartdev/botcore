@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 		serve(os.Getenv("TESTKIT_LISTEN"))
 	case "suite": // that starts one of each and hangs
 		for _, part := range []string{"polite", "deaf"} {
-			if _, err := Start(bare{}, play(part, os.Getenv("TESTKIT_AT")), filepath.Join(os.Getenv("TESTKIT_DIR"), "log")); err != nil {
+			if _, err := Start(play(part, os.Getenv("TESTKIT_AT")), filepath.Join(os.Getenv("TESTKIT_DIR"), "log")); err != nil {
 				log.Fatal(err)
 			}
 		}
@@ -66,12 +66,6 @@ func play(part, at string) *exec.Cmd {
 	cmd.Env = append(os.Environ(), "TESTKIT_PLAYS="+part, "TESTKIT_AT="+at)
 	return cmd
 }
-
-// bare is the test of a suite that never gets to its end.
-type bare struct{ testing.TB }
-
-func (bare) Helper()        {}
-func (bare) Cleanup(func()) {}
 
 // interrupted starts a suite, has a signal end it, and returns the connections of
 // the two processes that it had started.

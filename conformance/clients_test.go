@@ -131,7 +131,7 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	if c.in, err = cmd.StdinPipe(); err != nil {
 		w.t.Fatal(err)
 	}
-	if c.Process, err = testkit.Start(w.t, cmd, c.log); err != nil {
+	if c.Process, err = testkit.Start(cmd, c.log); err != nil {
 		w.t.Fatal(err)
 	}
 	w.t.Cleanup(func() {
