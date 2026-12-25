@@ -2,8 +2,8 @@
 
 ## Installing and running
 Installation:
-- The `botcore` binary, which `make build` makes, or the Go server module embedded in a program.
-- Released binaries and a container image (planned, #15).
+- The `botcore` binary of a release, from GitHub, `go install`, npm or the container image, or the Go server module embedded in a program. [`uxui/setup.md`](../uxui/setup.md) has them all. Until the first release is tagged, `make build` in a clone makes the binary.
+- `botcore version` says which one runs.
 
 Setup and run:
 - Run `botcore migrate`, then `botcore serve`.

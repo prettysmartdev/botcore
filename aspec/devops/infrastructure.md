@@ -1,6 +1,6 @@
 # Infrastructure
 
-Deployment platform: any host that runs a binary, or a container (planned, #15). A Helm chart and an operator for Kubernetes (planned, #17).
+Deployment platform: any host that runs a binary, or a container. A Helm chart and an operator for Kubernetes (planned, #17).
 Cloud platform: any
 Automation: the user's own
 

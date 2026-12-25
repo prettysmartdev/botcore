@@ -3,8 +3,43 @@
 ## User installation
 
 Download:
-- Server: the `botcore` binary or container image (planned, #15). Today, `make build` in a clone makes the binary.
-- SDK: the Go modules and `@botcore/sdk` from npm (planned, #15), or the Rust crate (planned). Today, use them from a clone, as the README says.
+- Server, all of the same version:
+  - `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest`
+  - An archive for Linux, macOS or Windows, on amd64 or arm64, from the GitHub release. `checksums.txt` beside them has the SHA-256 of each. The binaries are not signed, so macOS and Windows can ask before they run one that a browser fetched.
+  - `npm install --save-dev @botcore/cli` for a TypeScript project, then `npx botcore`.
+  - The container image `ghcr.io/prettysmartdev/botcore`.
+- SDK: `go get github.com/prettysmartdev/botcore/sdk`, `npm install @botcore/sdk`, or the Rust crate (planned).
+- The first release is not tagged yet, so today all of it comes from a clone: `make build`. The [quickstarts](../../docs) say how a project uses it.
+
+The npm package `@botcore/cli`:
+- The name `botcore` on npm belongs to someone else.
+- It is a launcher without dependencies. When it is installed it fetches the binary of its own version from the GitHub release, over HTTPS, and checks it against the SHA-256 that is in the package. Nothing else comes from the network, and what doesn't match is never stored or run.
+- If install scripts are off or the network failed, the first `npx botcore` fetches it. A wrong checksum fails the install.
+- It passes on arguments, signals and the exit code.
+- `HTTPS_PROXY` is honoured from Node 22.21 and 24.5 on. A mirror can't be set.
+
+Quickstarts, from nothing to a first reply: [Go](../../docs/quickstart-go.md) and [TypeScript](../../docs/quickstart-typescript.md).
+
+In a container:
+- The image has the static binary, the certificates of public authorities and nothing else: no shell, no package manager. It runs as user 65532. Its entry point is `botcore`, and its working directory is `/data`.
+- `botcore dev`, with the data in the project like without a container:
+
+  ```sh
+  docker run --rm --user "$(id -u):$(id -g)" -p 127.0.0.1:8080:8080 -v "$PWD:/data" \
+    ghcr.io/prettysmartdev/botcore dev --listen 0.0.0.0 --unsafe-listen --port 8080
+  ```
+
+- `--unsafe-listen` is needed there, because a published port arrives at the container's own address and not at its loopback. The token of `botcore dev` is no secret, so what keeps others out is the `127.0.0.1:` in `-p`. Without it, everybody who can reach the machine can do anything with this botcore. Other containers on the same Docker network can reach it in any case. Use the same port on both sides, because the URL that it prints and writes to `.botcore/dev.env` has the inner one.
+- A named volume (`-v botcore:/data`) belongs to user 65532 by itself and needs no `--user`.
+- To serve with a token of your own, the container has to listen on its own address too:
+
+  ```sh
+  docker run --rm -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db ghcr.io/prettysmartdev/botcore migrate
+  docker run -p 8080:8080 -v botcore:/data -e BOTCORE_DATABASE_URL=sqlite:botcore.db \
+    -e BOTCORE_LISTEN=0.0.0.0:8080 -e BOTCORE_TOKEN ghcr.io/prettysmartdev/botcore serve
+  ```
+
+- `docker stop` waits 10 seconds before it kills, and botcore seldom needs more than 7. With `--stop-timeout 20` it always has enough.
 
 On a developer's machine:
 - Run `botcore dev` in the project. It needs no configuration.

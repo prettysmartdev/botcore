@@ -21,6 +21,21 @@ Local testing:
 - Tests use scripted model endpoints and a small test agent for ACP. They need no API keys. `make test-real` is the exception, see below.
 - Test storage behaviour against real databases, not mocks.
 
+## botcore in the tests of a program:
+
+Both SDKs have a helper that gives a test a real botcore on a temporary SQLite file, and stops it afterwards. They are for people who build on botcore. botcore's own tests have their own ways to start one.
+
+- Go: `botcoretest.Start(t, server.Options{})`, from the package [`server/botcoretest`](../../server/botcoretest). It is an embedded botcore in the test's process. `Handler()` is for the `Handler` field of the SDK's runtime and client, and `Listen()` gives a URL and a token for other processes. The options are those of the package `server`, so a test can use a bridge, a queue driver or a setting. It has the defaults of `botcore serve`: a test that kills runners sets a shorter `BOTCORE_LEASE_TTL`.
+- TypeScript: `await startBotcore()`, from `@botcore/sdk/testing`. It runs `botcore dev` with a temporary directory on a free port, and has `url`, `token` and `stop()`. The binary is that of `@botcore/cli` in the project, else the one on the `PATH`, or the one in the option `binary`. It ignores `BOTCORE_` variables that are set, so a test never gets at another botcore's database.
+- Both fail the test if botcore ended by itself.
+
+## What a developer outside gets:
+
+- `make test-localrun` goes from an empty directory to a first reply, with what this copy builds in place of a release: `botcore dev` with the starter of `botcore init` in Go, the same with `npx` in a new npm project, and a database of an earlier version that `botcore dev` migrates. It needs Go, Node and the network. `node tools/localrun/localrun.mjs go` runs one part.
+- `make test-release` tests the launcher of `@botcore/cli` and the scripts of a release.
+- `make dist` makes the archives of a release, `make npm-packages` the npm packages, and `make image` the container image, which `make test-image` tries. `VERSION=v0.0.0-try.1` gives them a version.
+- `BOTCORE_TEST_CLI_RELEASE` has `@botcore/cli` take the binary from a local directory with archives and `checksums.txt`, such as `dist/release`. It is for these tests. The checksums are checked in the same way.
+
 ## Against real agents and endpoints:
 
 `make test-real` runs the ACP and Open Responses runtimes against real programs, with the runner of each SDK. It is not in `make test-all` or in CI. What the variables don't name is skipped. They can stay in your shell: these tests cost model calls, so they run only with `BOTCORE_TEST_REAL=1`, which `make test-real` sets for itself and no other target passes on.

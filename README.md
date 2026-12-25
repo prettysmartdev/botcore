@@ -42,7 +42,24 @@ The SDK has the same three parts in Go and TypeScript, and Rust is planned:
 
 A step marked `once`, such as a payment, is never repeated on a guess. If its outcome is unknown, the agent is told so.
 
-## Try it
+## Install
+
+**Nothing is released yet.** These work from the first release on. Until then, build from a clone with `make build`; both quickstarts say how to go on from there.
+
+| With | |
+|---|---|
+| Go | `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest` |
+| npm | `npm install --save-dev @botcore/cli`, then `npx botcore`. The package that is called just `botcore` is not ours. |
+| A binary | From the [releases](https://github.com/prettysmartdev/botcore/releases), for Linux, macOS and Windows on amd64 and arm64. `checksums.txt` has the SHA-256 of each archive. |
+| A container | `ghcr.io/prettysmartdev/botcore`, for amd64 and arm64 |
+
+The SDKs are `go get github.com/prettysmartdev/botcore/sdk` and `npm install @botcore/sdk`.
+
+From an empty directory to a first reply: the quickstarts for [Go](docs/quickstart-go.md) and for [TypeScript](docs/quickstart-typescript.md). In short, `botcore init` writes a small agent and a client, and `botcore dev` runs botcore for a project, without a database or any set-up.
+
+[Setup](aspec/uxui/setup.md) has the container, and how to run it for more than development.
+
+## Try it from a clone
 
 In a directory of your own, with the `bin/botcore` that `make botcore` builds:
 
@@ -138,7 +155,7 @@ export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=token-for-trying-it-out
 Then create a thread for it, submit a turn and read what it said. An app does that with the client of the SDK, and gives each submit a `key`: a submit can wait some seconds while other writes have the thread, and with the same key it is safe to repeat. Every call also works as plain JSON:
 
 ```sh
-call() { curl -s -H 'Authorization: Bearer dev' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }
+call() { curl -s -H "Authorization: Bearer $BOTCORE_TOKEN" -H 'Botcore-Protocol-Version: 2' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }
 call CreateThread '{"scope":["demo"],"runtime":"echo"}'                          # {"threadId":"…"}
 call Submit '{"threadId":"…","input":[{"role":"user","text":"hello"}]}'
 call ListEvents '{"threadId":"…"}'                                             # data is in base64
@@ -154,11 +171,11 @@ A Go program that shares botcore's database can submit a turn in a transaction o
 
 [`example/`](example/) has a custom agent whose turn makes a model call, asks for an approval, makes a payment and spawns two children, and a test that kills its runners and botcore at random. It also runs the Open Responses runtime against a scripted endpoint, killed at every step, and the ACP runtime against a small test agent. [`conformance/`](conformance) drives each SDK as a separate process, kills it at every step boundary and compares what was stored. `make test` runs all but the crash tests and the conformance suite on SQLite, and `make test-all` runs everything on SQLite and on Postgres 16.
 
-To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
+To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore, and [`server/botcoretest`](server/botcoretest) gives the tests of a program a real one.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts).
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, `/runtimetest` tests a runtime, and `/testing` starts a real botcore for a test. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts).
 
-**Nothing is published yet.** The npm package isn't on npm, and the Go modules `proto`, `sdk` and `server` have no version tag ([#15](https://github.com/prettysmartdev/botcore/issues/15)). What works today is a clone: `make build`, and a Go program of your own that a `go.work` file joins with the clone's modules, with `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`. `go get` and `go install` of a commit on main can work too, but not when `sdk` or `server` use something of `proto` that is newer than the commit in their `go.mod`. From the first tag on, `go get github.com/prettysmartdev/botcore/sdk` and `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest` will be the way.
+A Go program of your own can use a clone before the first release, with a `go.work` file that joins it with the clone's modules: `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`. `go get` of a commit on main can work too, but not when `sdk` or `server` use something of `proto` that is newer than the commit in their `go.mod`.
 
 For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
 

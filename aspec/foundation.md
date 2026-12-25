@@ -70,14 +70,18 @@ Guidance:
 | Path | Holds |
 |---|---|
 | `proto/` | The Protobuf schema, the one contract between server and SDKs, and the Go module generated from it |
-| `server/` | Go module: the service, stores, queue drivers, buses, and `cmd/botcore` |
+| `server/` | Go module: the service, stores, queue drivers, buses, `botcoretest` and `cmd/botcore` |
 | `sdk/` | Go module: `core`, `runtime`, `runtime/runtimetest`, `acp`, `openresponses`, `client`, `bff` |
-| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
+| `ts/` | npm package `@botcore/sdk`: `/runtime`, `/runtimetest`, `/testing`, `/acp`, `/openresponses`, `/client`, `/bff`, `/browser` |
 | `rust/` | The Rust SDK (planned) |
 | `bridges/` | One Go module each for `pgboss`, `dbos` and `river` (planned) |
 | `ax/` | The Google AX runtime and its in-sandbox server (planned) |
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
+| `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |
+| `docs/` | The quickstarts, for people outside this repository |
+| `tools/release/` | What packs and checks a release |
+| `tools/localrun/` | The test from an empty directory to a first reply |
 | `tools/layers/` | The check of the import rules |
 | `tools/outside/` | The check that the Go modules work without the rest of the repository |
 | `go.work` | Joins the Go modules for work in the repository |
