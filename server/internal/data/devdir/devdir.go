@@ -1,0 +1,197 @@
+// Package devdir is the directory in which "botcore dev" keeps what belongs to
+// one project: the database, the lock that makes it the only one there, and the
+// variables that a runner and a client need.
+package devdir
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Default is the directory, relative to the project's.
+const Default = ".botcore"
+
+const (
+	databaseFile = "dev.db"
+	envFile      = "dev.env"
+	lockFile     = "dev.lock"
+)
+
+// Database is where the SQLite file in the directory is.
+func Database(dir string) string { return filepath.Join(dir, databaseFile) }
+
+// EnvFile is where the variables are.
+func EnvFile(dir string) string { return filepath.Join(dir, envFile) }
+
+// State is what the last "botcore dev" in the directory said about itself. It
+// stays there when that one has ended.
+type State struct {
+	PID int `json:"pid"`
+	// URL is empty until it serves.
+	URL string `json:"url"`
+	// Port is the one that it had, or the one before it if it has none yet.
+	Port int `json:"port"`
+}
+
+// RunningError says that another process has the directory.
+type RunningError struct{ State State }
+
+func (e *RunningError) Error() string {
+	return fmt.Sprintf("another botcore dev has the directory (process %d)", e.State.PID)
+}
+
+// errLocked is what lock returns if another process has the lock.
+var errLocked = errors.New("locked")
+
+// Dir is the directory, held by this process.
+type Dir struct {
+	path  string
+	lock  *os.File
+	state State
+}
+
+// Take makes the directory if it isn't there and takes it for this process. If
+// another process has it, the error is a *RunningError. The system frees it when
+// the process ends, however that happens.
+func Take(path string) (*Dir, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(path, lockFile), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := lock(f); err != nil {
+		_ = f.Close()
+		if !errors.Is(err, errLocked) {
+			return nil, fmt.Errorf("can't lock %s: %w", f.Name(), err)
+		}
+		state, err := Last(path)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &RunningError{state}
+	}
+	d := &Dir{path: path, lock: f}
+	last, err := Last(path)
+	if err != nil {
+		last = State{} // who knows who wrote that; it is only a wish for a port
+	}
+	d.state = State{PID: os.Getpid(), Port: last.Port}
+	if err := errors.Join(d.note(), d.ignore()); err != nil {
+		return nil, errors.Join(err, d.Close())
+	}
+	return d, nil
+}
+
+// Close gives the directory back.
+func (d *Dir) Close() error { return d.lock.Close() }
+
+// Database is where the SQLite file is.
+func (d *Dir) Database() string { return Database(d.path) }
+
+// PID is this process.
+func (d *Dir) PID() int { return d.state.PID }
+
+// Port is the one that was used here last, or 0.
+func (d *Dir) Port() int { return d.state.Port }
+
+// Reset removes the database. SQLite's own files next to it go after it: one of
+// them without the database is harmless, and the database without them is not.
+func (d *Dir) Reset() error {
+	for _, more := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(d.Database() + more); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// Serving notes where botcore dev serves, and writes the lines, of the form
+// NAME=value, to the file of variables.
+func (d *Dir) Serving(url string, port int, lines []string) error {
+	d.state.URL, d.state.Port = url, port
+	var text []byte
+	for _, l := range lines {
+		text = append(append(text, l...), '\n')
+	}
+	if err := replace(EnvFile(d.path), text); err != nil {
+		return err
+	}
+	return d.note()
+}
+
+// note writes the state into the file of the lock. The others can read it there
+// although it is locked, also on Windows: see lock.
+func (d *Dir) note() error {
+	b, err := json.Marshal(d.state)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	if _, err := d.lock.WriteAt(b, 0); err != nil {
+		return err
+	}
+	return d.lock.Truncate(int64(len(b)))
+}
+
+// ignore keeps the directory out of git.
+func (d *Dir) ignore() error {
+	f, err := os.OpenFile(filepath.Join(d.path, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("*\n")
+	return errors.Join(err, f.Close())
+}
+
+// Last reads what the last one in the directory said. It is the zero State if
+// there was none.
+func Last(path string) (State, error) {
+	var s State
+	var err error
+	// It may be about to be written.
+	for range 20 {
+		var b []byte
+		if b, err = os.ReadFile(filepath.Join(path, lockFile)); errors.Is(err, fs.ErrNotExist) {
+			return State{}, nil
+		}
+		if err == nil {
+			s = State{}
+			if err = json.Unmarshal(b, &s); err == nil {
+				return s, nil
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return State{}, fmt.Errorf("can't read %s: %w", filepath.Join(path, lockFile), err)
+}
+
+// replace writes a file so that nobody reads half of it.
+func replace(path string, data []byte) error {
+	next := path + ".new"
+	if err := os.WriteFile(next, data, 0o644); err != nil {
+		return err
+	}
+	err := os.Rename(next, path)
+	for range 20 { // on Windows, not while somebody reads the old one
+		if err == nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+		err = os.Rename(next, path)
+	}
+	return err
+}

@@ -1,0 +1,23 @@
+// The runner: it has the agent, and botcore sends it turns.
+
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { custom, run } from "@botcore/sdk/runtime";
+
+const { BOTCORE_URL: url, BOTCORE_TOKEN: token } = process.env;
+if (!url || !token) throw new Error('start "npx botcore dev" in this directory first, or set BOTCORE_URL and BOTCORE_TOKEN');
+
+// The agent. It repeats what it is told, one word after the other, as a model would write it.
+const echo = custom("echo", { replay: true }, async (turn) => {
+  await turn.step("reply", "pure", async (step) => {
+    // Call your model here, and pass its text on as it comes.
+    for (const word of `You said: ${turn.input[0]?.text}`.split(" ")) {
+      step.text(`${word} `);
+      await sleep(50);
+    }
+  });
+});
+
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort());
+await run({ url, token, runtimes: [echo], signal: stop.signal });

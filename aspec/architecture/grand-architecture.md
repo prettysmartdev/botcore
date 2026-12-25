@@ -96,7 +96,8 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
 - `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. The first is version 100 and makes all tables. Lower numbers are layouts from before the first release: both databases refuse them, because there is no upgrade from them. The classes of botcore's advisory locks are defined here too.
-- `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, the one function that resolves them, and the check for variables that are no setting, which works from the same list. It takes the environment as a value.
+- `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, the one function that resolves them, and the check for variables that are no setting, which works from the same list. It takes the environment as a value. `ResolveDev` is the same for `botcore dev`, with other defaults for a few settings.
+- `devdir`: the directory of `botcore dev`: its lock, which the system frees with the process, and the files next to the database.
 
 ### Layer 1: engine (`server/internal/engine`)
 Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.
@@ -127,14 +128,14 @@ What botcore does, independent of how it was asked.
 Presentation and input only. Each holds no business strings, defaults or validation.
 
 - **RPC** (`server/internal/rpc`): the Connect handlers for `RuntimeService` and the client service. HTTP callback and stdio transports for runners, which carry the same messages, belong here too (planned). It is the only server package that imports the generated code. It reads the token and grant from the headers, reads and decodes a message within the limits, runs the operation and encodes the result. It implements `RunnerConn` and `EventSink`.
-- **CLI** (`server/internal/cli`): builds `serve`, `migrate`, `token` and `generation raise` from the catalogue. Results go to stdout, logs and errors to stderr.
+- **CLI** (`server/internal/cli`): builds `serve`, `dev`, `init`, `doctor`, `version`, `migrate`, `token` and `generation raise` from the catalogue. `serve` and `dev` run the same instance; `dev` prepares its configuration with `command.Dev`. The log of `dev` is written for a person here. Results go to stdout, logs and errors to stderr.
 - **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction, and reads what became of it. It has the same grant, key, limits and errors as the submit operation, and puts the input into the inbox on the caller's `driver.Tx`. It needs no running instance in the app's process: any instance moves the inbox to the queue.
 
 ### Layer 4: entry points
 The two entry points do assembly and nothing else. What they start is the same.
 
 - **Instance** (`server/internal/instance`): the life of one botcore, for both entry points. `Open` opens the database, connects the parts, builds the RPC frontend and, for the binary, takes the port. `Run(ctx)` works until the context ends, the port fails or the engine does, and then stops everything in one order: the engine is told to stop, new calls are refused, the streams end, the other calls finish or are cut off, the engine and the bridges are waited for, and the database closes. So the database outlives everything that uses it, on every path. Only a call that ignores that it was cut off isn't waited for longer than 3 seconds. [`operations.md`](../devops/operations.md) has the times. No entry point may import the RPC frontend, so there is no second way.
-- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI's `serve` an instance that listens.
+- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI a way to open an instance that listens, for `serve` and `dev`, and one to call a botcore, for `doctor`.
 - **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns the `http.Handler` and the `Run(ctx)` of an instance. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
@@ -213,7 +214,7 @@ botcore/
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/
-│       └── data/               # L0: model/ store/ schema/ database/ config/ tenants/
+│       └── data/               # L0: model/ store/ schema/ database/ config/ devdir/ tenants/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/
 │   ├── runtime/  client/

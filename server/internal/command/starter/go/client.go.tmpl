@@ -1,0 +1,46 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/prettysmartdev/botcore/sdk/client"
+)
+
+// ask begins a thread with the agent, sends it a message and prints the reply as it
+// comes.
+func ask(ctx context.Context, message string) error {
+	url, token, err := botcore()
+	if err != nil {
+		return err
+	}
+	c := client.New(client.Config{URL: url, Token: token})
+	thread, err := c.Create(ctx, client.NewThread{Scope: []string{"demo"}, Runtime: "echo"})
+	if err != nil {
+		return err
+	}
+	if _, err := c.Submit(ctx, thread, client.Input{Text: message, Key: "first"}); err != nil {
+		return err
+	}
+	var texts client.Texts
+	printed := ""
+	for update, err := range c.Subscribe(client.Thread(thread), client.Beginning()).Updates(ctx) {
+		if err != nil {
+			return err
+		}
+		if step, ok := texts.Add(update); ok {
+			if !strings.HasPrefix(step.Text, printed) { // another runner had to begin again
+				fmt.Println()
+				printed = ""
+			}
+			fmt.Print(step.Text[len(printed):])
+			printed = step.Text
+		}
+		if update.Event != nil && update.Event.Type == "turn.ended" {
+			fmt.Printf("\n%s\n", update.Event.Data)
+			return nil
+		}
+	}
+	return nil
+}

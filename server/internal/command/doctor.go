@@ -1,0 +1,240 @@
+package command
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/data/devdir"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+)
+
+// The results of a check.
+const (
+	CheckOK      = "ok"
+	CheckFailed  = "failed"
+	CheckSkipped = "skipped"
+)
+
+// Check is one thing that "botcore doctor" looked at.
+type Check struct {
+	Name string `json:"name"`
+	// Status is CheckOK, CheckFailed or CheckSkipped.
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	// Fix is what to change.
+	Fix string `json:"fix,omitempty"`
+}
+
+// Probed is what became of calls to an address. Nil is a call that was let in.
+type Probed struct {
+	// Other is set if what answers there is no botcore, or if nobody answers.
+	Other error
+	// Client and Runner are the answers to a call of a client that reads, and to a
+	// runner that dials in.
+	Client, Runner *Error
+}
+
+// Prober makes these calls. The frontend for calls implements it, because it knows
+// what they look like.
+type Prober func(ctx context.Context, url, token string) Probed
+
+// DoctorOptions are what "botcore doctor" is told.
+type DoctorOptions struct {
+	// URL is the botcore to look at. Empty means BOTCORE_URL, or the one that
+	// "botcore dev" has or had in Dir.
+	URL string
+	// Dir is the directory of "botcore dev". Empty means DevDir.
+	Dir   string
+	Probe Prober
+}
+
+// clockOff is how far apart the clocks of the database and of this host may be.
+const clockOff = 5 * time.Second
+
+type doctor struct {
+	o      DoctorOptions
+	getenv func(string) string
+	cfg    Config
+	checks []Check
+}
+
+func (d *doctor) add(name, status, message, fix string) {
+	d.checks = append(d.checks, Check{name, status, message, fix})
+}
+
+// Doctor looks at what botcore needs, changes nothing, and reports whether all is
+// well. An error is one of the settings.
+func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (checks []Check, well bool, err error) {
+	o.Dir = cmp.Or(o.Dir, DevDir)
+	// BOTCORE_TOKEN is the one to connect with here, and can be that of botcore dev.
+	cfg, _, err := ResolveConfig(nil, func(name string) string {
+		if name == "BOTCORE_TOKEN" {
+			return ""
+		}
+		return getenv(name)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	d := &doctor{o: o, getenv: getenv, cfg: cfg}
+	d.database(ctx)
+	if err := d.address(ctx); err != nil {
+		return nil, false, err
+	}
+	well = true
+	for _, c := range d.checks {
+		well = well && c.Status != CheckFailed
+	}
+	return d.checks, well, nil
+}
+
+// database looks at the database, its schema and its clock.
+func (d *doctor) database(ctx context.Context) {
+	what := "the database in " + config.DatabaseEnv
+	if d.cfg.DatabaseURL == "" {
+		file := devdir.Database(d.o.Dir)
+		what, d.cfg.DatabaseURL = file, "sqlite:"+file
+	}
+	skip := func(names ...string) {
+		for _, name := range names {
+			d.add(name, CheckSkipped, "it needs the database", "")
+		}
+	}
+	db, err := openDatabase(ctx, d.cfg)
+	var version *SchemaError
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		fix := "start \"botcore dev\", or set " + config.DatabaseEnv + " if there is a database elsewhere"
+		if d.getenv(config.DatabaseEnv) != "" {
+			fix = "correct " + config.DatabaseEnv + ", or run \"botcore migrate\", which makes the file"
+		}
+		d.add("database", CheckFailed, what+" isn't there", fix)
+		skip("schema", "clock")
+		return
+	case errors.As(err, &version):
+		d.add("database", CheckOK, what+" can be reached", "")
+		fix := versionFix(version)
+		if d.getenv(config.DatabaseEnv) == "" {
+			fix = "start \"botcore dev\", which brings it to this version"
+			if !errors.Is(err, ErrNotMigrated) {
+				fix = "use a newer botcore, or start \"botcore dev --reset\", which deletes the database with all its threads"
+			}
+		}
+		d.add("schema", CheckFailed, version.Error(), fix)
+		d.add("clock", CheckSkipped, "it needs the schema", "")
+		return
+	case err != nil:
+		fix := "look whether the database runs and can be reached from here, and whether the URL, the user and the password are right"
+		if errors.Is(err, ErrConfig) {
+			fix = "correct " + config.DatabaseEnv
+		}
+		d.add("database", CheckFailed, err.Error(), fix)
+		skip("schema", "clock")
+		return
+	}
+	defer db.Close()
+	d.add("database", CheckOK, what+" can be reached", "")
+	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", schema.Version), "")
+
+	began := time.Now()
+	now, err := db.Store.Now(ctx)
+	if err != nil {
+		d.add("clock", CheckFailed, err.Error(), "look whether the database is still there")
+		return
+	}
+	took := time.Since(began)
+	off := now.Sub(began.Add(took / 2)).Round(time.Millisecond)
+	if off.Abs() > clockOff+took {
+		d.add("clock", CheckFailed, fmt.Sprintf("the database's clock and this host's are %s apart", off.Abs()),
+			"let a time service set both; leases go by the database's clock, so nothing is lost, but the times in the log don't fit")
+		return
+	}
+	d.add("clock", CheckOK, "the database's clock and this host's agree", "")
+}
+
+// address looks at where botcore listens, and connects.
+func (d *doctor) address(ctx context.Context) error {
+	skip := func(why string) {
+		d.add("client", CheckSkipped, why, "")
+		d.add("runner", CheckSkipped, why, "")
+	}
+	// expected says that a botcore should be there.
+	at, expected := cmp.Or(d.o.URL, d.getenv("BOTCORE_URL")), true
+	token := d.getenv("BOTCORE_TOKEN")
+	if at == "" {
+		expected = false
+		last, err := devdir.Last(d.o.Dir)
+		if at = last.URL; err != nil || at == "" {
+			host, port, err := net.SplitHostPort(d.cfg.Listen)
+			if err != nil {
+				return config.Invalid(fmt.Errorf("BOTCORE_LISTEN: %w", err))
+			}
+			at = "http://" + net.JoinHostPort(reachable(cmp.Or(host, "127.0.0.1")), port)
+		} else {
+			token = cmp.Or(token, DevToken)
+		}
+	}
+	u, err := url.Parse(at)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return config.Invalid(errors.New("the URL has to be such as http://127.0.0.1:8080")) // it could hold a password
+	}
+	at = u.Redacted()
+	port := cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[u.Scheme])
+	var dial net.Dialer
+	reaching, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := dial.DialContext(reaching, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		if expected {
+			d.add("port", CheckFailed, "nobody answers at "+at+": "+err.Error(), "start botcore, or correct the URL")
+		} else if n, _ := strconv.Atoi(port); n > 0 {
+			d.add("port", CheckOK, fmt.Sprintf("no botcore runs, and the port %d is free for one", n), "")
+		}
+		skip("no botcore runs there")
+		return nil
+	}
+	_ = c.Close()
+	got := d.o.Probe(ctx, u.String(), token)
+	if got.Other != nil {
+		fix := "stop the program that has the port, or give botcore another one: \"botcore dev\" finds one by itself, and \"botcore serve\" takes --listen"
+		if expected {
+			fix = "correct the URL; if it is that of a proxy, look whether botcore runs behind it"
+		}
+		d.add("port", CheckFailed, "what answers at "+at+" is no botcore: "+got.Other.Error(), fix)
+		skip("no botcore runs there")
+		return nil
+	}
+	d.add("port", CheckOK, "botcore answers at "+at, "")
+	switch {
+	case token == "":
+		d.add("client", CheckFailed, "there is no token to connect with", "set BOTCORE_TOKEN to one that \"botcore token create\" printed, or for \"botcore dev\" to the one in dev.env")
+		d.add("runner", CheckSkipped, "there is no token to connect with", "")
+	case got.Client != nil && got.Runner != nil:
+		d.add("client", CheckFailed, got.Client.Message, got.Client.Fix)
+		d.add("runner", CheckFailed, got.Runner.Message, got.Runner.Fix)
+	default:
+		// A token is for clients or for runners. Only an admin token is for both.
+		d.connects("client", got.Client, "the token is one for runners, so clients need another")
+		d.connects("runner", got.Runner, "the token is one for clients, so runners need another")
+	}
+	return nil
+}
+
+func (d *doctor) connects(who string, refused *Error, other string) {
+	switch {
+	case refused == nil:
+		d.add(who, CheckOK, "a "+who+" can connect with the token", "")
+	case refused.Code == CodeDenied:
+		d.add(who, CheckSkipped, other, "")
+	default:
+		d.add(who, CheckFailed, refused.Message, refused.Fix)
+	}
+}

@@ -75,7 +75,7 @@ func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error)
 	if o.Listen {
 		if i.ln, err = net.Listen("tcp", cfg.Listen); err != nil {
 			app.Close()
-			return nil, fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
+			return nil, command.CantListen(cfg.Listen, err)
 		}
 		i.srv.MaxHeaderBytes = app.Access.Limits().Header
 	}
@@ -107,6 +107,14 @@ func (i *Instance) configure(cfg command.Config) error {
 		// Notice a runner whose host vanished without closing its stream.
 		HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second}}
 	return nil
+}
+
+// Addr is the address that it listens on. Empty without a listener.
+func (i *Instance) Addr() string {
+	if i.ln == nil {
+		return ""
+	}
+	return i.ln.Addr().String()
 }
 
 // Handler takes calls that need a token. It works from Open until Run stops.
@@ -367,3 +375,6 @@ func only(err, target error) bool {
 	}
 	return err == target
 }
+
+// Probe calls the botcore at a URL as a client and as a runner would.
+func Probe(ctx context.Context, url, token string) command.Probed { return rpc.Probe(ctx, url, token) }

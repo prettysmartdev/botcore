@@ -44,7 +44,15 @@ A step marked `once`, such as a payment, is never repeated on a guess. If its ou
 
 ## Try it
 
-`make dev` needs only Go. It runs botcore on SQLite and an example agent in one process, and takes orders for the agent from the terminal.
+In a directory of your own, with the `bin/botcore` that `make botcore` builds:
+
+```sh
+botcore dev                  # a botcore for this project; its data is in .botcore/
+botcore init --lang go       # or ts: writes a runner and a client, and says how to start them
+botcore doctor               # if something doesn't work
+```
+
+`make dev` runs botcore on SQLite and an example agent of this repository in one process, and takes orders for the agent from the terminal. It needs only Go.
 
 To run botcore as a service, with Go and Node 22 to build everything:
 

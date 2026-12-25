@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,18 +20,19 @@ import (
 func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs, Serve: open})
+	exit = cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs, Open: open})
 	return exit, out.String(), errs.String()
 }
 
 // open is as much of an instance as these tests need: it checks the
 // configuration and opens the database.
-func open(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+func open(ctx context.Context, cfg command.Config, log *slog.Logger) (cli.Instance, error) {
 	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Logger: log})
-	if err == nil {
-		app.Close()
+	if err != nil {
+		return nil, err
 	}
-	return err
+	app.Close()
+	return nil, errors.New("these tests have no whole instance")
 }
 
 // with is run with a database that has botcore's tables.
@@ -159,10 +162,11 @@ func TestHelpOfACommand(t *testing.T) {
 				}
 			}
 			for _, s := range command.Settings() {
-				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL"; strings.Contains(out, " "+s.Env+" ") != want {
+				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL" && !c.NoDatabase; strings.Contains(out, " "+s.Env+" ") != want {
 					t.Errorf("%q shows %s: %v", args, s.Env, !want)
 				}
-				if strings.Contains(out, "--"+s.Flag+" ") != (c.Flags && !s.Secret) {
+				own := slices.ContainsFunc(c.Options, func(o command.CLIOption) bool { return o.Name == s.Flag })
+				if strings.Contains(out, "--"+s.Flag+" ") != (c.Flags && !s.Secret || own) {
 					t.Errorf("%q shows the flag of %s wrongly", args, s.Env)
 				}
 			}

@@ -2,13 +2,17 @@
 
 Binary name: botcore
 Install path: /usr/local/bin
-Storage location: none. State is in the database.
+Storage location: none. State is in the database. Only `botcore dev` keeps files, in `.botcore` in the project.
 
 ## Design principles:
 
 ### Command structure
 Top level command groups:
 - `botcore serve`: run an instance
+- `botcore dev`: run a botcore for the project in this directory, see below
+- `botcore init`: write a small runner and a client into a project
+- `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
+- `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
 - `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them.
 - `botcore token`: create, list and revoke service, runner and admin tokens
 - `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
@@ -26,16 +30,64 @@ Help:
 - `create` also takes `--name TEXT`, and all three take `--json`.
 - They work directly on the database in `BOTCORE_DATABASE_URL`. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
 
+### `botcore dev`
+`botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--listen HOST] [--unsafe-listen]`
+
+It is the same instance as that of `serve`, with a database, a port and a token that nobody has to choose.
+- `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.lock` and a `.gitignore` that keeps the directory out of git.
+- Every start brings the database to this version. If the tables are newer, or from before the first release, it stops and names `--reset`, which deletes the SQLite file.
+- `--postgres URL` uses that database instead. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`.
+- It listens on `127.0.0.1`. The port is the one in `--port`, else the one that the project had last, else the first free one from 8080 on. Another host needs `--listen`, and one that other machines can reach also `--unsafe-listen`.
+- The token is `botcore-dev-token-not-a-secret`, an admin token. No other botcore takes it. [`security.md`](../architecture/security.md) has more.
+- It prints the URL, the token, where the data is, and the two lines `BOTCORE_URL=…` and `BOTCORE_TOKEN=…`, which are also in `DIR/dev.env`. With `--json`, stdout gets one line of JSON with `pid`, `url`, `token`, `database` and `env_file` once it serves, and the log is in JSON.
+- The log, on stderr, has one line for each turn that starts, waits or ends, with its runtime, its thread and how long it took.
+- One directory has one `botcore dev`. A second one says where the first one serves and its process id, and exits with 1. The system frees the lock when the process ends, however that happens.
+- A lease lasts 4 seconds, so a runner that was killed and started again has its turns back after about 5. A program that is stopped in a debugger for longer than that loses its turn.
+- It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` and `BOTCORE_TOKEN` are not used, and a warning says so if one is set.
+- Ctrl-C stops it. Turns that weren't finished go on after the next start.
+- `--no-tui` prints the log also where a view of the threads could be shown in a terminal. There is no such view yet (planned, #15).
+
+### `botcore init`
+`botcore init [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It says which commands to go on with.
+- The language is that of the project's `go.mod` or `package.json`. With both or neither, `--lang` has to say it.
+- The programs read `BOTCORE_URL` and `BOTCORE_TOKEN` from the environment, or else from `.botcore/dev.env`.
+- If one of the files is there already, nothing is written, unless `--force` is given. `go.mod` and `package.json` are made if the project has none. An existing `package.json` only gets the scripts `botcore`, `starter:runner` and `starter:client`, and one of these that is there already stays.
+- The TypeScript files run without a build step, on Node 22.18 or later.
+
+### `botcore doctor`
+`botcore doctor [--url URL] [--dir DIR] [--json]` changes nothing, and says what to change for each check that fails:
+
+| Check | What is looked at |
+|---|---|
+| `database` | It can be reached. It is the one in `BOTCORE_DATABASE_URL`, else that of `botcore dev` in `DIR`. |
+| `schema` | Its version is the one that this binary needs |
+| `clock` | The clocks of the database and of this host are at most 5 seconds apart |
+| `port` | botcore answers there, or the port is free if none has to be there |
+| `client`, `runner` | Both can connect. A token for only one of the two skips the other. The runner's call is refused once it has been let in, so it gets no turn. |
+
+The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`, else `BOTCORE_LISTEN`. The token is the one in `BOTCORE_TOKEN`. The exit code is 1 if a check fails. `--json` prints `{"ok", "checks": [{"name", "status", "message", "fix"}]}`, and `status` is `ok`, `failed` or `skipped`.
+
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. The other commands need just the database, whose URL is a secret.
-- Secrets are read from the environment only, so they don't show up in process lists.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `init`, `doctor` and `version` have a few flags of their own.
+- Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` is the exception.
 
 ### Inputs and outputs
 I/O Guidance:
 - stdout: results. `--json` for machine use. A new token is printed once.
 - stderr: logs and errors, and the usage after a mistake
 - The exit code is 0 on success, 2 for a mistake in the command line or in the value of a setting, and 1 on any other failure.
+
+### Errors
+An error says what is wrong and what to do about it. These come first for most people, so they have advice of their own:
+
+| Error | Advice |
+|---|---|
+| The token is missing or wrong | Create one, or take the one in `dev.env`. The token of `botcore dev` at another botcore is named as such. |
+| The tables are older or newer than the binary | `botcore migrate`, a newer binary, or `botcore dev --reset` |
+| Another program has the port | Stop it, or listen elsewhere |
+| Another program has the SQLite file locked | Close it |
+| No runner has a runtime that a turn waits for | A line in the log names the runtime and those that are connected |
 
 ### Configuration
 Global config:

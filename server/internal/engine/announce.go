@@ -23,6 +23,7 @@ type announced struct {
 	cancelled func() // says that a running turn was cancelled
 	// asked hears whether the store answers.
 	asked func(error)
+	turns *turnLog
 }
 
 // Ready is what an instance asks all the time, so it tells of an outage.
@@ -42,8 +43,10 @@ func (s *announced) FencedTree(ctx context.Context, l model.Lease, fn func(store
 
 func (s *announced) appending(fn func(store.Fenced) error, run func(func(store.Fenced) error) error) error {
 	stored, cancelled := false, false
+	var turns []turnChange
 	err := run(func(f store.Fenced) error {
-		err := fn(watched{f, &stored})
+		turns = nil // of a try that was rolled back
+		err := fn(watched{f, &stored, &turns})
 		cancelled = f.CancelledRunning()
 		return err
 	})
@@ -52,6 +55,9 @@ func (s *announced) appending(fn func(store.Fenced) error, run func(func(store.F
 	}
 	if err == nil && cancelled {
 		s.cancelled()
+	}
+	if err == nil {
+		s.turns.add(turns)
 	}
 	return err
 }
@@ -67,6 +73,7 @@ func (s *announced) Delete(ctx context.Context, thread string, tree bool) error 
 type watched struct {
 	store.Fenced
 	stored *bool
+	turns  *[]turnChange
 }
 
 func (f watched) Append(ctx context.Context, turn, stepKey string, events ...model.NewEvent) (int64, error) {

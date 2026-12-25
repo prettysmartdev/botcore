@@ -60,6 +60,15 @@ func IsOutage(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && (isOutage(err) || errors.Is(err, fs.ErrPermission))
 }
 
+// IsLocked reports whether err means that another program has the file locked.
+func IsLocked(err error) bool {
+	switch code(err) {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_PROTOCOL:
+		return true
+	}
+	return false
+}
+
 // isOutage reports whether err means that another process kept the file
 // locked, or that the file could not be read or written. The same work may
 // succeed later.

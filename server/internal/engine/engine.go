@@ -57,6 +57,9 @@ type Options struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told. 0 means a second.
 	PollInterval time.Duration
+	// NoRunnerAfter is how long a turn waits before the log says that no runner here
+	// serves its runtime. 0 means 10 seconds.
+	NoRunnerAfter time.Duration
 	// CatchUps is how many reads of the database for single live readers may run
 	// at once, and TenantCatchUps how many of them for one tenant. 0 means the
 	// defaults of the feed.
@@ -106,7 +109,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
-	told := &announced{Store: st, asked: outage.asked}
+	told := &announced{Store: st, asked: outage.asked, turns: newTurnLog(o.Logger)}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
 		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
@@ -115,6 +118,9 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), joined: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
+	if o.NoRunnerAfter > 0 {
+		e.waits.after = o.NoRunnerAfter
+	}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}

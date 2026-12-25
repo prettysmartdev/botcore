@@ -29,6 +29,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		name string
 		fn   func(*suite)
 	}{
+		{"Now", testNow},
 		{"CreateThread", testCreateThread},
 		{"SubmitKeyAndOrder", testSubmit},
 		{"SubmitBusy", testSubmitBusy},
@@ -1675,4 +1676,16 @@ func testWake(t *suite) {
 	t.end(l, turn, model.TurnCancelled)
 	t.release(l, false)
 	woken("Release without work")
+}
+
+func testNow(s *suite) {
+	before := time.Now()
+	now, err := s.s.Now(s.ctx)
+	if err != nil {
+		s.Fatal(err)
+	}
+	// The database can be on another host, whose clock is a little off.
+	if off := now.Sub(before); off < -time.Minute || off > time.Minute {
+		s.Errorf("the database's clock is off by %s", off)
+	}
 }

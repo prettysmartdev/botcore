@@ -1,0 +1,45 @@
+package config
+
+import "slices"
+
+// DevToken is the admin token of "botcore dev". It is the same everywhere, so it
+// is no secret, and no other botcore takes it: see the setting "token".
+const DevToken = "botcore-dev-token-not-a-secret"
+
+// devDefaults are the settings for which "botcore dev" has defaults of its own. A
+// runner that was killed and started again gets its turns back once the lease has
+// run out and it has been connected for as long as one lasts. So a lease is short
+// here, but not so short that a busy laptop loses one.
+var devDefaults = map[string]string{
+	"BOTCORE_LEASE_TTL":       "4s",
+	"BOTCORE_SWEEP_INTERVAL":  "250ms",
+	"BOTCORE_NO_RUNNER_AFTER": "3s",
+}
+
+// devFixed are the settings that "botcore dev" decides itself. It must not touch
+// the database that the environment names for something else.
+var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"}
+
+// ResolveDev is Resolve for "botcore dev". It takes the settings from the
+// environment, except those that dev mode decides, and returns the names of these
+// that are set and not used. The caller sets the database and the address.
+func ResolveDev(getenv func(string) string) (Config, []string, error) {
+	c, _, err := Resolve(nil, func(name string) string {
+		if slices.Contains(devFixed, name) {
+			return ""
+		}
+		if v := getenv(name); v != "" {
+			return v
+		}
+		return devDefaults[name]
+	})
+	c.Token, c.Listen = DevToken, ""
+	var unused []string
+	for _, name := range devFixed {
+		// Dev mode's own token comes from the file of variables that it writes.
+		if v := getenv(name); v != "" && v != DevToken {
+			unused = append(unused, name)
+		}
+	}
+	return c, unused, err
+}

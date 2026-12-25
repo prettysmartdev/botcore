@@ -40,6 +40,15 @@ func TestServe(t *testing.T) {
 	}
 }
 
+// serve is what "botcore serve" does with an instance.
+func serve(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+	i, err := open(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	return i.Run(ctx)
+}
+
 // stopAt is a log that stops the program at a line. A logger writes one line at a
 // time.
 type stopAt struct {

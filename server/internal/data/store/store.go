@@ -107,6 +107,9 @@ type Store interface {
 	// never calling it. It is called before any other method.
 	SetLimits(maxQueued int)
 
+	// Now is the time by the database's clock, which leases go by.
+	Now(ctx context.Context) (time.Time, error)
+
 	// CreateThread stores a root thread. With Bot set and Runtime empty,
 	// the newest version of that bot gives the runtime; an unknown bot is
 	// model.ErrNotFound.
