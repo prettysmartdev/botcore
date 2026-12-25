@@ -154,15 +154,18 @@ func TestLostTurnGoesToAnotherInstance(t *testing.T) {
 	}
 }
 
-// another is another instance on the same database.
+// another is another instance on the same database, with a store of its own as each
+// instance has.
 func (r *rig) another(change func(*engine.Options)) *rig {
 	r.Helper()
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	change(&o)
-	e, err := engine.New(r.db.Store, engine.Filled(o))
-	r.ok(err)
 	next := *r
+	next.db = r.db.Another(r.T)
+	next.st = next.db.Store
+	e, err := engine.New(next.st, engine.Filled(o))
+	r.ok(err)
 	next.e = e
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan error, 1)

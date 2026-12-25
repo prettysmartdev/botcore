@@ -345,16 +345,8 @@ func TestStopDuringTheHandOver(t *testing.T) {
 				t.Fatalf("the thread is %+v after %d starts; want it claimed once, free, and its turn waiting", p, r.starts(thread))
 			}
 
-			e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
-				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
-			r.ok(err)
-			next := *r
-			next.e = e
-			ctx, cancel := context.WithCancel(r.ctx)
-			done := make(chan error, 1)
-			go func() { done <- e.Run(ctx) }()
-			t.Cleanup(func() { cancel(); <-done })
-			other := &runner{rig: &next, id: "r2", work: make(chan model.Work, 100), bare: true}
+			next := r.another(func(*engine.Options) {})
+			other := &runner{rig: next, id: "r2", work: make(chan model.Work, 100), bare: true}
 			next.attach(other, "agent", "v1", 5)
 			if a := other.assignment(); a.Turn.ID != id || a.Attempt != 1 {
 				t.Fatalf("got %+v; want the first attempt of turn %s", a, id)

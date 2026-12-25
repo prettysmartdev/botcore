@@ -163,13 +163,14 @@ func (t *suite) ok(err error) {
 	}
 }
 
-// instance builds a botcore with the bridge.
+// instance builds a botcore with the bridge. It has a store of its own, as each
+// instance has.
 func (t *suite) instance() *command.App {
 	t.Helper()
 	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
 	t.ok(err)
 	cfg.Token, cfg.LeaseTTL, cfg.SweepInterval, cfg.Workers, cfg.MaxQueued = "bridgetest", time.Minute, 20*time.Millisecond, 2, maxQueued
-	app, err := command.NewApp(t.db.Store, cfg,
+	app, err := command.NewApp(t.db.Another(t).Store, cfg,
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})
 	t.ok(err)
