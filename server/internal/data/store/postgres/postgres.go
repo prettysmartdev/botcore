@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
@@ -38,7 +39,7 @@ type Store struct {
 	// single statements that don't, and there is always a connection for them.
 	// callers has a place for each that isn't a runner's write: three quarters of
 	// these, so that a runner's write finds one.
-	txs, callers chan struct{}
+	txs, callers pace.Places
 	// Whoever wants threads that are locked waits in lines, and one of all of
 	// them in Postgres. See acquire.
 	lines lines
@@ -62,8 +63,8 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool, patience: time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
-	s.callers = make(chan struct{}, max(min(cap(s.txs)*3/4, cap(s.txs)-1), 1))
+	txs := max(int(pool.Config().MaxConns)-1, 1)
+	s := &Store{pool: pool, patience: time.Second, txs: pace.NewPlaces(txs), callers: pace.NewPlaces(min(txs*3/4, txs-1))}
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
 	s.SetLease(30 * time.Second)
@@ -187,24 +188,18 @@ func outliving(ctx context.Context, by time.Duration) (context.Context, context.
 // run runs fn in a transaction when there is a place for one. It waits for the
 // place until waiting ends, and needs no wait if there is one.
 func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(*txn) error) (*txn, error) {
-	places := []chan struct{}{s.txs}
+	places := []pace.Places{s.txs}
 	if r != runnersWrite {
-		places = []chan struct{}{s.callers, s.txs}
+		places = []pace.Places{s.callers, s.txs}
 	}
 	for _, p := range places {
-		select {
-		case p <- struct{}{}: // also if waiting has ended
-		default:
-			select {
-			case p <- struct{}{}:
-			case <-waiting.Done():
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				return nil, store.ErrNoConnection
+		if p.Take(waiting) != nil { // one that is free it takes also if waiting has ended
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			return nil, store.ErrNoConnection
 		}
-		defer func() { <-p }()
+		defer p.Give()
 	}
 	t := &txn{}
 	return t, pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
