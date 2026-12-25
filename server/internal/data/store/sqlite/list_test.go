@@ -78,3 +78,13 @@ func TestListPlans(t *testing.T) {
 		t.Errorf("the turns are sorted or read whole:\n%s", turns)
 	}
 }
+
+// The turns behind those that fill a page are not read: some stops when it is told to.
+func TestSomeStops(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	var i, n int
+	if err := s.reader().some(t.Context(), []any{&i}, func() bool { n++; return i < 3 },
+		`WITH RECURSIVE g (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g) SELECT i FROM g`); err != nil || n != 3 {
+		t.Errorf("it was called %d times, %v", n, err)
+	}
+}

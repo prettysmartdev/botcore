@@ -74,8 +74,8 @@ func TestListTurnsPages(t *testing.T) {
 		"steps of another thread":   {thread: other, page: last.Turns[0].More},
 		"a token of another list":   {thread: thread, page: threads.Next},
 		"no token":                  {thread: thread, page: "%"},
-		"no number":                 {thread: thread, page: pageToken{Of: of, ID: "x"}.String()},
-		"no turn's number":          {thread: thread, page: pageToken{Of: of, ID: "-1"}.String()},
+		"no number":                 {thread: thread, page: sealed(t, c, pagePlace{Of: of, ID: "x"})},
+		"no turn's number":          {thread: thread, page: sealed(t, c, pagePlace{Of: of, ID: "-1"})},
 	} {
 		_, e := c.ListTurns(t.Context(), id, tc.thread, tc.limit, tc.page)
 		code(t, what, e, CodeInvalid)

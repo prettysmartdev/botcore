@@ -43,7 +43,8 @@ func (p TurnPlace) Span() (newest, oldest int64) {
 
 // KeyBytes is about how many bytes of keys a page of turns has at most. Keys can be
 // long, and a page can have 10,000 steps. A store keeps the first step that goes
-// beyond it, so that the page knows of more, and leaves out the steps after that.
+// beyond it, so that the page knows of more, and leaves
+// out the steps after that. It doesn't have the database read or send them all.
 const KeyBytes = 1 << 20
 
 // PageOfTurns makes a page of what was found: one turn more than the limit, and of

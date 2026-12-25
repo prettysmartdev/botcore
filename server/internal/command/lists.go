@@ -2,9 +2,6 @@ package command
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -67,7 +64,7 @@ func (c *Commands) ListThreads(ctx context.Context, id Identity, f store.ThreadF
 		return ThreadList{}, e
 	}
 	of := listOf("threads", f.Under, f.Runtime, f.Status, f.IDPrefix)
-	from, e := readPage(page, of)
+	from, e := c.readPage(ctx, page, of)
 	if e != nil {
 		return ThreadList{}, e
 	}
@@ -87,7 +84,9 @@ func (c *Commands) ListThreads(ctx context.Context, id Identity, f store.ThreadF
 		}
 	}
 	if n := found.Next; n != nil {
-		out.Next = pageToken{Of: of, Key: []byte(n.Key), ID: n.ID}.String()
+		if out.Next, e = c.pageToken(ctx, pagePlace{Of: of, Key: []byte(n.Key), ID: n.ID}); e != nil {
+			return ThreadList{}, e
+		}
 	}
 	return out, nil
 }
@@ -102,7 +101,7 @@ func (c *Commands) ListRunners(ctx context.Context, id Identity, limit int, page
 		return RunnerList{}, e
 	}
 	of := listOf("runners")
-	from, e := readPage(page, of)
+	from, e := c.readPage(ctx, page, of)
 	if e != nil {
 		return RunnerList{}, e
 	}
@@ -113,7 +112,9 @@ func (c *Commands) ListRunners(ctx context.Context, id Identity, limit int, page
 	out := RunnerList{Runners: found}
 	if len(found) > limit {
 		out.Runners = found[:limit]
-		out.Next = pageToken{Of: of, Key: []byte(found[limit-1].Owner)}.String()
+		if out.Next, e = c.pageToken(ctx, pagePlace{Of: of, Key: []byte(found[limit-1].Owner)}); e != nil {
+			return RunnerList{}, e
+		}
 	}
 	return out, nil
 }
@@ -137,45 +138,4 @@ func ownName(owner string) string {
 		}
 	}
 	return owner
-}
-
-// pageToken is where a list goes on. It is no secret and proves nothing: the
-// caller's access is checked again for each page.
-type pageToken struct {
-	Of string `json:"of"` // the list, which must be the same for all pages
-	// Key is bytes, which take the same room whatever is in them. In a string, JSON
-	// writes some characters with six.
-	Key []byte `json:"key,omitempty"`
-	ID  string `json:"id,omitempty"`
-}
-
-func (p pageToken) String() string {
-	raw, _ := json.Marshal(p) // strings and bytes only
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-// listOf tells a list from one with other filters.
-func listOf(parts ...any) string {
-	raw, _ := json.Marshal(parts) // strings only
-	sum := sha256.Sum256(raw)
-	return base64.RawURLEncoding.EncodeToString(sum[:9])
-}
-
-func readPage(token, of string) (p pageToken, _ *Error) {
-	if token == "" {
-		return p, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || json.Unmarshal(raw, &p) != nil || model.CheckText(string(p.Key)) != nil {
-		return pageToken{}, notAPage()
-	}
-	if p.Of != of {
-		return pageToken{}, &Error{Code: CodeInvalid, Message: "the page token is from a list with other filters or another grant",
-			Fix: "send the filters of the first page with each page, or begin again without a page token"}
-	}
-	return p, nil
-}
-
-func notAPage() *Error {
-	return &Error{Code: CodeInvalid, Message: "that is not a page token", Fix: "send next_page_token as it was returned, or none to begin"}
 }

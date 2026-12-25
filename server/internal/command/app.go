@@ -129,6 +129,10 @@ func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	app.db = db
+	if _, err := app.Commands.sealer.get(ctx); err != nil {
+		app.Close()
+		return nil, fmt.Errorf("read the key of the page tokens: %w", err)
+	}
 	if cfg.Token != "" && cfg.Token != DevToken { // that one is for a trial anyway
 		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
 	}

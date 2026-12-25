@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -22,6 +23,24 @@ func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after sto
 		return out, err
 	}, func(ids []string) ([]model.ThreadSummary, error) { return s.reader().summaries(ctx, ids) })
 	return page, dbErr(ctx, err)
+}
+
+// PageKey implements store.Store.
+func (s *Store) PageKey(ctx context.Context) ([]byte, error) {
+	key, err := s.pageKey(ctx)
+	if err != nil && ctx.Err() == nil || err == nil && key == nil {
+		// The table or its row isn't there. If it was something else, it is said now.
+		if _, err := schema.MigrateSQLite(ctx, s.write); err != nil {
+			return nil, dbErr(ctx, err)
+		}
+		key, err = s.pageKey(ctx)
+	}
+	return key, dbErr(ctx, err)
+}
+
+func (s *Store) pageKey(ctx context.Context) (key []byte, err error) {
+	err = s.reader().each(ctx, []any{&key}, func() {}, schema.PageKeyQuery)
+	return key, err
 }
 
 // walkQuery is what a walk asks. It reads the threads after a place from an index,

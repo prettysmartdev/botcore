@@ -39,7 +39,8 @@ const (
 	WalkIDs ThreadWalk = iota
 	// WalkTurns is by tenant and id, over the unfinished turns of one status:
 	// turns_status, or turns_tenant on SQLite. A thread can be found once for each of
-	// them. Where some may be outside of the scope it is found once: see short.
+	// them. Where some may be outside of the scope it is found once, so that such a
+	// thread takes one look and doesn't fill page after page.
 	WalkTurns
 	// WalkScope is by scope and id: threads_scope.
 	WalkScope
@@ -124,9 +125,6 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 	}
 	if len(walked) == looks {
 		last := walked[looks-1]
-		if last.Outside {
-			last.ThreadPlace = short(after, walked)
-		}
 		page.Next = &last.ThreadPlace
 	}
 	// A thread with several turns is there several times in a row.
@@ -160,33 +158,6 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 		}
 	}
 	return page, nil
-}
-
-// short is the place to go on from if the walk ended at a thread outside of the
-// scope. The caller gets the place and must not learn that thread's id. So it is an
-// id before that, of which only the first digits are right, and after all that the
-// caller has seen. What lies between is outside, and the next page looks at it
-// again. A walk finds each such thread once and 1000 threads at most, so two pages
-// don't end at the same one, and its id is random. So a list tells no more than
-// those digits of it.
-func short(after ThreadPlace, walked []WalkedThread) ThreadPlace {
-	last, seen := walked[len(walked)-1].ThreadPlace, ""
-	if after.Key == last.Key {
-		seen = after.ID
-	}
-	for _, t := range walked {
-		if !t.Outside {
-			seen = t.ID
-		}
-	}
-	n := 0
-	for n < len(seen) && seen[n] == last.ID[n] {
-		n++
-	}
-	// One more digit is enough to be after what was seen. Three more leave little to
-	// look at again.
-	n = min(n+4, len(last.ID))
-	return ThreadPlace{Key: last.Key, ID: last.ID[:n] + LowestID[n:]}
 }
 
 // RunnerGone is after how long without a refresh a runner is no longer listed.

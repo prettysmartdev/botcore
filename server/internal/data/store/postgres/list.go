@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -37,6 +40,19 @@ func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after sto
 		}
 		return out, nil
 	}, func(ids []string) ([]model.ThreadSummary, error) { return s.summaries(ctx, ids) })
+}
+
+// PageKey implements store.Store.
+func (s *Store) PageKey(ctx context.Context) (key []byte, err error) {
+	err = s.pool.QueryRow(ctx, schema.PageKeyQuery).Scan(&key)
+	var pg *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pg) && pg.Code == "42P01" { // no row, or no table
+		if _, err := schema.MigratePostgres(ctx, s.pool); err != nil {
+			return nil, dbErr(ctx, err)
+		}
+		err = s.pool.QueryRow(ctx, schema.PageKeyQuery).Scan(&key)
+	}
+	return key, dbErr(ctx, err)
 }
 
 type query struct {

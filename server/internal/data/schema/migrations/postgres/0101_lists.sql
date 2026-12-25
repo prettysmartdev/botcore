@@ -42,5 +42,14 @@ CREATE TABLE runners (
     seen_at      timestamptz NOT NULL
 ) WITH (fillfactor = 50); -- each row is written again and again
 
+-- What this installation is. page_key seals the page tokens of lists, so that nobody
+-- can read one or make one up. All instances share it, and it leaves the server
+-- nowhere. The random bits of two ids are in it.
+CREATE TABLE installation (
+    one      boolean PRIMARY KEY DEFAULT true CHECK (one),
+    page_key bytea NOT NULL CHECK (octet_length(page_key) = 32)
+);
+INSERT INTO installation (page_key) VALUES (sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())));
+
 ALTER INDEX threads_scope RENAME TO threads_scope_old;
 ALTER INDEX threads_scope_id RENAME TO threads_scope;

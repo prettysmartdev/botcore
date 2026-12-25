@@ -143,6 +143,10 @@ type Store interface {
 	// what it returns stays true.
 	Locate(ctx context.Context, thread, turn string) (Place, error)
 
+	// PageKey returns the 32 bytes that seal the page tokens of this installation. They
+	// never change. A database that has none gets them.
+	PageKey(ctx context.Context) ([]byte, error)
+
 	// ListThreads returns up to limit threads that fit the filter, and where to go
 	// on. The order depends on the filter alone. A thread that is there and fits
 	// all the time is in the list once. A page takes a bounded time, so it can have

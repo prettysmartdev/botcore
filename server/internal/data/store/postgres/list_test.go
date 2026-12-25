@@ -74,8 +74,8 @@ func TestListPlans(t *testing.T) {
 	db.Exec(t, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch)
 		SELECT id, 'k' || i, 'step', 1, 'done', 1, 1 FROM turns, generate_series(1, 200) i WHERE thread_id = $1 AND n > 900`, id)
 	db.Exec(t, `ANALYZE`)
-	read("the turns", page*page, postgres.TurnsQuery, id, 990, 0, page, "k1", page)
-	read("the turns, of which no more", page, postgres.TurnsQuery, id, 990, 990, page, "k1", page)
+	read("the turns", page*page, postgres.TurnsQuery, id, 990, 0, page, "k1", page, store.KeyBytes)
+	read("the turns, of which no more", page, postgres.TurnsQuery, id, 990, 990, page, "k1", page, store.KeyBytes)
 	read("the runners", 2*page, postgres.RunnersQuery, store.RunnerGone.Microseconds(), "w1", page)
 }
 
@@ -97,7 +97,7 @@ func TestListMigrationBesideWriters(t *testing.T) {
 			if err := db.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for _, q := range []string{`DROP TABLE runners`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+			for _, q := range []string{`DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
 				`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `DELETE FROM botcore_schema WHERE version > 100`,
 				`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels) SELECT id, id, 'a', 'a/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id) s`} {
 				db.Exec(t, q)
@@ -163,7 +163,7 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE runners`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+	for _, q := range []string{`DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
 		`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `DELETE FROM botcore_schema WHERE version > 100`} {
 		db.Exec(t, q)
 	}
@@ -203,5 +203,37 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 	}
 	if err := db.Check(ctx); err != nil {
 		t.Error(err)
+	}
+}
+
+// The database sends about as many bytes of keys as a page can have, and not all
+// that a hundred turns have.
+func TestTurnsSendsWhatFits(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels) SELECT id, id, 'a', 'a/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id) s`)
+	db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, key, input, status)
+		SELECT id, tenant, root_id, i, 'k' || i, '[]', 'done' FROM threads, generate_series(1, 20) i`)
+	db.Exec(t, `INSERT INTO steps (turn_id, key, kind, effect, state, attempts, epoch)
+		SELECT id, lpad(i::text, 2600, 'k'), 'step', 1, 'done', 1, 1 FROM turns, generate_series(1, 101) i`)
+	var id string
+	db.Row(t, []any{&id}, `SELECT id::text FROM threads`)
+	rows, err := db.Pool().Query(ctx, postgres.TurnsQuery, id, 100, 0, 101, "", 101, store.KeyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	sent, n := 0, 0
+	for rows.Next() {
+		for _, v := range rows.RawValues() {
+			sent += len(v)
+		}
+		n++
+	}
+	if err := rows.Err(); err != nil || n != 20*101 || sent < store.KeyBytes || sent > store.KeyBytes+n*150 {
+		t.Errorf("%d rows have %d bytes, %v", n, sent, err)
 	}
 }

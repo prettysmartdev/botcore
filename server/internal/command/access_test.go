@@ -1299,11 +1299,11 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 	if e != nil || first.Next == "" {
 		t.Fatalf("%+v, %v; want a page with a next one", first, e)
 	}
-	forged := pageToken{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: []byte("a"), ID: "00000000-0000-0000-0000-000000000000"}
-	if got, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 100, forged.String()); e != nil || len(got.Threads) != 2 {
+	odd := pagePlace{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: []byte("a"), ID: "00000000-0000-0000-0000-000000000000"}
+	if got, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 100, sealed(t, c, odd)); e != nil || len(got.Threads) != 2 {
 		t.Errorf("a token that names a place outside of the grant gives %+v, %v", got, e)
 	}
-	forged.ID = "x"
+	odd.ID = "x"
 	for what, do := range map[string]func() *Error{
 		"a token for other filters": func() *Error {
 			_, e := c.ListThreads(t.Context(), id, ThreadFilter{Runtime: "agent"}, 1, first.Next)
@@ -1315,7 +1315,7 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 		},
 		"a token of the other list": func() *Error { _, e := c.ListRunners(t.Context(), Local(), 1, first.Next); return e },
 		"no token":                  func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, "%"); return e },
-		"no id":                     func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, forged.String()); return e },
+		"no id":                     func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, sealed(t, c, odd)); return e },
 		"a limit below zero":        func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, -1, ""); return e },
 		"an empty scope":            func() *Error { _, e := list(id, ThreadFilter{Under: model.Scope{}}); return e },
 		"an unknown status":         func() *Error { _, e := list(id, ThreadFilter{Status: "done"}); return e },

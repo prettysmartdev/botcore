@@ -53,8 +53,7 @@ func TestListReadsAtOnce(t *testing.T) {
 	}
 }
 
-// Threads outside of the scope take part of a page's looks and are not read, and
-// where a page ends says no more than the first digits of their ids.
+// Threads outside of the scope take part of a page's looks and are not read.
 func TestListPassesOutsiders(t *testing.T) {
 	l, mine := &listed{}, 0
 	outside := map[string]bool{}
@@ -93,26 +92,9 @@ func TestListPassesOutsiders(t *testing.T) {
 		if page.Next.ID <= after.ID || pages > 10 {
 			t.Fatalf("page %d goes on after %s, and began after %s", pages, page.Next.ID, after.ID)
 		}
-		if outside[page.Next.ID] {
-			t.Errorf("a page ends at %s, which is outside of the scope", page.Next.ID)
-		}
 		after = *page.Next
 	}
 	if len(seen) != mine || l.most > mine {
 		t.Errorf("listed %d of %d threads, and read up to %d at once", len(seen), mine, l.most)
-	}
-}
-
-func TestShort(t *testing.T) {
-	const b = "5a3c91d2-1111-4111-8111-111111111111"
-	for seen, want := range map[string]string{
-		"":                                     "5a3c0000-0000-0000-0000-000000000000",
-		"4fffffff-ffff-4fff-8fff-ffffffffffff": "5a3c0000-0000-0000-0000-000000000000",
-		"5a3c0000-0000-0000-0000-000000000000": "5a3c91d2-0000-0000-0000-000000000000",
-		"5a3c91d2-1111-4111-8111-111111111110": b,
-	} {
-		if got := short(ThreadPlace{ID: seen}, []WalkedThread{{ThreadPlace{ID: b}, true}}); got.ID != want {
-			t.Errorf("after %q it is %s; want %s", seen, got.ID, want)
-		}
 	}
 }

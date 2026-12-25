@@ -45,6 +45,7 @@ type Commands struct {
 	o       Options
 	log     *slog.Logger
 	tenants *tenants.Gauge
+	sealer  *sealer
 }
 
 // New checks the options.
@@ -64,7 +65,7 @@ func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant)}, nil
+	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), sealer: &sealer{st: st}}, nil
 }
 
 // reach refuses a thread, or the thread of a turn, that is outside of what the

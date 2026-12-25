@@ -73,6 +73,9 @@ func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) 
 			}
 			applied = append(applied, m.version)
 		}
+		if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
+			return err
+		}
 		if found == 0 { // nobody else sees the tables yet
 			return dropOld(tx)
 		}

@@ -48,7 +48,7 @@ func (c *Commands) ListTurns(ctx context.Context, id Identity, thread string, li
 		return TurnList{}, e
 	}
 	of := listOf("turns", thread)
-	token, e := readPage(page, of)
+	token, e := c.readPage(ctx, page, of)
 	if e != nil {
 		return TurnList{}, e
 	}
@@ -64,15 +64,18 @@ func (c *Commands) ListTurns(ctx context.Context, id Identity, thread string, li
 	if err != nil {
 		return TurnList{}, c.fail(ctx, "list turns", err)
 	}
-	next := func(p *store.TurnPlace) string {
-		if p == nil {
-			return ""
+	next := func(p *store.TurnPlace) (token string) {
+		if p != nil && e == nil {
+			token, e = c.pageToken(ctx, pagePlace{Of: of, Key: []byte(p.Step), ID: strconv.FormatInt(p.N, 10)})
 		}
-		return pageToken{Of: of, Key: []byte(p.Step), ID: strconv.FormatInt(p.N, 10)}.String()
+		return token
 	}
 	out := TurnList{Next: next(found.Next)}
 	for _, t := range found.Turns {
 		out.Turns = append(out.Turns, TurnEntry{TurnSummary: t.TurnSummary, More: next(t.More)})
+	}
+	if e != nil {
+		return TurnList{}, e
 	}
 	return out, nil
 }

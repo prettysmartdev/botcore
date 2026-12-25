@@ -33,11 +33,12 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 	var raw json.RawMessage
 	var bad error
 	there, size := false, 0
-	err = s.reader().each(ctx, []any{&t.ID, &t.N, &t.Status, &t.Attempts, &t.RuntimeVersion, &t.QuestionOpen,
-		&created, &started, &ended, fromJSON{&raw}}, func() {
+	err = s.reader().some(ctx, []any{&t.ID, &t.N, &t.Status, &t.Attempts, &t.RuntimeVersion, &t.QuestionOpen,
+		&created, &started, &ended, fromJSON{&raw}}, func() bool {
 		if there = true; t.ID == "" {
-			return
+			return false
 		}
+		full := size > store.KeyBytes // then this turn only says that more follow
 		one := t
 		one.CreatedAt = time.UnixMicro(created)
 		if started != 0 {
@@ -65,6 +66,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 				Status: model.StatusOfStep(r.State, r.Effect, one.Status)})
 		}
 		found = append(found, one)
+		return !full && bad == nil
 	}, turnsQuery, ident(thread), newest, oldest, limit+1, after.Step, steps+1)
 	if err == nil {
 		err = bad

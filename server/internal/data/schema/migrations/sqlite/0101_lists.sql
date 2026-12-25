@@ -22,3 +22,9 @@ CREATE TABLE runners (
     connected_at INTEGER NOT NULL,
     seen_at      INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE installation (
+    one      INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
+    page_key BLOB NOT NULL CHECK (length(page_key) = 32)
+) STRICT;
+INSERT INTO installation (page_key) VALUES (randomblob(32));

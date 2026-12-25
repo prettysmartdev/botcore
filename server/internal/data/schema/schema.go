@@ -81,6 +81,24 @@ type migration struct {
 	sql     string
 }
 
+// PageKeyQuery reads the key that seals page tokens, on every database.
+const PageKeyQuery = `SELECT page_key FROM installation`
+
+// Every migration to Version also makes that key if it isn't there. Builds from
+// before the first release had a version 101 without it, and rows can get lost when
+// others are restored. As long as this isn't done, no instance can seal a token, so
+// no token is lost by it.
+const (
+	addPageKeyPostgres = `CREATE TABLE IF NOT EXISTS installation (
+			one      boolean PRIMARY KEY DEFAULT true CHECK (one),
+			page_key bytea NOT NULL CHECK (octet_length(page_key) = 32));
+		INSERT INTO installation (page_key) VALUES (sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))) ON CONFLICT DO NOTHING`
+	addPageKeySQLite = `CREATE TABLE IF NOT EXISTS installation (
+			one      INTEGER PRIMARY KEY DEFAULT 1 CHECK (one = 1),
+			page_key BLOB NOT NULL CHECK (length(page_key) = 32)) STRICT;
+		INSERT INTO installation (one, page_key) VALUES (1, randomblob(32)) ON CONFLICT DO NOTHING`
+)
+
 // migrations returns what a database at version found still needs, in
 // order. A database newer than Version, or with a layout from before the first
 // migration, is an error.

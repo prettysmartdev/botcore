@@ -67,7 +67,7 @@ const noLimit = math.MaxInt
 
 // maxPageToken is more than any page token has. The longest have a scope or the key
 // of a step, and about 2600 bytes is the most that an index on Postgres takes. In a
-// token they take 16 bytes for 9.
+// token they take 16 bytes for 9, and the seal adds 28.
 const maxPageToken = 16 << 10
 
 // fields are the rules, by message and field.

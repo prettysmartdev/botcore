@@ -1,10 +1,12 @@
 package storetest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -401,7 +403,7 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	undo := []string{`DROP TABLE runners`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
+	undo := []string{`DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
 		`CREATE INDEX threads_scope ON threads (scope)`, `DELETE FROM botcore_schema WHERE version > 100`}
 	if db.Pool() != nil {
 		undo = append(undo, `DROP INDEX turns_status`)
@@ -430,5 +432,36 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	}
 	if err := db.Store.PutRunners(ctx, []store.RunnerSeen{{ConnectedRunner: model.ConnectedRunner{Owner: "a", Conn: "c"}}}); err != nil {
 		t.Error(err)
+	}
+}
+
+// The key of the page tokens stays the same. If it isn't there, it is made once.
+func testPageKey(t *suite) {
+	key, err := t.s.PageKey(t.ctx)
+	t.ok(err)
+	again, err := t.s.PageKey(t.ctx)
+	t.ok(err)
+	if len(key) != 32 || !bytes.Equal(key, again) {
+		t.Errorf("the key has %d bytes, and is the same again: %v", len(key), bytes.Equal(key, again))
+	}
+	for _, gone := range []string{`DELETE FROM installation`, `DROP TABLE installation`} {
+		t.db.Exec(t, gone)
+		keys := make([][]byte, 5)
+		var wg sync.WaitGroup
+		for i := range keys {
+			wg.Go(func() {
+				var err error
+				if keys[i], err = t.s.PageKey(t.ctx); err != nil {
+					t.Error(gone, err)
+				}
+			})
+		}
+		wg.Wait()
+		for _, k := range keys {
+			if len(k) != 32 || !bytes.Equal(k, keys[0]) || bytes.Equal(k, key) {
+				t.Errorf("after %s, a key has %d bytes, or isn't that of all, or is the old one", gone, len(k))
+			}
+		}
+		key = keys[0]
 	}
 }

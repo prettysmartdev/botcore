@@ -162,7 +162,7 @@ message Lease {
 
 Pages, the same for all three:
 - For threads and runners, `limit` is 100 by default. More than 500 counts as 500.
-- `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is opaque, works at any instance, and never names a thread that the caller may not see.
+- `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is sealed: only botcore can read it, and one that botcore didn't give out, or that was changed, is `invalid`. It works at any instance of the installation, and has no end of its own. Two tokens for the same place are different.
 - Only an empty `next_page_token` says that the list is over. A page can have few entries or none before that, because botcore looks at a limited number of threads for each.
 - The order of threads and runners is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.
 - The SDKs also have a walk through all pages: `AllThreads`, `AllRunners` and `AllTurns` in Go, `allThreads`, `allRunners` and `allTurns` in TypeScript. The one for turns gives each turn with all of its steps.
