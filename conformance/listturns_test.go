@@ -96,6 +96,20 @@ func TestConformanceListTurns(t *testing.T) {
 			want = append(want, listedTurn(turn))
 		}
 		list := c.do("list_turns", op{"thread": th.id})
+		// Each answer has a page token of its own, also for the same place. The SDK's
+		// has to lead to the rest of the steps below.
+		more := ""
+		if turns := read[struct {
+			Turns []struct {
+				More string `json:"more_steps"`
+			}
+		}](t, list).Turns; len(turns) == len(want) {
+			more = turns[3].More
+		}
+		if more == "" {
+			t.Fatalf("the SDK has no token for the rest of the steps: %s", list)
+		}
+		want[3]["more_steps"] = more
 		same(t, "the list of turns", list, op{"turns": want, "next": ""})
 		if strings.Contains(string(list), "secret") || strings.Contains(string(list), "Go on?") {
 			t.Errorf("the list has what was said: %s", list)
@@ -123,7 +137,7 @@ func TestConformanceListTurns(t *testing.T) {
 		if len(rest) != 1 || len(rest[0].GetSteps()) != 13 || rest[0].GetMoreSteps() != "" {
 			t.Fatalf("the rest of the steps is %v", rest)
 		}
-		same(t, "the rest of the steps", c.do("list_turns", op{"thread": th.id, "page": got[3].GetMoreSteps()}), op{"turns": []op{listedTurn(rest[0])}, "next": ""})
+		same(t, "the rest of the steps", c.do("list_turns", op{"thread": th.id, "page": more}), op{"turns": []op{listedTurn(rest[0])}, "next": ""})
 		whole := listedTurn(got[3])
 		whole["steps"], whole["more_steps"] = append(whole["steps"].([]op), listedTurn(rest[0])["steps"].([]op)...), ""
 		same(t, "all turns", c.do("all_turns", op{"thread": th.id}), []op{want[0], want[1], want[2], whole})
