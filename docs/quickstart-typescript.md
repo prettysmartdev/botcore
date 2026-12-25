@@ -72,6 +72,8 @@ test("the agent", async () => {
 });
 ```
 
+The option `env` has settings of botcore by the names of their variables. The turn of a runner that is killed goes on once its lease has run out, which takes 30 seconds. A test that kills runners sets a shorter one: `startBotcore({ env: { BOTCORE_LEASE_TTL: "4s" } })`.
+
 ## If something is wrong
 
 - `npx botcore doctor` checks the database, the port and the connection, and says what to change.

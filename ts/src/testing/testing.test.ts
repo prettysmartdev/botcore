@@ -65,6 +65,31 @@ test("it doesn't get the settings of another botcore", async () => {
   }
 });
 
+test("it passes the settings of the option env on, and no others", async () => {
+  process.env.BOTCORE_LEASE_TTL = "9s";
+  process.env.BOTCORE_LOG_LEVEL = "debug";
+  try {
+    const binary = fake("env", `console.log("got", process.env.BOTCORE_LEASE_TTL, process.env.BOTCORE_LOG_LEVEL, !!process.env.PATH);\n${normal}`);
+    let log = "";
+    await (await startBotcore({ binary, env: { BOTCORE_LEASE_TTL: "4s" }, log: (text) => (log += text) })).stop();
+    assert.match(log, /got 4s undefined true/);
+  } finally {
+    delete process.env.BOTCORE_LEASE_TTL;
+    delete process.env.BOTCORE_LOG_LEVEL;
+  }
+});
+
+test("it refuses settings that are its own, or not botcore's", async () => {
+  const mark = join(dir, "refused");
+  const binary = fake("refused", `fs.writeFileSync(${JSON.stringify(mark)}, ""); process.exit(1);`);
+  for (const name of ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"]) {
+    await assert.rejects(startBotcore({ binary, env: { [name]: "a-secret" } }), (err: Error) => err.message.includes(`can't set ${name}`) && !err.message.includes("a-secret"));
+  }
+  await assert.rejects(startBotcore({ binary, env: { PATH: "/tmp" } }), /env has PATH, but takes only settings of botcore/);
+  await assert.rejects(startBotcore({ binary, env: { lease_ttl: "4s" } }), /start with BOTCORE_/);
+  assert.ok(!existsSync(mark), "it started one");
+});
+
 test("it says why there is none", async () => {
   await assert.rejects(startBotcore({ binary: fake("broken", `console.error("the schema is odd"); process.exit(1);`) }), /exit code 1\nthe schema is odd/);
   await assert.rejects(startBotcore({ binary: join(dir, "nothing") }), /there is no .*nothing/);

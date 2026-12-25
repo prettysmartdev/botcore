@@ -11,6 +11,7 @@
  * The binary comes from the package `@botcore/cli`, which a project adds as a dev dependency. It
  * is started as `botcore dev`. As with `botcore serve`, a lease lasts 30 seconds, so the turn of a
  * runner that was killed waits for up to that long. One that is stopped gives its turn up at once.
+ * A test that kills runners sets a shorter one: `startBotcore({ env: { BOTCORE_LEASE_TTL: "4s" } })`.
  *
  * To test a runtime alone, without a botcore, there is `@botcore/sdk/runtimetest`.
  *
@@ -41,6 +42,12 @@ export interface StartOptions {
    * may have to fetch the binary first.
    */
   timeout?: number;
+  /**
+   * Settings of botcore by the names of their environment variables, such as
+   * `{ BOTCORE_LEASE_TTL: "4s" }`. Those that this process has are not passed on. The database, the
+   * address, TLS and the token are the helper's own and can't be set.
+   */
+  env?: Record<string, string>;
   /** Gets what botcore logs, as it comes. By default that is only in the error of a failed start. */
   log?: (text: string) => void;
 }
@@ -50,11 +57,12 @@ const patience = 15_000;
 
 /** Starts a botcore with an empty database. Call its `stop` when the tests are done. */
 export async function startBotcore(options: StartOptions = {}): Promise<Botcore> {
+  const env = environment(options.env);
   const command = find(options.binary);
   const deadline = performance.now() + (options.timeout ?? 60_000);
   for (;;) {
     const port = await freePort();
-    const run = new Run(command, port, options.log);
+    const run = new Run(command, port, env, options.log);
     try {
       const { url, token } = await run.ready(deadline);
       let stopping: Promise<void> | undefined;
@@ -99,9 +107,9 @@ class Run {
   ended: string | undefined;
   timedOut = false;
 
-  constructor([program, ...args]: Command, port: number, log?: (text: string) => void) {
+  constructor([program, ...args]: Command, port: number, env: NodeJS.ProcessEnv, log?: (text: string) => void) {
     this.#process = spawn(program, [...args, "dev", "--no-tui", "--json", "--dir", this.#dir, "--port", String(port)], {
-      env: environment(),
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -216,9 +224,17 @@ function find(binary?: string): Command {
   throw new Error("there is no botcore to start: run `npm install --save-dev @botcore/cli`, or give the path of one as `binary`");
 }
 
-/** This process's environment without settings for some other botcore. */
-function environment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^BOTCORE_(?!TEST_)/i.test(name)));
+// What the helper decides itself. `botcore dev` would pass over these with a warning.
+const fixed = ["BOTCORE_DATABASE_URL", "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"];
+
+/** This process's environment without settings for some other botcore, and with these. */
+function environment(settings: Record<string, string> = {}): NodeJS.ProcessEnv {
+  for (const name of Object.keys(settings)) {
+    if (!name.startsWith("BOTCORE_")) throw new Error(`startBotcore: env has ${name}, but takes only settings of botcore, whose names start with BOTCORE_`);
+    if (fixed.includes(name.toUpperCase())) throw new Error(`startBotcore: env can't set ${name}, which the helper chooses itself. The result has the url and the token`);
+  }
+  const own = Object.entries(process.env).filter(([name]) => !/^BOTCORE_(?!TEST_)/i.test(name));
+  return { ...Object.fromEntries(own), ...settings };
 }
 
 /**
