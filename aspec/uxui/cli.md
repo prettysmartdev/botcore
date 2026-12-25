@@ -80,6 +80,7 @@ It is a client like any other: it shows and does what the token allows. The runn
 - The language is that of the project's `go.mod` or `package.json`. With both or neither, `--lang` has to say it.
 - The programs read `BOTCORE_URL` and `BOTCORE_TOKEN` from the environment, or else from `.botcore/dev.env`.
 - If one of the files is there already, nothing is written, unless `--force` is given. `go.mod` and `package.json` are made if the project has none. An existing `package.json` only gets the scripts `botcore`, `starter:runner` and `starter:client`, and one of these that is there already stays.
+- If a file can't be written, those before it are taken back, so the next `init` starts from where this one did. Each file gets into its place whole. `--force` refuses a symbolic link in the place of `starter/` or of one of its files. A `package.json` that is a link stays as it is, and `init` prints the scripts to add.
 - The TypeScript files run without a build step, on Node 22.18 or later.
 
 ### `botcore doctor`

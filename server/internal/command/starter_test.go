@@ -136,3 +136,79 @@ func TestAddScripts(t *testing.T) {
 		}
 	}
 }
+
+// If one file can't be written, the project is as it was, and init can be run again.
+func TestStarterTakesBack(t *testing.T) {
+	const pkg = "{\n  \"name\": \"x\"\n}\n"
+	dir, read := project(t, map[string]string{"package.json": pkg})
+	w := &writing{}
+	w.add(dir, "starter/deep/runner.mts", []byte("new"))
+	w.add(dir, "package.json", []byte("{}"))
+	w.add(dir, "package.json/below", nil) // no such thing can be
+	if err := w.run(); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("run says %v", err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 || read("package.json") != pkg {
+		t.Errorf("the project has %v, %v, and package.json is %q", left, err, read("package.json"))
+	}
+
+	// package.json keeps its mode, and nothing is left beside it.
+	if err := os.Chmod(filepath.Join(dir, "package.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteStarter(StarterOptions{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if i, err := os.Stat(filepath.Join(dir, "package.json")); err != nil || i.Mode().Perm()&0o077 != 0 && filepath.Separator == '/' {
+		t.Errorf("package.json now has %v, %v", i.Mode(), err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 2 || !strings.Contains(read("package.json"), "starter:runner") {
+		t.Errorf("the project has %v, %v", left, err)
+	}
+}
+
+// An init that fails at package.json leaves no files that the next one would trip
+// over.
+func TestStarterFailsAtTheEnd(t *testing.T) {
+	dir, _ := project(t, nil)
+	if err := os.Mkdir(filepath.Join(dir, "package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := WriteStarter(StarterOptions{Lang: "ts", Dir: dir}); err == nil {
+		t.Errorf("wrote %v", s.Files)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Errorf("it left %v, %v", left, err)
+	}
+}
+
+func TestStarterFollowsNoLinks(t *testing.T) {
+	away, read := project(t, map[string]string{"precious": "mine", "package.json": "{}"})
+	link := func(dir, name, to string) {
+		t.Helper()
+		if err := os.Symlink(filepath.Join(away, to), filepath.Join(dir, name)); err != nil {
+			t.Skip("no symbolic links here:", err)
+		}
+	}
+	dir, _ := project(t, map[string]string{"package.json": "{}"})
+	link(dir, "starter", "")
+	if _, err := WriteStarter(StarterOptions{Dir: dir, Force: true}); err == nil {
+		t.Error("it wrote through a link in the place of the directory")
+	}
+	dir, _ = project(t, map[string]string{"package.json": "{}"})
+	if err := os.Mkdir(filepath.Join(dir, "starter"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link(dir, "starter/runner.mts", "precious")
+	if _, err := WriteStarter(StarterOptions{Dir: dir, Force: true}); err == nil {
+		t.Error("it wrote through a link in the place of a file")
+	}
+	dir, _ = project(t, nil)
+	link(dir, "package.json", "package.json")
+	if s, err := WriteStarter(StarterOptions{Dir: dir}); err != nil || !strings.Contains(strings.Join(s.Notes, " "), "starter:runner") {
+		t.Errorf("package.json is a link: %+v, %v", s, err)
+	}
+	if left, err := os.ReadDir(away); err != nil || len(left) != 2 || read("precious") != "mine" || read("package.json") != "{}" {
+		t.Errorf("behind the links there is %v, %v", left, err)
+	}
+}

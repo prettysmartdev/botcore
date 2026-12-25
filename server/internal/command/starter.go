@@ -73,32 +73,42 @@ func WriteStarter(o StarterOptions) (Starter, error) {
 	if err != nil {
 		return s, err
 	}
-	if !o.Force {
-		var there []string
-		for name := range files {
-			if _, err := os.Lstat(filepath.Join(o.Dir, starterDir, name)); err == nil {
-				there = append(there, path.Join(starterDir, name))
-			}
-		}
-		slices.Sort(there)
-		if len(there) > 0 {
-			return s, &Error{Code: CodeInvalid, Message: "the project has " + strings.Join(there, ", ") + " already, so nothing was written",
-				Fix: "use --force to overwrite, or remove the directory " + starterDir}
-		}
+	w := &writing{}
+	// A link would lead the files out of the project.
+	if i, err := os.Lstat(filepath.Join(o.Dir, starterDir)); err == nil && !i.IsDir() {
+		return s, &Error{Code: CodeInvalid, Message: "the project has something with the name " + starterDir + " that is no directory, so nothing was written", Fix: "remove or rename it"}
 	}
-	if err := os.MkdirAll(filepath.Join(o.Dir, starterDir), 0o755); err != nil {
-		return s, err
-	}
+	var there []string
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if err := os.WriteFile(filepath.Join(o.Dir, starterDir, name), files[name], 0o644); err != nil {
-			return s, err
+		file := path.Join(starterDir, name)
+		i, err := os.Lstat(filepath.Join(o.Dir, file))
+		if err == nil && o.Force && !i.Mode().IsRegular() {
+			return s, &Error{Code: CodeInvalid, Message: file + " is no plain file, so nothing was written", Fix: "remove it"}
 		}
-		s.Files = append(s.Files, path.Join(starterDir, name))
+		if err == nil {
+			there = append(there, file)
+		}
+		w.add(o.Dir, file, files[name])
+	}
+	if len(there) > 0 && !o.Force {
+		return s, &Error{Code: CodeInvalid, Message: "the project has " + strings.Join(there, ", ") + " already, so nothing was written",
+			Fix: "use --force to overwrite, or remove the directory " + starterDir}
 	}
 	if lang == starterGo {
-		return s, s.goModule(o.Dir)
+		err = s.goModule(o.Dir, w)
+	} else {
+		err = s.nodePackage(o.Dir, w)
 	}
-	return s, s.nodePackage(o.Dir)
+	if err != nil {
+		return Starter{}, err
+	}
+	if err := w.run(); err != nil {
+		return Starter{}, err
+	}
+	for _, f := range w.files {
+		s.Files = append(s.Files, f.name)
+	}
+	return s, nil
 }
 
 // lang is the language of the project unless one is given.
@@ -145,7 +155,7 @@ func starterFiles(lang string) (map[string][]byte, error) {
 }
 
 // goModule makes a go.mod if the project has none.
-func (s *Starter) goModule(dir string) error {
+func (s *Starter) goModule(dir string, w *writing) error {
 	// go.mod can be further up. Then this directory is a part of that module.
 	above, err := filepath.Abs(dir)
 	if err != nil {
@@ -155,10 +165,7 @@ func (s *Starter) goModule(dir string) error {
 	for !exists(above, "go.mod") {
 		up := filepath.Dir(above)
 		if up == above {
-			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module "+name+"\n\ngo 1.26.0\n"), 0o644); err != nil {
-				return err
-			}
-			s.Files = append(s.Files, "go.mod")
+			w.add(dir, "go.mod", []byte("module "+name+"\n\ngo 1.26.0\n"))
 			break
 		}
 		above = up
@@ -182,7 +189,7 @@ func moduleName(dir string) string {
 }
 
 // nodePackage adds the scripts to package.json, or makes one.
-func (s *Starter) nodePackage(dir string) error {
+func (s *Starter) nodePackage(dir string, w *writing) error {
 	s.Next = []string{"npm install @botcore/sdk", "npm install --save-dev @botcore/cli",
 		"npm run botcore", "npm run starter:runner", `npm run starter:client -- "Hello"`}
 	file := filepath.Join(dir, "package.json")
@@ -194,8 +201,11 @@ func (s *Starter) nodePackage(dir string) error {
 		return err
 	}
 	next, taken, err := addScripts(old)
+	if i, lerr := os.Lstat(file); lerr == nil && !i.Mode().IsRegular() {
+		err = errors.New("it is a link")
+	}
 	if err != nil {
-		s.Notes = append(s.Notes, fmt.Sprintf("package.json was left as it is, because it can't be read: %v. The scripts to add are:", err))
+		s.Notes = append(s.Notes, fmt.Sprintf("package.json was left as it is: %v. The scripts to add are:", err))
 		for _, sc := range scripts {
 			s.Notes = append(s.Notes, fmt.Sprintf("  %q: %q", sc.name, sc.command))
 		}
@@ -207,10 +217,7 @@ func (s *Starter) nodePackage(dir string) error {
 	if bytes.Equal(old, next) {
 		return nil
 	}
-	if err := os.WriteFile(file, next, 0o644); err != nil {
-		return err
-	}
-	s.Files = append(s.Files, "package.json")
+	w.add(dir, "package.json", next)
 	return nil
 }
 
