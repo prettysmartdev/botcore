@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
 import type { Login } from "@botcore/sdk/bff";
 import { BotcoreError, Client, isRetryable, isUnreachable, Texts } from "@botcore/sdk/client";
-import type { ConnectedRunner, ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, ThreadStatus, ThreadSummary, Update } from "@botcore/sdk/client";
+import type { ConnectedRunner, ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, ThreadStatus, ThreadSummary, TurnSummary, Update } from "@botcore/sdk/client";
 
 /** The JSON in CONFORMANCE_CONFIG. */
 interface Config {
@@ -86,6 +86,17 @@ const listedRunner = ({ maxThreads, heldThreads, connected, seen, ...r }: Connec
   held_threads: heldThreads,
   connected: connected.toISOString(),
   seen: seen.toISOString(),
+});
+
+const listedTurn = ({ runtimeVersion, questionOpen, created, started, ended, steps, moreSteps, ...t }: TurnSummary) => ({
+  ...t,
+  runtime_version: runtimeVersion,
+  question_open: questionOpen,
+  created: created.toISOString(),
+  started: started?.toISOString() ?? null,
+  ended: ended?.toISOString() ?? null,
+  steps: steps.map(({ began, ...s }) => ({ ...s, began: began.toISOString() })),
+  more_steps: moreSteps,
 });
 
 /** What a browser says about its login: a grant, an error, or the name of a session. */
@@ -183,6 +194,15 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
     const ids: string[] = [];
     for await (const { id } of client.allRunners()) ids.push(id);
     return ids;
+  },
+  async list_turns(client, { thread, limit = 0, page = "" }: { thread: string; limit?: number; page?: string }) {
+    const list = await client.listTurns(thread, { limit, page });
+    return { turns: list.turns.map(listedTurn), next: list.next };
+  },
+  async all_turns(client, { thread }: { thread: string }) {
+    const turns: ReturnType<typeof listedTurn>[] = [];
+    for await (const turn of client.allTurns(thread)) turns.push(listedTurn(turn));
+    return turns;
   },
   get_bot: (client, { name, version = 0 }: { name: string; version?: number }) => client.getBot(name, { version }),
   subscribe(client, { sub, selector: s, cursor, start }: { sub: string; selector: Selected; cursor?: string; start?: "now" | "beginning" }) {

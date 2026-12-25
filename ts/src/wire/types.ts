@@ -109,7 +109,14 @@ export interface LeaseState {
   waiting: boolean;
 }
 
-export type Effect = "pure" | "idempotent" | "once";
+/** What botcore does with a step when its turn runs again. */
+export type Effect =
+  /** It is repeated. */
+  | "pure"
+  /** It is repeated with the same key. */
+  | "idempotent"
+  /** It is never repeated. */
+  | "once";
 
 /** The start of a step: a step whose work the runner does, or one of botcore's. */
 export interface Begin {
@@ -284,6 +291,78 @@ export interface ThreadSummary {
    * For a thread that had neither, it is `created`.
    */
   active: Date;
+}
+
+/** What a turn is doing, or how it ended. */
+export type TurnStatus =
+  /** It waits for a runner, or for the turns before it. */
+  | "queued"
+  /** A runner has accepted it. */
+  | "running"
+  /** It waits for an answer or for children, and holds no runner. */
+  | "parked"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+/** What became of a step. */
+export type StepStatus =
+  /**
+   * It has begun, no outcome is stored, and its turn has not ended. A question that waits for an
+   * answer is one, and so is a step whose runner was lost, until the turn comes to it again.
+   */
+  | "running"
+  /** Its result is stored. */
+  | "done"
+  /**
+   * Its error is stored: that of a "once" step, or of a question that nobody answered in time. Any
+   * other step that fails can be run again, so it stays without an outcome.
+   */
+  | "failed"
+  /**
+   * Nobody knows whether its work was done: a "once" step that was lost with its runner, or had no
+   * stored outcome when its turn ended.
+   */
+  | "unknown"
+  /** Any other step that had no stored outcome when its turn ended. */
+  | "unfinished";
+
+/** A turn as a list shows it. It has no input, result or error: these are in the events. */
+export interface TurnSummary {
+  id: string;
+  /** Empty if botcore has one that this version doesn't know. */
+  status: TurnStatus | "";
+  /** How often a runner started it since it last parked. */
+  attempts: number;
+  /** The version of the runtime that started it. Empty if none has. */
+  runtimeVersion: string;
+  /** An answer to a question of the turn would be accepted. */
+  questionOpen: boolean;
+  created: Date;
+  /** When it first started, if it did. */
+  started: Date | undefined;
+  /** When it ended, if it did. */
+  ended: Date | undefined;
+  /** In the order of their keys, and not in that in which they began. */
+  steps: StepSummary[];
+  /**
+   * Empty if `steps` has all. Otherwise it is the `page` with which `listTurns` gives this turn
+   * alone, with the steps after these.
+   */
+  moreSteps: string;
+}
+
+/** A step as a list shows it, without its result or error. */
+export interface StepSummary {
+  key: string;
+  /** Empty for a step whose work botcore does, such as a question or a wait for children. */
+  effect: Effect | "";
+  /** Empty if botcore has one that this version doesn't know. */
+  status: StepStatus | "";
+  /** How often it began. */
+  attempts: number;
+  /** When it first began. */
+  began: Date;
 }
 
 /** A runner that is connected to botcore. */

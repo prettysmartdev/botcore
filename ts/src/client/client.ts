@@ -1,7 +1,7 @@
 import { BotcoreError, encodeJSON } from "../core/index.js";
 import type { Event, Grant, Message } from "../core/index.js";
 import { Conn } from "../wire/index.js";
-import type { ConnectedRunner, Selector, ThreadFilter, ThreadSummary } from "../wire/index.js";
+import type { ConnectedRunner, Selector, ThreadFilter, ThreadSummary, TurnSummary } from "../wire/index.js";
 import { never, Subscription } from "./subscribe.js";
 import type { SubscribeOptions } from "./subscribe.js";
 
@@ -47,6 +47,13 @@ export interface ThreadPage {
 /** A part of the list of runners. */
 export interface RunnerPage {
   runners: ConnectedRunner[];
+  /** What to read the next page with. Empty on the last page. */
+  next: string;
+}
+
+/** A part of the list of a thread's turns. */
+export interface TurnPage {
+  turns: TurnSummary[];
   /** What to read the next page with. Empty on the last page. */
   next: string;
 }
@@ -323,6 +330,34 @@ export class Client {
       const { runners, next } = await this.listRunners({ page, signal });
       return { found: runners, next };
     });
+  }
+
+  /**
+   * Reads a page of a thread's turns, the newest first, with their steps. It needs the verb "read".
+   * botcore gives 20 turns by default and 100 at most, each with up to 100 steps.
+   * {@link Client.allTurns} goes through all of both.
+   */
+  listTurns(thread: string, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<TurnPage> {
+    return this.#conn.listTurns(signal, thread, limit, page);
+  }
+
+  /**
+   * Goes through all turns of a thread, the newest first, each with all of its steps, and reads a
+   * page whenever it needs one.
+   */
+  async *allTurns(thread: string, { signal }: CallOptions = {}): AsyncGenerator<TurnSummary, void> {
+    const read = (page: string) => this.listTurns(thread, { page, signal });
+    for await (const turn of all(async (page) => {
+      const { turns, next } = await read(page);
+      return { found: turns, next };
+    })) {
+      while (turn.moreSteps) {
+        const [more] = (await read(turn.moreSteps)).turns;
+        turn.steps.push(...(more?.steps ?? []));
+        turn.moreSteps = more?.moreSteps ?? "";
+      }
+      yield turn;
+    }
   }
 }
 

@@ -17,6 +17,9 @@ type lists struct {
 	threads []wire.ThreadSummary
 	runners []wire.ConnectedRunner
 	queries []wire.ThreadQuery
+	turns   []wire.TurnSummary
+	more    map[string][]wire.TurnSummary
+	asked   []TurnQuery
 }
 
 // SetLists sets what ListThreads and ListRunners return, in pages of two unless

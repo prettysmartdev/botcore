@@ -13,9 +13,9 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 
 import { backoff, BotcoreError, decodeJSON, formatGrant, hasCode, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
-import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
-import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary } from "../gen/botcore/v1/client_pb.js";
+import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary, TurnSummary } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
@@ -66,6 +66,25 @@ const threadStatuses: Partial<Record<string, ThreadStatus>> = {
   running: ThreadStatus.RUNNING,
   parked: ThreadStatus.PARKED,
 } satisfies Record<t.ThreadStatus, ThreadStatus>;
+
+const turnStatuses = {
+  queued: TurnStatus.QUEUED,
+  running: TurnStatus.RUNNING,
+  parked: TurnStatus.PARKED,
+  done: TurnStatus.DONE,
+  failed: TurnStatus.FAILED,
+  cancelled: TurnStatus.CANCELLED,
+} satisfies Record<t.TurnStatus, TurnStatus>;
+const stepStatuses = {
+  running: StepStatus.RUNNING,
+  done: StepStatus.DONE,
+  failed: StepStatus.FAILED,
+  unknown: StepStatus.UNKNOWN,
+  unfinished: StepStatus.UNFINISHED,
+} satisfies Record<t.StepStatus, StepStatus>;
+
+/** The name of a value from the schema. One that this version doesn't know is empty. */
+const nameOf = <K extends string, V>(names: Record<K, V>, value: V): K | "" => (Object.keys(names) as K[]).find((name) => names[name] === value) ?? "";
 
 const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
   [AnswerRefusal.ANSWERED]: "answered",
@@ -289,6 +308,12 @@ export class Conn {
   async listRunners(signal: AbortSignal, limit: number, page: string): Promise<{ runners: t.ConnectedRunner[]; next: string }> {
     const res = await this.#repeat(signal, this.#client.listRunners, { limit: int32(limit, "limit"), pageToken: page });
     return { runners: res.runners.map(fromRunner), next: res.nextPageToken };
+  }
+
+  /** Reads one page of the list of a thread's turns, and the token of the next page. */
+  async listTurns(signal: AbortSignal, thread: string, limit: number, page: string): Promise<{ turns: t.TurnSummary[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listTurns, { threadId: thread, limit: int32(limit, "limit"), pageToken: page });
+    return { turns: res.turns.map(fromTurn), next: res.nextPageToken };
   }
 
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
@@ -680,6 +705,19 @@ function fromSummary(s: ThreadSummary): t.ThreadSummary {
     id, scope, runtime, bot, botVersion, status, unfinishedTurns, runtimeVersion, questionOpen, runner, leaseExpired,
     created: fromTimestamp(s.createdAt),
     active: fromTimestamp(s.activeAt),
+  };
+}
+
+function fromTurn({ id, status, attempts, runtimeVersion, questionOpen, createdAt, startedAt, endedAt, steps, moreSteps }: TurnSummary): t.TurnSummary {
+  return {
+    id, status: nameOf(turnStatuses, status), attempts, runtimeVersion, questionOpen,
+    created: fromTimestamp(createdAt),
+    started: startedAt && fromTimestamp(startedAt),
+    ended: endedAt && fromTimestamp(endedAt),
+    steps: steps.map(({ key, effect, status, attempts, beganAt }) => ({
+      key, effect: nameOf(effects, effect), status: nameOf(stepStatuses, status), attempts, began: fromTimestamp(beganAt),
+    })),
+    moreSteps,
   };
 }
 

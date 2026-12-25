@@ -369,6 +369,8 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 		return toBot(b, &created), err
 	case "list_threads", "all_threads", "list_runners", "all_runners":
 		return list(ctx, cl, c)
+	case "list_turns", "all_turns":
+		return listTurns(ctx, cl, c)
 	case "get_bot":
 		b, err := cl.GetBot(ctx, c.Name, c.Version)
 		return toBot(b, nil), err
