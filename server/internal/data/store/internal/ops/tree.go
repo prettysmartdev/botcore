@@ -203,7 +203,7 @@ func Orphan(ctx context.Context, t Tx, children []string) error {
 }
 
 var parentQuery = SQL(`SELECT coalesce(CAST(c.parent_id AS text), ''), coalesce(s.can_park, TRUE), c.orphaned,
-		EXISTS (SELECT 1 FROM turns WHERE thread_id = c.parent_id AND status = 'parked')
+		EXISTS (SELECT 1 FROM turns WHERE thread_id = c.parent_id AND ` + Parked + `)
 	FROM threads c LEFT JOIN turns s ON s.id = c.parent_turn_id
 	WHERE c.id = $1`)
 

@@ -86,7 +86,11 @@ func messages(input []model.Message) []model.Message {
 	return input
 }
 
-const parkedTurn = `EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`
+// Parked is true for a parked turn. It repeats the predicate of the turns_one_active
+// index, because SQLite uses the index only then, and else reads the thread's queue.
+const Parked = `status = 'parked' AND status IN ('running', 'parked')`
+
+const parkedTurn = `EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND ` + Parked + `)`
 
 var takeNumber = SQL(`UPDATE threads SET next_turn = next_turn + 1,
 		ready_at = CASE WHEN ` + parkedTurn + ` THEN ready_at ELSE ` + readyNow + ` END
@@ -116,7 +120,7 @@ func QueueTurn(ctx context.Context, t Tx, thread, id string, input []model.Messa
 
 var (
 	wakeThread = SQL(`UPDATE threads SET ` + makeReady + ` WHERE id = $1 RETURNING tenant`)
-	resumeTurn = SQL(`UPDATE turns SET resume = TRUE WHERE thread_id = $1 AND status = 'parked'`)
+	resumeTurn = SQL(`UPDATE turns SET resume = TRUE WHERE thread_id = $1 AND ` + Parked)
 )
 
 // Resume makes a thread ready and wakes it, for a reason that concerns its parked
