@@ -33,10 +33,18 @@ type Store struct {
 	feeds func() (*pgxpool.Pool, error)
 	// catchUps is how many reads for single readers that pool has room for.
 	catchUps atomic.Int32
-	// txs has a place for each transaction of inTx: one less than the pool has
+	// txs has a place for each transaction of run: one less than the pool has
 	// connections. A transaction can wait for a lock. Heartbeats and lookups are
 	// single statements that don't, and there is always a connection for them.
-	txs chan struct{}
+	// callers has a place for each that isn't a runner's write: three quarters of
+	// these, so that a runner's write finds one.
+	txs, callers chan struct{}
+	// Whoever wants threads that are locked waits in lines, and one of all of
+	// them in Postgres. See acquire.
+	lines lines
+	last  lastResort
+	// missed counts the tries that did not get their threads, for tests.
+	missed atomic.Int64
 	// threads lets one submit per thread at a time work on it, and submits one per
 	// tenant at a time wait for the tenant's locks.
 	threads, submits queues
@@ -52,9 +60,13 @@ type Store struct {
 	// maxQueued is what SetLimits has set. Nothing asks for it yet.
 	maxQueued int
 	begins    begins
-	// A write to a tree first waits for brief for the locks of its threads, then
-	// longer, and after treeTries as long as it takes. See FencedTree.
-	brief, treeTries time.Duration
+	// lockTimeout is the most that a write waits for its threads, and one of a
+	// runner waits a third of the lease at most.
+	lockTimeout, lease time.Duration
+	// treeTries is how long a runner's write tries before it waits in Postgres,
+	// and patience the same for all others. After that they also count as much as
+	// a runner in a line.
+	treeTries, patience time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
@@ -62,9 +74,11 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool, submitWait: 10 * time.Second, brief: briefly, treeTries: 3 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s := &Store{pool: pool, submitWait: 10 * time.Second, patience: time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s.callers = make(chan struct{}, max(min(cap(s.txs)*3/4, cap(s.txs)-1), 1))
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
+	s.SetLease(30 * time.Second)
 	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
@@ -87,7 +101,8 @@ const (
 // locks would last until TCP gives the connection up. 0 means the default. It is
 // for before the first use.
 func (s *Store) SetTimeouts(idle, lock time.Duration) {
-	s.begins = newBegins(cmp.Or(idle, DefaultIdleTimeout), cmp.Or(lock, DefaultLockTimeout))
+	s.lockTimeout = cmp.Or(lock, DefaultLockTimeout)
+	s.begins = newBegins(cmp.Or(idle, DefaultIdleTimeout), s.lockTimeout)
 }
 
 // Close closes the connections that the store opened itself. The pool that New
@@ -115,9 +130,9 @@ func catchUps(pool *pgxpool.Pool) int { return max(int(pool.Config().MaxConns)/2
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 
-// SetLease implements store.Store. A write to a tree that couldn't be made must
-// be tried again before the lease is over, so it leaves most of that time.
-func (s *Store) SetLease(ttl time.Duration) { s.treeTries = ttl / 10 }
+// SetLease implements store.Store. A write under a lease that couldn't be made
+// must be tried again before the lease is over, so it leaves most of that time.
+func (s *Store) SetLease(ttl time.Duration) { s.lease, s.treeTries = ttl, ttl/10 }
 
 // SetLimits implements store.Store.
 func (s *Store) SetLimits(maxQueued int) { s.maxQueued = maxQueued }
@@ -172,8 +187,7 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 }
 
 // resume makes a thread ready and wakes it, for a reason that concerns its
-// parked turn if it has one. It locks the thread, so a caller that holds others
-// must hold only deeper ones.
+// parked turn if it has one. The caller has the thread locked.
 func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
 	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
@@ -185,41 +199,56 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 	return err
 }
 
-// inTx runs fn in one transaction and sends its wakes after the commit.
+// inTx runs fn in one transaction and sends its wakes after the commit. fn must
+// not wait for a thread's lock: what needs one goes through acquire.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: s.begins.plain}, fn)
+	t, err := s.run(ctx, ctx, callersWrite, s.begins.plain, fn)
+	if err != nil {
+		return dbErr(ctx, err)
+	}
+	s.send(ctx, t)
+	return nil
 }
 
-func (s *Store) inTxOf(ctx context.Context, o pgx.TxOptions, fn func(*txn) error) error {
+// run runs fn in a transaction when there is a place for one. It waits for the
+// place until waiting ends.
+func (s *Store) run(ctx, waiting context.Context, r rank, begin string, fn func(*txn) error) (*txn, error) {
+	places := []chan struct{}{s.txs}
+	if r != runnersWrite {
+		places = []chan struct{}{s.callers, s.txs}
+	}
+	for _, p := range places {
+		select {
+		case p <- struct{}{}:
+		case <-waiting.Done():
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errNoPlace
+		}
+		defer func() { <-p }()
+	}
 	t := &txn{}
-	err := s.begin(ctx, o, func(tx pgx.Tx) error {
+	return t, pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
 		}
 		return t.refused
 	})
-	if err != nil {
-		return dbErr(ctx, err)
-	}
-	if s.queue != nil {
-		for _, w := range t.wakes {
-			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, w)
-		}
-	}
-	return nil
 }
 
-// begin runs fn in a transaction when there is a place for one.
-func (s *Store) begin(ctx context.Context, o pgx.TxOptions, fn func(pgx.Tx) error) error {
-	select {
-	case s.txs <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+var errNoPlace = fmt.Errorf("%w: all connections for transactions were in use for too long", model.ErrUnavailable)
+
+// send sends the wakes of a transaction that is committed.
+func (s *Store) send(ctx context.Context, t *txn) {
+	if s.queue == nil {
+		return
 	}
-	defer func() { <-s.txs }()
-	return pgx.BeginTxFunc(ctx, s.pool, o, fn)
+	for _, w := range t.wakes {
+		// The work is committed. If this fails, the sweep finds it.
+		_ = s.queue.Wake(ctx, w)
+	}
 }
 
 // isUnique reports whether err is a violation of the named unique index.

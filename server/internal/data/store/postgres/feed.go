@@ -37,14 +37,6 @@ import (
 var lockFeed = fmt.Sprintf(`SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
 	set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, schema.FeedLock)
 
-// limitLocks makes a transaction give up a statement that locks threads after a
-// while. A limit on waiting for a lock would count for each thread anew.
-// botcore.statement_timeout keeps what the transaction had before.
-func limitLocks(d time.Duration) string {
-	return fmt.Sprintf(`SELECT set_config('botcore.statement_timeout', current_setting('statement_timeout'), true);
-	SELECT set_config('statement_timeout', '%d', true)`, max(d.Milliseconds(), 1))
-}
-
 // begins are the messages that begin transactions. Each is one message, and
 // costs no round trip more than BEGIN does.
 type begins struct {

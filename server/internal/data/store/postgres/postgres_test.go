@@ -414,7 +414,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	until(t, "cancels have every place for a transaction", func() bool { return waiters(t, db, name) == 3 })
+	until(t, "all cancels wait", func() bool { return s.Waiting() == 8 })
 	quick("a heartbeat", renew)
 	quick("a token's lookup", find)
 	release()

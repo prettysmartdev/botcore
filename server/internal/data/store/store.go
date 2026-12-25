@@ -13,9 +13,11 @@
 //     to events. Neither does MoveInbox.
 //   - Callers' transactions. A method that joins a transaction of the caller's
 //     locks no thread and no tenant, and writes nothing that a feed delivers.
-//   - Lock order. A transaction that touches several threads locks the
-//     deepest first, and threads of one depth in id order. Where only one
-//     transaction writes at a time, there is no order to keep.
+//   - Locks. A transaction locks all threads that it writes to before it
+//     writes, and the function that it runs locks none. It gets all of them or
+//     none, and waits with nothing held. Where it has to insist, it waits for the
+//     deepest first, and for threads of one depth in the order of their ids.
+//     Where only one transaction writes at a time, nothing locks a thread.
 //   - No nesting. While a function given to Fenced or FencedTree runs, it
 //     uses the Fenced it was given and calls no method of Store: where only
 //     one transaction writes at a time, that would wait for itself.
@@ -362,8 +364,9 @@ type Store interface {
 	// returns an error, nothing is stored.
 	Fenced(ctx context.Context, l model.Lease, fn func(Fenced) error) error
 
-	// FencedTree is Fenced, and it locks the thread's children before the
-	// thread itself, so fn may call CancelChildren.
+	// FencedTree is Fenced, and it also locks the thread's parent and those of its
+	// children that have unfinished turns. So fn may call CancelChildren and
+	// NotifyParent.
 	FencedTree(ctx context.Context, l model.Lease, fn func(Fenced) error) error
 }
 
@@ -466,7 +469,7 @@ type Fenced interface {
 	// child's result as input and the key "child/" and the child's id. That
 	// turn is queued only for the turn the spawn gave the child, and not if
 	// the child was cancelled along with its parent's turn or tree. On a root
-	// it does nothing.
+	// it does nothing. It needs FencedTree.
 	NotifyParent(ctx context.Context, turn string) error
 
 	// Settled clears the thread's mark for settling, unless a turn that has not ended is still

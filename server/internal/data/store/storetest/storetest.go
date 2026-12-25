@@ -58,6 +58,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TreeSizeCountsLive", testTreeSizeCountsLive},
 		{"OfferedAndLostCount", testOfferedAndLostCount},
 		{"CancelChildren", testCancelChildren},
+		{"NotifyNeedsTree", testNotifyNeedsTree},
 		{"Refs", testRefs},
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
@@ -253,6 +254,12 @@ func (t *suite) notClaimable(thread string) {
 func (t *suite) fenced(l model.Lease, fn func(store.Fenced)) {
 	t.Helper()
 	t.ok(t.s.Fenced(t.ctx, l, func(f store.Fenced) error { fn(f); return nil }))
+}
+
+// fencedTree is fenced for what also concerns the parent or the children.
+func (t *suite) fencedTree(l model.Lease, fn func(store.Fenced)) {
+	t.Helper()
+	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { fn(f); return nil }))
 }
 
 // running makes a thread with one turn that owner is running.
@@ -1361,7 +1368,7 @@ func testSpawn(t *suite) {
 	// The child has its input and refs. Later turns don't change its result.
 	al := t.claim(a.ID, "w2", long)
 	later := t.submit(a.ID)
-	t.fenced(al, func(f store.Fenced) {
+	t.fencedTree(al, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.equal(head.Input, input)
@@ -1375,7 +1382,7 @@ func testSpawn(t *suite) {
 	})
 
 	l = t.claim(th.ID, "w3", long) // the child's end made it ready
-	t.fenced(l, func(f store.Fenced) {
+	t.fencedTree(l, func(f store.Fenced) {
 		got, err := f.Children(t.ctx, []string{a.ID})
 		t.ok(err)
 		t.equal(got, []model.ChildResult{{ThreadID: a.ID, Status: model.TurnFailed, Result: json.RawMessage(`1`), Error: "no luck"}})
@@ -1623,7 +1630,7 @@ func testWake(t *suite) {
 	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
 	woken("CancelChildren", child.ID)
 	cl := t.claim(child.ID, "w2", long)
-	t.fenced(cl, func(f store.Fenced) {
+	t.fencedTree(cl, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))

@@ -344,7 +344,7 @@ func (t *suite) bareParent(keys ...string) (l model.Lease, turn string, children
 func (t *suite) endChild(thread string, status model.TurnStatus, result, errMsg string) {
 	t.Helper()
 	l := t.claim(thread, "w2", long)
-	t.fenced(l, func(f store.Fenced) {
+	t.fencedTree(l, func(f store.Fenced) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, status, json.RawMessage(result), errMsg))
@@ -383,7 +383,7 @@ func testChildTurn(t *suite) {
 	second := t.submit(ids[1])
 	cl := t.claim(ids[1], "w2", long)
 	t.end(cl, second, model.TurnCancelled)
-	t.fenced(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
+	t.fencedTree(cl, func(f store.Fenced) { t.ok(f.NotifyParent(t.ctx, second)) })
 	t.release(cl, true)
 	t.equal(t.head(l), (*model.Turn)(nil))
 	t.submit(ids[0])
@@ -1128,4 +1128,22 @@ func testOfferedAndLostCount(t *suite) {
 	t.treeSize(l, 2, 3)
 	t.release(t.claim(lost, "w4", long), true)
 	t.treeSize(l, 2, 3)
+}
+
+// A child tells its parent only in a transaction that has the parent. Any other
+// would have to wait for it with the child locked.
+func testNotifyNeedsTree(t *suite) {
+	l, turn := t.running("acme", "w1")
+	cl := t.claim(t.spawn(l, turn, "a").ID, "w2", long)
+	head := t.head(cl).ID
+	for _, tc := range []struct {
+		l    model.Lease
+		turn string
+	}{{cl, head}, {l, turn}} { // a root has nobody to tell, and it is a mistake all the same
+		notify := func(f store.Fenced) error { return f.NotifyParent(t.ctx, tc.turn) }
+		if err := t.s.Fenced(t.ctx, tc.l, notify); err == nil || !strings.Contains(err.Error(), "FencedTree") {
+			t.Fatalf("NotifyParent in Fenced: %v; want an error that names FencedTree", err)
+		}
+		t.ok(t.s.FencedTree(t.ctx, tc.l, notify))
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -488,6 +489,31 @@ func TestCancelledLaterTurnOfAChild(t *testing.T) {
 	if a := r.next(l, bare); a == nil || !strings.Contains(a.Turn.Input[0].Text, `"done"`) {
 		t.Fatalf("got %+v; want the result of the child's first turn", a)
 	}
+}
+
+// The end of a cancelled turn, while its thread's runner works on another one,
+// reaches the parent, also if somebody has that locked for a moment.
+func TestSettleTellsTheParent(t *testing.T) {
+	r := newRig(t)
+	l, id := r.running(full)
+	child := r.spawn(l, id, "a")
+	cl, first := r.start(child, "c1")
+	r.equal(r.begin(l, id, "j", turn.Spec{Join: &turn.Join{Threads: []string{child}}}).Parked, true)
+	r.equal(r.state(l.Thread).Ready, false)
+	second := r.submit(child)
+	r.cancel(second)
+	done := make(chan error, 1)
+	r.ok(r.db.InTx(r.ctx, func(tx driver.Tx) error {
+		err := dbtest.ExecTx(r.ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, l.Thread)
+		go func() { done <- r.turns.Settle(r.ctx, cl) }()
+		time.Sleep(100 * time.Millisecond) // so that it most likely meets the lock
+		return err
+	}))
+	r.ok(<-done)
+	r.equal(r.turnState(second), cancelled)
+	r.equal(r.turnState(first).Status, model.TurnRunning)
+	r.equal(r.state(l.Thread).Ready, true)
+	r.equal(r.count(`SELECT count(*) FROM signals WHERE kind = 'child_done' AND thread_id = $1`, l.Thread), 1)
 }
 
 // A turn that failed or was cancelled stops its children, and they don't

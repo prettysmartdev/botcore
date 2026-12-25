@@ -165,7 +165,8 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 
 // stressLockOrder ends a parent, which cancels its children, while every
 // child ends and tells the parent, the whole tree is cancelled, and all the
-// leases are renewed. In any order but deepest first, these deadlock.
+// leases are renewed. Each needs threads that others have, and none may hold one
+// while it waits for another, or they deadlock.
 func stressLockOrder(t *suite) {
 	const rounds, children = 150, 4
 	for round := range rounds {
@@ -204,7 +205,7 @@ func stressLockOrder(t *suite) {
 				_, err := t.s.Renew(t.ctx, leases, long)
 				return err
 			}
-			return t.s.Fenced(t.ctx, leases[i+1], func(f store.Fenced) error {
+			return t.s.FencedTree(t.ctx, leases[i+1], func(f store.Fenced) error {
 				if err := f.EndTurn(t.ctx, turns[i], model.TurnDone, nil, ""); err != nil {
 					return err
 				}
@@ -330,7 +331,7 @@ func stressTreeLimit(t *suite) {
 					return err
 				}
 				spawned.Add(1)
-				if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.NotifyParent(t.ctx, turn) }); err != nil {
+				if err := t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.NotifyParent(t.ctx, turn) }); err != nil {
 					return err
 				}
 			}

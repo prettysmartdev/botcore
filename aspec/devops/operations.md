@@ -38,7 +38,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
 | `BOTCORE_TENANT_CATCH_UPS` | Half of `BOTCORE_CATCH_UPS`, rounded up | How many of these reads may be for one tenant, also when no other tenant has any |
 | `BOTCORE_DB_IDLE_TIMEOUT` | 10s | How long a transaction of botcore's own may sit idle before Postgres ends it, at least 1s |
-| `BOTCORE_DB_LOCK_TIMEOUT` | 10s | How long a transaction of botcore's own may wait for a lock in Postgres, at least 1s. What waited fails as unavailable and is tried again. |
+| `BOTCORE_DB_LOCK_TIMEOUT` | 10s | How long a transaction of botcore's own may wait for a lock in Postgres, and a write for all its threads, at least 1s. A runner's write waits for a third of `BOTCORE_LEASE_TTL` at most. What waited fails as unavailable and is tried again. |
 
 What one call may carry has limits too. botcore checks them before it does anything with a message, and answers `invalid` with the field, its size and the limit. All of them are in `server/internal/data/config/limits.go`:
 
@@ -67,7 +67,7 @@ What one call may carry has limits too. botcore checks them before it does anyth
 
 botcore needs Postgres 15 or later, and refuses an older server when it starts.
 
-Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to `BOTCORE_CATCH_UPS` and one more for live readers, and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, so calls that wait for a lock leave one for heartbeats and token lookups. botcore asks for TCP keepalives on them after 15 seconds of silence, so that one to a host that vanished is closed within about half a minute.
+Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to `BOTCORE_CATCH_UPS` and one more for live readers, and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, which is left for heartbeats and token lookups, and those that don't come from a runner use three quarters of them at most. A write that waits for a thread that is locked has no connection between its tries. Only one per instance waits in Postgres itself, once it has tried for long enough. botcore asks for TCP keepalives on them after 15 seconds of silence, so that one to a host that vanished is closed within about half a minute.
 
 An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN` and the TLS files, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
 
@@ -168,7 +168,7 @@ Long transactions on Postgres:
 - Transactions of other programs and other databases don't hold live events back, however long they are, prepared ones included.
 - While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
   - Its instance vanished or hangs in the middle of it. The server ends it after `BOTCORE_DB_IDLE_TIMEOUT`. Nothing needs to be set on the server or on botcore's role.
-  - It waits for something that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. It gives up after `BOTCORE_DB_LOCK_TIMEOUT` for each lock. An app that submits in its own transaction locks none of them.
+  - It waits for something that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. It gives up after `BOTCORE_DB_LOCK_TIMEOUT` for each lock. For threads that are locked it waits with no transaction open, except for one write per instance that has tried for a tenth of a lease. An app that submits in its own transaction locks none of them.
 - A transaction that keeps a thread locked also keeps that thread's submits from apps' transactions in the inbox. Other threads go on. botcore logs a warning that contains `another transaction has their thread locked`, with the thread, after 2 seconds and then at growing intervals.
 - Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 

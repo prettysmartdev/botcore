@@ -266,8 +266,9 @@ func testFeedOrderInThread(t *suite) {
 	slices.Sort(children)
 	second := t.claim(children[1], "w2", long)
 
-	// FencedTree locks the first child, which gives it an id, and waits for
-	// the second. Only then does another transaction lock the thread.
+	// FencedTree has tried for a while and insists now: it locks the first child,
+	// which gives it an id, and waits for the second. Only then does another
+	// transaction lock the thread.
 	holding, finish, done := make(chan struct{}), make(chan struct{}), make(chan error, 2)
 	go func() {
 		done <- t.s.Fenced(t.ctx, second, func(store.Fenced) error { close(holding); <-finish; return nil })
@@ -279,7 +280,13 @@ func testFeedOrderInThread(t *suite) {
 			return err
 		})
 	}()
-	time.Sleep(200 * time.Millisecond)
+	for deadline, waits := time.Now().Add(time.Minute), false; !waits; time.Sleep(5 * time.Millisecond) {
+		// The one that is next for a row has a lock on it while it waits.
+		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'tuple' AND relation = 'threads'::regclass AND granted)`)
+		if time.Now().After(deadline) {
+			t.Fatal("nobody waits for the second child")
+		}
+	}
 	t.append(l, "first lock")
 	close(finish)
 	t.ok(errors.Join(<-done, <-done))

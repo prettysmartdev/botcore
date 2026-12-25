@@ -52,7 +52,8 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	return out, nil
 }
 
-// lockThread waits for the thread's row and returns its tenant.
+// lockThread waits for the thread's row and returns its tenant. Only submits use
+// it. Everything else gets its threads from acquire.
 func lockThread(ctx context.Context, t *txn, id string) (tenant string, err error) {
 	if !isID(id) {
 		return "", notFound("thread", id)
@@ -69,10 +70,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 	if len(answer) == 0 {
 		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
 	}
-	err = s.inTx(ctx, func(t *txn) error {
-		if _, err := lockThread(ctx, t, thread); err != nil {
-			return err
-		}
+	err = s.acquire(ctx, want{rank: callersWrite, line: thread, begin: s.begins.plain}, func(t *txn, _ []model.Thread) error {
 		if !isID(turn) {
 			return notFound("turn", turn)
 		}
@@ -119,38 +117,38 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	// What an app has submitted before this is cancelled too, so it has to be in
 	// the queue. If that fails, the rest is cancelled all the same.
 	late := s.drainFor(ctx, target)
-	var running []store.RunningTurn
-	var err error
-	if target.Tree != "" {
-		err = s.inTree(ctx, target.Tree, func(t *txn, ids []string) (err error) {
-			if running, err = markCancelled(ctx, t, ids, ""); err != nil {
-				return err
-			}
-			return orphan(ctx, t, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
-		})
-	} else {
-		err = s.inTx(ctx, func(t *txn) (err error) {
-			thread, turn := target.Thread, ""
-			if target.Turn != "" {
-				if thread, err = threadOf(ctx, t, target.Turn); err != nil {
-					return err
-				}
-			}
-			if _, err = lockThread(ctx, t, thread); err != nil {
-				return err
-			}
-			if target.Turn != "" {
-				if steer, err := cancelSteer(ctx, t, target.Turn); err != nil || steer {
-					return err
-				}
-				if turn, err = turnOf(ctx, t, target.Turn); err != nil {
-					return err
-				}
-			}
-			running, err = markCancelled(ctx, t, []string{thread}, turn)
-			return err
-		})
+	w := want{rank: callersWrite, line: target.Thread, begin: s.begins.plain}
+	switch {
+	case target.Tree != "":
+		w.line, w.list = target.Tree, busyBelow
+	case target.Turn != "":
+		var err error
+		if w.line, err = threadOf(ctx, s.pool, target.Turn); err != nil {
+			return nil, dbErr(ctx, err)
+		}
 	}
+	var running []store.RunningTurn
+	err := s.acquire(ctx, w, func(t *txn, held []model.Thread) (err error) {
+		turn := ""
+		if target.Turn != "" {
+			if steer, err := cancelSteer(ctx, t, target.Turn); err != nil || steer {
+				return err
+			}
+			if turn, err = turnOf(ctx, t, target.Turn); err != nil {
+				return err
+			}
+		}
+		var ids, below []string
+		for _, th := range held {
+			if ids = append(ids, th.ID); th.ID != w.line {
+				below = append(below, th.ID)
+			}
+		}
+		if running, err = markCancelled(ctx, t, ids, turn); err != nil || len(below) == 0 {
+			return err
+		}
+		return orphan(ctx, t, below)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -158,11 +156,11 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 }
 
 // threadOf returns the thread a turn belongs to, which never changes.
-func threadOf(ctx context.Context, t *txn, turn string) (thread string, err error) {
+func threadOf(ctx context.Context, q querier, turn string) (thread string, err error) {
 	if !isID(turn) {
 		return "", notFound("turn", turn)
 	}
-	err = t.QueryRow(ctx, `SELECT coalesce(`+threadOfTurn+`::text, '')`, turn).Scan(&thread)
+	err = q.QueryRow(ctx, `SELECT coalesce(`+threadOfTurn+`::text, '')`, turn).Scan(&thread)
 	if err == nil && thread == "" {
 		return "", notFound("turn", turn)
 	}
@@ -255,26 +253,33 @@ func orphan(ctx context.Context, t *txn, children []string) error {
 	return err
 }
 
-// Delete implements store.Store.
+// Delete implements store.Store. A spawn needs the lock of the parent, so no child
+// can appear once a thread and all below it are locked.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
+	w := want{rank: callersWrite, line: thread, begin: s.begins.plain, list: `SELECT id FROM threads WHERE id = $1`}
 	if tree {
-		return s.inTree(ctx, thread, func(t *txn, ids []string) error {
-			return remove(ctx, t, thread, ids)
-		})
+		w.list = subtree
 	}
-	return s.inTx(ctx, func(t *txn) error {
-		if _, err := lockThread(ctx, t, thread); err != nil {
-			return err
+	w.list += ` UNION ALL SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL`
+	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
+		if !tree {
+			var children int
+			if err := t.QueryRow(ctx, `SELECT count(*) FROM threads WHERE parent_id = $1`, thread).Scan(&children); err != nil {
+				return err
+			}
+			if children > 0 {
+				return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, children)
+			}
 		}
-		// A spawn needs the lock we hold, so no child can appear now.
-		var children int
-		if err := t.QueryRow(ctx, `SELECT count(*) FROM threads WHERE parent_id = $1`, thread).Scan(&children); err != nil {
-			return err
+		// All but the parent, which is there to be told.
+		var ids []string
+		top := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == thread })]
+		for _, th := range held {
+			if th.ID != top.ParentID {
+				ids = append(ids, th.ID)
+			}
 		}
-		if children > 0 {
-			return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, children)
-		}
-		return remove(ctx, t, thread, []string{thread})
+		return remove(ctx, t, thread, ids)
 	})
 }
 
@@ -282,8 +287,7 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 // deletion for each, and tells top's parent. A runner with a live lease
 // hears of the delete with its next heartbeat and may use what the refs name
 // until then, so the deletion waits for the lease's end. The caller has the
-// threads locked. The parent is locked last, which is the common order:
-// deepest first.
+// threads and that parent locked.
 func remove(ctx context.Context, t *txn, top string, ids []string) error {
 	if err := removeRows(ctx, t, top, ids); err != nil {
 		return err
@@ -333,58 +337,23 @@ func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 	return reportChild(ctx, t, parent.thread, deletedChild(top))
 }
 
-// errGrew says that a thread was spawned between listing threads and
-// locking them. Locking it now would break the lock order, so the
-// transaction starts over. The limits on a tree bound how often.
-var errGrew = errors.New("the tree grew while it was being locked")
-
-// inTree runs fn in a transaction that has the thread and every thread
-// below it locked, deepest first. ids are all of them. While fn runs,
-// nothing can be spawned in the tree, because a spawn locks the parent.
-func (s *Store) inTree(ctx context.Context, thread string, fn func(t *txn, ids []string) error) error {
-	if !isID(thread) {
-		return notFound("thread", thread)
-	}
-	for {
-		err := s.inTx(ctx, func(t *txn) error {
-			listed, err := subtree(ctx, t, thread)
-			if err != nil {
-				return err
-			}
-			if _, err := t.Exec(ctx, `SELECT FROM threads WHERE id = ANY ($1::text[]::uuid[])
-				ORDER BY depth DESC, id FOR UPDATE`, listed); err != nil {
-				return err
-			}
-			// List again: some may be gone, and some may be new.
-			ids, err := subtree(ctx, t, thread)
-			if err != nil {
-				return err
-			}
-			if len(ids) == 0 {
-				return notFound("thread", thread)
-			}
-			for _, id := range ids {
-				if !slices.Contains(listed, id) {
-					return errGrew
-				}
-			}
-			return fn(t, ids)
-		})
-		if !errors.Is(err, errGrew) {
-			return err
-		}
-	}
-}
-
-// subtree lists a thread and every thread below it. Empty if there is no
+// subtree selects the thread $1 and every thread below it. Nothing if there is no
 // such thread.
-func subtree(ctx context.Context, t *txn, thread string) ([]string, error) {
-	rows, err := t.Query(ctx, `
-		WITH RECURSIVE tree AS (
-			SELECT id FROM threads WHERE id = $1
-			UNION ALL
-			SELECT c.id FROM threads c JOIN tree p ON c.parent_id = p.id
-		) SELECT id::text FROM tree`, thread)
+const subtree = `SELECT id FROM (WITH RECURSIVE tree AS (
+		SELECT id FROM threads WHERE id = $1
+		UNION ALL
+		SELECT c.id FROM threads c JOIN tree p ON c.parent_id = p.id
+	) SELECT id FROM tree) below`
+
+// busyBelow selects those of the thread $1 and all below it that have an unfinished
+// turn or input that waits. A child can only be spawned by a turn that runs, so
+// none appears below the others.
+const busyBelow = subtree + ` WHERE EXISTS (SELECT FROM turns WHERE thread_id = below.id AND ` + openTurn + `)
+	OR EXISTS (SELECT FROM inbox WHERE thread_id = below.id AND ` + waits + `)`
+
+// ids runs a query for ids.
+func (t *txn) ids(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := t.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

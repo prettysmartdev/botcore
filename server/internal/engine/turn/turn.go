@@ -168,7 +168,7 @@ func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt Run
 	return out, next, nil
 }
 
-// settling runs fn in a transaction on the thread and its children, after it has
+// settling runs fn in a transaction on the thread and its tree, after it has
 // ended the turns that must end without running. fn gets the head turn, or nil if
 // there is none.
 func (t *Turns) settling(ctx context.Context, l model.Lease, rt *Runtime, fn func(f store.Fenced, head *model.Turn) error) error {
@@ -327,7 +327,7 @@ func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, h
 // runner works on another one. botcore writes that under the runner's lease, as
 // it does with everything the runner sends.
 func (t *Turns) Settle(ctx context.Context, l model.Lease) error {
-	return t.st.Fenced(ctx, l, func(f store.Fenced) error {
+	return t.st.FencedTree(ctx, l, func(f store.Fenced) error {
 		if err := t.endCancelled(ctx, f); err != nil {
 			return err
 		}
@@ -353,8 +353,7 @@ func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 
 // end stores a turn's end, its event, new turns for the steer input nobody
 // took, the cancel of the children it spawned and the news for its parent.
-// It needs a transaction that locked the children first, except for a queued
-// turn, which has none.
+// It needs a transaction that has the parent and the children locked.
 func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status model.TurnStatus, result json.RawMessage, errMsg string) error {
 	if err := f.EndTurn(ctx, turn.ID, status, result, errMsg); err != nil {
 		return err
