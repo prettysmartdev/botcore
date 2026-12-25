@@ -16,7 +16,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/tree"
+	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // The values that go in and out are in model. These are their older names.
@@ -357,9 +357,7 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 	if err := f.RequeueSteer(ctx, turn.ID); err != nil {
 		return err
 	}
-	// A turn that can't park can't wait for its children, so its regular
-	// end is no reason to stop them. They report with a new turn.
-	if turn.Status != model.TurnQueued && (status != model.TurnDone || turn.CanPark) {
+	if tree.EndCancelsChildren(turn.Status, status, turn.CanPark) {
 		if err := f.CancelChildren(ctx, turn.ID); err != nil {
 			return err
 		}

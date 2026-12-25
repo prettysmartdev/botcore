@@ -57,7 +57,7 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 - **The journal.** The server decides what a step does on a rerun: `BeginStep` returns the stored result, permission to run, or "outcome unknown", from the step's row and its declared effect. The SDK does as it is told. `Ask`, `Spawn`, `Join` and `Steer` are steps too, so replay has one mechanism and not five.
 - **Capabilities.** A runtime declares Replay, Steer and Park. The engine chooses the fallback where one is false. Neither the engine nor the SDK's runtime part ever branches on a runtime's name or kind.
 - **Refs.** The store commits refs with a step's events or after a pause, under the lease. The server checks a ref's size and who writes it, and nothing about its content.
-- **Trees.** A child is an ordinary thread. The tree rules (limits, scope inside the parent's, join, cancel, delete) live in one engine package. A transaction that touches several threads takes them from the store in one call, which locks all of them or none.
+- **Trees.** A child is an ordinary thread. The limits, what the end of a turn does to its children, and what a parent hears of a child that ended or was deleted are rules in one package, `data/tree`. They are pure: they get what was read and say what to do. The engine and both stores ask them, a store in the transaction that has the threads locked. A transaction that touches several threads takes them from the store in one call, which locks all of them or none.
 - **Feeds.** A subscription is a selector and a cursor. The store reads the log in feed order; the engine sends early text from where the reader's text ends, and the reader merges the two by offset. A reader never receives an event straight from a runner or from the bus: a bus message is only a reason to look in the database. Early text comes from the call of a runner at the same instance, after a check of its lease.
 - **Bridges.** A bridge carries an app's jobs, so it is part of the I/O corner and not a queue driver. A job that arrives becomes the same submit command as any other input, under a grant the bridge was configured with. A job that leaves is written to `outbox` with the commit that causes it, and is sent to the app's queue after that, with the same ID each time.
 - **Versions.** The server accepts the current protocol version, and from version 3 on also the previous one (planned). The difference between them will be handled where messages are decoded and nowhere deeper. The runtime version is stored with the turn, and the claim honours it.
@@ -86,7 +86,7 @@ The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `
 Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetest` for a `Bridge`. They are public packages beside the contract, so that a driver's own module can run them, and they need nothing from it but the driver and, for a bridge, the app's side of its queue. Inside they stand on the server's own layers and a real database, and no internal type is in their signatures. `driver` itself knows nothing of them. Each has a stand-in: a queue driver that repeats, delays and loses wakes, and a bridge to a plain table.
 
 ### Layer 0: data (`server/internal/data`)
-Values, storage and configuration. No network besides the database, no goroutines of its own, no policy.
+Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer. All other policy belongs to the layers above.
 
 - `model`: ids, `Scope`, `Selector`, `Grant`, `Cursor`, `Lease`, `Effect`, `Capabilities`, events, signals and refs, what runners and the engine give each other, such as an offer or the outcome of a step, and the errors that layer 2 tells apart, with their parsing, limits and pure rules, such as narrowing a grant or whether a scope lies under another.
 - `store`: the `Store` interface and everything that is one transaction: claim, renew, submit, signal, park, read a page, read a feed, sweep, delete.
@@ -96,6 +96,7 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
 - `store/storetest`: the store suite, migrations included. It runs on an empty database that an implementation's test opens.
 - `pace`: the waiting that loops do: a nudge that says "look now", a pause that a context ends, waits that grow while something fails, a limited number of places, and the loop made of these. It knows no database and logs nothing.
+- `tree`: the rules for threads in trees, as pure functions. It imports only `model`.
 - `tenants`: the gauge that keeps a tenant near its limit on unfinished turns without a lock. It is a cache in memory, and counts through a function that the store gives it.
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
@@ -109,7 +110,6 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends offers, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. With another driver, it hands that one the wakes and goes on sweeping.
 - `inbox`: moves what was submitted from the inbox to the queue, and lets calls wait until their submits are decided.
-- `tree`: spawn, join, cancel, delete and the limits on depth and on unfinished children and threads.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit that is shared fairly between tenants, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll` and `notify`. It carries kinds of things that happened, and limits how often others can wake an instance. A failing bus is logged and makes things slower. It never fails a call.
 - `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work. Each queue is delivered on its own, so one that hangs holds up no other.
@@ -215,8 +215,8 @@ botcore/
 │       ├── instance/           # L4: start and stop, for both
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
-│       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/
-│       └── data/               # L0: model/ store/ schema/ database/ config/ tenants/
+│       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ feed/ bus/ outbox/
+│       └── data/               # L0: model/ tree/ store/ schema/ database/ config/ tenants/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/
 │   ├── runtime/  client/

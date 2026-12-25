@@ -3,12 +3,12 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // TreeSize implements store.Fenced. Its index has only what is unfinished, so
@@ -82,7 +82,7 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 				f.thread.ID, ident(id), string(model.KindSpawn)); err == nil && !deleted {
 				return nil, fmt.Errorf("%w: %q is not a child of thread %s", model.ErrInvalid, id, f.thread.ID)
 			}
-			r = deletedChild(id)
+			r = tree.DeletedResult(id)
 		}
 		if err != nil {
 			return nil, err
@@ -90,10 +90,6 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 		out[i] = r
 	}
 	return out, nil
-}
-
-func deletedChild(id string) model.ChildResult {
-	return model.ChildResult{ThreadID: id, Status: model.TurnCancelled, Error: "the thread was deleted"}
 }
 
 // CancelChildren implements store.Fenced. A child without an unfinished turn needs
@@ -121,49 +117,39 @@ func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 // CancelledRunning implements store.Fenced.
 func (f *fenced) CancelledRunning() bool { return f.cancelled }
 
-// parent is what a child needs to know to report to its parent.
-type parent struct {
-	thread   string // empty for a root
-	canPark  bool   // whether the turn that spawned the child can park
-	orphaned bool   // the child's mark
-}
-
 // parentOf reads a child's parent.
-func (t *txn) parentOf(ctx context.Context, child string) (parent, error) {
-	var p parent
-	err := t.get(ctx, []any{&p.thread, &p.canPark, &p.orphaned}, `SELECT coalesce(c.parent_id, ''), coalesce(s.can_park, 1), c.orphaned
+func (t *txn) parentOf(ctx context.Context, child string) (tree.Parent, error) {
+	var p tree.Parent
+	err := t.get(ctx, []any{&p.Thread, &p.CanPark, &p.Orphaned, &p.Parked}, `SELECT coalesce(c.parent_id, ''), coalesce(s.can_park, 1), c.orphaned,
+			EXISTS (SELECT 1 FROM turns WHERE thread_id = c.parent_id AND status = 'parked')
 		FROM threads c LEFT JOIN turns s ON s.id = c.parent_turn_id
 		WHERE c.id = $1`, child)
 	return p, err
 }
 
-// resumeParent is for the end or the delete of a child. The parent's parked
-// turn may join it whatever turn spawned it, and even if the child is orphaned.
-func (t *txn) resumeParent(ctx context.Context, p parent) error {
-	if !p.canPark {
-		// The child reports with a turn of its own, so only a parked turn needs
-		// this.
-		var parked bool
-		if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`,
-			p.thread); err != nil || !parked {
+// tell gives a parent the news of its child. turn is the child's turn that has
+// ended, if there is one.
+func (t *txn) tell(ctx context.Context, parent, child, turn string, n tree.News) error {
+	if n.Resume {
+		if err := t.resume(ctx, parent); err != nil {
 			return err
 		}
 	}
-	return t.resume(ctx, p.thread)
-}
-
-// reportChild queues a turn that brings a child's result to its parent.
-func (t *txn) reportChild(ctx context.Context, parent string, r model.ChildResult) error {
-	submitKey := model.ChildKeyPrefix + r.ThreadID
+	if n.Signal {
+		if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
+			SELECT parent_id, parent_turn_id, 'child_done', spawn_key, json_object('thread_id', id, 'turn_id', $2), :now
+			FROM threads WHERE id = $1`, child, turn); err != nil {
+			return err
+		}
+	}
+	if n.Report == nil {
+		return nil
+	}
 	// A key that was used must not stop the child from ending.
-	if _, seen, err := t.submitted(ctx, parent, submitKey); err != nil || seen {
+	if _, seen, err := t.submitted(ctx, parent, n.Report.Key); err != nil || seen {
 		return err
 	}
-	text, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	_, err = t.queueTurn(ctx, parent, "", []model.Message{{Role: model.RoleChild, Text: string(text)}}, submitKey)
+	_, err := t.queueTurn(ctx, parent, "", n.Report.Input, n.Report.Key)
 	return err
 }
 
@@ -180,19 +166,10 @@ func (f *fenced) NotifyParent(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
-	if err := f.resumeParent(ctx, p); err != nil {
+	news, err := tree.Ended(p, ended.N, model.ChildResult{
+		ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
+	if err != nil {
 		return err
 	}
-	if !p.canPark {
-		// The spawn gave the child its first turn. Others are not its result.
-		if ended.N != 1 || p.orphaned {
-			return nil
-		}
-		return f.reportChild(ctx, p.thread, model.ChildResult{
-			ThreadID: f.thread.ID, Status: ended.Status, Result: ended.Result, Error: ended.Error})
-	}
-	_, err = f.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-		SELECT parent_id, parent_turn_id, 'child_done', spawn_key, json_object('thread_id', id, 'turn_id', $2), :now
-		FROM threads WHERE id = $1`, f.thread.ID, turn)
-	return err
+	return f.tell(ctx, p.Thread, f.thread.ID, turn, news)
 }

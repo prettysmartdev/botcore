@@ -69,6 +69,8 @@ var rules = []rule{
 		may:   []string{model, "server/internal/data/store"},
 		tests: []string{await},
 	},
+	// Pure rules, which the stores and the engine ask.
+	{layer: "L0 tree", pkgs: []string{"server/internal/data/tree"}, may: []string{model}},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}, tests: []string{await}},
 	// The queue suite runs a queue on a real store.
 	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},

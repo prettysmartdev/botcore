@@ -11,6 +11,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // CreateThread implements store.Store.
@@ -300,16 +301,11 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 	if _, err := t.exec(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
 		return err
 	}
-	if parent.thread == "" {
-		return nil
-	}
-	if err := t.resumeParent(ctx, parent); err != nil {
+	news, err := tree.Deleted(parent, top, unfinished)
+	if err != nil {
 		return err
 	}
-	if parent.canPark || !unfinished || parent.orphaned {
-		return nil
-	}
-	return t.reportChild(ctx, parent.thread, deletedChild(top))
+	return t.tell(ctx, parent.Thread, top, "", news)
 }
 
 // subtree lists a thread and every thread below it, deepest first. An
