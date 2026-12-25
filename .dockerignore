@@ -5,3 +5,23 @@
 !proto
 !sdk
 !server
+
+# What people have in these directories and git doesn't. A commit alone has to
+# say what is in the image.
+**/.git
+**/.env*
+**/.botcore
+**/*.db
+**/*.db-*
+**/*.lock
+**/*.log
+**/*.pem
+**/*.key
+**/*.test
+**/*.out
+**/bin
+**/dist
+**/node_modules
+**/.DS_Store
+**/.idea
+**/.vscode

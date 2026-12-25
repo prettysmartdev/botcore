@@ -32,16 +32,34 @@ Releases:
   2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
   3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.
 - Then tag the same commit `vX.Y.Z` and push that tag, by itself: GitHub starts nothing if more than three tags come at once. It starts [`release.yml`](../../.github/workflows/release.yml), which does this:
-  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, and that `sdk` and `server` require this version of the others, and that `proto/` and `sdk/` are what their tags have. If not, nothing is published.
-  2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, and makes the GitHub release with an archive for each and `checksums.txt` (SHA-256). The release is a draft until all files are there.
-  3. It pushes the image for `linux/amd64` and `linux/arm64` to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`, and as `latest` if no higher version was released.
-  4. It publishes `@botcore/sdk` and `@botcore/cli` on npm, the second with the checksums of this release in it, after it has tried that package against the public release. The npm tag is `latest`, `next` for a prerelease such as `v0.2.0-rc.1`, or `previous` for a fix to an older version.
-- If a job fails, run the failed jobs again. What is public already stays as it is: a release with other files than the new build fails the job.
+  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version. If not, nothing is published.
+  2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, packs them as archives with `checksums.txt` (SHA-256), and checks that the one for this machine knows its version and commit. It builds the npm packages and installs `@botcore/cli` from them.
+  3. It builds the image for `linux/amd64` and `linux/arm64` into one file, and tries the one for amd64 from that file. Nothing starts the one for arm64, or a binary for macOS, Windows or arm64.
+  4. When both builds are done, it makes the GitHub release. It is a draft until all files are there.
+  5. It pushes the image from step 3 to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`.
+  6. It builds the npm packages again, with the `checksums.txt` that is public now, and tries `@botcore/cli` against the public release. Then it publishes `@botcore/sdk` and `@botcore/cli`.
+- What builds has no secret and may write nothing. What publishes takes the files from there, installs nothing and runs only [`tools/release/publish.mjs`](../../tools/release/publish.mjs), with its tests in `make test-release`.
+- `latest`, on GitHub, in the registry of the image and on npm: each step decides it when it publishes, from the GitHub releases that are public at that moment, and not from tags. So a job that is run again days later doesn't take it from a higher version. On npm, a prerelease such as `v0.2.0-rc.1` gets the tag `next`, and a fix to an older version `previous`.
+- One release runs at a time. GitHub lets only one more wait: if a third tag comes, the one that waited is cancelled. Push the next tag when a release is done, or run the cancelled one again.
+- npm makes the first version of a package `latest`, whatever it is told. So a prerelease is refused while `@botcore/sdk` or `@botcore/cli` isn't on npm. The first release is one that everybody may get, such as `v0.1.0`.
+- A fix to an older version, such as `v0.1.1` after `v0.2.0`, can only be released from a commit on main. There is no way yet to release from a branch: the checks refuse a commit that isn't on main, and CI doesn't run for one.
 - To try all of it but the publishing, start the workflow by hand.
+
+If a job of a release fails:
+- Run the failed jobs again. They take what was built before. What is public stays as it is: a GitHub release that is complete and from this commit is accepted, also if its files have other bytes than a new build, as after a fix release of Go. npm gets the checksums of what is public.
+- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again.
+- If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
+
+Go in a release:
+- The binaries take the newest fix release of the version that CI tests with (`1.26.x`).
+- The image takes the one that [`Dockerfile`](../../Dockerfile) names, with its digest. Nothing updates that by itself. Look for a newer one before each release: `docker buildx imagetools inspect golang:1.26` prints the digest, and `docker run --rm golang:1.26 go version` the version. Change both in the `Dockerfile`, in a pull request.
 - A release with a new schema version adds the database of the version before it to `tools/localrun/testdata`.
 
 What the owner of the repository sets up once:
-- The secret `NPM_TOKEN`: a granular access token of npm that may publish in the scope `@botcore`, which has to belong to the project. Without it the npm step says so and is skipped, and everything else is published.
+- The environment `release`, in the settings of the repository, before the first tag. Every job that publishes uses it. Allow it only for tags that match `v*`, and add required reviewers if somebody should agree to each release. If it isn't there, GitHub makes one without any protection.
+- In that environment, and not in the repository, the secret `NPM_TOKEN`: a granular access token of npm that may publish in the scope `@botcore`, which has to belong to the project. Without it the npm step says so and is skipped, and everything else is published.
+- Better, later: npm's trusted publishing, where npm trusts this workflow and there is no token to keep. It is set up for each package once that is on npm. The workflow would need a change for it.
+- A rule that lets only maintainers push or delete tags that match `v*`, `proto/v*`, `sdk/v*` and `server/v*`.
 - After the first release, make the package `botcore` on ghcr.io public. GitHub makes it private.
 - The rest uses the token of the workflow itself. Only the job that makes the release can write to the repository, and only the one for the image to its packages. The workflow never runs for a pull request.
 
@@ -52,7 +70,7 @@ Versioning:
 Publishing:
 - Server: binaries, a container image, the Go module and the npm package `@botcore/cli`, which fetches the binary.
 - SDKs: Go modules, the npm package `@botcore/sdk` and a Rust crate (planned).
-- Released binaries are built with the newest fix release of the version of Go that CI tests with (`1.26.x`). They are not signed, but the checksums are published with them and inside `@botcore/cli`.
+- Released binaries are not signed, but the checksums are published with them and inside `@botcore/cli`.
 
 Deployment:
 - None from this repository. Users deploy their own. A Helm chart and an operator (planned, #17).

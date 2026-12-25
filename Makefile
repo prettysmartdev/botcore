@@ -213,7 +213,7 @@ postgres-stop:
 
 ## Releases, the npm packages and the local run
 
-.PHONY: binary dist image npm-packages test-release test-image test-localrun
+.PHONY: binary dist image image-archive image-load npm-packages test-release test-image test-localrun
 
 # What a release is built with. VERSION is a tag such as v0.1.0. Without it the
 # binary says what Go knows about the build. This is the one place that names the
@@ -244,6 +244,19 @@ dist:
 image:
 	docker buildx build --load --tag '$(IMAGE_TAG)' --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
 
+# What a release pushes: the image for both processors in one file. That needs a
+# builder of its own, which `docker buildx create --use` makes. image-load takes
+# the one for this machine out of it with skopeo, so what is tried is what is
+# pushed.
+image-archive:
+	@mkdir -p dist
+	docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --output type=oci,dest=dist/image.tar \
+		--build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
+image-load:
+	@rm -f dist/image-here.tar
+	skopeo copy oci-archive:dist/image.tar 'docker-archive:dist/image-here.tar:$(IMAGE_TAG)'
+	docker load --input dist/image-here.tar
+
 # What a release publishes on npm, as .tgz files in dist/npm: the SDK, and
 # @botcore/cli with the checksums that `make dist` made.
 npm-packages: $(NPM_INSTALLED)
@@ -254,9 +267,9 @@ npm-packages: $(NPM_INSTALLED)
 test-release:
 	node --test npm/cli/test/*.test.js tools/release/*.test.mjs
 
-# Whether the image that `make image` built runs botcore for a developer.
+# Whether the image that `make image` or `make image-load` left runs botcore for a developer.
 test-image:
-	node tools/release/tryimage.mjs '$(IMAGE_TAG)'
+	node tools/release/tryimage.mjs '$(IMAGE_TAG)' $(if $(VERSION),'$(VERSION)' '$(COMMIT)')
 
 # From an empty directory to a first reply, as a developer has it, with what this
 # copy builds in place of what a release publishes.

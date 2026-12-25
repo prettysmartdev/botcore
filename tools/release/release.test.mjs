@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 
-import { parseSums } from "./npm.mjs";
+import { archives } from "../../npm/cli/lib/binary.js";
+import { complete, parseSums } from "./npm.mjs";
+import { pack } from "./pack.mjs";
+import { checkFiles, publisher } from "./publish.mjs";
+import { checkStamp } from "./stamp.mjs";
 import { isLatest, problems, versionOf } from "./tag.mjs";
 
 test("the version of a tag", () => {
@@ -46,4 +53,196 @@ test("a checksums.txt has nothing that isn't understood", () => {
   const sum = "a".repeat(64);
   assert.deepEqual(parseSums(`${sum}  botcore_linux_amd64.tar.gz\n`), { "botcore_linux_amd64.tar.gz": sum });
   assert.throws(() => parseSums(`${sum.slice(1)}  x\n`), /not a line/);
+});
+
+test("a release has the archives that the launcher asks for, and no others", () => {
+  const sums = Object.fromEntries(archives.map((name) => [name, "a".repeat(64)]));
+  assert.equal(archives.length, 6);
+  assert.equal(complete(sums), sums);
+  assert.throws(() => complete(parseSums("")), /has no botcore_linux_amd64/);
+  const { "botcore_darwin_arm64.tar.gz": _, ...five } = sums;
+  assert.throws(() => complete(five), /has no botcore_darwin_arm64\.tar\.gz$/);
+  assert.throws(() => complete({ ...sums, "botcore_plan9_amd64.tar.gz": "a" }), /plan9/);
+});
+
+test("a binary that doesn't know its version is found", () => {
+  checkStamp(`{"version":"v0.1.0","commit":"abc"}`, "v0.1.0", "abc");
+  assert.throws(() => checkStamp(`{"version":"devel","commit":"abc"}`, "v0.1.0", "abc"), /its version is "devel"/);
+  assert.throws(() => checkStamp(`{"version":"v0.1.0","commit":""}`, "v0.1.0", "abc"), /its commit is ""/);
+  assert.throws(() => checkStamp(`{"version":"v0.1.0"}`, "v0.1.0", undefined), /its commit/);
+});
+
+const dir = mkdtempSync(join(tmpdir(), "botcore-release-test-"));
+after(() => rmSync(dir, { recursive: true }));
+const commit = "c".repeat(40);
+
+/** The files of a release whose binaries are this text. */
+function built(name, text) {
+  for (const archive of archives) {
+    const target = archive.replace(/^botcore_|\.tar\.gz$/g, "");
+    mkdirSync(join(dir, name, "bin", target), { recursive: true });
+    writeFileSync(join(dir, name, "bin", target, target.startsWith("windows") ? "botcore.exe" : "botcore"), text);
+  }
+  pack(join(dir, name, "bin"), join(dir, name, "release"));
+  return join(dir, name, "release");
+}
+
+/**
+ * Stands for GitHub, the registry and npm. `state` has releases, images (the commit by the tag) and
+ * versions (by the package on npm, with the tag they got), which the steps change, and `broken`,
+ * a command that fails for a reason of its own. `did` has what was changed.
+ */
+function world(state) {
+  const did = [];
+  const of = (tag) => state.releases.filter((r) => r.tag_name === tag);
+  const good = (stdout = "") => ({ ok: true, stdout, stderr: "" });
+  const bad = (stderr) => ({ ok: false, stdout: "", stderr });
+  const run = (command, ...args) => {
+    const line = [command, ...args].join(" ");
+    if (state.broken?.test(line)) return bad("HTTP 503: try again");
+    if (command === "gh" && args.includes("--slurp")) return good(JSON.stringify([state.releases, []]));
+    if (command === "gh" && args[1] === "download") {
+      cpSync(of(args[2])[0].files, args.at(-1), { recursive: true });
+      return good();
+    }
+    if (command === "npm" && args[0] === "view") {
+      const versions = Object.keys(state.npm[args[1]] ?? {});
+      if (versions.length === 0) return bad("npm error code E404");
+      return good(JSON.stringify(versions.length === 1 ? versions[0] : versions));
+    }
+    const tagOf = (image) => image.slice(image.lastIndexOf(":") + 1);
+    if (command === "skopeo" && args[0] === "inspect") {
+      const revision = state.images[tagOf(args[2])];
+      if (revision) return good(JSON.stringify({ config: { Labels: { "org.opencontainers.image.revision": revision } } }));
+      return bad(Object.keys(state.images).length > 0 ? "reading manifest: manifest unknown" : "Requesting bearer token: invalid status code from registry 403 (Forbidden)");
+    }
+    did.push(line);
+    if (command === "skopeo") state.images[tagOf(args.at(-1))] = args.at(-2).startsWith("oci-archive:") ? commit : state.images[tagOf(args.at(-2))];
+    else if (command === "npm") (state.npm[/botcore-(sdk|cli)/.exec(args[1])[1] === "sdk" ? "@botcore/sdk" : "@botcore/cli"] ??= {})[/-(\d.*)\.tgz/.exec(args[1])[1]] = args.at(-1);
+    else if (args.includes("DELETE")) state.releases = state.releases.filter((r) => !line.endsWith(`/${r.id}`));
+    else if (args[1] === "create") {
+      const files = args.filter((a) => /checksums\.txt$/.test(a))[0].slice(0, -"/checksums.txt".length);
+      state.releases.push({ id: 99, tag_name: args[2], draft: args.includes("--draft"), prerelease: args.includes("--prerelease=true"), files });
+    } else if (args[1] === "edit") {
+      const [release] = of(args[2]);
+      release.draft = false;
+      if (args.includes("--latest=true")) state.latest = args[2];
+    } else throw new Error(`unknown: ${line}`);
+    return good();
+  };
+  const at = (version, more) => publisher({ version, commit, repository: "o/r", token: "t", run, say: () => {}, ...more });
+  return { state, did, at };
+}
+const empty = (more) => ({ releases: [], images: {}, npm: {}, ...more });
+const public_ = (tag_name, more) => ({ id: 1, tag_name, draft: false, prerelease: tag_name.includes("-"), ...more });
+
+test("a release publishes everything once, however often it runs", () => {
+  const files = built("first", `botcore of ${commit}`);
+  const { state, did, at } = world(empty());
+  const steps = () => {
+    at("v0.1.0").before();
+    at("v0.1.0").github(files);
+    at("v0.1.0").image("image.tar");
+    at("v0.1.0").npm("npm");
+  };
+  steps();
+  assert.equal(state.latest, "v0.1.0");
+  assert.deepEqual(state.images, { "0.1.0": commit, latest: commit });
+  assert.deepEqual(state.npm, { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } });
+  assert.ok(did.findIndex((l) => l.includes("--draft ")) < did.findIndex((l) => l.includes("--draft=false")));
+  const before = did.length;
+  steps();
+  assert.deepEqual(did.slice(before).map((l) => l.split(" ").slice(0, 2).join(" ")), ["skopeo copy"]); // latest, again
+  assert.deepEqual(state.images, { "0.1.0": commit, latest: commit });
+});
+
+test("a step that comes after a higher release doesn't take latest from it", () => {
+  const files = built("late", `botcore of ${commit}`);
+  const { state, at } = world(empty({ npm: { "@botcore/sdk": { "0.2.0": "latest" }, "@botcore/cli": { "0.2.0": "latest" } }, images: { "0.2.0": "other", latest: "other" }, latest: "v0.2.0",
+    releases: [public_("v0.2.0"), public_("v0.3.0-rc.1"), { ...public_("v0.9.0"), draft: true }] }));
+  at("v0.1.5").github(files);
+  at("v0.1.5").image("image.tar");
+  at("v0.1.5").npm("npm");
+  assert.equal(state.latest, "v0.2.0");
+  assert.deepEqual(state.images, { "0.2.0": "other", latest: "other", "0.1.5": commit });
+  assert.equal(state.npm["@botcore/cli"]["0.1.5"], "previous");
+  // Neither a prerelease nor a draft is one that everybody gets.
+  at("v0.2.1").image("image.tar");
+  assert.equal(state.images.latest, commit);
+  at("v0.4.0-rc.1").npm("npm");
+  assert.equal(state.npm["@botcore/sdk"]["0.4.0-rc.1"], "next");
+});
+
+test("a release that is public stays as it is, also with other bytes than a new build", () => {
+  const files = built("new-go", `botcore with a new Go of ${commit}`);
+  const theirs = built("old-go", `botcore of ${commit}`);
+  const { did, at } = world(empty({ releases: [public_("v0.1.0", { files: theirs })] }));
+  at("v0.1.0").github(files);
+  assert.deepEqual(did, []);
+  const other = built("moved", `botcore of ${"d".repeat(40)}`);
+  assert.throws(() => world(empty({ releases: [public_("v0.1.0", { files: other })] })).at("v0.1.0").github(files), /not from the commit/);
+});
+
+test("a complete draft is published, and any other is made again", () => {
+  const files = built("again", `botcore new of ${commit}`);
+  const theirs = built("draft", `botcore old of ${commit}`);
+  const whole = world(empty({ releases: [public_("v0.1.0", { draft: true, files: theirs })] }));
+  whole.at("v0.1.0").github(files);
+  assert.equal(whole.did.length, 1);
+  assert.match(whole.did[0], /--draft=false --latest=true$/);
+  rmSync(join(theirs, archives[0]));
+  const half = world(empty({ releases: [public_("v0.1.0", { draft: true, files: theirs })] }));
+  half.at("v0.1.0").github(files);
+  assert.deepEqual(half.state.releases.map((r) => [r.draft, r.files]), [[false, files]]);
+  const two = world(empty({ releases: [1, 2].map((id) => ({ ...public_("v0.1.0"), id, draft: true })) }));
+  assert.throws(() => two.at("v0.1.0").github(files), /2 drafts/);
+});
+
+test("a question that fails is not a no", () => {
+  const files = built("asked", `botcore of ${commit}`);
+  for (const [broken, step, from] of [[/--slurp/, "github", files], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", "x"], [/npm view/, "before"]]) {
+    const { did, at } = world(empty({ broken }));
+    assert.throws(() => at("v0.1.0")[step](from), /503/);
+    assert.ok(!did.some((l) => l.includes("latest") || l.startsWith("npm") || l.startsWith("gh")), did.join("\n"));
+  }
+});
+
+test("an image of the version from another commit is refused", () => {
+  const { did, at } = world(empty({ images: { "0.1.0": "other" } }));
+  assert.throws(() => at("v0.1.0").image("x"), /from the commit other/);
+  assert.deepEqual(did, []);
+});
+
+test("a prerelease can't be the first version on npm", () => {
+  const first = world(empty());
+  assert.throws(() => first.at("v0.1.0-rc.1").before(), /@botcore\/sdk isn't on npm yet[^]*@botcore\/cli isn't on npm yet/);
+  assert.throws(() => first.at("v0.1.0-rc.1").npm("npm"), /makes the first version/);
+  first.at("v0.1.0").before();
+  assert.deepEqual(first.did, []);
+  world(empty({ npm: { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } } })).at("v0.2.0-rc.1").before();
+});
+
+test("a version that is on npm without its release is used up", () => {
+  const npm = { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } };
+  assert.throws(() => world(empty({ npm })).at("v0.1.0").before(), /Take a new version/);
+  world(empty({ npm, releases: [public_("v0.1.0")] })).at("v0.1.0").before();
+});
+
+test("without a token for npm only npm is left out", () => {
+  const { did, at } = world(empty());
+  at("v0.1.0", { token: "" }).npm("npm");
+  assert.deepEqual(did, []);
+});
+
+test("the files of a release are checked one by one", () => {
+  const files = built("files", `botcore of ${commit}`);
+  checkFiles(files, commit);
+  writeFileSync(join(files, "notes.txt"), "");
+  assert.throws(() => checkFiles(files, commit), /notes\.txt is no file/);
+  rmSync(join(files, "notes.txt"));
+  const good = readFileSync(join(files, archives[1]));
+  appendFileSync(join(files, archives[1]), "x");
+  assert.throws(() => checkFiles(files, commit), /doesn't have the checksum/);
+  writeFileSync(join(files, archives[1]), good);
+  checkFiles(files, commit);
 });

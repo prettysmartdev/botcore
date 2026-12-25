@@ -1,0 +1,196 @@
+// Publishes what the other jobs of a release have built and tried. Every step can be repeated: what
+// is public already is checked and left alone. What becomes `latest` is decided by each step when
+// it publishes, from the releases that are public at that moment, because a step can run days after
+// the ones before it.
+//
+// Usage: node publish.mjs before                 before anything is public
+//        node publish.mjs github <directory>     the GitHub release, with the archives
+//        node publish.mjs image <OCI archive>    the image
+//        node publish.mjs npm <directory>        the npm packages
+//
+// It takes VERSION, COMMIT and GITHUB_REPOSITORY from the environment, and uses gh, skopeo and npm,
+// which find their credentials there by themselves. It needs no package of npm.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { unpack } from "../../npm/cli/lib/binary.js";
+import { complete, parseSums } from "./npm.mjs";
+import { isLatest, versionOf } from "./tag.mjs";
+
+/** Runs a program to its end, and doesn't mind how it ended. */
+function start(command, ...args) {
+  const { status, stdout, stderr, error } = spawnSync(command, args, { encoding: "utf8", maxBuffer: 64 << 20 });
+  if (error) throw error;
+  return { ok: status === 0, stdout, stderr };
+}
+
+/** The steps for one version. `run` stands for start in tests. */
+export function publisher({ version, commit, repository, token, run = start, say = console.log }) {
+  const number = versionOf(version);
+  const must = (...command) => {
+    const { ok, stdout, stderr } = run(...command);
+    if (!ok) throw new Error(`${command.slice(0, 3).join(" ")} failed: ${stderr.trim() || stdout.trim()}`);
+    return stdout;
+  };
+
+  // The whole list, and not one release by its tag: gh fails in the same way if a release isn't
+  // there and if it couldn't ask. Drafts are only in it for a token that may write.
+  const releases = () => JSON.parse(must("gh", "api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`)).flat();
+
+  /** Whether this version is, among those that are public, what everybody should get. */
+  const latest = () => isLatest(version, releases().filter((r) => !r.draft && !r.prerelease).map((r) => r.tag_name));
+
+  /** The versions of a package on npm, none if there is no such package. */
+  const onNPM = (name) => {
+    const { ok, stdout, stderr } = run("npm", "view", `@botcore/${name}`, "versions", "--json");
+    if (ok) return [JSON.parse(stdout)].flat();
+    if (/\bE404\b/.test(stdout + stderr)) return [];
+    throw new Error(`can't ask npm for @botcore/${name}: ${stderr.trim() || stdout.trim()}`);
+  };
+
+  /** What npm must not be given, for a package with those versions. */
+  const refusal = (name, versions, tag) => {
+    if (versions.length > 0 || tag === "latest") return undefined;
+    return `@botcore/${name} isn't on npm yet, and npm makes the first version of a package \`latest\`, whatever it is told. Release one that everybody may get first, such as v0.1.0`;
+  };
+
+  /** The files of this version's release, in a directory of their own that use gets. */
+  const downloaded = (use) => {
+    const dir = mkdtempSync(join(tmpdir(), "botcore-release-"));
+    try {
+      must("gh", "release", "download", version, "--repo", repository, "--dir", dir);
+      return use(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  return {
+    before() {
+      const found = ["sdk", "cli"].map((name) => {
+        const versions = onNPM(name);
+        // Its checksums would be those of other files.
+        if (name === "cli" && versions.includes(number) && !releases().some((r) => r.tag_name === version && !r.draft)) {
+          return `@botcore/cli ${number} is on npm, but the release that it fetches from isn't public. Take a new version`;
+        }
+        return version.includes("-") ? refusal(name, versions, "next") : undefined;
+      });
+      if (found.some(Boolean)) throw new Error(found.filter(Boolean).join("\n"));
+    },
+
+    github(dir) {
+      checkFiles(dir, commit);
+      const mine = releases().filter((r) => r.tag_name === version);
+      if (mine.some((r) => !r.draft)) {
+        // Perhaps with other bytes than this build, as after a fix release of Go. npm gets the
+        // checksums of what is public.
+        downloaded((there) => checkFiles(there, commit));
+        say(`The release ${version} is public already, and complete.`);
+        return;
+      }
+      if (mine.length > 1) throw new Error(`there are ${mine.length} drafts for ${version}. Delete all but one`);
+      if (mine.length === 1) {
+        // An earlier run got this far, or somebody deleted the tag of a public release, which makes
+        // it a draft. Its files may be known by their checksums, so they stay if they are right.
+        const wrong = attempt(() => downloaded((there) => checkFiles(there, commit)));
+        if (!wrong) {
+          say(`There is a complete draft for ${version}.`);
+        } else {
+          say(`Replacing the draft for ${version}: ${wrong.message}`);
+          must("gh", "api", "--method", "DELETE", `repos/${repository}/releases/${mine[0].id}`);
+          mine.length = 0;
+        }
+      }
+      if (mine.length === 0) {
+        must("gh", "release", "create", version, "--repo", repository, "--verify-tag", "--draft", "--title", version, "--generate-notes",
+          `--prerelease=${version.includes("-")}`, ...readdirSync(dir).map((name) => join(dir, name)));
+      }
+      // Nobody has seen it before this.
+      must("gh", "release", "edit", version, "--repo", repository, "--draft=false", `--latest=${latest()}`);
+      say(`The release ${version} is public.`);
+    },
+
+    image(archive) {
+      const image = `docker://ghcr.io/${repository.toLowerCase()}`;
+      const there = run("skopeo", "inspect", "--config", `${image}:${number}`);
+      if (there.ok) {
+        const revision = JSON.parse(there.stdout).config?.Labels?.["org.opencontainers.image.revision"];
+        if (revision !== commit) throw new Error(`${image}:${number} is there already, from the commit ${revision}`);
+        say(`The image ${number} is there already.`);
+      } else if (/manifest unknown|name unknown|\bdenied\b|registry 403/i.test(there.stderr)) {
+        // The registry forbids it too for an image that nobody has pushed. If it means it, then the
+        // push fails as well: who may write may read.
+        must("skopeo", "copy", "--all", "--preserve-digests", `oci-archive:${archive}`, `${image}:${number}`);
+        say(`The image ${number} is public.`);
+      } else {
+        throw new Error(`can't ask for ${image}:${number}: ${there.stderr.trim()}`);
+      }
+      if (latest()) {
+        must("skopeo", "copy", "--all", "--preserve-digests", `${image}:${number}`, `${image}:latest`);
+        say(`It is \`latest\`.`);
+      }
+    },
+
+    npm(dir) {
+      if (!token) {
+        say("::warning::The environment `release` has no secret NPM_TOKEN, so nothing was published on npm. Add it and run this job again.");
+        return;
+      }
+      // A fix for an older version must not become what everybody gets.
+      const tag = version.includes("-") ? "next" : latest() ? "latest" : "previous";
+      for (const name of ["sdk", "cli"]) {
+        const versions = onNPM(name);
+        if (versions.includes(number)) {
+          say(`@botcore/${name} ${number} is on npm already.`);
+          continue;
+        }
+        const refused = refusal(name, versions, tag);
+        if (refused) throw new Error(refused);
+        must("npm", "publish", join(dir, `botcore-${name}-${number}.tgz`), "--ignore-scripts", "--access", "public", "--tag", tag);
+        say(`@botcore/${name} ${number} is on npm, as \`${tag}\`.`);
+      }
+    },
+  };
+}
+
+/** Fails if a directory isn't exactly the files of a release, built from that commit. */
+export function checkFiles(dir, commit) {
+  const sums = complete(parseSums(readFileSync(join(dir, "checksums.txt"), "utf8")));
+  const names = readdirSync(dir).filter((name) => name !== "checksums.txt");
+  const more = names.filter((name) => !Object.hasOwn(sums, name));
+  if (more.length > 0) throw new Error(`${more.join(", ")} is no file of a release`);
+  for (const [name, sum] of Object.entries(sums)) {
+    if (!names.includes(name)) throw new Error(`${name} is missing`);
+    const packed = readFileSync(join(dir, name));
+    if (createHash("sha256").update(packed).digest("hex") !== sum) throw new Error(`${name} doesn't have the checksum in checksums.txt`);
+    // It is in the binary as text, which also works for one that can't run here.
+    if (!unpack(packed, name.includes("windows") ? "botcore.exe" : "botcore").includes(commit)) throw new Error(`${name} is not from the commit ${commit}`);
+  }
+}
+
+function attempt(what) {
+  try {
+    what();
+    return undefined;
+  } catch (err) {
+    return err;
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [step, from] = process.argv.slice(2);
+  const { VERSION: version, COMMIT: commit, GITHUB_REPOSITORY: repository, NODE_AUTH_TOKEN: token } = process.env;
+  try {
+    if (!["before", "github", "image", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
+    if (!/^[0-9a-f]{40}$/.test(commit ?? "") || !repository) throw new Error("it needs COMMIT and GITHUB_REPOSITORY");
+    publisher({ version, commit, repository, token })[step](from);
+  } catch (err) {
+    for (const line of err.message.split("\n")) console.error(`::error::${line}`);
+    process.exitCode = 1;
+  }
+}

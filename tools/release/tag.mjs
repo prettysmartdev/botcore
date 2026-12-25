@@ -1,14 +1,13 @@
 // Checks that a commit can be released under a tag, before anything is published. A release can't
 // be taken back: Go's proxy and npm keep what they have seen.
 //
-// Usage: node tag.mjs <tag>, in a clone with all tags and origin/main
-//
-// It prints lines for $GITHUB_OUTPUT: version, prerelease, and latest, which is whether no higher
-// version was released.
+// Usage: node tag.mjs <tag>          in a clone with all tags and origin/main
+//        node tag.mjs --form <tag>   only whether it has the form of one, to try a build
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const base = "github.com/prettysmartdev/botcore";
 const form = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
@@ -19,7 +18,7 @@ export function versionOf(tag) {
   return tag.slice(1);
 }
 
-/** Whether no release among the tags is higher than this one. A prerelease is never the latest. */
+/** Whether none of the releases, given by their tags, is higher than this one. A prerelease is never the latest. */
 export function isLatest(tag, tags) {
   const parts = (t) => form.exec(t).slice(1, 4).map(Number);
   if (tag.includes("-")) return false;
@@ -65,8 +64,9 @@ function works(...args) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const tag = process.argv[2];
-  const version = versionOf(tag);
+  const { values, positionals: [tag] } = parseArgs({ options: { form: { type: "boolean" } }, allowPositionals: true });
+  versionOf(tag);
+  if (values.form) process.exit();
   const all = git("tag", "--list").split("\n");
   const differs = ["proto", "sdk"].filter((m) => all.includes(`${m}/${tag}`) && !works("diff", "--quiet", `${m}/${tag}`, "HEAD", "--", m));
   const found = problems(tag, {
@@ -79,5 +79,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("release: aspec/devops/cicd.md has the steps");
     process.exit(1);
   }
-  console.log(`version=${version}\nprerelease=${tag.includes("-")}\nlatest=${isLatest(tag, all)}`);
+  console.log(`${tag} can be released`);
 }

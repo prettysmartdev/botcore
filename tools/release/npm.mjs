@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { archives } from "../../npm/cli/lib/binary.js";
 import { versionOf } from "./tag.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -23,13 +24,22 @@ export function parseSums(text) {
   }));
 }
 
+/** Returns the checksums of a release, and fails if they aren't those of all its archives. */
+export function complete(sums) {
+  const missing = archives.filter((name) => !Object.hasOwn(sums, name));
+  const unknown = Object.keys(sums).filter((name) => !archives.includes(name));
+  if (missing.length > 0) throw new Error(`checksums.txt has no ${missing.join(", ")}`);
+  if (unknown.length > 0) throw new Error(`checksums.txt has ${unknown.join(", ")}, which @botcore/cli doesn't know`);
+  return sums;
+}
+
 export function makePackages(version, sums, to) {
   rmSync(to, { recursive: true, force: true });
   mkdirSync(to, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), "botcore-npm-"));
   try {
     for (const [from, parts, more] of [
-      ["ts", ["dist"], {}],
+      ["ts", ["dist", "README.md"], {}],
       ["npm/cli", ["lib", "README.md"], { "checksums.json": JSON.stringify(sums, null, 2) + "\n" }],
     ]) {
       const dir = join(work, from);
@@ -49,5 +59,5 @@ export function makePackages(version, sums, to) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [tag, sums, to] = process.argv.slice(2);
-  makePackages(versionOf(tag), parseSums(readFileSync(sums, "utf8")), to);
+  makePackages(versionOf(tag), complete(parseSums(readFileSync(sums, "utf8"))), to);
 }

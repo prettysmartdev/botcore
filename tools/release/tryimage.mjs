@@ -1,14 +1,16 @@
 // Runs an image as the documentation says, with a volume, and makes a call to its botcore. Then
 // starts another container on the volume, which has to find what the first one stored.
 //
-// Usage: node tryimage.mjs <image>
+// Usage: node tryimage.mjs <image> [<version> <commit>], which the image then has to be
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const image = process.argv[2];
+import { checkStamp } from "./stamp.mjs";
+
+const [image, version, commit] = process.argv.slice(2);
 const name = `botcore-try-${randomBytes(4).toString("hex")}`;
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
 
@@ -43,6 +45,7 @@ async function dev(use) {
 }
 
 console.log(docker("run", "--rm", image, "version"));
+if (version) checkStamp(docker("run", "--rm", image, "version", "--json"), version, commit);
 assert.match(docker("inspect", "--format", "{{.Config.User}}", image), /^[1-9]\d*:[1-9]\d*$/, "it must not run as root");
 try {
   let thread;
