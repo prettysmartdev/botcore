@@ -926,11 +926,13 @@ func TestFailureClientCallsAppendNoEvents(t *testing.T) {
 	e := newEnv(t, envOptions{instances: 2})
 	ctx := testContext(t)
 	c := e.client(0)
-	// Each instance is given something later that it has to react to, the cancel of a
-	// turn in another thread. When that has its end, a reaction to the call would be
-	// there too.
+	// A reaction can come from a wake or from a sweep, which each instance does every
+	// 100 ms. So the instances get a second, which is time for several sweeps, and then
+	// something later that they have to react to, the cancel of a turn in another
+	// thread. When that has its end, a reaction to the call would be there too.
 	unchanged := func(after string, th core.ThreadID, want int) {
 		t.Helper()
+		time.Sleep(time.Second)
 		for i := range e.botcores {
 			c := e.client(i)
 			other, turns := newThread(ctx, t, c, "nobody", "go")

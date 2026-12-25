@@ -66,7 +66,7 @@ process.stdin.once("end", () => {
   process.exit(1);
 });
 process.stdin.resume();
-process.stdin.unref(); // the process ends with run
+process.stdin.unref?.(); // the process ends with run. A file, as /dev/null is one, has no unref
 
 const stop = new AbortController();
 process.once("SIGTERM", () => stop.abort());

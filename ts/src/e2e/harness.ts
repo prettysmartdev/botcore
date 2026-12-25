@@ -77,6 +77,26 @@ export async function ended(p: ChildProcess): Promise<number | null> {
   return p.exitCode;
 }
 
+/** The programs of all Worlds that run. */
+const running = new Set<ChildProcess>();
+let watching = false;
+
+/**
+ * Has SIGINT and SIGTERM kill the programs, and then end this process as they would have. botcore
+ * doesn't see that its test is gone. testkit does the same.
+ */
+function killOnSignal(): void {
+  if (watching) return;
+  watching = true;
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      for (const p of running) p.kill("SIGKILL");
+      process.removeAllListeners(signal);
+      process.kill(process.pid, signal);
+    });
+  }
+}
+
 /** One botcore with a database of its own, and the programs that work with it. */
 export class World {
   /** Is part of every name that others on the database could also use. */
@@ -180,15 +200,18 @@ export class World {
   }
 
   /**
-   * Starts a program, which is killed at the end if it still runs. Nothing is written to its stdin.
-   * That ends with this process, also if it is killed, and a runner ends then: see orphan.ts.
+   * Starts a program, which is killed at the end if it still runs, or when a signal ends this
+   * process. Nothing is written to its stdin. That ends with this process, also if it is killed, and
+   * a runner ends then: see orphan.ts.
    */
   program(path: string, args: string[], env: Record<string, string>): ChildProcess {
+    killOnSignal();
     const p = spawn(path, args, { env: { ...process.env, EXAMPLE_END_WITH_STDIN: "1", ...env }, stdio: "pipe" });
     p.stdout.on("data", (b: Buffer) => this.logs.push(b.toString()));
     p.stderr.on("data", (b: Buffer) => this.logs.push(b.toString()));
-    p.once("exit", () => this.#programs.delete(p));
+    p.once("exit", () => (this.#programs.delete(p), running.delete(p)));
     this.#programs.add(p);
+    running.add(p);
     return p;
   }
 

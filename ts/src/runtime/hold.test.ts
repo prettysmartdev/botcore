@@ -6,7 +6,7 @@ import { crashed } from "../wire/index.js";
 import type { Assignment, Outcome } from "../wire/index.js";
 import { state, unreachable, until } from "../wiretest/index.js";
 import type { Hooks, Server } from "../wiretest/index.js";
-import { Box, Gate, on, start, untilStopped, warm } from "./harness.test.js";
+import { Box, clock, Gate, longTTL, on, start, untilStopped, warm } from "./harness.test.js";
 import { makeRoom } from "./hold.js";
 import type { Phase } from "./hold.js";
 import { custom } from "./index.js";
@@ -51,37 +51,42 @@ test("a warm thread", async () => {
   await box.expect("open th", "run t1", "run t2", "pause th", `save th {"snap":"th"} release=true`, "close th");
 });
 
-test("a wake by heartbeat", async () => {
+test("a wake by heartbeat", async (t) => {
+  const { pass } = clock(t);
   const box = new Box();
-  const { s } = await start(box, {
+  const { s, stop } = await start(box, {
     heartbeat: ([l]) => [state(l!.thread, { waiting: true })],
     next: () => on("th", 4, "t2"),
   }, warm);
-  s.assign(on("th", 4, "t1", 600));
-  await until("the second turn to end", () => s.ends.length >= 2);
+  s.assign(on("th", 4, "t1"));
+  await pass("the second turn to end", () => s.ends.length >= 2);
   assert.deepEqual(box.calls.slice(0, 3), ["open th", "run t1", "run t2"]);
+  await stop();
 });
 
 // An offer starts nothing, so if the answer that carried it is lost, the turn still waits, and the
 // next heartbeat says so.
-test("an offer that never arrived", async () => {
+test("an offer that never arrived", async (t) => {
+  const { pass } = clock(t);
   const box = new Box();
   let waiting = false;
-  const { s } = await start(box, {
+  const { s, stop } = await start(box, {
     heartbeat: ([l]) => [state(l!.thread, { waiting })],
-    next: () => ((waiting = false), on("th", 4, "t2", 600)),
+    next: () => ((waiting = false), on("th", 4, "t2")),
   }, warm);
-  s.assign(on("th", 4, "t1", 600));
-  await until("some heartbeats", () => s.calls("heartbeat") >= 3);
+  s.assign(on("th", 4, "t1"));
+  await pass("some heartbeats", () => s.calls("heartbeat") >= 3);
   assert.equal(s.nexts.length, 0);
   waiting = true;
-  await until("the turn to end", () => s.ends.length === 2);
-  await box.expect("open th", "run t1", "run t2");
+  await pass("the turn to end", () => s.ends.length === 2);
+  assert.deepEqual(box.calls, ["open th", "run t1", "run t2"]);
+  await stop();
 });
 
 // A thread that comes back to the runner while its last instance still closes waits for that.
-test("a thread that is claimed again waits for its old instance", async () => {
+test("a thread that is claimed again waits for its old instance", async (t) => {
   const [replaced, release] = [new Gate(), new Gate()];
+  t.after(() => release.open()); // or a runner that fails here never stops
   const box = new Box({
     run: async (turn) => {
       if (turn.id !== "t1") return;
@@ -96,11 +101,14 @@ test("a thread that is claimed again waits for its old instance", async () => {
   s.assign(on("th", 1, "ignored")); // no newer than the lease held
   s.assign(on("th", 2, "t2"));
   await replaced.passed();
-  await sleep(100, new AbortController().signal); // for an open that doesn't wait
-  await box.expect("open th", "run t1");
+  // An open that doesn't wait would have come before all that a later thread needs.
+  await until("the second turn to be accepted", () => s.accepts.some((a) => a.turn === "t2"));
+  s.assign(on("later", 1, "l1"));
+  await until("the later turn to end", () => s.ends.length === 1);
+  await box.expect("open th", "run t1", "open later", "run l1");
   release.open();
-  await until("the second turn to end", () => s.ends.length === 1);
-  await box.expect("open th", "run t1", "close th", "open th", "run t2");
+  await until("the second turn to end", () => s.ends.length === 2);
+  await box.expect("open th", "run t1", "open later", "run l1", "close th", "open th", "run t2");
 });
 
 test("the idle timeout", async (t) => {
@@ -213,8 +221,9 @@ test("a parent and its child on one slot", async () => {
   );
 });
 
-test("shutdown pauses every thread", async () => {
-  const ttl = 900;
+test("shutdown pauses every thread", async (t) => {
+  const { pass } = clock(t);
+  const ttl = 12_000;
   const running = new Gate();
   let opened: AbortSignal | undefined;
   const box = new Box({
@@ -237,10 +246,12 @@ test("shutdown pauses every thread", async () => {
   });
   const { s, stop } = await start(box, { saveRefs: box.saves }, warm);
   s.assign(on("idle", 1, "i1", ttl));
-  await until("a thread to be idle", () => s.ends.length === 1);
+  await pass("a thread to be idle", () => s.ends.length === 1);
   s.assign(on("busy", 1, "b1", ttl));
   await running.passed();
-  await stop();
+  const stopped = new Gate();
+  void stop().finally(() => stopped.open());
+  await pass("the runner to stop", () => stopped.opened);
 
   const at = (call: string) => box.calls.indexOf(call);
   assert.equal(at("the signal from open ended early"), -1);
@@ -339,42 +350,52 @@ test("a turn that never began is handed back", async (t) => {
   });
 });
 
-test("one pauseTimeout bounds all pauses at the end", async () => {
+test("one pauseTimeout bounds all pauses at the end", async (t) => {
+  const { pass } = clock(t);
   const box = new Box({ pause: (signal) => untilStopped(signal) });
-  const { s, stop } = await start(box, {}, { ...warm, pauseTimeout: 1000 });
+  const { s, stop } = await start(box, {}, { ...warm, pauseTimeout: 10_000 });
   for (const thread of ["a", "b"]) s.assign(on(thread, 1, thread));
-  await until("both to be idle", () => s.ends.length === 2);
-  const begun = performance.now();
-  await stop();
-  assert.ok(performance.now() - begun < 1900, "it took longer than one pauseTimeout for both");
+  await pass("both to be idle", () => s.ends.length === 2);
+  const stopped = new Gate();
+  void stop().finally(() => stopped.open());
+  const took = await pass("the runner to stop", () => stopped.opened);
+  assert.ok(took <= 10_000, `it took ${took} ms, longer than one pauseTimeout for both`);
   // There is time left to give the threads up.
   const given = { refs: {}, release: true, unstarted: "" };
   assert.deepEqual(s.saves, [given, given]);
 });
 
-test("a pause that ignores its signal can't hold the thread forever", async () => {
+test("a pause that ignores its signal can't hold the thread forever", async (t) => {
+  const { pass, wait } = clock(t);
+  const [ttl, pauseTimeout] = [30_000, 5_000];
   const hang = new Gate();
+  t.after(() => hang.open()); // or a runner that fails here never stops
   const box = new Box({ pause: () => hang.passed() });
-  const { s } = await start(box, {}, { pauseTimeout: 50 });
-  s.assign(on("th", 1, "t1", 300));
-  await box.expect("open th", "run t1", "pause th");
-  let n = -1;
-  while (n !== s.calls("heartbeat")) {
-    n = s.calls("heartbeat");
-    await sleep(400, new AbortController().signal);
-  }
+  const { s, stop } = await start(box, {}, { pauseTimeout });
+  s.assign(on("th", 1, "t1", ttl));
+  await pass("the pause", () => box.calls.includes("pause th"));
+  await wait(pauseTimeout + ttl);
+  const beats = s.calls("heartbeat");
+  await wait(10 * ttl);
+  assert.equal(s.calls("heartbeat"), beats, "a thread whose pause had to end long ago has heartbeats");
   hang.open();
-  await box.expect("open th", "run t1", "pause th", "the signal from open ended early", "close th");
+  await pass("the instance to close", () => box.calls.includes("close th"));
+  assert.deepEqual(box.calls, ["open th", "run t1", "pause th", "the signal from open ended early", "close th"]);
   assert.deepEqual(s.saves, []);
+  await stop();
 });
 
 test("there is no pause without the lease", async (t) => {
-  await t.test("lost", async () => {
+  await t.test("lost", async (t) => {
+    const { pass } = clock(t);
     const box = new Box();
-    const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { lost: true })] }, warm);
-    s.assign(on("th", 1, "t1", 600));
-    await box.expect("open th", "run t1", "close th");
+    const { s, stop } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { lost: true })] }, warm);
+    s.assign(on("th", 1, "t1"));
+    const took = await pass("the instance to close", () => box.calls.includes("close th"));
+    assert.ok(took < longTTL / 2, `it took ${took} ms, so the runner stopped by itself`);
+    assert.deepEqual(box.calls, ["open th", "run t1", "close th"]);
     assert.equal(s.saves.length, 0);
+    await stop();
   });
   await t.test("lost, says nextTurn", async () => {
     const box = new Box();

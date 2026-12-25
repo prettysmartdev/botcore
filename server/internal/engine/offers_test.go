@@ -265,7 +265,11 @@ func TestResultAfterAnOutage(t *testing.T) {
 	}
 	looked := db.peeks.Load()
 	db.gone.Store(false)
-	await.Until(t, "the engine to look at the lost thread twice", func() bool { return db.peeks.Load() >= looked+2 })
+	// The time is for the length of the wait: one that is far too short is over by then.
+	back := time.Now()
+	await.Until(t, "the engine to look at the lost thread twice, and a second to go by", func() bool {
+		return db.peeks.Load() >= looked+2 && time.Since(back) >= time.Second
+	})
 	r.barrier() // what it did about it is done
 	rn.end(a)
 	other.idle()

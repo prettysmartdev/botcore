@@ -7,5 +7,5 @@ if (process.env.EXAMPLE_END_WITH_STDIN) {
     process.exit(1);
   });
   process.stdin.resume();
-  process.stdin.unref(); // it doesn't keep the process
+  process.stdin.unref?.(); // it doesn't keep the process. A file, as /dev/null is one, has no unref
 }

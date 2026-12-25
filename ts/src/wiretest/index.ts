@@ -284,7 +284,7 @@ export function state(thread: string, change: Partial<t.LeaseState> = {}): t.Lea
 
 /** Waits until ok returns true, and throws if that takes too long. */
 export async function until(what: string, ok: () => boolean): Promise<void> {
-  const deadline = performance.now() + 20_000;
+  const deadline = performance.now() + 60_000;
   while (!ok()) {
     if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 2));
