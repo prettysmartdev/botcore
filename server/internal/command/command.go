@@ -363,7 +363,7 @@ func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, tu
 	if id.kind == model.TokenRunner {
 		spec.Spawnable = id.serves.MaySpawn
 	}
-	out, err := c.eng.Turns.Begin(ctx, l, turnID, key, spec)
+	out, err := c.eng.BeginStep(ctx, l, turnID, key, spec)
 	var no *turn.NotSpawnable
 	if errors.As(err, &no) {
 		c.log.WarnContext(ctx, "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
@@ -371,9 +371,6 @@ func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, tu
 	}
 	if err != nil {
 		return turn.Outcome{}, c.fail(ctx, "begin step", err)
-	}
-	if out.Parked {
-		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return out, nil
 }
@@ -397,7 +394,6 @@ func (c *Commands) CommitStep(ctx context.Context, id Identity, l model.Lease, t
 	if err != nil {
 		return 0, c.fail(ctx, "commit step", err)
 	}
-	c.eng.JobsStored(sc.Outbox)
 	return last, nil
 }
 
@@ -435,7 +431,6 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 	if err != nil {
 		return nil, c.fail(ctx, "end turn", err)
 	}
-	c.eng.JobsStored(te.Outbox)
 	return id.ownOffer(next), nil
 }
 
@@ -500,12 +495,9 @@ func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, ref
 	if unstarted != "" && !release {
 		return 0, invalid("an unstarted turn can only be handed back with release")
 	}
-	last, err := c.eng.Turns.SaveRefs(ctx, l, refs, release, unstarted)
+	last, err := c.eng.SaveRefs(ctx, l, refs, release, unstarted)
 	if err != nil {
 		return 0, c.fail(ctx, "save refs", err)
-	}
-	if release {
-		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return last, nil
 }

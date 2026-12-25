@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -93,17 +92,6 @@ func (w *waiting) tell(s served, thread string) bool {
 	}
 	w.logged[s] = line{time.Now(), thread}
 	return true
-}
-
-// noting passes wakes on to a queue and notes their threads.
-type noting struct {
-	driver.Queue
-	w *waiting
-}
-
-func (q noting) Wake(ctx context.Context, w driver.Wake) error {
-	q.w.woken(w.Thread)
-	return q.Queue.Wake(ctx, w)
 }
 
 // reportWaiting logs what waits for a runner that isn't here, until ctx ends.

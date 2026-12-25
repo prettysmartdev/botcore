@@ -36,13 +36,8 @@ type Options struct {
 	Retry time.Duration
 	// Wait is how long a submit waits at most until it is decided. 0 means
 	// DefaultWait.
-	Wait time.Duration
-	// Elsewhere is called when a submit was decided here and its call doesn't wait
-	// here, so it may at another instance. Cancelled gets the running turns that a
-	// cancelled submit led to. Neither has to be set.
-	Elsewhere func()
-	Cancelled func(ctx context.Context, running []store.RunningTurn)
-	Logger    *slog.Logger
+	Wait   time.Duration
+	Logger *slog.Logger
 }
 
 // DefaultIdle is about how long a turn waits at most before it is in the queue,
@@ -189,7 +184,7 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 				asking, cancel := store.Within(ctx)
 				moved, e := b.st.MoveInbox(asking, thread, rows)
 				cancel()
-				b.decided(ctx, moved)
+				b.decided(moved)
 				mu.Lock()
 				total += len(moved)
 				more = more || len(moved) == rows

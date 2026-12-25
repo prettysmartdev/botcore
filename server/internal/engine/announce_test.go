@@ -61,6 +61,34 @@ func TestWhoTellsOtherInstances(t *testing.T) {
 	}
 }
 
+// contexts is a driver that keeps the context of the last wake.
+type contexts struct {
+	*queuetest.Throwaway
+	left time.Duration
+	err  error
+}
+
+func (q *contexts) Wake(ctx context.Context, _ driver.Wake) error {
+	until, _ := ctx.Deadline()
+	q.left, q.err = time.Until(until), ctx.Err()
+	return nil
+}
+
+// A call can be cut off right after its commit. What it did is announced all the
+// same, but not for as long as a driver may hang.
+func TestAnnouncingOutlivesTheCall(t *testing.T) {
+	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &contexts{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
+	if _, err := New(st, Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q}); err != nil {
+		t.Fatal(err)
+	}
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	st.announce(over, store.Committed{Wakes: []driver.Wake{{Thread: "t", Tenant: "acme"}}})
+	if q.err != nil || q.left <= 0 || q.left > time.Minute {
+		t.Errorf("the wake of a call that is over got a context with the error %v and %v left", q.err, q.left)
+	}
+}
+
 // waited is a store whose submits wait until another instance decides them.
 type waited struct {
 	store.Store

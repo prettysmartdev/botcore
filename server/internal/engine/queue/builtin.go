@@ -35,6 +35,9 @@ type Options struct {
 	Runtimes func(context.Context) []store.RuntimeVersion
 	// Runners says which runners are connected to this instance now.
 	Runners func() []string
+	// Asked hears what became of each look at the store: nil if it answered. It
+	// doesn't have to be set.
+	Asked func(error)
 	// Driver carries the wakes for threads, if it is set.
 	Driver driver.Queue
 	Logger *slog.Logger
@@ -129,6 +132,9 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) error {
 		asking, cancel := store.Within(ctx)
 		wakes, err := q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
 		cancel()
+		if q.opts.Asked != nil {
+			q.opts.Asked(err)
+		}
 		if err != nil && ctx.Err() == nil {
 			q.opts.Logger.Error("queue: listing ready threads", "err", err)
 		}

@@ -105,8 +105,6 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
-	told := &announced{Store: st, asked: outage.asked}
-	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
 		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
@@ -117,7 +115,6 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
-	told.bus, told.cancelled = e.bus, e.childrenCancelled
 	outage.over = func() { e.Nudge(context.Background()) }
 	e.offers = newOffers(outage.over)
 	id := make([]byte, 6)
@@ -126,26 +123,14 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
 	e.q = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
-		Runners: e.Runners.IDs, Driver: o.Queue, Logger: o.Logger})
+		Runners: e.Runners.IDs, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
 	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
 		Retry: o.SweepInterval, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger,
-		Elsewhere: func() { e.bus.Publish(bus.Decided) }, Cancelled: e.tellRunning})
-	var q driver.Queue = noting{e.q, e.waits}
-	if o.Queue == nil {
-		// A wake that stays in this process also goes to the other instances,
-		// which may have the runner that is free. A driver reaches them itself.
-		q = tellingQueue{q, e.bus}
-	}
-	st.SetAnnouncer(func(ctx context.Context, did store.Committed) {
-		for _, w := range did.Wakes {
-			// The work is committed. If this fails, the sweep finds it.
-			_ = q.Wake(ctx, w)
-		}
-	})
+	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger})
+	st.SetAnnouncer(e.committed)
 	return e, nil
 }
 
@@ -196,10 +181,6 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 	}
 }
 
-// JobsStored says that jobs were committed to the outbox, so that they are
-// sent now.
-func (e *Engine) JobsStored(jobs []model.OutboxJob) { e.out.Stored(jobs) }
-
 // Submit stores input and returns once it is decided what becomes of it: a turn,
 // input for the running one, or a refusal. While its thread is locked it waits,
 // without a connection to the database, and if that takes too long, the input is
@@ -208,17 +189,14 @@ func (e *Engine) Submit(ctx context.Context, thread string, s store.Submission) 
 	return e.in.Submit(ctx, thread, s)
 }
 
-// ExpectSubmit says that a transaction with a submit is about to be committed.
+// ExpectSubmit says that a transaction with a submit is about to be committed. An
+// app commits that one, so the store can't announce it.
 func (e *Engine) ExpectSubmit() { e.in.Expect("") }
 
-// Delete removes a thread, or with tree, the thread and all below it, and
-// tells the runtimes.
+// Delete removes a thread, or with tree, the thread and all below it. The runtimes
+// are told after the commit.
 func (e *Engine) Delete(ctx context.Context, thread string, tree bool) error {
-	if err := e.st.Delete(ctx, thread, tree); err != nil {
-		return err
-	}
-	e.nudgeDeletions()
-	return nil
+	return e.st.Delete(ctx, thread, tree)
 }
 
 func (e *Engine) nudgeDeletions() { poke(e.deletions) }

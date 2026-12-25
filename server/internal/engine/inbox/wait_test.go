@@ -304,28 +304,6 @@ func TestSubmitWaits(t *testing.T) {
 			}
 		})
 	})
-
-	t.Run("whom it tells", func(t *testing.T) {
-		s := newStored()
-		var elsewhere int
-		var cancelled []store.RunningTurn
-		b := New(s, Options{Logger: quiet, Elsewhere: func() { elsewhere++ },
-			Cancelled: func(_ context.Context, r []store.RunningTurn) { cancelled = append(cancelled, r...) }})
-		s.put("a", store.OriginApp)
-		if _, err := b.Look(t.Context()); err != nil || elsewhere != 0 {
-			t.Errorf("an app's row: %v, and others were told %d times; want never", err, elsewhere)
-		}
-		s.put("a", store.OriginAPI)
-		s.put("a", store.OriginAPI)
-		if _, err := b.Look(t.Context()); err != nil || elsewhere != 1 {
-			t.Errorf("rows of calls elsewhere: %v, and others were told %d times; want once", err, elsewhere)
-		}
-		running := store.RunningTurn{Thread: "a", Turn: "t", Owner: "w"}
-		b.decided(t.Context(), []store.Submitted{{ID: "x", Running: &running}})
-		if !slices.Equal(cancelled, []store.RunningTurn{running}) {
-			t.Errorf("told of the cancelled turns %v; want %v", cancelled, running)
-		}
-	})
 }
 
 // noPlace has no connection for a submit, for as long as that can wait.

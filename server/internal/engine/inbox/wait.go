@@ -84,7 +84,7 @@ func (b *Inbox) Submit(ctx context.Context, thread string, s store.Submission) (
 	began := time.Now()
 	s.Stopping = b.waits.stopping
 	own, others, err := b.st.Submit(ctx, thread, s)
-	b.decided(ctx, others)
+	b.decided(others)
 	if errors.Is(err, store.ErrNoConnection) && b.waits.stopped() {
 		err = ErrStopping
 	}
@@ -205,41 +205,27 @@ func (b *Inbox) leave(w *waiter) {
 	}
 }
 
-// tell gives a decision to the call that waits for it, and reports whether there
-// is one here.
-func (s *waits) tell(d store.Submitted) bool {
+// tell gives a decision to the call that waits for it, if there is one here.
+func (s *waits) tell(d store.Submitted) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.open[d.ID]
 	if w == nil {
-		return false
+		return
 	}
 	delete(s.open, d.ID)
 	w.told <- d
-	return true
 }
 
-// decided passes on what became of rows that were decided here.
-func (b *Inbox) decided(ctx context.Context, rows []store.Submitted) {
-	elsewhere := false
-	var running []store.RunningTurn
+// decided gives what became of rows that were decided here to the calls that wait
+// for them here. Others hear of it from what the store announces.
+func (b *Inbox) decided(rows []store.Submitted) {
 	for _, d := range rows {
 		if errors.Is(d.Refused, model.ErrNotFound) {
 			b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",
 				"thread", d.Turn.ThreadID, "turn", d.Turn.ID)
 		}
-		if d.Running != nil {
-			running = append(running, *d.Running)
-		}
-		if !b.waits.tell(d) && d.Origin == store.OriginAPI {
-			elsewhere = true
-		}
-	}
-	if elsewhere && b.o.Elsewhere != nil {
-		b.o.Elsewhere()
-	}
-	if len(running) > 0 && b.o.Cancelled != nil {
-		b.o.Cancelled(ctx, running)
+		b.waits.tell(d)
 	}
 }
 
@@ -351,7 +337,7 @@ func (b *Inbox) try(due []*try) (others bool) {
 				asking, cancel := store.Within(b.waits.life)
 				moved, err := b.st.MoveInbox(asking, t.thread, rows)
 				cancel()
-				b.decided(b.waits.life, moved)
+				b.decided(moved)
 				if len(moved) > 0 {
 					t.wait = tryFirst
 				} else {

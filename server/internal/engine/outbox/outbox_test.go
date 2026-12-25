@@ -166,7 +166,7 @@ func TestStored(t *testing.T) {
 		m.add("q2", "x")
 		m.add("nowhere", "y")
 		for range 3 {
-			b.Stored([]model.OutboxJob{{Queue: "nowhere"}, {Queue: "q2"}})
+			b.Stored([]string{"nowhere", "q2"})
 		}
 		now := time.Now()
 		synctest.Wait()
@@ -211,7 +211,7 @@ func TestSendThatHangs(t *testing.T) {
 			id := fmt.Sprint("late", i)
 			m.add("good", id)
 			at := time.Since(began)
-			b.Stored([]model.OutboxJob{{Queue: "good"}})
+			b.Stored([]string{"good"})
 			synctest.Wait()
 			mu.Lock()
 			if got, ok := sent[id]; !ok || got != at {

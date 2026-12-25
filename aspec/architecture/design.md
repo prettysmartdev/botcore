@@ -290,6 +290,7 @@ Description and Scope:
   | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. It is only sent if the runner has no stream at the instance that took the call. If that stream is dead and not yet known to be, the next sweep finds the thread. |
   | Submits that waited were decided | Asks at once what became of those that calls wait for here. It is only sent if the call doesn't wait at the instance that decided its submit. |
 
+- Commit first, announce second, in one place: the store reports what each commit did to one function of the engine, which sends the kinds for it. Only a free slot is sent by the operation that frees it.
 - A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
 - An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
 - Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.

@@ -105,11 +105,11 @@ func New(st Store, o Options) (*Outbox, error) {
 	return b, nil
 }
 
-// Stored says that jobs were just committed, so that they are sent now and
-// not with the next sweep.
-func (b *Outbox) Stored(jobs []model.OutboxJob) {
-	for _, j := range jobs {
-		if nudge := b.nudge[j.Queue]; nudge != nil {
+// Stored says that jobs were just committed to these queues, so that they are
+// sent now and not with the next sweep.
+func (b *Outbox) Stored(queues []string) {
+	for _, q := range queues {
+		if nudge := b.nudge[q]; nudge != nil {
 			select {
 			case nudge <- struct{}{}:
 			default:
@@ -117,9 +117,9 @@ func (b *Outbox) Stored(jobs []model.OutboxJob) {
 			continue
 		}
 		b.mu.Lock()
-		if !b.unknown[j.Queue] {
-			b.unknown[j.Queue] = true
-			b.o.Logger.Warn("outbox: no bridge here sends to this queue, so its jobs wait for an instance that has one", "queue", j.Queue)
+		if !b.unknown[q] {
+			b.unknown[q] = true
+			b.o.Logger.Warn("outbox: no bridge here sends to this queue, so its jobs wait for an instance that has one", "queue", q)
 		}
 		b.mu.Unlock()
 	}
