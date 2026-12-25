@@ -27,12 +27,12 @@ The actions that the pipelines use are pinned to a commit, with the version besi
 Releases:
 - Tagged from the default branch once every pipeline passes. Nothing is tagged yet.
 - Everything has one version: the binary, the image, the Go modules and the npm packages.
-- The Go modules come first. They need three steps, because `sdk` and `server` name the version of `proto` that they need. Until the first release that is a commit on main, and it can lack what a later commit added to `proto`:
+- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Until the first release these are commits on main, and they can lack what a later commit added:
   1. Tag `proto/vX.Y.Z`.
-  2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/` and in `server/`, each with `GOWORK=off`.
-  3. Tag that commit, once it is on main and CI has passed there, `sdk/vX.Y.Z` and `server/vX.Y.Z`.
+  2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
+  3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.
 - Then tag the same commit `vX.Y.Z` and push that tag, by itself: GitHub starts nothing if more than three tags come at once. It starts [`release.yml`](../../.github/workflows/release.yml), which does this:
-  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, and that `sdk` and `server` require this version of `proto`. If not, nothing is published.
+  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, and that `sdk` and `server` require this version of the others, and that `proto/` and `sdk/` are what their tags have. If not, nothing is published.
   2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, and makes the GitHub release with an archive for each and `checksums.txt` (SHA-256). The release is a draft until all files are there.
   3. It pushes the image for `linux/amd64` and `linux/arm64` to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`, and as `latest` if no higher version was released.
   4. It publishes `@botcore/sdk` and `@botcore/cli` on npm, the second with the checksums of this release in it, after it has tried that package against the public release. The npm tag is `latest`, `next` for a prerelease such as `v0.2.0-rc.1`, or `previous` for a fix to an older version.

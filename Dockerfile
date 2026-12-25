@@ -6,9 +6,11 @@
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 WORKDIR /src
 COPY proto/go.mod proto/go.sum proto/
+COPY sdk/go.mod sdk/go.sum sdk/
 COPY server/go.mod server/go.sum server/
-# As go.work has them in the repository: the server with the schema beside it.
-RUN go work init ./proto ./server && cd server && go mod download
+# As go.work has them in the repository: the server with the schema and the SDK
+# beside it.
+RUN go work init ./proto ./sdk ./server && cd server && go mod download
 COPY . .
 ARG TARGETOS TARGETARCH VERSION COMMIT
 RUN make binary GOOS="$TARGETOS" GOARCH="$TARGETARCH" VERSION="$VERSION" COMMIT="$COMMIT" OUT=/out/botcore

@@ -20,19 +20,26 @@ test("only the highest release is the latest", () => {
 });
 
 test("what has to be right before a release", () => {
-  const mod = (version) => `module x\n\nrequire (\n\tgithub.com/prettysmartdev/botcore/proto ${version}\n)\n`;
+  const base = "github.com/prettysmartdev/botcore";
+  const sdk = (proto) => `module x\n\nrequire (\n\t${base}/proto ${proto}\n)\n`;
+  const server = (proto, sdk) => `module x\n\nrequire (\n\t${base}/proto ${proto}\n\t${base}/sdk ${sdk}\n)\n`;
   const good = {
-    files: { sdk: mod("v0.1.0"), server: mod("v0.1.0") },
-    tagged: { all: ["proto/v0.1.0", "sdk/v0.1.0", "server/v0.1.0", "v0.1.0"], same: ["sdk/v0.1.0", "server/v0.1.0", "v0.1.0"], protoDiffers: false },
+    files: { sdk: sdk("v0.1.0"), server: server("v0.1.0", "v0.1.0") },
+    tagged: { all: ["proto/v0.1.0", "sdk/v0.1.0", "server/v0.1.0", "v0.1.0"], same: ["server/v0.1.0", "v0.1.0"], differs: [] },
     onMain: true,
   };
   assert.deepEqual(problems("v0.1.0", good), []);
   assert.deepEqual(problems("v0.1.0", { ...good, onMain: false }), ["the commit is not on main"]);
-  assert.deepEqual(problems("v0.1.0", { ...good, files: { sdk: mod("v0.1.0"), server: mod("v0.0.0-20261224172345-5f1e91fb8ebb") } }),
-    ["server/go.mod requires proto at v0.0.0-20261224172345-5f1e91fb8ebb, not at v0.1.0"]);
-  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, same: ["sdk/v0.1.0"] } }), ["the tag server/v0.1.0 is not on this commit"]);
-  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, protoDiffers: true } }), ["proto/ is not what proto/v0.1.0 has"]);
-  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, all: [] } }), ["there is no tag proto/v0.1.0"]);
+  const commit = "v0.0.0-20261224172345-5f1e91fb8ebb";
+  assert.deepEqual(problems("v0.1.0", { ...good, files: { ...good.files, server: server(commit, "v0.1.0") } }),
+    [`server/go.mod requires proto at ${commit}, not at v0.1.0`]);
+  assert.deepEqual(problems("v0.1.0", { ...good, files: { ...good.files, server: server("v0.1.0", commit) } }),
+    [`server/go.mod requires sdk at ${commit}, not at v0.1.0`]);
+  assert.deepEqual(problems("v0.1.0", { ...good, files: { ...good.files, sdk: sdk(commit) } }), [`sdk/go.mod requires proto at ${commit}, not at v0.1.0`]);
+  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, same: ["v0.1.0"] } }), ["the tag server/v0.1.0 is not on this commit"]);
+  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, differs: ["proto"] } }), ["proto/ is not what proto/v0.1.0 has"]);
+  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, differs: ["sdk"] } }), ["sdk/ is not what sdk/v0.1.0 has"]);
+  assert.deepEqual(problems("v0.1.0", { ...good, tagged: { ...good.tagged, all: [] } }), ["there is no tag proto/v0.1.0", "there is no tag sdk/v0.1.0"]);
 });
 
 test("a checksums.txt has nothing that isn't understood", () => {

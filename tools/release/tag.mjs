@@ -36,13 +36,18 @@ export function problems(tag, { files, tagged, onMain }) {
   const found = [];
   if (!onMain) found.push("the commit is not on main");
   // `go install …/server/cmd/botcore@v…` reads these, so they have to be there and be right.
-  for (const module of ["sdk", "server"]) {
-    const [, version] = new RegExp(`${base}/proto (v\\S+)`).exec(files[module]) ?? [];
-    if (version !== tag) found.push(`${module}/go.mod requires proto at ${version}, not at ${tag}`);
-    if (!tagged.same.includes(`${module}/${tag}`)) found.push(`the tag ${module}/${tag} is not on this commit`);
+  for (const [module, needs] of [["sdk", ["proto"]], ["server", ["proto", "sdk"]]]) {
+    for (const needed of needs) {
+      const [, version] = new RegExp(`${base}/${needed} (v\\S+)`).exec(files[module]) ?? [];
+      if (version !== tag) found.push(`${module}/go.mod requires ${needed} at ${version}, not at ${tag}`);
+    }
   }
-  if (!tagged.all.includes(`proto/${tag}`)) found.push(`there is no tag proto/${tag}`);
-  else if (tagged.protoDiffers) found.push(`proto/ is not what proto/${tag} has`);
+  if (!tagged.same.includes(`server/${tag}`)) found.push(`the tag server/${tag} is not on this commit`);
+  // These two are tagged before the commit that has the server require them.
+  for (const module of ["proto", "sdk"]) {
+    if (!tagged.all.includes(`${module}/${tag}`)) found.push(`there is no tag ${module}/${tag}`);
+    else if (tagged.differs.includes(module)) found.push(`${module}/ is not what ${module}/${tag} has`);
+  }
   return found;
 }
 
@@ -63,10 +68,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const tag = process.argv[2];
   const version = versionOf(tag);
   const all = git("tag", "--list").split("\n");
-  const proto = all.includes(`proto/${tag}`);
+  const differs = ["proto", "sdk"].filter((m) => all.includes(`${m}/${tag}`) && !works("diff", "--quiet", `${m}/${tag}`, "HEAD", "--", m));
   const found = problems(tag, {
     files: { sdk: readFileSync("sdk/go.mod", "utf8"), server: readFileSync("server/go.mod", "utf8") },
-    tagged: { all, same: git("tag", "--points-at", "HEAD").split("\n"), protoDiffers: proto && !works("diff", "--quiet", `proto/${tag}`, "HEAD", "--", "proto") },
+    tagged: { all, same: git("tag", "--points-at", "HEAD").split("\n"), differs },
     onMain: works("merge-base", "--is-ancestor", "HEAD", "origin/main"),
   });
   if (found.length > 0) {
