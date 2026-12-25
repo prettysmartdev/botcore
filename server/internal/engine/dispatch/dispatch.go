@@ -16,22 +16,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// Work is something to send to a runner. Exactly one field is set.
-type Work struct {
-	Offer   *turn.Offer
-	Cancel  *Cancel
-	Wake    *Wake
-	Deleted *model.Deletion
-}
-
-// Cancel says a running turn was cancelled.
-type Cancel struct {
-	Thread string
-	Turn   string
-}
-
-// Wake says a thread the runner holds between turns has a turn to run.
-type Wake struct{ Thread string }
+// What is sent is in model. These are its older names.
+type (
+	Work   = model.Work
+	Cancel = model.WorkCancel
+	Wake   = model.WorkWake
+)
 
 // RunnerConn sends work to one connected runner. The frontend that holds
 // the runner's stream implements it. Send never blocks: if the runner is

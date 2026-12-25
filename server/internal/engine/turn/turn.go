@@ -19,6 +19,18 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/tree"
 )
 
+// The values that go in and out are in model. These are their older names.
+type (
+	Runtime    = model.RuntimeInfo
+	Offer      = model.Offer
+	Assignment = model.Assignment
+	Outcome    = model.Outcome
+	Ask        = model.Ask
+	Spawn      = model.Spawn
+	Join       = model.Join
+	Steer      = model.Steer
+)
+
 // Options are the engine's limits.
 type Options struct {
 	LeaseTTL    time.Duration
@@ -55,33 +67,6 @@ func New(st store.Store, o Options) (*Turns, error) {
 		o.Logger = slog.Default()
 	}
 	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
-}
-
-// Runtime is what a runner declared about the runtime that will run a
-// thread.
-type Runtime struct {
-	Version string
-	Caps    model.Capabilities
-}
-
-// Offer gives a runner a thread, and names the turn that waits. The turn has not
-// started until the runner accepts it.
-type Offer struct {
-	Lease   model.Lease
-	Turn    string
-	Runtime string
-	// TTL is how long the lease lasts if it is not extended.
-	TTL time.Duration
-}
-
-// Assignment gives a runner a thread and the turn to run.
-type Assignment struct {
-	Lease   model.Lease
-	Thread  model.Thread
-	Refs    map[string]model.Ref
-	Turn    model.Turn
-	Attempt int
-	TTL     time.Duration
 }
 
 // OfferFor is how long the lease of a claim lasts at most. Accepting the turn
@@ -456,15 +441,6 @@ func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt *Run
 	return t.hold(ctx, f, l, head)
 }
 
-// Outcome is the answer to BeginStep. Exactly one field is set.
-type Outcome struct {
-	Run     int         // do the work; the attempt number
-	Done    *model.Step // the stored outcome: done or failed
-	Unknown bool
-	Parked  bool
-	Wait    time.Duration
-}
-
 // Spec says what kind of step begins. Exactly one of the pointers is set,
 // or none for a step whose work the runner does.
 type Spec struct {
@@ -480,24 +456,6 @@ type Spec struct {
 	// all.
 	Spawnable func(runtime string) bool
 }
-
-// Ask is a question to store.
-type Ask struct{ Question json.RawMessage }
-
-// Spawn is a child to create, for a runtime or a bot.
-type Spawn struct {
-	Runtime string
-	Bot     string
-	Input   []model.Message
-	Refs    map[string]string
-}
-
-// Join is a wait for children.
-type Join struct{ Threads []string }
-
-// Steer takes the input that was sent to the running turn and that no
-// earlier steer step took.
-type Steer struct{}
 
 func (s Spec) kind() model.StepKind {
 	switch {

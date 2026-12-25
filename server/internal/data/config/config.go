@@ -200,7 +200,7 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 }
 
 // ErrInvalid is what every error about the configuration is, for errors.Is.
-var ErrInvalid = errors.New("bad configuration")
+var ErrInvalid = model.ErrConfig
 
 // Invalid makes err an ErrInvalid. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }

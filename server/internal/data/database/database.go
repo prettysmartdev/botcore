@@ -33,7 +33,7 @@ const connectTimeout = 10 * time.Second
 
 // ErrUnreachable is what an error is, for errors.Is, if the database could not
 // be reached or opened, or was lost meanwhile. The same call may work later.
-var ErrUnreachable = errors.New("can't reach the database")
+var ErrUnreachable = model.ErrUnreachable
 
 // unreachable makes err an ErrUnreachable. Its text stays the same.
 type unreachable struct{ error }

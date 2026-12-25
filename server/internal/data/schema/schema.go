@@ -8,58 +8,31 @@ package schema
 
 import (
 	"embed"
-	"errors"
 	"fmt"
 	"io/fs"
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 100
+const Version = model.SchemaVersion
 
-// first is the version of the first migration, which makes all tables. The
-// layouts below it are from before the first release. Nothing upgrades them.
-const first = 100
+// first is the version of the first migration, which makes all tables.
+const first = model.FirstSchemaVersion
 
-// What a VersionError is, for errors.Is.
+// The errors are in model. These are their older names.
 var (
-	// ErrNotMigrated: the tables are not there or older than this build, and
-	// migrating helps.
-	ErrNotMigrated = errors.New("botcore's tables are not migrated")
-	// ErrNewer: the tables are newer than this build. Migrating doesn't help,
-	// because a schema never goes back.
-	ErrNewer = errors.New("botcore's tables are newer than this build")
-	// ErrOldLayout: the tables are from before the first release. Migrating
-	// doesn't help, because there is no upgrade from them.
-	ErrOldLayout = errors.New("botcore's tables are from before its first release")
+	ErrNotMigrated = model.ErrNotMigrated
+	ErrNewer       = model.ErrSchemaTooNew
+	ErrOldLayout   = model.ErrOldLayout
 )
 
-// VersionError says that a database is not at Version. Found is 0 if
-// botcore's tables are not there.
-type VersionError struct{ Found int }
-
-func (e *VersionError) oldLayout() bool { return 0 < e.Found && e.Found < first }
-
-// Is makes it one of ErrNotMigrated, ErrNewer and ErrOldLayout.
-func (e *VersionError) Is(target error) bool {
-	switch {
-	case e.Found > Version:
-		return target == ErrNewer
-	case e.oldLayout():
-		return target == ErrOldLayout
-	}
-	return target == ErrNotMigrated
-}
-
-func (e *VersionError) Error() string {
-	if e.oldLayout() {
-		return fmt.Sprintf("the database has layout %d of a botcore from before the first release, and there is no upgrade from it", e.Found)
-	}
-	return fmt.Sprintf("the database has botcore schema version %d, but this build expects version %d", e.Found, Version)
-}
+// VersionError says that a database is not at Version.
+type VersionError = model.SchemaError
 
 // checkVersion returns a VersionError unless found is Version.
 func checkVersion(found int, err error) error {
@@ -88,7 +61,7 @@ type migration struct {
 // The files of a database are numbered from first up to Version with none
 // missing.
 func migrations(database string, found int) ([]migration, error) {
-	if wrong := (&VersionError{Found: found}); found > Version || wrong.oldLayout() {
+	if wrong := (&VersionError{Found: found}); found > Version || wrong.Is(ErrOldLayout) {
 		return nil, wrong
 	}
 	dir := path.Join("migrations", database)

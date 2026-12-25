@@ -695,13 +695,6 @@ func Outage(ctx context.Context, err error) error {
 // PurgeBatch is how many rows of the inbox one transaction removes.
 const PurgeBatch = 1000
 
-// CancelTarget names what to cancel. Exactly one field is set.
-type CancelTarget struct {
-	Turn   string
-	Thread string // every turn of the thread that has not ended
-	Tree   string // the same, for the thread and every thread below it
-}
-
 // SteerSignal selects the signal that has the input of the turn $1, if that
 // went to a running turn as steer: its own, or if it was a repeat, the first.
 const SteerSignal = `SELECT coalesce((SELECT id FROM signals WHERE submit_id = $1),
@@ -861,17 +854,8 @@ type RuntimeVersion struct {
 	Tenant string
 }
 
-// LeaseState is the answer to one renewal.
-type LeaseState struct {
-	Thread string
-	Lost   bool
-	// The lease still stands and was not extended: the thread was locked, or
-	// a turn waits for the owner to accept it.
-	NotRenewed bool
-	// The running turn, if it is cancel-requested.
-	CancelledTurn string
-	// The thread is held idle and has work.
-	Waiting bool
-	// The turn that runs under this lease. Empty if none.
-	RunningTurn string
-}
+// The values that callers name are in model. These are their older names.
+type (
+	CancelTarget = model.CancelTarget
+	LeaseState   = model.LeaseState
+)
