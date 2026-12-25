@@ -62,9 +62,9 @@ func dev(ctx context.Context, e Env, args []string) int {
 			_, _ = io.Copy(io.Discard, e.Stdin)
 			stop(closed)
 		}()
-		// over says why the start ended, if it was that.
+		// over says why the start ended, if it was that and nothing else.
 		over = func(err error) error {
-			if !errors.Is(context.Cause(ctx), closed) {
+			if !errors.Is(context.Cause(ctx), closed) || err != nil && !errors.Is(err, context.Canceled) {
 				return err
 			}
 			return &command.Error{Code: command.CodeInvalid, Message: "the standard input was closed before botcore dev served, and --stop-with-stdin says to stop then",

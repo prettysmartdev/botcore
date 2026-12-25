@@ -78,6 +78,7 @@ func TestTake(t *testing.T) {
 }
 
 func TestFiles(t *testing.T) {
+	const names = "/dev.lock\n/dev.db\n/dev.db-wal\n/dev.db-shm\n/dev.db-journal\n/dev.env\n/.botcore-*\n"
 	dir := t.TempDir()
 	if s, err := Last(dir); err != nil || s != (State{}) {
 		t.Errorf("nobody was there, and Last says %+v, %v", s, err)
@@ -98,8 +99,17 @@ func TestFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if got := read(".gitignore"); got != "/.gitignore\n/dev.lock*\n/dev.db*\n/dev.env*\n" {
+	if got := read(".gitignore"); got != names {
 		t.Errorf(".gitignore is %q", got)
+	}
+	usual := filepath.Join(dir, ".botcore")
+	u, err := Take(usual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = u.Close()
+	if got := read(filepath.Join(".botcore", ".gitignore")); got != "/.gitignore\n"+names {
+		t.Errorf(".botcore/.gitignore is %q", got)
 	}
 	for _, port := range []int{80800, 1} {
 		if err := d.Serving("http://127.0.0.1", port, []string{"A=1", "B=2"}); err != nil {

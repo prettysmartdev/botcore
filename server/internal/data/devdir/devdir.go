@@ -211,9 +211,11 @@ func (d *Dir) note() error {
 	return d.lock.Truncate(int64(len(b)))
 }
 
-// ignored names botcore dev's own files and not all files. The directory can have
-// been an empty one that becomes a project later, whose files git must see.
-const ignored = "/.gitignore\n/" + lockFile + "*\n/" + databaseFile + "*\n/" + envFile + "*\n"
+// ignored are the names of botcore dev's own files, and no pattern that others could
+// fit. The directory can be one that becomes a project later, whose files git must
+// see.
+const ignored = "/" + lockFile + "\n/" + databaseFile + "\n/" + databaseFile + "-wal\n/" + databaseFile + "-shm\n/" + databaseFile + "-journal\n/" +
+	envFile + "\n/.botcore-*\n"
 
 // ignore keeps the directory out of git.
 func (d *Dir) ignore() error {
@@ -224,7 +226,13 @@ func (d *Dir) ignore() error {
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(ignored)
+	text := ignored
+	// Only the usual directory's hides itself too. In any other, somebody can want to
+	// add to it.
+	if filepath.Base(d.path) == Default {
+		text = "/.gitignore\n" + text
+	}
+	_, err = f.WriteString(text)
 	return errors.Join(err, f.Close())
 }
 
@@ -252,7 +260,7 @@ func Last(path string) (State, error) {
 
 // replace writes a file so that nobody reads half of it.
 func replace(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".botcore-*")
 	if err != nil {
 		return err
 	}

@@ -503,3 +503,22 @@ func TestDevLostLock(t *testing.T) {
 	p, _ = dev(t, dir)
 	p.end(t)
 }
+
+// What else is wrong is still said when the input is closed too.
+func TestDevStdinHidesNoError(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "main.go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	busy := filepath.Join(t.TempDir(), "dev")
+	first, _ := dev(t, busy)
+	defer first.end(t)
+	for want, dir := range map[string]string{"other files": project, "already running": busy} {
+		for range 5 { // it can close before that is found and after
+			p := start(t, nil, func(e *cli.Env) { e.Stdin = strings.NewReader("") }, "dev", "--stop-with-stdin", "--dir", dir)
+			if exit := p.wait(t); exit != 1 || !strings.Contains(p.log.String(), want) {
+				t.Errorf("exit %d, %q; want %q", exit, p.log.String(), want)
+			}
+		}
+	}
+}
