@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -186,7 +185,7 @@ func FindTurns(ctx context.Context, r Reader, ids []string) (map[string]store.Fo
 	err := each(ctx, r, append([]any{&id, &f.Created, &f.Steered, &refused, &scope}, turnDst(&f.Turn)...), func() {
 		f.Turn.Refused, f.Scope, f.Refused = refused != "", model.ParseScope(scope), store.Refusal(refused, f.Turn.Error)
 		out[id] = f
-	}, FoundQuery, slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !model.IsID(id) }))
+	}, FoundQuery, known(ids))
 	return out, err
 }
 

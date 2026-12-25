@@ -680,20 +680,6 @@ func (e *SteerTakenError) Error() string {
 // Unwrap returns model.ErrInvalid.
 func (e *SteerTakenError) Unwrap() error { return model.ErrInvalid }
 
-// RefusedAnswer says why nobody would read an answer to a question, from its
-// step, whether it has an answer, and its turn. Empty if somebody would.
-func RefusedAnswer(step model.StepState, answered bool, turn model.TurnStatus) model.AnswerRefusal {
-	switch {
-	case answered || step == model.StepDone:
-		return model.AnswerAnswered
-	case step != model.StepBegun:
-		return model.AnswerExpired
-	case turn.Ended():
-		return model.AnswerTurnEnded
-	}
-	return ""
-}
-
 // RunningTurn is a turn running under a live lease.
 type RunningTurn struct {
 	Thread string

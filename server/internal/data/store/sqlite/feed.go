@@ -241,7 +241,7 @@ func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 
 // Threads implements store.Store.
 func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, error) {
-	out, err := s.reader().eachThread(ctx, `SELECT `+threadCols+` FROM threads WHERE id IN (SELECT value FROM json_each($1))`, known(ids))
+	out, err := ops.Threads(ctx, s.reader(), ids)
 	return out, dbErr(ctx, err)
 }
 

@@ -35,7 +35,8 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 	return s.inTx(ctx, func(t *txn) error {
 		// The lease's time is not checked: an owner whose lease ran out may
 		// go on writing until somebody else claims the thread.
-		thread, err := t.getThread(ctx, `SELECT `+threadCols+` FROM threads
+		var row ops.ThreadRow
+		err := t.Get(ctx, row.Dst(), `SELECT `+ops.ThreadCols+` FROM threads
 			WHERE id = $1 AND epoch = $2 AND owner = $3`, ops.Ident(l.Thread), l.Epoch, l.Owner)
 		if errors.Is(err, ops.ErrNoRow) {
 			return fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
@@ -47,7 +48,7 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 		if tree { // the write lock is on all
 			locked = func(string) bool { return true }
 		}
-		return fn(&fenced{ops.NewFenced(t, thread, locked), t})
+		return fn(&fenced{ops.NewFenced(t, row.Thread(), locked), t})
 	})
 }
 

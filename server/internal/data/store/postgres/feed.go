@@ -434,17 +434,7 @@ func (s *Store) raise(ctx context.Context, old *int64) (generation int64, err er
 
 // Threads implements store.Store.
 func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, error) {
-	known := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if isID(id) {
-			known = append(known, id)
-		}
-	}
-	rows, err := s.pool.Query(ctx, `SELECT `+ops.ThreadCols+` FROM threads WHERE id = ANY ($1::text[]::uuid[])`, known)
-	if err != nil {
-		return nil, dbErr(ctx, err)
-	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Thread, error) { return scanThread(row) })
+	out, err := ops.Threads(ctx, s.reader(), ids)
 	return out, dbErr(ctx, err)
 }
 

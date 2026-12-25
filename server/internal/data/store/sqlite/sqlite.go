@@ -32,7 +32,6 @@ import (
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
@@ -426,34 +425,6 @@ const makeReady = `ready_at = min(coalesce(ready_at, :now), :now)`
 
 // claimable is true for a thread that has work and no live owner.
 const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :lease)`
-
-const threadCols = `id, scope, labels, runtime, coalesce(parent_id, ''), root_id,
-	depth, last_seq, epoch, coalesce(owner, '')`
-
-// eachThread reads threads from a query for threadCols.
-func (c *conn) eachThread(ctx context.Context, query string, args ...any) ([]model.Thread, error) {
-	var out []model.Thread
-	var t model.Thread
-	var scope string
-	err := c.Each(ctx, []any{&t.ID, &scope, ops.JSON{To: &t.Labels}, &t.Runtime, &t.ParentID, &t.RootID,
-		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner}, func() {
-		t.Scope = model.ParseScope(scope)
-		out = append(out, t)
-	}, query, args...)
-	return out, err
-}
-
-// getThread reads one thread. Without one it is ops.ErrNoRow.
-func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.Thread, error) {
-	threads, err := c.eachThread(ctx, query, args...)
-	if err != nil {
-		return model.Thread{}, err
-	}
-	if len(threads) == 0 {
-		return model.Thread{}, ops.ErrNoRow
-	}
-	return threads[0], nil
-}
 
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one

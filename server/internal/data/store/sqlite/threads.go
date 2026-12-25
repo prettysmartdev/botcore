@@ -15,38 +15,7 @@ import (
 
 // CreateThread implements store.Store.
 func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thread, error) {
-	var out model.Thread
-	if n.Scope.Tenant() == "" {
-		return out, fmt.Errorf("%w: a thread needs a scope", model.ErrInvalid)
-	}
-	if err := model.CheckAgent(n.Runtime, n.Bot); err != nil {
-		return out, err
-	}
-	if n.Labels == nil {
-		n.Labels = map[string]string{}
-	}
-	err := s.inTx(ctx, func(t *txn) error {
-		var version any
-		if n.Bot != "" {
-			bot, err := ops.ReadBot(ctx, t, n.Bot, 0)
-			if err != nil {
-				return err
-			}
-			version = bot.Version
-			n.Runtime = bot.Runtime
-		}
-		var err error
-		out, err = t.getThread(ctx, `INSERT INTO threads
-				(id, root_id, tenant, scope, labels, runtime, bot_name, bot_version, created_at)
-			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, :now)
-			RETURNING `+threadCols,
-			ops.NewID(), ops.Key(n.Scope.Tenant()), ops.Key(n.Scope.Path()), n.Labels, ops.Key(n.Runtime), ops.Optional(n.Bot), version)
-		return err
-	})
-	if err != nil {
-		return model.Thread{}, err
-	}
-	return out, nil
+	return ops.CreateThread(ctx, s.opsTx, n)
 }
 
 // Answer implements store.Store.
@@ -58,27 +27,8 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 		if err := ops.CheckThread(ctx, t, thread); err != nil {
 			return err
 		}
-		var status model.TurnStatus
-		var state model.StepState
-		var answered bool
-		err := t.Get(ctx, []any{&status, &state, &answered}, `SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
-			FROM steps s JOIN turns t ON t.id = s.turn_id
-			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			ops.Ident(turn), question, string(model.KindAsk), thread)
-		if errors.Is(err, ops.ErrNoRow) {
-			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, question)
-		}
-		if err != nil {
-			return err
-		}
-		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
-			return nil
-		}
-		if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, ops.Key(question), answer); err != nil {
-			return err
-		}
-		return ops.Resume(ctx, t, thread)
+		refused, err = ops.Answer(ctx, t, thread, turn, question, answer)
+		return err
 	})
 	return refused, err
 }
@@ -107,14 +57,11 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 			running, err = ops.CancelThreads(ctx, t, []string{target.Thread})
 			return err
 		}
-		thread, err := t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ops.Ident(target.Turn))
+		thread, err := ops.ThreadOf(ctx, t, target.Turn)
 		if err != nil {
 			return err
 		}
-		if len(thread) == 0 {
-			return ops.NotFound("turn", target.Turn)
-		}
-		running, err = ops.CancelInput(ctx, t, thread[0], target.Turn)
+		running, err = ops.CancelInput(ctx, t, thread, target.Turn)
 		return err
 	})
 	if err != nil {
@@ -123,11 +70,6 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 	return running, nil
 }
 
-// threadOfTurn is the thread of the turn $1. The turn can be one that is still
-// in the inbox, or one whose input went to another turn.
-const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
-	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
-
 // Delete implements store.Store.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 	return s.inTx(ctx, func(t *txn) error {
@@ -135,12 +77,10 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 		if err != nil {
 			return err
 		}
-		if !tree && len(ids) > 1 {
-			children, err := t.texts(ctx, `SELECT id FROM threads WHERE parent_id = $1`, thread)
-			if err != nil {
+		if !tree {
+			if err := ops.CheckNoChildren(ctx, t, thread); err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, len(children))
 		}
 		if _, err := t.Do(ctx, `UPDATE feed SET deletes = deletes + 1`); err != nil {
 			return err
@@ -225,24 +165,8 @@ func (s *Store) events(ctx context.Context, thread string, before []any, query s
 
 // Locate implements store.Store.
 func (s *Store) Locate(ctx context.Context, thread, turn string) (store.Place, error) {
-	p, err := s.reader().locate(ctx, thread, turn)
+	p, err := ops.Locate(ctx, s.reader(), thread, turn)
 	return p, dbErr(ctx, err)
-}
-
-func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, error) {
-	what, id, query := "thread", thread, `SELECT scope, runtime FROM threads WHERE id = $1`
-	if thread == "" && turn != "" {
-		what, id, query = "turn", turn, `SELECT scope, runtime FROM threads
-			WHERE id = `+threadOfTurn
-	}
-	var scope string
-	var p store.Place
-	err := c.Get(ctx, []any{&scope, &p.Runtime}, query, ops.Ident(id))
-	if errors.Is(err, ops.ErrNoRow) {
-		return store.Place{}, ops.NotFound(what, id)
-	}
-	p.Scope = model.ParseScope(scope)
-	return p, err
 }
 
 // Peek implements store.Store.
