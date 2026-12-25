@@ -111,6 +111,8 @@ message Lease {
 | Answer a question | unary | `decide` |
 | Delete a thread or a tree | unary | `write` |
 | Read a page of a thread's events | unary | `read` |
+| List threads, in pages | unary | `read` |
+| List the connected runners, in pages | unary | admin token, without a grant |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
@@ -119,6 +121,30 @@ message Lease {
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, with the `lease` of a thread that the runner holds: for that thread, its parent and its children. Without a lease that is `denied`, any other thread is `not found`, and a lease that is no longer held is `lease lost`, as for a write. With an admin token the lease isn't needed, and if there is one, the same rule applies. A service token can't send one. The SDK's `History` sends it and reads the turn's own thread.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
+
+### Lists
+
+`ListThreads` gives the threads that the grant covers and that fit every filter which is set: `under` (a scope, and what is below it), `runtime`, `status` and `id_prefix`.
+
+- **Status.** `running` if a turn is running, `parked` if one is parked, `queued` if turns only wait, and `idle` without an unfinished turn. [`design.md`](design.md) has the definition.
+- **Fields.** The id, scope, runtime, bot and its version, status, how many turns are unfinished, the version of the runtime that the turn needs, whether a question is open, the runner that has the lease and whether that has run out, when the thread was created and when it was last active. The list has no refs, labels or input.
+- **Rights.** An `under` that isn't within the grant is `denied`, as it is for a subscription. One without tiers is `invalid`: leave it out for all that the grant covers. Runner tokens are `denied`.
+- **Unfinished turns** are those in the queue. Input that botcore has taken and not yet moved there isn't counted, which lasts a moment.
+
+`ListRunners` gives the runners that are connected to any instance: the runner's id, the id of its token, its runtimes with their versions and capabilities, its tenants (none means all), how many threads it may hold and holds, since when it is connected, when it was last seen, its instance and its protocol version. Every instance gives the same list.
+
+- It takes an admin token without a grant, because the runners of all tenants are in it.
+- Connecting and leaving show a moment later. If an instance dies, its runners stay in the list for up to 30 seconds. One that connected again elsewhere is listed once, with its new connection.
+- The list is for people and dashboards. Nothing is dispatched by it, and a runner that serves its turns can be missing while the database refuses writes.
+- A runner's id is unique only together with its token's.
+- Turns that wait for a runtime that no listed runner serves are what an operator looks for. Compare the runtime, the tenant and the version that the turn needs.
+
+Pages, the same for both:
+- `limit` is 100 by default. More than 500 counts as 500.
+- `next_page_token` goes into the next request with the same filters. Any other filter with it is `invalid`. It is opaque, works at any instance, and never names a thread that the caller may not see.
+- Only an empty `next_page_token` says that the list is over. A page can have few entries or none before that, because botcore looks at a limited number of threads for each.
+- The order is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.
+- The SDKs also have a walk through all pages: `AllThreads` and `AllRunners` in Go, `allThreads` and `allRunners` in TypeScript.
 
 ### Subscribe
 

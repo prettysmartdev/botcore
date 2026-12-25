@@ -6,13 +6,17 @@ import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobu
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Event, Lease, Message as Message$1 } from "./common_pb.js";
 import { file_botcore_v1_common } from "./common_pb.js";
+import type { RuntimeInfo } from "./runtime_pb.js";
+import { file_botcore_v1_runtime } from "./runtime_pb.js";
+import type { Timestamp } from "@bufbuild/protobuf/wkt";
+import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file botcore/v1/client.proto.
  */
 export const file_botcore_v1_client: GenFile = /*@__PURE__*/
-  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCpXCgpTdWJtaXRNb2RlEhsKF1NVQk1JVF9NT0RFX1VOU1BFQ0lGSUVEEAASFQoRU1VCTUlUX01PREVfUVVFVUUQARIVChFTVUJNSVRfTU9ERV9TVEVFUhACKocBCg1BbnN3ZXJSZWZ1c2FsEh4KGkFOU1dFUl9SRUZVU0FMX1VOU1BFQ0lGSUVEEAASGwoXQU5TV0VSX1JFRlVTQUxfQU5TV0VSRUQQARIaChZBTlNXRVJfUkVGVVNBTF9FWFBJUkVEEAISHQoZQU5TV0VSX1JFRlVTQUxfVFVSTl9FTkRFRBADKmkKDlN1YnNjcmliZVN0YXJ0Eh8KG1NVQlNDUklCRV9TVEFSVF9VTlNQRUNJRklFRBAAEhcKE1NVQlNDUklCRV9TVEFSVF9OT1cQARIdChlTVUJTQ1JJQkVfU1RBUlRfQkVHSU5OSU5HEAIygQUKDUNsaWVudFNlcnZpY2USUQoMQ3JlYXRlVGhyZWFkEh8uYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXF1ZXN0GiAuYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXNwb25zZRI/CgZTdWJtaXQSGS5ib3Rjb3JlLnYxLlN1Ym1pdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlN1Ym1pdFJlc3BvbnNlEj8KBkFuc3dlchIZLmJvdGNvcmUudjEuQW5zd2VyUmVxdWVzdBoaLmJvdGNvcmUudjEuQW5zd2VyUmVzcG9uc2USPwoGQ2FuY2VsEhkuYm90Y29yZS52MS5DYW5jZWxSZXF1ZXN0GhouYm90Y29yZS52MS5DYW5jZWxSZXNwb25zZRI/CgZEZWxldGUSGS5ib3Rjb3JlLnYxLkRlbGV0ZVJlcXVlc3QaGi5ib3Rjb3JlLnYxLkRlbGV0ZVJlc3BvbnNlEksKCkxpc3RFdmVudHMSHS5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXF1ZXN0Gh4uYm90Y29yZS52MS5MaXN0RXZlbnRzUmVzcG9uc2USPwoGUHV0Qm90EhkuYm90Y29yZS52MS5QdXRCb3RSZXF1ZXN0GhouYm90Y29yZS52MS5QdXRCb3RSZXNwb25zZRI/CgZHZXRCb3QSGS5ib3Rjb3JlLnYxLkdldEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkdldEJvdFJlc3BvbnNlEkoKCVN1YnNjcmliZRIcLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVxdWVzdBodLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVzcG9uc2UwAUJCWkBnaXRodWIuY29tL3ByZXR0eXNtYXJ0ZGV2L2JvdGNvcmUvcHJvdG8vZ2VuL2JvdGNvcmUvdjE7Ym90Y29yZXYxYgZwcm90bzM", [file_botcore_v1_common]);
+  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCKrAQoSTGlzdFRocmVhZHNSZXF1ZXN0EiQKBXVuZGVyGAEgASgLMhUuYm90Y29yZS52MS5TY29wZVBhdGgSDwoHcnVudGltZRgCIAEoCRIoCgZzdGF0dXMYAyABKA4yGC5ib3Rjb3JlLnYxLlRocmVhZFN0YXR1cxIRCglpZF9wcmVmaXgYBCABKAkSDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJaChNMaXN0VGhyZWFkc1Jlc3BvbnNlEioKB3RocmVhZHMYASADKAsyGS5ib3Rjb3JlLnYxLlRocmVhZFN1bW1hcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJItoCCg1UaHJlYWRTdW1tYXJ5EgoKAmlkGAEgASgJEg0KBXNjb3BlGAIgAygJEg8KB3J1bnRpbWUYAyABKAkSCwoDYm90GAQgASgJEhMKC2JvdF92ZXJzaW9uGAUgASgFEigKBnN0YXR1cxgGIAEoDjIYLmJvdGNvcmUudjEuVGhyZWFkU3RhdHVzEhgKEHVuZmluaXNoZWRfdHVybnMYByABKAUSFwoPcnVudGltZV92ZXJzaW9uGAggASgJEhUKDXF1ZXN0aW9uX29wZW4YCSABKAgSEQoJcnVubmVyX2lkGAogASgJEhUKDWxlYXNlX2V4cGlyZWQYCyABKAgSLgoKY3JlYXRlZF9hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJYWN0aXZlX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI3ChJMaXN0UnVubmVyc1JlcXVlc3QSDQoFbGltaXQYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCSJcChNMaXN0UnVubmVyc1Jlc3BvbnNlEiwKB3J1bm5lcnMYASADKAsyGy5ib3Rjb3JlLnYxLkNvbm5lY3RlZFJ1bm5lchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkipAIKD0Nvbm5lY3RlZFJ1bm5lchIKCgJpZBgBIAEoCRIQCgh0b2tlbl9pZBgCIAEoCRIpCghydW50aW1lcxgDIAMoCzIXLmJvdGNvcmUudjEuUnVudGltZUluZm8SDwoHdGVuYW50cxgEIAMoCRITCgttYXhfdGhyZWFkcxgFIAEoBRIUCgxoZWxkX3RocmVhZHMYBiABKAUSMAoMY29ubmVjdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtpbnN0YW5jZV9pZBgJIAEoCRIYChBwcm90b2NvbF92ZXJzaW9uGAogASgJKlcKClN1Ym1pdE1vZGUSGwoXU1VCTUlUX01PREVfVU5TUEVDSUZJRUQQABIVChFTVUJNSVRfTU9ERV9RVUVVRRABEhUKEVNVQk1JVF9NT0RFX1NURUVSEAIqhwEKDUFuc3dlclJlZnVzYWwSHgoaQU5TV0VSX1JFRlVTQUxfVU5TUEVDSUZJRUQQABIbChdBTlNXRVJfUkVGVVNBTF9BTlNXRVJFRBABEhoKFkFOU1dFUl9SRUZVU0FMX0VYUElSRUQQAhIdChlBTlNXRVJfUkVGVVNBTF9UVVJOX0VOREVEEAMqaQoOU3Vic2NyaWJlU3RhcnQSHwobU1VCU0NSSUJFX1NUQVJUX1VOU1BFQ0lGSUVEEAASFwoTU1VCU0NSSUJFX1NUQVJUX05PVxABEh0KGVNVQlNDUklCRV9TVEFSVF9CRUdJTk5JTkcQAiqUAQoMVGhyZWFkU3RhdHVzEh0KGVRIUkVBRF9TVEFUVVNfVU5TUEVDSUZJRUQQABIWChJUSFJFQURfU1RBVFVTX0lETEUQARIYChRUSFJFQURfU1RBVFVTX1FVRVVFRBACEhkKFVRIUkVBRF9TVEFUVVNfUlVOTklORxADEhgKFFRIUkVBRF9TVEFUVVNfUEFSS0VEEAQyoQYKDUNsaWVudFNlcnZpY2USUQoMQ3JlYXRlVGhyZWFkEh8uYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXF1ZXN0GiAuYm90Y29yZS52MS5DcmVhdGVUaHJlYWRSZXNwb25zZRI/CgZTdWJtaXQSGS5ib3Rjb3JlLnYxLlN1Ym1pdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlN1Ym1pdFJlc3BvbnNlEj8KBkFuc3dlchIZLmJvdGNvcmUudjEuQW5zd2VyUmVxdWVzdBoaLmJvdGNvcmUudjEuQW5zd2VyUmVzcG9uc2USPwoGQ2FuY2VsEhkuYm90Y29yZS52MS5DYW5jZWxSZXF1ZXN0GhouYm90Y29yZS52MS5DYW5jZWxSZXNwb25zZRI/CgZEZWxldGUSGS5ib3Rjb3JlLnYxLkRlbGV0ZVJlcXVlc3QaGi5ib3Rjb3JlLnYxLkRlbGV0ZVJlc3BvbnNlEksKCkxpc3RFdmVudHMSHS5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXF1ZXN0Gh4uYm90Y29yZS52MS5MaXN0RXZlbnRzUmVzcG9uc2USPwoGUHV0Qm90EhkuYm90Y29yZS52MS5QdXRCb3RSZXF1ZXN0GhouYm90Y29yZS52MS5QdXRCb3RSZXNwb25zZRI/CgZHZXRCb3QSGS5ib3Rjb3JlLnYxLkdldEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkdldEJvdFJlc3BvbnNlEkoKCVN1YnNjcmliZRIcLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVxdWVzdBodLmJvdGNvcmUudjEuU3Vic2NyaWJlUmVzcG9uc2UwARJOCgtMaXN0VGhyZWFkcxIeLmJvdGNvcmUudjEuTGlzdFRocmVhZHNSZXF1ZXN0Gh8uYm90Y29yZS52MS5MaXN0VGhyZWFkc1Jlc3BvbnNlEk4KC0xpc3RSdW5uZXJzEh4uYm90Y29yZS52MS5MaXN0UnVubmVyc1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RSdW5uZXJzUmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9wcmV0dHlzbWFydGRldi9ib3Rjb3JlL3Byb3RvL2dlbi9ib3Rjb3JlL3YxO2JvdGNvcmV2MWIGcHJvdG8z", [file_botcore_v1_common, file_botcore_v1_runtime, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message botcore.v1.CreateThreadRequest
@@ -767,6 +771,321 @@ export const ReloadSchema: GenMessage<Reload> = /*@__PURE__*/
   messageDesc(file_botcore_v1_client, 24);
 
 /**
+ * ListThreadsRequest says which threads to list. A thread is listed if it fits
+ * every field that is set.
+ *
+ * @generated from message botcore.v1.ListThreadsRequest
+ */
+export type ListThreadsRequest = Message<"botcore.v1.ListThreadsRequest"> & {
+  /**
+   * Threads at or below this path. It must be within the grant, or it is
+   * ERROR_CODE_DENIED. Without it, all threads that the grant covers.
+   *
+   * @generated from field: botcore.v1.ScopePath under = 1;
+   */
+  under?: ScopePath | undefined;
+
+  /**
+   * @generated from field: string runtime = 2;
+   */
+  runtime: string;
+
+  /**
+   * @generated from field: botcore.v1.ThreadStatus status = 3;
+   */
+  status: ThreadStatus;
+
+  /**
+   * The start of the thread's id, or all of it.
+   *
+   * @generated from field: string id_prefix = 4;
+   */
+  idPrefix: string;
+
+  /**
+   * At most this many. 0 means the server's default.
+   *
+   * @generated from field: int32 limit = 5;
+   */
+  limit: number;
+
+  /**
+   * The next_page_token of the page before, with the other fields as they were
+   * for that one, except limit. Empty for the first page.
+   *
+   * @generated from field: string page_token = 6;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListThreadsRequest.
+ * Use `create(ListThreadsRequestSchema)` to create a new message.
+ */
+export const ListThreadsRequestSchema: GenMessage<ListThreadsRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 25);
+
+/**
+ * @generated from message botcore.v1.ListThreadsResponse
+ */
+export type ListThreadsResponse = Message<"botcore.v1.ListThreadsResponse"> & {
+  /**
+   * The order is up to the server. It stays the same from page to page, so a
+   * thread that is there and fits all the time is listed once.
+   *
+   * @generated from field: repeated botcore.v1.ThreadSummary threads = 1;
+   */
+  threads: ThreadSummary[];
+
+  /**
+   * Empty on the last page, and only there: a page can have fewer threads than
+   * asked for, or none, although more follow.
+   *
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListThreadsResponse.
+ * Use `create(ListThreadsResponseSchema)` to create a new message.
+ */
+export const ListThreadsResponseSchema: GenMessage<ListThreadsResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 26);
+
+/**
+ * ThreadSummary is a thread as a list shows it.
+ *
+ * @generated from message botcore.v1.ThreadSummary
+ */
+export type ThreadSummary = Message<"botcore.v1.ThreadSummary"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * The tiers of the scope. The first is the tenant.
+   *
+   * @generated from field: repeated string scope = 2;
+   */
+  scope: string[];
+
+  /**
+   * @generated from field: string runtime = 3;
+   */
+  runtime: string;
+
+  /**
+   * The bot that the thread started from, and its version. Empty without one.
+   *
+   * @generated from field: string bot = 4;
+   */
+  bot: string;
+
+  /**
+   * @generated from field: int32 bot_version = 5;
+   */
+  botVersion: number;
+
+  /**
+   * @generated from field: botcore.v1.ThreadStatus status = 6;
+   */
+  status: ThreadStatus;
+
+  /**
+   * How many turns are queued, running or parked.
+   *
+   * @generated from field: int32 unfinished_turns = 7;
+   */
+  unfinishedTurns: number;
+
+  /**
+   * The version of the runtime that started the turn that is running or parked,
+   * or the queued one that is next. Only that version can go on with it. Empty if
+   * it never started.
+   *
+   * @generated from field: string runtime_version = 8;
+   */
+  runtimeVersion: string;
+
+  /**
+   * An answer to a question of the turn would be accepted now.
+   *
+   * @generated from field: bool question_open = 9;
+   */
+  questionOpen: boolean;
+
+  /**
+   * The runner that has the thread's lease, also between turns. Empty if none has.
+   *
+   * @generated from field: string runner_id = 10;
+   */
+  runnerId: string;
+
+  /**
+   * The lease of runner_id has run out, and nobody has taken the thread since.
+   *
+   * @generated from field: bool lease_expired = 11;
+   */
+  leaseExpired: boolean;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 12;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * When the last event was stored or the last unfinished turn was submitted,
+   * whichever is later. For a thread that had neither, created_at.
+   *
+   * @generated from field: google.protobuf.Timestamp active_at = 13;
+   */
+  activeAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message botcore.v1.ThreadSummary.
+ * Use `create(ThreadSummarySchema)` to create a new message.
+ */
+export const ThreadSummarySchema: GenMessage<ThreadSummary> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 27);
+
+/**
+ * @generated from message botcore.v1.ListRunnersRequest
+ */
+export type ListRunnersRequest = Message<"botcore.v1.ListRunnersRequest"> & {
+  /**
+   * At most this many. 0 means the server's default.
+   *
+   * @generated from field: int32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * The next_page_token of the page before. Empty for the first page.
+   *
+   * @generated from field: string page_token = 2;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListRunnersRequest.
+ * Use `create(ListRunnersRequestSchema)` to create a new message.
+ */
+export const ListRunnersRequestSchema: GenMessage<ListRunnersRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 28);
+
+/**
+ * @generated from message botcore.v1.ListRunnersResponse
+ */
+export type ListRunnersResponse = Message<"botcore.v1.ListRunnersResponse"> & {
+  /**
+   * @generated from field: repeated botcore.v1.ConnectedRunner runners = 1;
+   */
+  runners: ConnectedRunner[];
+
+  /**
+   * Empty on the last page.
+   *
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListRunnersResponse.
+ * Use `create(ListRunnersResponseSchema)` to create a new message.
+ */
+export const ListRunnersResponseSchema: GenMessage<ListRunnersResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 29);
+
+/**
+ * ConnectedRunner is a runner with an open Work stream. The list is what the
+ * instances last wrote down: a runner is in it a moment after it connects and
+ * gone a moment after it leaves. If its instance died, it stays for up to 30
+ * seconds.
+ *
+ * @generated from message botcore.v1.ConnectedRunner
+ */
+export type ConnectedRunner = Message<"botcore.v1.ConnectedRunner"> & {
+  /**
+   * The runner's own. It is unique only among the runners of one token.
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * The token that it connected with. Empty for one without a stored token, such
+   * as BOTCORE_TOKEN.
+   *
+   * @generated from field: string token_id = 2;
+   */
+  tokenId: string;
+
+  /**
+   * @generated from field: repeated botcore.v1.RuntimeInfo runtimes = 3;
+   */
+  runtimes: RuntimeInfo[];
+
+  /**
+   * The tenants whose threads it may have. Empty means all.
+   *
+   * @generated from field: repeated string tenants = 4;
+   */
+  tenants: string[];
+
+  /**
+   * How many threads it holds at once at most, and how many it holds now, idle
+   * ones included.
+   *
+   * @generated from field: int32 max_threads = 5;
+   */
+  maxThreads: number;
+
+  /**
+   * @generated from field: int32 held_threads = 6;
+   */
+  heldThreads: number;
+
+  /**
+   * When this connection began, and when its instance last wrote it down.
+   *
+   * @generated from field: google.protobuf.Timestamp connected_at = 7;
+   */
+  connectedAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp seen_at = 8;
+   */
+  seenAt?: Timestamp | undefined;
+
+  /**
+   * The botcore instance that it is connected to. An instance has a new id after
+   * each start.
+   *
+   * @generated from field: string instance_id = 9;
+   */
+  instanceId: string;
+
+  /**
+   * The protocol version that it speaks.
+   *
+   * @generated from field: string protocol_version = 10;
+   */
+  protocolVersion: string;
+};
+
+/**
+ * Describes the message botcore.v1.ConnectedRunner.
+ * Use `create(ConnectedRunnerSchema)` to create a new message.
+ */
+export const ConnectedRunnerSchema: GenMessage<ConnectedRunner> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 30);
+
+/**
  * SubmitMode says what happens to input that arrives while a turn runs.
  *
  * @generated from enum botcore.v1.SubmitMode
@@ -874,6 +1193,54 @@ export const SubscribeStartSchema: GenEnum<SubscribeStart> = /*@__PURE__*/
   enumDesc(file_botcore_v1_client, 2);
 
 /**
+ * ThreadStatus is what a thread is doing.
+ *
+ * @generated from enum botcore.v1.ThreadStatus
+ */
+export enum ThreadStatus {
+  /**
+   * In a request: any.
+   *
+   * @generated from enum value: THREAD_STATUS_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * It has no unfinished turn.
+   *
+   * @generated from enum value: THREAD_STATUS_IDLE = 1;
+   */
+  IDLE = 1,
+
+  /**
+   * A turn waits for a runner, and none is running or parked.
+   *
+   * @generated from enum value: THREAD_STATUS_QUEUED = 2;
+   */
+  QUEUED = 2,
+
+  /**
+   * A runner has accepted a turn that has not ended.
+   *
+   * @generated from enum value: THREAD_STATUS_RUNNING = 3;
+   */
+  RUNNING = 3,
+
+  /**
+   * A turn waits for an answer or for children, and holds no runner.
+   *
+   * @generated from enum value: THREAD_STATUS_PARKED = 4;
+   */
+  PARKED = 4,
+}
+
+/**
+ * Describes the enum botcore.v1.ThreadStatus.
+ */
+export const ThreadStatusSchema: GenEnum<ThreadStatus> = /*@__PURE__*/
+  enumDesc(file_botcore_v1_client, 3);
+
+/**
  * ClientService is what apps and services talk to. None of its calls
  * appends to a thread's events. Only the lease holder does that.
  *
@@ -961,6 +1328,28 @@ export const ClientService: GenService<{
     methodKind: "server_streaming";
     input: typeof SubscribeRequestSchema;
     output: typeof SubscribeResponseSchema;
+  },
+  /**
+   * Lists threads and what they are doing, a page at a time. It needs the verb
+   * read.
+   *
+   * @generated from rpc botcore.v1.ClientService.ListThreads
+   */
+  listThreads: {
+    methodKind: "unary";
+    input: typeof ListThreadsRequestSchema;
+    output: typeof ListThreadsResponseSchema;
+  },
+  /**
+   * Lists the runners that are connected, to any instance. Only an administrator
+   * can.
+   *
+   * @generated from rpc botcore.v1.ClientService.ListRunners
+   */
+  listRunners: {
+    methodKind: "unary";
+    input: typeof ListRunnersRequestSchema;
+    output: typeof ListRunnersResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_botcore_v1_client, 0);

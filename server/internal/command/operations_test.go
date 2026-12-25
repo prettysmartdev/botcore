@@ -84,6 +84,8 @@ var accessCases = map[string]string{
 	"Commands.Heartbeat":     "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.DeletionDone":  "TestRunnerTokenGetsOnlyItsOwn",
 	"Commands.SubmitIn":      "clientOps",
+	"Commands.ListThreads":   "TestListThreadsWithinTheGrant",
+	"Commands.ListRunners":   "TestListRunnersNeedsAnAdmin",
 	"Tokens.Create":          "TestTokenOperationsNeedAnAdmin",
 	"Tokens.List":            "TestTokenOperationsNeedAnAdmin",
 	"Tokens.Revoke":          "TestTokenOperationsNeedAnAdmin",

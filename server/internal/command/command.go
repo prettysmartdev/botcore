@@ -311,7 +311,7 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	ctx, drop := id.Watch(ctx)
 	defer drop()
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
-		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Drop: drop})
+		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Name: h.RunnerID, Token: id.token, Protocol: ProtocolVersion, Drop: drop})
 	defer remove()
 	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
 	began := time.Now()

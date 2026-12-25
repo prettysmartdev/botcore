@@ -3,6 +3,8 @@ syntax = "proto3";
 package botcore.v1;
 
 import "botcore/v1/common.proto";
+import "botcore/v1/runtime.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1";
 
@@ -27,6 +29,12 @@ service ClientService {
   // be within the grant. A scope that is wider, or outside, is
   // ERROR_CODE_DENIED. When the token is revoked, the stream ends with that too.
   rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  // Lists threads and what they are doing, a page at a time. It needs the verb
+  // read.
+  rpc ListThreads(ListThreadsRequest) returns (ListThreadsResponse);
+  // Lists the runners that are connected, to any instance. Only an administrator
+  // can.
+  rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
 }
 
 message CreateThreadRequest {
@@ -270,3 +278,111 @@ message Checkpoint {
 // again with ListEvents. The stream goes on with what is stored from now on, so
 // events that come in meanwhile are not missed. They can be in both.
 message Reload {}
+
+// ListThreadsRequest says which threads to list. A thread is listed if it fits
+// every field that is set.
+message ListThreadsRequest {
+  // Threads at or below this path. It must be within the grant, or it is
+  // ERROR_CODE_DENIED. Without it, all threads that the grant covers.
+  ScopePath under = 1;
+  string runtime = 2;
+  ThreadStatus status = 3;
+  // The start of the thread's id, or all of it.
+  string id_prefix = 4;
+  // At most this many. 0 means the server's default.
+  int32 limit = 5;
+  // The next_page_token of the page before, with the other fields as they were
+  // for that one, except limit. Empty for the first page.
+  string page_token = 6;
+}
+
+message ListThreadsResponse {
+  // The order is up to the server. It stays the same from page to page, so a
+  // thread that is there and fits all the time is listed once.
+  repeated ThreadSummary threads = 1;
+  // Empty on the last page, and only there: a page can have fewer threads than
+  // asked for, or none, although more follow.
+  string next_page_token = 2;
+}
+
+// ThreadStatus is what a thread is doing.
+enum ThreadStatus {
+  // In a request: any.
+  THREAD_STATUS_UNSPECIFIED = 0;
+  // It has no unfinished turn.
+  THREAD_STATUS_IDLE = 1;
+  // A turn waits for a runner, and none is running or parked.
+  THREAD_STATUS_QUEUED = 2;
+  // A runner has accepted a turn that has not ended.
+  THREAD_STATUS_RUNNING = 3;
+  // A turn waits for an answer or for children, and holds no runner.
+  THREAD_STATUS_PARKED = 4;
+}
+
+// ThreadSummary is a thread as a list shows it.
+message ThreadSummary {
+  string id = 1;
+  // The tiers of the scope. The first is the tenant.
+  repeated string scope = 2;
+  string runtime = 3;
+  // The bot that the thread started from, and its version. Empty without one.
+  string bot = 4;
+  int32 bot_version = 5;
+  ThreadStatus status = 6;
+  // How many turns are queued, running or parked.
+  int32 unfinished_turns = 7;
+  // The version of the runtime that started the turn that is running or parked,
+  // or the queued one that is next. Only that version can go on with it. Empty if
+  // it never started.
+  string runtime_version = 8;
+  // An answer to a question of the turn would be accepted now.
+  bool question_open = 9;
+  // The runner that has the thread's lease, also between turns. Empty if none has.
+  string runner_id = 10;
+  // The lease of runner_id has run out, and nobody has taken the thread since.
+  bool lease_expired = 11;
+  google.protobuf.Timestamp created_at = 12;
+  // When the last event was stored or the last unfinished turn was submitted,
+  // whichever is later. For a thread that had neither, created_at.
+  google.protobuf.Timestamp active_at = 13;
+}
+
+message ListRunnersRequest {
+  // At most this many. 0 means the server's default.
+  int32 limit = 1;
+  // The next_page_token of the page before. Empty for the first page.
+  string page_token = 2;
+}
+
+message ListRunnersResponse {
+  repeated ConnectedRunner runners = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+// ConnectedRunner is a runner with an open Work stream. The list is what the
+// instances last wrote down: a runner is in it a moment after it connects and
+// gone a moment after it leaves. If its instance died, it stays for up to 30
+// seconds.
+message ConnectedRunner {
+  // The runner's own. It is unique only among the runners of one token.
+  string id = 1;
+  // The token that it connected with. Empty for one without a stored token, such
+  // as BOTCORE_TOKEN.
+  string token_id = 2;
+  repeated RuntimeInfo runtimes = 3;
+  // The tenants whose threads it may have. Empty means all.
+  repeated string tenants = 4;
+  // How many threads it holds at once at most, and how many it holds now, idle
+  // ones included.
+  int32 max_threads = 5;
+  int32 held_threads = 6;
+  // When this connection began, and when its instance last wrote it down.
+  google.protobuf.Timestamp connected_at = 7;
+  google.protobuf.Timestamp seen_at = 8;
+  // The botcore instance that it is connected to. An instance has a new id after
+  // each start.
+  string instance_id = 9;
+  // The protocol version that it speaks.
+  string protocol_version = 10;
+}

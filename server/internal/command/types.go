@@ -22,6 +22,7 @@ type (
 	Limits = config.Limits
 
 	CancelTarget = store.CancelTarget
+	ThreadFilter = store.ThreadFilter
 	LeaseState   = store.LeaseState
 
 	Assignment  = turn.Assignment

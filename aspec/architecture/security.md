@@ -35,6 +35,8 @@ RBAC:
 - Scopes are compared tier by tier: `acme/eng` doesn't contain `acme/engineering`, and `%` or `_` in a tier means itself.
 - In-memory calls to an embedded botcore, bridges and `server/submit` need no token and have no limits, unless they are given a grant. Then the same check applies.
 - Bots belong to no tenant. Only an administrator puts them. Anyone with `read` gets them, without the refs.
+- The list of the connected runners also belongs to no tenant, because it names those of all. So only an administrator gets it, without a grant. It has the ids of their tokens, which are no secret.
+- A list of threads takes `read` and has only threads of the grant's scope. A scope that is wider or another is `denied`, as for a subscription. Refs, labels and input are never in it. What a page token holds comes from threads that the caller may see, and a token that somebody made up gives nothing outside of the scope, because every page is checked against the grant again.
 - `decide` is separate from `write`, so approvals can go to different people than input.
 - Asking for a scope doesn't entitle anyone to it. A subscription is checked before it starts, and covers only what the grant does:
   - `Under` outside of the grant's scope is `denied`, and so is one that is wider, because a trimmed stream would look like nothing happened. One below it is fine.
