@@ -40,7 +40,7 @@ type ThreadFilter struct {
 // with botcore's default size.
 type PageOptions struct {
 	// Limit is the most that the page may have. Botcore gives 100 for 0, and 500
-	// at most.
+	// at most. For turns it is 20 and 100.
 	Limit int
 	// Page is the Next of the page before.
 	Page string

@@ -28,7 +28,7 @@ export interface CallOptions {
 
 /** Which part of a list to read. By default, the first page. */
 export interface PageOptions extends CallOptions {
-  /** The most that the page may have. botcore gives 100 by default, and 500 at most. */
+  /** The most that the page may have. botcore gives 100 by default, and 500 at most. For turns it is 20 and 100. */
   limit?: number | undefined;
   /** The `next` of the page before. */
   page?: string | undefined;
