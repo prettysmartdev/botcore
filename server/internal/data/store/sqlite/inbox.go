@@ -99,7 +99,7 @@ func (c *conn) admit(ctx context.Context, thread string, in store.Submission, ap
 		return out, ops.NotFound("thread", thread)
 	}
 	if used {
-		first, seen, err := c.submitted(ctx, thread, in.Key)
+		first, seen, err := ops.Submitted(ctx, c, thread, in.Key)
 		if err == nil && !seen {
 			err = ops.NotFound("thread", thread) // deleted since then
 		}
@@ -134,19 +134,6 @@ func (c *conn) admit(ctx context.Context, thread string, in store.Submission, ap
 // that wait, up to $2.
 const tenantQuery = `SELECT count(*) FROM (SELECT 1 FROM (SELECT 1 FROM turns WHERE tenant = $1 AND ` + openTurn + ` LIMIT $2)
 	UNION ALL SELECT 1 FROM (SELECT 1 FROM inbox WHERE tenant = $1 AND ` + waits + ` LIMIT $2) LIMIT $2)`
-
-// submitted finds what an earlier submit with the key stored, in one statement: a
-// steer signal can become a turn at any time, and is found as that turn then.
-func (c *conn) submitted(ctx context.Context, thread, submitKey string) (out store.Submitted, seen bool, err error) {
-	out.Turn, err = c.getTurn(ctx, `SELECT `+turnCols+` FROM turns WHERE id = coalesce(
-			(SELECT id FROM turns WHERE thread_id = $1 AND key = $2),
-			(SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2 AND key <> ''))`, thread, submitKey)
-	if errors.Is(err, ops.ErrNoRow) {
-		return store.Submitted{}, false, nil
-	}
-	out.Steered = out.Turn.Key != submitKey
-	return out, err == nil, err
-}
 
 // waits is true for a row of the inbox that nobody has decided yet. The text
 // matches the predicate of the indexes.
@@ -407,7 +394,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 			}
 			if r.cancelled {
 				// The engine ends it like any other that is cancelled in the queue.
-				if _, err := t.markCancelled(ctx, []string{thread}, r.id); err != nil {
+				if _, err := ops.MarkCancelled(ctx, t, []string{thread}, r.id); err != nil {
 					return nil, err
 				}
 				d.Turn.CancelRequested = true
@@ -434,7 +421,7 @@ func (t *txn) refuse(ctx context.Context, seq int64, kind string, why error) err
 // repeat decides a row whose key was used: it leads to the first input with that
 // key. If it was cancelled, so is that input.
 func (t *txn) repeat(ctx context.Context, thread string, r inboxRow) (store.Submitted, error) {
-	first, seen, err := t.submitted(ctx, thread, r.key)
+	first, seen, err := ops.Submitted(ctx, t, thread, r.key)
 	if err == nil && !seen {
 		err = fmt.Errorf("the key of submit %s was used, and nothing has it", r.id)
 	}

@@ -17,9 +17,6 @@ import (
 type fenced struct {
 	*ops.Fenced
 	*txn
-	// Whether it came from FencedTree. It makes no difference here, and is
-	// checked so that a caller which works on SQLite works on Postgres.
-	tree bool
 }
 
 var _ store.Fenced = (*fenced)(nil)
@@ -46,7 +43,11 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 		if err != nil {
 			return err
 		}
-		return fn(&fenced{Fenced: ops.NewFenced(t, thread), txn: t, tree: tree})
+		var locked func(string) bool
+		if tree { // the write lock is on all
+			locked = func(string) bool { return true }
+		}
+		return fn(&fenced{ops.NewFenced(t, thread, locked), t})
 	})
 }
 

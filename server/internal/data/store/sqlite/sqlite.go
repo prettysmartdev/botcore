@@ -493,20 +493,3 @@ const headOrder = ops.HeadOrder
 // started on. Empty if it has not started or there is no turn.
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
-
-// home is the thread of a turn, and what the turn's row repeats of it.
-type home struct{ thread, tenant, root, parent string }
-
-// insertTurn stores a queued turn. An empty id is a new one. The caller has
-// taken n from the thread's next_turn.
-func (t *txn) insertTurn(ctx context.Context, at home, id string, n int64, input []model.Message, submitKey string) (model.Turn, error) {
-	if input == nil {
-		input = []model.Message{}
-	}
-	if id == "" {
-		id = ops.NewID()
-	}
-	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now) RETURNING `+turnCols,
-		id, at.thread, at.tenant, at.root, ops.Optional(at.parent), n, ops.Optional(submitKey), input)
-}

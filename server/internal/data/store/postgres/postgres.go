@@ -290,25 +290,6 @@ const headOrder = ops.HeadOrder
 const headVersion = `coalesce((SELECT runtime_version FROM turns
 	WHERE thread_id = threads.id AND ` + openTurn + ` ` + headOrder + `), '')`
 
-// home is the thread of a turn, and what the turn's row repeats of it.
-type home struct{ thread, tenant, root, parent string }
-
-// insertTurn stores a queued turn. An empty id is a new one. The caller has the
-// thread's row locked and has taken n from its next_turn.
-func insertTurn(ctx context.Context, t *txn, at home, id string, n int64, input []model.Message, key string) (model.Turn, error) {
-	return scanTurn(t.QueryRow(ctx, insertTurnQuery, turnArgs(at, id, n, input, key)...))
-}
-
-const insertTurnQuery = `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input)
-	VALUES (coalesce($8::text::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7) RETURNING ` + turnCols
-
-func turnArgs(at home, id string, n int64, input []model.Message, key string) []any {
-	if input == nil {
-		input = []model.Message{}
-	}
-	return []any{at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)}
-}
-
 func isLockTimeout(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "55P03"

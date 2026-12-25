@@ -14,17 +14,23 @@ import (
 
 // Fenced is store.Fenced but for Append, on a transaction that has the thread's row
 // locked under a matching epoch and owner. Everything it changes is safe until the
-// commit. It locks no other thread.
+// commit. It locks no thread itself.
 type Fenced struct {
 	t      Tx
 	thread model.Thread
 	// The last turn found to belong to the thread. A turn never moves, so one check
 	// for a run of calls is enough.
 	own string
+	// locked is nil unless the thread's parent and its children with unfinished turns
+	// are locked too. It reports whether that is so for one of them.
+	locked func(id string) bool
 }
 
-// NewFenced is for a transaction that has the thread locked.
-func NewFenced(t Tx, thread model.Thread) *Fenced { return &Fenced{t: t, thread: thread} }
+// NewFenced is for a transaction that has the thread locked. locked is nil, or for
+// store.FencedTree reports which others are locked: what isn't can't be written to.
+func NewFenced(t Tx, thread model.Thread, locked func(id string) bool) *Fenced {
+	return &Fenced{t: t, thread: thread, locked: locked}
+}
 
 // Thread implements store.Fenced.
 func (f *Fenced) Thread() model.Thread { return f.thread }

@@ -13,7 +13,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
-	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // CreateThread implements store.Store.
@@ -122,7 +121,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 		if running, err = cancelThreads(ctx, t, ids); err != nil || len(below) == 0 {
 			return err
 		}
-		return orphan(ctx, t, below)
+		return ops.Orphan(ctx, t, below)
 	})
 	if err != nil {
 		return nil, err
@@ -134,7 +133,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 // waits in the inbox is marked, and cancelled when it is decided, however much that
 // is. The caller has the threads locked.
 func cancelThreads(ctx context.Context, t *txn, ids []string) ([]store.RunningTurn, error) {
-	running, err := markCancelled(ctx, t, ids, "")
+	running, err := ops.MarkCancelled(ctx, t, ids, "")
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +156,7 @@ func cancelInput(ctx context.Context, t *txn, thread, id string) ([]store.Runnin
 	if err != nil {
 		return nil, err
 	}
-	return markCancelled(ctx, t, []string{thread}, turn)
+	return ops.MarkCancelled(ctx, t, []string{thread}, turn)
 }
 
 // threadOf returns the thread a turn belongs to, which never changes.
@@ -207,58 +206,6 @@ func cancelSteer(ctx context.Context, t *txn, turn string) (bool, error) {
 	return true, err
 }
 
-// markCancelled asks for the cancel of every open turn of the threads, or
-// of just the one turn if it is set. The caller has the threads locked. A
-// turn that was marked before gets no second signal, but its thread is made
-// ready again and a live runner is reported again. Without a turn, steer
-// signals that nobody took are cancelled too.
-func markCancelled(ctx context.Context, t *txn, threads []string, turn string) ([]store.RunningTurn, error) {
-	rows, err := t.Query(ctx, `
-		WITH marked AS (
-			UPDATE turns SET cancel_requested = true
-			WHERE thread_id = ANY ($1::text[]::uuid[]) AND `+openTurn+`
-			  AND ($2::text IS NULL OR id = $2::text::uuid)
-			RETURNING id, thread_id, n, status
-		), signalled AS (
-			INSERT INTO signals (thread_id, turn_id, kind)
-			SELECT thread_id, id, 'cancel' FROM marked m
-			WHERE NOT EXISTS (SELECT FROM signals s WHERE s.turn_id = m.id AND s.kind = 'cancel')
-		), unsteered AS (
-			UPDATE signals SET cancelled = true
-			WHERE thread_id = ANY ($1::text[]::uuid[]) AND kind = 'steer' AND used_at IS NULL AND $2::text IS NULL
-		), woken AS (
-			UPDATE threads SET settle = true, `+makeReady+`
-			WHERE id IN (SELECT thread_id FROM marked)
-			RETURNING id, tenant, owner, coalesce(lease_until > clock_timestamp(), false) AS live
-		)
-		SELECT w.id::text, w.tenant, coalesce(w.owner, ''), m.id::text, w.live AND m.status = 'running'
-		FROM woken w JOIN marked m ON m.thread_id = w.id
-		ORDER BY w.id, m.n`, threads, nullable(turn))
-	if err != nil {
-		return nil, err
-	}
-	var running []store.RunningTurn
-	var r store.RunningTurn
-	var tenant string
-	var live bool
-	_, err = pgx.ForEachRow(rows, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() error {
-		t.did.Wake(r.Thread, tenant)
-		if live {
-			running = append(running, r)
-			t.did.Cancelled(r)
-		}
-		return nil
-	})
-	return running, err
-}
-
-// orphan marks children that were cancelled along with their parent's turn
-// or tree. The caller has them locked.
-func orphan(ctx context.Context, t *txn, children []string) error {
-	_, err := t.Exec(ctx, `UPDATE threads SET orphaned = true WHERE id = ANY ($1::text[]::uuid[])`, children)
-	return err
-}
-
 // Delete implements store.Store. A spawn needs the lock of the parent, so no child
 // can appear once a thread and all below it are locked.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
@@ -285,58 +232,13 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 				ids = append(ids, th.ID)
 			}
 		}
-		return remove(ctx, t, thread, ids)
+		if err := ops.Remove(ctx, t, thread, ids); err != nil {
+			return err
+		}
+		// Last, because deletes wait for each other from here to the commit.
+		_, err := t.Exec(ctx, `UPDATE feed SET deletes = deletes + 1`)
+		return err
 	})
-}
-
-// remove deletes the threads, which are top and all below it, leaves a
-// deletion for each, and tells top's parent. A runner with a live lease
-// hears of the delete with its next heartbeat and may use what the refs name
-// until then, so the deletion waits for the lease's end. The caller has the
-// threads and that parent locked.
-func remove(ctx context.Context, t *txn, top string, ids []string) error {
-	if err := removeRows(ctx, t, top, ids); err != nil {
-		return err
-	}
-	// Last, because deletes wait for each other from here to the commit.
-	_, err := t.Exec(ctx, `UPDATE feed SET deletes = deletes + 1`)
-	t.did.Deleted = true
-	return err
-}
-
-func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
-	parent, err := parentOf(ctx, t, top)
-	if err != nil {
-		return err
-	}
-	var unfinished bool
-	if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND n = 1 AND `+openTurn+`)`,
-		top).Scan(&unfinished); err != nil {
-		return err
-	}
-	if _, err := t.Exec(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, sent_until)
-		SELECT t.id, t.runtime, t.tenant, t.scope,
-			coalesce((SELECT jsonb_object_agg(d.key, jsonb_build_object('value', d.value, 'seq', 0))
-				FROM bots b, jsonb_each_text(b.refs) d WHERE b.name = t.bot_name AND b.version = t.bot_version), '{}')
-			|| coalesce((SELECT jsonb_object_agg(r.key, jsonb_build_object('value', r.value, 'seq', r.seq))
-				FROM refs r WHERE r.thread_id = t.id), '{}'),
-			t.lease_until -- null without an owner
-		FROM threads t WHERE t.id = ANY ($1::text[]::uuid[])
-		ORDER BY t.depth DESC, t.id`, ids); err != nil {
-		return err
-	}
-	if _, err := t.Exec(ctx, `DELETE FROM inbox WHERE thread_id = ANY ($1::text[]::uuid[]) AND decided_at IS NOT NULL`, ids); err != nil {
-		return err
-	}
-	// One statement, so parents and children go together.
-	if _, err := t.Exec(ctx, `DELETE FROM threads WHERE id = ANY ($1::text[]::uuid[])`, ids); err != nil {
-		return err
-	}
-	news, err := tree.Deleted(parent, top, unfinished)
-	if err != nil {
-		return err
-	}
-	return t.tell(ctx, parent.Thread, top, "", news)
 }
 
 // subtree selects the thread $1 and every thread below it. Nothing if there is no
@@ -352,15 +254,6 @@ const subtree = `SELECT id FROM (WITH RECURSIVE tree AS (
 // none appears below the others.
 const busyBelow = subtree + ` WHERE EXISTS (SELECT FROM turns WHERE thread_id = below.id AND ` + openTurn + `)
 	OR EXISTS (SELECT FROM inbox WHERE thread_id = below.id AND ` + waits + `)`
-
-// ids runs a query for ids.
-func (t *txn) ids(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := t.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
 
 const logCols = `coalesce(e.seq, 0), coalesce(e.turn_id::text, ''), coalesce(e.step_key, ''),
 		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, to_timestamp(0))`

@@ -76,6 +76,13 @@ type Dialect struct {
 	StepAge string
 	// Extend makes the lease of the thread $1 end $2 microseconds from now.
 	Extend string
+	// MarkCancelled are the statements of MarkCancelled for the threads $1 and, if it
+	// is not null, the turn $2. The last one lists the turns: the thread, its tenant, its
+	// owner or "", the turn, and whether that one runs under a live lease.
+	MarkCancelled []string
+	// LeaveDeletions adds a deletion for each of the threads $1, deepest first, with
+	// the thread's refs over those of its bot.
+	LeaveDeletions string
 
 	texts []string
 }
@@ -84,6 +91,7 @@ type Dialect struct {
 const (
 	BotVersions   = "bots_pkey"
 	OneActiveTurn = "turns_one_active"
+	SpawnKeys     = "threads_spawn_key"
 )
 
 // New returns the dialect with the texts of all queries, which are made once.

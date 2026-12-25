@@ -11,7 +11,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
-	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // CreateThread implements store.Store.
@@ -110,7 +109,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 			if running, err = t.cancelThreads(ctx, ids); err != nil {
 				return err
 			}
-			return t.orphan(ctx, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
+			return ops.Orphan(ctx, t, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
 		case target.Thread != "":
 			if err := t.checkThread(ctx, target.Thread); err != nil {
 				return err
@@ -138,7 +137,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 // waits in the inbox is marked, and cancelled when it is decided, however much that
 // is.
 func (t *txn) cancelThreads(ctx context.Context, ids []string) ([]store.RunningTurn, error) {
-	running, err := t.markCancelled(ctx, ids, "")
+	running, err := ops.MarkCancelled(ctx, t, ids, "")
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +160,7 @@ func (t *txn) cancelInput(ctx context.Context, thread, id string) ([]store.Runni
 		(SELECT turn_id FROM inbox WHERE id = $1), $1)`, id); err != nil {
 		return nil, err
 	}
-	return t.markCancelled(ctx, []string{thread}, turn)
+	return ops.MarkCancelled(ctx, t, []string{thread}, turn)
 }
 
 // threadOfTurn is the thread of the turn $1. The turn can be one that is still
@@ -190,56 +189,6 @@ func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
 	return true, err
 }
 
-// markCancelled asks for the cancel of every open turn of the threads, or
-// of just the one turn if it is set. A turn that was marked before gets no
-// second signal, but its thread is made ready again and a live runner is
-// reported again. Without a turn, steer signals that nobody took are
-// cancelled too.
-func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) ([]store.RunningTurn, error) {
-	const marked = ` FROM turns WHERE thread_id IN (SELECT value FROM json_each($1)) AND ` + openTurn + `
-		AND ($2 IS NULL OR id = $2)`
-	args := []any{list(threads), ops.Optional(turn)}
-	if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, created_at)
-		SELECT thread_id, id, 'cancel', :now`+marked+`
-		AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.turn_id = turns.id AND s.kind = 'cancel')`, args...); err != nil {
-		return nil, err
-	}
-	if _, err := t.Do(ctx, `UPDATE turns SET cancel_requested = 1 WHERE id IN (SELECT id`+marked+`)`, args...); err != nil {
-		return nil, err
-	}
-	if turn == "" {
-		if _, err := t.Do(ctx, `UPDATE signals SET cancelled = 1
-			WHERE thread_id IN (SELECT value FROM json_each($1)) AND kind = 'steer' AND used_at IS NULL`, args[0]); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := t.Do(ctx, `UPDATE threads SET settle = 1, `+makeReady+`
-		WHERE id IN (SELECT thread_id`+marked+`)`, args...); err != nil {
-		return nil, err
-	}
-	var running []store.RunningTurn
-	var r store.RunningTurn
-	var tenant string
-	var live bool
-	err := t.Each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() {
-		t.did.Wake(r.Thread, tenant)
-		if live {
-			running = append(running, r)
-			t.did.Cancelled(r)
-		}
-	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
-		FROM (SELECT id, thread_id, n, status`+marked+`) m JOIN threads w ON w.id = m.thread_id
-		ORDER BY w.id, m.n`, args...)
-	return running, err
-}
-
-// orphan marks children that were cancelled along with their parent's turn
-// or tree.
-func (t *txn) orphan(ctx context.Context, children []string) error {
-	_, err := t.Do(ctx, `UPDATE threads SET orphaned = 1 WHERE id IN (SELECT value FROM json_each($1))`, list(children))
-	return err
-}
-
 // Delete implements store.Store.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 	return s.inTx(ctx, func(t *txn) error {
@@ -257,47 +206,8 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 		if _, err := t.Do(ctx, `UPDATE feed SET deletes = deletes + 1`); err != nil {
 			return err
 		}
-		return t.remove(ctx, thread, ids)
+		return ops.Remove(ctx, t, thread, ids)
 	})
-}
-
-// remove deletes the threads, which are top and all below it, leaves a
-// deletion for each, and tells top's parent. A runner with a live lease
-// hears of the delete with its next heartbeat and may use what the refs name
-// until then, so the deletion waits for the lease's end.
-func (t *txn) remove(ctx context.Context, top string, ids []string) error {
-	parent, err := t.parentOf(ctx, top)
-	if err != nil {
-		return err
-	}
-	var unfinished bool
-	if err := t.Get(ctx, []any{&unfinished}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND n = 1 AND `+openTurn+`)`,
-		top); err != nil {
-		return err
-	}
-	for _, id := range ids {
-		refs, err := ops.Refs(ctx, t, id)
-		if err != nil {
-			return err
-		}
-		if _, err := t.Do(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, created_at, sent_until)
-			SELECT id, runtime, tenant, scope, $2, :now, lease_until FROM threads WHERE id = $1`, id, refs); err != nil {
-			return err
-		}
-	}
-	if _, err := t.Do(ctx, `DELETE FROM inbox WHERE thread_id IN (SELECT value FROM json_each($1)) AND decided_at IS NOT NULL`, ids); err != nil {
-		return err
-	}
-	t.did.Deleted = true
-	// One statement, so parents and children go together.
-	if _, err := t.Do(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
-		return err
-	}
-	news, err := tree.Deleted(parent, top, unfinished)
-	if err != nil {
-		return err
-	}
-	return t.tell(ctx, parent.Thread, top, "", news)
 }
 
 // subtree lists a thread and every thread below it, deepest first. An

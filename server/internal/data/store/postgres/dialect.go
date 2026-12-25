@@ -23,6 +23,35 @@ var dialect = ops.New(ops.Dialect{
 	StepAge: `SELECT (extract(epoch FROM clock_timestamp() - created_at) * 1000000)::bigint
 		FROM steps WHERE turn_id = $1 AND key = $2`,
 	Extend: `UPDATE threads SET lease_until = clock_timestamp() + $2::bigint * interval '1 microsecond' WHERE id = $1`,
+	MarkCancelled: []string{`WITH marked AS (
+			UPDATE turns SET cancel_requested = true
+			WHERE thread_id = ANY ($1::text[]::uuid[]) AND ` + ops.OpenTurn + `
+			  AND ($2::text IS NULL OR id = $2::text::uuid)
+			RETURNING id, thread_id, n, status
+		), signalled AS (
+			INSERT INTO signals (thread_id, turn_id, kind)
+			SELECT thread_id, id, 'cancel' FROM marked m
+			WHERE NOT EXISTS (SELECT FROM signals s WHERE s.turn_id = m.id AND s.kind = 'cancel')
+		), unsteered AS (
+			UPDATE signals SET cancelled = true
+			WHERE thread_id = ANY ($1::text[]::uuid[]) AND kind = 'steer' AND used_at IS NULL AND $2::text IS NULL
+		), woken AS (
+			UPDATE threads SET settle = true, ` + makeReady + `
+			WHERE id IN (SELECT thread_id FROM marked)
+			RETURNING id, tenant, owner, coalesce(lease_until > clock_timestamp(), false) AS live
+		)
+		SELECT w.id::text, w.tenant, coalesce(w.owner, ''), m.id::text, w.live AND m.status = 'running'
+		FROM woken w JOIN marked m ON m.thread_id = w.id
+		ORDER BY w.id, m.n`},
+	LeaveDeletions: `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, sent_until)
+		SELECT t.id, t.runtime, t.tenant, t.scope,
+			coalesce((SELECT jsonb_object_agg(d.key, jsonb_build_object('value', d.value, 'seq', 0))
+				FROM bots b, jsonb_each_text(b.refs) d WHERE b.name = t.bot_name AND b.version = t.bot_version), '{}')
+			|| coalesce((SELECT jsonb_object_agg(r.key, jsonb_build_object('value', r.value, 'seq', r.seq))
+				FROM refs r WHERE r.thread_id = t.id), '{}'),
+			t.lease_until -- null without an owner
+		FROM threads t WHERE t.id = ANY ($1::text[]::uuid[])
+		ORDER BY t.depth DESC, t.id`,
 })
 
 // isUnique implements ops.Dialect.IsUnique.

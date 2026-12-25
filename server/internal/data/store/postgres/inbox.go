@@ -77,7 +77,7 @@ func admit(ctx context.Context, q querier, thread string, in store.Submission, a
 		return out, ops.NotFound("thread", thread)
 	}
 	if used {
-		first, seen, err := submitted(ctx, q, thread, in.Key)
+		first, seen, err := ops.Submitted(ctx, conn{q}, thread, in.Key)
 		if err == nil && !seen {
 			err = ops.NotFound("thread", thread) // deleted since then
 		}
@@ -126,19 +126,6 @@ const tenantQuery = `SELECT count(*) FROM (
 func countTenant(ctx context.Context, q querier, tenant string, most int) (n int, err error) {
 	err = q.QueryRow(ctx, tenantQuery, tenant, max(most, 0)).Scan(&n)
 	return n, err
-}
-
-// submitted finds what an earlier submit with the key stored, in one statement: a
-// steer signal can become a turn at any time, and is found as that turn then.
-func submitted(ctx context.Context, q querier, thread, key string) (out store.Submitted, seen bool, err error) {
-	out.Turn, err = scanTurn(q.QueryRow(ctx, `SELECT `+turnCols+` FROM turns WHERE id = coalesce(
-			(SELECT id FROM turns WHERE thread_id = $1 AND key = $2),
-			(SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2 AND key <> ''))`, thread, key))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Submitted{}, false, nil
-	}
-	out.Steered = out.Turn.Key != key
-	return out, err == nil, err
 }
 
 const putQuery = `INSERT INTO inbox (thread_id, tenant, scope, key, input, mode, origin)
@@ -547,7 +534,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 			}
 			if r.cancelled {
 				// The engine ends it like any other that is cancelled in the queue.
-				if _, err := markCancelled(ctx, t, []string{thread}, r.id); err != nil {
+				if _, err := ops.MarkCancelled(ctx, t, []string{thread}, r.id); err != nil {
 					return nil, err
 				}
 				d.Turn.CancelRequested = true
@@ -565,7 +552,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 // repeat decides a row whose key was used: it leads to the first input with that
 // key. If it was cancelled, so is that input.
 func repeat(ctx context.Context, t *txn, thread string, r inboxRow) (store.Submitted, error) {
-	first, seen, err := submitted(ctx, t, thread, r.key)
+	first, seen, err := ops.Submitted(ctx, t, thread, r.key)
 	if err == nil && !seen {
 		err = fmt.Errorf("the key of submit %s was used, and nothing has it", r.id)
 	}

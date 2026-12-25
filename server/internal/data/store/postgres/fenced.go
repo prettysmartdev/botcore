@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -15,10 +16,6 @@ import (
 type fenced struct {
 	*ops.Fenced
 	*txn
-	// Whether the thread's parent and its children with unfinished turns are
-	// locked too. held are all that are locked: what isn't can't be written to.
-	tree bool
-	held []string
 }
 
 var _ store.Fenced = (*fenced)(nil)
@@ -44,14 +41,14 @@ const family = `SELECT id FROM threads WHERE id = $1
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(store.Fenced) error) error {
 	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.feed, list: tree, parent: tree != "", lease: &l}
 	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
-		f := &fenced{txn: t, tree: tree != ""}
-		for _, th := range held {
-			f.held = append(f.held, th.ID)
-			if th.ID == l.Thread {
-				f.Fenced = ops.NewFenced(t, th)
+		thread := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == l.Thread })]
+		var locked func(string) bool
+		if tree != "" {
+			locked = func(id string) bool {
+				return slices.ContainsFunc(held, func(th model.Thread) bool { return th.ID == id })
 			}
 		}
-		return fn(f)
+		return fn(&fenced{ops.NewFenced(t, thread, locked), t})
 	})
 }
 
