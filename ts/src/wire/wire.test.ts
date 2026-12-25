@@ -200,6 +200,17 @@ test("accepting a turn", async () => {
   await assert.rejects(accept(), { code: "lease_lost" });
 });
 
+// A connection that says nothing must not use up the lease in which another try would get through.
+test("one attempt to end a turn takes half a lease at most", async () => {
+  let calls = 0;
+  const { s, c } = await dial({ end: () => (++calls === 1 ? new Promise<undefined>(() => {}) : undefined) });
+  const start = performance.now();
+  assert.equal(await c.held(lease, 3000).endTurn(never, { turn: "t1", status: "done" }), undefined);
+  const took = performance.now() - start;
+  assert.ok(took >= 1400 && took < 8000, `it took ${took} ms`);
+  assert.equal(s.calls("endTurn"), 2);
+});
+
 test("text that isn't valid Unicode doesn't stop a turn from ending", async () => {
   const { s, c } = await dial();
   await c.held(lease, 5000).endTurn(never, { turn: "t", status: "failed", error: "bad \ud800 text" });

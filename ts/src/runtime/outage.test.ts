@@ -1,5 +1,5 @@
-// What the runner does with the end of a turn that botcore doesn't take at once. The outages are
-// longer than a lease, so the clock is the test's own.
+// What the runner does when botcore doesn't answer for longer than a lease lasts: with a turn that
+// it accepts, with the end of one, and with an instance that is idle. The clock is the test's own.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -9,7 +9,7 @@ import { BotcoreError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
 import { state, unreachable } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
-import { Box, Gate, longTTL, on, start, warm } from "./harness.test.js";
+import { Box, Gate, longTTL, on, start, untilStopped, warm } from "./harness.test.js";
 import type { Logger } from "./index.js";
 
 /**
@@ -45,11 +45,13 @@ function logs() {
   return { errors, logger };
 }
 
-for (const [name, error] of [
+const outages = [
   ["can't be reached", unreachable],
   ["is unavailable", new BotcoreError("unavailable")],
   ["is busy", new BotcoreError("busy")],
-] as const) {
+] as const;
+
+for (const [name, error] of outages) {
   test(`the end of a turn is stored after a long time in which botcore ${name}`, async (t) => {
     const { pass, wait } = clock(t);
     let down = false;
@@ -68,20 +70,15 @@ for (const [name, error] of [
     assert.ok(s.calls("endTurn") > 100, `it tried ${s.calls("endTurn")} times`);
     assert.equal(s.saves.length, 0, "the thread was given up");
 
-    // The slot is not free meanwhile.
-    s.assign(on("other", 1, "o1"));
-    await pass("the other thread to go back", () => s.saves.length === 1);
-    assert.deepEqual(s.accepts.map((a) => a.turn), ["t1"]);
-
     const tries = s.calls("endTurn");
     down = false;
     await pass("the end", () => s.calls("endTurn") > tries);
-    await wait(longTTL);
+    await wait(longTTL / 2); // not a whole minute: the runner dials in again after each without a word
     assert.equal(s.calls("endTurn"), tries + 1);
     assert.ok(s.ends.every((e) => e.status === "done" && e.result === `"paid"`));
 
     // The thread is still here, with its instance.
-    s.assign(on("other", 2, "o1"));
+    s.assign(on("other", 1, "o1"));
     await pass("the other turn to run", () => box.calls.includes("run o1"));
     assert.deepEqual(box.calls.slice(0, 3), ["open th", "run t1", "pause th"]);
     const stopped = stop();
@@ -90,6 +87,55 @@ for (const [name, error] of [
     await pass("the runner to stop", () => over);
   });
 }
+
+for (const [name, error] of outages) {
+  // Nothing of the turn runs meanwhile, so nothing has to be stopped when the offer has run out.
+  test(`a turn is accepted after a long time in which botcore ${name}`, async (t) => {
+    const { pass, wait } = clock(t);
+    let down = true;
+    const check = () => {
+      if (down) throw error;
+    };
+    const box = new Box();
+    const { s, stop } = await start(
+      box,
+      {
+        accept: ({ turn }) => (check(), { assignment: on("th", 1, turn) }),
+        heartbeat: (leases) => (check(), leases.map((l) => state(l.thread))),
+      },
+      warm,
+    );
+    s.assign(on("th", 1, "t1", 10_000));
+    await pass("the first try", () => s.accepts.length > 0);
+    await wait(3 * longTTL);
+    assert.deepEqual([box.calls, s.saves], [[], []]);
+    down = false;
+    await pass("the turn to end", () => s.ends.length === 1);
+    assert.deepEqual([box.calls, s.ends], [["open th", "run t1"], [{ turn: "t1", status: "done" }]]);
+    const stopped = stop();
+    let over = false;
+    void stopped.finally(() => (over = true));
+    await pass("the runner to stop", () => over);
+  });
+}
+
+// Another runner may have the thread by then, and botcore can't refuse what a pause does to a box.
+test("without heartbeats after a turn, its instance is not kept and not paused", async (t) => {
+  for (const [name, idleTimeout] of [["idle", warm.idleTimeout], ["pausing", -1]] as const) {
+    await t.test(name, async (t) => {
+      const { pass } = clock(t);
+      const box = new Box({ pause: untilStopped });
+      const heartbeat = () => Promise.reject(unreachable);
+      const { s } = await start(box, { heartbeat }, { idleTimeout, pauseTimeout: 3_600_000 });
+      s.assign(on("th", 1, "t1"));
+      await pass("the turn to end", () => s.ends.length === 1);
+      const took = await pass("the instance to close", () => box.calls.includes("close th"));
+      assert.ok(took > longTTL / 2 && took < longTTL, `it took ${took} ms`);
+      assert.deepEqual(box.calls.filter((c) => c === "pause th"), idleTimeout < 0 ? ["pause th"] : []);
+      assert.equal(s.saves.length, 0);
+    });
+  }
+});
 
 test("an internal error is final only after a minute", async (t) => {
   const { pass, wait } = clock(t);

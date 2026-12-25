@@ -66,7 +66,7 @@ func (s *Step) Text(chunk string)                   // shown early, before the s
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:
-  - `MaxThreads` (`maxThreads`) is how many threads the runner holds at once, 10 by default. Threads that are idle count too, so it is a limit on slots, and with it on running turns. In the protocol it is the field `max_turns`.
+  - `MaxThreads` (`maxThreads`) is how many threads the runner holds at once, 10 by default. Threads that are idle count too, so it is a limit on slots, and with it on running turns. In the protocol it is the field `max_turns`. botcore counts, and the runner takes what it is offered.
   - `IdleTimeout` (`idleTimeout`) is how long an idle thread is held, 5 minutes by default. Below 0, it is given up as soon as it has no turn.
   - `PauseTimeout` (`pauseTimeout`) bounds a pause, and all of them together when the runner stops, 30 seconds by default. Below 0 it is an error.
 - A URL of botcore that can't be one, for example `localhost:8080` without `http://`, is an error with the code `invalid` before anything is sent, and never one to try again. In Go, `client.New` has no error: `Client.Err` has it, `bff.New` returns it, and so does every call. The rule is the same in every language, also for odd ones that URL parsers don't agree on:

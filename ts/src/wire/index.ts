@@ -39,7 +39,7 @@ export const grantHeader = "Botcore-Grant";
 // Bounds how long an app's call is repeated. Calls under a lease are bounded by
 // the lease's length instead.
 const clientRetryFor = 5_000;
-// How long botcore may answer endTurn with nothing but internal errors.
+// How long insist repeats a call that botcore answers with nothing but internal errors.
 const internalFor = 60_000;
 // Ends one attempt of a call that may be repeated, so that a dead connection
 // doesn't use up all the time there is.
@@ -330,8 +330,8 @@ export class Conn {
 
 /**
  * Makes the calls that need a lease, and attaches it to each. All of them are safe
- * to repeat under the same lease, so they are, for as long as the lease can last
- * without being renewed. Only endTurn goes on for longer.
+ * to repeat under the same lease, so they are. Most stop after as long as the lease can last
+ * without being renewed.
  */
 export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
@@ -352,9 +352,12 @@ export class Held {
   }
 
   /**
-   * Accepts a turn that was offered. Only this starts it. runtime is the one that will run it. A
-   * repeat returns the same turn again, so it runs once even if an answer is lost. sent is when the
-   * call that was answered was sent: it extended the lease, and those before it may not have arrived.
+   * Accepts a turn that was offered. Only this starts it. runtime is the one that will run it. It is
+   * repeated until botcore answers: once the turn has started, a second call returns the same. sent
+   * is when the call that was answered was sent: it extended the lease, and those before it may not
+   * have arrived.
+   *
+   * After an error, nobody knows whether the turn has started.
    */
   async acceptTurn(signal: AbortSignal, turn: string, runtime: t.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
     let sent = 0;
@@ -362,7 +365,7 @@ export class Held {
       sent = now();
       return this.#calls.acceptTurn(request, options);
     };
-    const { assignment, offer } = await repeat(signal, this.#limit, call, {
+    const { assignment, offer } = await insist(signal, this.#limit, call, {
       lease: this.#lease,
       turnId: turn,
       runtimeVersion: runtime.version,
@@ -443,9 +446,8 @@ export class Held {
    * Ends a turn. It returns the thread's next turn, for the runner to accept under the same
    * lease, or undefined if there is none. The lease goes on either way.
    *
-   * What the turn did is only here until botcore has it, so this has no time limit: it is
-   * repeated until botcore stores or refuses the end, or the signal ends. Being unavailable or busy
-   * is no refusal. An internal error is one once botcore has answered nothing else for a minute.
+   * What the turn did is only here until botcore has it, so this is repeated until botcore gives a
+   * definite answer or the signal ends.
    */
   async endTurn(signal: AbortSignal, e: t.End): Promise<t.Offer | undefined> {
     const request = {
@@ -456,16 +458,7 @@ export class Held {
       error: (e.error ?? "").toWellFormed(),
       outbox: toOutbox(e.outbox),
     };
-    let broken: number | undefined; // since when there were only internal errors
-    const again = (err: unknown) => {
-      if (!hasCode(err, "internal")) {
-        broken = undefined;
-        return isRetryable(err);
-      }
-      broken ??= now();
-      return now() - broken < internalFor;
-    };
-    const { offer } = await repeat(signal, Infinity, this.#calls.endTurn, request, {}, again);
+    const { offer } = await insist(signal, this.#limit, this.#calls.endTurn, request);
     return offer && fromOffer(offer);
   }
 
@@ -488,14 +481,13 @@ export class Held {
    * the first call got through, the lease is gone and the second is refused with
    * lease_lost, so it can't overwrite the refs of the next owner. After a release, that
    * error therefore means that the thread is given up, one way or the other.
+   *
+   * With unstarted, it is repeated for as long as the signal lasts: without the call, the turn
+   * counts as one that has run.
    */
   async saveRefs(signal: AbortSignal, s: t.Save): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.saveRefs, {
-      lease: this.#lease,
-      refs: s.refs,
-      release: s.release,
-      unstartedTurnId: s.unstarted,
-    });
+    const request = { lease: this.#lease, refs: s.refs, release: s.release, unstartedTurnId: s.unstarted };
+    await (s.unstarted ? insist : repeat)(signal, this.#limit, this.#calls.saveRefs, request);
   }
 
   /**
@@ -510,27 +502,53 @@ export class Held {
 
 /**
  * Makes a call that is safe to repeat. It tries again after transport errors and while
- * botcore is unavailable, or after the errors that again names, for about as long as limit, and
- * gives up early when the signal ends.
+ * botcore is unavailable, for about as long as limit, and gives up early when the signal ends.
  */
 async function repeat<I, O>(
-  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {}, again = isPassing,
+  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
 ): Promise<O> {
   const deadline = now() + limit;
   for (let attempt = 0; ; attempt++) {
     // Without this, a call under a signal that has ended might still be sent.
     signal.throwIfAborted();
-    const timeoutMs = Math.min(attemptTimeout, Math.max(limit / 2, minBackoff));
     try {
-      return await call(request, { signal, headers, timeoutMs: Math.ceil(timeoutMs) });
+      return await call(request, { signal, headers, timeoutMs: attemptFor(limit) });
     } catch (thrown) {
       // Judged by the caller's signal: the end of one attempt is a reason to try
       // again, and the end of the signal isn't.
       const err = fromConnect(signal, thrown);
       const wait = backoff(attempt, minBackoff, maxBackoff);
-      if (!again(err) || now() + wait > deadline) throw err;
+      if (!isPassing(err) || now() + wait > deadline) throw err;
       await sleep(wait, signal);
     }
+  }
+}
+
+/** How long one attempt of a call may take. */
+function attemptFor(limit: number): number {
+  return Math.ceil(Math.min(attemptTimeout, Math.max(limit / 2, minBackoff)));
+}
+
+/**
+ * Makes a call whose answer matters more than anything else the caller could do. It repeats it
+ * until botcore gives a definite answer or the signal ends, however long that takes. Being
+ * unavailable or busy is none. An internal error counts as definite when nothing else came for a
+ * minute: a lasting fault in botcore must not hold the caller for good.
+ */
+async function insist<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O>, request: I): Promise<O> {
+  let broken: number | undefined; // since when there were only internal errors
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await call(request, { signal, timeoutMs: attemptFor(limit) });
+    } catch (thrown) {
+      const err = fromConnect(signal, thrown);
+      if (signal.aborted) throw err;
+      if (isRetryable(err)) broken = undefined;
+      else if (!hasCode(err, "internal")) throw err;
+      else if (now() - (broken ??= now()) >= internalFor) throw err;
+    }
+    await sleep(backoff(attempt, minBackoff, maxBackoff), signal);
   }
 }
 

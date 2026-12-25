@@ -6,15 +6,13 @@ import type { Log } from "../core/index.js";
 /**
  * What a hold is doing.
  *
- * - `busy`: a turn runs, or the next one is being asked for or accepted.
- * - `ending`: a turn has run, and botcore hasn't confirmed its end. Nothing runs any more, so
- *   there is no self-stop.
+ * - `busy`: a turn runs, or it is being accepted or ended, or the next one is being asked for.
  * - `idle`: the instance is open and waits for a turn.
  * - `leaving`: the thread is being given up. Its lease is still renewed while the
  *   instance is paused.
  * - `gone`: the lease was handed back, so there is nothing left to renew.
  */
-export type Phase = "busy" | "ending" | "idle" | "leaving" | "gone";
+export type Phase = "busy" | "idle" | "leaving" | "gone";
 
 /** What makeRoom looks at. */
 export interface Room {
@@ -26,6 +24,7 @@ export interface Room {
 }
 
 const leaseLost = () => new BotcoreError("lease_lost", "the lease on the thread is lost");
+const cancelled = () => new BotcoreError("cancelled", "the turn was cancelled");
 
 /**
  * A thread this runner owns. One task, Runner.#serve, does everything with it, one
@@ -40,7 +39,7 @@ export class Hold implements Room {
   readonly log: Log;
 
   /**
-   * Lasts as long as the lease can be trusted. Finished work is stored under it, so that
+   * Lasts until the thread is lost or given up. Finished work is stored under it, so that
    * a cancel or a stopping runner doesn't throw it away.
    */
   readonly owned: Scope;
@@ -59,11 +58,18 @@ export class Hold implements Room {
   readonly news = new Bell();
 
   #turn: { id: string; scope: Scope } | undefined;
+  // A turn that is being accepted, and the same if a notice says that it was cancelled: that can
+  // overtake the answer.
+  #accepting = "";
+  #cancelled = "";
   // The self-stop: it fires when the lease has gone unrenewed for two thirds of its
-  // length, before botcore would give it to someone else.
+  // length, before botcore would give it to someone else. It is for the runtime's code, which may
+  // do things that botcore can't refuse. So it is off while none runs and the hold only talks to
+  // botcore. Then botcore says whether the lease still stands.
   #expiry: NodeJS.Timeout | undefined;
-  // When it fires.
-  #expires = 0;
+  #relied = false;
+  // When the call was sent that extended the lease last.
+  #extended = -Infinity;
   readonly #undo: () => boolean;
   #setClosed!: () => void;
 
@@ -77,26 +83,24 @@ export class Hold implements Room {
     this.owned = new Scope(grace);
     this.work = new Scope(this.owned.signal);
     this.closed = new Promise((resolve) => (this.#setClosed = resolve));
-    this.#expireAt(now() + this.#trust);
     this.#undo = onAbort(running, () => {
       if (running.reason === crashed) this.loseLease();
       else this.work.end(running.reason);
     });
   }
 
-  /** How long after a renewal the runner relies on the lease. */
-  get #trust(): number {
-    return (this.ttl * 2) / 3;
+  /** For how long the runner relies on the lease now. */
+  get #left(): number {
+    return (this.ttl * 2) / 3 - (now() - this.#extended);
   }
 
-  #expireAt(at: number): void {
+  #arm(): void {
     clearTimeout(this.#expiry);
-    this.#expires = at;
     this.#expiry = timer(() => {
-      if (at - now() > 1) return this.#expireAt(at); // longer than a timer can be
+      if (this.#left > 1) return this.#arm(); // longer than a timer can be
       if (!this.owned.ended) this.log.warn("the lease could not be renewed in time, stopping the work");
       this.loseLease();
-    }, at - now());
+    }, this.#left);
   }
 
   /** Stops everything that depends on the lease. */
@@ -109,32 +113,44 @@ export class Hold implements Room {
    * sent, as the answer may have taken a while. A call sent before the last one adds nothing.
    */
   renewed(sent: number): void {
-    if (this.owned.ended || this.phase === "ending") return;
-    this.#expireAt(Math.max(this.#expires, sent + this.#trust));
-  }
-
-  /** Notes that botcore started a turn here, by a call sent at the given time. The lease lasts ttl now. */
-  accepted(sent: number, ttl: number): void {
-    if (ttl <= 0) return; // the length of the offer has to do
-    this.ttl = ttl;
-    this.calls.lasts(ttl);
-    this.renewed(sent);
+    if (sent <= this.#extended) return;
+    this.#extended = sent;
+    if (this.#relied && !this.owned.ended) this.#arm();
   }
 
   /**
-   * Notes that a turn has run and that only its end is left to store. The lease protects no work
-   * any more, and botcore takes the end until it has given the thread to someone else, however long
-   * ago the last renewal was.
+   * Notes that botcore started a turn here, by a call sent at the given time, and turns the
+   * self-stop on. The lease lasts ttl now.
    */
-  ending(): void {
-    this.phase = "ending";
-    clearTimeout(this.#expiry);
-    this.#expires = 0;
+  accepted(sent: number, ttl: number): void {
+    if (ttl > 0) {
+      this.ttl = ttl;
+      this.calls.lasts(ttl);
+    } // otherwise the length it had has to do
+    this.#extended = sent;
+    this.#relied = true;
+    if (!this.owned.ended) this.#arm();
   }
 
-  /** Notes that botcore has the end of the turn. The self-stop begins again with the next renewal. */
-  ended(): void {
-    if (this.phase === "ending") this.phase = "busy";
+  /**
+   * Turns the self-stop on, because the instance is about to be used again or left open. If the
+   * lease was not extended for too long, it counts from the next heartbeat that works: if the
+   * thread is lost, that one says so.
+   */
+  rely(): void {
+    this.#relied = true;
+    if (this.#left > 0 && !this.owned.ended) this.#arm();
+  }
+
+  /** Turns the self-stop off: from now on nothing runs, and only botcore says whether the thread is lost. */
+  unrely(): void {
+    this.#relied = false;
+    clearTimeout(this.#expiry);
+  }
+
+  /** Whether the self-stop is on. */
+  get relied(): boolean {
+    return this.#relied;
   }
 
   /** Frees what the hold uses. It tells botcore nothing. */
@@ -146,13 +162,23 @@ export class Hold implements Room {
     this.#setClosed();
   }
 
-  setTurn(id: string, scope: Scope): void {
-    this.#turn = { id, scope };
+  /** Notes the turn that the hold tries to accept. */
+  setAccepting(id: string): void {
+    this.#accepting = id;
+    this.#cancelled = "";
   }
 
-  /** Cancels a turn if it is the one running. */
+  setTurn(id: string, scope: Scope): void {
+    this.#turn = { id, scope };
+    if (id === this.#cancelled) scope.end(cancelled());
+    this.setAccepting("");
+  }
+
+  /** Cancels a turn if it is the one running, or about to. */
   cancelTurn(id: string): void {
-    if (id && this.#turn?.id === id) this.#turn.scope.end(new BotcoreError("cancelled", "the turn was cancelled"));
+    if (!id) return;
+    if (id === this.#accepting) this.#cancelled = id;
+    else if (id === this.#turn?.id) this.#turn.scope.end(cancelled());
   }
 
   /** Notes that botcore parked the turn and released the lease. */
@@ -218,10 +244,9 @@ export class Hold implements Room {
  * Gives the thread back that has been idle the longest, if the runner holds as many as
  * it may. So a full runner always has a slot for a thread that needs one. Threads that
  * are on their way out don't count: their slots are about to be free. An idle thread that
- * has a turn waiting is left alone. It reports false if the runner still holds more than it may,
- * because it has no thread to give back.
+ * has a turn waiting is left alone.
  */
-export function makeRoom(holds: Iterable<Room>, max: number): boolean {
+export function makeRoom(holds: Iterable<Room>, max: number): void {
   let count = 0;
   let oldest: Room | undefined;
   for (const h of holds) {
@@ -229,9 +254,5 @@ export function makeRoom(holds: Iterable<Room>, max: number): boolean {
     count++;
     if (h.phase === "idle" && !h.waiting && (!oldest || h.idleSince < oldest.idleSince)) oldest = h;
   }
-  if (count >= max && oldest) {
-    oldest.leave();
-    count--;
-  }
-  return count <= max;
+  if (count >= max) oldest?.leave();
 }

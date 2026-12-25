@@ -182,8 +182,10 @@ class Runner {
   }
 
   /**
-   * Takes on a thread, and accepts and runs its turns. A turn that can't run here is not accepted,
-   * so it counts no attempt. The thread goes back at once then, for another runner.
+   * Takes on a thread, and accepts and runs its turns. A turn of a runtime that isn't here is not
+   * accepted, so it counts no attempt. The thread goes back at once then, for another runner.
+   * botcore counts the slots, and it can know of a free one before this runner does. So an offer is
+   * taken however many threads are held.
    */
   #offered(o: Offer): void {
     const log = this.#log.with({ thread: o.lease.thread, epoch: Number(o.lease.epoch) });
@@ -205,17 +207,13 @@ class Runner {
     }
     this.#held.set(o.lease.thread, h);
     this.#newLease.ring();
-    let first: Offer | undefined = o;
+    this.#makeRoom();
     if (!runtime) {
       log.error("this runner doesn't have the thread's runtime, giving the thread back", { turn: o.turn, runtime: o.runtime });
-      first = undefined;
-    } else if (!this.#makeRoom()) {
-      log.info("the runner is full, giving the thread back", { turn: o.turn });
-      first = undefined;
     }
     this.#go(async () => {
       try {
-        await this.#serve(h, first);
+        await this.#serve(h, runtime && o);
       } finally {
         h.release();
         if (this.#held.get(h.lease.thread) === h) this.#held.delete(h.lease.thread);
@@ -223,9 +221,8 @@ class Runner {
     });
   }
 
-  /** Reports false if the runner is full and has no thread to give back. */
-  #makeRoom(): boolean {
-    return makeRoom(this.#held.values(), this.#hello.maxTurns);
+  #makeRoom(): void {
+    makeRoom(this.#held.values(), this.#hello.maxTurns);
   }
 
   /**
@@ -241,7 +238,7 @@ class Runner {
       while (offer && !h.work.ended) {
         unstarted = offer.turn;
         const got = await this.#accept(h, offer);
-        if (!got) break;
+        if (!got) break; // nobody knows whether it started
         const a = got.assignment;
         unstarted = a?.turn.id ?? "";
         if (h.work.ended) break;
@@ -262,17 +259,24 @@ class Runner {
   /**
    * Tells botcore that an offered turn will run here, which starts it. It returns undefined if the
    * thread has to be given up, or is lost. The turn may have started then all the same.
+   *
+   * Until botcore answers, nothing of the turn runs here. So this goes on for as long as botcore
+   * doesn't say that the thread is lost, or until the runner stops.
    */
   async #accept(h: Hold, offer: Offer): Promise<Accepted | undefined> {
+    h.unrely();
+    h.setAccepting(offer.turn);
     try {
-      // Not under h.work: if the runner stops now, it has to know whether the turn started, to
-      // hand it back.
-      const got = await h.calls.acceptTurn(h.owned.signal, offer.turn, h.runtime);
+      const got = await h.calls.acceptTurn(h.work.signal, offer.turn, h.runtime);
       if (got.assignment) h.accepted(got.sent, got.assignment.ttl);
       return got;
     } catch (err) {
-      if (hasCode(err, "lease_lost")) h.loseLease();
-      h.log.warn("accepting a turn failed, letting go of the thread", { turn: offer.turn, error: err });
+      if (hasCode(err, "lease_lost")) {
+        h.log.info("the offered turn is not this runner's any more", { turn: offer.turn });
+        h.loseLease();
+      } else if (!h.work.ended) {
+        h.log.error("botcore refused to start the turn that it offered, letting go of the thread", { turn: offer.turn, error: err });
+      }
       return undefined;
     }
   }
@@ -291,14 +295,17 @@ class Runner {
     const turn = new TurnRun(h, a.turn);
     let unstarted = a.turn.id;
     const err = await guard(async () => {
+      turn.signal.throwIfAborted(); // a cancel can come before the turn does
       session ??= await this.#open(h, turn, a);
       turn.signal.throwIfAborted();
       unstarted = "";
       await session.runTurn(turn);
     });
+    // From here on nothing runs. A result can still be stored after the lease has run out, as long
+    // as nobody else has the thread, and only botcore knows that.
+    h.unrely();
     const end = turn.conclude(err);
     if (!end) return { session, unstarted, stay: false };
-    h.ending();
     try {
       return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
     } catch (err) {
@@ -312,8 +319,6 @@ class Runner {
         turn.log.error("botcore refused the end of the turn, so its result is not stored, letting go of the thread", { error: err });
       }
       return { session, unstarted: "", stay: false };
-    } finally {
-      h.ended();
     }
   }
 
@@ -323,6 +328,7 @@ class Runner {
    */
   async #idle(h: Hold): Promise<Offer | undefined> {
     if (this.#idleTimeout < 0) return undefined;
+    h.rely();
     const since = now();
     const until = since + this.#idleTimeout;
     let again = Infinity;
@@ -373,11 +379,13 @@ class Runner {
     const limit = timer(() => h.owned.end(outOfTime()), until - now());
     try {
       // The rest of the time is for storing the refs.
+      h.rely();
       const refs = await this.#pause(h, session, until - Math.min(5_000, this.#pauseTimeout / 5));
       if (h.owned.ended) {
         h.log.warn("the thread was lost before it could be given up", { error: h.owned.signal.reason });
         return;
       }
+      h.unrely();
       h.handedBack();
       if (unstarted) h.log.info("handing back a turn that never began", { turn: unstarted });
       await this.#release(h, { refs, release: true, unstarted });
@@ -554,7 +562,10 @@ class Runner {
     return { holds, every: Math.min(...holds.map((h) => h.ttl / 3)) };
   }
 
-  /** Sends one heartbeat. It reports false if a lease stands that was not extended. */
+  /**
+   * Sends one heartbeat. It reports false if a lease stands that was not extended and that something
+   * here relies on.
+   */
   async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<boolean> {
     const sent = now();
     let states: Map<string, LeaseState>;
@@ -577,11 +588,11 @@ class Runner {
         // must not cut the last call short.
         if (h.renewable) h.loseLease();
       } else {
-        if (s.notRenewed) {
-          h.log.warn("the lease was not extended, because something else is writing to the thread");
-          extended = false;
-        } else {
+        if (!s.notRenewed) {
           h.renewed(sent);
+        } else if (h.relied) {
+          h.log.warn("the lease was not extended, because something else is writing to the thread or a turn has waited for too long");
+          extended = false;
         }
         h.cancelTurn(s.cancelled);
         if (s.waiting) h.woke();
