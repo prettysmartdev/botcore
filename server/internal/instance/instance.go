@@ -101,6 +101,8 @@ func (i *Instance) configure(cfg command.Config) error {
 	// Its base context is not the one of Run: that would cut every call off in
 	// the middle, commits included, once the instance is told to stop.
 	i.srv = &http.Server{Handler: i.Handler(), Protocols: protocols, TLSConfig: secure,
+		// Without it, the server writes past the log, and into a view in the terminal.
+		ErrorLog: slog.NewLogLogger(i.log.Handler(), slog.LevelWarn),
 		// The frontend limits the body. There is no ReadTimeout, because it would
 		// end the streams too.
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute,

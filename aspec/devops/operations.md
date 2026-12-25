@@ -202,6 +202,7 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
 | `there is no token` | No `BOTCORE_TOKEN`, and none in the database that isn't revoked. `botcore serve` looks at the start, an embedded botcore at the first call that isn't made in memory. |
 | `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. The last one comes once the database is closed. If a part failed, the second one is an error and says `because a part of it failed`. |
+| `http: ` | At a warning: what Go's HTTP server has to say about a connection, such as a TLS handshake that failed |
 | `calls took too long and were cut off` | At the end: with how many. Their callers repeat them. |
 | `calls that were cut off go on` | At the end: such a call didn't return either, and botcore closes the database without it |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |

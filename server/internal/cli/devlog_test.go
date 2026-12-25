@@ -30,6 +30,7 @@ func TestDevLog(t *testing.T) {
 		}, `turn failed    echo  thread t1  no  \[31mmodel`},
 		{func() { log.Info("a runner has connected", "runtimes", []string{"echo"}, "empty", "") }, `a runner has connected  runtimes=\[echo\]`},
 		{func() { log.With("a", 1).WithGroup("g").Error("it broke", "err", errors.New("why")) }, "error: it broke  a=1  g.err=why"},
+		{func() { log.Info("a\u202eb\u2066c\u200fd\u2028e") }, "abcd e"},
 		{func() { log.Warn("nobody is there", "fix", "start one") }, "warning: nobody is there\n          Fix: start one"},
 	} {
 		out.Reset()

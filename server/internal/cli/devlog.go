@@ -109,7 +109,10 @@ func turnLine(what string, take func(string) string) string {
 // clean keeps text of others on its line, and from giving orders to the terminal.
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
+			return -1 // it would turn around the text beside it
+		case unicode.IsControl(r), r == 0x2028, r == 0x2029:
 			return ' '
 		}
 		return r
