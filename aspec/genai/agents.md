@@ -94,11 +94,11 @@ In TypeScript:
 - An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
 - The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
 
-| Capability | If false | Custom | Open Responses | ACP | AX (planned) |
-|---|---|---|---|---|---|
-| Replay | A turn that loses the runner that had accepted it fails | Declared | Yes | No | No |
-| Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
-| Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No |
+| Capability | If false | Custom | Open Responses | ACP | AX (planned) | awman (in progress, #27) |
+|---|---|---|---|---|---|---|
+| Replay | A turn that loses the runner that had accepted it fails | Declared | Yes | No | No | No |
+| Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No | No |
+| Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No | No |
 
 - At the limit, a held question fails, the log gets `question.expired`, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
 - A child's result arrives as input with the role `child` and the result as JSON. The children of a turn that can't park outlive it when it ends well.
@@ -161,3 +161,29 @@ Guidance:
 - Files survive a pause and memory doesn't. The agent loads its session from files or from the event log.
 - After a sandbox dies, the files are older than the log. The ref's position shows by how much, and the adapter tells the agent.
 - botcore's database stays the only history. AX's `sessionId` is only a label.
+
+## Runtime 5:
+Name: awman (in progress, #27)
+Purpose: run a coding agent in a sandbox for each thread, through the awman daemon on the runner's machine
+Description:
+- One runner sits beside one awman daemon and talks to its owner-only local socket. It stays outside the sandbox and holds the lease. An agent's image has no botcore code in it.
+- Each `[[runtime]]` entry of `botcore-awman.toml` is one botcore runtime: an agent, optionally a model, and the repositories that its threads may name.
+- A thread says what to work on with the refs `repo`, `base` and `prompt_prefix`, from its bot or its own.
+
+| botcore | awman |
+|---|---|
+| Open | Reuse the thread's session on this machine and stop what an earlier owner left running in it. If there is none, clone one: from `base` at first, and from the thread's own branch once a turn was pushed |
+| Run a turn | Submit one `exec prompt` with the thread's profile, follow its events, store its result |
+| The turn has to stop | Cancel the command and wait, for a bounded time, until awman says that it has ended |
+| Pause | Store the conversation of a turn that was stopped, if that turn could not |
+| Close | Nothing. The session stays, because the next turn is often soon |
+| Thread deleted | Stop what runs in the thread's sessions on this machine and close them |
+
+Guidance:
+- The promise is that of the ACP runtime: the next turn works, not this one. No capability is declared, so a turn that lost its runner fails, and the command is submitted in a `once` step. An interrupted turn is never started again (`on_interrupt = "stop"`, the default). `continue` and `rerun` are planned, and so is the journal for aw, which waits for aw's journal component.
+- A command is always submitted with a profile and in awman's automation mode. awman starts a plain prompt again after its own restart, and never one of these.
+- The agent's own conversation id and the last pushed commit are refs. No ref, path on the machine or awman id appears in an event or an error: a refusal by awman is passed on as its code alone, and the runner's log has the rest.
+- Events use the ACP runtime's types where they exist: `message`, `thinking`, `tool_call`. awman passes on summaries only, and `awman.start` says so. `awman.stop` says how the agent got its memory, `fresh` or `resumed`.
+- The session is repaired at the start of a turn: one that awman closed is replaced by a new clone, and a conversation that the agent no longer has is dropped for the next turn.
+- awman gives the agent's conversation id only when a command ends. A first turn that was cut off by a crash leaves none, and the next turn starts a new conversation in the same clone.
+- Until awman has owner leases, nothing stops a sandbox whose runner died. The next owner on the same machine stops it when it opens the thread. On another machine it runs on until its command ends, so the module is not for use with more than one agent host before that.

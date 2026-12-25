@@ -170,6 +170,7 @@ A change to the SDK is finished when it exists in every language and the conform
 ## Beside the two sides
 - `proto/`: the schema, and the Go code generated from it as a module of its own, so the server and the Go SDK can share it without depending on each other. TypeScript generates into its own package, and so will Rust (planned).
 - `bridges/<name>` (planned): one Go module each for `pgboss`, `dbos` and `river`. Each imports `server/driver` and its queue's library, and nothing else of botcore's but `server/driver/bridgetest`, the bridge suite they all run, in its tests. It reads the app's schema version at start, refuses one it doesn't know, and never migrates.
+- `awman/` (in progress, #27): the runner that drives the awman daemon on its machine, for coding agents in sandboxes. It imports the public API of `sdk/runtime`, as any user's runtime would, and stays outside the sandbox. All of it is internal to its binary, `botcore-awman`.
 - `ax/` (planned): the Google AX runtime and the server that runs in its sandbox. The runtime imports the public API of `sdk/runtime`, as any user's runtime would. The protocol between the two halves is private to `ax/`.
 - `npm/cli/`: the npm package `@botcore/cli`, a launcher for the binary. It knows the names and the checksums of a release's archives and nothing about what the binary does, so a new command needs no change there.
 - `example/`: an agent and its programs, one of which embeds botcore. It imports the public packages of the SDK, the module root of `server/` and `server/driver`, as a user's program would, and nothing else. Its tests also run the suites for drivers and use `botcoretest`, as another module would.
@@ -235,6 +236,7 @@ botcore/
 ├── rust/                       # Rust crate (planned)
 ├── bridges/                    # Go modules: pgboss/ dbos/ river/ (planned)
 ├── ax/                         # Go module: the runtime and its in-sandbox server (planned)
+├── awman/                      # Go module: the runner beside an awman daemon (in progress, #27)
 ├── conformance/                # drives each SDK as a separate process
 ├── docs/                       # quickstarts
 ├── tools/                      # layers/, outside/ and localrun/: checks that CI runs; release/
