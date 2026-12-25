@@ -55,8 +55,10 @@ export interface TurnInfo {
 
 /** Says that a thread was deleted. */
 export interface Deletion {
-  /** Names the notice in deletionDone. */
+  /** Names the deletion in deletionDone. */
   id: bigint;
+  /** Names this notice of it. One that comes again has another take. */
+  take: string;
   thread: string;
   runtime: string;
   scope: string[];
@@ -186,6 +188,13 @@ export interface Submit {
   key: string;
   /** Sends the input to the running turn, if there is one that can take it. Otherwise it is queued. */
   steer: boolean;
+}
+
+/** What became of an answer. */
+export interface Answered {
+  accepted: boolean;
+  /** Why it wasn't accepted, if botcore gave a reason that this version knows. */
+  refusal?: "answered" | "expired" | "turn_ended";
 }
 
 /** Where the input went. */

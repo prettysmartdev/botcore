@@ -120,6 +120,8 @@ message DeletedNotice {
   repeated string scope = 4;
   // The bot's refs, overlaid with the thread's, as they were at the end.
   map<string, Ref> refs = 5;
+  // Names this sending of the notice. Each has another one.
+  string take = 6;
 }
 
 enum Effect {
@@ -367,6 +369,10 @@ message DeletionDoneRequest {
   string runner_id = 1;
   // The id of the DeletedNotice.
   int64 id = 2;
+  // Its take, and of several notices with the id that of the last one. A
+  // confirmation with an earlier one changes nothing: botcore has sent the
+  // notice again since then, maybe to another runner. Required.
+  string take = 3;
 }
 
 message DeletionDoneResponse {}

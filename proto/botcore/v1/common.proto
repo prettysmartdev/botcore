@@ -74,6 +74,9 @@ enum ErrorCode {
   ERROR_CODE_HAS_CHILDREN = 10;
   // botcore failed. The detail is in its log.
   ERROR_CODE_INTERNAL = 11;
+  // botcore was reached, but can't reach its database right now, or the call
+  // was cut short. Try again later. It isn't known whether the call took effect.
+  ERROR_CODE_UNAVAILABLE = 12;
 }
 
 message ErrorDetail {

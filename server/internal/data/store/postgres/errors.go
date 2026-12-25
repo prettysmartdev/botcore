@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // dbErr gives an error of the driver its meaning for the callers of the
@@ -28,7 +29,7 @@ func dbErr(ctx context.Context, err error) error {
 	if ctx.Err() == nil && !errors.Is(err, model.ErrUnavailable) && isOutage(err) {
 		return fmt.Errorf("%w: %w", model.ErrUnavailable, err)
 	}
-	return err
+	return store.Outage(ctx, err)
 }
 
 // refusedValue says in plain words why the database can't store a value.
@@ -50,6 +51,11 @@ func refusedValue(err error) string {
 	}
 	return ""
 }
+
+// IsOutage reports whether err, from a call under ctx, means that the database
+// could not be reached or was lost. It is for package database, whose calls are
+// not the store's.
+func IsOutage(ctx context.Context, err error) bool { return ctx.Err() == nil && isOutage(err) }
 
 // isOutage reports whether err means that the database could not be
 // reached, closed the connection, or gave the transaction up because of

@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -213,7 +215,7 @@ func (p *cluster) instance(role, database string) *instance {
 func (i *instance) install() *instance {
 	i.Helper()
 	ctx := i.Context()
-	if err := schema.MigratePostgres(ctx, i.pool); err != nil {
+	if _, err := schema.MigratePostgres(ctx, i.pool); err != nil {
 		i.Fatal(err)
 	}
 	th, err := i.st.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
@@ -296,6 +298,36 @@ func (i *instance) notRaised(what string, old store.Page) {
 	}
 }
 
+// url is what BOTCORE_DATABASE_URL would be.
+func (p *cluster) url() string {
+	return fmt.Sprintf("postgres:///postgres?host=%s&user=postgres", p.socket())
+}
+
+// refused checks that botcore doesn't work on a server that is a standby.
+func (p *cluster) refused() {
+	p.Helper()
+	ctx := p.Context()
+	if db, err := database.Open(ctx, p.url(), database.Options{}); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, database.ErrUnreachable) {
+		p.Errorf("opening a standby: %v; want ErrStandby and ErrUnreachable", err)
+		if err == nil {
+			db.Close()
+		}
+	} else if !strings.Contains(err.Error(), "primary") {
+		p.Errorf("opening a standby: %v; want it to say what to do", err)
+	}
+	if _, err := database.Migrate(ctx, p.url()); !errors.Is(err, postgres.ErrStandby) {
+		p.Errorf("migrating a standby: %v; want ErrStandby", err)
+	}
+	// Nor does a store read there whose connections were made another way.
+	i := p.instance("postgres", "postgres")
+	if page, err := i.st.Tail(ctx, model.Position{}, 10); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, model.ErrUnavailable) {
+		p.Errorf("a page of %d events from a standby: %v; want ErrStandby and ErrUnavailable", len(page.Events), err)
+	}
+	if _, err := i.st.Feed(ctx, model.Selector{Under: model.Scope{"acme"}}, model.Position{}, 10); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, model.ErrUnavailable) {
+		p.Errorf("a scope's page from a standby: %v; want ErrStandby", err)
+	}
+}
+
 func TestRestoresAreNoticed(t *testing.T) {
 	c := newClusters(t)
 	archive := filepath.Join(c.dir, "archive")
@@ -334,6 +366,17 @@ func TestRestoresAreNoticed(t *testing.T) {
 			t.Fatal("the standby doesn't get the events")
 		}
 	}
+	standby.refused()
+	// Of several hosts, the primary is taken.
+	both := fmt.Sprintf("postgres:///postgres?host=%s,%s&user=postgres", standby.socket(), first.socket())
+	if db, err := database.Open(t.Context(), both, database.Options{}); err != nil {
+		t.Errorf("opening a standby or its primary: %v", err)
+	} else {
+		if _, err := db.Store.Tail(t.Context(), model.Position{}, 10); err != nil {
+			t.Error(err)
+		}
+		db.Close()
+	}
 	b.add("3")
 	first.exec(b.pool, `SELECT pg_create_restore_point('here')`)
 	b.add("4", "5", "6")
@@ -346,6 +389,11 @@ func TestRestoresAreNoticed(t *testing.T) {
 	standby.stop("fast")
 	standby.start()
 	b.at(standby).notRaised("a restart after it", promoted)
+	if db, err := database.Open(t.Context(), standby.url(), database.Options{}); err != nil {
+		t.Errorf("opening what is the primary now: %v", err)
+	} else {
+		db.Close()
+	}
 
 	// To a point in time.
 	if err := os.WriteFile(filepath.Join(c.dir, "backup", "recovery.signal"), nil, 0o644); err != nil {

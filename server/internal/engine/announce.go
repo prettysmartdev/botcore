@@ -18,16 +18,6 @@ type announced struct {
 	bus bus.Bus
 }
 
-// SetQueue gives the store the queue. Wakes for the built-in one also go to
-// other instances, which may have the runner that is free. Another driver
-// reaches them itself.
-func (s *announced) SetQueue(q driver.Queue) {
-	if q.Info().Name == "builtin" {
-		q = tellingQueue{q, s.bus}
-	}
-	s.Store.SetQueue(q)
-}
-
 func (s *announced) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
 	return s.appending(fn, func(fn func(store.Fenced) error) error { return s.Store.Fenced(ctx, l, fn) })
 }
@@ -63,14 +53,15 @@ func (f watched) Append(ctx context.Context, turn, stepKey string, events ...mod
 	return f.Fenced.Append(ctx, turn, stepKey, events...)
 }
 
+// tellingQueue tells the other instances of each wake.
 type tellingQueue struct {
 	driver.Queue
 	bus bus.Bus
 }
 
-func (q tellingQueue) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
+func (q tellingQueue) Wake(ctx context.Context, w driver.Wake) error {
 	q.bus.Publish(bus.Message{Work: true})
-	return q.Queue.Wake(ctx, tx, w)
+	return q.Queue.Wake(ctx, w)
 }
 
 // heard takes what the bus delivers. What this instance did itself, it has

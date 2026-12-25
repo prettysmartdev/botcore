@@ -49,8 +49,8 @@ func TestConformanceAskParks(t *testing.T) {
 		if !th.answer(turn, "q", `{"yes":true}`) {
 			t.Error("the first answer was not accepted")
 		}
-		if th.answer(turn, "q", `{"yes":false}`) {
-			t.Error("a second answer was accepted")
+		if got := th.tryAnswer(turn, "q", `{"yes":false}`); got.GetAccepted() || got.GetRefusal() != botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED {
+			t.Errorf("a second answer: %v", got)
 		}
 		b := w.start(s, "b", options{slots: 1})
 		th.await(turn, "turn.parked", 2)
@@ -90,6 +90,14 @@ func TestConformanceAskHeld(t *testing.T) {
 			t.Errorf("the turn was stopped with %q", n.Code)
 		}
 		old.end(o, "failed")
+		// Readers see that the question is closed, and so does a late answer.
+		old.await(o, "question.expired", 1)
+		if got := old.tryAnswer(o, "q", `"late"`); got.GetAccepted() || got.GetRefusal() != botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED {
+			t.Errorf("an answer after the limit: %v", got)
+		}
+		if got := cancelled.tryAnswer(c, "q", `"late"`); got.GetAccepted() || got.GetRefusal() != botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED {
+			t.Errorf("an answer to a cancelled turn: %v", got)
+		}
 		old.end(old.run(work("next")), "done")
 		w.check("ask-held", whole)
 	})

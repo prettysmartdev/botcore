@@ -146,7 +146,7 @@ export class AcpSession implements Session {
       ...(preface && { transcript_bytes: Buffer.byteLength(preface) }),
     };
     await turn.step("acp/session", "once", (step) => {
-      step.emit(eventTypes.session, info);
+      step.emit(eventTypes.session, "", info);
       step.setRef(refNames.session, this.#id);
     });
     this.#setRef(refNames.session, this.#id);

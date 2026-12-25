@@ -479,7 +479,7 @@ func (b *botcore) delete() {
 		for _, r := range b.runners {
 			if r.rt != nil && !r.retired {
 				r.send(wiretest.Notice{Deleted: &wire.Deletion{
-					ID: 1, Thread: threadID, Runtime: b.runtime, Scope: b.cfg.Scope, Refs: b.refs,
+					ID: 1, Take: "1", Thread: threadID, Runtime: b.runtime, Scope: b.cfg.Scope, Refs: b.refs,
 				}})
 			}
 		}
@@ -639,7 +639,8 @@ func (b *botcore) ask(t *turn, s *step, fresh bool, question json.RawMessage) wi
 		b.write(t, s.Key, "answer", map[string]any{"key": s.Key, "answer": s.answer})
 		return s.finish(s.answer)
 	case !t.rt.Park && time.Since(s.asked) >= b.cfg.AskLimit:
-		s.State, s.Error = failed, "nobody answered within the limit"
+		s.State, s.Error = failed, "nobody answered within the limit of "+b.cfg.AskLimit.String()
+		b.write(t, s.Key, "question.expired", map[string]any{"key": s.Key, "error": s.Error})
 		return s.outcome()
 	}
 	return b.park(t, s)
@@ -759,7 +760,7 @@ func (b *botcore) saveJobs(id core.TurnID, step string, jobs []wire.Job) {
 }
 
 func reserved(typ string) bool {
-	for _, p := range []string{"turn.", "step.", "child."} {
+	for _, p := range []string{"turn.", "step.", "child.", "question."} {
 		if strings.HasPrefix(typ, p) {
 			return true
 		}
@@ -830,6 +831,7 @@ func (b *botcore) SaveRefs(l wire.Lease, s wire.Save) error {
 		b.saveRefs(s.Refs)
 		if s.Release {
 			if t := b.turn(s.Unstarted); t != nil && t.status == isRunning && len(t.steps) == 0 {
+				b.write(t, "", "turn.requeued", map[string]any{"attempt": t.attempts})
 				t.status = queued
 				t.attempts--
 			}
@@ -864,7 +866,7 @@ func (b *botcore) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 	return states, nil
 }
 
-func (b *botcore) DeletionDone(string, int64) error {
+func (b *botcore) DeletionDone(string, int64, string) error {
 	b.update(func() { b.cleaned = true })
 	return nil
 }

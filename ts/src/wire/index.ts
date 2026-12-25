@@ -13,15 +13,17 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 
 import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
-import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
-import { fromConnect, TransportError } from "./errors.js";
+import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
 import type * as t from "./types.js";
+import { checkURL } from "./url.js";
 
-export { isUnreachable, TransportError } from "./errors.js";
+export { checkURL };
+export { isRetryable, isUnreachable, TransportError } from "./errors.js";
 export { backoff, Bell, now, onAbort, Scope, sleep, timer } from "../core/index.js";
 export type * from "./types.js";
 
@@ -56,6 +58,11 @@ export const crashed = new Error("the runner crashed");
 type Unary<I, O> = (request: I, options?: CallOptions) => Promise<O>;
 
 const effects = { pure: pb.Effect.PURE, idempotent: pb.Effect.IDEMPOTENT, once: pb.Effect.ONCE };
+const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
+  [AnswerRefusal.ANSWERED]: "answered",
+  [AnswerRefusal.EXPIRED]: "expired",
+  [AnswerRefusal.TURN_ENDED]: "turn_ended",
+};
 const statuses = { done: TurnStatus.DONE, failed: TurnStatus.FAILED, cancelled: TurnStatus.CANCELLED };
 
 const bytes = (json: string) => new TextEncoder().encode(json);
@@ -77,9 +84,10 @@ export class Conn {
       this.#client = share.#client;
       return;
     }
+    checkURL(options.url);
     // A runner makes many small calls at once, all to the same host.
     const pool = { keepAlive: true, maxFreeSockets: 64 };
-    this.#agent = options.url.startsWith("https:") ? new https.Agent(pool) : new http.Agent(pool);
+    this.#agent = /^https:/i.test(options.url) ? new https.Agent(pool) : new http.Agent(pool);
     const headers: Interceptor = (next) => (req) => {
       req.header.set("Authorization", `Bearer ${options.token}`);
       req.header.set(versionHeader, protocolVersion);
@@ -142,8 +150,8 @@ export class Conn {
             on.wake(message.value.threadId);
             break;
           case "deleted": {
-            const { id, threadId, runtime, scope, refs } = message.value;
-            on.deleted({ id, thread: threadId, runtime, scope, refs: fromRefs(refs) });
+            const { id, take, threadId, runtime, scope, refs } = message.value;
+            on.deleted({ id, take, thread: threadId, runtime, scope, refs: fromRefs(refs) });
           }
         }
       }
@@ -180,11 +188,11 @@ export class Conn {
   }
 
   /**
-   * Confirms a deletion. It is repeated: a second call finds the notice gone, which
-   * is what it asks for.
+   * Confirms a deletion. The take is that of the last notice, or it changes nothing.
+   * It is repeated: a second call finds the deletion gone, which is what it asks for.
    */
-  async deletionDone(signal: AbortSignal, runnerId: string, id: bigint): Promise<void> {
-    await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id });
+  async deletionDone(signal: AbortSignal, runnerId: string, id: bigint, take: string): Promise<void> {
+    await repeat(signal, clientRetryFor, this.#runtime.deletionDone, { runnerId, id, take });
   }
 
   /** Makes a client call that isn't safe to repeat. */
@@ -221,8 +229,10 @@ export class Conn {
    * Answers a question. It isn't repeated: if the first call got through and its response was
    * lost, the second would report "not accepted" for an answer that was.
    */
-  async answer(signal: AbortSignal, thread: string, turn: string, key: string, answer: string): Promise<boolean> {
-    return (await this.#once(signal, this.#client.answer, { threadId: thread, turnId: turn, key, answer: bytes(answer) })).accepted;
+  async answer(signal: AbortSignal, thread: string, turn: string, key: string, answer: string): Promise<t.Answered> {
+    const got = await this.#once(signal, this.#client.answer, { threadId: thread, turnId: turn, key, answer: bytes(answer) });
+    const refusal = refusals[got.refusal];
+    return { accepted: got.accepted, ...(refusal && { refusal }) };
   }
 
   /** Cancels a turn, or every unfinished turn of a thread or of a tree. */
@@ -261,9 +271,10 @@ export class Conn {
 
   /**
    * Gives the updates of a subscription until the signal ends, whose reason it then throws. When
-   * the connection breaks, it goes on from the last cursor, for as long as it takes. Only if the
-   * very first connection can't be made, it gives up after a few seconds. The reader can take
-   * its time.
+   * the connection breaks, or botcore is unavailable or busy when it connects again, it goes on
+   * from the last cursor, for as long as it takes. Only if the very first connection can't be
+   * made, it gives up after a few seconds, or at once if botcore is busy. The reader can take its
+   * time.
    */
   async *subscribe(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
     const begun = now();
@@ -277,7 +288,7 @@ export class Conn {
           yield u;
         }
       } catch (err) {
-        if (!(err instanceof TransportError) || (first && now() - begun > clientRetryFor)) throw err;
+        if (!isRetryable(err) || (first && (!isPassing(err) || now() - begun > clientRetryFor))) throw err;
       }
       await sleep(readerDelay(Math.max(attempt, 0)), signal);
     }
@@ -451,8 +462,8 @@ export class Held {
 }
 
 /**
- * Makes a call that is safe to repeat. It tries again after transport errors, for
- * about as long as limit, and gives up early when the signal ends.
+ * Makes a call that is safe to repeat. It tries again after transport errors and while
+ * botcore is unavailable, for about as long as limit, and gives up early when the signal ends.
  */
 async function repeat<I, O>(
   signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
@@ -469,7 +480,7 @@ async function repeat<I, O>(
       // again, and the end of the signal isn't.
       const err = fromConnect(signal, thrown);
       const wait = backoff(attempt, minBackoff, maxBackoff);
-      if (!(err instanceof TransportError) || now() + wait > deadline) throw err;
+      if (!isPassing(err) || now() + wait > deadline) throw err;
       await sleep(wait, signal);
     }
   }

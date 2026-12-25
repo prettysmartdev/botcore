@@ -24,7 +24,7 @@ import (
 var quiet = slog.New(slog.DiscardHandler)
 
 func TestNewChecksTargets(t *testing.T) {
-	send := func(context.Context, driver.Tx, string, driver.Job) error { return nil }
+	send := func(context.Context, string, driver.Job) error { return nil }
 	for name, targets := range map[string][]outbox.Target{
 		"no queue":       {{Name: "a", Send: send}},
 		"no way to send": {{Name: "a", Queues: []string{"q"}}},
@@ -32,7 +32,7 @@ func TestNewChecksTargets(t *testing.T) {
 		"a queue twice":  {{Name: "a", Queues: []string{"q", "q"}, Send: send}},
 		"a shared queue": {{Name: "a", Queues: []string{"q"}, Send: send}, {Name: "b", Queues: []string{"q"}, Send: send}},
 	} {
-		if _, err := outbox.New(nil, outbox.Options{Targets: targets}); err == nil {
+		if _, err := outbox.New(nil, outbox.Options{Targets: targets}); err == nil || strings.HasPrefix(err.Error(), "outbox:") { // operators read it
 			t.Errorf("New accepted %s", name)
 		}
 	}
@@ -71,18 +71,18 @@ func (m *memory) TakeOutbox(_ context.Context, queues []string, redelivery time.
 	return out, nil
 }
 
-func (m *memory) OutboxDone(_ context.Context, id string, _ func(driver.Tx) error) error {
+func (m *memory) OutboxDone(_ context.Context, done model.OutboxEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.jobs = slices.DeleteFunc(m.jobs, func(e *entry) bool { return e.ID == id })
+	m.jobs = slices.DeleteFunc(m.jobs, func(e *entry) bool { return e.ID == done.ID && e.Attempts == done.Attempts })
 	return nil
 }
 
-func (m *memory) OutboxRetry(_ context.Context, id string, wait time.Duration) error {
+func (m *memory) OutboxRetry(_ context.Context, again model.OutboxEntry, wait time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.jobs {
-		if e.ID == id {
+		if e.ID == again.ID && e.Attempts == again.Attempts {
 			e.due = time.Now().Add(wait)
 		}
 	}
@@ -129,7 +129,7 @@ func TestRetries(t *testing.T) {
 		var good time.Duration = -1
 		_, stop := start(t, m, outbox.Options{Sweep: time.Second, Retry: time.Second, Targets: []outbox.Target{{
 			Queues: []string{"q"},
-			Send: func(_ context.Context, _ driver.Tx, _ string, j driver.Job) error {
+			Send: func(_ context.Context, _ string, j driver.Job) error {
 				if j.ID == "good" {
 					good = time.Since(began)
 					return nil
@@ -156,7 +156,7 @@ func TestStored(t *testing.T) {
 		m := &memory{}
 		var logged strings.Builder
 		sent := map[string]time.Time{}
-		send := func(_ context.Context, _ driver.Tx, queue string, _ driver.Job) error {
+		send := func(_ context.Context, queue string, _ driver.Job) error {
 			sent[queue] = time.Now()
 			return nil
 		}
@@ -192,7 +192,7 @@ func TestSendThatHangs(t *testing.T) {
 		var mu sync.Mutex
 		tries, sent := map[string]int{}, map[string]time.Duration{}
 		b, stop := start(t, m, outbox.Options{Sweep: time.Second, Retry: time.Second, Redelivery: 40 * time.Second, Targets: []outbox.Target{
-			{Queues: []string{"bad", "good"}, Send: func(ctx context.Context, _ driver.Tx, queue string, j driver.Job) error {
+			{Queues: []string{"bad", "good"}, Send: func(ctx context.Context, queue string, j driver.Job) error {
 				mu.Lock()
 				tries[j.ID]++
 				mu.Unlock()
@@ -260,11 +260,11 @@ func (c *cancelling) TakeOutbox(ctx context.Context, queues []string, redelivery
 	return out, c.hit(ctx, "take")
 }
 
-func (c *cancelling) OutboxRetry(ctx context.Context, id string, wait time.Duration) error {
+func (c *cancelling) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
 	if err := c.hit(ctx, "retry"); err != nil {
 		return err
 	}
-	return c.memory.OutboxRetry(ctx, id, wait)
+	return c.memory.OutboxRetry(ctx, e, wait)
 }
 
 // Whenever the instance is told to stop, a job it doesn't send is not left
@@ -276,7 +276,7 @@ func TestStopWhileSettling(t *testing.T) {
 			c := &cancelling{stop: cancel, at: at}
 			c.add("q", "x")
 			b, err := outbox.New(c, outbox.Options{Redelivery: time.Hour, Retry: time.Second, Logger: quiet, Targets: []outbox.Target{{
-				Queues: []string{"q"}, Send: func(context.Context, driver.Tx, string, driver.Job) error { return errors.New("no") }}}})
+				Queues: []string{"q"}, Send: func(context.Context, string, driver.Job) error { return errors.New("no") }}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -349,56 +349,46 @@ func (r *rig) empty() {
 // Two instances deliver from one outbox, each through a store of its own.
 // Every job is sent once, although some fail at first.
 func TestTwoInstances(t *testing.T) {
-	for _, shares := range []bool{false, true} {
-		t.Run(fmt.Sprintf("SharesTx %v", shares), func(t *testing.T) {
-			r := newRig(t)
-			other, err := database.Open(t.Context(), r.db.URL)
-			r.ok(err)
-			t.Cleanup(other.Close)
-			var mu sync.Mutex
-			tries, accepted := map[string]int{}, map[string]int{}
-			target := outbox.Target{Queues: []string{"q"}, SharesTx: shares, Send: func(ctx context.Context, tx driver.Tx, _ string, j driver.Job) error {
-				if shares != (tx != nil) {
-					t.Errorf("SharesTx is %v and the transaction %v", shares, tx)
-				}
-				mu.Lock()
-				tries[j.ID]++
-				fail := j.Kind[len(j.Kind)-1] == '3' && tries[j.ID] == 1
-				if !fail {
-					accepted[j.ID]++
-				}
-				mu.Unlock()
-				insert := func(tx driver.Tx) error {
-					err := dbtest.ExecTx(ctx, tx, `INSERT INTO jobs VALUES ($1)`, j.ID)
-					if fail && err == nil {
-						err = errors.New("not now")
-					}
-					return err
-				}
-				if tx != nil {
-					return insert(tx)
-				}
-				return r.db.InTx(ctx, insert)
-			}}
-			o := outbox.Options{Sweep: 5 * time.Millisecond, Retry: 5 * time.Millisecond, Targets: []outbox.Target{target}}
-			start(t, r.db.Store, o)
-			start(t, other.Store, o)
-			const jobs = 60
-			for range 3 {
-				r.add(jobs / 3)
+	r := newRig(t)
+	other, err := database.Open(t.Context(), r.db.URL, database.Options{})
+	r.ok(err)
+	t.Cleanup(other.Close)
+	var mu sync.Mutex
+	tries, accepted := map[string]int{}, map[string]int{}
+	target := outbox.Target{Queues: []string{"q"}, Send: func(ctx context.Context, _ string, j driver.Job) error {
+		mu.Lock()
+		tries[j.ID]++
+		fail := j.Kind[len(j.Kind)-1] == '3' && tries[j.ID] == 1
+		if !fail {
+			accepted[j.ID]++
+		}
+		mu.Unlock()
+		insert := func(tx driver.Tx) error {
+			err := dbtest.ExecTx(ctx, tx, `INSERT INTO jobs VALUES ($1)`, j.ID)
+			if fail && err == nil {
+				err = errors.New("not now")
 			}
-			r.empty()
-			mu.Lock()
-			defer mu.Unlock()
-			if stored, _ := r.counts(); stored != jobs || len(accepted) != jobs {
-				t.Fatalf("%d jobs arrived and %d were sent; want %d", stored, len(accepted), jobs)
-			}
-			for id, n := range accepted {
-				if n != 1 {
-					t.Errorf("job %s was accepted %d times; want once", id, n)
-				}
-			}
-		})
+			return err
+		}
+		return r.db.InTx(ctx, insert)
+	}}
+	o := outbox.Options{Sweep: 5 * time.Millisecond, Retry: 5 * time.Millisecond, Targets: []outbox.Target{target}}
+	start(t, r.db.Store, o)
+	start(t, other.Store, o)
+	const jobs = 60
+	for range 3 {
+		r.add(jobs / 3)
+	}
+	r.empty()
+	mu.Lock()
+	defer mu.Unlock()
+	if stored, _ := r.counts(); stored != jobs || len(accepted) != jobs {
+		t.Fatalf("%d jobs arrived and %d were sent; want %d", stored, len(accepted), jobs)
+	}
+	for id, n := range accepted {
+		if n != 1 {
+			t.Errorf("job %s was accepted %d times; want once", id, n)
+		}
 	}
 }
 
@@ -418,7 +408,7 @@ func TestDeathWhileSending(t *testing.T) {
 	var got []string
 	var first time.Time
 	start(t, r.db.Store, outbox.Options{Sweep: 10 * time.Millisecond, Targets: []outbox.Target{{Queues: []string{"q"},
-		Send: func(ctx context.Context, _ driver.Tx, _ string, j driver.Job) error {
+		Send: func(ctx context.Context, _ string, j driver.Job) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if got = append(got, j.ID); len(got) == 1 {

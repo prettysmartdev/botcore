@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -442,12 +441,8 @@ func TestConformanceFollowReload(t *testing.T) {
 		}
 		all := browser.await("end", func(e sse) bool { return e.name == "end" })
 		last := all[len(all)-1]
-		// The words are botcore's.
-		var refusal *connect.Error
-		if _, err := w.api.ListEvents(w.ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: th.id})); !errors.As(err, &refusal) {
-			t.Fatalf("the log of a deleted thread: %v", err)
-		}
-		want := fmt.Sprintf("event: end\ndata: {\"code\":\"not_found\",\"message\":%s}\n\n", encode(refusal.Message()))
+		// The words are the BFF's, and botcore's are not for browsers.
+		const want = "event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no such thing, or this login may not see it\",\"status\":404}\n\n"
 		if last.raw != want {
 			t.Errorf("the last event is %q, want %q", last.raw, want)
 		}

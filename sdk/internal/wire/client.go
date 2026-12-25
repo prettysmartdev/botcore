@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 
@@ -30,7 +31,7 @@ func (c *Conn) CreateThread(ctx context.Context, n NewThread) (core.ThreadID, er
 	case n.Runtime != "":
 		req.Agent = &botcorev1.CreateThreadRequest_Runtime{Runtime: n.Runtime}
 	}
-	res, err := once(ctx, c.client.CreateThread, req)
+	res, err := once(ctx, c, c.client.CreateThread, req)
 	return core.ThreadID(res.GetThreadId()), err
 }
 
@@ -62,9 +63,9 @@ func (c *Conn) Submit(ctx context.Context, s Submit) (Submitted, error) {
 	var res *botcorev1.SubmitResponse
 	var err error
 	if s.Key == "" {
-		res, err = once(ctx, c.client.Submit, req)
+		res, err = once(ctx, c, c.client.Submit, req)
 	} else {
-		res, err = repeat(ctx, clientRetryFor, c.client.Submit, req)
+		res, err = repeat(ctx, c, clientRetryFor, c.client.Submit, req)
 	}
 	return Submitted{Turn: core.TurnID(res.GetTurnId()), Created: res.GetCreated(), Steered: res.GetSteered()}, err
 }
@@ -72,11 +73,23 @@ func (c *Conn) Submit(ctx context.Context, s Submit) (Submitted, error) {
 // Answer answers a question. It isn't repeated: if the first call got through
 // and its response was lost, the second would report "not accepted" for an
 // answer that was.
-func (c *Conn) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer json.RawMessage) (accepted bool, err error) {
-	res, err := once(ctx, c.client.Answer, &botcorev1.AnswerRequest{
+func (c *Conn) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer json.RawMessage) (Answered, error) {
+	res, err := once(ctx, c, c.client.Answer, &botcorev1.AnswerRequest{
 		ThreadId: string(th), TurnId: string(turn), Key: key, Answer: answer,
 	})
-	return res.GetAccepted(), err
+	return Answered{Accepted: res.GetAccepted(), Refusal: refusals[res.GetRefusal()]}, err
+}
+
+// Answered says whether an answer was taken, and if not, why.
+type Answered struct {
+	Accepted bool
+	Refusal  string
+}
+
+var refusals = map[botcorev1.AnswerRefusal]string{
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED:   "answered",
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED:    "expired",
+	botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED: "turn_ended",
 }
 
 // CancelTurn cancels one turn.
@@ -96,14 +109,14 @@ func (c *Conn) CancelTree(ctx context.Context, root core.ThreadID) error {
 }
 
 func (c *Conn) cancel(ctx context.Context, req *botcorev1.CancelRequest) error {
-	_, err := repeat(ctx, clientRetryFor, c.client.Cancel, req)
+	_, err := repeat(ctx, c, clientRetryFor, c.client.Cancel, req)
 	return err
 }
 
 // Delete deletes a thread and, if tree is set, every thread below it. It isn't
 // repeated: a second call would report "not found" for a delete that worked.
 func (c *Conn) Delete(ctx context.Context, th core.ThreadID, tree bool) error {
-	_, err := once(ctx, c.client.Delete, &botcorev1.DeleteRequest{ThreadId: string(th), Tree: tree})
+	_, err := once(ctx, c, c.client.Delete, &botcorev1.DeleteRequest{ThreadId: string(th), Tree: tree})
 	return err
 }
 
@@ -123,7 +136,7 @@ func fromBot(b *botcorev1.Bot) Bot {
 // why it can be repeated: a second call finds the version the first one stored.
 // It then reports created as false.
 func (c *Conn) PutBot(ctx context.Context, name, runtime string, refs map[string]string) (b Bot, created bool, err error) {
-	res, err := repeat(ctx, clientRetryFor, c.client.PutBot, &botcorev1.PutBotRequest{Name: name, Runtime: runtime, Refs: refs})
+	res, err := repeat(ctx, c, clientRetryFor, c.client.PutBot, &botcorev1.PutBotRequest{Name: name, Runtime: runtime, Refs: refs})
 	if err != nil {
 		return Bot{}, false, err
 	}
@@ -132,7 +145,7 @@ func (c *Conn) PutBot(ctx context.Context, name, runtime string, refs map[string
 
 // GetBot reads a version of a bot, or the newest one if version is 0.
 func (c *Conn) GetBot(ctx context.Context, name string, version int) (Bot, error) {
-	res, err := repeat(ctx, clientRetryFor, c.client.GetBot, &botcorev1.GetBotRequest{Name: name, Version: clamp(version)})
+	res, err := repeat(ctx, c, clientRetryFor, c.client.GetBot, &botcorev1.GetBotRequest{Name: name, Version: clamp(version)})
 	if err != nil {
 		return Bot{}, err
 	}
@@ -145,7 +158,7 @@ func clamp(n int) int32 { return int32(max(math.MinInt32, min(n, math.MaxInt32))
 
 // ListEvents reads one page of a thread's log, and says where the log ends.
 func (c *Conn) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
-	res, err := repeat(ctx, clientRetryFor, c.client.ListEvents, &botcorev1.ListEventsRequest{
+	res, err := repeat(ctx, c, clientRetryFor, c.client.ListEvents, &botcorev1.ListEventsRequest{
 		ThreadId: string(th), AfterSeq: after, Limit: clamp(limit),
 	})
 	if err != nil {
@@ -201,4 +214,18 @@ func rawJSON(b []byte) json.RawMessage {
 // zero character.
 func ErrorText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
+}
+
+// shortError is how many bytes ShortError leaves of a text.
+const shortError = 900
+
+// ShortError cuts the text of an error that botcore refused, which knows how much
+// it stores and doesn't tell. The start says most, and an error that isn't stored
+// at all makes the work run again. The SDK for TypeScript cuts at the same byte.
+func ShortError(s string) string {
+	s = ErrorText(s)
+	if len(s) <= shortError {
+		return s
+	}
+	return fmt.Sprintf("%s… (cut, it had %d bytes)", strings.ToValidUTF8(s[:shortError], ""), len(s))
 }

@@ -39,7 +39,8 @@ func (s *server) submit(ctx context.Context, t *testing.T, thread, text string) 
 }
 
 // subscribe opens a stream. Its messages come through the channel, which is
-// closed after the last one.
+// closed after the last one. The returned function waits for that and says why the
+// stream ended: Err may not be called while Receive runs.
 func (s *server) subscribe(ctx context.Context, t *testing.T, req *botcorev1.SubscribeRequest) (<-chan *botcorev1.SubscribeResponse, func() error) {
 	t.Helper()
 	r := connect.NewRequest(req)
@@ -48,14 +49,22 @@ func (s *server) subscribe(ctx context.Context, t *testing.T, req *botcorev1.Sub
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := make(chan *botcorev1.SubscribeResponse, 1000)
+	out, ended := make(chan *botcorev1.SubscribeResponse, 1000), make(chan struct{})
 	go func() {
+		defer close(ended)
 		defer close(out)
 		for stream.Receive() {
 			out <- stream.Msg()
 		}
 	}()
-	return out, stream.Err
+	return out, func() error {
+		select {
+		case <-ended:
+			return stream.Err()
+		case <-time.After(60 * time.Second):
+			return errors.New("the stream didn't end")
+		}
+	}
 }
 
 func under(tiers ...string) *botcorev1.Selector {
@@ -174,7 +183,7 @@ func TestSubscribeRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.Receive() || connect.CodeOf(bare.Err()) != connect.CodePermissionDenied {
+	if bare.Receive() || connect.CodeOf(bare.Err()) != connect.CodeUnauthenticated {
 		t.Errorf("without a token: %v", bare.Err())
 	}
 }

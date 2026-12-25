@@ -2,7 +2,8 @@
 
 ## Installing and running
 Installation:
-- The `botcore` binary, the container image, or the Go server module embedded in a program.
+- The `botcore` binary, which `make build` makes, or the Go server module embedded in a program.
+- Released binaries and a container image (planned, #15).
 
 Setup and run:
 - Run `botcore migrate`, then `botcore serve`.
@@ -15,11 +16,14 @@ Environment variables:
 | `BOTCORE_DATABASE_URL` | Server | Postgres URL (`postgres://…`) or SQLite file (`sqlite:PATH`) |
 | `BOTCORE_BUS` | Server | `memory`, `poll` or `postgres`. By default `postgres` on Postgres and `memory` on SQLite. |
 | `BOTCORE_LISTEN` | Server | Address to listen on |
-| `BOTCORE_URL` | Runners, clients | Where botcore is |
-| `BOTCORE_TOKEN` | Runners, clients | The token to send |
-| `BOTCORE_TOKEN` | Server | Optional. An admin token besides those in the database, for local use and the first start |
+| `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` | Server | Optional. PEM files with a certificate, followed by those that signed it, and its private key. Then botcore serves TLS on that address and nothing else. Both or neither. They are read at the start, so restart botcore after a renewal. |
+| `BOTCORE_TOKEN` | Server | Optional. An admin token besides those in the database, for local use and the first start. At least 16 bytes |
 
-A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs.
+The SDKs read no environment variables. A runner or an app gives them the URL and the token in the configuration, from wherever it keeps its secrets. The programs in `example/` read `BOTCORE_URL` and `BOTCORE_TOKEN` for that, and a program of your own can do the same.
+
+A SQLite file is always written with its prefix: `sqlite:botcore.db` is relative to the working directory, and `sqlite:/var/lib/botcore/botcore.db` is absolute. `botcore migrate` creates the file. `botcore serve` doesn't, so a wrong path is an error and not an empty database. The file must be on a local disk, because all botcore processes that share it must run on one host. SQLite keeps two more files next to it, with `-wal` and `-shm` added to the name, and they belong to the database: back it up with SQLite's own tools or Litestream, not by copying the one file while botcore runs. Stop botcore before you replace the file, and remove all three first.
+
+SQLite has no clock of its own, so leases use the host's. If it is set forward by more than a second, instances that run notice and no lease runs out for that. One that starts right after can still take threads from runners that are alive. Their turns are then lost and count as an attempt. If the clock is set back, the threads of a runner that is gone wait that much longer. Jobs in the outbox and deletions that are being delivered can be sent once more. Let the host's time service slew the clock and not step it.
 
 Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore serve --help` lists them. These are the limits, and what matters for runtimes, bridges and live readers:
 
@@ -28,13 +32,50 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_MAX_QUEUED` | 100 | How many unfinished turns one thread may have before a submit is refused as busy |
 | `BOTCORE_MAX_TENANT_TURNS` | 10000 | How many unfinished turns one tenant may have, queued, running and parked, over all its threads, before a submit is refused as busy. All instances, and programs that use `server/submit`, need the same value |
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
-| `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again |
+| `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
 | `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing |
+| `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
+| `BOTCORE_TENANT_CATCH_UPS` | Half of `BOTCORE_CATCH_UPS`, rounded up | How many of these reads may be for one tenant, also when no other tenant has any |
+| `BOTCORE_DB_IDLE_TIMEOUT` | 10s | How long a transaction of botcore's own may sit idle before Postgres ends it, at least 1s |
+| `BOTCORE_DB_LOCK_TIMEOUT` | 10s | How long a transaction of botcore's own may wait for a lock in Postgres, at least 1s. What waited fails as unavailable and is tried again. |
 
-Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to 3 for live readers and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, so calls that wait for a lock leave one for heartbeats and token lookups.
+What one call may carry has limits too. botcore checks them before it does anything with a message, and answers `invalid` with the field, its size and the limit. All of them are in `server/internal/data/config/limits.go`:
 
-An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN`, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
+| Variable | Default | Limits |
+|---|---|---|
+| `BOTCORE_MAX_REQUEST_BYTES` | 8388608 (8 MiB) | The body of one request, as it arrives and unpacked. The others only matter below it. |
+| `BOTCORE_MAX_INPUT_BYTES` | 1048576 (1 MiB) | The input of one submit or spawn, all its messages together. It goes into the log, the runner's assignment and to every live reader. |
+| `BOTCORE_MAX_RESULT_BYTES` | 4194304 (4 MiB) | The result or the error of a step or a turn, a question, and an answer |
+| `BOTCORE_MAX_EVENT_BYTES` | 1048576 (1 MiB) | The data of one event |
+| `BOTCORE_MAX_OUTBOX_BYTES` | 1048576 (1 MiB) | The data of one job for an app's queue |
+| `BOTCORE_MAX_TEXT_BYTES` | 4194304 (4 MiB) | One piece of a step's text. A runner sends what it collected since the last piece that was stored, so after an outage this can be much. A piece that is refused fails its step. |
+| `BOTCORE_MAX_STREAMS` | 10000 | How many streams one token may have open at one instance, of runners and of live readers together. More are refused as `busy`. |
+| | 4096 | The value of a ref |
+| | 64 | Labels of a thread, with keys up to 256 bytes and values up to 1024 |
+| | 16 | Tiers of a scope, with up to 128 bytes each |
+| | 10000 | Entries of any other list in a request, except the leases in a heartbeat |
+| | 2600 | Bytes in any other text, such as a name, a key or an id |
+| | 65536 | Bytes in a request's headers. More is status 431. |
+| | 1m | How long a caller may take to send a request's body, and 10s for its headers |
+
+- Streams are counted at each instance, so with several a token can have that many at each. All readers of a BFF share its one service token: raise the limit if more people than that read at once.
+- The rows without a variable can't be set.
+- botcore looks at the token before it reads a request's body. What a caller without a good one sends is thrown away as it comes.
+- A caller that sends too much, or has no good token, gets the answer at once, while it still sends. Over HTTP/1.1 botcore then reads the rest and throws it away, so that a caller that reads only after it has sent everything gets the answer too: up to four times `BOTCORE_MAX_REQUEST_BYTES`, but at least 32 MiB, and for at most 5 seconds. After that it closes the connection, and a caller that hasn't read the answer by then may see a reset instead, which the SDKs report as a botcore that can't be reached.
+- An embedded botcore has the same limits for its calls in memory. They don't hold for jobs that a bridge receives and for `server/submit`, whose input comes from the app's own transactions. The limits on headers and on the time for them are those of the HTTP server that the program itself starts.
+
+botcore needs Postgres 15 or later, and refuses an older server when it starts.
+
+Connections to Postgres: each instance has a pool for calls, which has as many connections as the host has cores and at least 4, and one more, plus up to `BOTCORE_CATCH_UPS` and one more for live readers, and 2 for the `postgres` bus. `pool_max_conns` in the database URL sets the size of the pool. Transactions use all but one of its connections, so calls that wait for a lock leave one for heartbeats and token lookups. botcore asks for TCP keepalives on them after 15 seconds of silence, so that one to a host that vanished is closed within about half a minute.
+
+An embedded botcore takes the same settings under the same names, from the environment or wherever the program gets them. It has no use for `BOTCORE_LISTEN` and the TLS files, and `BOTCORE_TOKEN` matters only if the program puts it on a port.
+
+A misspelt setting doesn't start with the default:
+- Names that begin with `BOTCORE_` belong to botcore. The binary refuses one that is no setting, says which name it probably means, and lists every wrong one at once. The settings are what `botcore serve --help` lists.
+- A setting that is there but empty is refused too, except `BOTCORE_TOKEN`, where empty means that there is none.
+- These are left alone: `BOTCORE_URL`, because one file of variables can serve botcore and its runners. Names that begin with `BOTCORE_TEST_`, which only botcore's own tests read. And what Kubernetes sets for a service called `botcore` or `botcore-…`, such as `BOTCORE_SERVICE_HOST` and `BOTCORE_PORT_8080_TCP`.
+- An embedded botcore sees only the names that it asks for. A program that takes the settings from its environment calls `server.CheckEnviron(os.Environ())` first.
 
 Secrets:
 - The database URL and service tokens come from the environment or a secret manager, never from the repository.
@@ -48,19 +89,30 @@ Tokens:
 - To replace a token, create the new one, give it to the service or runner, and revoke the old one. A runner that restarts with a new token is a new owner, so stop the old one first: it then gives its threads up.
 - Give instances no `BOTCORE_TOKEN` in production once there is an admin token, because it can't be revoked.
 
+How exact the limits are:
+- The limits per thread, per tenant and per tree are back-pressure. They keep a caller that submits too much, or an agent that spawns too much, from filling the database and starving others. They are not exact quotas: don't bill by them, and don't rely on them for a number that must never be passed.
+- A count can end up over its limit by what is stored at the same time or without a check: submits in apps' own transactions that commit together, instances with different values, and what botcore stores itself, such as a child's result. [`design.md`](../architecture/design.md) has the cases.
+- So set a limit below what the database and the runners can take, not at it. Over a limit nothing breaks: new submits are refused as `busy` until enough turns have ended, and what was accepted runs.
+- `busy` says to try again later. Callers should wait between attempts. If a tenant is busy for long, it needs more runners or a higher limit.
+
 Version upgrades/downgrades:
+- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A turn that was running goes on if its lease has not run out meanwhile. Else it is taken over from its journal, or fails if its runtime can't replay. An upgrade without downtime is planned (#17).
+- If `botcore migrate` has nothing to do for the new version, the instances can be replaced one after the other. Whether it has shows only when it runs, so plan for the downtime.
 - Upgrade botcore first, then the runners.
 - Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
 
 Database migrations:
-- `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know.
-- An instance checks the version only when it starts. Stop the instances of the old version, migrate, and start the new ones. From version 6 on the database refuses events from an instance that is older than it: its runners get "unavailable" and try again, and nothing is lost or skipped, but no step is stored through it until it is replaced.
+- `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
+- An instance checks the version only when it starts. Stop all instances of the old version, migrate, and start the new ones, which is the downtime above. Nothing makes it safe to leave an old instance running:
+  - Safe on Postgres: an instance of version 5 or older can't break the feeds. The database refuses its events, so its runners get "unavailable" and try again, and no step is stored through it until it is replaced. SQLite has no such check.
+  - Not safe: an instance of version 7 or older that stores an answer, or the end or delete of a child, doesn't mark the parked turn that waits for it. The answer or the child's end is stored, but the turn can go on sleeping, and a second answer is refused because the question has one. Such a turn goes on if a child of its thread ends or is deleted later. Otherwise only a cancel ends it.
+  - Nothing is promised for the other versions either. No version is tested next to a newer schema.
 - botcore migrates only its own tables, never those of an app behind a bridge.
 
 Backup and restore:
 - The database is the only thing to back up.
-- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. On Postgres botcore does it by itself where it sees that something was restored.
+- Raise the store generation with `botcore generation raise` when the database is not simply the one it was. It works on the database itself, so do it before the instances start. Readers then reload their threads instead of trusting old cursors. One raise too many costs only that reload. On Postgres it waits for a transaction that has the events locked, such as an index build, for `BOTCORE_DB_LOCK_TIMEOUT`. Then it fails and has changed nothing: run it again. botcore does it by itself where it sees that something was restored.
 
 | What happened | Raise? |
 |---|---|
@@ -73,11 +125,13 @@ Backup and restore:
 | `pg_upgrade` | Yes |
 | Restore to a point in time | By itself |
 | A standby was promoted | By itself |
-| A disk snapshot of a running Postgres was restored | By itself from Postgres 15 on, else yes |
+| A disk snapshot of a running Postgres was restored | By itself |
 | A disk snapshot of a Postgres that was shut down was restored | Yes |
 | Postgres was restarted | No |
-| Postgres crashed and came back on the same disk | By itself from Postgres 15 on |
-| A SQLite file was replaced by an older copy | Yes |
+| Postgres crashed and came back on the same disk | By itself |
+| A SQLite file was removed, and an older copy or one from Litestream took its place | By itself on Linux, else yes |
+| An older copy was written over a SQLite file, as `cp` does, or its disk was put back | Yes |
+| A SQLite file was moved to another host or disk | By itself on Linux. Nothing was lost, so it isn't needed. |
 
 - When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. In the other cases with a "yes" botcore may notice nothing: without a raise, readers can miss events silently.
 - When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with what changed. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
@@ -88,7 +142,11 @@ Logical replicas on Postgres:
 - Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
 - To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
 - Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
-- A physical standby is a copy of everything, and none of this applies to it.
+
+Standbys on Postgres:
+- A physical standby is a copy of everything, and none of the above applies to it. It is for failover only, never for reads: it shows neither the locks of those who store events nor all that is committed, so its readers would skip events.
+- botcore refuses a server that is in recovery: `botcore serve` and `botcore migrate` don't start on it, every new connection checks it, and a read of a feed checks it again. Don't put a load balancer that sends reads to replicas in front of the database.
+- `BOTCORE_DATABASE_URL` can name several hosts, `postgres://user@one,two/botcore`. Each connection then goes to the one that is the primary, also after a failover.
 
 Retention:
 - Events are kept until their thread is deleted. Removing part of a log would mean the thread can't be rebuilt.
@@ -96,8 +154,8 @@ Retention:
 Long transactions on Postgres:
 - Transactions of other programs and other databases don't hold live events back, however long they are, prepared ones included.
 - While a transaction of botcore's own that may store events is open, no subscription of this database gets the events that were stored after it began. They arrive once it ends, in order and with none missing. Early text, page reads, submits and the turns themselves are not held back. SQLite doesn't have this limit. Such a transaction takes milliseconds, except in two cases:
-  - Its instance vanished or hangs in the middle of it. Set `idle_in_transaction_session_timeout` for botcore's role, for example to `10s`, so that the server ends it.
-  - It waits for a row that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. An app that submits in its own transaction locks none of them.
+  - Its instance vanished or hangs in the middle of it. The server ends it after `BOTCORE_DB_IDLE_TIMEOUT`. Nothing needs to be set on the server or on botcore's role.
+  - It waits for something that somebody else has locked, such as an index build or a program that locks botcore's tables by hand. It gives up after `BOTCORE_DB_LOCK_TIMEOUT` for each lock. An app that submits in its own transaction locks none of them.
 - A transaction that keeps a thread locked also keeps that thread's submits from apps' transactions in the inbox. Other threads go on. botcore logs a warning that contains `another transaction has their thread locked`, with the thread, after 2 seconds and then at growing intervals.
 - Alert when the oldest one is older than a few seconds. This gives its age, whose it is, and in `waits_for` the sessions that it waits for:
 
@@ -113,7 +171,22 @@ ORDER BY age DESC;
 - botcore logs a warning that contains `holds up stored events` after 10 seconds, and again every minute. Alert on that too.
 - `1651471459` is the class of botcore's advisory lock, in the form with two keys. The second key is the id of its `events` table. An app must not take locks of that class.
 
-Monitoring:
+Log lines to know. botcore logs to stderr, one line each, with the cause of trouble in `err`. A token itself is never in the log, only its id:
+
+| Line contains | Means |
+|---|---|
+| `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
+| `there is no token, so every call is refused` | At the start: no `BOTCORE_TOKEN`, and none in the database that isn't revoked |
+| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. Between the last two, open calls get 3 seconds. |
+| `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
+| `a token was refused` | With the address and why: `wrong`, `unknown` or `revoked`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
+| `another one takes it over` | A turn lost its runner and goes on with another one |
+| `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
+| `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
+| `the database is lost`, `the database is back` | One line each per outage. Everything else that fails only because of the outage is counted in the second one. |
+| `the tokens of open streams can't be checked`, `are checked again` | Between the two, a revoked token still has the streams it opened |
+
+Monitoring (planned, #16; today botcore has its log, and the query above):
 - One OpenTelemetry trace per turn, with a span per step and links to child turns.
 - Numbers that show trouble first:
   - Age of the oldest ready turn, per tenant

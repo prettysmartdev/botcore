@@ -88,7 +88,6 @@ func TestTokens(t *testing.T) {
 		{2, "missing", []string{"create"}},
 		{2, "nope", []string{"create", "admin", "--nope"}},
 		{2, "unknown command", []string{"dance"}},
-		{2, "unknown command", nil},
 		{1, "scope", []string{"create", "service", "--verbs=read"}},
 		{1, "verb", []string{"create", "service", "--scope=acme"}},
 		{1, "verb", []string{"create", "service", "--scope=acme", "--verbs=admin"}},
@@ -109,6 +108,7 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+// The first help is short and names no setting. Each command has its own.
 func TestHelp(t *testing.T) {
 	for _, arg := range []string{"help", "-h", "--help"} {
 		exit, out, errs := run(t, arg)
@@ -116,14 +116,76 @@ func TestHelp(t *testing.T) {
 			t.Errorf("%s: exit %d, stderr %q; want 0 and nothing", arg, exit, errs)
 		}
 		for _, c := range command.Catalogue() {
-			if !strings.Contains(out, c.Name) {
-				t.Errorf("%s doesn't list the command %s", arg, c.Name)
+			if first, _, _ := strings.Cut(c.Name, " "); !strings.Contains(out, "  "+first+" ") {
+				t.Errorf("%s doesn't list %s", arg, first)
 			}
 		}
-		for _, s := range command.Settings() {
-			if !strings.Contains(out, s.Env) || strings.Contains(out, "--"+s.Flag+" ") == s.Secret {
-				t.Errorf("%s shows setting %s wrongly:\n%s", arg, s.Flag, out)
+		if strings.Contains(out, "BOTCORE_") {
+			t.Errorf("%s lists settings:\n%s", arg, out)
+		}
+	}
+}
+
+func TestHelpOfACommand(t *testing.T) {
+	for _, c := range command.Catalogue() {
+		words := strings.Fields(c.Name)
+		for _, args := range [][]string{append(words, "--help"), append(words, "-h"), append([]string{"help"}, words...)} {
+			// Help needs no working environment, and is a result: stdout and 0.
+			var stdout, stderr bytes.Buffer
+			exit := cli.Run(t.Context(), cli.Env{Args: args, Getenv: func(string) string { return "" },
+				Environ: []string{"BOTCORE_NONSENSE=1"}, Stdout: &stdout, Stderr: &stderr})
+			out := stdout.String()
+			if exit != 0 || stderr.Len() > 0 || !strings.HasPrefix(out, "Usage: botcore "+c.Name) {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want 0 and its own usage", args, exit, out, stderr.String())
 			}
+			for _, other := range command.Catalogue() {
+				inside := c.Group && strings.HasPrefix(other.Name, c.Name+" ")
+				if other.Name != c.Name && strings.Contains(out, "  "+other.Name) != inside {
+					t.Errorf("%q lists %q: %v", args, other.Name, !inside)
+				}
+			}
+			for _, s := range command.Settings() {
+				if want := c.Flags || s.Env == "BOTCORE_DATABASE_URL"; strings.Contains(out, " "+s.Env+" ") != want {
+					t.Errorf("%q shows %s: %v", args, s.Env, !want)
+				}
+				if strings.Contains(out, "--"+s.Flag+" ") != (c.Flags && !s.Secret) {
+					t.Errorf("%q shows the flag of %s wrongly", args, s.Env)
+				}
+			}
+		}
+	}
+}
+
+// A group alone is a mistake, and says what is in it.
+func TestGroupAlone(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		unknown bool
+		want    []string
+	}{
+		{[]string{"token"}, false, []string{"token create", "token list", "token revoke"}},
+		{[]string{"generation"}, false, []string{"generation raise"}},
+		{[]string{"token", "bct_secret"}, true, []string{"token create"}},
+		{[]string{"generation", "lower"}, true, []string{"generation raise"}},
+	} {
+		exit, out, errs := run(t, tc.args...)
+		if exit != 2 || out != "" || strings.Contains(errs, "unknown command") != tc.unknown || strings.Contains(errs, "bct_secret") {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.args, exit, out, errs)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(errs, w) {
+				t.Errorf("%q: %q doesn't name %s", tc.args, errs, w)
+			}
+		}
+	}
+}
+
+func TestMigrateSaysWhatItDid(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "db")
+	for _, want := range []string{"applied version", "nothing to do"} {
+		exit, out, errs := with(t, url, "migrate")
+		if exit != 0 || !strings.HasPrefix(out, want) || !strings.Contains(out, "at version") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want %q", exit, out, errs, want)
 		}
 	}
 }
@@ -135,12 +197,13 @@ func TestUsageErrors(t *testing.T) {
 	}{
 		{[]string{"dance"}, `unknown command "dance"`},
 		{[]string{"dance"}, "Usage:"},
-		{[]string{"generation"}, `unknown command "generation"`},
 		{[]string{"generation", "raise", "extra"}, `"extra"`},
 		{[]string{"serve", "--bus=kafka"}, "--bus"},
 		{[]string{"migrate", "--nope"}, "nope"},
 		{[]string{"serve", "--workers=none"}, "--workers"},
 		{[]string{"serve", "--token=x"}, "token"},
+		{[]string{"serve", "--nope"}, "botcore serve --help"},
+		{[]string{"migrate", "--workers=3"}, "--workers"}, // it would do nothing
 		{[]string{"migrate", "extra"}, `"extra"`},
 	} {
 		exit, out, errs := run(t, tc.args...)
@@ -148,8 +211,8 @@ func TestUsageErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q; want 2, nothing and %q", tc.args, exit, out, errs, tc.want)
 		}
 	}
-	if exit, out, _ := run(t); exit != 2 || !strings.Contains(out, "Usage:") {
-		t.Errorf("no arguments: exit %d, stdout %q; want 2 and the usage", exit, out)
+	if exit, out, errs := run(t); exit != 2 || out != "" || !strings.Contains(errs, "Usage:") {
+		t.Errorf("no arguments: exit %d, stdout %q, stderr %q; want 2 and the usage on stderr", exit, out, errs)
 	}
 }
 
@@ -159,12 +222,6 @@ func TestNoDatabase(t *testing.T) {
 		if exit != 1 || out != "" || !strings.Contains(errs, "BOTCORE_DATABASE_URL") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and BOTCORE_DATABASE_URL named", name, exit, out, errs)
 		}
-	}
-}
-
-func TestHelpAfterACommand(t *testing.T) {
-	if exit, out, errs := run(t, "serve", "--help"); exit != 0 || !strings.Contains(out, "Usage:") {
-		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and the usage", exit, out, errs)
 	}
 }
 
@@ -194,5 +251,27 @@ func TestGenerationRaise(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want a number above %d", exit, out, errs, last)
 		}
 		last = now
+	}
+}
+
+// A setting that is spelt wrong or empty doesn't start with the default.
+func TestEnvironment(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "db")
+	in := func(environ []string, args ...string) (int, string, string) {
+		var out, errs bytes.Buffer
+		exit := cli.Run(t.Context(), cli.Env{Args: args, Stdout: &out, Stderr: &errs,
+			Environ: append(environ, "BOTCORE_DATABASE_URL="+url), Getenv: func(k string) string {
+				return map[string]string{"BOTCORE_DATABASE_URL": url}[k]
+			}})
+		return exit, out.String(), errs.String()
+	}
+	for _, name := range []string{"serve", "migrate", "generation raise", "token list"} {
+		exit, out, errs := in([]string{"BOTCORE_LEASE_TLL=5s", "BOTCORE_BUS="}, strings.Fields(name)...)
+		if exit != 2 || out != "" || !strings.Contains(errs, "BOTCORE_LEASE_TTL?") || !strings.Contains(errs, "BOTCORE_BUS is empty") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 2 and both names", name, exit, out, errs)
+		}
+	}
+	if exit, _, errs := in([]string{"BOTCORE_TEST_X=1", "BOTCORE_TOKEN="}, "migrate"); exit != 0 {
+		t.Errorf("a clean environment: exit %d, stderr %q", exit, errs)
 	}
 }

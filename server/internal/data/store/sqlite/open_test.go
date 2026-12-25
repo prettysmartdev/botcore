@@ -2,8 +2,8 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,7 +23,7 @@ func openTest(t *testing.T, path string, busy time.Duration) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if err := schema.MigrateSQLite(t.Context(), s.DB()); err != nil {
+	if _, err := schema.MigrateSQLite(t.Context(), s.DB()); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -91,11 +91,12 @@ func TestLockedByAnotherProcess(t *testing.T) {
 	}
 }
 
-// A store that writes without a break leaves the lock free for a share of the
-// time, which is when another process can get it.
+// A store that writes without a break while others use the file leaves the lock
+// free for a share of the time, which is when another process can get it.
 func TestRest(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	s.shared = time.Now().Add(time.Hour)
 	var held time.Duration
 	began := time.Now()
 	for range 60 {
@@ -124,17 +125,81 @@ func TestRest(t *testing.T) {
 	}
 }
 
+// A store that has the file to itself takes a break only once in a while, and
+// does as TestRest says as soon as somebody else writes or has the lock.
+func TestRestAlone(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "botcore.db")
+	s := openTest(t, path, 10*time.Second)
+	write := func() {
+		t.Helper()
+		if _, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// at says for how long the store had the lock, and whether it takes a break
+	// before the next write.
+	at := func(held time.Duration) (rested bool) {
+		t.Helper()
+		s.held, s.freed = held, time.Now()
+		write()
+		return s.held < held
+	}
+	alone := func() { s.shared = time.Time{} }
+	write()
+	alone()
+	at(restAfter) // it asks SQLite for the first time
+	alone()
+	if at(aloneAfter / 2) {
+		t.Error("it rested, and nobody else uses the file")
+	}
+	alone()
+	start := time.Now()
+	if !at(aloneAfter) || time.Since(start) < aloneBreak {
+		t.Errorf("a break of %s after %s; want one of %s, in case somebody waits", time.Since(start), aloneAfter, aloneBreak)
+	}
+
+	other := openTest(t, path, 10*time.Second)
+	if _, err := other.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	alone()
+	if !at(aloneAfter / 2) {
+		t.Error("no rest after somebody else's commit")
+	}
+
+	alone()
+	s.held = 0
+	tx, err := other.write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(200*time.Millisecond, func() { _ = tx.Rollback() })
+	defer timer.Stop()
+	write() // it waits for the other one, who changes nothing
+	if !at(aloneAfter / 2) {
+		t.Error("no rest after somebody else had the lock")
+	}
+}
+
 // The queries that run at every sweep use an index.
 func TestQueryPlans(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
 	for _, tc := range []struct{ query, index string }{
 		{`SELECT id FROM threads WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL) ORDER BY ready_at`, "threads_engine"},
-		{`SELECT DISTINCT tenant FROM threads WHERE ready_at <= :now AND owner IS NULL`, "threads_ready"},
+		{`SELECT tenant FROM threads WHERE runtime = 'r' AND ` + unowned + ` AND tenant > 'x' ORDER BY tenant LIMIT 1`,
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)"},
+		{`SELECT id FROM threads WHERE runtime = 'r' AND tenant = 'x' AND ` + unowned + ` AND ready_at <= :now ORDER BY ready_at LIMIT 4`,
+			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)"},
 		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant"},
 		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open"},
 	} {
-		rows, err := s.read.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.query, sql.Named("now", 1))
+		args, err := bind(&s.clock, tc.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.read.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,7 +215,8 @@ func TestQueryPlans(t *testing.T) {
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(plan.String(), tc.index) {
+		if !strings.Contains(plan.String(), tc.index) ||
+			tc.index != "turns_open" && strings.Contains(plan.String(), "TEMP B-TREE") {
 			t.Errorf("%s\ndoesn't use %s:\n%s", tc.query, tc.index, plan.String())
 		}
 	}
@@ -179,7 +245,7 @@ func TestMigrateFromVersion2(t *testing.T) {
 			VALUES (7, '`+thread+`', '`+turn+`', 'mail', 'a', '1', 0), (9, '`+thread+`', NULL, 'mail', 'b', NULL, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
+	if _, err := schema.MigrateSQLite(ctx, s.DB()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Submit(ctx, thread, store.Submission{MaxTenant: 1}); !errors.Is(err, model.ErrBusy) {
@@ -198,6 +264,43 @@ func TestMigrateFromVersion2(t *testing.T) {
 	for _, j := range jobs {
 		if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(j.ID) {
 			t.Errorf("the id %q is not a UUID", j.ID)
+		}
+	}
+}
+
+// Each look for ready threads goes on where the last one ended, and begins again
+// after the last tenant. So every tenant gets its turn, whatever is left lying.
+func TestReadyGoesRound(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	const tenants = 10
+	for i := range tenants {
+		for range 3 {
+			th, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{fmt.Sprint("t", i)}, Runtime: fmt.Sprint("r", i%3)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Submit(ctx, th.ID, store.Submission{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// To two runtimes for all, and to one for a single tenant.
+	offers := []store.RuntimeVersion{{Name: "r0"}, {Name: "r1", Version: "2"}, {Name: "r1", Version: "3"}, {Name: "r2", Tenant: "t5"}, {Name: "r2", Tenant: "gone"}}
+	const served = 8 // not t2 and t8
+	for range 2 {
+		seen := map[string]int{}
+		for range served / 2 {
+			w, err := s.Ready(ctx, offers, nil, 4, 2)
+			if err != nil || len(w) != 4 {
+				t.Fatal(w, err)
+			}
+			for _, w := range w {
+				seen[w.Tenant]++
+			}
+		}
+		if len(seen) != served || seen["t5"] != 2 || seen["t2"] != 0 {
+			t.Errorf("%d looks list %v; want two threads of each of %d tenants", served/2, seen, served)
 		}
 	}
 }

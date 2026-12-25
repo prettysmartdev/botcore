@@ -25,5 +25,5 @@ Application developer:
 End user, through an app:
 - Sees text as it is written. A page reload or lost connection carries on where it stopped.
 - If a model call had to be repeated, the earlier text is replaced by the new answer.
-- Can send more input during a turn, and the app chooses whether it waits, steers or interrupts.
+- Can send more input during a turn, and the app chooses whether it waits, steers or interrupts (planned).
 - Can take a day to answer an approval without anything timing out, where the runtime can park.

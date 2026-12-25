@@ -1,6 +1,7 @@
 // Package command is what botcore does, independent of how it was asked.
-// Every operation takes an Identity, which only Access hands out, so none
-// can forget the check. Validation, defaults, limits and error text live
+// Every operation takes an Identity, which only Access hands out. The compiler
+// doesn't see whether it is checked: operations_test.go does, for every
+// operation that there is. Validation, defaults, limits and error text live
 // here and below, so the same input gets the same answer through every
 // frontend.
 package command
@@ -11,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -45,10 +48,10 @@ type Commands struct {
 // New checks the options.
 func New(st store.Store, eng *engine.Engine, o Options) (*Commands, error) {
 	if o.MaxQueued < 1 {
-		return nil, fmt.Errorf("command: the queue limit must be at least 1")
+		return nil, fmt.Errorf("the queue limit must be at least 1")
 	}
 	if o.MaxTenant < 0 {
-		return nil, fmt.Errorf("command: the limit on a tenant's turns must be at least 1")
+		return nil, fmt.Errorf("the limit on a tenant's turns must be at least 1")
 	}
 	if o.MaxTenant == 0 {
 		o.MaxTenant = config.DefaultMaxTenantTurns
@@ -151,24 +154,25 @@ func (c *Commands) GetBot(ctx context.Context, id Identity, name string, version
 }
 
 // Answer stores the answer to a question. Only the first answer stands.
-func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key string, answer json.RawMessage) (bool, *Error) {
+// It returns why the answer was refused, or nothing if it was taken.
+func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key string, answer json.RawMessage) (model.AnswerRefusal, *Error) {
 	if e := id.can(model.VerbDecide); e != nil {
-		return false, e
+		return "", e
 	}
 	if thread == "" || turnID == "" || key == "" {
-		return false, invalid("an answer names the thread, the turn and the key of its question")
+		return "", invalid("an answer names the thread, the turn and the key of its question")
 	}
 	if !json.Valid(answer) {
-		return false, invalid("the answer is not JSON")
+		return "", invalid("the answer is not JSON")
 	}
 	if e := c.reach(ctx, id, "answer", model.VerbDecide, thread, ""); e != nil {
-		return false, e
+		return "", e
 	}
-	ok, err := c.st.Answer(ctx, thread, turnID, key, answer)
+	refused, err := c.st.Answer(ctx, thread, turnID, key, answer)
 	if err != nil {
-		return false, c.fail(ctx, "answer", err)
+		return "", c.fail(ctx, "answer", err)
 	}
-	return ok, nil
+	return refused, nil
 }
 
 // Cancel stops a turn, a thread's turns or a tree's turns. Logs are kept.
@@ -248,12 +252,20 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	if h.RunnerID == "" || len(h.RunnerID) > 200 {
 		return invalid("a runner needs an id of at most 200 bytes")
 	}
+	// The database refuses such a text. One query looks for work for all runners
+	// of an instance, so it would fail for all of them.
+	if model.CheckText(h.RunnerID) != nil {
+		return invalid("the runner's id contains a zero byte or text that is not UTF-8")
+	}
 	if len(h.Runtimes) == 0 {
 		return invalid("a runner needs at least one runtime")
 	}
 	for name, rt := range h.Runtimes {
 		if name == "" {
 			return invalid("a runtime needs a name")
+		}
+		if model.CheckText(name) != nil || model.CheckText(rt.Version) != nil {
+			return invalid("the name or the version of the runtime %q contains a zero byte or text that is not UTF-8", name)
 		}
 		if e := checkCaps(fmt.Sprintf("runtime %q", name), rt.Caps); e != nil {
 			return e
@@ -270,14 +282,26 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn di
 	if id.kind == model.TokenRunner {
 		tenants = id.serves.Tenants
 	}
+	leave, e := id.stream()
+	if e != nil {
+		return e
+	}
+	defer leave()
 	ctx, drop := id.Watch(ctx)
 	defer drop()
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
 		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Drop: drop})
 	defer remove()
+	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
+	began := time.Now()
+	log.InfoContext(ctx, "a runner has connected", "runtimes", slices.Sorted(maps.Keys(h.Runtimes)), "tenants", tenants, "max_turns", h.MaxTurns)
 	<-ctx.Done()
+	left := []any{"after", time.Since(began).Round(time.Millisecond)}
 	var why *Error
-	errors.As(context.Cause(ctx), &why) // the token was revoked, or nothing is wrong
+	if errors.As(context.Cause(ctx), &why) { // the token was revoked, or nothing is wrong
+		left = append(left, "why", why.Message)
+	}
+	log.InfoContext(ctx, "a runner has left", left...)
 	return why
 }
 
@@ -381,20 +405,21 @@ func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, las
 }
 
 // DeletionDone confirms that a deleted thread's runtime has cleaned up. A
-// repeat changes nothing, and neither does one for a deletion that the runner's
-// token doesn't name.
-func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64) *Error {
+// repeat changes nothing. Neither does one for a deletion that was handed out
+// again since then, which take tells, or one that the runner's token doesn't
+// name.
+func (c *Commands) DeletionDone(ctx context.Context, id Identity, runner string, deletion int64, take string) *Error {
 	if e := id.runs(); e != nil {
 		return e
 	}
-	if runner == "" || deletion < 1 {
-		return invalid("a confirmation names the runner and the deletion")
+	if runner == "" || deletion < 1 || take == "" {
+		return invalid("a confirmation names the runner, the deletion and the take that its notice had")
 	}
 	var by *model.Serves
 	if id.kind == model.TokenRunner {
 		by = &id.serves
 	}
-	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, by))
+	return c.fail(ctx, "deletion done", c.st.DeletionDone(ctx, deletion, take, by))
 }
 
 // Heartbeat renews a runner's leases and reports lost ones, cancelled

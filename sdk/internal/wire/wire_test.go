@@ -85,7 +85,7 @@ func TestHeadersOnEveryRequest(t *testing.T) {
 func TestRepeatsOnTransportErrors(t *testing.T) {
 	s := wiretest.New(t, wiretest.Hooks{})
 	h := dial(s).Held(wire.Lease{Thread: "th", Epoch: 3, RunnerID: "r"}, 5*time.Second)
-	s.FailNext("BeginStep", wiretest.ErrUnreachable, wiretest.ErrUnreachable)
+	s.FailNext("BeginStep", wiretest.ErrUnreachable, core.ErrUnavailable)
 	o, err := h.BeginStep(t.Context(), wire.Begin{Turn: "turn", Key: "k", Effect: wire.Pure})
 	if err != nil || o.Decision != wire.Run {
 		t.Fatalf("got %v, %v", o, err)
@@ -153,7 +153,7 @@ func TestNotices(t *testing.T) {
 		Thread: wire.ThreadInfo{ID: "th", Scope: core.Scope{"acme"}, Runtime: "rt", Refs: refs, LastSeq: 9},
 		Turn:   wire.TurnInfo{ID: "turn", Input: []core.Message{{Role: "user", Text: "hi"}}},
 	}
-	deletion := wire.Deletion{ID: 7, Thread: "th", Runtime: "rt", Scope: core.Scope{"acme"}, Refs: refs}
+	deletion := wire.Deletion{ID: 7, Take: "a", Thread: "th", Runtime: "rt", Scope: core.Scope{"acme"}, Refs: refs}
 	s.Assign(assignment)
 	s.Cancel("th", "turn")
 	s.Send(wiretest.Notice{Wake: "th"})
@@ -209,10 +209,10 @@ func TestCallsBetweenTurns(t *testing.T) {
 	if got := s.Saves(); !reflect.DeepEqual(got, []wire.Save{want}) || saved != next.Lease {
 		t.Errorf("SaveRefs sent %v under %v", got, saved)
 	}
-	if err := c.DeletionDone(t.Context(), "r", 7); err != nil {
+	if err := c.DeletionDone(t.Context(), "r", 7, "a"); err != nil {
 		t.Error(err)
 	}
-	if got := s.Confirmed(); !reflect.DeepEqual(got, []int64{7}) {
+	if got := s.Confirmed(); !reflect.DeepEqual(got, []string{"7/a"}) {
 		t.Errorf("DeletionDone sent %v", got)
 	}
 	states, err := c.Heartbeat(t.Context(), time.Second, "r", []wire.Lease{next.Lease})

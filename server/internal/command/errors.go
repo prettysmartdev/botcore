@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // Code names a kind of failure. The set is the same in every SDK.
@@ -22,6 +24,9 @@ const (
 	CodeInvalid
 	CodeLimitExceeded
 	CodeHasChildren
+	// CodeUnauthenticated is CodeDenied for a call without a token that lets it
+	// in. SDKs see no difference. HTTP does: it is 401 and not 403.
+	CodeUnauthenticated
 	// CodeUnavailable is not botcore's own failure: the call was cut short
 	// or the database could not be reached, and a retry may work.
 	CodeUnavailable
@@ -37,18 +42,40 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// Denied builds the error for a call without a token that lets it in.
-func Denied(msg string) *Error {
-	return &Error{Code: CodeDenied, Message: msg,
+// Unauthenticated builds the error for a call without a token that lets it in.
+func Unauthenticated(msg string) *Error {
+	return &Error{Code: CodeUnauthenticated, Message: msg,
 		Fix: "send a token as \"Authorization: Bearer <token>\""}
 }
 
 // UnsupportedVersion builds the error for a protocol version botcore
-// doesn't speak.
+// doesn't speak, or for a call that names none.
 func UnsupportedVersion(got string) *Error {
+	if got == "" {
+		return &Error{Code: CodeUnsupportedVersion,
+			Message: "the call names no protocol version; this botcore speaks version " + ProtocolVersion,
+			Fix:     "use one of botcore's SDKs, or send the header \"Botcore-Protocol-Version: " + ProtocolVersion + "\""}
+	}
 	return &Error{Code: CodeUnsupportedVersion,
 		Message: "protocol version " + got + " is not supported; this botcore speaks version " + ProtocolVersion,
 		Fix:     "upgrade botcore first, then the runners and clients"}
+}
+
+// TooMuch builds the error for a part of a message that is over its limit. env
+// is the variable that sets the limit, or empty if none does.
+func TooMuch(part string, got, most int, unit, env string) *Error {
+	e := invalid("%s has %d %s, and the most is %d", part, got, unit, most)
+	if e.Fix = "send less"; env != "" {
+		e.Fix += ", or raise " + env + " at botcore"
+	}
+	return e
+}
+
+// RequestTooBig builds the error for a request whose body is over the limit.
+func RequestTooBig(most int) *Error {
+	e := invalid("the request has more than %d bytes, which is the most", most)
+	e.Fix = "send less at once, or raise " + config.EnvMaxRequest + " at botcore"
+	return e
 }
 
 // ProtocolVersion is the protocol this server speaks.
@@ -67,7 +94,7 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return ce
 	case errors.As(err, &version):
 		return &Error{Code: CodeUnsupportedVersion, Message: version.Error(),
-			Fix: "run \"botcore migrate\", and build with the same version of botcore everywhere; on Postgres, botcore's tables must also be on the search_path"}
+			Fix: versionFix(version) + "; on Postgres, botcore's tables must also be on the search_path"}
 	case errors.Is(err, model.ErrLeaseLost):
 		return &Error{Code: CodeLeaseLost, Message: err.Error(),
 			Fix: "stop the work and drop the instance; another owner has the thread or it was deleted"}
@@ -86,6 +113,13 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 		return &Error{Code: CodeLimitExceeded, Message: err.Error()}
 	case errors.Is(err, model.ErrHasChildren):
 		return &Error{Code: CodeHasChildren, Message: err.Error(), Fix: "delete the whole tree"}
+	case errors.Is(err, store.ErrNoWriteLock):
+		e := &Error{Code: CodeUnavailable, Message: store.ErrNoWriteLock.Error()}
+		var fix *model.FixError
+		if errors.As(err, &fix) {
+			e.Fix = fix.Fix
+		}
+		return e
 	case errors.Is(err, model.ErrUnavailable):
 		log.WarnContext(ctx, "the database is not available", "op", op, "err", err)
 		return &Error{Code: CodeUnavailable, Message: "botcore can't reach its database right now"}

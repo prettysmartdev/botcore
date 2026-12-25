@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 
@@ -49,12 +48,12 @@ func (b *bench) Kill() { b.th.Kill() }
 
 func (b *bench) Events(context.Context) ([]core.Event, error) { return b.th.Events(), nil }
 
-// TestRealAgents takes the agents named in BOTCORE_ACP_REAL through the loss of
+// TestRealAgents takes the agents named in BOTCORE_TEST_REAL_ACP through the loss of
 // their host without a botcore, and writes a report for each.
 // TestACPRealAgents in example/ does the same on a real botcore, and says there
 // how to run it. This one needs no database:
 //
-//	BOTCORE_ACP_REAL='claude=/path/claude-agent-acp' \
+//	BOTCORE_TEST_REAL=1 BOTCORE_TEST_REAL_ACP='claude=/path/claude-agent-acp' \
 //	  go test ./acp -run TestRealAgents -count=1 -v -timeout 60m
 func TestRealAgents(t *testing.T) {
 	realagent.Test(t, func(t *testing.T) realagent.Bench {
@@ -62,17 +61,10 @@ func TestRealAgents(t *testing.T) {
 	})
 }
 
-// TestProbeAgents shows how far the agents named in BOTCORE_ACP_PROBE get
-// without a login. It has no opinion on the answers.
+// TestProbeAgents shows how far the agents named in BOTCORE_TEST_REAL_ACP_PROBE get
+// without a login, if BOTCORE_TEST_REAL is 1. It has no opinion on the answers.
 func TestProbeAgents(t *testing.T) {
-	agents, err := realagent.ParseAgents(os.Getenv("BOTCORE_ACP_PROBE"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(agents) == 0 {
-		t.Skip("BOTCORE_ACP_PROBE names no agents")
-	}
-	for _, a := range agents {
+	for _, a := range realagent.Agents(t, "BOTCORE_TEST_REAL_ACP_PROBE") {
 		t.Run(a.Name, func(t *testing.T) {
 			acp.Probe(t, acp.Config{Command: a.Command, AuthMethod: a.AuthMethod}, t.TempDir())
 		})

@@ -9,10 +9,16 @@ import (
 
 // inMemory returns a client whose requests go to h over net.Pipe, whatever
 // their URL. Both ends are net/http, so streams, cancellation and broken
-// connections behave as they do over a network, and h can tell from the
-// connection's address that the caller is in its own process. Nothing has to be
-// closed: a connection ends with its request's context, or when it is idle.
+// connections behave as they do over a network. Nothing has to be closed: a
+// connection ends with its request's context, or when it is idle.
+//
+// An embedded botcore has a handler of its own for callers in its process, which
+// need no token. A method hands it out, because over a connection nobody can
+// call one.
 func inMemory(h http.Handler) *http.Client {
+	if l, ok := h.(interface{ InMemory() http.Handler }); ok {
+		h = l.InMemory()
+	}
 	srv := &http.Server{Handler: h}
 	return &http.Client{Transport: &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) {

@@ -58,7 +58,6 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
-		{"WakeInTheTransaction", testWakeInTx},
 		{"ReadyLater", testReadyLater},
 		{"SubmitIn", testSubmitIn},
 		{"SubmitInFails", testSubmitInFails},
@@ -70,24 +69,29 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SubmitInIsBusy", testSubmitInBusy},
 		{"CommitIsFinal", testCommitIsFinal},
 		{"InboxOfADeletedThread", testDeletedInbox},
+		{"PurgeInbox", testPurgeInbox},
 		{"InboxRepeat", testRepeatInInbox},
 		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},
+		{"OutboxTakes", testOutboxTakes},
 		{"OutboxOutlivesTheThread", testOutboxOutlives},
-		{"OutboxInTheTransaction", testOutboxInTx},
 		{"OutboxTakers", testOutboxTakers},
 		{"Values", testValues},
 		{"HoldIdle", testHold},
+		{"HeldByMany", testHeldBy},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
 		{"SteerQueues", testSteerQueues},
 		{"SteerCancelled", testSteerCancelled},
+		{"CancelSteer", testCancelSteer},
 		{"ChildResultAsTurn", testChildTurn},
 		{"Orphans", testOrphans},
 		{"Bots", testBots},
 		{"SpawnBot", testSpawnBot},
 		{"Deletions", testDeletions},
+		{"DeletionTakes", testDeletionTakes},
+		{"DeletionBackoff", testDeletionBackoff},
 		{"StepAge", testStepAge},
 		{"ReadyForTenants", testReadyTenants},
 		{"DeletionsForTenants", testDeletionsTenants},
@@ -100,12 +104,19 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TenantLimitIsExact", testTenantLimitExact},
 		{"TenantLimitInASnapshot", testTenantLimitSnapshot},
 		{"UnstartTurn", testUnstartTurn},
+		{"Resume", testResume},
+		{"ReleaseKeepsWhatIsLeft", testReleaseKeepsWhatIsLeft},
+		{"ParkedTurnWakes", testParkedTurnWakes},
+		{"ParkedTurnWakesInATree", testParkedTurnWakesInATree},
+		{"Settled", testSettled},
 		{"DeletionWaitsForTheLease", testDeletionWaitsForTheLease},
 		{"GivingUp", testGivingUp},
 		{"FeedSelectors", testFeedSelectors},
+		{"FeedNarrowScope", testFeedNarrowScope},
 		{"FeedLateCommit", testFeedLateCommit},
 		{"FeedOrderInThread", testFeedOrderInThread},
 		{"FeedGeneration", testFeedGeneration},
+		{"FeedGenerationsDiffer", testFeedGenerationsDiffer},
 		{"FeedDelete", testFeedDelete},
 		{"ThreadsAndTextStep", testThreadsAndTextStep},
 		{"Notifier", testNotifier},
@@ -497,6 +508,8 @@ func testBadValues(t *suite) {
 	refused(err)
 	_, err = t.s.Held(t.ctx, "zero\x00byte")
 	refused(err)
+	_, err = t.s.HeldBy(t.ctx, []string{"w1", "zero\x00byte"})
+	refused(err)
 	for _, data := range []string{`{broken`, `"\u0000"`, `{"a\\\u0000":1}`, "\"\xff\"", `"\ud83d"`, `"\ude00\ud83d"`} {
 		refused(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
 			_, err := f.Append(t.ctx, turn, "", model.NewEvent{Type: "x", Data: json.RawMessage(data)})
@@ -640,6 +653,15 @@ func testGivingUp(t *suite) {
 	givesUp("Peek", err)
 	_, _, err = t.s.Events(gone, l.Thread, 0, 1)
 	givesUp("Events", err)
+
+	// A loop of botcore's own that gave the call a time sees an outage.
+	late, end := context.WithCancelCause(t.ctx)
+	end(fmt.Errorf("%w: too slow", model.ErrUnavailable))
+	_, err = t.s.Peek(late, l.Thread)
+	t.is(err, model.ErrUnavailable)
+	_, err = t.s.HeldBy(late, []string{"w1"})
+	t.is(err, model.ErrUnavailable)
+	t.is(t.s.Fenced(late, l, func(store.Fenced) error { return nil }), model.ErrUnavailable)
 	t.equal(t.logEnd(l.Thread), int64(0))
 }
 
@@ -719,7 +741,7 @@ func testClaimDuringTx(t *suite) {
 func testReady(t *suite) {
 	thread := t.thread("acme")
 	t.equal(t.isReady(thread, "r1"), false) // nothing to do
-	t.submit(thread)
+	turn := t.submit(thread)
 	t.equal(t.ready(10, 10, "r1"), []driver.Wake{{Thread: thread, Tenant: "acme"}})
 
 	// 1: the runtime.
@@ -738,7 +760,9 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.end(l, turn, model.TurnCancelled) // or its cancel marks the thread again
+	t.submit(thread)
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
@@ -748,7 +772,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", LeaseExpired: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -967,7 +991,7 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
@@ -1076,12 +1100,12 @@ func testAnswer(t *suite) {
 	t.is(err, model.ErrInvalid)
 	t.notClaimable(l.Thread)
 
-	first, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
+	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
 	t.ok(err)
-	t.equal(first, true)
-	first, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"no"`))
+	t.equal(refused, model.AnswerRefusal(""))
+	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"no"`))
 	t.ok(err)
-	t.equal(first, false)
+	t.equal(refused, model.AnswerAnswered)
 
 	l = t.claim(l.Thread, "w2", long)
 	for range 2 { // a rerun reads the same answer
@@ -1096,14 +1120,21 @@ func testAnswer(t *suite) {
 	// Nobody reads an answer to a turn that has ended.
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "late", Kind: model.KindAsk, State: model.StepBegun}))
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "old", Kind: model.KindAsk, State: model.StepFailed}))
+		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepDone, Value: json.RawMessage(`"yes"`)}))
 		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
 		t.ok(f.Release(t.ctx, false))
 	})
 	q := &lossyQueue{}
 	t.s.SetQueue(q)
-	first, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
+	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
 	t.ok(err)
-	t.equal(first, false)
+	t.equal(refused, model.AnswerTurnEnded)
+	for key, want := range map[string]model.AnswerRefusal{"old": model.AnswerExpired, "q": model.AnswerAnswered} {
+		refused, err = t.s.Answer(t.ctx, l.Thread, turn, key, json.RawMessage(`1`))
+		t.ok(err)
+		t.equal(refused, want)
+	}
 	t.equal(len(q.take()), 0)
 	t.notClaimable(l.Thread)
 	t.submit(l.Thread)
@@ -1140,7 +1171,7 @@ func testCancel(t *suite) {
 		t.ok(f.ParkTurn(t.ctx, first))
 		t.ok(f.Release(t.ctx, false))
 	})
-	t.equal(t.isReady(l.Thread), false)
+	t.equal(t.isReady(l.Thread), true) // the cancel is still to be done
 	running, err = t.s.Cancel(t.ctx, store.CancelTarget{Turn: first})
 	t.ok(err)
 	t.equal(len(running), 0)
@@ -1416,16 +1447,14 @@ func testDeletedChild(t *suite) {
 type lossyQueue struct {
 	mu    sync.Mutex
 	wakes []driver.Wake
-	tx    bool
 }
 
 func (q *lossyQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{Name: "lossy"} }
 func (q *lossyQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *lossyQueue) Wake(_ context.Context, tx driver.Tx, w driver.Wake) error {
+func (q *lossyQueue) Wake(_ context.Context, w driver.Wake) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.wakes = append(q.wakes, w)
-	q.tx = q.tx || tx != nil
 	return errors.New("lost")
 }
 
@@ -1492,37 +1521,7 @@ func testWake(t *suite) {
 		return model.ErrInvalid
 	}), model.ErrInvalid)
 	woken("a rolled back transaction")
+	t.end(l, turn, model.TurnCancelled)
 	t.release(l, false)
 	woken("Release without work")
-	t.equal(q.tx, false)
-}
-
-// sharingQueue writes to the database through the transaction it is given.
-type sharingQueue struct{ fail bool }
-
-func (q *sharingQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{SharesTx: true} }
-func (q *sharingQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *sharingQueue) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
-	if err := dbtest.ExecTx(ctx, tx, `INSERT INTO woken VALUES ($1)`, w.Thread); err != nil {
-		return err
-	}
-	if q.fail {
-		return errors.New("queue is down")
-	}
-	return nil
-}
-
-func testWakeInTx(t *suite) {
-	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
-	q := &sharingQueue{}
-	t.s.SetQueue(q)
-	thread := t.thread("acme")
-	t.send(thread, store.Submission{Key: "a"})
-	q.fail = true
-	if _, err := t.s.Submit(t.ctx, thread, store.Submission{Key: "b"}); err == nil {
-		t.Fatal("a failed wake in the transaction must fail the submit")
-	}
-	var wakes, turns int
-	t.db.Row(t, []any{&wakes, &turns}, `SELECT (SELECT count(*) FROM woken), (SELECT count(*) FROM turns)`)
-	t.equal([]int{wakes, turns}, []int{1, 1}) // nothing from the failed submit
 }

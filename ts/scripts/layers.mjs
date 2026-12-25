@@ -31,7 +31,27 @@ const rules = {
 };
 
 const guarded = ["runtime", "runtimetest", "openresponses", "acp", "client", "bff"];
-const importing = /^\s*(?:import|export)\s(?:[^"';]*?\sfrom\s+)?"([^"]+)"|\bimport\(\s*"([^"]+)"\s*\)/gm;
+
+// Every way to name another module, whatever its quotes: `import`, `import type`, `export … from`,
+// `import()`, also in a type, and `require()`. A match in a comment or a string counts too: it is
+// better to complain about too much here than to miss something.
+const quoted = String.raw`(?<quote>["'\`])(?<spec>[^"'\`$\n]+)\k<quote>`;
+const comment = String.raw`/\*[^*]*(?:\*(?!/)[^*]*)*\*/|//[^\n]*\n`;
+const gap = `(?:${comment}|\\s)*`;
+// What can be between `import` and `from`. A name can be a string there.
+const names = String.raw`(?:[^"'\`;()=/]|${comment}|(?:"[^"\n]*"|'[^'\n]*')\s*(?:as\b|[,}]))*?`;
+const importing = [
+  new RegExp(String.raw`(?:^|[;}])\s*(?:import|export)\b(?:${names}\bfrom\b)?${gap}${quoted}`, "gm"),
+  new RegExp(String.raw`\b(?:import|require(?:\.resolve)?)${gap}\(${gap}${quoted}`, "g"),
+];
+// An `import()` or `require()` of something that isn't written there.
+const unknown = new RegExp(String.raw`\b(?:import|require)\s*\((?!${gap}(?:["']|\`[^\`$]*\`))`, "g");
+
+/** The modules that code imports, in their order. */
+function importsOf(code) {
+  const found = importing.flatMap((pattern) => [...code.matchAll(pattern)].map((m) => ({ at: m.index, spec: m.groups.spec })));
+  return found.sort((a, b) => a.at - b.at).map(({ spec }) => spec);
+}
 
 /** Returns what breaks the rules in files, which has the code by path in src/. */
 export function check(files) {
@@ -47,7 +67,11 @@ function checkFile(file, code) {
     return [`${name}: src/${layer} has no rule in scripts/layers.mjs`];
   }
   const extra = file.endsWith(".test.ts") ? (rule.test ?? []) : [];
-  const imports = [...code.matchAll(importing)].map((m) => m[1] ?? m[2]);
+  const imports = importsOf(code);
+  if (!file.endsWith(".test.ts") && unknown.test(code)) {
+    problems.push(`${name}: imports a module whose name is not written there, so its layer can't be checked`);
+  }
+  unknown.lastIndex = 0;
   for (const spec of imports) {
     const refuse = (why) => problems.push(`${name}: imports ${spec}: ${why}`);
     if (spec.startsWith("node:")) {
@@ -74,7 +98,8 @@ function checkFile(file, code) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const src = fileURLToPath(new URL("../src", import.meta.url));
+  // Another directory is for the test of this script.
+  const src = process.argv[2] ?? fileURLToPath(new URL("../src", import.meta.url));
   const files = {};
   for (const f of readdirSync(src, { recursive: true, withFileTypes: true })) {
     const path = join(f.parentPath, f.name);

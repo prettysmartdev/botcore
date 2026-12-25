@@ -6,7 +6,8 @@ Protocol: Connect with Protobuf, over HTTP/1.1 or HTTP/2
 ## Design:
 
 Versioning:
-- From version 3 on, the server accepts the current and the previous protocol version. Upgrade botcore first, then the runners.
+- From version 3 on, the server accepts the current and the previous protocol version (planned). Upgrade botcore first, then the runners.
+- Every call names its version in the header `Botcore-Protocol-Version`, which the SDKs send. One without it is refused as `unsupported version`, like one with a version that the server doesn't accept.
 - The current version is 2, and today it is the only one the server accepts. Version 1 is refused: its runners expect the end of a turn to release the thread, which a version 2 server can't offer them.
 - `buf breaking` in CI fails a schema change that an older SDK couldn't read.
 - Readers get unknown event types passed through, never dropped.
@@ -24,14 +25,22 @@ Authentication:
   - What can't be read is `invalid`. A grant that isn't within the token's is `denied`. So is any grant with a runner token.
   - Without the header, the token's own grant applies. An admin token with the header is held to it, like a service token.
 - What a refusal looks like: a verb that is missing is `denied`. A thread outside of the scope is `not found`, like one that doesn't exist. A create and an `Under` selector outside of the scope are `denied`, because the caller named the scope itself.
-- An error in the token is `denied`, and so is a revoked one. A stream that its token opened ends with `denied` too. A runner or a reader then stops instead of connecting again.
+- An error in the token is `denied`, and so are a missing and a revoked one. Over HTTP these are status 401 (`unauthenticated`), and every other `denied` is 403. SDKs go by the code in the `ErrorDetail`, which is the same. A stream that its token opened ends with `denied` too. A runner or a reader then stops instead of connecting again.
 
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.
 - Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` or `job/` are botcore's own, and a submit with one is refused: a child's result and a job from an app's queue arrive under them.
-- Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal. The code travels as an `ErrorDetail` in the details of the Connect error.
-- `invalid` is input that a retry can't fix. `busy` means that the thread's queue is full or that the tenant has as many running and waiting turns as it may. It can work later. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
+- Errors are typed, and each SDK exposes the same set: lease lost, parked, busy, denied, not found, unsupported version, outcome unknown, invalid, limit exceeded, has children, internal, unavailable. The code travels as an `ErrorDetail` in the details of the Connect error.
+- `invalid` is input that a retry can't fix. A part of a message that is over its limit is `invalid` too, and the error names the field and the limit: [`operations.md`](../devops/operations.md) lists all of them. `busy` means that the thread's queue is full or that the tenant has as many running and waiting turns as it may, or, for `Work` and `Subscribe`, that the token has as many streams open as it may. It can work later, and a runner dials in again by itself. `limit exceeded` is a tree limit: depth, children per parent or threads per tree. `has children` is the refusal to delete a parent without its tree.
+- `unavailable` comes from a botcore that was reached and can't do its work right now, for example because it can't reach its database. It isn't known whether the call took effect. That is another thing than a botcore that can't be reached: there the connection fails, or something on the way answers without an `ErrorDetail`, and the SDK's error has no code. `client.IsUnreachable` in Go and `isUnreachable` in TypeScript test for that. A wrong token is never `unavailable`: it is `denied`, at the latest a second later if many came from its address.
+- **Trying again.** `client.IsRetryable` in Go and `isRetryable` in TypeScript say whether the same call can work later without a change. They are true for `busy`, for `unavailable` and for a botcore that can't be reached, and false for every other error. They don't say that a retry does no harm: only after `busy` is it sure that nothing happened, so a submit is repeated with its key. While botcore is unavailable or can't be reached, the SDKs repeat what is safe to repeat by themselves for a few seconds, and a subscription goes on from its cursor.
+- **A subscription that was open goes on by itself** for as long as it takes: after a broken connection, and also if botcore is `unavailable` or `busy` when it connects again. `busy` is likely there, because all readers of an instance that stops come to the next one at once, and those of a BFF share one token. It waits as every reader does, see [Coming back](#bff-server-sent-events). `busy` on the very first connection is an error at once, which the caller can repeat.
 - A selector that isn't all within the grant is refused with an error, never quietly trimmed. [`security.md`](security.md) has the rules.
+
+Error messages of the SDKs, the same in Go and TypeScript:
+- The optional packages begin the errors about their setup and about the functions the app gave them with their name, such as `bff: ` or `acp: `. So a line in a log says which part to look at.
+- The runtime and the client have no such prefix. Their messages name what is wrong, such as "the runner has no runtimes".
+- What makes a turn fail is stored and shown to users. Both SDKs store the same words.
 
 ## Runtime service
 
@@ -68,8 +77,8 @@ message Lease {
 - `EndTurn` stores the turn's status, result and any outbox jobs, and returns the thread's next turn. Without one, the runner goes on holding the thread and keeps renewing the lease.
 - `NextTurn` is how a runner gets the next turn of a thread it holds. botcore never starts a turn under a held lease by itself: it says that one waits, on the stream or in the next heartbeat answer, and the runner asks. If the answer that carries a turn is lost, the next heartbeat answer names the running turn, and the runner asks again and gets the same turn.
 - `Heartbeat` renews all of a runner's leases and says for each whether it was. A lease that is not lost and was not extended, because another transaction has the thread locked, ends when it would have. The runner asks again soon and doesn't count on it meanwhile.
-- `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds.
-- A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice.
+- `SaveRefs` stores refs outside a step, after a pause. With `release` it gives the thread up in the same transaction. That is the only way a runner lets go of a thread it holds. A turn that it was given and never began goes back to the queue with that. The attempt doesn't count, and the log gets `turn.requeued`.
+- A deletion notice names a deleted thread and its last refs. It goes to one runner that offers the runtime and comes again until a runner answers `DeletionDone`, so a runtime can see one twice. Each notice has another `take`, and the answer names that of the last one: a runner whose notice was sent again since then, maybe to another runner, can't confirm for that one. So a clean-up that takes longer than `BOTCORE_DELETION_REDELIVERY` runs again, unless the runner that is at it gets the new notice too. The SDKs then confirm the newest. The time doubles with each notice, up to 32 times, so a clean-up that takes long is begun a few times and not again and again.
 
 ## Client service
 
@@ -78,14 +87,16 @@ message Lease {
 | Create a thread, with scope, labels and a bot or runtime | unary | `write` |
 | Put a bot: a new version, or nothing if the newest is the same | unary | admin token, without a grant |
 | Get a bot, at one version or the newest | unary | `read` |
-| Submit input, as queue, steer or interrupt | unary | `write` |
+| Submit input, as queue, steer or interrupt (planned) | unary | `write` |
 | Cancel a turn, a thread or a tree | unary | `write` |
 | Answer a question | unary | `decide` |
 | Delete a thread or a tree | unary | `write` |
 | Read a page of a thread's events | unary | `read` |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
-- Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn. Interrupt is not built yet.
+- Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
+- Labels are stored with the thread and sent to its runner. No operation returns them or selects by them yet: the `Label` selector is planned.
+- An answer that nobody would read is not accepted, which is no error. The reason is in the reply: `answered` if the question had an answer, `expired` if nobody answered in time, or `turn_ended`.
 - Bots have no scope, because threads of any tenant can start from them. So putting one takes an admin token and no grant. Any `read` gets one, but only an administrator is told its refs: for others they are empty.
 - `Read a page of a thread's events` also works with a runner token, for the threads that it may run.
 - A Go app that shares the store's database can also submit inside its own transaction, and read what became of it by the turn's id. Such a commit is final: a limit that is reached meanwhile doesn't undo it.
@@ -108,7 +119,7 @@ message Lease {
   1. A lower attempt than its own is ignored. A higher one empties the text first.
   2. Bytes that it has already are skipped, and the rest is added.
   3. An early piece that starts after the end of the text is ignored. A stored one replaces the text: the reader joined in the middle and hasn't read what is before.
-- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and "unavailable" if the instance stops. After any broken connection the reader waits a random moment, with the same limits as [a browser](#bff-server-sent-events), and subscribes again. The SDK does all of this.
+- **Ending.** "Not found" if a thread that the selector names is or gets deleted, "denied" if the token is revoked, and the connection breaks if the instance stops. After any broken connection the reader waits a random moment, with the same limits as [a browser](#bff-server-sent-events), and subscribes again. The SDK does all of this.
 - Subscribers never get refs. No event that botcore writes has any.
 
 ## BFF
@@ -117,7 +128,7 @@ The BFF part of each SDK exposes input as HTTP requests and events as server-sen
 
 **Login to grant.** The app gives the BFF a function from a request to a grant. The BFF calls it for each request, and again for [an open stream](#bff-the-login-of-an-open-stream). It sends every call to botcore under that grant, so botcore enforces it. What a browser sends can choose among the threads that the grant allows and never changes the grant. Without a grant, the answer is 401 and botcore is not asked. The function can also fail:
 
-- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception.
+- With botcore's error type, the browser gets its code and message, for example `denied` and "your trial is over". An error with the code `internal` is the exception. So the function must not pass on the error of a call to botcore as it is: that message isn't meant for browsers.
 - With any other error, also one that wraps such an error, the answer is 500 without a detail. A failed call of the app's own is not meant for the browser.
 - With a grant that can't be one, it is the same 500: one without a scope or without verbs, with an empty tier, a tier that isn't Unicode or an unknown verb. That is a mistake in the app. The BFF logs it and doesn't ask botcore.
 
@@ -141,6 +152,7 @@ A stream goes on for only as long as the login it was opened with. The BFF asks 
 - **A failure** is any error, also one of botcore's type, a grant that can't be one, or no answer within 10 seconds, or within the interval if that is shorter. To end a stream at once, the function returns no login instead of an error.
 - **Cost.** The first check comes after a random part of the interval, so that streams that began together are spread. There is never more than one call at a time for a stream: while one hangs, the next checks count as failed without a call.
 - **Closing at once.** With the grant, the function can return a key that says whose login it is, such as the id of the session or of the user: `LoginWithKey` in Go, and the field `key` in TypeScript. On logout the app first ends the session in its store, and then calls `Handler.CloseStreams(key)` or `bff.closeStreams(key)`. That closes the connections of the key's streams, also of one that is just being opened. A browser comes back once and gets the 401, or a new stream if it has another login of the same user.
+- **How many.** A login can have 100 open streams at a time in one process, or another number that the app sets, or any: `MaxStreamsPerLogin` in Go and `maxStreamsPerLogin` in TypeScript. One more is refused with 429 and the code `busy`, and the browser comes back later. A stream that is over makes room at once, also if its browser hasn't taken all of it. It counts by the key, so without a key nothing is limited: the BFF can't tell logins apart then, and their grants can be the same.
 - **Several processes.** That call reaches only the streams of its own process. The checks end the others. An app that needs it faster sends the key to all of its processes, over its own pub/sub, and each makes the call.
 
 How long a stream sends events after the login has ended, with the defaults:
@@ -156,25 +168,35 @@ What was already on its way to a browser can still arrive after that. The connec
 
 ### BFF: requests
 
-The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, the login, and then its type and body or its parameters.
+The app chooses the prefix of the paths. All bodies are JSON. A request is checked in this order: its path, its method, for a POST the site it comes from, the login, and then its type and body or its parameters.
 
 | Request | Body | Answer | Verb |
 |---|---|---|---|
 | `GET /events` | | Server-sent events, see below | `read` |
 | `GET /threads/{thread}/events?after=0&limit=100` | | `{"events":[…],"last_seq":12}`, a page of the log | `read` |
 | `POST /threads/{thread}/submit` | `{"text":"…","key":"…","mode":"queue"}` | `{"turn":"…","created":true,"steered":false}` | `write` |
-| `POST /threads/{thread}/answer` | `{"turn":"…","key":"…","answer":…}` | `{"accepted":true}` | `decide` |
+| `POST /threads/{thread}/answer` | `{"turn":"…","key":"…","answer":…}` | `{"accepted":true}`, or `{"accepted":false,"refusal":"expired"}` | `decide` |
 | `POST /threads/{thread}/cancel` | `{}`, or `{"tree":true}` for all threads below it too | `{}` | `write` |
 | `POST /turns/{turn}/cancel` | `{}` | `{}` | `write` |
 
-- `after`, `limit`, `key` and `mode` are optional. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
+- `after`, `limit`, `key` and `mode` are optional. `after` is a whole number from 0 to 9007199254740991, the largest one that JavaScript has exactly, and `limit` one from 0 to 2147483647. An empty one is 0, and 0 as a limit is botcore's default. Anything else is `invalid`. botcore gives at most its own largest page, whatever the limit. `mode` is `queue` or `steer`. The input is always one message with the role `user`: a browser doesn't choose the role. `text` must not be empty.
 - The events of a page are written as the data of server-sent events is. There is more to read while the last event's `seq` is below `last_seq`.
-- Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`.
+- Fields that the BFF doesn't know are ignored. A value of the wrong type is `invalid`, and so is null in place of a string: a key that got lost on the way would leave the submit without protection against repeats. Only `answer` can be null.
 - Text is refused as `invalid`, and never repaired, if it isn't Unicode: bytes that are not UTF-8, or an escape such as `\ud83d` that is only half of a surrogate pair, anywhere in the body.
 - A query with a wrong percent-escape, with a percent-escape that isn't UTF-8 or with a `;` that isn't escaped is `invalid`, also in a parameter that the BFF doesn't know. Leaving a parameter out could make a stream cover more.
 - A wrong percent-escape in the path, such as `%zz`, is a 400 before everything else. Only the status is promised there, because some HTTP servers answer it by themselves, without JSON.
-- A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404.
+- A path is taken as it is. Without the prefix it isn't in the table, and neither is one with a segment `.` or `..`, also written as `%2e`: nobody resolves those. Both are a 404. Escapes are decoded once: `%252e%252e` is an id like any other, and a backslash is part of one and no slash. An empty segment is no id, so that path isn't in the table.
+- What follows a `#` isn't part of a request, and is ignored. A byte that isn't ASCII has to be escaped, and is a 400 otherwise, like a wrong percent-escape.
+- What stands before the BFF can answer first. In Go, an `http.ServeMux` answers a path with `.`, `..` or an empty segment with a redirect to the path without them, but not one with `%2e`.
+- In TypeScript, a server other than Node's has to refuse `.` and `..` before it makes a `Request` for `Bff.handle`: a `Request` has them resolved, and nobody can tell afterwards. The same goes for `%2e` and for a backslash, which becomes a slash. So `/threads/%2e%2e/events` is a stream of `/events` there, within the login's grant as always. `nodeHandler` takes care of it.
 - A POST needs the header `Content-Type: application/json`. Another site can't send that without permission from the app's origin, which the BFF never gives, so a user's cookie is of no use to it. A body has at most 1 MiB.
+- **Posts of other sites** are refused with 403 as a second defence, which needs no configuration. Only a browser's own headers count:
+  1. An `Origin` in the BFF's list of allowed origins is fine: `AllowedOrigins` in Go, `allowedOrigins` in TypeScript. The list is empty by default, and an entry is a scheme and a host, such as `https://app.example.com`.
+  2. Else, if there is a `Sec-Fetch-Site`, it has to be `same-origin` or `none`. A subdomain of the same site is refused too.
+  3. Else, if there is an `Origin`, its host and port have to be those of the header `Host`. Browsers leave out `Sec-Fetch-Site` on a page without TLS. If a proxy changes `Host` there, the app lists its origin.
+  4. A request with neither header doesn't come from a page of another site, because a browser sends `Origin` with every such POST.
+- The BFF sends no CORS headers, also to an origin in the list. The app does that in front of it.
+- Every answer, streams included, has the header `X-Content-Type-Options: nosniff`.
 - Creating and deleting threads is up to the app's own backend, with the client part.
 - An error is `{"error":{"code":"not_found","message":"…"}}` with the code of botcore's error, and one of these statuses:
 
@@ -182,13 +204,29 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 |---|---|---|
 | 400 | `invalid` | |
 | 401 | `denied` | The app's function gave no grant |
-| 403 | `denied` | botcore refused the grant, it lacks the verb, or the app's function said so |
+| 403 | `denied` | botcore refused the grant, it lacks the verb, the app's function said so, or a page of another site sent the POST |
 | 404 | `not_found` | Also a path that isn't in the table, and 405 for a wrong method |
 | 409 | `has_children`, `limit_exceeded` and other codes | |
 | 413, 415 | `invalid` | The body is too large, or isn't declared as JSON |
-| 429 | `busy` | |
-| 500 | `internal` | The message is only `internal error`; the BFF logs the rest. The same if the app's function fails with an error that isn't botcore's. |
-| 503 | `unavailable` | The BFF can't reach botcore. No other part has this code. |
+| 429 | `busy` | The thread or the tenant has too much waiting, or the login has too many open streams |
+| 500 | `internal` | The same if the app's function fails with an error that isn't botcore's. |
+| 503 | `unavailable` | botcore is `unavailable`, or the BFF can't reach it. For a browser that is the same. |
+
+The message of an error that came from botcore is the BFF's own, one for each code and the same in every language. What botcore said can name the grant of the service token, so it only goes to the BFF's log, as do the details of everything that fails. A browser goes by the code. The BFF's own refusals say what is wrong with the request.
+
+| Code | Message |
+|---|---|
+| `invalid` | botcore can't take this request |
+| `denied` | this login may not do that |
+| `not_found` | there is no such thing, or this login may not see it |
+| `busy` | too much is waiting; try again later |
+| `limit_exceeded` | a limit is reached |
+| `has_children` | the thread has children |
+| `internal` | internal error |
+| `unavailable` | the service is not available right now; try again later |
+| Any other | this can't be done now |
+
+An answer with the status 429 or 503 has the header `Retry-After: 1`, in seconds. Many readers should wait longer, each a random time, as [below](#bff-server-sent-events).
 
 ### BFF: server-sent events
 
@@ -204,7 +242,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
 
 - `thread`, `tree` and `under` can come several times and together, and the stream covers all of them. Without any, it covers the scope of the grant. One outside of the grant is refused as botcore does it.
 - The header `Last-Event-ID`, if it is there and not empty, wins over `cursor`: a browser's `EventSource` repeats its first URL when it reconnects.
-- The BFF answers when botcore has sent its first message or an error. An error that comes instead has a status and a body as above. Otherwise the status is 200, with the headers `Content-Type: text/event-stream`, `Cache-Control: no-store` and `X-Accel-Buffering: no`.
+- The BFF answers when botcore has sent its first message or an error. An error that comes instead has a status and a body as above. Otherwise the status is 200, with the headers `Content-Type: text/event-stream`, `Cache-Control: no-store`, `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff`.
 
 Each message of botcore's `Subscribe` becomes one server-sent event, in the same order. An event is these lines in this order, each ended by one line feed, and then an empty line:
 
@@ -222,7 +260,7 @@ data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","
 | `text` | no line | Early text: `{"thread":"…","turn":"…","step_key":"…","attempt":1,"offset":0,"text":"…"}` |
 | `checkpoint` | yes | `{"live":true}`. Nothing new, only a new place. `live` says that all that was stored so far has been sent. |
 | `reload` | yes | `{}`. The cursor was from an older generation of the store. The browser drops what it has and reads its threads again. The BFF also sends it when the login of a stream without a selector has another scope, and then closes the connection. |
-| `end` | no line | `{"code":"not_found","message":"…"}`. The subscription has ended with an error, for example because its thread was deleted. The BFF closes the connection, and the browser doesn't come back. The codes and messages are those of a request's error. Only if there is no login any more, the field `"status":401` follows. |
+| `end` | no line | `{"code":"not_found","message":"…","status":404}`. The stream has ended with an error, for example because its thread was deleted, or because there is no login any more, which has the status 401. The code, the message and the status are those of a request's error. After 429 and 503, `"retry_after":1` follows, in seconds, as the header of an answer has it. The BFF closes the connection, and the browser goes by the status as if it were that of an answer. |
 
 - **The id** is botcore's cursor after the message, unchanged. It is all that a browser needs to go on: early text has none, because it isn't stored.
 - **The fields** come in the order shown. In a stored event, `turn`, `step_key` and `id` are left out if they are empty, and `data` if the event has none. `id` in the JSON is the runtime's own id and not the cursor. All other fields are always there. `offset` counts bytes of UTF-8.
@@ -231,7 +269,7 @@ data: {"thread":"…","seq":3,"turn":"…","step_key":"greet","type":"message","
 - **`data` of a stored event** is the text that botcore sent, with only two changes: white space between tokens is taken out, and those last five characters are escaped if they aren't yet. Numbers, the order of fields and other escapes stay as they are. That is what Go's `json.Marshal` makes of a `json.RawMessage`.
 - **Heartbeat.** After 15 seconds in which the BFF has sent nothing, it sends the comment `: ping` and an empty line, so that no proxy closes the connection. A reader that hears nothing for 45 seconds takes the connection for dead.
 - **Ending without `end`.** The connection can close at any time, and the browser comes back with its last id. The BFF does that when [the login](#bff-the-login-of-an-open-stream) has changed, can't be checked or was closed by the app. It also closes each stream after 10 minutes, or another time that the app sets. The connection of a browser that takes nothing is cut 15 seconds after the end of its stream.
-- **Coming back.** After a broken connection, a status of 408, 429 or 5xx, the reader waits and tries again. The wait is random, from 0 up to a limit of 1 second that doubles with each failed attempt up to 5, so that the readers of an instance that stops don't all come back at once. Any other status ends it.
+- **Coming back.** After a broken connection, and after a status of 408, 429 or 5xx in an answer or in an `end`, the reader waits and tries again. The wait is random, from 0 up to a limit of 1 second that doubles with each failed attempt up to 5, so that the readers of an instance that stops don't all come back at once. If there is a `Retry-After` in seconds, or a `retry_after`, it waits that long first, up to a minute. Any other status ends it, because no retry heals a 401, 403 or 404. A `Feed` of `/browser` tells the page how it goes, with `onState` and `state`: `connecting`, `open`, `reconnecting` with the number of the attempt and the last error, and `closed`.
 - **Later versions** can add names, fields and types. A reader passes over an `event:` that it doesn't know and keeps its id.
 - Refs are never in the stream: no event that botcore writes has any.
 

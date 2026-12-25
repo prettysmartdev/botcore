@@ -26,6 +26,10 @@ type Feeds interface {
 	// about limit events and returns those that match, so a page can be empty
 	// and still have More after it.
 	Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (Page, error)
+	// CatchUps makes room for n calls of Feed at once, or with 0 for as many as
+	// suit the store, and returns how many there may be. It counts only before
+	// the first read.
+	CatchUps(n int) int
 	// RaiseGeneration makes every cursor that is out there an old one, and
 	// returns the new number. It is for a database that has lost commits or
 	// was moved: it also makes the order of what is stored from now on follow

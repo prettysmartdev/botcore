@@ -780,7 +780,9 @@ type DeletedNotice struct {
 	Runtime  string   `protobuf:"bytes,3,opt,name=runtime,proto3" json:"runtime,omitempty"`
 	Scope    []string `protobuf:"bytes,4,rep,name=scope,proto3" json:"scope,omitempty"`
 	// The bot's refs, overlaid with the thread's, as they were at the end.
-	Refs          map[string]*Ref `protobuf:"bytes,5,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Refs map[string]*Ref `protobuf:"bytes,5,rep,name=refs,proto3" json:"refs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Names this sending of the notice. Each has another one.
+	Take          string `protobuf:"bytes,6,opt,name=take,proto3" json:"take,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -848,6 +850,13 @@ func (x *DeletedNotice) GetRefs() map[string]*Ref {
 		return x.Refs
 	}
 	return nil
+}
+
+func (x *DeletedNotice) GetTake() string {
+	if x != nil {
+		return x.Take
+	}
+	return ""
 }
 
 // BeginStepRequest records the intent to run a step, or asks for the stored
@@ -2615,7 +2624,11 @@ type DeletionDoneRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	RunnerId string                 `protobuf:"bytes,1,opt,name=runner_id,json=runnerId,proto3" json:"runner_id,omitempty"`
 	// The id of the DeletedNotice.
-	Id            int64 `protobuf:"varint,2,opt,name=id,proto3" json:"id,omitempty"`
+	Id int64 `protobuf:"varint,2,opt,name=id,proto3" json:"id,omitempty"`
+	// Its take, and of several notices with the id that of the last one. A
+	// confirmation with an earlier one changes nothing: botcore has sent the
+	// notice again since then, maybe to another runner. Required.
+	Take          string `protobuf:"bytes,3,opt,name=take,proto3" json:"take,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2662,6 +2675,13 @@ func (x *DeletionDoneRequest) GetId() int64 {
 		return x.Id
 	}
 	return 0
+}
+
+func (x *DeletionDoneRequest) GetTake() string {
+	if x != nil {
+		return x.Take
+	}
+	return ""
 }
 
 type DeletionDoneResponse struct {
@@ -2759,13 +2779,14 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x04Ping\")\n" +
 	"\n" +
 	"WakeNotice\x12\x1b\n" +
-	"\tthread_id\x18\x01 \x01(\tR\bthreadId\"\xef\x01\n" +
+	"\tthread_id\x18\x01 \x01(\tR\bthreadId\"\x83\x02\n" +
 	"\rDeletedNotice\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x1b\n" +
 	"\tthread_id\x18\x02 \x01(\tR\bthreadId\x12\x18\n" +
 	"\aruntime\x18\x03 \x01(\tR\aruntime\x12\x14\n" +
 	"\x05scope\x18\x04 \x03(\tR\x05scope\x127\n" +
-	"\x04refs\x18\x05 \x03(\v2#.botcore.v1.DeletedNotice.RefsEntryR\x04refs\x1aH\n" +
+	"\x04refs\x18\x05 \x03(\v2#.botcore.v1.DeletedNotice.RefsEntryR\x04refs\x12\x12\n" +
+	"\x04take\x18\x06 \x01(\tR\x04take\x1aH\n" +
 	"\tRefsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12%\n" +
 	"\x05value\x18\x02 \x01(\v2\x0f.botcore.v1.RefR\x05value:\x028\x01\"\xe5\x02\n" +
@@ -2886,10 +2907,11 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\flast_turn_id\x18\x04 \x01(\tR\n" +
 	"lastTurnId\">\n" +
 	"\x10NextTurnResponse\x12*\n" +
-	"\x04next\x18\x01 \x01(\v2\x16.botcore.v1.AssignmentR\x04next\"B\n" +
+	"\x04next\x18\x01 \x01(\v2\x16.botcore.v1.AssignmentR\x04next\"V\n" +
 	"\x13DeletionDoneRequest\x12\x1b\n" +
 	"\trunner_id\x18\x01 \x01(\tR\brunnerId\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\x03R\x02id\"\x16\n" +
+	"\x02id\x18\x02 \x01(\x03R\x02id\x12\x12\n" +
+	"\x04take\x18\x03 \x01(\tR\x04take\"\x16\n" +
 	"\x14DeletionDoneResponse*Y\n" +
 	"\x06Effect\x12\x16\n" +
 	"\x12EFFECT_UNSPECIFIED\x10\x00\x12\x0f\n" +

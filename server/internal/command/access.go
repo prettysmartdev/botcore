@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -44,7 +45,8 @@ type Identity struct {
 	serves model.Serves
 	// token is the id of the stored token that the caller showed. Empty for a
 	// caller without one.
-	token  string
+	token string
+	// access is what let the caller in. Nil for Local.
 	access *Access
 }
 
@@ -93,6 +95,42 @@ func (id Identity) Watch(ctx context.Context) (context.Context, context.CancelFu
 	leave := id.access.watch(id.token, func() { cancel(revoked()) })
 	context.AfterFunc(ctx, leave)
 	return ctx, func() { cancel(context.Canceled) }
+}
+
+// stream counts a call that lasts against the most that the caller's token may
+// have open here, until leave. The program that holds the database has no limit:
+// it could only shut out itself.
+func (id Identity) stream() (leave func(), e *Error) {
+	a := id.access
+	if a == nil {
+		return func() {}, nil
+	}
+	most := a.limits.Streams
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.streams[id.token] >= most {
+		return nil, &Error{Code: CodeBusy, Message: fmt.Sprintf("the token has %d streams open at this instance, which is the most", most),
+			Fix: "close some, use more tokens, or raise " + config.EnvMaxStreams + " at botcore"}
+	}
+	a.streams[id.token]++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.streams[id.token]--; a.streams[id.token] == 0 {
+			delete(a.streams, id.token)
+		}
+	}, nil
+}
+
+// tokenName names the caller's token in the log.
+func (id Identity) tokenName() string {
+	switch {
+	case id.access == nil:
+		return "none, in this process"
+	case id.token == "":
+		return "BOTCORE_TOKEN"
+	}
+	return id.token
 }
 
 // can refuses a caller that doesn't have the verb for anything. It says so
@@ -183,15 +221,27 @@ func (id Identity) own(a *Assignment) *Assignment {
 	return &out
 }
 
-func nobody() *Error { return Denied("the call carries no identity") }
+// nobody refuses a call that Access never saw. No frontend lets one get here.
+func nobody() *Error { return &Error{Code: CodeDenied, Message: "the call carries no identity"} }
 
 func revoked() *Error {
-	return &Error{Code: CodeDenied, Message: "the token was revoked", Fix: "use another token"}
+	return &Error{Code: CodeUnauthenticated, Message: "the token was revoked", Fix: "use another token"}
 }
 
 // tokenTTL is how long an instance goes on with what it read about a token. So
 // this is how long a revoked token can still work.
 const tokenTTL = 5 * time.Second
+
+// An instance remembers for missTTL that there is no token with an id, so that
+// a caller which repeats one costs no more than a read per second. A token that
+// is created right after a call with its id works after that at the latest. Only
+// so many ids are remembered, because a caller can make up any number of them.
+const (
+	missTTL  = time.Second
+	missesOf = 1024
+	// looksAtOnce is how many ids that the instance hasn't seen are read at once.
+	looksAtOnce = 8
+)
 
 // Access turns the token and the grant of a call into an Identity.
 type Access struct {
@@ -199,16 +249,31 @@ type Access struct {
 	// bootstrap is the hash of the admin token that the instance was started
 	// with. Nil if there is none.
 	bootstrap []byte
+	limits    config.Limits
 	log       *slog.Logger
+	// life is the instance's. No goroutine of Access outlasts it.
+	life context.Context
 
 	ttl    time.Duration
 	mu     sync.Mutex
 	tokens map[string]cached // those that were found, by id
+	// missing are ids that no token has, with when the database said so.
+	missing map[string]time.Time
 	// watched are the calls that last, by their token's id. While there are any,
 	// one goroutine looks after all of them until stop. Each new one wakes it.
 	watched map[string]map[*func()]struct{}
 	stop    context.CancelFunc
 	added   chan struct{}
+	// streams counts the calls that last, by their token's id. That of the
+	// bootstrap token is empty.
+	streams map[string]int
+	tries   *tries
+	// holdBack is how long a refusal waits if its address had too many.
+	holdBack time.Duration
+	// looking has room for the reads of unknown ids that may go on at once.
+	looking chan struct{}
+	// refused logs the tokens that weren't let in.
+	refused *refusals
 }
 
 type cached struct {
@@ -219,8 +284,11 @@ type cached struct {
 // NewAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
 func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, log: log, ttl: tokenTTL, tokens: map[string]cached{},
-		watched: map[string]map[*func()]struct{}{}}
+	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
+		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
+		missing: map[string]time.Time{}, tries: newTries(),
+		holdBack: refusalWait, looking: make(chan struct{}, looksAtOnce)}
+	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
 		a.bootstrap = h[:]
@@ -228,13 +296,20 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	return a
 }
 
+// Limits are what a caller may send to this instance. The frontend that reads a
+// message checks it against them, before anything is done with it.
+func (a *Access) Limits() Limits { return a.limits }
+
 // Credentials are what a call carries.
 type Credentials struct {
 	Token string
+	// From is the address that the call came from.
+	From string
 	// Grants are the values of the grant header: none, or one that narrows the
 	// call.
 	Grants []string
-	// Version is the caller's protocol version. Empty means the current one.
+	// Version is the caller's protocol version. A call that names none is
+	// refused: nobody knows what it would make of the answer.
 	Version string
 }
 
@@ -246,7 +321,7 @@ func (a *Access) Identify(ctx context.Context, c Credentials) (Identity, *Error)
 	if e := checkVersion(c.Version); e != nil {
 		return Identity{}, e
 	}
-	id, e := a.identify(ctx, c.Token)
+	id, e := a.identify(ctx, c.Token, c.From)
 	if e != nil {
 		return Identity{}, e
 	}
@@ -263,7 +338,7 @@ func (a *Access) Local(c Credentials) (Identity, *Error) {
 }
 
 func checkVersion(version string) *Error {
-	if version != "" && version != ProtocolVersion {
+	if version != ProtocolVersion {
 		return UnsupportedVersion(version)
 	}
 	return nil
@@ -283,50 +358,100 @@ func (id Identity) narrowTo(grants []string) (Identity, *Error) {
 	return Identity{}, invalid("the call carries %d grants, and it can carry one", len(grants))
 }
 
-func (a *Access) identify(ctx context.Context, token string) (Identity, *Error) {
-	wrong := Denied("the token is missing or wrong")
+func (a *Access) identify(ctx context.Context, token, from string) (Identity, *Error) {
+	refused := Unauthenticated("the token is missing or wrong")
 	if token == "" {
-		return Identity{}, wrong
+		return Identity{}, refused
+	}
+	name, stored := tokenID(token)
+	// Only an answer that turns out as a refusal is held back, and never a look
+	// at a token: everyone behind a proxy has one address, so a right token has to
+	// get in whatever others there send. If it didn't, runners would lose their
+	// leases after a failover, on an instance that hasn't seen their tokens yet.
+	wrong := func(why string) (Identity, *Error) {
+		a.refused.add(from, why, name)
+		if a.tries.wrong(from) {
+			select {
+			case <-time.After(a.holdBack):
+			case <-ctx.Done():
+			}
+		}
+		return Identity{}, refused
 	}
 	sum := sha256.Sum256([]byte(token))
 	if a.bootstrap != nil && subtle.ConstantTimeCompare(sum[:], a.bootstrap) == 1 {
-		return Identity{kind: model.TokenAdmin}, nil
+		return Identity{kind: model.TokenAdmin, access: a}, nil
 	}
-	name, ok := tokenID(token)
-	if !ok {
-		return Identity{}, wrong
+	if !stored {
+		name = "" // who knows what it is
+		return wrong("wrong")
 	}
 	t, err := a.find(ctx, name)
 	if errors.Is(err, model.ErrNotFound) {
-		return Identity{}, wrong
+		return wrong("unknown")
 	}
 	if err != nil {
 		return Identity{}, errorFrom(ctx, a.log, "read token", err)
 	}
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(t.Hash)) != 1 {
-		return Identity{}, wrong
+		return wrong("wrong")
 	}
 	if !t.RevokedAt.IsZero() {
+		a.refused.add(from, "revoked", name)
 		return Identity{}, revoked()
 	}
 	return Identity{kind: t.Kind, grant: t.Grant, serves: t.Serves, token: t.ID, access: a}, nil
 }
 
-// find is read, unless that was less than the TTL ago.
+// find is read, unless that was less than the TTL ago. Few reads of ids that this
+// instance has not seen go on at once, so that made-up ones can't take all
+// connections to the database. The others wait. What is known doesn't.
 func (a *Access) find(ctx context.Context, id string) (model.Token, error) {
-	a.mu.Lock()
-	c, ok := a.tokens[id]
-	a.mu.Unlock()
-	if ok && time.Since(c.read) < a.ttl {
-		return c.token, nil
+	t, known, err, done := a.remembered(id)
+	if done {
+		return t, err
+	}
+	if !known {
+		select {
+		case a.looking <- struct{}{}:
+			defer func() { <-a.looking }()
+		case <-ctx.Done():
+			return model.Token{}, ctx.Err()
+		}
+		// Another call may have found out meanwhile.
+		if t, _, err, done := a.remembered(id); done {
+			return t, err
+		}
+		// A read that hangs must not keep its place.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, tokenTTL)
+		defer cancel()
 	}
 	return a.read(ctx, id)
+}
+
+// remembered returns what is known about an id: whether there ever was a token
+// with it, and if done, the answer without a read.
+func (a *Access) remembered(id string) (t model.Token, known bool, err error, done bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, known := a.tokens[id]
+	if known && time.Since(c.read) < a.ttl {
+		return c.token, true, nil, true
+	}
+	if missed, ok := a.missing[id]; ok && time.Since(missed) < missTTL {
+		return model.Token{}, known, model.ErrNotFound, true
+	}
+	return model.Token{}, known, nil, false
 }
 
 func (a *Access) read(ctx context.Context, id string) (model.Token, error) {
 	c := cached{read: time.Now()} // before the database looks, so that the TTL counts from there
 	var err error
 	if c.token, err = a.st.Token(ctx, id); err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			a.miss(id, c.read)
+		}
 		return model.Token{}, err
 	}
 	a.mu.Lock()
@@ -335,7 +460,19 @@ func (a *Access) read(ctx context.Context, id string) (model.Token, error) {
 	if old, ok := a.tokens[id]; !ok || old.read.Before(c.read) {
 		a.tokens[id] = c
 	}
+	delete(a.missing, id)
 	return c.token, nil
+}
+
+func (a *Access) miss(id string, at time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.missing) >= missesOf {
+		maps.DeleteFunc(a.missing, func(_ string, at time.Time) bool { return time.Since(at) >= missTTL })
+	}
+	if len(a.missing) < missesOf {
+		a.missing[id] = at
+	}
 }
 
 // watch calls revoked once if the token is found to be no good, until leave.
@@ -344,7 +481,7 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	defer a.mu.Unlock()
 	if len(a.watched) == 0 {
 		var ctx context.Context
-		ctx, a.stop = context.WithCancel(context.Background())
+		ctx, a.stop = context.WithCancel(a.life)
 		a.added = make(chan struct{}, 1)
 		go a.lookAfter(ctx, a.added)
 	}
@@ -377,11 +514,13 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 
 // lookAfter reads all watched tokens at once: every TTL, and when a call is
 // added, because what let that one in can be as old as the TTL already. Without
-// an answer, nobody knows of a revocation. The calls go on, as they do while the
-// database is away.
+// an answer, nobody knows of a revocation. The calls go on for as long as that
+// lasts, because ending them would turn every outage of the database into one of
+// all runners. The log says so, once when it starts and once when it ends.
 func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 	t := time.NewTicker(a.ttl)
 	defer t.Stop()
+	var blind time.Time // since when there is no answer
 	for {
 		select {
 		case <-ctx.Done():
@@ -396,7 +535,15 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 		found, err := a.st.GoodTokens(look, ids)
 		cancel()
 		if err != nil {
+			if blind.IsZero() && ctx.Err() == nil {
+				blind = time.Now()
+				a.log.Warn("the tokens of open streams can't be checked: a revoked one goes on until they can", "tokens", len(ids), "err", err.Error())
+			}
 			continue
+		}
+		if !blind.IsZero() {
+			a.log.Info("the tokens of open streams are checked again", "after", time.Since(blind).Round(time.Millisecond))
+			blind = time.Time{}
 		}
 		good := map[string]bool{}
 		for _, id := range found {

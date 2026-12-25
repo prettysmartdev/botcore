@@ -34,9 +34,15 @@ type rig struct {
 
 func newRig(t *testing.T, change func(*engine.Options)) *rig {
 	t.Helper()
+	return newRigOn(t, change, func(st store.Store) store.Store { return st })
+}
+
+// newRigOn is newRig with a store that the test puts in front of the real one.
+func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store) store.Store) *rig {
+	t.Helper()
 	t.Parallel()
 	db := dbtest.Open(t)
-	st := db.Store
+	st := wrap(db.Store)
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 4,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	if change != nil {
@@ -200,8 +206,8 @@ func (r *rig) barrier() {
 // modes holds the tests that run on a throwaway queue, and how it misbehaves.
 var modes sync.Map // from *testing.T to queuetest.Mode
 
-// The engine does the same with a driver that shares no transaction, can't
-// delay, and repeats, delays or loses every wake.
+// The engine does the same with a driver that repeats, delays or loses every
+// wake.
 func TestOnAThrowawayQueue(t *testing.T) {
 	for _, m := range queuetest.Modes {
 		t.Run(m.Name, func(t *testing.T) {
@@ -237,13 +243,134 @@ func TestOnAThrowawayQueue(t *testing.T) {
 }
 
 func TestNewChecksOptions(t *testing.T) {
+	st := dbtest.Open(t).Store
+	if _, err := engine.New(st, engine.Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}); err != nil {
+		t.Fatal(err)
+	}
 	for name, o := range map[string]engine.Options{
 		"no workers":  {LeaseTTL: time.Second, MaxAttempts: 1},
 		"no lease":    {Workers: 1, MaxAttempts: 1},
 		"no attempts": {Workers: 1, LeaseTTL: time.Second},
 	} {
-		if _, err := engine.New(nil, o); err == nil {
+		if _, err := engine.New(st, o); err == nil || strings.HasPrefix(err.Error(), "engine:") || strings.HasPrefix(err.Error(), "turn:") { // operators read it
 			t.Errorf("New accepted options with %s", name)
+		}
+	}
+}
+
+// counting counts what a look asks the store for.
+type counting struct {
+	store.Store
+	looks, single, grouped atomic.Int64
+}
+
+func (c *counting) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	c.looks.Add(1)
+	return c.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (c *counting) Held(ctx context.Context, owner string) (int, error) {
+	c.single.Add(1)
+	return c.Store.Held(ctx, owner)
+}
+
+func (c *counting) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	c.grouped.Add(1)
+	return c.Store.HeldBy(ctx, owners)
+}
+
+// A look costs the same number of queries however many runners are connected.
+func TestLookAsksOnceForAllRunners(t *testing.T) {
+	c := &counting{}
+	r := newRigOn(t, nil, func(st store.Store) store.Store { c.Store = st; return c })
+	const runners = 25
+	for i := range runners {
+		r.connect(fmt.Sprint("r", i), "agent", "v1", 1)
+	}
+	from := c.looks.Load() + 1 // that one can have begun before the last runner came
+	r.eventually("some looks", func() bool { return c.looks.Load() >= from+10 })
+	looks, single, grouped := c.looks.Load(), c.single.Load(), c.grouped.Load()
+	if single != 0 || grouped > looks+1 {
+		t.Fatalf("%d looks with %d runners made %d queries for one runner and %d for all", looks, runners, single, grouped)
+	}
+	// It still finds the one that has room.
+	rn := r.connect("last", "other", "v1", 1)
+	r.submit("other")
+	first := rn.assignment()
+	_, second := r.submit("other")
+	r.barrier()
+	rn.idle()
+	rn.finish(first)
+	if a := rn.assignment(); a.Turn.ID != second {
+		t.Fatalf("got turn %s; want %s", a.Turn.ID, second)
+	}
+}
+
+// timed notes until when each call of a look may take.
+type timed struct {
+	store.Store
+	lease time.Duration
+
+	mu    sync.Mutex
+	calls []string
+	until []time.Time
+}
+
+func (s *timed) SetLease(ttl time.Duration) { s.lease = ttl; s.Store.SetLease(ttl) }
+
+func (s *timed) note(ctx context.Context, call string) {
+	until, _ := ctx.Deadline()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls, s.until = append(s.calls, call), append(s.until, until)
+}
+
+func (s *timed) Peek(ctx context.Context, thread string) (store.Peeked, error) {
+	s.note(ctx, "Peek")
+	return s.Store.Peek(ctx, thread)
+}
+
+func (s *timed) Held(ctx context.Context, owner string) (int, error) {
+	s.note(ctx, "Held")
+	return s.Store.Held(ctx, owner)
+}
+
+func (s *timed) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
+	s.note(ctx, "Claim")
+	return s.Store.Claim(ctx, thread, owner, ttl)
+}
+
+func (s *timed) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	s.note(ctx, "FencedTree")
+	return s.Store.FencedTree(ctx, l, fn)
+}
+
+func (s *timed) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	s.note(ctx, "Fenced")
+	return s.Store.Fenced(ctx, l, fn)
+}
+
+// A slow call takes no time from those after it: once a thread is claimed, its
+// turn must reach the runner, or the thread must be given back.
+func TestEachCallOfALookHasItsTime(t *testing.T) {
+	s := &timed{}
+	r := newRigOn(t, func(o *engine.Options) { o.SweepInterval = time.Hour; o.Workers = 1 }, func(st store.Store) store.Store { s.Store = st; return s })
+	if s.lease != time.Minute {
+		t.Errorf("the store was told that leases last %s; want 1m", s.lease)
+	}
+	rn := r.connect("r1", "agent", "v1", 1)
+	rn.broken.Store(true) // so that the turn is given back
+	r.submit("agent")
+	want := []string{"Peek", "Held", "Claim", "FencedTree", "Fenced"}
+	r.eventually("the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.calls[:len(want)]; !slices.Equal(got, want) {
+		t.Fatalf("the look called %q; want %q", got, want)
+	}
+	for i := range want {
+		if s.until[i].IsZero() || i > 0 && !s.until[i].After(s.until[i-1]) {
+			t.Errorf("%s may take until %s, and the call before it had less or as long", want[i], s.until[i])
 		}
 	}
 }
@@ -423,11 +550,11 @@ type wrapped struct {
 	looks int
 }
 
-func (q *wrapped) Wake(ctx context.Context, tx driver.Tx, w driver.Wake) error {
+func (q *wrapped) Wake(ctx context.Context, w driver.Wake) error {
 	q.mu.Lock()
 	q.wakes++
 	q.mu.Unlock()
-	return q.Throwaway.Wake(ctx, tx, w)
+	return q.Throwaway.Wake(ctx, w)
 }
 
 func (q *wrapped) Run(ctx context.Context, n int, next driver.Next) error {
@@ -737,14 +864,46 @@ func TestDeletionComesAgainUntilConfirmed(t *testing.T) {
 	d := first.deletion()
 	first.remove()
 	second := r.connect("r2", "agent", "v2", 5) // any version will do
-	if again := second.deletion(); again.ID != d.ID || again.Thread != thread {
-		t.Fatalf("got %+v; want deletion %d again", again, d.ID)
+	again := second.deletion()
+	if again.ID != d.ID || again.Thread != thread || again.Take == d.Take {
+		t.Fatalf("got %+v; want deletion %d again, and another take", again, d.ID)
 	}
-	r.ok(r.st.DeletionDone(r.ctx, d.ID, nil))
-	time.Sleep(150 * time.Millisecond)
-	for len(second.work) > 0 { // sent before it was confirmed
-		<-second.work
+	// It is sent until the last notice is confirmed, and on a slow machine that
+	// may be a later one by now.
+	last := again.Take
+	for deadline := time.Now().Add(time.Minute); ; {
+		r.ok(r.st.DeletionDone(r.ctx, d.ID, last, nil))
+		time.Sleep(300 * time.Millisecond)
+		if len(second.work) == 0 {
+			break
+		}
+		for len(second.work) > 0 {
+			last = second.deletion().Take
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("it is still sent")
+		}
 	}
 	time.Sleep(300 * time.Millisecond)
 	second.idle()
+}
+
+// A queued turn that is cancelled ends at once, however long the turn before it
+// runs.
+func TestCancelBehindARunningTurnIsPrompt(t *testing.T) {
+	r := newRig(t, func(o *engine.Options) { o.SweepInterval = time.Hour })
+	rn := r.connect("w", "agent", "", 1)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	sent, err := r.st.Submit(r.ctx, thread, store.Submission{})
+	r.ok(err)
+	behind := sent.Turn.ID
+	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: behind}))
+	r.eventually("the end of the turn in the log", func() bool {
+		evs, _, err := r.st.Events(r.ctx, thread, 0, 100)
+		r.ok(err)
+		last := evs[len(evs)-1]
+		return last.TurnID == behind && last.Type == model.EventTurnEnded
+	})
+	rn.finish(a) // under its lease as before
 }

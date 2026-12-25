@@ -84,9 +84,9 @@ func TestConformanceClientCalls(t *testing.T) {
 		th.await(first.Turn, "turn.parked", 1)
 		answer := op{"thread": th.id, "turn": first.Turn, "key": "deploy"}
 		answer["answer"] = op{"ok": true, "note": "<é>", "none": nil}
-		same(t, "the first answer", c.do("answer", answer), true)
+		same(t, "the first answer", c.do("answer", answer), op{"accepted": true, "refusal": ""})
 		answer["answer"] = "too late"
-		same(t, "the second answer", c.do("answer", answer), false)
+		same(t, "the second answer", c.do("answer", answer), op{"accepted": false, "refusal": "answered"})
 		if got := th.end(first.Turn, "done"); string(got.Result) == "" {
 			t.Error("the turn has no result")
 		}
@@ -154,6 +154,29 @@ func TestConformanceClientCalls(t *testing.T) {
 		of.end(of.submit("[]"), "done")
 		wantRefs(t, "a thread of the bot", w.awaitNote(of, "open", 1).refs(w), map[string]string{"box": "b-2"})
 		c.stop()
+	})
+}
+
+// A client learns that a question was given up, and that its turn has ended.
+func TestConformanceClientLateAnswer(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{env: []string{"BOTCORE_ASK_HOLD_LIMIT=1s"}})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		held := scripted
+		held.Capabilities.Park = false
+		w.start(s, "a", options{runtimes: []runtimeSpec{held}})
+		c := w.client(s, "c", clientOptions{})
+		expired, cancelled := w.thread("expired", "script"), w.thread("cancelled", "script")
+		e, x := expired.run(ask("q")), cancelled.run(ask("q"))
+		cancelled.await(x, "question", 1)
+		w.cancel(x)
+		cancelled.end(x, "cancelled")
+		expired.await(e, "question.expired", 1)
+		for th, late := range map[*thread]struct{ turn, why string }{expired: {e, "expired"}, cancelled: {x, "turn_ended"}} {
+			same(t, "an answer to a question that is "+late.why,
+				c.do("answer", op{"thread": th.id, "turn": late.turn, "key": "q", "answer": 1}), op{"accepted": false, "refusal": late.why})
+		}
 	})
 }
 

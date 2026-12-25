@@ -1,14 +1,17 @@
-// Package postgres is the Store on Postgres 13 or later. Its transactions
+// Package postgres is the Store on Postgres 15 or later. Its transactions
 // rely on read committed isolation: a statement that runs after a lock was
 // taken sees everything the previous holder committed.
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +31,8 @@ type Store struct {
 	// feeds is a small pool for reading feeds, opened when it is first needed.
 	// Live readers shouldn't wait behind everything that is being stored.
 	feeds func() (*pgxpool.Pool, error)
+	// catchUps is how many reads for single readers that pool has room for.
+	catchUps atomic.Int32
 	// txs has a place for each transaction of inTx: one less than the pool has
 	// connections. A transaction can wait for a lock. Heartbeats and lookups are
 	// single statements that don't, and there is always a connection for them.
@@ -44,6 +49,10 @@ type Store struct {
 	near hints
 	// submitWait is how long a submit waits for others.
 	submitWait time.Duration
+	begins     begins
+	// A write to a tree first waits for brief for the locks of its threads, then
+	// longer, and after treeTries as long as it takes. See FencedTree.
+	brief, treeTries time.Duration
 }
 
 var _ store.Store = (*Store)(nil)
@@ -51,14 +60,32 @@ var _ store.Store = (*Store)(nil)
 // New returns a store on the pool. The caller closes the store, and then the
 // pool.
 func New(pool *pgxpool.Pool) *Store {
-	s := &Store{pool: pool, submitWait: 10 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s := &Store{pool: pool, submitWait: 10 * time.Second, brief: briefly, treeTries: 3 * time.Second, txs: make(chan struct{}, max(pool.Config().MaxConns-1, 1))}
+	s.catchUps.Store(int32(catchUps(pool)))
+	s.SetTimeouts(0, 0)
 	s.waiters = make(chan struct{}, max(cap(s.txs)/4, 1))
 	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
-		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = feedConns, 0, 0
+		// One more for the read that serves all live readers.
+		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = s.catchUps.Load()+1, 0, 0
 		return pgxpool.NewWithConfig(context.Background(), cfg)
 	})
 	return s
+}
+
+// The limits on a transaction, unless SetTimeouts sets others.
+const (
+	DefaultIdleTimeout = 10 * time.Second
+	DefaultLockTimeout = 10 * time.Second
+)
+
+// SetTimeouts sets how long a transaction of the store's own may sit idle before
+// the server ends it with its session, and how long it may wait for a lock. An
+// instance can hang or vanish in the middle of one, and without the first its
+// locks would last until TCP gives the connection up. 0 means the default. It is
+// for before the first use.
+func (s *Store) SetTimeouts(idle, lock time.Duration) {
+	s.begins = newBegins(cmp.Or(idle, DefaultIdleTimeout), cmp.Or(lock, DefaultLockTimeout))
 }
 
 // Close closes the connections that the store opened itself. The pool that New
@@ -69,12 +96,26 @@ func (s *Store) Close() {
 	}
 }
 
-// feedConns is enough for the read that serves all live readers and those for
-// single ones, which the feed engine limits.
-const feedConns = 3
+// CatchUps implements store.Feeds.
+func (s *Store) CatchUps(n int) int {
+	if n <= 0 {
+		n = catchUps(s.pool)
+	}
+	s.catchUps.Store(int32(min(n, math.MaxInt32-1)))
+	return n
+}
+
+// catchUps is how many reads for single live readers run at once by default.
+// They have connections of their own, but it is the same database that works for
+// them, and the size of the pool says how much of it is for this instance.
+func catchUps(pool *pgxpool.Pool) int { return max(int(pool.Config().MaxConns)/2, 2) }
 
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
+
+// SetLease implements store.Store. A write to a tree that couldn't be made must
+// be tried again before the lease is over, so it leaves most of that time.
+func (s *Store) SetLease(ttl time.Duration) { s.treeTries = ttl / 10 }
 
 // querier is a pool or a transaction.
 type querier interface {
@@ -101,70 +142,64 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. An
-// empty id is a new one. It locks the thread, as makeThreadReady does.
+// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
+// parked turn it only stores it, because its place comes when that one has ended.
+// An empty id is a new one. The caller has the thread locked.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, key string) (model.Turn, error) {
 	var n int64
 	var tenant string
-	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
-		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread).Scan(&n, &tenant); err != nil {
+	var parked bool
+	if err := t.QueryRow(ctx, `UPDATE threads SET next_turn = next_turn + 1,
+			ready_at = CASE WHEN p.parked THEN ready_at ELSE `+readyNow+` END
+		FROM (SELECT EXISTS (SELECT FROM turns WHERE thread_id = $1 AND status = 'parked') AS parked) p
+		WHERE id = $1 RETURNING next_turn - 1, tenant, p.parked`, thread).Scan(&n, &tenant, &parked); err != nil {
 		return model.Turn{}, err
 	}
 	turn, err := insertTurn(ctx, t, thread, tenant, id, n, input, key)
 	if err != nil {
 		return model.Turn{}, err
 	}
-	t.wake(thread, tenant)
+	if !parked {
+		t.wake(thread, tenant)
+	}
 	return turn, nil
 }
 
-// makeThreadReady makes a thread ready and wakes it. It locks the thread,
-// so a caller that holds others must hold only deeper ones.
-func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+// resume makes a thread ready and wakes it, for a reason that concerns its
+// parked turn if it has one. It locks the thread, so a caller that holds others
+// must hold only deeper ones.
+func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
 	if err := t.QueryRow(ctx, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`,
 		thread).Scan(&tenant); err != nil {
 		return err
 	}
 	t.wake(thread, tenant)
-	return nil
+	_, err := t.Exec(ctx, `UPDATE turns SET resume = true WHERE thread_id = $1 AND status = 'parked'`, thread)
+	return err
 }
 
-// driverTx is the transaction as a queue driver sees it.
-type driverTx struct{ tx pgx.Tx }
-
-// Driver implements driver.Tx.
-func (t driverTx) Driver() any { return t.tx }
-
-// inTx runs fn in one transaction and sends its wakes: as the last thing
-// before the commit if the queue shares the transaction, else after it.
+// inTx runs fn in one transaction and sends its wakes after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	return s.inTxOf(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: s.begins.plain}, fn)
 }
 
 func (s *Store) inTxOf(ctx context.Context, o pgx.TxOptions, fn func(*txn) error) error {
 	t := &txn{}
-	shared := s.queue != nil && s.queue.Info().SharesTx
 	err := s.begin(ctx, o, func(tx pgx.Tx) error {
 		t.Tx = tx
 		if err := fn(t); err != nil {
 			return err
 		}
-		if t.refused != nil {
-			return t.refused
-		}
-		if shared {
-			return s.sendWakes(ctx, t)
-		}
-		return nil
+		return t.refused
 	})
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	if s.queue != nil && !shared {
+	if s.queue != nil {
 		for _, w := range t.wakes {
 			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, nil, w)
+			_ = s.queue.Wake(ctx, w)
 		}
 	}
 	return nil
@@ -179,16 +214,6 @@ func (s *Store) begin(ctx context.Context, o pgx.TxOptions, fn func(pgx.Tx) erro
 	}
 	defer func() { <-s.txs }()
 	return pgx.BeginTxFunc(ctx, s.pool, o, fn)
-}
-
-// sendWakes wakes a queue that shares the transaction.
-func (s *Store) sendWakes(ctx context.Context, t *txn) error {
-	for _, w := range t.wakes {
-		if err := s.queue.Wake(ctx, driverTx{t.Tx}, w); err != nil {
-			return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-		}
-	}
-	return nil
 }
 
 // isUnique reports whether err is a violation of the named unique index.
@@ -234,7 +259,9 @@ const openTurn = `status IN ('queued', 'running', 'parked')`
 
 // makeReady is the assignment that makes a thread ready now, unless it
 // already was.
-const makeReady = `ready_at = least(ready_at, clock_timestamp())`
+const makeReady = `ready_at = ` + readyNow
+
+const readyNow = `least(ready_at, clock_timestamp())`
 
 // claimable is true for a thread that has work and no live owner.
 const claimable = `ready_at <= clock_timestamp() AND (owner IS NULL OR lease_until < clock_timestamp())`
@@ -252,12 +279,12 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 }
 
 const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
 func scanTurn(row pgx.Row) (model.Turn, error) {
 	var t model.Turn
 	err := row.Scan(&t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, (*[]byte)(&t.Result), &t.Error)
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, (*[]byte)(&t.Result), &t.Error)
 	return t, err
 }
 

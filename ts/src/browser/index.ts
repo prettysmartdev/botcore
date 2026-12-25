@@ -17,4 +17,4 @@
 
 export type { StepText } from "../core/index.js";
 export { Feed, readEvents, RequestError } from "./feed.js";
-export type { Event, FeedOptions, RequestOptions, Update } from "./feed.js";
+export type { Event, FeedOptions, FeedState, RequestOptions, Update } from "./feed.js";

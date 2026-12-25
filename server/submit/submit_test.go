@@ -367,6 +367,10 @@ func TestSQLiteDefaults(t *testing.T) {
 	a.ok(err)
 	_, err = a.s.Submit(t.Context(), tx, hello(thread, "b"))
 	a.code("a transaction that read first", err, submit.CodeUnavailable)
+	var e *submit.Error
+	if !errors.As(err, &e) || !strings.Contains(e.Message, "write lock") || !strings.Contains(e.Fix, "_txlock=immediate") {
+		t.Errorf("a transaction that read first: %v; want it to name the setting", e)
+	}
 	a.ok(rollback())
 
 	s, err := submit.New(submit.Options{Schema: "botcore"})

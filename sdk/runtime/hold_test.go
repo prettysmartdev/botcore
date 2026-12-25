@@ -265,6 +265,19 @@ func TestIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestIdleTimeoutOfZeroIsTheDefault(t *testing.T) {
+	b := &box{}
+	next := on("th", 4, "t2", longTTL)
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Next: func(wiretest.Next) (*wire.Assignment, error) { return &next, nil }})
+	start(t, s, b, func(c *runtime.Config) { c.IdleTimeout = 0 })
+	s.Assign(on("th", 4, "t1", longTTL))
+	wiretest.Wait(t, "the first turn to end", func() bool { return len(s.Ends()) == 1 })
+	s.Send(wiretest.Notice{Wake: "th"})
+	wiretest.Wait(t, "the second turn to end", func() bool { return len(s.Ends()) >= 2 })
+	// It was still there, and nothing was saved in between.
+	equal(t, "the first calls", b.noted()[:3], []string{"open th", "run t1", "run t2"})
+}
+
 func TestFullRunnerGivesBackTheLongestIdle(t *testing.T) {
 	b := &box{}
 	finish := make(chan struct{})
@@ -278,7 +291,7 @@ func TestFullRunnerGivesBackTheLongestIdle(t *testing.T) {
 		return nil
 	}
 	s := wiretest.New(t, wiretest.Hooks{})
-	start(t, s, b, warm, func(c *runtime.Config) { c.MaxTurns = 2 })
+	start(t, s, b, warm, func(c *runtime.Config) { c.MaxThreads = 2 })
 	closed := func(want ...string) {
 		t.Helper()
 		var got []string
@@ -325,7 +338,7 @@ func TestOneSlotParentAndChild(t *testing.T) {
 		}
 		return wire.Outcome{Decision: wire.Done, Result: wire.Result{Value: json.RawMessage(`[]`)}}, nil
 	}})
-	start(t, s, b, warm, func(c *runtime.Config) { c.MaxTurns = 1 })
+	start(t, s, b, warm, func(c *runtime.Config) { c.MaxThreads = 1 })
 	s.Assign(on("parent", 1, "p1", longTTL))
 	wiretest.Wait(t, "the parent to park", func() bool { return len(s.Begins()) == 1 })
 	s.Assign(on("child", 1, "c1", longTTL))
@@ -662,11 +675,12 @@ func TestSpawnABot(t *testing.T) {
 }
 
 func TestDeleter(t *testing.T) {
-	notice := func(id int64, th core.ThreadID, rt string) wiretest.Notice {
+	take := func(id int64, take string, th core.ThreadID, rt string) wiretest.Notice {
 		return wiretest.Notice{Deleted: &wire.Deletion{
-			ID: id, Thread: th, Runtime: rt, Scope: core.Scope{"acme"}, Refs: map[string]wire.Ref{"box": {Value: "b1", Seq: 5}},
+			ID: id, Take: take, Thread: th, Runtime: rt, Scope: core.Scope{"acme"}, Refs: map[string]wire.Ref{"box": {Value: "b1", Seq: 5}},
 		}}
 	}
+	notice := func(id int64, th core.ThreadID, rt string) wiretest.Notice { return take(id, "a", th, rt) }
 	t.Run("confirmed", func(t *testing.T) {
 		var got runtime.Thread
 		b := &box{deleted: func(_ context.Context, th runtime.Thread) error { got = th; return nil }}
@@ -674,7 +688,7 @@ func TestDeleter(t *testing.T) {
 		start(t, s, b)
 		s.Send(notice(7, "th", "agent"))
 		wiretest.Wait(t, "the confirmation", func() bool { return len(s.Confirmed()) == 1 })
-		equal(t, "id", s.Confirmed(), []int64{7})
+		equal(t, "id", s.Confirmed(), []string{"7/a"})
 		equal(t, "thread", got, runtime.Thread{ID: "th", Scope: core.Scope{"acme"}, Refs: map[string]runtime.Ref{"box": {Value: "b1", Seq: 5}}})
 	})
 	t.Run("held", func(t *testing.T) {
@@ -713,12 +727,15 @@ func TestDeleter(t *testing.T) {
 		s := wiretest.New(t, wiretest.Hooks{})
 		start(t, s, b)
 		s.Send(notice(7, "th", "agent"))
-		s.Send(notice(7, "th", "agent"))
+		s.Send(take(7, "b", "th", "agent"))
 		s.Send(notice(8, "other", "agent")) // so the repeat has been read by now
 		wiretest.Wait(t, "both notices", func() bool { return slices.Contains(b.noted(), "deleted other") })
 		close(finish)
 		wiretest.Wait(t, "both confirmations", func() bool { return len(s.Confirmed()) == 2 })
 		equal(t, "calls", len(b.noted()), 2)
+		got := s.Confirmed()
+		slices.Sort(got)
+		equal(t, "confirmed", got, []string{"7/b", "8/a"}) // the last notice of each
 	})
 	t.Run("no Deleter, and no such runtime", func(t *testing.T) {
 		s := wiretest.New(t, wiretest.Hooks{})
@@ -727,6 +744,6 @@ func TestDeleter(t *testing.T) {
 		s.Send(notice(7, "th", "agent"))
 		wiretest.Wait(t, "the confirmation", func() bool { return len(s.Confirmed()) > 0 })
 		stop()
-		equal(t, "confirmed", s.Confirmed(), []int64{7})
+		equal(t, "confirmed", s.Confirmed(), []string{"7/a"})
 	})
 }

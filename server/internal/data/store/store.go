@@ -35,12 +35,12 @@
 //     text, and Postgres orders keys, keeps the last of two that are the
 //     same, and writes spaces and numbers its own way.
 //   - Waking. An operation that makes a thread ready calls the queue's
-//     Wake, in the transaction if the driver shares it and after the
-//     commit if not. A failed Wake after a commit is ignored: the sweep
-//     finds the thread.
+//     Wake after the commit. If that fails, it is ignored: the sweep finds
+//     the thread.
 //
 // A thread is claimable when ready_at <= now and it has no owner or its
 // lease has run out. ready_at is null when the thread has nothing to do.
+// Input that is queued behind a parked turn leaves it as it is.
 // It stays set while a turn runs, so a thread whose runner died becomes
 // claimable when the lease runs out.
 //
@@ -53,6 +53,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -69,6 +70,10 @@ type Store interface {
 	// SetQueue names the queue that Wake goes to. It is called once,
 	// before any other method. Without it, nothing is woken.
 	SetQueue(q driver.Queue)
+
+	// SetLease says how long the leases last that Claim and Renew give out, here
+	// and in the other instances. It is called before any other method.
+	SetLease(ttl time.Duration)
 
 	// CreateThread stores a root thread. With Bot set and Runtime empty,
 	// the newest version of that bot gives the runtime; an unknown bot is
@@ -126,7 +131,8 @@ type Store interface {
 	// id that the turn will have, and locks nothing that another method waits
 	// for. There is a turn exactly if that transaction commits. If SubmitIn
 	// fails, the transaction is as it was before the call and can go on, unless
-	// the database cut it off. What tx holds must be what the implementation
+	// the database cut it off. On SQLite, a transaction that has no write lock and
+	// can't get it is ErrNoWriteLock. What tx holds must be what the implementation
 	// works with, or it is model.ErrInvalid.
 	//
 	// It returns the turn as model.TurnPending. With a key that the transaction
@@ -164,8 +170,10 @@ type Store interface {
 	// too long, they are model.ErrUnavailable, and can be tried again. Submit has
 	// stored nothing then, and Cancel has cancelled what is in the queue.
 	MoveInbox(ctx context.Context, thread string, limit int) ([]Submitted, error)
-	// PurgeInbox forgets the refused turns of deleted threads that are older
-	// than age.
+	// PurgeInbox forgets the submits that became no turn of their own longer
+	// than age ago: those of deleted threads, and those whose key had been used.
+	// FindTurn doesn't find their ids after that. It removes PurgeBatch of them
+	// at a time.
 	PurgeInbox(ctx context.Context, age time.Duration) error
 	// FindTurn reads, in a transaction as SubmitIn has it, what became of a
 	// submit that returned this id. It is the turn of that id, pending ones
@@ -177,16 +185,20 @@ type Store interface {
 	// Answer stores the answer to a question as a signal and makes the
 	// thread ready. The question is the ask step (turn, key), which must
 	// exist on that thread, else model.ErrNotFound. Only the first answer
-	// is stored; a later one returns false, and so does an answer to a
-	// question whose turn has ended or that was given up.
-	Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error)
+	// is stored. A later one is refused, and so is an answer to a question that
+	// was given up or whose turn has ended.
+	Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (model.AnswerRefusal, error)
 
 	// Cancel marks turns that have not ended as cancel-requested, stores a
 	// cancel signal for each, marks their threads for settling and makes
 	// them ready. It ends nothing itself. It returns the marked turns that
 	// are running under a live lease, so their runners can be told. The
 	// cancel of a thread or a tree also covers its steer signals that
-	// nobody took. In a tree, a child is cancelled along with its parent,
+	// nobody took.
+	//
+	// If the turn is one whose input went to a running turn as steer, it
+	// cancels that input and leaves the running turn alone. If a step has
+	// taken it, it is model.ErrInvalid. In a tree, a child is cancelled along with its parent,
 	// so it doesn't report to it with a new turn.
 	Cancel(ctx context.Context, target CancelTarget) ([]RunningTurn, error)
 
@@ -203,27 +215,30 @@ type Store interface {
 	// TakeDeletions lists the runtimes' deletions that are due and were never
 	// taken, or were taken longer than their redelivery time ago, oldest
 	// first. Each runtime stands for its tenant's deletions, whatever the
-	// version. It marks them taken for that long. No two calls take the same
+	// version. It marks them taken for that long, and twice as long each further
+	// time, up to 1<<MaxDoublings as long: a clean-up may take longer than
+	// expected, and must not be begun again and again. No two calls take the same
 	// one: rows that another transaction is taking are skipped, or waited for
-	// and then found taken.
+	// and then found taken. Each time gives the deletion another Take.
 	TakeDeletions(ctx context.Context, runtimes []RuntimeVersion, redelivery time.Duration, limit int) ([]model.Deletion, error)
-	// DeletionDone removes a deletion. One that is gone is no error. With by
-	// set, one of another runtime or tenant is left alone, also without an
-	// error.
-	DeletionDone(ctx context.Context, id int64, by *model.Serves) error
+	// DeletionDone removes a deletion whose last Take is take. One that is gone
+	// is no error. One that was taken again since then is left alone, because
+	// whoever has it now may be at it, and with by set so is one of another
+	// runtime or tenant. Neither is an error.
+	DeletionDone(ctx context.Context, id int64, take string, by *model.Serves) error
 
 	// TakeOutbox lists the queues' outbox entries that are due, oldest first,
 	// and marks them taken for the redelivery time, so that nobody else sends
 	// them meanwhile. One that is still there after that is due again. As
 	// with TakeDeletions, no two calls take the same one.
 	TakeOutbox(ctx context.Context, queues []string, redelivery time.Duration, limit int) ([]model.OutboxEntry, error)
-	// OutboxDone removes an entry that was accepted. With send, it calls that
-	// in the same transaction, after the removal, and if send fails the entry
-	// stays. If the entry is gone, send isn't called and there is no error.
-	// send writes through its transaction only; see the rule on nesting.
-	OutboxDone(ctx context.Context, id string, send func(driver.Tx) error) error
-	// OutboxRetry makes an entry that was not accepted due again after wait.
-	OutboxRetry(ctx context.Context, id string, wait time.Duration) error
+	// OutboxDone removes an entry that was accepted. e is what TakeOutbox
+	// returned. If the entry is gone or was taken again since then, nothing
+	// changes, and there is no error.
+	OutboxDone(ctx context.Context, e model.OutboxEntry) error
+	// OutboxRetry makes an entry that was not accepted due again after wait,
+	// unless it was taken again.
+	OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error
 	// OutboxReturn gives back an entry that was taken and then not sent: it is
 	// due at once, and that attempt doesn't count. If someone else has taken it
 	// since, it changes nothing.
@@ -253,7 +268,9 @@ type Store interface {
 	// Runnable threads: the runtime is in runtimes for the thread's tenant,
 	// and the head turn has not started on another version of it (an empty
 	// version on either side matches any). Oldest ready first, at most
-	// perTenant for each tenant, with the tenants in random order. A thread
+	// perTenant for each tenant. Which tenants, if they don't all fit, and
+	// their order is up to the store, but every one gets its turn within a
+	// few looks. A look doesn't read all that is ready. A thread
 	// nobody here can run is not listed, so it can't crowd out its tenant's
 	// other threads.
 	//
@@ -261,11 +278,14 @@ type Store interface {
 	// owned by a runner whose lease ran out. They are listed whatever
 	// their runtime and don't count against perTenant.
 	//
-	// Threads held idle under a live lease by one of the runners, and with
-	// work. They are not claimable: the owner has to be told.
+	// Threads held under a live lease by one of the runners, either idle and
+	// with work, or marked for settling and with a cancelled turn in the
+	// queue. They are not claimable: the owner has to be told, or what was
+	// cancelled behind its turn has to end. A running turn that was cancelled
+	// ends with its runner, so it is no reason to look at the thread.
 	//
-	// It never waits for another transaction. A thread that one is claiming
-	// may be listed or skipped: the list is a hint, and the claim decides.
+	// It locks nothing and never waits for another transaction. A thread that
+	// one is claiming may be listed: the list is a hint, and the claim decides.
 	Ready(ctx context.Context, runtimes []RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)
 
 	// Peek reads what the dispatcher needs to pick a runner, without a
@@ -291,6 +311,9 @@ type Store interface {
 	// Held counts the threads an owner holds under a live lease, idle ones
 	// too.
 	Held(ctx context.Context, owner string) (int, error)
+	// HeldBy is Held for many owners in one query. An owner that holds nothing
+	// is not in the result.
+	HeldBy(ctx context.Context, owners []string) (map[string]int, error)
 
 	// Fenced runs fn in one transaction under the lease, once at most. If fn
 	// returns an error, nothing is stored.
@@ -328,8 +351,10 @@ type Fenced interface {
 	// If that was its only one, the turn is as if it had never started, and
 	// any runtime version can have it. For every other turn it changes
 	// nothing.
-	UnstartTurn(ctx context.Context, turn string) error
-	// ParkTurn sets a running turn parked and its attempts to zero.
+	// It returns the number of the attempt it has undone, or 0.
+	UnstartTurn(ctx context.Context, turn string) (int, error)
+	// ParkTurn sets a running turn parked and its attempts to zero. It clears
+	// the turn's Resume, which an answer, the end or delete of a child sets.
 	ParkTurn(ctx context.Context, turn string) error
 	// EndTurn stores the turn's final status, result and error.
 	EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error
@@ -359,11 +384,12 @@ type Fenced interface {
 	TakeAnswer(ctx context.Context, turn, key string) (json.RawMessage, bool, error)
 
 	// TakeSteer returns the messages of the turn's steer signals that nobody
-	// took yet, oldest first, and marks the signals used.
+	// took yet and that are not cancelled, oldest first, and marks the signals
+	// used.
 	TakeSteer(ctx context.Context, turn string) ([]model.Message, error)
 	// RequeueSteer turns each steer signal of the turn that nobody took
 	// into a queued turn at the end of the queue, in order and with its
-	// key. One that was cancelled with the thread becomes a turn that is
+	// key. One that was cancelled becomes a turn that is
 	// cancel-requested. Rows of the inbox that repeated the input lead to its
 	// new turn.
 	RequeueSteer(ctx context.Context, turn string) error
@@ -386,20 +412,30 @@ type Fenced interface {
 	// report to the parent with a new turn. It needs FencedTree.
 	CancelChildren(ctx context.Context, turn string) error
 	// NotifyParent, on a child, tells the parent that the child's turn has
-	// ended. If the parent's turn that spawned the child can park, it
-	// stores a "child finished" signal and makes the parent ready. If not,
-	// it queues a turn on the parent with the child's result as input and
-	// the key "child/" and the child's id. That happens only for the turn
-	// the spawn gave the child, and not if the child was cancelled along
-	// with its parent's turn or tree. On a root it does nothing.
+	// ended. A parked turn of the parent gets that as a reason to go on and
+	// makes the parent ready, whatever turn spawned the child, because it may
+	// join a child that an earlier one spawned. If the parent's turn that
+	// spawned the child can park, it also stores a "child finished" signal and
+	// makes the parent ready. If not, it queues a turn on the parent with the
+	// child's result as input and the key "child/" and the child's id. That
+	// turn is queued only for the turn the spawn gave the child, and not if
+	// the child was cancelled along with its parent's turn or tree. On a root
+	// it does nothing.
 	NotifyParent(ctx context.Context, turn string) error
+
+	// Settled clears the thread's mark for settling, unless a turn that has not ended is still
+	// cancel-requested.
+	Settled(ctx context.Context) error
 
 	// Hold keeps the lease with nothing to run: the thread is idle, has no
 	// work until something makes it ready, and is not marked for settling.
 	Hold(ctx context.Context) error
 	// Release gives the thread up: no owner, no lease, not idle. With
-	// ready, the thread stays claimable now; without, it has nothing to do
-	// until something makes it ready.
+	// ready, the thread stays claimable now. So it does without, if it has a
+	// turn that has not ended and is cancel-requested, or a parked turn with a
+	// reason to go on. With the first it is marked for settling again, because
+	// the claim cleared that. Otherwise it has nothing to do until something
+	// makes it ready.
 	Release(ctx context.Context, ready bool) error
 }
 
@@ -451,11 +487,70 @@ type NewChild struct {
 	Refs    map[string]string
 }
 
+// ErrNoWriteLock is for a transaction of an app on SQLite that began without the
+// write lock and couldn't get it later.
+var ErrNoWriteLock = fmt.Errorf("%w: the transaction began without SQLite's write lock, and somebody else has it or has written since", model.ErrUnavailable)
+
+// MaxDoublings is how often the redelivery time of a deletion doubles.
+const MaxDoublings = 5
+
+// callTimeout is longer than a call waits for a lock.
+const callTimeout = 15 * time.Second
+
+// Within is a context for what a background loop asks the store. Nobody else
+// ends such a call, and one that hangs would stop its loop for good. To the loop
+// it is an outage: the store's error is then model.ErrUnavailable.
+func Within(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, callTimeout, errHangs)
+}
+
+var errHangs = fmt.Errorf("%w: the database did not answer in time", model.ErrUnavailable)
+
+// Outage gives an error of a call under ctx its reason, if the call ended because
+// its time was up and Within had set it.
+func Outage(ctx context.Context, err error) error {
+	why := context.Cause(ctx)
+	if errors.Is(why, model.ErrUnavailable) && !errors.Is(err, model.ErrUnavailable) && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return fmt.Errorf("%w: %w", why, err)
+	}
+	return err
+}
+
+// PurgeBatch is how many rows of the inbox one transaction removes.
+const PurgeBatch = 1000
+
 // CancelTarget names what to cancel. Exactly one field is set.
 type CancelTarget struct {
 	Turn   string
 	Thread string // every turn of the thread that has not ended
 	Tree   string // the same, for the thread and every thread below it
+}
+
+// SteerSignal selects the signal that has the input of the turn $1, if that
+// went to a running turn as steer: its own, or if it was a repeat, the first.
+const SteerSignal = `SELECT coalesce((SELECT id FROM signals WHERE submit_id = $1),
+	(SELECT s.id FROM inbox i JOIN signals s ON s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.turn_id = i.turn_id
+		WHERE i.id = $1))`
+
+// SteerTaken is the error of a cancel that comes too late for steer input.
+func SteerTaken(turn, to string) error {
+	return &model.FixError{
+		Err: fmt.Errorf("%w: the input of turn %s went to turn %s, which has already taken it", model.ErrInvalid, turn, to),
+		Fix: "cancel turn " + to + " to stop the work"}
+}
+
+// RefusedAnswer says why nobody would read an answer to a question, from its
+// step, whether it has an answer, and its turn. Empty if somebody would.
+func RefusedAnswer(step model.StepState, answered bool, turn model.TurnStatus) model.AnswerRefusal {
+	switch {
+	case answered || step == model.StepDone:
+		return model.AnswerAnswered
+	case step != model.StepBegun:
+		return model.AnswerExpired
+	case turn.Ended():
+		return model.AnswerTurnEnded
+	}
+	return ""
 }
 
 // RunningTurn is a turn running under a live lease.
@@ -475,6 +570,8 @@ type Place struct {
 type Peeked struct {
 	Tenant  string
 	Runtime string
+	// Epoch is the thread's.
+	Epoch int64
 	// The version the head turn started on, if it has started.
 	RuntimeVersion string
 	// The thread is marked for settling: a cancel is waiting.

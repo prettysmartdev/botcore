@@ -39,6 +39,9 @@ func main() {
 }
 
 func run(ctx context.Context, log *slog.Logger) error {
+	if err := server.CheckEnviron(os.Environ()); err != nil {
+		return err
+	}
 	opts := server.Options{
 		DatabaseURL: cmp.Or(os.Getenv("BOTCORE_DATABASE_URL"), "sqlite:botcore.db"),
 		Getenv:      os.Getenv,

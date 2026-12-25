@@ -32,7 +32,10 @@ type reader struct {
 	// and goal is what that means.
 	waits bool
 	goal  *model.Position
-	left  error // why it isn't live any more
+	// textless says that the reader joined while nobody knew whether the threads
+	// of the early text at hand are still there. It gets that text when they are.
+	textless bool
+	left     error // why it isn't live any more
 }
 
 func (r *reader) push(it *item, most int) {
@@ -67,10 +70,20 @@ func (r *reader) leave(why error) {
 // Follow sends a reader what its selector covers, from start on, until ctx
 // ends or something fails.
 func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink Sink) error {
-	if err := f.checkThreads(ctx, sel); err != nil {
+	tenant := start.Tenant
+	for _, p := range sel.Parts() {
+		if tenant == "" && len(p.Under) > 0 {
+			tenant = p.Under.Tenant()
+		}
+	}
+	found, err := f.checkThreads(ctx, tenant, sel)
+	if err != nil {
 		return err
 	}
-	at, known, err := f.begin(ctx, start)
+	if tenant == "" {
+		tenant = found
+	}
+	at, known, err := f.begin(ctx, tenant, start)
 	if err != nil {
 		return err
 	}
@@ -84,14 +97,14 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 		return err
 	}
 	for {
-		r, err := f.catchUp(ctx, sel, &at, sink)
+		r, err := f.catchUp(ctx, tenant, sel, &at, sink)
 		if err == nil {
 			err = f.live(ctx, r, &at, sink)
 		}
 		switch {
 		case errors.Is(err, errBehind):
 		case errors.Is(err, errReload):
-			p, err := f.head(ctx)
+			p, err := f.head(ctx, tenant)
 			if err != nil {
 				return err
 			}
@@ -131,15 +144,16 @@ func (d *discreet) Checkpoint(c model.Cursor, live bool) error {
 
 // checkThreads makes sure that the threads a selector names are there, and
 // that its trees are named by their roots. It doesn't say which root a thread
-// has, because that one can be outside of the caller's grant.
-func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
+// has, because that one can be outside of the caller's grant. It returns the
+// tenant of the first one.
+func (f *Feed) checkThreads(ctx context.Context, tenant string, sel model.Selector) (string, error) {
 	ids := sel.Threads()
 	if len(ids) == 0 {
-		return nil
+		return "", nil
 	}
 	var threads []model.Thread
-	if err := f.read(ctx, func() (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
-		return err
+	if err := f.read(ctx, tenant, func(ctx context.Context) (err error) { threads, err = f.st.Threads(ctx, ids); return err }); err != nil {
+		return "", err
 	}
 	roots := map[string]string{}
 	for _, th := range threads {
@@ -152,44 +166,45 @@ func (f *Feed) checkThreads(ctx context.Context, sel model.Selector) error {
 		}
 		root, ok := roots[id]
 		if !ok {
-			return model.NoThread(id)
+			return "", model.NoThread(id)
 		}
 		if p.Tree != "" && root != p.Tree {
-			return &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
+			return "", &model.FixError{Err: fmt.Errorf("%w: thread %s is not the root of a tree", model.ErrInvalid, id),
 				Fix: "follow the tree of its root, or the thread alone"}
 		}
 	}
-	return nil
+	return threads[0].Scope.Tenant(), nil
 }
 
-// read runs a read of the database for one reader when it is its turn.
-func (f *Feed) read(ctx context.Context, fn func() error) error {
-	select {
-	case f.slots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+// read runs a read of the database for one reader when it is its turn. One that
+// hangs would keep the turn from others, so it has a deadline.
+func (f *Feed) read(ctx context.Context, tenant string, fn func(context.Context) error) error {
+	if err := f.turns.take(ctx, tenant); err != nil {
+		return err
 	}
-	defer func() { <-f.slots }()
-	return fn()
+	defer f.turns.give(tenant)
+	ctx, cancel := store.Within(ctx)
+	defer cancel()
+	return fn(ctx)
 }
 
-func (f *Feed) head(ctx context.Context) (p store.Page, err error) {
-	err = f.read(ctx, func() error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
+func (f *Feed) head(ctx context.Context, tenant string) (p store.Page, err error) {
+	err = f.read(ctx, tenant, func(ctx context.Context) error { p, err = f.noted(f.st.Tail(ctx, model.Position{}, 0)); return err })
 	return p, err
 }
 
 // begin finds the reader's first cursor, and says whether the one it came with
 // still counts.
-func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known bool, err error) {
+func (f *Feed) begin(ctx context.Context, tenant string, start Start) (at model.Cursor, known bool, err error) {
 	if c := start.Cursor; c != nil {
 		f.mu.Lock()
-		ok := f.active && f.generation == c.Generation && !f.to.Before(c.At)
+		ok := f.active && f.fresh() && f.generation == c.Generation && !f.to.Before(c.At)
 		f.mu.Unlock()
 		if ok {
 			return *c, true, nil
 		}
 	}
-	p, err := f.head(ctx)
+	p, err := f.head(ctx, tenant)
 	if err != nil {
 		return model.Cursor{}, false, err
 	}
@@ -210,7 +225,7 @@ func (f *Feed) begin(ctx context.Context, start Start) (at model.Cursor, known b
 
 // catchUp sends what the database has after at, until the reader can join the
 // live feed.
-func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor, sink Sink) (*reader, error) {
+func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, at *model.Cursor, sink Sink) (*reader, error) {
 	caughtUp := false
 	last := time.Now()
 	for {
@@ -218,7 +233,10 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 			return r, err
 		}
 		var p store.Page
-		if err := f.read(ctx, func() (err error) { p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page)); return err }); err != nil {
+		if err := f.read(ctx, tenant, func(ctx context.Context) (err error) {
+			p, err = f.noted(f.st.Feed(ctx, sel, at.At, f.o.Page))
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		if p.Generation != at.Generation {
@@ -249,7 +267,9 @@ func (f *Feed) catchUp(ctx context.Context, sel model.Selector, at *model.Cursor
 }
 
 // join makes a reader live if the events after its place are at hand. If
-// nobody is live, one that has caught up says where the feed starts.
+// nobody is live, one that has caught up says where the feed starts. Events that
+// no read has confirmed lately are not at hand: the reader asks the store, which
+// says what is still there or fails.
 func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -258,7 +278,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 			return nil, nil
 		}
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
-		f.deletes, f.failing = -1, true // not known yet
+		f.deletes, f.confirmed = -1, time.Time{} // not known yet
 		poke(f.started)
 	}
 	if f.generation != at.Generation {
@@ -268,7 +288,8 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 		// The feed is about to find out. This reader waits for that.
 		poke(f.news)
 	}
-	if at.At.Before(f.from) {
+	fresh := f.fresh()
+	if at.At.Before(f.from) || !fresh && !caughtUp {
 		return nil, nil
 	}
 	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
@@ -278,17 +299,31 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 			r.bytes += len(it.Data)
 		}
 	}
+	if len(r.queue) > 0 && !fresh {
+		return nil, nil
+	}
 	if !caughtUp && (len(r.queue) > f.o.Queue/2 || r.bytes > queueBytes/2) {
 		return nil, nil // it would soon be behind again
 	}
 	f.readers.add(r)
-	for _, s := range f.texts {
-		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
-			r.dirty[s] = struct{}{}
-		}
+	if r.textless = !fresh; fresh {
+		f.offerTexts(r)
 	}
 	poke(r.signal)
 	return r, nil
+}
+
+// offerTexts gives a reader the early text at hand. f is locked.
+func (f *Feed) offerTexts(r *reader) {
+	if r.left != nil {
+		return
+	}
+	for _, s := range f.texts {
+		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
+			r.dirty[s] = struct{}{}
+			poke(r.signal)
+		}
+	}
 }
 
 func (r *reader) covers(thread, root string, scope model.Scope) bool {

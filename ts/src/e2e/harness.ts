@@ -28,9 +28,9 @@ export const skip = !database && !required && "BOTCORE_TEST_DATABASE_URL is not 
 
 /** Where a file of the repository is, for example "bin/botcore". */
 export const inRepository = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
-export const bin = process.env.BOTCORE_BIN ?? inRepository("bin/botcore");
+export const bin = process.env.BOTCORE_TEST_BIN ?? inRepository("bin/botcore");
 
-export const token = "e2e-token";
+export const token = "token-of-the-e2e-tests";
 export const text = (b: Uint8Array) => new TextDecoder().decode(b);
 export const user = (input: string) => [{ role: "user", text: input }];
 

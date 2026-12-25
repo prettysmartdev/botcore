@@ -132,8 +132,13 @@ func (th *thread) steer(text string) *botcorev1.SubmitResponse {
 
 func (th *thread) answer(turn, key, answer string) bool {
 	th.w.t.Helper()
+	return th.tryAnswer(turn, key, answer).GetAccepted()
+}
+
+func (th *thread) tryAnswer(turn, key, answer string) *botcorev1.AnswerResponse {
+	th.w.t.Helper()
 	return must(call(th.w.ctx, th.w.api.Answer, &botcorev1.AnswerRequest{
-		ThreadId: th.id, TurnId: turn, Key: key, Answer: []byte(answer)}))(th.w.t).GetAccepted()
+		ThreadId: th.id, TurnId: turn, Key: key, Answer: []byte(answer)}))(th.w.t)
 }
 
 func (w *world) cancel(turn string) {

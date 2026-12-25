@@ -6,6 +6,7 @@ package wiretest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -73,7 +74,7 @@ type Server struct {
 	bots    []wire.Bot
 	nexts   []Next
 	saves   []wire.Save
-	deleted []int64
+	deleted []string
 	targets []string
 	events  []core.Event
 	left    int
@@ -160,8 +161,8 @@ func (s *Server) Submits() []wire.Submit    { return recorded(s, &s.submits) }
 func (s *Server) Nexts() []Next             { return recorded(s, &s.nexts) }
 func (s *Server) Saves() []wire.Save        { return recorded(s, &s.saves) }
 
-// Confirmed returns the ids given to DeletionDone.
-func (s *Server) Confirmed() []int64 { return recorded(s, &s.deleted) }
+// Confirmed returns the ids and takes given to DeletionDone, such as "7/a".
+func (s *Server) Confirmed() []string { return recorded(s, &s.deleted) }
 
 // Left returns how many work streams have ended.
 func (s *Server) Left() int {
@@ -312,11 +313,11 @@ func (s scripted) Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error) {
 	return states, nil
 }
 
-func (s scripted) DeletionDone(_ string, id int64) error {
+func (s scripted) DeletionDone(_ string, id int64, take string) error {
 	if err := s.enter("DeletionDone"); err != nil {
 		return err
 	}
-	s.record(func() { s.deleted = append(s.deleted, id) })
+	s.record(func() { s.deleted = append(s.deleted, fmt.Sprint(id, "/", take)) })
 	return nil
 }
 
@@ -385,13 +386,13 @@ func (s clientService) Answer(_ context.Context, req *connect.Request[botcorev1.
 	if err := s.enter("Answer"); err != nil {
 		return nil, toError(err)
 	}
-	res := &botcorev1.AnswerResponse{}
+	res := &botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED}
 	s.record(func() {
 		k := req.Msg.GetThreadId() + "/" + req.Msg.GetTurnId() + "/" + req.Msg.GetKey()
 		if _, answered := s.stored[k]; !answered {
 			s.stored[k] = wire.Result{Value: req.Msg.GetAnswer()}
 			s.targets = append(s.targets, "answer "+k+" "+string(req.Msg.GetAnswer()))
-			res.Accepted = true
+			res.Accepted, res.Refusal = true, botcorev1.AnswerRefusal_ANSWER_REFUSAL_UNSPECIFIED
 		}
 	})
 	return connect.NewResponse(res), nil

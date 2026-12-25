@@ -158,7 +158,7 @@ func TestSubscribeEndsWithItsToken(t *testing.T) {
 	for _, done := range ended {
 		select {
 		case e := <-done:
-			if e == nil || e.Code != CodeDenied || e.Message != "the token was revoked" {
+			if e == nil || e.Code != CodeUnauthenticated || e.Message != "the token was revoked" {
 				t.Errorf("got %v; want why it ended", e)
 			}
 		case <-time.After(30 * time.Second):

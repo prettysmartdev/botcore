@@ -63,6 +63,23 @@ Your work was cut off here and was not finished: lost`,
   assert.equal(await buildTranscript(events.slice(-1), "3", 10_000), "");
 });
 
+// A turn that was handed back starts again with the same input, and turns that are cancelled in
+// the queue end while another one runs.
+test("a transcript has each turn in one piece", async () => {
+  const start = `{"attempt":1,"input":[{"role":"user","text":"hello"}]}`;
+  const interleaved = [
+    ev("1", "", "turn.started", start),
+    ev("1", "", "turn.requeued", `{"attempt":1}`),
+    ev("1", "", "turn.started", start),
+    ev("1", "acp/1", "step.text", `{"offset":0,"text":"hi "}`),
+    ev("2", "", "turn.ended", `{"status":"cancelled","error":"cancelled"}`),
+    ev("1", "acp/1", "message", `{"text":"hi there"}`),
+    ev("1", "", "turn.ended", `{"status":"done"}`),
+    ev("3", "", "turn.ended", `{"status":"cancelled","error":"cancelled"}`),
+  ];
+  assert.equal(await transcript(interleaved, 10_000), "[User]\nhello\n\n[You]\nhi there");
+});
+
 test("a transcript keeps the newest part", async () => {
   const many = Array.from({ length: 500 }, (_, i) => [
     ev(String(i), "", "turn.started", `{"attempt":1,"input":[{"role":"user","text":"question ${i} é"}]}`),

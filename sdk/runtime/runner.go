@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultMaxTurns     = 10
+	defaultMaxThreads   = 10
 	defaultIdleTimeout  = 5 * time.Minute
 	defaultPauseTimeout = 30 * time.Second
 	minReconnect        = 100 * time.Millisecond
@@ -38,14 +38,14 @@ type Config struct {
 	// Token is a runner token.
 	Token    string
 	Runtimes []Runtime
-	// MaxTurns is how many threads the runner holds at once, those between
-	// turns included. The default is 10. When it holds that many, it gives back
-	// the one that has been idle the longest, so with 1 no instance stays open
-	// between turns.
-	MaxTurns int
+	// MaxThreads is how many threads the runner holds at once, those between
+	// turns included. So it is also the most turns that run at a time. The
+	// default is 10. When it holds that many, it gives back the one that has been
+	// idle the longest, so with 1 no instance stays open between turns.
+	MaxThreads int
 	// IdleTimeout is how long the runner holds a thread after its last turn,
 	// with the instance open, before it pauses the instance and gives the
-	// thread up. The default is 5 minutes. A negative value gives a thread
+	// thread up. The default, for 0, is 5 minutes. Below 0, it gives a thread
 	// up as soon as it has no turn to run.
 	IdleTimeout time.Duration
 	// PauseTimeout bounds one Pause and the storing of its refs. The default
@@ -101,8 +101,8 @@ type runner struct {
 
 	mu       sync.Mutex
 	held     map[core.ThreadID]*hold
-	deleting map[int64]bool // the deletion notices being handled
-	stopBy   time.Time      // when grace ends. Zero until the runner stops
+	deleting map[int64]string // the deletions being handled, and their last takes
+	stopBy   time.Time        // when grace ends. Zero until the runner stops
 }
 
 func newRunner(cfg Config) (*runner, error) {
@@ -115,11 +115,16 @@ func newRunner(cfg Config) (*runner, error) {
 	if cfg.Handler != nil && (cfg.URL != "" || cfg.HTTPClient != nil) {
 		return nil, invalid("the runner takes a URL or a Handler, not both")
 	}
+	if cfg.Handler == nil {
+		if err := wire.CheckURL(cfg.URL); err != nil {
+			return nil, err
+		}
+	}
 	if len(cfg.Runtimes) == 0 {
 		return nil, invalid("the runner has no runtimes")
 	}
-	if cfg.MaxTurns < 0 {
-		return nil, invalid("MaxTurns is negative")
+	if cfg.MaxThreads < 0 {
+		return nil, invalid("MaxThreads is negative")
 	}
 	if cfg.PauseTimeout < 0 {
 		return nil, invalid("PauseTimeout is negative")
@@ -127,17 +132,17 @@ func newRunner(cfg Config) (*runner, error) {
 	r := &runner{
 		conn:     wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler}),
 		log:      cfg.Logger,
-		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxTurns},
+		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxThreads},
 		runtimes: make(map[string]Runtime, len(cfg.Runtimes)),
 		taken:    make(chan struct{}, 1),
 		held:     make(map[core.ThreadID]*hold),
-		deleting: make(map[int64]bool),
+		deleting: make(map[int64]string),
 
 		idleTimeout:  cmp.Or(cfg.IdleTimeout, defaultIdleTimeout),
 		pauseTimeout: cmp.Or(cfg.PauseTimeout, defaultPauseTimeout),
 	}
 	if r.hello.MaxTurns == 0 {
-		r.hello.MaxTurns = defaultMaxTurns
+		r.hello.MaxTurns = defaultMaxThreads
 	}
 	if r.hello.RunnerID == "" {
 		r.hello.RunnerID = rand.Text()
@@ -511,10 +516,11 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 		log.Error("ignored the notice of a deleted thread, whose runtime this runner doesn't have")
 		return
 	}
-	// botcore sends the notice again if it hears nothing for a while.
+	// botcore sends the notice again if it hears nothing for a while, and then
+	// it wants the last one confirmed.
 	r.mu.Lock()
-	again := r.deleting[d.ID]
-	r.deleting[d.ID] = true
+	_, again := r.deleting[d.ID]
+	r.deleting[d.ID] = d.Take
 	r.mu.Unlock()
 	if again {
 		return
@@ -536,19 +542,35 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 				return
 			}
 		}
-		if err := r.conn.DeletionDone(r.grace, r.hello.RunnerID, d.ID); err != nil {
-			log.Warn("confirming a deletion failed, botcore will ask again", "error", err)
+		for take, confirmed := "", false; ; {
+			r.mu.Lock()
+			last := r.deleting[d.ID]
+			if confirmed && last == take {
+				delete(r.deleting, d.ID) // now, so that no notice comes in between
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+			take, confirmed = last, true
+			if err := r.conn.DeletionDone(r.grace, r.hello.RunnerID, d.ID, take); err != nil {
+				log.Warn("confirming a deletion failed, botcore will ask again", "error", err)
+				return
+			}
 		}
 	})
 }
 
 func (r *runner) end(h *hold, end wire.End) (*wire.Assignment, error) {
 	next, err := h.calls.EndTurn(h.owned, end)
-	if errors.Is(err, core.ErrInvalid) && end.Status == wire.TurnDone {
-		// botcore won't store this result or one of the jobs, for example
-		// because of a zero character. The turn can still end, with the reason.
-		end.Status, end.Result, end.Error, end.Outbox = wire.TurnFailed, nil, "storing the turn's result: "+err.Error(), nil
-		next, err = h.calls.EndTurn(h.owned, end)
+	if errors.Is(err, core.ErrInvalid) && end.Status != wire.TurnCancelled {
+		// botcore won't store this result, one of the jobs or the error, for example
+		// because of a zero character or its size. The turn can still end, with the
+		// reason. Otherwise it would run again, only to end the same way.
+		why := end.Error
+		if end.Status == wire.TurnDone {
+			why = "storing the turn's result: " + err.Error()
+		}
+		next, err = h.calls.EndTurn(h.owned, wire.End{Turn: end.Turn, Status: wire.TurnFailed, Error: wire.ShortError(why)})
 	}
 	if errors.Is(err, core.ErrLeaseLost) {
 		h.lose(core.ErrLeaseLost)

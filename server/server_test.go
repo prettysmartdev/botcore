@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
+	_ "modernc.org/sqlite"
 )
 
 func open(t *testing.T, env map[string]string) *server.Server {
@@ -48,6 +50,11 @@ func run(t *testing.T, s *server.Server) (stop func() error) {
 	}
 }
 
+// local is the handler for calls in memory, found the way the SDK finds it.
+func local(s *server.Server) http.Handler {
+	return s.Handler().(interface{ InMemory() http.Handler }).InMemory()
+}
+
 // piped is a client over net.Pipe, as the SDK has one.
 func piped(t *testing.T, h http.Handler) *http.Client {
 	ln := &pipes{conns: make(chan net.Conn), closed: make(chan struct{})}
@@ -77,12 +84,31 @@ func (p *pipes) Accept() (net.Conn, error) {
 func (p *pipes) Close() error   { close(p.closed); return nil }
 func (p *pipes) Addr() net.Addr { return &net.UnixAddr{} }
 
+// poser is a TCP listener whose connections say that they are pipes.
+type poser struct{ net.Listener }
+
+func (p poser) Accept() (net.Conn, error) {
+	c, err := p.Listener.Accept()
+	return posing{c}, err
+}
+func (poser) Addr() net.Addr { return pipeAddr{} }
+
+type posing struct{ net.Conn }
+
+func (posing) LocalAddr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
 func create(ctx context.Context, hc *http.Client, url string, header ...string) error {
 	req := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"},
 		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
 	for i := 0; i < len(header); i += 2 {
 		req.Header().Set(header[i], header[i+1])
 	}
+	req.Header().Set("Botcore-Protocol-Version", "2")
 	_, err := botcorev1connect.NewClientServiceClient(hc, url).CreateThread(ctx, req)
 	return err
 }
@@ -90,12 +116,12 @@ func create(ctx context.Context, hc *http.Client, url string, header ...string) 
 // A caller in memory needs no token. The same handler on a port lets nobody in
 // without one, whatever the caller says about where it is.
 func TestOnlyMemoryNeedsNoToken(t *testing.T) {
-	for name, token := range map[string]string{"no token set": "", "a token set": "secret"} {
+	for name, token := range map[string]string{"no token set": "", "a token set": "a secret of the app"} {
 		t.Run(name, func(t *testing.T) {
 			s := open(t, map[string]string{"BOTCORE_TOKEN": token})
 			stop := run(t, s)
 			defer stop()
-			hc := piped(t, s.Handler())
+			hc := piped(t, local(s))
 			if err := create(t.Context(), hc, "http://botcore", "Authorization", "Bearer "); err != nil {
 				t.Errorf("in memory: %v", err)
 			}
@@ -117,22 +143,38 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 			}))
 			defer hs.Close()
 			for _, header := range [][]string{nil, {"Authorization", "Bearer "}, {"Authorization", "Bearer guess"}, {"X-Real-IP", "pipe"}} {
-				if err := create(t.Context(), hs.Client(), hs.URL, header...); connect.CodeOf(err) != connect.CodePermissionDenied {
-					t.Errorf("over the network with %q: %v, want it denied", header, err)
+				if err := create(t.Context(), hs.Client(), hs.URL, header...); connect.CodeOf(err) != connect.CodeUnauthenticated {
+					t.Errorf("over the network with %q: %v, want it unauthenticated", header, err)
 				}
 			}
-			err := create(t.Context(), hs.Client(), hs.URL, "Authorization", "Bearer secret")
+			err := create(t.Context(), hs.Client(), hs.URL, "Authorization", "Bearer a secret of the app")
 			if (err == nil) != (token != "") {
 				t.Errorf("over the network with the token: %v", err)
+			}
+
+			// Nor does the kind of the connection count, or what it says it is.
+			if err := create(t.Context(), piped(t, s.Handler()), "http://botcore"); connect.CodeOf(err) != connect.CodeUnauthenticated {
+				t.Errorf("over a pipe that isn't the SDK's: %v, want it unauthenticated", err)
+			}
+			tcp, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			posing := &http.Server{Handler: s.Handler()}
+			defer posing.Close()
+			go func() { _ = posing.Serve(poser{tcp}) }()
+			if err := create(t.Context(), http.DefaultClient, "http://"+tcp.Addr().String()); connect.CodeOf(err) != connect.CodeUnauthenticated {
+				t.Errorf("over a network that calls itself a pipe: %v, want it unauthenticated", err)
 			}
 
 			// A server that doesn't say where a request came from isn't trusted.
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("POST", botcorev1connect.ClientServiceCreateThreadProcedure, strings.NewReader("{}"))
 			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Botcore-Protocol-Version", "2")
 			s.Handler().ServeHTTP(w, r)
-			if w.Code != http.StatusForbidden {
-				t.Errorf("from nowhere: status %d", w.Code)
+			if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("from nowhere: status %d with %v", w.Code, w.Header())
 			}
 		})
 	}
@@ -141,9 +183,10 @@ func TestOnlyMemoryNeedsNoToken(t *testing.T) {
 func TestRunEndsOpenCalls(t *testing.T) {
 	s := open(t, nil)
 	stop := run(t, s)
-	hc := piped(t, s.Handler())
-	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(),
-		connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}}))
+	hc := piped(t, local(s))
+	hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
+	hello.Header().Set("Botcore-Protocol-Version", "2")
+	stream, err := botcorev1connect.NewRuntimeServiceClient(hc, "http://botcore").Work(t.Context(), hello)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,4 +241,81 @@ func TestOptions(t *testing.T) {
 	if _, err := server.New(t.Context(), o); err == nil || !strings.Contains(err.Error(), "bridge") {
 		t.Errorf("with a bridge that has no driver: %v", err)
 	}
+}
+
+// A program can tell what is wrong without reading the text, and the text says
+// the right thing to do.
+func TestStartErrors(t *testing.T) {
+	kinds := []error{server.ErrNotMigrated, server.ErrSchemaTooNew, server.ErrUnreachable, server.ErrConfig}
+	check := func(what string, err, want error, says string) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: no error", what)
+			return
+		}
+		for _, kind := range kinds {
+			if errors.Is(err, kind) != (kind == want) {
+				t.Errorf("%s: %q is %q: %v", what, err, kind, kind != want)
+			}
+		}
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %q doesn't say %q", what, err, says)
+		}
+	}
+	both := func(what string, o server.Options, want error, says string) {
+		t.Helper()
+		_, err := server.New(t.Context(), o)
+		check("New "+what, err, want, says)
+		check("Migrate "+what, server.Migrate(t.Context(), o), want, says)
+	}
+	setting := func(name, value string) func(string) string {
+		return func(k string) string { return map[string]string{name: value}[k] }
+	}
+
+	file := filepath.Join(t.TempDir(), "botcore.db")
+	o := server.Options{DatabaseURL: "sqlite:" + file}
+	_, err := server.New(t.Context(), o)
+	check("before Migrate", err, server.ErrNotMigrated, "server.Migrate")
+	both("without a database", server.Options{}, server.ErrConfig, "BOTCORE_DATABASE_URL")
+	both("with another database", server.Options{DatabaseURL: "mysql://h/db"}, server.ErrConfig, "Postgres URL")
+	both("with a bad setting", server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_WORKERS", "0")}, server.ErrConfig, "BOTCORE_WORKERS")
+	check("CheckEnviron", server.CheckEnviron([]string{"BOTCORE_LEASE_TLL=1s"}), server.ErrConfig, "BOTCORE_LEASE_TTL?")
+	both("without a server", server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"}, server.ErrUnreachable, "can't reach the database")
+	err = server.Migrate(t.Context(), server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "no", "x.db")})
+	check("Migrate without the directory", err, server.ErrUnreachable, "x.db")
+
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Getenv: setting("BOTCORE_BUS", "postgres")})
+	check("with a bus that the database lacks", err, server.ErrConfig, "bus")
+	_, err = server.New(t.Context(), server.Options{DatabaseURL: o.DatabaseURL, Bridges: []server.Bridge{{Send: []string{"out"}}}})
+	check("with a bridge that has no driver", err, server.ErrConfig, "bridge")
+
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO botcore_schema (version, applied_at) VALUES (99, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	both("on a newer schema", o, server.ErrSchemaTooNew, "at least as new")
+	if _, err := server.New(t.Context(), o); strings.Contains(err.Error(), "botcore migrate") {
+		t.Errorf("on a newer schema: %q tells to migrate, which fails", err)
+	}
+	var version *server.SchemaError
+	if _, err := server.New(t.Context(), o); !errors.As(err, &version) || version.Found != 99 {
+		t.Errorf("on a newer schema: %v; want a SchemaError that has found 99", err)
+	}
+	if _, err := db.Exec(`DELETE FROM botcore_schema WHERE version > 3`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.New(t.Context(), o)
+	check("on an older schema", err, server.ErrNotMigrated, "botcore migrate")
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = server.Migrate(gone, server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"})
+	check("Migrate after the context ended", err, context.Canceled, "canceled")
 }

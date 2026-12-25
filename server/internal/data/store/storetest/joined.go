@@ -281,9 +281,9 @@ func testSubmitInHoldsNothing(t *suite) {
 		states, err := t.s.Renew(ctx, []model.Lease{l}, long)
 		t.ok(err)
 		t.equal([]bool{states[0].Lost, states[0].NotRenewed}, []bool{false, false})
-		first, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+		refused, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 		t.ok(err)
-		t.equal(first, true)
+		t.equal(refused, model.AnswerRefusal(""))
 		for _, id := range []string{l.Thread, thread, t.thread("acme")} {
 			sent, err := t.s.Submit(ctx, id, store.Submission{MaxQueued: 100, MaxTenant: 100})
 			t.ok(err)
@@ -422,6 +422,35 @@ func testDeletedInbox(t *suite) {
 	t.find(gone)
 	t.ok(t.s.PurgeInbox(t.ctx, -long))
 	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, gone); return err }), model.ErrNotFound)
+}
+
+// What became no turn of its own is forgotten after a while, also on a thread
+// that lives on. What waits is not.
+func testPurgeInbox(t *suite) {
+	thread := t.thread("acme")
+	turn := t.submit(thread)
+	// As if each had come with the key of that turn.
+	uuid, now := "$1 || (100000000000 + i)", t.db.Time(time.Now())
+	if t.db.Pool() != nil {
+		uuid = "($1::text || (100000000000 + i))::uuid"
+	}
+	const repeats = 2*store.PurgeBatch + 5
+	t.db.Exec(t, `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < `+fmt.Sprint(repeats)+`)
+		INSERT INTO inbox (id, thread_id, tenant, scope, input, steer, created_at, decided_at, turn_id)
+		SELECT `+uuid+`, $2, 'acme', 'acme/', '[]', false, $3, $3, $4 FROM n`,
+		"00000000-0000-4000-8000-", thread, now, turn)
+	waiting := t.submitIn(thread, store.Submission{}, nil).Turn.ID
+	const repeat = "00000000-0000-4000-8000-100000000001"
+	left := func() (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM inbox`)
+		return n
+	}
+	t.ok(t.s.PurgeInbox(t.ctx, long))
+	t.equal([]any{t.find(repeat).Turn.ID, left()}, []any{turn, repeats + 1})
+	t.ok(t.s.PurgeInbox(t.ctx, -long))
+	t.equal(left(), 1)
+	t.is(t.db.InTx(t.ctx, func(tx driver.Tx) error { _, err := t.s.FindTurn(t.ctx, tx, repeat); return err }), model.ErrNotFound)
+	t.equal(t.find(waiting).Turn.ID, waiting)
 }
 
 // A key that somebody used between the submit and the move adds nothing, and
@@ -625,10 +654,8 @@ func testSubmitInRace(t *suite) {
 	}
 }
 
-// The queue is woken when the turn is moved to it, and never by the submit. One
-// that shares the transaction is woken in the one that moves the turn.
+// The queue is woken when the turn is moved to it, and never by the submit.
 func testSubmitInWakes(t *suite) {
-	t.db.Exec(t, `CREATE TABLE woken (thread text)`)
 	thread := t.thread("acme")
 	lossy := &lossyQueue{}
 	t.s.SetQueue(lossy)
@@ -636,24 +663,6 @@ func testSubmitInWakes(t *suite) {
 	t.equal(len(lossy.take()), 0)
 	t.move(thread)
 	t.equal(len(lossy.take()), 1)
-
-	q := &sharingQueue{}
-	t.s.SetQueue(q)
-	wakes := func() (n int) {
-		t.db.Row(t, []any{&n}, `SELECT count(*) FROM woken WHERE thread = $1`, thread)
-		return n
-	}
-	t.submitIn(thread, store.Submission{}, nil)
-	t.equal(wakes(), 0)
-	q.fail = true
-	if _, err := t.s.MoveInbox(t.ctx, thread, 10); err == nil {
-		t.Fatal("a failed wake in the transaction must fail the move")
-	}
-	t.equal(t.turns(thread), 1) // and the row waits
-	q.fail = false
-	t.equal(len(t.move(thread)), 1)
-	t.equal(wakes(), 1)
-	t.equal(t.turns(thread), 2)
 }
 
 func (t *suite) takeOutbox(redelivery time.Duration, limit int, queues ...string) []model.OutboxEntry {
@@ -694,9 +703,9 @@ func testOutbox(t *suite) {
 	t.equal(len(t.takeOutbox(long, 10, "mail", "log")), 0) // all are taken
 
 	// One that failed is due again after its wait, with the same id.
-	t.ok(t.s.OutboxRetry(t.ctx, e.ID, long))
+	t.ok(t.s.OutboxRetry(t.ctx, e, long))
 	t.equal(len(t.takeOutbox(long, 10, "mail")), 0)
-	t.ok(t.s.OutboxRetry(t.ctx, e.ID, 0))
+	t.ok(t.s.OutboxRetry(t.ctx, e, 0))
 	time.Sleep(2 * time.Millisecond)
 	again := t.takeOutbox(short, 10, "mail")
 	t.equal([]any{len(again), again[0].ID, again[0].Attempts}, []any{1, e.ID, 2})
@@ -716,14 +725,36 @@ func testOutbox(t *suite) {
 
 	// One that was accepted is gone. A repeat is no error, nor is nonsense.
 	for _, id := range []string{e.ID, e.ID, "nonsense", ""} {
-		t.ok(t.s.OutboxDone(t.ctx, id, nil))
-		t.ok(t.s.OutboxRetry(t.ctx, id, 0))
+		done := model.OutboxEntry{ID: id, Attempts: 3}
+		t.ok(t.s.OutboxDone(t.ctx, done))
+		t.ok(t.s.OutboxRetry(t.ctx, done, 0))
 	}
 	time.Sleep(2 * time.Millisecond)
 	t.equal(len(t.takeOutbox(long, 10, "mail")), 0)
 	var left int
 	t.db.Row(t, []any{&left}, `SELECT count(*) FROM outbox`)
 	t.equal(left, 3)
+}
+
+// Whoever had an entry and lost it to the next one can't remove it or
+// say when it is due.
+func testOutboxTakes(t *suite) {
+	l, turn := t.running("acme", "w1")
+	t.store(l, turn, model.OutboxJob{Queue: "mail"})
+	first := t.takeOutbox(short, 1, "mail")[0]
+	time.Sleep(10 * short)
+	second := t.takeOutbox(long, 1, "mail")[0]
+	left := func() (n int) {
+		t.db.Row(t, []any{&n}, `SELECT count(*) FROM outbox`)
+		return n
+	}
+	t.ok(t.s.OutboxDone(t.ctx, first))
+	t.equal(left(), 1)
+	t.ok(t.s.OutboxRetry(t.ctx, first, 0))
+	time.Sleep(2 * time.Millisecond)
+	t.equal(len(t.takeOutbox(long, 1, "mail")), 0)
+	t.ok(t.s.OutboxDone(t.ctx, second))
+	t.equal(left(), 0)
 }
 
 // A job that was committed is sent, although its thread is gone.
@@ -733,38 +764,6 @@ func testOutboxOutlives(t *suite) {
 	t.ok(t.s.Delete(t.ctx, l.Thread, false))
 	got := t.takeOutbox(long, 10, "mail")
 	t.equal([]any{len(got), got[0].Thread}, []any{1, l.Thread})
-}
-
-// The removal of an entry and the send are one transaction.
-func testOutboxInTx(t *suite) {
-	t.db.Exec(t, `CREATE TABLE jobs (id text)`)
-	l, turn := t.running("acme", "w1")
-	t.store(l, turn, model.OutboxJob{Queue: "mail"})
-	id := t.takeOutbox(long, 1, "mail")[0].ID
-	calls := 0
-	send := func(end error) func(driver.Tx) error {
-		return func(tx driver.Tx) error {
-			calls++
-			if err := dbtest.ExecTx(t.ctx, tx, `INSERT INTO jobs VALUES ($1)`, id); err != nil {
-				return err
-			}
-			return end
-		}
-	}
-	count := func() (sent, left int) {
-		t.db.Row(t, []any{&sent, &left}, `SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM outbox)`)
-		return sent, left
-	}
-	t.is(t.s.OutboxDone(t.ctx, id, send(errRollback)), errRollback)
-	if sent, left := count(); sent != 0 || left != 1 {
-		t.Fatalf("after a failed send there are %d jobs and %d entries; want 0 and 1", sent, left)
-	}
-	for range 2 { // the second finds it gone
-		t.ok(t.s.OutboxDone(t.ctx, id, send(nil)))
-	}
-	if sent, left := count(); sent != 1 || left != 0 || calls != 2 {
-		t.Fatalf("there are %d jobs and %d entries after %d sends; want 1, 0 and 2", sent, left, calls)
-	}
 }
 
 // Several instances take from one outbox. Each job goes to one of them.

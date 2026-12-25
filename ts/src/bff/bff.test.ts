@@ -41,6 +41,7 @@ async function answered(response: Response | Promise<Response>, status = 200): P
   const text = await r.text();
   assert.equal(r.status, status, text);
   assert.equal(r.headers.get("Content-Type"), "application/json");
+  assert.equal(r.headers.get("X-Content-Type-Options"), "nosniff");
   return text ? JSON.parse(text) : undefined;
 }
 
@@ -57,6 +58,7 @@ test("input goes to botcore under the grant of the login", async () => {
   });
   await answered(send("POST", "/threads/t/submit", { text: "ho" }));
   assert.deepEqual(await answered(send("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer":{"b":1.50,"a":null}}`)), { accepted: true });
+  assert.deepEqual(await answered(send("POST", "/threads/t/answer", { turn: "u", key: "q", answer: 1 })), { accepted: false, refusal: "answered" });
   assert.deepEqual(await answered(send("POST", "/threads/t/cancel", {})), {});
   await answered(send("POST", "/threads/t/cancel", { tree: true }));
   await answered(send("POST", "/turns/u/cancel", {}));
@@ -64,7 +66,7 @@ test("input goes to botcore under the grant of the login", async () => {
     { thread: "t 1", input: [{ role: "user", text: "hi" }], key: "k", steer: true },
     { thread: "t", input: [{ role: "user", text: "ho" }], key: "", steer: false },
   ]);
-  assert.deepEqual(s.answers, [{ thread: "t", turn: "u", key: "q", answer: `{"b":1.50,"a":null}` }]);
+  assert.deepEqual(s.answers, [{ thread: "t", turn: "u", key: "q", answer: `{"b":1.50,"a":null}` }, { thread: "t", turn: "u", key: "q", answer: "1" }]);
   assert.deepEqual(s.cancels, [["threadId", "t"], ["treeId", "t"], ["turnId", "u"]]);
   assert.ok(s.headers.every((h) => h["botcore-grant"] === "read,write;acme/u%201"));
 });
@@ -77,6 +79,187 @@ test("a page of the log", async () => {
   const response = await send("GET", "/threads/t/events?after=1&limit=1");
   assert.equal(await response.text(), `{"events":[{"thread":"t","seq":2,"turn":"u","type":"x","data":1,"time":"1970-01-01T00:00:00.000Z"}],"last_seq":3}`);
   await refused(send("GET", "/threads/t/events?after=-1"), 400, "invalid");
+});
+
+/** A request whose path nobody has resolved, as the Request of a server's own can be. */
+const rawRequest = (target: string) => Object.defineProperty(new Request("http://app/"), "url", { value: `http://app${target}` });
+
+// The same table is in the test of the BFF for Go. No thread is a 404.
+test("paths are taken as they are", async () => {
+  const asked: string[] = [];
+  const client = {
+    withGrant: () => client,
+    events: async (thread: string) => (asked.push(thread), { events: [], lastSeq: 0 }),
+  } as unknown as Client;
+  const bff = new Bff({ client, login: () => grant, path: "/bc", logger: silent });
+  const server = http.createServer(nodeHandler(bff));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closing.push(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address() as AddressInfo;
+  const overHTTP = (path: string) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      http.get({ port, host: "127.0.0.1", path }, (res) => { res.resume(); resolve(res.statusCode); }).once("error", reject);
+    });
+  const ways = { nodeHandler: overHTTP, handle: async (path: string) => (await bff.handle(rawRequest(path))).status };
+  for (const [path, thread] of [
+    ["/bc/threads/t/events", "t"],
+    ["/bc/threads/t/events?x=/../y", "t"],
+    ["/bc/threads/x/../t/events", ""],
+    ["/bc/threads/./t/events", ""],
+    ["/bc/threads/x/%2e%2e/t/events", ""],
+    ["/bc/threads/x/%2E./t/events", ""],
+    ["/bc/threads/x/.%2E/t/events", ""],
+    ["/bc/threads/%2e/events", ""],
+    ["/bc/threads/../events", ""],
+    ["/bc/./events", ""],
+    ["/bc/x/../threads/t/events", ""],
+    ["/x/../bc/threads/t/events", ""],
+    ["/bc/threads/t/events/..", ""],
+    ["/bc/threads/t/events/.", ""],
+    // Decoded once, these are ids that look odd.
+    ["/bc/threads/%252e%252e/events", "%2e%2e"],
+    ["/bc/threads/%252E/events", "%2E"],
+    ["/bc/threads/...%2F../events", ".../.."],
+    ["/bc/threads/..%2Ft/events", "../t"],
+    // A backslash is no slash.
+    ["/bc/threads\\t/events", ""],
+    ["/bc\\threads/t/events", ""],
+    ["/bc/threads/x\\..\\t/events", "x\\..\\t"],
+    ["/bc/threads/..\\t/events", "..\\t"],
+    ["/bc/threads/%5C..%5Ct/events", "\\..\\t"],
+    // Characters that a URL shouldn't have change nothing about an escaped slash.
+    ["/bc/threads/a%2Fb\\c/events", "a/b\\c"],
+    ["/bc/threads/a%2Fb^/events", "a/b^"],
+    // A fragment isn't part of a request.
+    ["/bc/threads/a#b/events", ""],
+    ["/bc/threads/t/events#x", "t"],
+    ["/bc/threads/t/events#?after=x", "t"],
+    ["/bc/threads/t/events?limit=0#x?after=x&;", "t"],
+    ["/bc/threads//events", ""],
+    ["/bc//threads/t/events", ""],
+    ["//bc/threads/t/events", ""],
+    ["/bc/threads/t//events", ""],
+    ["/bc/threads/t/events/", ""],
+  ]) {
+    for (const [name, get] of Object.entries(ways)) {
+      asked.length = 0;
+      assert.equal(await get(path!), thread === "" ? 404 : 200, `${name}: ${path}`);
+      assert.deepEqual(asked, thread === "" ? [] : [thread], `${name}: ${path}`);
+    }
+  }
+});
+
+// The same table is in the test of the BFF for Go. The host is app.example.com:8443, and
+// https://other.example.com is allowed.
+test("posts of other sites are refused", async () => {
+  const absent = "-";
+  const { s, bff } = await setup({}, { allowedOrigins: ["https://Other.example.com"] });
+  for (const [site, origin, ok] of [
+    [absent, absent, true], // no browser, or a page of the same origin in an old one
+    ["same-origin", "https://app.example.com:8443", true],
+    ["same-origin", "https://behind.a.proxy", true], // which changed the host
+    ["none", absent, true],
+    ["cross-site", "https://evil.example", false],
+    ["cross-site", absent, false],
+    ["cross-site", "https://app.example.com:8443", false],
+    ["same-site", "https://www.example.com", false],
+    ["same-site", absent, false],
+    ["", absent, false],
+    ["later", absent, false],
+    ["Same-Origin", absent, false],
+    [absent, "https://app.example.com:8443", true],
+    [absent, "http://APP.example.com:8443", true], // TLS can end before the BFF
+    [absent, "https://app.example.com", false],
+    [absent, "https://app.example.com:8443.evil.example", false],
+    [absent, "https://evil.example", false],
+    [absent, "null", false],
+    [absent, "app.example.com:8443", false],
+    [absent, "https://", false],
+    ["same-site", "https://other.example.com", true],
+    ["cross-site", "https://OTHER.example.com", true],
+    [absent, "https://other.example.com", true],
+    [absent, "http://other.example.com", false],
+    ["cross-site", "https://other.example.com:444", false],
+  ] as [string, string, boolean][]) {
+    for (const path of ["/threads/t/submit", "/threads/t/answer", "/threads/t/cancel", "/turns/t/cancel"]) {
+      // The host is in the header behind nodeHandler, and elsewhere in the URL.
+      for (const [base, host] of [["http://localhost", { Host: "app.example.com:8443" }], ["https://app.example.com:8443", {}]] as const) {
+        const headers = new Headers({ Cookie: "user=1", "Content-Type": "application/json", ...host });
+        if (site !== absent) headers.set("Sec-Fetch-Site", site);
+        if (origin !== absent) headers.set("Origin", origin);
+        const calls = s.headers.length;
+        const response = bff.handle(new Request(`${base}/bc${path}`, { method: "POST", headers, body: `{"text":"x","answer":1}` }));
+        if (ok) await answered(response);
+        else assert.equal(await refused(response, 403, "denied"), "the request comes from another site", `${path} from ${site}, ${origin}`);
+        assert.equal(s.headers.length - calls, ok ? 1 : 0, `${path} from ${site}, ${origin}`);
+      }
+    }
+  }
+
+  // The login isn't asked, so nobody learns whether there is one. What only reads can be asked from
+  // anywhere, and a browser keeps the answer to itself.
+  const { send } = await setup();
+  await refused(send("POST", "/turns/u/cancel", {}, { Cookie: "", "Sec-Fetch-Site": "cross-site" }), 403, "denied");
+  await answered(send("GET", "/threads/t/events", undefined, { "Sec-Fetch-Site": "cross-site" }));
+
+  const client = new Client({ url: "http://127.0.0.1:1", token: "" });
+  for (const origin of ["", "*", "null", "app.example.com", "https://", "https://a/", "https://a/b", "https://*.a", "https://u@a", "https://a:443", "http://a:80", "https://a b"]) {
+    assert.throws(() => new Bff({ client, login: () => grant, allowedOrigins: [origin] }), { code: "invalid" }, origin);
+  }
+});
+
+// The same table is in the test of the BFF for Go, with the same words.
+test("numbers and nulls", async () => {
+  const { s, send } = await setup();
+  const after = "after is not a whole number from 0 to 9007199254740991";
+  const limit = "limit is not a whole number from 0 to 2147483647";
+  for (const [request, message] of [
+    ["after=0&limit=0", ""],
+    ["after=&limit=", ""],
+    ["after=007", ""],
+    ["after=9007199254740991", ""],
+    ["after=9007199254740992", after],
+    ["after=9007199254740993", after],
+    ["after=9223372036854775808", after],
+    ["after=99999999999999999999999", after],
+    ["after=-1", after],
+    ["after=%2B1", after],
+    ["after=1.0", after],
+    ["after=1e3", after],
+    ["after=0x10", after],
+    ["after=1_000", after],
+    ["after=+1", after], // a space
+    ["after=%D9%A1", after], // a digit, but not one of ours
+    ["limit=2147483647", ""],
+    ["limit=2147483648", limit],
+    ["limit=99999999999999999999999", limit],
+    ["limit=-1", limit],
+    ["limit=x", limit],
+
+    [`{"text":"x"}`, ""],
+    [`{"text":"x","key":"","mode":""}`, ""],
+    [`{"text":"x","key":null}`, "key is not a string"],
+    [`{"text":"x","key":1}`, "key is not a string"],
+    [`{"text":"x","key":["k"]}`, "key is not a string"],
+    [`{"text":"x","key":{"k":1}}`, "key is not a string"],
+    [`{"text":"x","key":false}`, "key is not a string"],
+    [`{"text":"x","mode":null}`, "mode is not a string"],
+    [`{"text":"x","mode":0}`, "mode is not a string"],
+    [`{"text":null}`, "text is not a string"],
+    [`{"text":["x"]}`, "text is not a string"],
+    [`{}`, "text is missing or empty"],
+    [`{"answer":null,"turn":"u","key":"q"}`, ""],
+    [`{"answer":1,"turn":null,"key":"q"}`, "turn is not a string"],
+    [`{"answer":1,"turn":"u","key":null}`, "key is not a string"],
+    [`{"tree":null}`, "tree is true or false"],
+  ] as [string, string][]) {
+    const path = request.startsWith(`{"answer"`) ? "answer" : request.startsWith(`{"tree"`) ? "cancel" : "submit";
+    const response = request.startsWith("{") ? send("POST", `/threads/t/${path}`, request) : send("GET", `/threads/t/events?${request}`);
+    const calls = s.headers.length;
+    if (message === "") await answered(response);
+    else assert.equal(await refused(response, 400, "invalid"), message, request);
+    assert.equal(s.headers.length - calls, message === "" ? 1 : 0, request);
+  }
 });
 
 test("what is wrong with a request", async () => {
@@ -113,17 +296,35 @@ test("what is wrong with a request", async () => {
   assert.equal(s.headers.length, 0, "botcore was asked");
 });
 
-test("botcore's errors have a status", async () => {
-  const { s, send } = await setup();
-  for (const [code, status] of Object.entries({ invalid: 400, denied: 403, not_found: 404, has_children: 409, busy: 429 })) {
-    s.failNext("submit", new BotcoreError(code as ErrorCode, "what", "a fix for developers"));
-    assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), status, code), "what");
-    s.failNext("subscribe", new BotcoreError(code as ErrorCode, "what"));
-    assert.equal(await refused(send("GET", "/events"), status, code), "what");
+// The same table is in the test of the BFF for Go.
+test("botcore's errors have a status and a message for browsers", async () => {
+  const logged: unknown[] = [];
+  const log = (_message: string, fields?: Record<string, unknown>) => void logged.push(fields?.error);
+  const { s, send } = await setup({}, { logger: { ...silent, info: log, error: log } });
+  const later = "the service is not available right now; try again later";
+  for (const [status, code, message] of [
+    [400, "invalid", "botcore can't take this request"],
+    [403, "denied", "this login may not do that"],
+    [404, "not_found", "there is no such thing, or this login may not see it"],
+    [409, "has_children", "the thread has children"],
+    [409, "limit_exceeded", "a limit is reached"],
+    [409, "lease_lost", "this can't be done now"],
+    [429, "busy", "too much is waiting; try again later"],
+    [500, "internal", "internal error"],
+    [503, "unavailable", later],
+  ] as [number, ErrorCode, string][]) {
+    // What botcore says is for the log alone.
+    const secret = `the token has the scope acme and ${code}`;
+    s.failNext("submit", new BotcoreError(code, secret, "a fix for developers"));
+    assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), status, code), message);
+    s.failNext("subscribe", new BotcoreError(code, secret));
+    if (code !== "unavailable") assert.equal(await refused(send("GET", "/events"), status, code), message);
+    assert.ok(logged.splice(0).every((err) => String(err).includes(secret)), code);
   }
   s.failNext("submit", plain, unreachable);
   assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), 500, "internal"), "internal error");
-  await refused(send("POST", "/threads/t/submit", { text: "x" }), 503, "unavailable");
+  assert.equal(await refused(send("POST", "/threads/t/submit", { text: "x" }), 503, "unavailable"), later);
+  assert.equal(logged.length, 2);
 });
 
 test("whole surrogate pairs and escaped backslashes are text like any other", async () => {
@@ -155,7 +356,7 @@ test("a login that fails or gives something odd lets nobody in", async () => {
     const { s, bff, send } = await setup({}, { login: () => wrong as never, logger });
     assert.equal(await refused(send("GET", "/events"), 500, "internal"), "internal error");
     assert.equal(logged.length, 1);
-    await assert.rejects(bff.client(new Request("http://app/")), /no grant/);
+    await assert.rejects(bff.client(new Request("http://app/")), /^Error: bff: login returned something that is no grant$/);
     assert.equal(s.headers.length, 0);
   }
 });
@@ -181,12 +382,12 @@ test("a stream has what the subscription says", async () => {
   });
   const response = await send("GET", "/events?thread=a&tree=b&under=acme%2Fu%25201&cursor=9.9&start=beginning", undefined, { "Last-Event-ID": "9.10" });
   assert.equal(response.status, 200);
-  assert.deepEqual(Object.fromEntries(response.headers), { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+  assert.deepEqual(Object.fromEntries(response.headers), { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no", "x-content-type-options": "nosniff" });
   assert.equal(
     await response.text(),
     `id: 1.1\nevent: checkpoint\ndata: {"live":true}\n\n` +
       `event: text\ndata: {"thread":"t","turn":"u","step_key":"k","attempt":1,"offset":0,"text":"hé"}\n\n` +
-      `event: end\ndata: {"code":"not_found","message":"there is no thread"}\n\n`,
+      `event: end\ndata: {"code":"not_found","message":"there is no such thing, or this login may not see it","status":404}\n\n`,
   );
   assert.deepEqual(s.subscribes, [
     { selector: { anyOf: [{ thread: "a" }, { tree: "b" }, { under: ["acme", "u 1"] }] }, cursor: "9.10", beginning: false },
@@ -262,6 +463,37 @@ test("over HTTP", async () => {
   assert.ok(size > 2_000_000);
   leave.abort();
   await until("the subscription to end", () => ended === 1);
+});
+
+// Nobody reads the answer, but the app may count and log the status, and an error in the log would
+// be a false alarm.
+test("a browser that left", async (t) => {
+  const givenUp = { code: "unavailable", message: "the request was given up" };
+  for (const [name, inLogin, method, path, status, error] of [
+    ["during the login", true, "GET", "/threads/t/events", 503, givenUp],
+    ["during a stream's login", true, "GET", "/events", 503, givenUp],
+    ["while botcore is asked", false, "GET", "/threads/t/events", 503, givenUp],
+    ["while its body was on the way", false, "POST", "/threads/t/cancel", 400, { code: "invalid", message: "the body can't be read" }],
+  ] as const) {
+    await t.test(name, async () => {
+      const leave = new AbortController();
+      const logged: unknown[] = [];
+      const log = (...args: unknown[]) => void logged.push(args);
+      const { bff } = await setup(undefined, {
+        logger: { debug: log, info: log, warn: log, error: log },
+        login: () => {
+          leave.abort();
+          if (inLogin) throw new BotcoreError("unavailable", "the database was not asked");
+          return grant;
+        },
+      });
+      const body = new ReadableStream({ pull(controller) { controller.error(new Error("aborted")); } });
+      const post = { headers: { "Content-Type": "application/json" }, body, duplex: "half" as const };
+      const response = await bff.handle(new Request(`http://app/bc${path}`, { method, signal: leave.signal, ...(method === "POST" && post) }));
+      assert.deepEqual(await answered(response, status), { error });
+      assert.deepEqual(logged, []);
+    });
+  }
 });
 
 /** Lets everything run that waits for no timer, until something is so. */
@@ -364,7 +596,7 @@ function withLogins(t: TestContext, config: Partial<Config> = {}) {
       await settle();
     }
   };
-  return { bff, logins, open, pass, settle };
+  return { bff, client, logins, open, pass, settle };
 }
 
 test("a stream ends when its login does", async (t) => {
@@ -438,7 +670,7 @@ test("a login function that hangs is not called again beside itself", async (t) 
 });
 
 test("without checks a stream lasts as long as its age", async (t) => {
-  const { logins, open, pass } = withLogins(t, { loginRecheck: 0 });
+  const { logins, open, pass } = withLogins(t, { loginRecheck: -1 });
   const stream = await open();
   await pass(599);
   assert.ok(!stream.ended);
@@ -474,6 +706,38 @@ test("closeStreams closes the streams of a login at once, and no others", async 
   await settle();
   for (const stream of anns) assert.deepEqual(stream, { text: checkpoint, ended: true });
   assert.ok(others.every((s) => !s.ended));
+});
+
+test("one login can't take every connection, and others don't notice", async (t) => {
+  const { bff, client, logins, open, settle } = withLogins(t, { maxStreamsPerLogin: 2 });
+  const as = (key: string | undefined) => void (logins.say = async () => ({ ...own, key }));
+  const full = async (one = bff) => {
+    const response = await one.handle(new Request("http://app/events"));
+    assert.ok(response.headers.get("Retry-After"));
+    assert.equal(await refused(Promise.resolve(response), 429, "busy"), "this login has too many open streams");
+  };
+  as("ann");
+  const anns = [await open(), await open()];
+  await full();
+  await full(); // the refused one isn't counted
+  as("bob");
+  const others = [await open()];
+  as(undefined); // nobody knows whose these are
+  others.push(await open(), await open(), await open());
+  assert.ok([...anns, ...others].every((s) => !s.ended));
+  // Each that ends makes room for another.
+  bff.closeStreams("ann");
+  await settle();
+  as("ann");
+  const again = [await open(), await open()];
+  await full();
+  assert.ok([...again, ...others].every((s) => !s.ended));
+
+  for (const [most, streams] of [[undefined, 100], [0, 100], [-1, 150]] as const) {
+    const other = new Bff({ client, login: () => ({ ...own, key: "ann" }), logger: silent, maxStreamsPerLogin: most });
+    for (let i = 0; i < streams; i++) assert.equal((await other.handle(new Request("http://app/events"))).status, 200);
+    if (most !== -1) await full(other);
+  }
 });
 
 // The login may have been read just before the app ended it.

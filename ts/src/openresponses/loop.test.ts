@@ -344,7 +344,7 @@ test("a session that stays open and a new one per turn send the same requests", 
     noProblems(endpoint);
     return endpoint.requests.map((r: Endpoint["requests"][number]) => r.json);
   };
-  const [warm, cold] = [await bodies(3_600_000), await bodies(0)];
+  const [warm, cold] = [await bodies(3_600_000), await bodies(-1)];
   assert.equal(warm.length, 5);
   assert.deepEqual(warm, cold);
 });

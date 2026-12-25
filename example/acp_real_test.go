@@ -22,7 +22,8 @@ import (
 // one machine stand for two hosts.
 //
 // It needs real agents and costs model calls, so it is skipped unless
-// BOTCORE_ACP_REAL names some. Install them, set the key of each one you name,
+// BOTCORE_TEST_REAL is 1, which only "make test-real" sets, and
+// BOTCORE_TEST_REAL_ACP names some. Install them, set the key of each one you name,
 // and run it from this directory:
 //
 //	npm install --prefix ~/acp-agents @agentclientprotocol/claude-agent-acp \
@@ -33,20 +34,20 @@ import (
 //	export ANTHROPIC_API_KEY=...   # claude (or CLAUDE_CODE_OAUTH_TOKEN)
 //	export GEMINI_API_KEY=...      # gemini
 //	export CODEX_API_KEY=...       # codex (or OPENAI_API_KEY)
-//	export BOTCORE_ACP_REAL="claude=$B/claude-agent-acp;gemini#gemini-api-key=$B/gemini --acp;codex#api-key=$B/codex-acp"
-//	export BOTCORE_ACP_REAL_OUT=~/acp-reports
-//	go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+//	export BOTCORE_TEST_REAL_ACP="claude=$B/claude-agent-acp;gemini#gemini-api-key=$B/gemini --acp;codex#api-key=$B/codex-acp"
+//	export BOTCORE_TEST_REAL_ACP_OUT=~/acp-reports
+//	BOTCORE_TEST_REAL=1 go test . -run TestACPRealAgents -count=1 -v -timeout 60m
 //
-// With BOTCORE_ACP_REAL_SDK=ts the runners are those of the TypeScript SDK, which
+// With BOTCORE_TEST_REAL_ACP_SDK=ts the runners are those of the TypeScript SDK, which
 // need Node and `make build`. OpenCode works too, also with a model on your own
 // machine: aspec/devops/localdev.md has its settings, and what was tried.
 //
 // The word after # is the agent's ACP authentication method. An agent gets this
 // process's environment but an empty home directory. If its login is a file
-// instead of a key, name the file in BOTCORE_ACP_REAL_FILES, relative to your
+// instead of a key, name the file in BOTCORE_TEST_REAL_ACP_FILES, relative to your
 // home directory.
 //
-// With BOTCORE_ACP_REAL_KEEP=1 the files are not deleted, and the second runner
+// With BOTCORE_TEST_REAL_ACP_KEEP=1 the files are not deleted, and the second runner
 // uses the same directories. That shows for comparison what the agent's own
 // resume or load gives.
 //
@@ -60,21 +61,14 @@ func TestACPRealAgents(t *testing.T) {
 
 func realACPBench(t *testing.T) *acpBench {
 	b := newACPBench(t, 10*time.Second)
-	b.ts = os.Getenv("BOTCORE_ACP_REAL_SDK") == "ts"
+	b.ts = os.Getenv("BOTCORE_TEST_REAL_ACP_SDK") == "ts"
 	return b
 }
 
 // The same agents are cancelled in the middle of a turn. They have to stop, and
 // to carry on in the same session with the next turn.
 func TestACPRealAgentsCancelled(t *testing.T) {
-	agents, err := realagent.ParseAgents(os.Getenv(realagent.Env))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(agents) == 0 {
-		t.Skipf("%s names no agents", realagent.Env)
-	}
-	for _, a := range agents {
+	for _, a := range realagent.Agents(t, realagent.Env) {
 		t.Run(a.Name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
 			defer cancel()

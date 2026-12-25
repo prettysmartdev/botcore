@@ -30,7 +30,8 @@ func (c *Commands) Subscribe(ctx context.Context, id Identity, sel model.Selecto
 	if err := sel.Check(); err != nil {
 		return c.fail(ctx, "subscribe", err)
 	}
-	start := feed.Start{Beginning: from.Beginning}
+	// An admin token without a grant reads for the tenant that it asks for.
+	start := feed.Start{Beginning: from.Beginning, Tenant: id.grant.Scope.Tenant()}
 	if from.Cursor != "" {
 		if from.Beginning {
 			return invalid("a subscription starts after a cursor or at the beginning, and not both")
@@ -41,6 +42,11 @@ func (c *Commands) Subscribe(ctx context.Context, id Identity, sel model.Selecto
 		}
 		start.Cursor = &cur
 	}
+	leave, e := id.stream()
+	if e != nil {
+		return e
+	}
+	defer leave()
 	if e := c.checkSelector(ctx, id, sel); e != nil {
 		return e
 	}

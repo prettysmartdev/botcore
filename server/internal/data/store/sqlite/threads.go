@@ -62,37 +62,37 @@ func (t *txn) checkThread(ctx context.Context, id string) error {
 }
 
 // Answer implements store.Store.
-func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (bool, error) {
+func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if len(answer) == 0 {
-		return false, fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
 	}
-	var first bool
-	err := s.inTx(ctx, func(t *txn) error {
+	err = s.inTx(ctx, func(t *txn) error {
 		if err := t.checkThread(ctx, thread); err != nil {
 			return err
 		}
 		var status model.TurnStatus
-		var asked bool
-		err := t.get(ctx, []any{&status, &asked}, `SELECT t.status, s.state = $5 FROM steps s JOIN turns t ON t.id = s.turn_id
+		var state model.StepState
+		var answered bool
+		err := t.get(ctx, []any{&status, &state, &answered}, `SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+			FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			ident(turn), question, string(model.KindAsk), thread, string(model.StepBegun))
+			ident(turn), question, string(model.KindAsk), thread)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, question)
 		}
-		if err != nil || status.Ended() || !asked { // nobody would read the answer
+		if err != nil {
 			return err
 		}
-		stored, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-			VALUES ($1, $2, 'answer', $3, $4, :now)
-			ON CONFLICT (turn_id, key) WHERE kind = 'answer' DO NOTHING`,
-			thread, turn, key(question), answer)
-		if err != nil || stored == 0 {
+		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
+			return nil
+		}
+		if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
+			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, key(question), answer); err != nil {
 			return err
 		}
-		first = true
-		return t.makeThreadReady(ctx, thread)
+		return t.resume(ctx, thread)
 	})
-	return first && err == nil, err
+	return refused, err
 }
 
 // Cancel implements store.Store.
@@ -125,10 +125,12 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 	cancel := func(t *txn) (err error) {
 		turn := ""
 		if target.Turn != "" {
-			// The turn that has the input: itself, or if it was a repeat or went to
-			// a running turn as steer, that one.
+			if steer, err := t.cancelSteer(ctx, target.Turn); err != nil || steer {
+				return err
+			}
+			// The turn that has the input: itself, or if it was a repeat, that one.
 			if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-				(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)`,
+				(SELECT turn_id FROM inbox WHERE id = $1), $1)`,
 				ident(target.Turn)); err != nil {
 				return err
 			}
@@ -161,6 +163,27 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 // in the inbox, or one whose input went to another turn.
 const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
+
+// cancelSteer cancels the input of the turn, if that went to a running turn as
+// steer. It is false if it did not, or has its own turn since.
+func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
+	var signal int64
+	var to string
+	var taken bool
+	err := t.get(ctx, []any{&signal, &to, &taken}, `SELECT s.id, s.turn_id, s.used_at IS NOT NULL FROM signals s
+		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, ident(turn))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && taken {
+		err = store.SteerTaken(turn, to)
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = t.exec(ctx, `UPDATE signals SET cancelled = 1 WHERE id = $1`, signal)
+	return true, err
+}
 
 // markCancelled asks for the cancel of every open turn of the threads, or
 // of just the one turn if it is set. A turn that was marked before gets no
@@ -198,7 +221,7 @@ func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) 
 		if live {
 			running = append(running, r)
 		}
-	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :now, 0) AND m.status = 'running'
+	}, `SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
 		FROM (SELECT id, thread_id, n, status`+marked+`) m JOIN threads w ON w.id = m.thread_id
 		ORDER BY w.id, m.n`, args...)
 	return running, err
@@ -266,10 +289,10 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 	if parent.thread == "" {
 		return nil
 	}
-	if parent.canPark {
-		return t.makeThreadReady(ctx, parent.thread)
+	if err := t.resumeParent(ctx, parent); err != nil {
+		return err
 	}
-	if !unfinished || parent.orphaned {
+	if parent.canPark || !unfinished || parent.orphaned {
 		return nil
 	}
 	return t.reportChild(ctx, parent.thread, deletedChild(top))
@@ -342,9 +365,9 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
-		`SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < :now, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
+	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion},
+		`SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
+			owner IS NOT NULL AND coalesce(lease_until < :lease, 0), idle, coalesce(ready_at <= :now, 0), `+headVersion+`
 		FROM threads WHERE id = $1`, ident(thread))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, notFound("thread", thread)

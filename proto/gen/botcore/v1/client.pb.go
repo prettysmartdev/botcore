@@ -75,6 +75,63 @@ func (SubmitMode) EnumDescriptor() ([]byte, []int) {
 	return file_botcore_v1_client_proto_rawDescGZIP(), []int{0}
 }
 
+// Why an answer was not accepted.
+type AnswerRefusal int32
+
+const (
+	AnswerRefusal_ANSWER_REFUSAL_UNSPECIFIED AnswerRefusal = 0
+	// The question had an answer. The first one stands.
+	AnswerRefusal_ANSWER_REFUSAL_ANSWERED AnswerRefusal = 1
+	// Nobody answered in time, and the turn went on without. The log has a
+	// "question.expired" event.
+	AnswerRefusal_ANSWER_REFUSAL_EXPIRED AnswerRefusal = 2
+	// The turn that asked has ended.
+	AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED AnswerRefusal = 3
+)
+
+// Enum value maps for AnswerRefusal.
+var (
+	AnswerRefusal_name = map[int32]string{
+		0: "ANSWER_REFUSAL_UNSPECIFIED",
+		1: "ANSWER_REFUSAL_ANSWERED",
+		2: "ANSWER_REFUSAL_EXPIRED",
+		3: "ANSWER_REFUSAL_TURN_ENDED",
+	}
+	AnswerRefusal_value = map[string]int32{
+		"ANSWER_REFUSAL_UNSPECIFIED": 0,
+		"ANSWER_REFUSAL_ANSWERED":    1,
+		"ANSWER_REFUSAL_EXPIRED":     2,
+		"ANSWER_REFUSAL_TURN_ENDED":  3,
+	}
+)
+
+func (x AnswerRefusal) Enum() *AnswerRefusal {
+	p := new(AnswerRefusal)
+	*p = x
+	return p
+}
+
+func (x AnswerRefusal) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AnswerRefusal) Descriptor() protoreflect.EnumDescriptor {
+	return file_botcore_v1_client_proto_enumTypes[1].Descriptor()
+}
+
+func (AnswerRefusal) Type() protoreflect.EnumType {
+	return &file_botcore_v1_client_proto_enumTypes[1]
+}
+
+func (x AnswerRefusal) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AnswerRefusal.Descriptor instead.
+func (AnswerRefusal) EnumDescriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{1}
+}
+
 type SubscribeStart int32
 
 const (
@@ -111,11 +168,11 @@ func (x SubscribeStart) String() string {
 }
 
 func (SubscribeStart) Descriptor() protoreflect.EnumDescriptor {
-	return file_botcore_v1_client_proto_enumTypes[1].Descriptor()
+	return file_botcore_v1_client_proto_enumTypes[2].Descriptor()
 }
 
 func (SubscribeStart) Type() protoreflect.EnumType {
-	return &file_botcore_v1_client_proto_enumTypes[1]
+	return &file_botcore_v1_client_proto_enumTypes[2]
 }
 
 func (x SubscribeStart) Number() protoreflect.EnumNumber {
@@ -124,7 +181,7 @@ func (x SubscribeStart) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SubscribeStart.Descriptor instead.
 func (SubscribeStart) EnumDescriptor() ([]byte, []int) {
-	return file_botcore_v1_client_proto_rawDescGZIP(), []int{1}
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{2}
 }
 
 type CreateThreadRequest struct {
@@ -474,8 +531,10 @@ func (x *AnswerRequest) GetAnswer() []byte {
 
 type AnswerResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// False when the question already had an answer. The first one stands.
-	Accepted      bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	// False when nobody would read the answer. refusal says why.
+	Accepted bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	// Set unless accepted is.
+	Refusal       AnswerRefusal `protobuf:"varint,2,opt,name=refusal,proto3,enum=botcore.v1.AnswerRefusal" json:"refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -515,6 +574,13 @@ func (x *AnswerResponse) GetAccepted() bool {
 		return x.Accepted
 	}
 	return false
+}
+
+func (x *AnswerResponse) GetRefusal() AnswerRefusal {
+	if x != nil {
+		return x.Refusal
+	}
+	return AnswerRefusal_ANSWER_REFUSAL_UNSPECIFIED
 }
 
 type CancelRequest struct {
@@ -1762,9 +1828,10 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x10\n" +
 	"\x03key\x18\x03 \x01(\tR\x03key\x12\x16\n" +
-	"\x06answer\x18\x04 \x01(\fR\x06answer\",\n" +
+	"\x06answer\x18\x04 \x01(\fR\x06answer\"a\n" +
 	"\x0eAnswerResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\bR\baccepted\"n\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x123\n" +
+	"\arefusal\x18\x02 \x01(\x0e2\x19.botcore.v1.AnswerRefusalR\arefusal\"n\n" +
 	"\rCancelRequest\x12\x19\n" +
 	"\aturn_id\x18\x01 \x01(\tH\x00R\x06turnId\x12\x1d\n" +
 	"\tthread_id\x18\x02 \x01(\tH\x00R\bthreadId\x12\x19\n" +
@@ -1844,7 +1911,12 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"SubmitMode\x12\x1b\n" +
 	"\x17SUBMIT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11SUBMIT_MODE_QUEUE\x10\x01\x12\x15\n" +
-	"\x11SUBMIT_MODE_STEER\x10\x02*i\n" +
+	"\x11SUBMIT_MODE_STEER\x10\x02*\x87\x01\n" +
+	"\rAnswerRefusal\x12\x1e\n" +
+	"\x1aANSWER_REFUSAL_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17ANSWER_REFUSAL_ANSWERED\x10\x01\x12\x1a\n" +
+	"\x16ANSWER_REFUSAL_EXPIRED\x10\x02\x12\x1d\n" +
+	"\x19ANSWER_REFUSAL_TURN_ENDED\x10\x03*i\n" +
 	"\x0eSubscribeStart\x12\x1f\n" +
 	"\x1bSUBSCRIBE_START_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13SUBSCRIBE_START_NOW\x10\x01\x12\x1d\n" +
@@ -1873,83 +1945,85 @@ func file_botcore_v1_client_proto_rawDescGZIP() []byte {
 	return file_botcore_v1_client_proto_rawDescData
 }
 
-var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_botcore_v1_client_proto_goTypes = []any{
 	(SubmitMode)(0),              // 0: botcore.v1.SubmitMode
-	(SubscribeStart)(0),          // 1: botcore.v1.SubscribeStart
-	(*CreateThreadRequest)(nil),  // 2: botcore.v1.CreateThreadRequest
-	(*CreateThreadResponse)(nil), // 3: botcore.v1.CreateThreadResponse
-	(*SubmitRequest)(nil),        // 4: botcore.v1.SubmitRequest
-	(*SubmitResponse)(nil),       // 5: botcore.v1.SubmitResponse
-	(*AnswerRequest)(nil),        // 6: botcore.v1.AnswerRequest
-	(*AnswerResponse)(nil),       // 7: botcore.v1.AnswerResponse
-	(*CancelRequest)(nil),        // 8: botcore.v1.CancelRequest
-	(*CancelResponse)(nil),       // 9: botcore.v1.CancelResponse
-	(*DeleteRequest)(nil),        // 10: botcore.v1.DeleteRequest
-	(*DeleteResponse)(nil),       // 11: botcore.v1.DeleteResponse
-	(*ListEventsRequest)(nil),    // 12: botcore.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),   // 13: botcore.v1.ListEventsResponse
-	(*Bot)(nil),                  // 14: botcore.v1.Bot
-	(*PutBotRequest)(nil),        // 15: botcore.v1.PutBotRequest
-	(*PutBotResponse)(nil),       // 16: botcore.v1.PutBotResponse
-	(*GetBotRequest)(nil),        // 17: botcore.v1.GetBotRequest
-	(*GetBotResponse)(nil),       // 18: botcore.v1.GetBotResponse
-	(*Selector)(nil),             // 19: botcore.v1.Selector
-	(*ScopePath)(nil),            // 20: botcore.v1.ScopePath
-	(*AnyOf)(nil),                // 21: botcore.v1.AnyOf
-	(*SubscribeRequest)(nil),     // 22: botcore.v1.SubscribeRequest
-	(*SubscribeResponse)(nil),    // 23: botcore.v1.SubscribeResponse
-	(*EarlyText)(nil),            // 24: botcore.v1.EarlyText
-	(*Checkpoint)(nil),           // 25: botcore.v1.Checkpoint
-	(*Reload)(nil),               // 26: botcore.v1.Reload
-	nil,                          // 27: botcore.v1.CreateThreadRequest.LabelsEntry
-	nil,                          // 28: botcore.v1.Bot.RefsEntry
-	nil,                          // 29: botcore.v1.PutBotRequest.RefsEntry
-	(*Message)(nil),              // 30: botcore.v1.Message
-	(*Event)(nil),                // 31: botcore.v1.Event
+	(AnswerRefusal)(0),           // 1: botcore.v1.AnswerRefusal
+	(SubscribeStart)(0),          // 2: botcore.v1.SubscribeStart
+	(*CreateThreadRequest)(nil),  // 3: botcore.v1.CreateThreadRequest
+	(*CreateThreadResponse)(nil), // 4: botcore.v1.CreateThreadResponse
+	(*SubmitRequest)(nil),        // 5: botcore.v1.SubmitRequest
+	(*SubmitResponse)(nil),       // 6: botcore.v1.SubmitResponse
+	(*AnswerRequest)(nil),        // 7: botcore.v1.AnswerRequest
+	(*AnswerResponse)(nil),       // 8: botcore.v1.AnswerResponse
+	(*CancelRequest)(nil),        // 9: botcore.v1.CancelRequest
+	(*CancelResponse)(nil),       // 10: botcore.v1.CancelResponse
+	(*DeleteRequest)(nil),        // 11: botcore.v1.DeleteRequest
+	(*DeleteResponse)(nil),       // 12: botcore.v1.DeleteResponse
+	(*ListEventsRequest)(nil),    // 13: botcore.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),   // 14: botcore.v1.ListEventsResponse
+	(*Bot)(nil),                  // 15: botcore.v1.Bot
+	(*PutBotRequest)(nil),        // 16: botcore.v1.PutBotRequest
+	(*PutBotResponse)(nil),       // 17: botcore.v1.PutBotResponse
+	(*GetBotRequest)(nil),        // 18: botcore.v1.GetBotRequest
+	(*GetBotResponse)(nil),       // 19: botcore.v1.GetBotResponse
+	(*Selector)(nil),             // 20: botcore.v1.Selector
+	(*ScopePath)(nil),            // 21: botcore.v1.ScopePath
+	(*AnyOf)(nil),                // 22: botcore.v1.AnyOf
+	(*SubscribeRequest)(nil),     // 23: botcore.v1.SubscribeRequest
+	(*SubscribeResponse)(nil),    // 24: botcore.v1.SubscribeResponse
+	(*EarlyText)(nil),            // 25: botcore.v1.EarlyText
+	(*Checkpoint)(nil),           // 26: botcore.v1.Checkpoint
+	(*Reload)(nil),               // 27: botcore.v1.Reload
+	nil,                          // 28: botcore.v1.CreateThreadRequest.LabelsEntry
+	nil,                          // 29: botcore.v1.Bot.RefsEntry
+	nil,                          // 30: botcore.v1.PutBotRequest.RefsEntry
+	(*Message)(nil),              // 31: botcore.v1.Message
+	(*Event)(nil),                // 32: botcore.v1.Event
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
-	27, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
-	30, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
+	28, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
+	31, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
 	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
-	31, // 3: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	28, // 4: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
-	29, // 5: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
-	14, // 6: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
-	14, // 7: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
-	20, // 8: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
-	21, // 9: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
-	19, // 10: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
-	19, // 11: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
-	1,  // 12: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
-	31, // 13: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
-	24, // 14: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
-	25, // 15: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
-	26, // 16: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
-	2,  // 17: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	4,  // 18: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	6,  // 19: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	8,  // 20: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	10, // 21: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	12, // 22: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	15, // 23: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
-	17, // 24: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
-	22, // 25: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
-	3,  // 26: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	5,  // 27: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	7,  // 28: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	9,  // 29: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	11, // 30: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	13, // 31: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	16, // 32: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
-	18, // 33: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
-	23, // 34: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
-	26, // [26:35] is the sub-list for method output_type
-	17, // [17:26] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	1,  // 3: botcore.v1.AnswerResponse.refusal:type_name -> botcore.v1.AnswerRefusal
+	32, // 4: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	29, // 5: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	30, // 6: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	15, // 7: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
+	15, // 8: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
+	21, // 9: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
+	22, // 10: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
+	20, // 11: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
+	20, // 12: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
+	2,  // 13: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
+	32, // 14: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
+	25, // 15: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
+	26, // 16: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
+	27, // 17: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
+	3,  // 18: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	5,  // 19: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	7,  // 20: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	9,  // 21: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	11, // 22: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	13, // 23: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	16, // 24: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	18, // 25: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	23, // 26: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
+	4,  // 27: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	6,  // 28: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	8,  // 29: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	10, // 30: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	12, // 31: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	14, // 32: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	17, // 33: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	19, // 34: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	24, // 35: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
+	27, // [27:36] is the sub-list for method output_type
+	18, // [18:27] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }
@@ -1984,7 +2058,7 @@ func file_botcore_v1_client_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_client_proto_rawDesc), len(file_botcore_v1_client_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,

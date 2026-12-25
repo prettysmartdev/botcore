@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import type { TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { Bff } from "../bff/index.js";
 import type { Login } from "../bff/index.js";
@@ -8,8 +10,8 @@ import type { Update as Sent } from "../client/index.js";
 import type { Event as LogEvent } from "../core/index.js";
 import { Server } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
-import { Feed, readEvents } from "./index.js";
-import type { FeedOptions, Update } from "./index.js";
+import { Feed, readEvents, RequestError } from "./index.js";
+import type { FeedOptions, FeedState, Update } from "./index.js";
 
 const closing: (() => unknown)[] = [];
 after(() => Promise.all(closing.map((close) => close())));
@@ -128,10 +130,10 @@ test("after a reload everything counts anew", async () => {
 });
 
 test("what ends a feed", async () => {
-  const gone = `event: end\ndata: {"code":"not_found","message":"there is no thread"}\n\n`;
+  const gone = `event: end\ndata: {"code":"not_found","message":"there is no thread","status":404}\n\n`;
   const json = (status: number, error: unknown) => Response.json({ error }, { status });
   for (const [answer, want] of [
-    [gone, { name: "RequestError", code: "not_found", message: "there is no thread", status: 200 }],
+    [gone, { name: "RequestError", code: "not_found", message: "there is no thread", status: 404 }],
     [`event: end\ndata: {"code":"denied","message":"there is no login","status":401}\n\n`, { code: "denied", status: 401 }],
     [json(401, { code: "denied", message: "there is no login" }), { code: "denied", status: 401 }],
     [new Response("<h1>Log in</h1>", { headers: { "Content-Type": "text/html" } }), { name: "RequestError", code: "", status: 200 }],
@@ -150,6 +152,139 @@ test("what ends a feed", async () => {
   await assert.rejects(async () => {
     for await (const _ of feed) stop.abort(why);
   }, why);
+});
+
+/** Lets everything run that waits for no timer. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await setImmediate();
+};
+
+/** Reads a feed on a clock that the test moves. Every wait takes half of its longest time. */
+function watched(t: TestContext, answers: (string | Response | Error)[], options: FeedOptions = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(Math, "random", () => 0.5);
+  const { asked, fetch } = backend(answers);
+  const states: string[] = [];
+  const say = (state: FeedState) => {
+    const error = "error" in state && state.error !== undefined ? ` ${(state.error as { status?: number }).status ?? (state.error as Error).message}` : "";
+    return state.state + ("attempt" in state ? ` ${state.attempt}` : "") + error;
+  };
+  const feed = new Feed("/events", { fetch, onState: (state) => void (states.push(say(state)), assert.equal(feed.state, state)), ...options });
+  const got: string[] = [];
+  let end: unknown;
+  const done = (async () => {
+    try {
+      for await (const u of feed) got.push(short(u));
+    } catch (err) {
+      end = err;
+    }
+  })();
+  /** What the feed says from now on, in a time in which it asks so often. */
+  const pass = async (ms: number, asks: number) => {
+    const before = asked.length;
+    t.mock.timers.tick(ms - 1);
+    await settle();
+    assert.equal(asked.length, before, `it asked before ${ms} ms`);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(asked.length - before, asks, `after ${ms} ms`);
+    return states.splice(0);
+  };
+  return { feed, asked, states, got, done, pass, end: () => end };
+}
+
+test("a feed says how it goes, and waits longer after each failure", async (t) => {
+  const down = () => Response.json({ error: { code: "internal", message: "internal error" } }, { status: 500 });
+  const stop = new AbortController();
+  const f = watched(t, [
+    new Error("no network"), down(), down(), down(), down(),
+    live("1.1"), // and then the connection ends
+    new Response("", { status: 503, headers: { "Retry-After": "1" } }),
+    new Response("", { status: 429, headers: { "Retry-After": "86400" } }),
+    new Response("", { status: 408, headers: { "Retry-After": "Thu, 24 Dec 2026 06:53:31 GMT" } }),
+    live("1.2"),
+  ], { signal: stop.signal });
+  assert.deepEqual(f.feed.state, { state: "connecting" });
+  await settle();
+  assert.deepEqual(f.states.splice(0), ["connecting", "reconnecting 1 no network"]);
+  // From half a second to half of five.
+  assert.deepEqual(await f.pass(500, 1), ["reconnecting 2 500"]);
+  assert.deepEqual(await f.pass(1_000, 1), ["reconnecting 3 500"]);
+  assert.deepEqual(await f.pass(2_000, 1), ["reconnecting 4 500"]);
+  assert.deepEqual(await f.pass(2_500, 1), ["reconnecting 5 500"]);
+  assert.deepEqual(await f.pass(2_500, 1), ["open", "reconnecting 1 the connection ended"]);
+  assert.deepEqual(await f.pass(500, 1), ["reconnecting 2 503"]);
+  // The backend asked for a second.
+  assert.deepEqual(await f.pass(1_000 + 500, 1), ["reconnecting 3 429"]);
+  // Nobody can make a page wait for a day.
+  assert.deepEqual(await f.pass(60_000 + 1_000, 1), ["reconnecting 4 408"]);
+  assert.deepEqual(await f.pass(2_000, 1), ["open"]);
+  assert.deepEqual(f.got, ["checkpoint", "checkpoint"]);
+  assert.deepEqual(f.feed.state, { state: "open" });
+  // It hears nothing for too long, and then the page ends it.
+  assert.deepEqual(await f.pass(45_000, 0), ["reconnecting 1 the feed went silent"]);
+  stop.abort(new Error("enough"));
+  await f.done;
+  assert.deepEqual(f.states, ["closed"]);
+  assert.equal((f.end() as Error).message, "enough");
+});
+
+test("a feed ends at once when no retry heals the refusal", async (t) => {
+  for (const status of [400, 401, 403, 404, 405, 409, 410, 415, 422]) {
+    await t.test(String(status), async (t) => {
+      const f = watched(t, [live("1.1"), Response.json({ error: { code: "x", message: "no" } }, { status })]);
+      await settle();
+      f.states.length = 0;
+      assert.deepEqual(await f.pass(500, 1), [`closed ${status}`]);
+      await f.done;
+      const end = f.end() as RequestError;
+      assert.ok(end instanceof RequestError && end.status === status && !end.retryable);
+      assert.deepEqual(f.feed.state, { state: "closed", error: end });
+      t.mock.timers.tick(3_600_000);
+      await settle();
+      assert.equal(f.asked.length, 2);
+    });
+  }
+});
+
+test("a feed that the backend ended for now comes back, and waits longer each time", async (t) => {
+  const end = (status: number, more = "") => `event: end\ndata: {"code":"x","message":"no","status":${status}${more}}\n\n`;
+  const f = watched(t, [
+    event("1.1", 1) + end(500), live("1.1") + end(500), live("1.1") + end(503, `,"retry_after":1`),
+    event("1.2", 2) + end(429, `,"retry_after":1`), end(403),
+  ]);
+  await settle();
+  assert.deepEqual(f.states.splice(0), ["connecting", "open", "reconnecting 1 500"]);
+  assert.deepEqual(await f.pass(500, 1), ["open", "reconnecting 1 500"]);
+  assert.deepEqual(await f.pass(1_000, 1), ["open", "reconnecting 1 503"]);
+  // What the backend asked for, and then the time for the third end in a row.
+  assert.deepEqual(await f.pass(1_000 + 2_000, 1), ["open", "reconnecting 1 429"]);
+  // An event came in between.
+  assert.deepEqual(await f.pass(1_000 + 500, 1), ["open", "closed 403"]);
+  await f.done;
+  assert.ok(f.end() instanceof RequestError);
+  assert.deepEqual(f.got, ["1 x", "checkpoint", "checkpoint", "2 x"]);
+});
+
+test("a page that leaves its loop closes the feed", async () => {
+  const states: string[] = [];
+  const { fetch } = backend([live("1.1")]);
+  for await (const _ of new Feed("/events", { fetch, onState: ({ state }) => void states.push(state) })) break;
+  assert.deepEqual(states, ["connecting", "open", "closed"]);
+});
+
+test("a fault in onState isn't taken for a broken connection", async () => {
+  for (const at of ["open", "reconnecting"]) {
+    const { asked, fetch } = backend([at === "open" ? live("1.1") : new Error("no network")]);
+    const feed = new Feed("/events", { fetch, onState: ({ state }) => { if (state === at) throw new Error("a bug"); } });
+    await assert.rejects(read(feed, ""), /a bug/);
+    assert.equal(asked.length, 1);
+  }
+});
+
+test("which refusals of a backend can go away by themselves", () => {
+  for (const status of [408, 429, 500, 502, 503, 504]) assert.ok(new RequestError("", "", status).retryable, String(status));
+  for (const status of [200, 400, 401, 403, 404, 405, 409, 413, 415]) assert.ok(!new RequestError("", "", status).retryable, String(status));
 });
 
 test("what a reader doesn't know, and other ways to write events", async () => {

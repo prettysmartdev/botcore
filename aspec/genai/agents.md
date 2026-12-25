@@ -49,16 +49,38 @@ type Turn interface {
   SetResult(v any)                    // for a parent's Join; stored if the turn ends well
   Send(queue, kind string, data any) // a job for the app; stored if the turn ends well
 }
+
+// Step is what a step's function gets. All of it is stored with the step's
+// result, or not at all.
+type Step struct{ … }
+
+func (s *Step) Emit(typ, id string, data any)       // an event; id is the runtime's own and may be empty
+func (s *Step) SetRef(key, value string)
+func (s *Step) Send(queue, kind string, data any)   // a job for the app
+func (s *Step) Text(chunk string)                   // shown early, before the step is stored
 ```
 
+- The order of the parameters is the same in every SDK, with the data last: `step.emit(type, id, data)` in TypeScript.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
+- The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:
+  - `MaxThreads` (`maxThreads`) is how many threads the runner holds at once, 10 by default. Threads that are idle count too, so it is a limit on slots, and with it on running turns. In the protocol it is the field `max_turns`.
+  - `IdleTimeout` (`idleTimeout`) is how long an idle thread is held, 5 minutes by default. Below 0, it is given up as soon as it has no turn.
+  - `PauseTimeout` (`pauseTimeout`) bounds a pause, and all of them together when the runner stops, 30 seconds by default. Below 0 it is an error.
+- A URL of botcore that can't be one, for example `localhost:8080` without `http://`, is an error with the code `invalid` before anything is sent, and never one to try again. In Go, `client.New` has no error: `Client.Err` has it, `bff.New` returns it, and so does every call. The rule is the same in every language, also for odd ones that URL parsers don't agree on:
+  - `http` or `https`, a host, and optionally a port up to 65535 and a path. A user and a password can come before the host.
+  - The host is a name of ASCII letters, digits, `.`, `-` and `_`, or an IPv6 address in brackets without a zone. If the last part of a name is a number, it has to be a whole IPv4 address such as `127.0.0.1`.
+  - Only printable ASCII is allowed, and no space, `\`, `?` or `#`. A `%` begins an escape of two hex digits, and a host has none.
 - `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
+- An error's text that is over botcore's limit is cut by the SDK to its first 900 bytes, with a note of how long it was. That goes for a turn and for a `once` step, so both still end as failed, once.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
+  - A turn can have more than one, with the same input: one for each attempt, and one for each time it goes on after it was parked.
+  - `turn.requeued` undoes the `turn.started` before it: the runner gave the turn back before it began.
+  - A turn that was cancelled before it started has only `turn.ended`. That can come between the events of the turn that runs.
 - A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
-- The TypeScript and Rust SDKs offer the same contract in their own style.
+- The TypeScript SDK, and the Rust one (planned), offer the same contract in their own style.
 
 In TypeScript:
 - Methods return promises, and `pause`, `close` and `deleted` are optional. An `AbortSignal` takes the place of the context, and `turn.signal` ends with the turn.
@@ -69,13 +91,13 @@ In TypeScript:
 - An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
 - The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
 
-| Capability | If false | Custom | Open Responses | ACP | AX |
+| Capability | If false | Custom | Open Responses | ACP | AX (planned) |
 |---|---|---|---|---|---|
 | Replay | A turn that loses its runner fails | Declared | Yes | No | No |
 | Steer | Mid-turn messages wait for the next turn | Declared | Yes, between steps | No | No |
 | Park | A question holds the runner, up to a limit. `Join` is refused, and each child's result arrives as a new turn. | Declared | Yes | No | No |
 
-- At the limit, a held question fails, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
+- At the limit, a held question fails, the log gets `question.expired`, and the runtime decides what that means. The ACP runtime answers the agent "cancelled".
 - A child's result arrives as input with the role `child` and the result as JSON. The children of a turn that can't park outlive it when it ends well.
 - Steer input that no step took before the turn ended runs as the thread's next turn.
 
@@ -118,7 +140,7 @@ Guidance:
 - The adapters in every SDK store the same events, refs and results. An update that breaks the schema, such as a tool call without a title, may be stored by one and dropped by the other, because the protocol libraries check differently.
 
 ## Runtime 4:
-Name: Google AX
+Name: Google AX (planned)
 Purpose: run each agent in a sandbox on Kubernetes through Google's Agent Executor
 Description:
 - One thread is one AX task. The runner stays outside the sandbox, holds the lease and talks to a small server inside it.

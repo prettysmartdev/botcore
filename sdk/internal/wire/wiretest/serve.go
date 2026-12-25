@@ -29,7 +29,7 @@ type Backend interface {
 	NextTurn(l wire.Lease, n Next) (*wire.Assignment, error)
 	SaveRefs(l wire.Lease, s wire.Save) error
 	Heartbeat(leases []wire.Lease) ([]wire.LeaseState, error)
-	DeletionDone(runner string, id int64) error
+	DeletionDone(runner string, id int64, take string) error
 	// ListEvents is the one client call that a runner makes, for its history.
 	ListEvents(th core.ThreadID, after int64, limit int) (events []core.Event, last int64, err error)
 }
@@ -113,6 +113,7 @@ func toError(err error) error {
 		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED:      core.CodeLimitExceeded,
 		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:        core.CodeHasChildren,
 		botcorev1.ErrorCode_ERROR_CODE_INTERNAL:            core.CodeInternal,
+		botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE:         core.CodeUnavailable,
 	} {
 		if known == e.Code {
 			code = c
@@ -161,7 +162,7 @@ func toNotice(n Notice) *botcorev1.WorkResponse {
 		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Wake{Wake: &botcorev1.WakeNotice{ThreadId: string(n.Wake)}}}
 	case n.Deleted != nil:
 		return &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Deleted{Deleted: &botcorev1.DeletedNotice{
-			Id: n.Deleted.ID, ThreadId: string(n.Deleted.Thread), Runtime: n.Deleted.Runtime,
+			Id: n.Deleted.ID, Take: n.Deleted.Take, ThreadId: string(n.Deleted.Thread), Runtime: n.Deleted.Runtime,
 			Scope: n.Deleted.Scope, Refs: toRefs(n.Deleted.Refs),
 		}}}
 	default:
@@ -280,7 +281,7 @@ func (s runtimeService) Heartbeat(_ context.Context, req *connect.Request[botcor
 }
 
 func (s runtimeService) DeletionDone(_ context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {
-	return answer(&botcorev1.DeletionDoneResponse{}, s.b.DeletionDone(req.Msg.GetRunnerId(), req.Msg.GetId()))
+	return answer(&botcorev1.DeletionDoneResponse{}, s.b.DeletionDone(req.Msg.GetRunnerId(), req.Msg.GetId(), req.Msg.GetTake()))
 }
 
 // historyService answers the one client call that runners make.

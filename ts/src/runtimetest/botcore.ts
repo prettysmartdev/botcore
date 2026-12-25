@@ -1,4 +1,4 @@
-import { BotcoreError, decodeExactJSON, decodeJSON, encodeJSON } from "../core/index.js";
+import { BotcoreError, decodeExactJSON, decodeJSON, duration, encodeJSON } from "../core/index.js";
 import type { ErrorCode, Event, Message } from "../core/index.js";
 import type { Child, Effect, Question } from "../runtime/index.js";
 import type * as t from "../wire/index.js";
@@ -107,7 +107,8 @@ export class Botcore implements Backend {
   readonly events: Event[] = [];
   readonly children: ChildState[] = [];
   readonly jobs: JobRecord[] = [];
-  refs: Record<string, t.Ref>;
+  /** Without a prototype, because the runtime names them, and "__proto__" is a name too. */
+  readonly refs = Object.create(null) as Record<string, t.Ref>;
   /** The runner that holds the thread, or empty. */
   owner = "";
   /** The deletion was confirmed. */
@@ -127,7 +128,7 @@ export class Botcore implements Backend {
   constructor(runtime: string, settings: Settings) {
     this.#runtime = runtime;
     this.#settings = settings;
-    this.refs = Object.fromEntries(Object.entries(settings.refs).map(([k, value]) => [k, { value, seq: 0 }]));
+    for (const [key, value] of Object.entries(settings.refs)) this.refs[key] = { value, seq: 0 };
   }
 
   close(): void {
@@ -370,7 +371,7 @@ export class Botcore implements Backend {
     this.#update(() => {
       this.#deleted = true;
       this.#release();
-      const deleted = { id: 1n, thread: threadId, runtime: this.#runtime, scope: this.#settings.scope, refs: this.refs };
+      const deleted = { id: 1n, take: "1", thread: threadId, runtime: this.#runtime, scope: this.#settings.scope, refs: this.refs };
       for (const r of this.#runners.values()) if (r.runtime && !r.retired) r.notices.push({ deleted });
     });
   }
@@ -448,7 +449,8 @@ export class Botcore implements Backend {
         }
         if (!turn.runtime.park && Date.now() - s.asked >= this.#settings.askLimit) {
           s.state = "failed";
-          s.error = "nobody answered within the limit";
+          s.error = `nobody answered within the limit of ${duration(this.#settings.askLimit)}`;
+          this.#append(turn, key, "question.expired", "", { key, error: s.error });
           return outcome(s);
         }
         return this.#park(turn, s);
@@ -502,7 +504,7 @@ export class Botcore implements Backend {
       if (s.state !== "begun") return;
       if (turn.status !== "running") throw invalid(`turn ${c.turn} is not running`);
       for (const { type } of c.events) {
-        if (!type || /^(turn\.|step\.|child\.|question$|answer$)/.test(type)) {
+        if (!type || /^(turn\.|step\.|child\.|question\.|question$|answer$)/.test(type)) {
           throw invalid(`event type "${type}" is empty or one of botcore's own`);
         }
       }
@@ -568,6 +570,7 @@ export class Botcore implements Backend {
       if (!release) return;
       const turn = this.turn(unstarted);
       if (turn?.status === "running" && turn.steps.length === 0) {
+        this.#append(turn, "", "turn.requeued", "", { attempt: turn.attempts });
         turn.status = "queued";
         turn.attempts--;
       }

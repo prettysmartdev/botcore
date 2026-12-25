@@ -1,4 +1,4 @@
-export { BotcoreError, errorText, findCause, hasCode, storableText, toError } from "./errors.js";
+export { BotcoreError, errorText, findCause, hasCode, shortError, storableText, toError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
 export { decodeExactJSON, decodeJSON, encodeJSON, encodePlainJSON } from "./json.js";
 export { Texts } from "./feed.js";
@@ -8,7 +8,7 @@ export type { Grant, Verb } from "./grant.js";
 export { quote } from "./quote.js";
 export { defaultLogger, Log } from "./log.js";
 export type { Logger } from "./log.js";
-export { backoff, Bell, now, onAbort, readerDelay, Scope, sleep, timer } from "./scope.js";
+export { backoff, Bell, duration, now, onAbort, readerDelay, Scope, sleep, timer } from "./scope.js";
 
 /** One piece of input to a turn. */
 export interface Message {

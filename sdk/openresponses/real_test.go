@@ -18,33 +18,59 @@ import (
 // realTimeout bounds each turn. A small model without a GPU is slow.
 const realTimeout = 10 * time.Minute
 
+// realEndpoint returns the endpoint to test, or why there is none.
+func realEndpoint(getenv func(string) string) (base, skip string) {
+	if getenv("BOTCORE_TEST_REAL") != "1" {
+		return "", "BOTCORE_TEST_REAL isn't 1; \"make test-real\" runs the tests that use a real endpoint"
+	}
+	if base = getenv("BOTCORE_TEST_REAL_OPENRESPONSES"); base == "" {
+		return "", "BOTCORE_TEST_REAL_OPENRESPONSES names no endpoint"
+	}
+	return base, ""
+}
+
+// An endpoint that is named somewhere in a shell's profile isn't called, and
+// paid for, with every "go test". Only the switch does that.
+func TestOnlyTheSwitchCallsARealEndpoint(t *testing.T) {
+	for _, tc := range []struct{ on, url, want string }{
+		{"", "", ""}, {"", "http://m", ""}, {"0", "http://m", ""}, {"1", "", ""}, {"1", "http://m", "http://m"}} {
+		env := map[string]string{"BOTCORE_TEST_REAL": tc.on, "BOTCORE_TEST_REAL_OPENRESPONSES": tc.url}
+		if base, skip := realEndpoint(func(k string) string { return env[k] }); base != tc.want || (skip == "") != (tc.want != "") {
+			t.Errorf("switch %q, endpoint %q: %q, skipped because %q; want %q", tc.on, tc.url, base, skip, tc.want)
+		}
+	}
+}
+
 // TestRealEndpoint runs the runtime against a real Open Responses endpoint, on
 // the stand-in for botcore. ts/src/openresponses/real.test.ts does the same with
 // the TypeScript SDK. It needs a model that can call tools, and is skipped
-// unless these are set:
+// unless these are set. The first one is the switch, which only "make test-real"
+// sets, so that the others can stay in a shell without a cost:
 //
-//	BOTCORE_OPENRESPONSES_REAL        the endpoint without its last part, /responses
-//	BOTCORE_OPENRESPONSES_REAL_MODEL  the model
-//	BOTCORE_OPENRESPONSES_REAL_KEY    the key, for an endpoint that needs one
+//	BOTCORE_TEST_REAL                      1
+//	BOTCORE_TEST_REAL_OPENRESPONSES        the endpoint without its last part, /responses
+//	BOTCORE_TEST_REAL_OPENRESPONSES_MODEL  the model
+//	BOTCORE_TEST_REAL_OPENRESPONSES_KEY    the key, for an endpoint that needs one
 //
 // With Ollama, for example, from sdk/:
 //
 //	ollama pull qwen3:1.7b
-//	BOTCORE_OPENRESPONSES_REAL=http://127.0.0.1:11434/v1 BOTCORE_OPENRESPONSES_REAL_MODEL=qwen3:1.7b \
+//	BOTCORE_TEST_REAL=1 BOTCORE_TEST_REAL_OPENRESPONSES=http://127.0.0.1:11434/v1 BOTCORE_TEST_REAL_OPENRESPONSES_MODEL=qwen3:1.7b \
 //	  go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
 //
 // A failure can also be the model's: the log has every event of the thread.
 func TestRealEndpoint(t *testing.T) {
-	base, model := os.Getenv("BOTCORE_OPENRESPONSES_REAL"), os.Getenv("BOTCORE_OPENRESPONSES_REAL_MODEL")
-	if base == "" {
-		t.Skip("BOTCORE_OPENRESPONSES_REAL names no endpoint")
+	base, skip := realEndpoint(os.Getenv)
+	if skip != "" {
+		t.Skip(skip)
 	}
+	model := os.Getenv("BOTCORE_TEST_REAL_OPENRESPONSES_MODEL")
 	var lookups, payments atomic.Int32
 	object := json.RawMessage(`{"type":"object","properties":{"order":{"type":"string"}},"required":["order"],"additionalProperties":false}`)
 	// Each runner gets a runtime of its own, so nothing survives in memory.
 	fresh := func(t *testing.T) *Runtime {
 		r, err := New(Config{
-			Name: "agent", BaseURL: base, Model: model, APIKey: os.Getenv("BOTCORE_OPENRESPONSES_REAL_KEY"),
+			Name: "agent", BaseURL: base, Model: model, APIKey: os.Getenv("BOTCORE_TEST_REAL_OPENRESPONSES_KEY"),
 			Instructions: "Use a tool when the user asks for something a tool can do. Never make up what a tool would say. Answer in one short sentence.",
 			Tools: []Tool{
 				{Name: "order_status", Description: "Looks up where an order is.", Parameters: object, Effect: runtime.Pure,
@@ -168,7 +194,7 @@ func TestRealEndpoint(t *testing.T) {
 	})
 
 	t.Run("an error of the endpoint is told", func(t *testing.T) {
-		r, err := New(Config{Name: "agent", BaseURL: base, Model: "no-such-model", APIKey: os.Getenv("BOTCORE_OPENRESPONSES_REAL_KEY")})
+		r, err := New(Config{Name: "agent", BaseURL: base, Model: "no-such-model", APIKey: os.Getenv("BOTCORE_TEST_REAL_OPENRESPONSES_KEY")})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -67,12 +67,18 @@ type transcript struct {
 
 	// Of the turn being read:
 	turn    core.TurnID
+	begun   bool              // its input is there
 	partial map[string]*entry // text by step, until its message comes
 	tools   map[string]*entry
 }
 
 func (t *transcript) add(e core.Event) {
-	if e.Turn != t.turn || t.partial == nil {
+	other := t.partial != nil && e.Turn != t.turn
+	if other && e.Type == "turn.ended" {
+		return // it was cancelled in the queue, while the turn being read ran or waited
+	}
+	if other || t.partial == nil {
+		t.begun = false
 		t.turn, t.partial, t.tools = e.Turn, make(map[string]*entry), make(map[string]*entry)
 		t.trim()
 	}
@@ -82,9 +88,10 @@ func (t *transcript) add(e core.Event) {
 			Attempt int            `json:"attempt"`
 			Input   []core.Message `json:"input"`
 		}
-		if json.Unmarshal(e.Data, &d) != nil || d.Attempt > 1 {
-			return
+		if json.Unmarshal(e.Data, &d) != nil || d.Attempt > 1 || t.begun {
+			return // another start of the turn, with the same input
 		}
+		t.begun = true
 		for _, m := range d.Input {
 			t.append(&entry{head: "[User]", body: renderInput(m)})
 		}

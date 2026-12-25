@@ -68,7 +68,7 @@ const longTTL = time.Minute
 // It keeps no thread between turns, unless change says otherwise.
 func start(t *testing.T, s *wiretest.Server, a runtime.Runtime, change ...func(*runtime.Config)) (stop func()) {
 	cfg := runtime.Config{
-		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxTurns: 3,
+		URL: s.URL, Token: "secret", RunnerID: "r1", Runtimes: []runtime.Runtime{a}, MaxThreads: 3,
 		IdleTimeout: -1, Logger: slog.New(slog.DiscardHandler),
 	}
 	for _, fn := range change {
@@ -856,20 +856,58 @@ func TestReconnectKeepsTurnsRunning(t *testing.T) {
 	wantDone(t, s)
 }
 
+// The same text is in the test of the SDK for TypeScript.
+var long, cut = strings.Repeat("é", 1000), strings.Repeat("é", 450) + "… (cut, it had 2000 bytes)"
+
+func tooLong(text string) error {
+	if len(text) > 1000 {
+		return &core.Error{Code: core.CodeInvalid, Message: "too long"}
+	}
+	return nil
+}
+
+func TestLongErrorEndsTheTurnOnce(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{End: func(e wire.End) (*wire.Assignment, error) { return nil, tooLong(e.Error) }},
+		func(context.Context, runtime.Turn) error { return errors.New(long) })
+	equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnFailed, Error: long}, {Turn: "turn", Status: wire.TurnFailed, Error: cut}})
+}
+
+func TestLongErrorOfAOnceStep(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{Commit: func(c wire.Commit) error { return tooLong(c.Result.Error) }}, func(ctx context.Context, turn runtime.Turn) error {
+		_, err := turn.Step(ctx, "pay", runtime.Once, func(context.Context, *runtime.Step) (any, error) { return nil, errors.New(long) })
+		var failed *runtime.StepError
+		if !errors.As(err, &failed) || failed.Message != cut {
+			t.Errorf("got %v", err)
+		}
+		return nil
+	})
+	if c := s.Commits(); len(c) != 1 || !c[0].Result.Failed || c[0].Result.Error != cut {
+		t.Errorf("stored %+v", c)
+	}
+	equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnDone}})
+}
+
 func TestRunRefusals(t *testing.T) {
 	s := wiretest.New(t, wiretest.Hooks{})
 	rt := runtime.Custom("fn", runtime.Capabilities{}, func(context.Context, runtime.Turn) error { return nil })
 	for _, cfg := range []runtime.Config{
 		{Runtimes: []runtime.Runtime{rt}},
+		{URL: "localhost:8080", Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL},
 		{URL: s.URL, Handler: s.Handler, Runtimes: []runtime.Runtime{rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
-		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxTurns: -1},
+		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxThreads: -1},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},
 	} {
 		if err := runtime.Run(t.Context(), cfg); !errors.Is(err, core.ErrInvalid) {
 			t.Errorf("got %v", err)
 		}
+	}
+	// The defaults are those for 0.
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := runtime.Run(stopped, runtime.Config{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxThreads: 0, IdleTimeout: 0, PauseTimeout: 0}); err != nil {
+		t.Errorf("with the defaults: %v", err)
 	}
 	s.FailNext("Work", core.ErrDenied)
 	err := runtime.Run(t.Context(), runtime.Config{URL: s.URL, Runtimes: []runtime.Runtime{rt}})

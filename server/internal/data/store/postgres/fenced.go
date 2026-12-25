@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -31,51 +32,122 @@ var _ store.Fenced = (*fenced)(nil)
 
 // Fenced implements store.Store.
 func (s *Store) Fenced(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
-	return s.fenced(ctx, l, false, fn)
+	return s.fenced(ctx, l, false, 0, fn)
 }
 
 // FencedTree implements store.Store. fn runs at most once: starting over
-// because the tree grew happens before it.
+// because the tree grew, or because somebody has one of the threads, happens
+// before it.
+//
+// Locking a thread gives the transaction an id. From then on it holds every feed
+// up, so it shouldn't wait for the next thread. If it can't have all of them in a
+// moment, it lets go of everything, and waitForTree waits in its place.
+//
+// But where others want the same threads all the time, somebody else has them
+// again by the next try. So each try waits longer, and after treeTries one keeps
+// its place in the line for as long as any other transaction would. The feeds
+// wait for that one: late events do less harm than a result that isn't stored
+// before the lease is over.
 func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
-	for {
-		err := s.fenced(ctx, l, true, fn)
+	until := time.Now().Add(s.treeTries)
+	for wait := s.brief; ; wait *= 2 {
+		err := s.fenced(ctx, l, true, max(min(wait, time.Until(until)), 0), fn)
+		if errors.Is(err, errHeld) {
+			err = errGrew // start over
+			if left := time.Until(until); left > 0 {
+				if e := s.waitForTree(ctx, l, left); e != nil {
+					err = e
+				}
+			}
+		}
 		if !errors.Is(err, errGrew) {
 			return err
 		}
 	}
 }
 
-func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(store.Fenced) error) error {
+// errHeld says that another transaction has a thread that FencedTree needs.
+var errHeld = errors.New("a thread of the tree is locked")
+
+// waitForTree waits until nobody has the thread or a child of it locked, or for
+// about as long as it is told to, in a transaction that stores no events. No feed
+// waits for that one.
+func (s *Store) waitForTree(ctx context.Context, l model.Lease, most time.Duration) error {
+	err := s.inTx(ctx, func(t *txn) error {
+		if _, err := t.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, max(most.Milliseconds(), 1))); err != nil {
+			return err
+		}
+		_, _, err := lockOwn(ctx, t, l, true)
+		return err
+	})
+	if waitedTooLong(ctx, err) {
+		return nil
+	}
+	return err
+}
+
+// waitedTooLong reports whether the server ended a statement because of a limit
+// on waiting for locks or on the statement.
+func waitedTooLong(ctx context.Context, err error) bool {
+	var pg *pgconn.PgError
+	return ctx.Err() == nil && errors.As(err, &pg) && (isLockTimeout(err) || pg.Code == "57014")
+}
+
+// lockOwn locks the lease's thread and, with tree, its children before it.
+func lockOwn(ctx context.Context, t *txn, l model.Lease, tree bool) (model.Thread, []string, error) {
+	var children []string
+	if tree {
+		rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
+		if err != nil {
+			return model.Thread{}, nil, err
+		}
+		if children, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return model.Thread{}, nil, err
+		}
+	}
+	// The lease's time is not checked: an owner whose lease ran out may
+	// go on writing until somebody else claims the thread.
+	thread, err := scanThread(t.QueryRow(ctx, `SELECT `+threadCols+` FROM threads
+		WHERE id = $1 AND epoch = $2 AND owner = $3 FOR UPDATE`, l.Thread, l.Epoch, l.Owner))
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = leaseLost(l)
+	}
+	return thread, children, err
+}
+
+// fenced is one try of Fenced or FencedTree. It gives up with errHeld if it can't
+// have the threads of a tree in about the time brief. 0 is no such limit.
+func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, brief time.Duration, fn func(store.Fenced) error) error {
 	if !isID(l.Thread) {
 		return leaseLost(l)
 	}
-	return s.inFeedTx(ctx, func(t *txn) error {
-		var children []string
-		if tree {
-			rows, err := t.Query(ctx, `SELECT id::text FROM threads WHERE parent_id = $1 ORDER BY id FOR UPDATE`, l.Thread)
-			if err != nil {
-				return err
-			}
-			if children, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-				return err
-			}
-		}
-		// The lease's time is not checked: an owner whose lease ran out may
-		// go on writing until somebody else claims the thread.
-		thread, err := scanThread(t.QueryRow(ctx, `SELECT `+threadCols+` FROM threads
-			WHERE id = $1 AND epoch = $2 AND owner = $3 FOR UPDATE`, l.Thread, l.Epoch, l.Owner))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return leaseLost(l)
+	begin := s.begins.feed
+	if brief > 0 {
+		begin += ";\n	" + limitLocks(brief)
+	}
+	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: begin}, func(t *txn) error {
+		thread, children, err := lockOwn(ctx, t, l, tree)
+		if brief > 0 && waitedTooLong(ctx, err) {
+			return errHeld
 		}
 		if err != nil {
 			return err
 		}
 		if tree {
 			// Another call of the same owner may have spawned a child
-			// before we had the thread. Now none can.
+			// before we had the thread. Now none can. What follows may take
+			// as long as in any other transaction.
 			var grew bool
+			limit := `current_setting('statement_timeout')`
+			if brief > 0 {
+				limit = `current_setting('botcore.statement_timeout')`
+			}
 			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads
-				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[]))`, l.Thread, children).Scan(&grew); err != nil {
+				WHERE parent_id = $1 AND id <> ALL ($2::text[]::uuid[])),
+				set_config('statement_timeout', `+limit+`, true)`, l.Thread, children).Scan(&grew, nil); err != nil {
+				if brief > 0 && waitedTooLong(ctx, err) {
+					return errHeld
+				}
 				return err
 			}
 			if grew {
@@ -194,16 +266,21 @@ func (f *fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, cap
 }
 
 // UnstartTurn implements store.Fenced.
-func (f *fenced) UnstartTurn(ctx context.Context, turn string) error {
+func (f *fenced) UnstartTurn(ctx context.Context, turn string) (int, error) {
 	if !isID(turn) {
-		return nil
+		return 0, nil
 	}
-	_, err := f.Exec(ctx, `UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
+	var undone int
+	err := f.QueryRow(ctx, `UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
 			runtime_version = CASE WHEN attempts > 1 THEN runtime_version ELSE '' END,
 			started_at = CASE WHEN attempts > 1 THEN started_at END
 		WHERE id = $1 AND thread_id = $2 AND status = 'running' AND epoch = $3
-		  AND NOT EXISTS (SELECT FROM steps WHERE turn_id = turns.id)`, turn, f.thread.ID, f.thread.Epoch)
-	return err
+		  AND NOT EXISTS (SELECT FROM steps WHERE turn_id = turns.id)
+		RETURNING attempts + 1`, turn, f.thread.ID, f.thread.Epoch).Scan(&undone)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return undone, err
 }
 
 // ParkTurn implements store.Fenced.
@@ -211,7 +288,7 @@ func (f *fenced) ParkTurn(ctx context.Context, turn string) error {
 	if err := f.check(ctx, turn); err != nil {
 		return err
 	}
-	tag, err := f.Exec(ctx, `UPDATE turns SET status = 'parked', attempts = 0
+	tag, err := f.Exec(ctx, `UPDATE turns SET status = 'parked', attempts = 0, resume = false
 		WHERE id = $1 AND status = 'running'`, turn)
 	if err == nil && tag.RowsAffected() == 0 {
 		return f.refused(ctx, turn, "parked")
@@ -392,18 +469,19 @@ func (f *fenced) TakeAnswer(ctx context.Context, turn, key string) (json.RawMess
 	return answer, true, nil
 }
 
-// steers marks the turn's steer signals that nobody took as used, and
+// steers marks the turn's steer signals that nobody took as used, those that
+// were cancelled only with all, and
 // returns them, oldest first. Their ids are in the order of their submits,
 // because a submit holds the thread's lock.
-func (f *fenced) steers(ctx context.Context, turn string) ([]steer, error) {
+func (f *fenced) steers(ctx context.Context, turn string, all bool) ([]steer, error) {
 	if err := f.check(ctx, turn); err != nil {
 		return nil, err
 	}
 	rows, err := f.Query(ctx, `WITH taken AS (
 			UPDATE signals SET used_at = clock_timestamp()
-			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL
+			WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL AND (NOT cancelled OR $2)
 			RETURNING id, key, payload, cancelled, submit_id
-		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn)
+		) SELECT key, payload, cancelled, coalesce(submit_id::text, '') FROM taken ORDER BY id`, turn, all)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +501,7 @@ type steer struct {
 
 // TakeSteer implements store.Fenced.
 func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, error) {
-	taken, err := f.steers(ctx, turn)
+	taken, err := f.steers(ctx, turn, false)
 	var out []model.Message
 	for _, s := range taken {
 		out = append(out, s.input...)
@@ -433,7 +511,7 @@ func (f *fenced) TakeSteer(ctx context.Context, turn string) ([]model.Message, e
 
 // RequeueSteer implements store.Fenced.
 func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
-	left, err := f.steers(ctx, turn)
+	left, err := f.steers(ctx, turn, true)
 	if err != nil {
 		return err
 	}
@@ -458,6 +536,13 @@ func (f *fenced) RequeueSteer(ctx context.Context, turn string) error {
 	return nil
 }
 
+// Settled implements store.Fenced.
+func (f *fenced) Settled(ctx context.Context) error {
+	_, err := f.Exec(ctx, `UPDATE threads SET settle = EXISTS (SELECT FROM turns
+		WHERE thread_id = $1 AND `+openTurn+` AND cancel_requested) WHERE id = $1`, f.thread.ID)
+	return err
+}
+
 // Hold implements store.Fenced.
 func (f *fenced) Hold(ctx context.Context) error {
 	_, err := f.Exec(ctx, `UPDATE threads SET idle = true, ready_at = NULL, settle = false WHERE id = $1`, f.thread.ID)
@@ -466,8 +551,12 @@ func (f *fenced) Hold(ctx context.Context) error {
 
 // Release implements store.Fenced.
 func (f *fenced) Release(ctx context.Context, ready bool) error {
-	_, err := f.Exec(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false,
-		ready_at = CASE WHEN $2::boolean THEN clock_timestamp() END WHERE id = $1`, f.thread.ID, ready)
+	err := f.QueryRow(ctx, `UPDATE threads SET owner = NULL, lease_until = NULL, idle = false, settle = o.cancelled,
+			ready_at = CASE WHEN $2::boolean OR o.cancelled OR o.resumed THEN clock_timestamp() END
+		FROM (SELECT coalesce(bool_or(cancel_requested), false) AS cancelled,
+				coalesce(bool_or(status = 'parked' AND resume), false) AS resumed
+			FROM turns WHERE thread_id = $1 AND `+openTurn+`) o
+		WHERE id = $1 RETURNING ready_at IS NOT NULL`, f.thread.ID, ready).Scan(&ready)
 	if err == nil && ready {
 		f.wake(f.thread.ID, f.thread.Scope.Tenant())
 	}

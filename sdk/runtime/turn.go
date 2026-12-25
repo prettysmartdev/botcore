@@ -394,7 +394,12 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 // same error, and returns that error.
 func (t *turn) storeFailure(s *Step, err error) error {
 	message := wire.ErrorText(err.Error()) // as every rerun gets it
-	if cerr := t.commit(s, wire.Result{Failed: true, Error: message}); cerr != nil {
+	cerr := t.commit(s, wire.Result{Failed: true, Error: message})
+	if short := wire.ShortError(message); errors.Is(cerr, core.ErrInvalid) && short != message {
+		message = short
+		cerr = t.commit(s, wire.Result{Failed: true, Error: message})
+	}
+	if cerr != nil {
 		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
 	}
 	return &StepError{Key: s.key, Message: message}

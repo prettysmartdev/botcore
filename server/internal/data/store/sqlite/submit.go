@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -139,7 +141,7 @@ func (t *txn) submit(ctx context.Context, thread, id string, in store.Submission
 // openOnThread counts the input of the thread $1 that is not done with, what is
 // in the inbox included.
 const openOnThread = `(SELECT count(*) FROM turns WHERE thread_id = $1 AND ` + openTurn + `) +
-	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL) +
+	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL AND NOT cancelled) +
 	(SELECT count(*) FROM inbox WHERE thread_id = $1 AND ` + waits + `)`
 
 // tenantHas is true if the tenant $1 has at least $2 turns that have not ended
@@ -198,6 +200,11 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 		// The caller's transaction may not have the write lock yet. This takes
 		// it, before a read could fix what the transaction sees.
 		if _, err := t.exec(ctx, `UPDATE inbox SET seq = seq WHERE seq = 0`); err != nil {
+			if code(err) == sqlite3.SQLITE_BUSY && ctx.Err() == nil {
+				// One that began with the lock can't get this.
+				return &model.FixError{Err: fmt.Errorf("%w: %w", store.ErrNoWriteLock, err), Fix: "open the file with _txlock=immediate " +
+					"and a busy_timeout in every program that writes to it, and run the whole transaction again"}
+			}
 			return err
 		}
 		place, err := t.placeWithin(ctx, thread, in.Within)
@@ -297,7 +304,7 @@ func (s *Store) FindTurn(ctx context.Context, tx driver.Tx, id string) (store.Fo
 	if err != nil {
 		return store.Found{}, err
 	}
-	out, err := (&conn{q: outer}).findTurn(ctx, id)
+	out, err := (&conn{q: outer, clock: &s.clock}).findTurn(ctx, id)
 	return out, dbErr(ctx, err)
 }
 
@@ -409,8 +416,16 @@ func (t *txn) move(ctx context.Context, p pending) (store.Submitted, error) {
 
 // PurgeInbox implements store.Store.
 func (s *Store) PurgeInbox(ctx context.Context, age time.Duration) error {
-	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM inbox WHERE refused AND decided_at < :now - $1`, age.Microseconds())
-		return err
-	})
+	for {
+		// Each round is a transaction of its own, which is over soon.
+		var n int64
+		err := s.inTx(ctx, func(t *txn) (err error) {
+			n, err = t.exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
+				WHERE decided_at < :now - $1 ORDER BY decided_at LIMIT $2)`, age.Microseconds(), store.PurgeBatch)
+			return err
+		})
+		if err != nil || n < store.PurgeBatch {
+			return err
+		}
+	}
 }

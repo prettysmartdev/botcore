@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"time"
 
@@ -14,57 +15,115 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// Ready implements store.Store. The row locks last for the statement: they
-// keep two instances that sweep together from listing the same threads. The
-// groups exclude each other, so no thread is listed twice, unless its lease
-// runs out in the middle, and looking at it twice does no harm. The held
-// group takes no locks: nobody is going to claim those.
-func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+// unowned is true for a thread that is in the index threads_runnable.
+const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
+
+// The hash of a tenant's name. Tenants are looked at in its order, which has
+// nothing to do with who they are.
+const tenantHash = `hashtextextended(tenant, 0)`
+
+// runnable gives the threads of the tenant c.tenant that can run here, the one
+// that has been ready longest first and at most as many as the limit says. A
+// thread that waits for a version of its runtime that nobody here has isn't one
+// of them.
+func runnable(limit string) string {
+	return `SELECT r.* FROM (SELECT DISTINCT name FROM offers WHERE tenant IN ('', c.tenant)) o
+		CROSS JOIN LATERAL (
+			SELECT id, tenant, ready_at FROM threads
+			WHERE runtime = o.name AND ` + tenantHash + ` = c.hash AND tenant = c.tenant
+			  AND ` + unowned + ` AND ready_at <= statement_timestamp()
+			  AND EXISTS (SELECT FROM offers v, (SELECT ` + headVersion + ` AS version) head
+				WHERE v.name = threads.runtime AND v.tenant IN ('', threads.tenant)
+				  AND (v.version = '' OR head.version = '' OR v.version = head.version))
+			ORDER BY ready_at LIMIT ` + limit + `
+		) r
+		ORDER BY r.ready_at LIMIT ` + limit
+}
+
+// walk is a recursive query that goes from tenant to tenant in the order of
+// their hashes. It takes one step for each tenant that has free threads of a
+// runtime that is offered here, however many threads that are, and no more steps
+// than are asked for. Its first row is the place where it begins.
+func walk(name, from, while string) string {
+	return name + ` (hash, tenant, step) AS (
+		SELECT ` + from + `, '', 0
+		UNION ALL
+		SELECT n.hash, n.tenant, w.step + 1 FROM ` + name + ` w CROSS JOIN LATERAL (
+			SELECT * FROM (
+				SELECT t.* FROM (SELECT DISTINCT name FROM offers WHERE tenant = '') o CROSS JOIN LATERAL (
+					SELECT ` + tenantHash + ` AS hash, tenant FROM threads
+					WHERE runtime = o.name AND ` + unowned + ` AND (` + tenantHash + `, tenant) > (w.hash, w.tenant)
+					ORDER BY ` + tenantHash + `, tenant LIMIT 1
+				) t
+				UNION ALL
+				SELECT hash, tenant FROM own WHERE (hash, tenant) > (w.hash, w.tenant)
+			) next ORDER BY hash, tenant LIMIT 1
+		) n ` + while + `
+	)`
+}
+
+// readyQuery is what Ready asks. The tenants whose threads it lists are drawn
+// from those that come after a random place in the order of the hashes, $7, and
+// begin again with the first after the last. It looks for $8 of them, more than
+// it needs, so that with fewer than that all have the same chance.
+//
+// It takes the time from statement_timestamp, which can be used to search an
+// index and clock_timestamp can't.
+var readyQuery = `
+	WITH RECURSIVE offers AS MATERIALIZED (
+		SELECT DISTINCT name, version, tenant FROM unnest($1::text[], $2::text[], $6::text[]) AS o (name, version, tenant)
+	), own AS MATERIALIZED ( -- tenants with threads for a runner that serves only them
+		SELECT DISTINCT ` + tenantHash + ` AS hash, tenant FROM offers o
+		WHERE tenant <> '' AND EXISTS (SELECT FROM threads
+			WHERE runtime = o.name AND ` + tenantHash + ` = hashtextextended(o.tenant, 0) AND tenant = o.tenant AND ` + unowned + `)
+	), ` + walk("after", "$7::bigint", "") + `, ` + walk("before", "-9223372036854775808", "WHERE n.hash <= $7::bigint") + `,
+	chosen AS MATERIALIZED (
+		SELECT hash, tenant, random() AS place FROM (
+			SELECT * FROM (SELECT * FROM after WHERE step > 0) a
+			UNION ALL
+			SELECT * FROM (SELECT * FROM before WHERE step > 0) b
+		) c
+		WHERE EXISTS (` + runnable("1") + `)
+		LIMIT $8
+	), engine AS MATERIALIZED (
+		SELECT id, tenant, ready_at FROM threads
+		WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL)
+		ORDER BY ready_at LIMIT $3
+	), runnable AS MATERIALIZED (
+		SELECT r.*, c.place
+		FROM (SELECT * FROM chosen ORDER BY place) c CROSS JOIN LATERAL (` + runnable("$4") + `) r
+		LIMIT $3
+	), held AS MATERIALIZED (
+		SELECT id, tenant, ready_at FROM threads
+		WHERE owner = ANY ($5::text[]) AND (idle OR settle AND EXISTS (SELECT FROM turns
+				WHERE thread_id = threads.id AND status = 'queued' AND cancel_requested)) AND ready_at <= clock_timestamp()
+		  AND lease_until >= clock_timestamp()
+		ORDER BY ready_at LIMIT $3
+	)
+	SELECT id::text, tenant FROM (
+		SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
+		UNION ALL
+		SELECT 1, 0, ready_at, id, tenant FROM held
+		UNION ALL
+		SELECT 2, place, ready_at, id, tenant FROM runnable
+	) listed
+	ORDER BY grp, place, ready_at, id`
+
+// readyArgs are its arguments.
+func readyArgs(runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) []any {
 	names, versions, tenants := columns(runtimes)
-	// What every runnable thread has. A tenant that has such threads, but
-	// none whose head turn can run here, adds no rows below.
-	const candidate = `ready_at <= clock_timestamp() AND owner IS NULL AND NOT settle AND runtime = ANY ($1::text[])`
-	// And one that a tenant needs for its threads to be worth a look.
-	const served = `EXISTS (SELECT FROM unnest($1::text[], $6::text[]) AS o (name, tenant)
-		WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant))`
-	rows, err := s.pool.Query(ctx, `
-		WITH engine AS MATERIALIZED (
-			SELECT id, tenant, ready_at FROM threads
-			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
-			ORDER BY ready_at LIMIT $3
-			FOR UPDATE SKIP LOCKED
-		), runnable AS MATERIALIZED (
-			SELECT r.id, r.tenant, r.ready_at, tenants.place
-			FROM (
-				SELECT tenant, random() AS place
-				FROM (SELECT DISTINCT tenant FROM threads WHERE `+candidate+` AND `+served+`) d
-				ORDER BY place
-			) tenants
-			CROSS JOIN LATERAL (
-				SELECT id, tenant, ready_at FROM threads
-				WHERE tenant = tenants.tenant AND `+candidate+` AND EXISTS (
-					SELECT FROM unnest($1::text[], $2::text[], $6::text[]) AS o (name, version, tenant),
-						(SELECT `+headVersion+` AS version) head
-					WHERE o.name = threads.runtime AND o.tenant IN ('', threads.tenant)
-					  AND (o.version = '' OR head.version = '' OR o.version = head.version))
-				ORDER BY ready_at LIMIT $4
-				FOR UPDATE SKIP LOCKED
-			) r
-			LIMIT $3
-		), held AS MATERIALIZED (
-			SELECT id, tenant, ready_at FROM threads
-			WHERE owner = ANY ($5::text[]) AND idle AND ready_at <= clock_timestamp()
-			  AND lease_until >= clock_timestamp()
-			ORDER BY ready_at LIMIT $3
-		)
-		SELECT id::text, tenant FROM (
-			SELECT 0 AS grp, 0 AS place, ready_at, id, tenant FROM engine
-			UNION ALL
-			SELECT 1, 0, ready_at, id, tenant FROM held
-			UNION ALL
-			SELECT 2, place, ready_at, id, tenant FROM runnable
-		) listed
-		ORDER BY grp, place, ready_at, id`, names, versions, max(limit, 0), max(perTenant, 0), runners, tenants)
+	limit = max(limit, 0)
+	return []any{names, versions, limit, max(perTenant, 0), runners, tenants, int64(rand.Uint64()), 2 * limit}
+}
+
+// Ready implements store.Store. It only reads. A lock on a row, even for the time
+// of the statement, would keep a runner from renewing a lease that has just run
+// out. So two instances that look together may list the same threads, and a
+// thread that somebody has locked is listed too: the claim decides. The groups
+// exclude each other, so no thread is listed twice, unless its lease runs out in
+// the middle, and looking at it twice does no harm.
+func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	rows, err := s.pool.Query(ctx, readyQuery, readyArgs(runtimes, runners, limit, perTenant)...)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}
@@ -247,4 +306,18 @@ func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM threads
 		WHERE owner = $1 AND lease_until > clock_timestamp()`, owner).Scan(&n)
 	return n, dbErr(ctx, err)
+}
+
+// HeldBy implements store.Store.
+func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT owner, count(*) FROM threads
+		WHERE owner = ANY ($1::text[]) AND lease_until > clock_timestamp() GROUP BY owner`, owners)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	var owner string
+	var n int
+	_, err = pgx.ForEachRow(rows, []any{&owner, &n}, func() error { out[owner] = n; return nil })
+	return out, dbErr(ctx, err)
 }

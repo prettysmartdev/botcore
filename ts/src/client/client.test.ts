@@ -5,7 +5,7 @@ import { BotcoreError } from "../core/index.js";
 import type { Event } from "../core/index.js";
 import { Server, unreachable } from "../wiretest/index.js";
 import type { Hooks, Method } from "../wiretest/index.js";
-import { Client, isUnreachable, Texts } from "./index.js";
+import { Client, isRetryable, isUnreachable, Texts } from "./index.js";
 import type { Grant, Selector, Update } from "./index.js";
 
 const closing: (() => unknown)[] = [];
@@ -46,8 +46,8 @@ test("submit", async () => {
 
 test("answer, cancel and delete", async () => {
   const { c, s } = await setup();
-  assert.equal(await c.answer("th", "turn", "k", { ok: true }), true);
-  assert.equal(await c.answer("th", "turn", "k", undefined), false);
+  assert.deepEqual(await c.answer("th", "turn", "k", { ok: true }), { accepted: true });
+  assert.deepEqual(await c.answer("th", "turn", "k", undefined), { accepted: false, refusal: "answered" });
   await assert.rejects(c.answer("th", "turn", "k", NaN), { code: "invalid" });
   await c.cancelTurn("a");
   await c.cancelThread("b");
@@ -171,6 +171,21 @@ test("a subscription goes on from its last cursor, however its connection ends",
   assert.equal(s.subscribes.at(-1)!.cursor, "2.2");
 });
 
+// All readers of an instance that stops come to the next one at once, which can have too many
+// streams for a moment.
+test("a subscription goes on when botcore is busy or unavailable on a reconnect", async () => {
+  const { c, s } = await setup(scripted(
+    async function* () { yield stored("1.1", 1); },
+    async function* () { throw new BotcoreError("busy", "too many streams"); },
+    async function* () { throw new BotcoreError("unavailable", "no database"); },
+    async function* () { yield stored("1.2", 2); },
+  ));
+  const got: Update[] = [];
+  for await (const u of c.subscribe({ thread: "th" })) if (got.push(u) === 2) break;
+  assert.deepEqual(got, [stored("1.1", 1), stored("1.2", 2)]);
+  assert.deepEqual(s.subscribes.map((r) => r.cursor), ["", "1.1", "1.1", "1.1"]);
+});
+
 test("a refusal and the end of the signal end a subscription", async () => {
   const { c, s } = await setup();
   const drain = async (updates: AsyncIterable<Update>, each = () => {}) => {
@@ -179,6 +194,10 @@ test("a refusal and the end of the signal end a subscription", async () => {
   s.failNext("subscribe", new BotcoreError("not_found", "there is no thread"));
   await assert.rejects(drain(c.subscribe({ thread: "th" })), { code: "not_found" });
   assert.equal(s.calls("subscribe"), 1);
+  // The first call is the app's to repeat.
+  s.failNext("subscribe", new BotcoreError("busy", "too many streams"));
+  await assert.rejects(drain(c.subscribe({ thread: "th" })), { code: "busy" });
+  assert.equal(s.calls("subscribe"), 2);
 
   const stop = new AbortController();
   const why = new Error("enough");
@@ -197,6 +216,29 @@ test("botcore that can't be reached is told from one that refuses", async () => 
   assert.ok(isUnreachable(new Error("ordering", { cause: broken })));
   assert.ok(!isUnreachable(refused));
   assert.ok(!isUnreachable(undefined));
+});
+
+// The same table is in the test of the SDK for Go.
+test("which errors can go away by themselves", async () => {
+  const { c, s } = await setup();
+  const submit = (signal?: AbortSignal) => c.submit("th", "hi", { signal }).then(() => assert.fail(), (err: unknown) => err);
+  const call = (err: Error) => (s.failNext("submit", err), submit());
+  const codes = ["lease_lost", "parked", "denied", "not_found", "unsupported_version", "outcome_unknown", "invalid", "limit_exceeded", "has_children", "internal"] as const;
+  const tests: [name: string, err: unknown, retryable: boolean, unreachable: boolean][] = [
+    ["no error", undefined, false, false],
+    ["another error", new Error("x"), false, false],
+    ["the caller's own end", await submit(AbortSignal.abort()), false, false],
+    ["unreachable", await call(unreachable), true, true],
+    ["unavailable", await call(new BotcoreError("unavailable")), true, false],
+    ["busy", await call(new BotcoreError("busy")), true, false],
+  ];
+  for (const code of codes) tests.push([code, await call(new BotcoreError(code)), false, false]);
+  for (const [name, err, retryable, noBotcore] of tests) {
+    for (const e of [err, new Error("ordering", { cause: err })]) {
+      assert.equal(isRetryable(e), retryable, name);
+      assert.equal(isUnreachable(e), noBotcore, name);
+    }
+  }
 });
 
 test("texts of a subscription", async () => {

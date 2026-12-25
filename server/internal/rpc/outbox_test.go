@@ -17,7 +17,7 @@ type sentJobs chan string
 
 func (sentJobs) Info() driver.BridgeInfo                             { return driver.BridgeInfo{Name: "sent jobs"} }
 func (sentJobs) Receive(context.Context, string, driver.OnJob) error { return nil }
-func (b sentJobs) Send(_ context.Context, _ driver.Tx, queue string, j driver.Job) error {
+func (b sentJobs) Send(_ context.Context, queue string, j driver.Job) error {
 	b <- queue + " " + j.Kind + " " + string(j.Data)
 	return nil
 }

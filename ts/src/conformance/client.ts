@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
 import type { Login } from "@botcore/sdk/bff";
-import { BotcoreError, Client, Texts } from "@botcore/sdk/client";
+import { BotcoreError, Client, isRetryable, isUnreachable, Texts } from "@botcore/sdk/client";
 import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
 
 /** The JSON in CONFORMANCE_CONFIG. */
@@ -17,6 +17,7 @@ interface Config {
   heartbeat_ms: number;
   max_stream_age_ms: number;
   login_recheck_ms: number;
+  max_streams_per_login: number;
 }
 
 interface Command {
@@ -99,7 +100,7 @@ const selector = ({ any_of, ...one }: Selected): Selector => (any_of ? { anyOf: 
 
 const problem = (err: unknown) => {
   console.error(err);
-  return err instanceof BotcoreError ? { code: err.code } : { code: "" };
+  return { code: err instanceof BotcoreError ? err.code : "", retryable: isRetryable(err), unreachable: isUnreachable(err) };
 };
 
 async function follow(name: string, subscription: Subscription): Promise<void> {
@@ -116,8 +117,10 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
   create: (client, thread: NewThread) => client.create(thread),
   submit: (client, { thread, ...input }: { thread: string; text?: string; messages?: Message[]; key?: string; mode?: "queue" | "steer" }) =>
     client.submit(thread, input),
-  answer: (client, { thread, turn, key, answer }: { thread: string; turn: string; key: string; answer: unknown }) =>
-    client.answer(thread, turn, key, answer),
+  async answer(client, { thread, turn, key, answer }: { thread: string; turn: string; key: string; answer: unknown }) {
+    const { accepted, refusal = "" } = await client.answer(thread, turn, key, answer);
+    return { accepted, refusal };
+  },
   async cancel(client, { thread, turn, tree }: Command) {
     await (turn ? client.cancelTurn(turn) : tree ? client.cancelTree(tree) : client.cancelThread(thread));
     return null;
@@ -180,7 +183,8 @@ const bff = new Bff({
   },
   heartbeat: config.heartbeat_ms,
   maxStreamAge: config.max_stream_age_ms,
-  loginRecheck: config.login_recheck_ms,
+  loginRecheck: config.login_recheck_ms || -1,
+  maxStreamsPerLogin: config.max_streams_per_login,
 });
 const server = http.createServer(nodeHandler(bff));
 server.listen(0, "127.0.0.1", () => {

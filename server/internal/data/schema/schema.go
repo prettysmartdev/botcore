@@ -8,6 +8,7 @@ package schema
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -17,11 +18,29 @@ import (
 
 // Version is the schema version this build works with: the number of the
 // last migration.
-const Version = 7
+const Version = 10
+
+// What a VersionError is, for errors.Is.
+var (
+	// ErrNotMigrated: the tables are not there or older than this build, and
+	// migrating helps.
+	ErrNotMigrated = errors.New("botcore's tables are not migrated")
+	// ErrNewer: the tables are newer than this build. Migrating doesn't help,
+	// because a schema never goes back.
+	ErrNewer = errors.New("botcore's tables are newer than this build")
+)
 
 // VersionError says that a database is not at Version. Found is 0 if
 // botcore's tables are not there.
 type VersionError struct{ Found int }
+
+// Is makes it one of ErrNotMigrated and ErrNewer.
+func (e *VersionError) Is(target error) bool {
+	if e.Found > Version {
+		return target == ErrNewer
+	}
+	return target == ErrNotMigrated
+}
 
 func (e *VersionError) Error() string {
 	return fmt.Sprintf("the database has botcore schema version %d, but this build expects version %d", e.Found, Version)

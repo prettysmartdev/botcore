@@ -35,7 +35,8 @@
 //
 // One thing can undo that: the thread was deleted before the input was queued.
 // Then the turn has failed, and Submitter.Turn says so with CodeNotFound, for
-// seven days.
+// seven days. The id of a submit whose key had been used, which leads to the turn
+// that has it, can be read for as long.
 //
 // Submit can't see what other transactions have not committed. So two more
 // things are only known once the input is queued. Neither is an error:
@@ -51,7 +52,9 @@
 //     for input that the running turn ends without taking.
 //
 // Submitter.Turn reads what became of a submit, by its id. API calls that take a
-// turn, such as cancel, know the id as soon as the transaction is committed.
+// turn, such as cancel, know the id as soon as the transaction is committed. A
+// cancel of input that went to a running turn takes back that input, or is
+// refused if the turn has read it. It leaves the running turn alone.
 //
 // # Limits
 //
@@ -108,7 +111,10 @@
 //
 //	  - _txlock=immediate makes a transaction wait for its turn as it begins.
 //	    Without it, one that reads first and then writes fails with
-//	    CodeUnavailable if anyone else wrote in between.
+//	    CodeUnavailable if anyone else wrote in between, and the Fix of the
+//	    error names this setting. Submit can only tell when that happens: a
+//	    transaction that got the lock later looks the same as one that began
+//	    with it.
 //	  - busy_timeout is how long, in milliseconds, it waits. The driver's own
 //	    default is not to wait at all, and then the first write that meets
 //	    another one fails. This is the longest wait for all the transactions
@@ -121,11 +127,14 @@
 // needs them, also one that only touches the program's own tables.
 //
 // SQLite's lock has no queue. A transaction that waits looks again every 100 ms
-// at the latest, and gets the lock if it is free just then. botcore leaves it
-// free for about a fifth of the time even when it writes without a break. A
-// program that writes a lot in many short transactions has to leave such gaps
-// too, or put the writes in fewer transactions. Otherwise botcore and other
-// programs can wait until their time is up, although no transaction is long.
+// at the latest, and gets the lock if it is free just then. While others write to
+// the file, botcore leaves it free for about a fifth of the time even when it
+// writes without a break. While it seems to have the file to itself, that is a
+// tenth of a second every two seconds, so the first transaction after a while
+// can wait that long. A program that writes a lot in many short transactions has
+// to leave such gaps too, or put the writes in fewer transactions. Otherwise
+// botcore and other programs can wait until their time is up, although no
+// transaction is long.
 //
 // While the program's transaction is open, everything botcore writes waits for
 // it, for up to 10 seconds, and then fails as if the database were away. So a

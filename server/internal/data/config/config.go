@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +18,8 @@ import (
 type Config struct {
 	DatabaseURL string
 	Listen      string
+	// TLSCert and TLSKey are files. Both are set, or neither.
+	TLSCert, TLSKey string
 	// Token is an admin token besides those in the database. Empty means none.
 	Token         string
 	LeaseTTL      time.Duration
@@ -40,6 +43,17 @@ type Config struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
+	// CatchUps is how many reads of the database for single live readers may run
+	// at once, and TenantCatchUps how many of them for one tenant. 0 is a share
+	// of what there is.
+	CatchUps       int
+	TenantCatchUps int
+	// Limits are what one call may carry and how many streams a token may have.
+	Limits Limits
+	// DBIdleTimeout is how long a transaction on Postgres may sit idle before the
+	// server ends it, and DBLockTimeout how long one may wait for a lock.
+	DBIdleTimeout time.Duration
+	DBLockTimeout time.Duration
 }
 
 // The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
@@ -49,6 +63,12 @@ const (
 	DefaultMaxTenantTurns = 10000
 )
 
+// DatabaseEnv is the one setting that every command needs.
+const DatabaseEnv = "BOTCORE_DATABASE_URL"
+
+// MinToken is how long the admin token in the environment must be at least.
+const MinToken = 16
+
 // Setting is one setting. A secret is read from the environment only, so
 // it doesn't show up in a process list.
 type Setting struct {
@@ -56,22 +76,37 @@ type Setting struct {
 	Env     string // the environment variable
 	Default string
 	Secret  bool
-	Help    string
-	set     func(*Config, string) error
+	// EmptyIsNone says that the variable may be there and empty, which means
+	// that there is no such thing. CheckEnviron refuses other empty ones.
+	EmptyIsNone bool
+	Help        string
+	set         func(*Config, string) error
 }
 
 // Settings lists every setting, in the order help shows them.
 func Settings() []Setting {
-	return []Setting{
-		{Name: "database-url", Env: "BOTCORE_DATABASE_URL", Secret: true,
+	return append([]Setting{
+		{Name: "database-url", Env: DatabaseEnv, Secret: true,
 			Help: "Postgres URL, or a SQLite file as sqlite:PATH",
 			set:  func(c *Config, v string) error { c.DatabaseURL = v; return nil }},
 		{Name: "listen", Env: "BOTCORE_LISTEN", Default: "127.0.0.1:8080",
 			Help: "address to listen on",
 			set:  func(c *Config, v string) error { c.Listen = v; return nil }},
-		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true,
+		{Name: "tls-cert", Env: "BOTCORE_TLS_CERT",
+			Help: "file with the certificate to serve TLS with, and those that signed it, in PEM; needs tls-key",
+			set:  func(c *Config, v string) error { c.TLSCert = v; return nil }},
+		{Name: "tls-key", Env: "BOTCORE_TLS_KEY",
+			Help: "file with the certificate's private key, in PEM",
+			set:  func(c *Config, v string) error { c.TLSKey = v; return nil }},
+		{Name: "token", Env: "BOTCORE_TOKEN", Secret: true, EmptyIsNone: true,
 			Help: "an admin token besides those of \"botcore token\"",
-			set:  func(c *Config, v string) error { c.Token = v; return nil }},
+			set: func(c *Config, v string) error {
+				if len(v) < MinToken {
+					return fmt.Errorf("the token is shorter than %d bytes, so it could be guessed; use a long random one, such as \"openssl rand -hex 24\" prints, or none", MinToken)
+				}
+				c.Token = v
+				return nil
+			}},
 		{Name: "lease-ttl", Env: "BOTCORE_LEASE_TTL", Default: "30s",
 			Help: "how long a runner's lease lasts without a heartbeat",
 			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},
@@ -120,7 +155,19 @@ func Settings() []Setting {
 		{Name: "poll-interval", Env: "BOTCORE_POLL_INTERVAL", Default: "1s",
 			Help: "how often to look for events for live readers without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.PollInterval }, 10*time.Millisecond)},
-	}
+		{Name: "db-idle-timeout", Env: "BOTCORE_DB_IDLE_TIMEOUT", Default: "10s",
+			Help: "how long a transaction of botcore's own may sit idle before Postgres ends it",
+			set:  duration(func(c *Config) *time.Duration { return &c.DBIdleTimeout }, time.Second)},
+		{Name: "db-lock-timeout", Env: "BOTCORE_DB_LOCK_TIMEOUT", Default: "10s",
+			Help: "how long a transaction of botcore's own may wait for a lock in Postgres",
+			set:  duration(func(c *Config) *time.Duration { return &c.DBLockTimeout }, time.Second)},
+		{Name: "catch-ups", Env: "BOTCORE_CATCH_UPS",
+			Help: "how many live readers that are behind may read the database at once; by default half of the size of the connection pool, or 4 on SQLite",
+			set:  positive(func(c *Config) *int { return &c.CatchUps })},
+		{Name: "tenant-catch-ups", Env: "BOTCORE_TENANT_CATCH_UPS",
+			Help: "how many of these may be for one tenant; by default half",
+			set:  positive(func(c *Config) *int { return &c.TenantCatchUps })},
+	}, limitSettings()...)
 }
 
 func duration(field func(*Config) *time.Duration, min time.Duration) func(*Config, string) error {
@@ -151,11 +198,40 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 	}
 }
 
+// ErrInvalid is what every error about the configuration is, for errors.Is.
+var ErrInvalid = errors.New("bad configuration")
+
+// Invalid makes err an ErrInvalid. Its text stays the same.
+func Invalid(err error) error { return invalid{err} }
+
+type invalid struct{ error }
+
+func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags.
+// that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
-	var c Config
+	c, rest, err := resolve(args, getenv)
+	if err == nil {
+		err = c.check()
+	}
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		err = Invalid(err)
+	}
+	return c, rest, err
+}
+
+// check is for what one setting alone can't tell.
+func (c Config) check() error {
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return errors.New("TLS needs both BOTCORE_TLS_CERT and BOTCORE_TLS_KEY, and only one of them is set")
+	}
+	return nil
+}
+
+func resolve(args []string, getenv func(string) string) (Config, []string, error) {
+	c := Config{Limits: Limits{}.OrDefault()}
 	fs := flag.NewFlagSet("botcore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	flags := map[string]*string{}

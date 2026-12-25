@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -35,7 +36,7 @@ type recorder struct {
 
 func (r *recorder) Info() driver.QueueInfo { return r.info }
 
-func (r *recorder) Wake(_ context.Context, _ driver.Tx, w driver.Wake) error {
+func (r *recorder) Wake(_ context.Context, w driver.Wake) error {
 	r.wakes = append(r.wakes, w)
 	return nil
 }
@@ -49,37 +50,33 @@ func (r *recorder) Run(ctx context.Context, _ int, _ driver.Next) error {
 	}
 }
 
-// Only a driver that can delay is given a wake for later. The time comes
-// around with the sweep otherwise.
-func TestSweptKeepsWakesForLater(t *testing.T) {
-	for _, delays := range []bool{false, true} {
-		synctest.Test(t, func(t *testing.T) {
-			src := &source{}
-			d := &recorder{info: driver.QueueInfo{Delays: delays}}
-			q := queue.NewSwept(d, queue.New(src, queue.Options{Sweep: sweep}))
-			now, later := driver.Wake{Thread: "now"}, driver.Wake{Thread: "later", At: time.Now().Add(time.Hour)}
-			due := driver.Wake{Thread: "due", At: time.Now().Add(-time.Hour)}
-			for _, w := range []driver.Wake{now, later, due, {}} {
-				if err := q.Wake(t.Context(), nil, w); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want := 2
-			if delays {
-				want = 3
-			}
-			if len(d.wakes) != want {
-				t.Fatalf("with Delays %v the driver was given %+v; want %d wakes", delays, d.wakes, want)
-			}
-		})
-	}
+// The driver gets the wakes for threads. One without a thread only makes the
+// sweep look, and both together keep to the limit.
+func TestDriverGetsTheWakes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src, d := &source{}, &recorder{}
+		q, _ := start(t, src, queue.Options{Driver: d}, 1, nothing)
+		src.looked(t, 1)
+		w := driver.Wake{Thread: "a", Tenant: "acme"}
+		if err := q.Wake(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+		src.looked(t, 1)
+		wake(t, q)
+		src.looked(t, 2)
+		time.Sleep(sweep)
+		src.looked(t, 3) // whatever the driver does
+		if !slices.Equal(d.wakes, []driver.Wake{w}) {
+			t.Fatalf("the driver was given %+v; want %+v", d.wakes, w)
+		}
+	})
 }
 
-func TestSweptReportsADriverThatStops(t *testing.T) {
+func TestDriverThatStopsIsAnError(t *testing.T) {
 	for _, end := range []error{nil, errors.New("no connection")} {
 		d := &recorder{info: driver.QueueInfo{Name: "brittle"}, stop: make(chan error, 1)}
 		d.stop <- end
-		err := queue.NewSwept(d, queue.New(&source{}, queue.Options{})).Run(t.Context(), 1, nothing)
+		err := queue.New(&source{}, queue.Options{Driver: d}).Run(t.Context(), 1, nothing)
 		if err == nil || !strings.Contains(err.Error(), "brittle") || !errors.Is(err, end) && end != nil {
 			t.Errorf("Run after the driver ended with %v: %v; want an error that names the driver", end, err)
 		}

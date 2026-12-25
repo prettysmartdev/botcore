@@ -1,9 +1,13 @@
 package rpc_test
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +21,7 @@ import (
 
 // with sends the headers with every request, and nothing else.
 func with(header http.Header) connect.ClientOption {
-	return connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+	return connect.WithInterceptors(versioned{}, connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			for k, vs := range header {
 				req.Header()[k] = vs
@@ -152,5 +156,58 @@ func TestRunnerTokenOverTheWire(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the stream went on with a revoked token")
+	}
+}
+
+// A flood of wrong tokens keeps no right one out that comes from the same address,
+// also none that the instance has not seen yet.
+func TestWrongTokensOverTheWire(t *testing.T) {
+	cfg, _, err := command.ResolveConfig(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := dbtest.Open(t)
+	cfg.DatabaseURL, cfg.Token = db.URL, token
+	var out bytes.Buffer
+	app, err := command.NewApp(db.Store, cfg, command.AppOptions{Logger: slog.New(slog.NewTextHandler(&out, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := rpc.NewHandler(app.Commands, app.Access, rpc.Options{})
+	call := func(token, from string) int {
+		r := httptest.NewRequest("POST", botcorev1connect.ClientServiceCreateThreadProcedure, strings.NewReader(`{"scope":["acme"],"runtime":"r"}`))
+		r.RemoteAddr = from
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set(rpc.VersionHeader, command.ProtocolVersion)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	tokens, err := command.OpenTokens(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokens.Close()
+	_, unseen, cerr := tokens.Create(t.Context(), command.Local(), command.NewToken{Kind: "admin"})
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	var flood sync.WaitGroup
+	for range 200 {
+		flood.Go(func() {
+			if got := call("wrong", "10.0.0.1:1"); got != http.StatusUnauthorized {
+				t.Errorf("a wrong token: %d", got)
+			}
+		})
+	}
+	flood.Wait()
+	for name, right := range map[string]string{"the static token": token, "a stored token": unseen} {
+		if got := call(right, "10.0.0.1:2"); got != http.StatusOK {
+			t.Errorf("%s from the same address: %d", name, got)
+		}
+	}
+	if !strings.Contains(out.String(), "from=10.0.0.1") {
+		t.Errorf("the log doesn't have the address:\n%s", &out)
 	}
 }

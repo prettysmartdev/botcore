@@ -97,7 +97,7 @@ func submit(ctx context.Context, t *txn, r room, thread, id string, in store.Sub
 // openOnThread counts the input of the thread $1 that is not done with, what is
 // in the inbox included.
 const openOnThread = `(SELECT count(*) FROM turns WHERE thread_id = $1 AND ` + openTurn + `) +
-	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL) +
+	(SELECT count(*) FROM signals WHERE thread_id = $1 AND kind = 'steer' AND used_at IS NULL AND NOT cancelled) +
 	(SELECT count(*) FROM inbox WHERE thread_id = $1 AND ` + waits + `)`
 
 // tenantHas is true if the tenant $1 has at least $2 turns that have not ended

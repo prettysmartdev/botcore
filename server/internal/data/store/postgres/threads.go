@@ -64,12 +64,11 @@ func lockThread(ctx context.Context, t *txn, id string) (tenant string, err erro
 }
 
 // Answer implements store.Store.
-func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (bool, error) {
+func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if len(answer) == 0 {
-		return false, fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
 	}
-	var first bool
-	err := s.inTx(ctx, func(t *txn) error {
+	err = s.inTx(ctx, func(t *txn) error {
 		if _, err := lockThread(ctx, t, thread); err != nil {
 			return err
 		}
@@ -77,30 +76,31 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			return notFound("turn", turn)
 		}
 		var status model.TurnStatus
-		var asked bool
-		err := t.QueryRow(ctx, `SELECT t.status, s.state = $5 FROM steps s JOIN turns t ON t.id = s.turn_id
+		var state model.StepState
+		var answered bool
+		err := t.QueryRow(ctx, `SELECT t.status, s.state, EXISTS (SELECT FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+			FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			turn, key, string(model.KindAsk), thread, string(model.StepBegun)).Scan(&status, &asked)
+			turn, key, string(model.KindAsk), thread).Scan(&status, &state, &answered)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 		}
-		if err != nil || status.Ended() || !asked { // nobody would read the answer
+		if err != nil {
 			return err
+		}
+		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
+			return nil
 		}
 		if err := t.checkJSON(answer); err != nil {
 			return err
 		}
-		tag, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
-			VALUES ($1, $2, 'answer', $3, $4)
-			ON CONFLICT (turn_id, key) WHERE kind = 'answer' DO NOTHING`,
-			thread, turn, key, jsonArg(answer))
-		if err != nil || tag.RowsAffected() == 0 {
+		if _, err := t.Exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload)
+			VALUES ($1, $2, 'answer', $3, $4)`, thread, turn, key, jsonArg(answer)); err != nil {
 			return err
 		}
-		first = true
-		return t.makeThreadReady(ctx, thread)
+		return t.resume(ctx, thread)
 	})
-	return first && err == nil, err
+	return refused, err
 }
 
 // Cancel implements store.Store.
@@ -139,6 +139,9 @@ func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.
 				return err
 			}
 			if target.Turn != "" {
+				if steer, err := cancelSteer(ctx, t, target.Turn); err != nil || steer {
+					return err
+				}
 				if turn, err = turnOf(ctx, t, target.Turn); err != nil {
 					return err
 				}
@@ -171,11 +174,33 @@ const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
 
 // turnOf returns the turn that has the input of the turn: itself, or if it was
-// a repeat or went to a running turn as steer, that one.
+// a repeat, that one.
 func turnOf(ctx context.Context, t *txn, turn string) (id string, err error) {
 	err = t.QueryRow(ctx, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-		(SELECT turn_id FROM signals WHERE submit_id = $1), (SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
+		(SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
 	return id, err
+}
+
+// cancelSteer cancels the input of the turn, if that went to a running turn as
+// steer. It is false if it did not, or has its own turn since. The caller has
+// the thread locked.
+func cancelSteer(ctx context.Context, t *txn, turn string) (bool, error) {
+	var signal int64
+	var to string
+	var taken bool
+	err := t.QueryRow(ctx, `SELECT s.id, s.turn_id::text, s.used_at IS NOT NULL FROM signals s
+		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT FROM turns WHERE id = $1)`, turn).Scan(&signal, &to, &taken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err == nil && taken {
+		err = store.SteerTaken(turn, to)
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = t.Exec(ctx, `UPDATE signals SET cancelled = true WHERE id = $1`, signal)
+	return true, err
 }
 
 // markCancelled asks for the cancel of every open turn of the threads, or
@@ -298,10 +323,10 @@ func removeRows(ctx context.Context, t *txn, top string, ids []string) error {
 	if parent.thread == "" {
 		return nil
 	}
-	if parent.canPark {
-		return t.makeThreadReady(ctx, parent.thread)
+	if err := t.resumeParent(ctx, parent); err != nil {
+		return err
 	}
-	if !unfinished || parent.orphaned {
+	if parent.canPark || !unfinished || parent.orphaned {
 		return nil
 	}
 	return reportChild(ctx, t, parent.thread, deletedChild(top))
@@ -432,11 +457,11 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, settle, owner IS NOT NULL, coalesce(owner, ''),
+	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
 			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
 			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
 		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Tenant, &p.Runtime, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
+		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

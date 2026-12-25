@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type Options struct {
 	// HoldLimit is how long a question may hold a runtime that can't park.
 	// Then the ask fails.
 	HoldLimit time.Duration
+	Logger    *slog.Logger
 }
 
 // Turns runs turns on a store.
@@ -40,13 +42,16 @@ type Turns struct {
 // New checks the options.
 func New(st store.Store, o Options) (*Turns, error) {
 	if o.LeaseTTL <= 0 || o.MaxAttempts < 1 {
-		return nil, fmt.Errorf("turn: lease TTL and attempt limit must be positive")
+		return nil, fmt.Errorf("the lease TTL and the attempt limit must be positive")
 	}
 	if o.WaitRetry <= 0 {
 		o.WaitRetry = time.Second
 	}
 	if o.HoldLimit <= 0 {
 		o.HoldLimit = 15 * time.Minute
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
 	}
 	return &Turns{st: st, o: o, early: texts{known: map[textKey]source{}}}, nil
 }
@@ -75,48 +80,73 @@ type Assignment struct {
 // settles and releases.
 func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assignment, error) {
 	var out *Assignment
+	var lost *model.Turn // that a runner was lost on
+	var th model.Thread
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
-		a, err := t.advance(ctx, f, l, rt)
-		out = a
+		th = f.Thread()
+		a, was, err := t.advance(ctx, f, l, rt)
+		out, lost = a, was
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	if lost != nil {
+		attrs := []any{"thread", th.ID, "turn", lost.ID, "tenant", th.Scope.Tenant(), "runtime", th.Runtime, "attempts", lost.Attempts}
+		if out != nil && out.Turn.ID == lost.ID {
+			t.o.Logger.Warn("turn: a turn lost its runner, and another one takes it over", append(attrs, "runner", l.Owner)...)
+		} else {
+			t.o.Logger.Warn("turn: a turn lost its runner for the last time and has failed", append(attrs, "max_attempts", t.o.MaxAttempts)...)
+		}
+	}
 	return out, nil
 }
 
-func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (*Assignment, error) {
-	if err := t.endCancelled(ctx, f); err != nil {
-		return nil, err
-	}
+// advance also returns the turn that a runner was lost on, if that was the
+// reason to go on with it or to fail it.
+func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (_ *Assignment, lost *model.Turn, _ error) {
 	for {
+		// Each time around, because the end of a turn can queue steer input
+		// that was cancelled.
+		if err := t.endCancelled(ctx, f); err != nil {
+			return nil, nil, err
+		}
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if head == nil {
-			return nil, f.Release(ctx, false)
+			return nil, lost, f.Release(ctx, false)
 		}
 		lostRunner := head.Status == model.TurnRunning
 		switch {
 		case head.CancelRequested:
 			err = t.end(ctx, f, *head, model.TurnCancelled, nil, "cancelled")
+		case head.Status == model.TurnParked && !head.Resume:
+			// The thread was ready for another reason, which is settled now.
+			// What the turn waits for makes it ready again.
+			return nil, lost, f.Release(ctx, false)
 		case lostRunner && head.Attempts >= t.o.MaxAttempts:
+			lost = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				fmt.Sprintf("the turn lost its runner %d times, which is the limit", head.Attempts))
 		case rt == nil || (head.RuntimeVersion != "" && head.RuntimeVersion != rt.Version):
 			// Nobody here can run it. Give it up and leave it ready, for an
 			// instance that has a runner for it.
-			return nil, f.Release(ctx, true)
+			return nil, lost, f.Release(ctx, true)
 		case lostRunner && !rt.Caps.Replay:
+			lost = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				"the turn lost its runner and its runtime can't replay")
 		default:
-			return t.start(ctx, f, l, *head, *rt)
+			if lostRunner {
+				lost = head
+			}
+			a, err := t.start(ctx, f, l, *head, *rt)
+			return a, lost, err
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 }
@@ -143,9 +173,21 @@ func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, h
 	return &Assignment{Lease: l, Thread: th, Refs: refs, Turn: head, Attempt: attempt, TTL: t.o.LeaseTTL}, nil
 }
 
+// Settle ends the queued turns of a thread that were cancelled while its
+// runner works on another one. botcore writes that under the runner's lease, as
+// it does with everything the runner sends.
+func (t *Turns) Settle(ctx context.Context, l model.Lease) error {
+	return t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		if err := t.endCancelled(ctx, f); err != nil {
+			return err
+		}
+		return f.Settled(ctx)
+	})
+}
+
 // endCancelled ends the queued turns that were cancelled, wherever they
-// are in the queue. A cancelled turn behind a parked one must not wait
-// for it.
+// are in the queue. A cancelled turn behind a parked or a running one must
+// not wait for it.
 func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 	turns, err := f.CancelledTurns(ctx)
 	if err != nil {
@@ -161,7 +203,8 @@ func (t *Turns) endCancelled(ctx context.Context, f store.Fenced) error {
 
 // end stores a turn's end, its event, new turns for the steer input nobody
 // took, the cancel of the children it spawned and the news for its parent.
-// It needs a transaction that locked the children first.
+// It needs a transaction that locked the children first, except for a queued
+// turn, which has none.
 func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status model.TurnStatus, result json.RawMessage, errMsg string) error {
 	if err := f.EndTurn(ctx, turn.ID, status, result, errMsg); err != nil {
 		return err
@@ -181,7 +224,7 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 	}
 	// A turn that can't park can't wait for its children, so its regular
 	// end is no reason to stop them. They report with a new turn.
-	if status != model.TurnDone || turn.CanPark {
+	if turn.Status != model.TurnQueued && (status != model.TurnDone || turn.CanPark) {
 		if err := f.CancelChildren(ctx, turn.ID); err != nil {
 			return err
 		}
@@ -485,7 +528,15 @@ func (t *Turns) holdAsk(ctx context.Context, f store.Fenced, cur model.Turn, st 
 		return Outcome{Wait: t.o.WaitRetry}, nil
 	}
 	st.State, st.Error = model.StepFailed, fmt.Sprintf("nobody answered within the limit of %s", t.o.HoldLimit)
-	return Outcome{Done: st}, f.PutStep(ctx, *st)
+	if err := f.PutStep(ctx, *st); err != nil {
+		return Outcome{}, err
+	}
+	// Whoever shows the question learns from this that it is no longer open.
+	ev := event(model.EventExpired, map[string]any{"key": st.Key, "error": st.Error})
+	if _, err := f.Append(ctx, cur.ID, st.Key, ev); err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Done: st}, nil
 }
 
 // beginSteer takes the steer input that is there now. A rerun gets the same
@@ -589,9 +640,10 @@ func (t *Turns) park(ctx context.Context, f store.Fenced, cur model.Turn, on, ke
 	if _, err := f.Append(ctx, cur.ID, key, event(model.EventTurnParked, map[string]any{"on": on, "key": key})); err != nil {
 		return Outcome{}, err
 	}
-	// A cancel that came in while the turn ran must not sleep with it:
-	// stay ready, so the next claim ends the turn.
-	return Outcome{Parked: true}, f.Release(ctx, cur.CancelRequested)
+	// A cancel that came in while the turn ran, of this turn or of one behind
+	// it, must not sleep with it. Release keeps the thread ready for that, so
+	// the next claim ends what was cancelled.
+	return Outcome{Parked: true}, f.Release(ctx, false)
 }
 
 // Commit stores a step's outcome with its events, refs and outbox jobs. A
@@ -675,7 +727,8 @@ func checkJobs(jobs []model.OutboxJob) error {
 // in the same transaction. The thread stays ready if it has a turn to run,
 // and one that is still running is then a turn that lost its runner.
 // unstarted names a turn that the runner was given and never began. If that
-// turn has no step, it is queued again and its attempt doesn't count.
+// turn has no step, it is queued again, its attempt doesn't count, and the log
+// says that the start was undone.
 func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, error) {
 	var last int64
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
@@ -683,8 +736,14 @@ func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]str
 		if err := f.SaveRefs(ctx, refs); err != nil || !release {
 			return err
 		}
-		if err := f.UnstartTurn(ctx, unstarted); err != nil {
+		undone, err := f.UnstartTurn(ctx, unstarted)
+		if err != nil {
 			return err
+		}
+		if undone > 0 {
+			if last, err = f.Append(ctx, unstarted, "", event(model.EventTurnRequeued, map[string]any{"attempt": undone})); err != nil {
+				return err
+			}
 		}
 		head, err := f.HeadTurn(ctx)
 		if err != nil {
@@ -715,7 +774,7 @@ func list(input []model.Message) []model.Message {
 
 // reserved reports whether an event type is one botcore writes itself.
 func reserved(typ string) bool {
-	for _, p := range []string{"turn.", "step.", "child."} {
+	for _, p := range []string{"turn.", "step.", "child.", "question."} {
 		if strings.HasPrefix(typ, p) {
 			return true
 		}

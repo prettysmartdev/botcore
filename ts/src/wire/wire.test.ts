@@ -22,6 +22,20 @@ async function dial(hooks?: Hooks): Promise<{ s: Server; c: Conn }> {
   return { s, c };
 }
 
+// The same lists are in the test of the SDK for Go.
+test("URLs", async () => {
+  for (const url of [
+    "http://localhost:8080", "https://botcore.example.com", "https://botcore.example.com/", "http://proxy/under/a/path", "HTTP://LOCALHOST:8080", "http://[::1]:8080", "http://user:pass@botcore", "http://a:65535", "http://a:", "http://a.b-c_d./%7e<{", "http://1.2.3.4", "http://a.1b", "http://[::ffff:1.2.3.4]/",
+  ]) {
+    new Conn({ url, token: "" }).close();
+  }
+  for (const url of [
+    "", "localhost", "localhost:8080", "127.0.0.1:8080", "//localhost:8080", "/botcore", "http:localhost:8080", "http://", "http:///botcore", "http://:8080", "http://a:port", "http://a:65536", "ftp://a", "unix:///tmp/botcore.sock", "tcp://localhost:8080", "postgres://localhost/botcore", "http://a?x=1", "http://a#x", "http://a b", "http://a\\b", "http://a\n", " http://a", "http://1.2.3.999", "http://1.2.3", "http://01.2.3.4", "http://1.2.3.4.", "http://0x7f.1", "http://a.0x", "http://exa<mple", "http://a^b", "http://a\u00a0", "http://a\u00e9", "http://a/\u00e9", "http://a/\x7f", "http://hos%74:1", "http://a/%zz", "http://a/%", "http://a%b@c", "http://a@b@c", "http://[::1", "http://[::1%25eth0]", "http://[1.2.3.4]", "http://[:::]", "http://[a]",
+  ]) {
+    assert.throws(() => new Conn({ url, token: "" }), { code: "invalid" }, url);
+  }
+});
+
 test("errors are mapped", async () => {
   const { s, c } = await dial();
   const codes: ErrorCode[] = [
@@ -50,7 +64,7 @@ test("every request has the headers", async () => {
   const reason = new Error("enough");
   await assert.rejects(c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, notices({ opened: () => stop.end(reason) })), reason);
   await c.heartbeat(never, 1000, "r", []);
-  await c.deletionDone(never, "r", 1n);
+  await c.deletionDone(never, "r", 1n, "a");
   assert.equal(s.headers.length, 3);
   for (const h of s.headers) {
     assert.equal(h.authorization, "Bearer secret");
@@ -61,7 +75,7 @@ test("every request has the headers", async () => {
 
 test("a call is repeated after transport errors", async () => {
   const { s, c } = await dial();
-  s.failNext("beginStep", unreachable, unreachable);
+  s.failNext("beginStep", unreachable, new BotcoreError("unavailable"));
   const o = await c.held(lease, 5000).beginStep(never, { turn: "turn", key: "k", step: { kind: "step", effect: "pure" } });
   assert.deepEqual(o, { decision: "run", attempt: 1 });
   assert.equal(s.calls("beginStep"), 3);
@@ -84,7 +98,7 @@ test("the caller's signal ends a call and the waiting between two", async () => 
   const reason = new BotcoreError("cancelled");
   const scope = new Scope();
   setTimeout(() => scope.end(reason), 30);
-  await assert.rejects(c.deletionDone(scope.signal, "r", 1n), reason);
+  await assert.rejects(c.deletionDone(scope.signal, "r", 1n, "a"), reason);
 });
 
 /** A server that treats the first connection as told, and answers the second well. */
@@ -114,7 +128,7 @@ for (const [name, first] of Object.entries<(socket: Socket, res: http.ServerResp
     const s = await faulty(first);
     const c = new Conn({ url: s.url, token: "" });
     closing.push(() => c.close());
-    await c.deletionDone(never, "r", 1n);
+    await c.deletionDone(never, "r", 1n, "a");
     assert.equal(s.calls(), 2);
   });
 }
@@ -128,7 +142,7 @@ test("notices arrive in order", async () => {
     thread: { id: "th", scope: ["acme"], runtime: "rt", refs, lastSeq: 9 },
     turn: { id: "turn", input: [{ role: "user", text: "hi" }] },
   };
-  const deletion = { id: 2n ** 60n, thread: "th", runtime: "rt", scope: ["acme"], refs };
+  const deletion = { id: 2n ** 60n, take: "a", thread: "th", runtime: "rt", scope: ["acme"], refs };
   s.assign(assignment);
   s.cancel("th", "turn");
   s.send({ wake: "th" });
@@ -163,8 +177,8 @@ test("the calls between turns", async () => {
   const save = { refs: { a: "1" }, release: true, unstarted: "t2" };
   await h.saveRefs(never, save);
   assert.deepEqual(s.saves, [save]);
-  await c.deletionDone(never, "r", 7n);
-  assert.deepEqual(s.confirmed, [7n]);
+  await c.deletionDone(never, "r", 7n, "a");
+  assert.deepEqual(s.confirmed, ["7/a"]);
   assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [held]);
 });
 

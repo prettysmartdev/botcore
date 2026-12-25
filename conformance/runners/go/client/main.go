@@ -29,6 +29,7 @@ type config struct {
 	HeartbeatMS    int    `json:"heartbeat_ms"`
 	MaxStreamAgeMS int    `json:"max_stream_age_ms"`
 	LoginRecheckMS int    `json:"login_recheck_ms"`
+	MaxStreams     int    `json:"max_streams_per_login"`
 }
 
 type grant struct {
@@ -151,7 +152,7 @@ func run() error {
 		recheck = -1
 	}
 	h, err := bff.New(bff.Config{
-		Client: root, LoginWithKey: p.login, Path: "/bff", LoginRecheck: recheck,
+		Client: root, LoginWithKey: p.login, Path: "/bff", LoginRecheck: recheck, MaxStreamsPerLogin: cfg.MaxStreams,
 		Heartbeat: time.Duration(cfg.HeartbeatMS) * time.Millisecond, MaxStreamAge: time.Duration(cfg.MaxStreamAgeMS) * time.Millisecond,
 	})
 	if err != nil {
@@ -317,10 +318,11 @@ func (p *program) run(c command) {
 func problem(err error) any {
 	slog.Info("an error", "err", err)
 	var e *core.Error
+	code := core.Code("")
 	if errors.As(err, &e) {
-		return object{"code": e.Code}
+		code = e.Code
 	}
-	return object{"code": ""}
+	return object{"code": code, "retryable": client.IsRetryable(err), "unreachable": client.IsUnreachable(err)}
 }
 
 func (p *program) do(cl *client.Client, c command) (any, error) {
@@ -336,7 +338,8 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 		got, err := cl.Submit(ctx, c.Thread, in)
 		return object{"turn": got.Turn, "created": got.Created, "steered": got.Steered}, err
 	case "answer":
-		return cl.Answer(ctx, c.Thread, c.Turn, c.Key, c.Answer)
+		got, err := cl.Answer(ctx, c.Thread, c.Turn, c.Key, c.Answer)
+		return object{"accepted": got.Accepted, "refusal": got.Refusal}, err
 	case "cancel":
 		switch {
 		case c.Turn != "":

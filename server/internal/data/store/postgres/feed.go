@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,18 +34,37 @@ import (
 // does. A lock belongs to one database.
 const lockClass = 0x626f7463 // "botc"
 
-// beginFeed begins a transaction that may store events. It takes the feed's
-// lock, which no other botcore waits for, before anything can give the
-// transaction an id, and the database refuses events from one that didn't do
-// that. It lasts until the transaction ends, so a pooler can sit in between.
-// All of it is one message, and costs no round trip more than BEGIN does.
-var beginFeed = fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
-	SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
-		set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
+// lockFeed takes the feed's lock, which no other botcore waits for, before
+// anything can give the transaction an id. The database refuses events from one
+// that didn't do that. It lasts until the transaction ends, so a pooler can sit
+// in between.
+var lockFeed = fmt.Sprintf(`SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
+	set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, lockClass)
 
-// inFeedTx is inTx for a transaction that may store events.
-func (s *Store) inFeedTx(ctx context.Context, fn func(*txn) error) error {
-	return s.inTxOf(ctx, pgx.TxOptions{BeginQuery: beginFeed}, fn)
+// limitLocks makes a transaction give up a statement that locks threads after a
+// while. A limit on waiting for a lock would count for each thread anew.
+// botcore.statement_timeout keeps what the transaction had before.
+func limitLocks(d time.Duration) string {
+	return fmt.Sprintf(`SELECT set_config('botcore.statement_timeout', current_setting('statement_timeout'), true);
+	SELECT set_config('statement_timeout', '%d', true)`, max(d.Milliseconds(), 1))
+}
+
+// begins are the messages that begin transactions. Each is one message, and
+// costs no round trip more than BEGIN does.
+type begins struct {
+	plain string
+	feed  string // may store events
+}
+
+// newBegins makes them with the limits that the server puts on a transaction.
+// They are set for the transaction and not for the session, because a pooler
+// would refuse them at the start of a session or give them to others.
+func newBegins(idle, lock time.Duration) begins {
+	plain := fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
+	SET LOCAL idle_in_transaction_session_timeout = %d;
+	SET LOCAL lock_timeout = %d`, idle.Milliseconds(), lock.Milliseconds())
+	feed := plain + ";\n	" + lockFeed
+	return begins{plain: plain, feed: feed}
 }
 
 // horizonQuery finds the transaction id up to which the feed can be read. A
@@ -86,7 +106,7 @@ var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
 	), writers AS MATERIALIZED (
 		SELECT i.id FROM b w LEFT JOIN b i ON i.tx = w.tx AND i.locktype = 'transactionid' WHERE w.locktype = 'advisory'
 	)
-	SELECT f.generation, least(a.xmax,
+	SELECT f.generation, pg_is_in_recovery(), least(a.xmax,
 		(SELECT min(a.xmax + ((id - a.xmax + 2147483648) & 4294967295) - 2147483648) FROM writers),
 		CASE WHEN EXISTS (SELECT FROM writers WHERE id IS NULL) THEN (
 			SELECT min(x::text::bigint) FROM pg_snapshot_xip(a.snapshot) x
@@ -105,10 +125,10 @@ func feedPage(from string) string {
 	return `WITH h AS MATERIALIZED (
 			SELECT generation, $4::bigint + pos_offset AS horizon,
 				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + pos_offset AS newest, deletes,
-				cluster <> botcore_cluster() AS moved, history, botcore_history('events') AS history_now
+				cluster <> botcore_cluster() AS moved, pg_is_in_recovery() AS replays, history, botcore_history('events') AS history_now
 			FROM feed
 		)
-		SELECT h.generation, h.horizon, h.newest, h.moved, h.history, h.history_now, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
+		SELECT h.generation, h.horizon, h.newest, h.moved, h.replays, h.history, h.history_now, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 'epoch'),
 			coalesce(e.scope, ''), coalesce(e.root, ''), coalesce(e.covered, false)
@@ -133,23 +153,55 @@ var (
 			SELECT * FROM events e WHERE ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
-	// The limit is on the tenant's events, so a scope with few of them in a
-	// tenant with many costs no more per page than any other.
+	// The limit is on the tenant's events, so a page costs the same however few
+	// of them are in the scope.
 	// $6 and $7 are a model.Scope's PathRange, compared byte by byte.
 	scopePage = feedPage(`SELECT ` + eventCols(`t.scope ~>=~ $6::text AND t.scope ~<~ $7::text`) + ` FROM (
 			SELECT * FROM events e WHERE e.tenant = $5::text AND ` + afterPosition + ` ` + feedOrder + `
 		) e JOIN threads t ON t.id = e.thread_id`)
 
-	// Each thread is read on its own along its log. Where the reader stopped
-	// in that thread, that is known without looking.
-	threadsPage = feedPage(`SELECT ` + eventCols(`true`) + ` FROM threads t CROSS JOIN LATERAL (
-			SELECT * FROM events e WHERE e.thread_id = t.id AND ` + afterPosition + `
-				AND e.seq > CASE WHEN t.id = $2::uuid THEN $3::bigint ELSE 0 END
-			ORDER BY e.seq LIMIT :limit
-		) e
-		WHERE (t.id = ANY ($5::text[]::uuid[]) OR t.root_id = ANY ($6::text[]::uuid[])) AND t.log_pos >= $1::bigint
-		` + feedOrder)
+	// Each thread is read on its own from the place on, in events_thread_feed.
+	// That has all that the order needs, so only the events of the page itself
+	// are read from the table.
+	threadsPage = feedPage(`SELECT ` + eventCols(`true`) + ` FROM (
+			SELECT e.pos, e.thread_id, e.seq, t.scope, t.root_id FROM threads t CROSS JOIN LATERAL (
+				SELECT e.pos, e.thread_id, e.seq FROM events e WHERE e.thread_id = t.id AND ` + afterPosition + `
+				ORDER BY e.pos, e.seq LIMIT :limit
+			) e
+			WHERE (t.id = ANY ($5::text[]::uuid[]) OR t.root_id = ANY ($6::text[]::uuid[])) AND t.log_pos >= $1::bigint
+			` + feedOrder + `
+		) t JOIN events e ON e.thread_id = t.thread_id AND e.seq = t.seq`)
+
+	// The threads in a scope with events after a place, and how many threads were
+	// looked at. $1 and $2 are a PathRange.
+	scopeThreads = fmt.Sprintf(`SELECT count(*), coalesce(array_agg(id::text) FILTER (WHERE log_pos >= $3), '{}')
+		FROM (SELECT id, log_pos FROM threads WHERE scope ~>=~ $1::text AND scope ~<~ $2::text LIMIT %d) t`, scopeLooks+1)
 )
+
+// A scope below a tenant is read by its threads, if no more than scopeLooks are
+// in it and no more than scopeReads have something new. Otherwise it is read
+// from all events of the tenant: a page takes up to its limit from each thread.
+const (
+	scopeLooks = 5000
+	scopeReads = 256
+)
+
+// inScope returns the threads to read for a scope, or false if there are too
+// many. It must run after the horizon was found. Then it sees every thread that
+// has an event below it, because the event's transaction or an earlier one made
+// the thread.
+func inScope(ctx context.Context, pool *pgxpool.Pool, scope model.Scope, after model.Position) ([]string, bool, error) {
+	if len(scope) < 2 {
+		return nil, false, nil
+	}
+	from, to := scope.PathRange()
+	var n int
+	var threads []string
+	if err := pool.QueryRow(ctx, scopeThreads, from, to, after.N).Scan(&n, &threads); err != nil {
+		return nil, false, dbErr(ctx, err)
+	}
+	return threads, n <= scopeLooks && len(threads) <= scopeReads, nil
+}
 
 // noThread is the thread of a position between two transactions. It comes
 // before every other id.
@@ -170,8 +222,12 @@ func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store
 	var raised string
 	for try := 1; ; try++ {
 		var h horizon
-		if err := pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &h.id); err != nil {
+		var replays bool
+		if err := pool.QueryRow(ctx, horizonQuery).Scan(&h.generation, &replays, &h.id); err != nil {
 			return store.Page{}, dbErr(ctx, err)
+		}
+		if replays {
+			return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 		}
 		p, err := fn(pool, h)
 		var other *otherHistory
@@ -215,9 +271,9 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 	var e store.Fed
 	var data []byte
 	var scope, was, is string
-	var moved, covered bool
+	var moved, replays, covered bool
 	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &was, &is, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &was, &is, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty
@@ -233,6 +289,8 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 		return store.Page{}, dbErr(ctx, err)
 	}
 	switch {
+	case replays: // another server than the one that gave the horizon
+		return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 	case p.Generation != h.generation:
 		return store.Page{}, errAgain
 	case moved:
@@ -284,8 +342,17 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 			pages = append(pages, p)
 		}
 		for _, scope := range scopes {
-			from, to := scope.PathRange()
-			p, err := page(ctx, pool, h, scopePage, after, limit, scope.Tenant(), from, to)
+			some, few, err := inScope(ctx, pool, scope, after)
+			if err != nil {
+				return store.Page{}, err
+			}
+			var p store.Page
+			if few {
+				p, err = page(ctx, pool, h, threadsPage, after, limit, some, []string{})
+			} else {
+				from, to := scope.PathRange()
+				p, err = page(ctx, pool, h, scopePage, after, limit, scope.Tenant(), from, to)
+			}
 			if err != nil {
 				return store.Page{}, err
 			}
@@ -294,6 +361,12 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		return store.MergePages(pages), nil
 	})
 }
+
+// nextGeneration is higher than the one before, and has the seconds since 1970
+// above 31 random bits. An older backup of the database can be restored and
+// raised within the second, or by a server whose clock is behind, and still gets
+// a number that no reader has seen.
+const nextGeneration = `greatest(generation, extract(epoch FROM clock_timestamp())::bigint << 31) + 1 + floor(random() * 2147483647)::bigint`
 
 // RaiseGeneration implements store.Feeds.
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) { return s.raise(ctx, false) }
@@ -317,7 +390,7 @@ func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err 
 		err := t.QueryRow(ctx, `UPDATE feed SET
 				cluster = botcore_cluster(),
 				history = botcore_history('events'),
-				generation = greatest(generation + 1, extract(epoch FROM clock_timestamp())::bigint),
+				generation = `+nextGeneration+`,
 				pos_offset = greatest(pos_offset, coalesce((SELECT max(pos) FROM events), 0) + 1 - pg_current_xact_id()::text::bigint)
 			WHERE NOT $1 OR history <> botcore_history('events')
 			RETURNING generation`, ifOther).Scan(&generation)
@@ -326,6 +399,10 @@ func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err 
 		}
 		return err
 	})
+	if !ifOther && isLockTimeout(err) {
+		err = &model.FixError{Err: fmt.Errorf("another transaction has botcore's events locked, so nothing was changed: %w", err),
+			Fix: "run it again, and if that doesn't help, look for what holds the lock on the table events, such as an index build"}
+	}
 	return generation, err
 }
 

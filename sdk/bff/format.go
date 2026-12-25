@@ -2,6 +2,7 @@ package bff
 
 import (
 	"encoding/json"
+	"net/http"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -44,6 +45,17 @@ type problem struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Status  int    `json:"status,omitempty"`
+	// RetryAfter is for the end of a stream, which has no header of its own.
+	RetryAfter int `json:"retry_after,omitempty"`
+}
+
+// retryAfter is how many seconds a browser is asked to wait after a status, or 0.
+// Many readers wait longer, each a random time.
+func retryAfter(status int) int {
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		return 1
+	}
+	return 0
 }
 
 // heartbeat is a comment, which every reader passes over.
@@ -66,9 +78,10 @@ func frame(u client.Update) ([]byte, error) {
 	return sse(u.Cursor, "checkpoint", checkpoint{u.Live})
 }
 
-// endFrame is the last one of a subscription that ended with an error.
+// endFrame is the last one of a stream that ended with an error. It says what the
+// answer to a request would, so that a browser knows whether to come back.
 func endFrame(why *refusal) ([]byte, error) {
-	return sse("", "end", problem{Code: why.code, Message: why.message})
+	return sse("", "end", problem{Code: why.code, Message: why.message, Status: why.status, RetryAfter: retryAfter(why.status)})
 }
 
 func sse(id, name string, data any) ([]byte, error) {

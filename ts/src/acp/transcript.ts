@@ -55,6 +55,7 @@ class Transcript {
 
   // Of the turn being read:
   #turn: string | undefined;
+  #begun = false; // its input is there
   #partial = new Map<string, Entry>(); // text by step, until its message comes
   #tools = new Map<string, Entry>();
 
@@ -64,6 +65,9 @@ class Transcript {
 
   add(e: Event): void {
     if (e.turn !== this.#turn) {
+      // It was cancelled in the queue, while the turn being read ran or waited.
+      if (this.#turn !== undefined && e.type === "turn.ended") return;
+      this.#begun = false;
       this.#turn = e.turn;
       this.#partial = new Map();
       this.#tools = new Map();
@@ -73,7 +77,9 @@ class Transcript {
     const d = e.data;
     switch (e.type) {
       case "turn.started":
-        if ((d.attempt as number) > 1) return;
+        // Another start of the turn, with the same input.
+        if ((d.attempt as number) > 1 || this.#begun) return;
+        this.#begun = true;
         for (const m of (d.input ?? []) as Message[]) this.#append("[User]", renderInput(m));
         return;
       case "step.text": {

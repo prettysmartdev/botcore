@@ -2,7 +2,7 @@
 
 A persistent runtime for agents. botcore is a stateless Go service in front of Postgres or SQLite. It queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. Agent code runs in your own processes, called runners, through one SDK.
 
-> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, over a message bus in memory, in Postgres or by polling, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. A conformance suite holds both SDKs to the same behaviour. What isn't there yet: the SDK for Rust, Google AX, the bridges to pg-boss, DBOS and River, AG-UI, selecting threads by label, OpenTelemetry, and input that interrupts a turn. [`aspec/`](aspec/) describes the finished system, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version.
+> **Status:** an experiment. What works: durable turns on Postgres or SQLite with the built-in queue, botcore as a service or embedded in a Go program, submit in an app's own transaction, an outbox for jobs to the app's queues, bots, refs, pause and restore, and runners in Go and TypeScript with custom, Open Responses and ACP runtimes. Apps submit input and follow a thread, a tree or a tenant live with the client in Go and TypeScript, over a message bus in memory, in Postgres or by polling, with access by tokens and grants. The BFF part, in both languages, does the same for browsers, and `@botcore/sdk/browser` reads its events. A conformance suite holds both SDKs to the same behaviour. What isn't there yet: the SDK for Rust, Google AX, the bridges to pg-boss, DBOS and River, AG-UI, selecting threads by label, OpenTelemetry, and input that interrupts a turn. [`aspec/`](aspec/) describes the finished system and marks what is planned, and the [issues](https://github.com/prettysmartdev/botcore/issues) track the rest of the first minimal version.
 
 ## How it works
 
@@ -50,14 +50,95 @@ To run botcore as a service, with Go and Node 22 to build everything:
 
 ```sh
 make build
-export BOTCORE_DATABASE_URL=sqlite:botcore.db BOTCORE_TOKEN=dev
+export BOTCORE_DATABASE_URL=sqlite:botcore.db BOTCORE_TOKEN=token-for-trying-it-out
 bin/botcore migrate
 bin/botcore serve
 ```
 
-`BOTCORE_TOKEN` is an admin token for trying it out. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
+`BOTCORE_TOKEN` is an admin token for trying it out, of at least 16 bytes. `bin/botcore token create` makes tokens that allow less: for a runner, its runtimes and tenants, and for an app, a scope and verbs.
 
 For Postgres, use a URL such as `postgres://localhost/botcore`.
+
+To upgrade, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. An upgrade without one is planned ([#17](https://github.com/prettysmartdev/botcore/issues/17)). [Operations](aspec/devops/operations.md) has the details.
+
+### A runner
+
+This is a whole runner, with an agent that repeats what it is told. It is [`example/cmd/minimal`](example/cmd/minimal/main.go):
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+func main() {
+	echo := runtime.Custom("echo", runtime.Capabilities{Replay: true}, func(ctx context.Context, t runtime.Turn) error {
+		_, err := t.Step(ctx, "reply", runtime.Pure, func(ctx context.Context, s *runtime.Step) (any, error) {
+			s.Text("You said: " + t.Input()[0].Text) // call your model here, and pass its text on as it comes
+			return nil, nil
+		})
+		return err
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runtime.Run(ctx, runtime.Config{
+		URL:      os.Getenv("BOTCORE_URL"),
+		Token:    os.Getenv("BOTCORE_TOKEN"),
+		Runtimes: []runtime.Runtime{echo},
+	}); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+And in TypeScript, [`ts/src/e2e/minimal.ts`](ts/src/e2e/minimal.ts):
+
+```ts
+import { custom, run } from "@botcore/sdk/runtime";
+
+const echo = custom("echo", { replay: true }, async (turn) => {
+  await turn.step("reply", "pure", (step) => {
+    step.text(`You said: ${turn.input[0]?.text}`); // call your model here, and pass its text on as it comes
+  });
+});
+
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort());
+await run({
+  url: process.env.BOTCORE_URL ?? "",
+  token: process.env.BOTCORE_TOKEN ?? "",
+  runtimes: [echo],
+  signal: stop.signal,
+});
+```
+
+With `bin/botcore serve` from above in one terminal, start one of the two in another:
+
+```sh
+export BOTCORE_URL=http://127.0.0.1:8080 BOTCORE_TOKEN=token-for-trying-it-out
+(cd example && go run ./cmd/minimal)   # or: node ts/dist/e2e/minimal.js
+```
+
+Then create a thread for it, submit a turn and read what it said. An app does that with the client of the SDK, but every call also works as plain JSON:
+
+```sh
+call() { curl -s -H 'Authorization: Bearer dev' -H 'Content-Type: application/json' "http://127.0.0.1:8080/botcore.v1.ClientService/$1" -d "$2"; }
+call CreateThread '{"scope":["demo"],"runtime":"echo"}'                          # {"threadId":"…"}
+call Submit '{"threadId":"…","input":[{"role":"user","text":"hello"}]}'
+call ListEvents '{"threadId":"…"}'                                             # data is in base64
+```
+
+If the runner dies in the middle of a turn, another one takes the turn over once the lease has run out, 30 seconds by default, and every step that finished returns its stored result.
+
+### Embedding, transactions and more
 
 To embed it in a Go program instead, with no port and no token, see the package [`server`](server/server.go) and the program behind `make dev`, [`example/cmd/embedded`](example/cmd/embedded).
 
@@ -67,7 +148,9 @@ A Go program that shares botcore's database can submit a turn in a transaction o
 
 To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) for a model endpoint and [`sdk/acp`](sdk/acp) for an ACP agent. [`sdk/runtime/runtimetest`](sdk/runtime/runtimetest) tests a runtime of your own without a botcore.
 
-In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts) and not on npm yet.
+In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, and `/runtimetest` tests a runtime. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts).
+
+**Nothing is published yet.** The npm package isn't on npm, and the Go modules `proto`, `sdk` and `server` have no version tag ([#15](https://github.com/prettysmartdev/botcore/issues/15)). What works today is a clone: `make build`, and a Go program of your own that a `go.work` file joins with the clone's modules, with `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`. `go get` and `go install` of a commit on main can work too, but not when `sdk` or `server` use something of `proto` that is newer than the commit in their `go.mod`. From the first tag on, `go get github.com/prettysmartdev/botcore/sdk` and `go install github.com/prettysmartdev/botcore/server/cmd/botcore@latest` will be the way.
 
 For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
 

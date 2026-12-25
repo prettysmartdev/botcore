@@ -2,7 +2,7 @@ package queuetest
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -29,8 +29,8 @@ var Modes = []Mode{
 }
 
 // Throwaway is a queue driver with as little to offer as the contract allows:
-// it keeps wakes in memory, shares no transaction and can't delay. It exists
-// to keep the contract honest while there is one real driver.
+// it keeps wakes in memory. It exists to keep the contract honest while there is
+// one real driver.
 type Throwaway struct {
 	mode Mode
 
@@ -58,10 +58,10 @@ func NewThrowaway(t testing.TB, m Mode) *Throwaway {
 func (q *Throwaway) Info() driver.QueueInfo { return driver.QueueInfo{Name: "throwaway"} }
 
 // Wake implements driver.Queue.
-func (q *Throwaway) Wake(_ context.Context, tx driver.Tx, w driver.Wake) error {
-	if tx != nil || w.Thread == "" || w.At.After(time.Now()) {
+func (q *Throwaway) Wake(_ context.Context, w driver.Wake) error {
+	if w.Thread == "" {
 		q.mu.Lock()
-		q.misused = fmt.Errorf("a driver that shares no transaction and can't delay was given %+v with transaction %v", w, tx)
+		q.misused = errors.New("a driver was given a wake without a thread")
 		q.mu.Unlock()
 	}
 	for i := range q.mode.Copies {

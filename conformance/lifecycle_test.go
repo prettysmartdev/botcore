@@ -3,6 +3,7 @@ package conformance
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -298,6 +299,37 @@ func TestConformanceDeleted(t *testing.T) {
 			if fmt.Sprint(n.Scope) != "[acme eng]" {
 				t.Errorf("the clean-up got the scope %v", n.Scope)
 			}
+		}
+	})
+}
+
+// A clean-up can take longer than botcore waits for it. Then the notice comes
+// again with another take, and only that one counts. The runner that is still at
+// it doesn't clean up twice, and confirms the last take it got.
+func TestConformanceSlowCleanUp(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=4s"}})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		th := w.thread("slow", "script")
+		th.end(th.run(box("b-1")), "done")
+		th.idleOn(a)
+		w.hold("deleted", "cleaned")
+		must(call(w.ctx, w.api.Delete, &botcorev1.DeleteRequest{ThreadId: th.id}))(t)
+		w.awaitNote(th, "deleted", 1)
+		w.until("the second notice", func() bool { noticed, _ := a.deletions(th); return len(noticed) >= 2 })
+		time.Sleep(time.Second) // the runner reads it, and the third isn't near
+		w.open("cleaned")
+		w.until("the clean-up to be confirmed", func() bool {
+			return d.query(w.ctx, "count(*) FROM deletions", "thread_id", th.id, "")[0][0] == "0"
+		})
+		noticed, confirmed := a.deletions(th)
+		if len(noticed) != 2 || noticed[0] == noticed[1] || !slices.Equal(confirmed, noticed[1:]) {
+			t.Errorf("the runner was sent the takes %q and confirmed %q, want two that differ and the last confirmed", noticed, confirmed)
+		}
+		if n := len(w.noted(th, "deleted")); n != 1 {
+			t.Errorf("the runtime cleaned up %d times, want once", n)
 		}
 	})
 }

@@ -69,6 +69,14 @@ func identities(all []BridgeOptions) ([]Identity, error) {
 
 func checkBridges(all []BridgeOptions) error {
 	receives := map[[2]string]bool{}
+	sends := map[string]string{} // the bridge of each queue
+	for _, b := range all {
+		for _, q := range b.Send {
+			if b.Bridge != nil {
+				sends[q] = b.Bridge.Info().Name
+			}
+		}
+	}
 	for _, b := range all {
 		if b.Bridge == nil {
 			return errors.New("a bridge is configured without its driver")
@@ -83,6 +91,13 @@ func checkBridges(all []BridgeOptions) error {
 				return fmt.Errorf("the queue %q is received from twice by bridges with the name %q", q, from[0])
 			}
 			receives[from] = true
+			// What a runner sends there would come back as input, with the
+			// bridge's rights and not the runner's. Two bridges can be two ways to
+			// one queue system, so this holds for all of them together.
+			if to, ok := sends[q]; ok {
+				return fmt.Errorf("the queue %q is received from by the bridge %q and sent to by the bridge %q; "+
+					"jobs from botcore would come back as turns, so use a queue of its own for each direction", q, from[0], to)
+			}
 		}
 	}
 	return nil
@@ -92,8 +107,7 @@ func outboxTargets(all []BridgeOptions) []outbox.Target {
 	var out []outbox.Target
 	for _, b := range all {
 		if len(b.Send) > 0 {
-			info := b.Bridge.Info()
-			out = append(out, outbox.Target{Name: info.Name, Queues: b.Send, SharesTx: info.SharesTx, Send: b.Bridge.Send})
+			out = append(out, outbox.Target{Name: b.Bridge.Info().Name, Queues: b.Send, Send: b.Bridge.Send})
 		}
 	}
 	return out

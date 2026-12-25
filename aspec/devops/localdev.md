@@ -1,14 +1,16 @@
 # Local Development
 
 Development: local, with Postgres in a container
-Build tools: make, go, npm, cargo, buf
+Build tools: make, go, npm, buf, and cargo for Rust (planned)
 
 ## Workflows:
 
 Developer Loop:
 - `make generate` after a change in `proto/`. It needs `make tools` once, and npm for the TypeScript generator.
+- `go.work` joins the Go modules, so each is built with the others as they are in your copy. It is committed. With `GOWORK=off`, `sdk` and `server` take the version of `proto` that their `go.mod` names.
+- `make outside` checks that the published Go modules work without the rest of the repository. It fetches what `go.mod` names, so it can need the network.
 - `make build` builds everything. It runs `npm ci` in `ts/` when the lock file has changed.
-- `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev`.
+- `botcore dev` will be one command for an app's own project (planned, #15). In this repository, `make dev` runs botcore on SQLite with the memory bus and an example runner, in one process. It needs no containers. It takes orders for the example agent from the terminal, and runners and clients on `127.0.0.1:8080` with the token `dev-token-for-this-machine`.
 
 Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
@@ -19,18 +21,18 @@ Local testing:
 
 ## Against real agents and endpoints:
 
-`make test-real` runs the ACP and Open Responses runtimes against real programs, with the runner of each SDK. It is not in `make test-all` or in CI. What the variables don't name is skipped:
+`make test-real` runs the ACP and Open Responses runtimes against real programs, with the runner of each SDK. It is not in `make test-all` or in CI. What the variables don't name is skipped. They can stay in your shell: these tests cost model calls, so they run only with `BOTCORE_TEST_REAL=1`, which `make test-real` sets for itself and no other target passes on.
 
 | Variable | Names |
 |---|---|
-| `BOTCORE_OPENRESPONSES_REAL`, `_MODEL`, `_KEY` | The endpoint without `/responses`, the model, and the key if it needs one |
-| `BOTCORE_ACP_REAL` | The agents, as `name=command`. The top of [`acp_real_test.go`](../../example/acp_real_test.go) has the rest. |
+| `BOTCORE_TEST_REAL_OPENRESPONSES`, `_MODEL`, `_KEY` | The endpoint without `/responses`, the model, and the key if it needs one |
+| `BOTCORE_TEST_REAL_ACP` | The agents, as `name=command`. The top of [`acp_real_test.go`](../../example/acp_real_test.go) has the rest. |
 
 With a model on your own machine, no key is needed. For the endpoint, [Ollama](https://ollama.com) and a small model that calls tools well:
 
 ```sh
 ollama pull granite4:micro-h   # the test used the same model from Docker Hub, ai/granite-4.0-h-micro
-export BOTCORE_OPENRESPONSES_REAL=http://127.0.0.1:11434/v1 BOTCORE_OPENRESPONSES_REAL_MODEL=granite4:micro-h
+export BOTCORE_TEST_REAL_OPENRESPONSES=http://127.0.0.1:11434/v1 BOTCORE_TEST_REAL_OPENRESPONSES_MODEL=granite4:micro-h
 make test-real
 ```
 
@@ -57,7 +59,7 @@ For ACP, OpenCode (`npm install --prefix ~/acp-agents opencode-ai`) with the sam
 ```
 
 ```sh
-export OPENCODE_CONFIG=~/opencode-test.json BOTCORE_ACP_REAL="opencode=$HOME/acp-agents/node_modules/.bin/opencode acp"
+export OPENCODE_CONFIG=~/opencode-test.json BOTCORE_TEST_REAL_ACP="opencode=$HOME/acp-agents/node_modules/.bin/opencode acp"
 make test-real
 ```
 
@@ -90,4 +92,4 @@ Version control:
 
 Documentation:
 - `aspec/` is the specification. A change in behaviour updates it in the same pull request.
-- Public Go, TypeScript and Rust APIs have doc comments.
+- Public Go and TypeScript APIs have doc comments.

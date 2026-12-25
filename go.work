@@ -1,0 +1,14 @@
+// The modules of this repository, so that each is built with the others as they
+// are here. The versions in their go.mod files are for everyone else.
+go 1.26.0
+
+use (
+	./conformance
+	./conformance/runners/go
+	./example
+	./proto
+	./sdk
+	./server
+	./tools/layers
+	./tools/outside
+)

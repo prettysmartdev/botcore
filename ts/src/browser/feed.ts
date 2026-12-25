@@ -34,7 +34,28 @@ export interface RequestOptions {
   fetch?: ((url: string, init: RequestInit) => Promise<Response>) | undefined;
 }
 
+/**
+ * What a feed does right now, so that a page can say so.
+ *
+ * - `connecting`: it asks for the first time.
+ * - `open`: it has a connection.
+ * - `reconnecting`: the connection broke, or there was none, and the feed waits or tries again.
+ *   `attempt` is 1 for the first try after a connection and counts up until something comes, and
+ *   `error` is what happened last: a {@link RequestError} if the backend answered, for example with
+ *   the status 500. A BFF closes each stream after some minutes, which looks like this for a
+ *   moment too.
+ * - `closed`: it has ended. `error` is there if the backend refused it, or if it sent something that
+ *   can't be read, and not if the page ended it.
+ */
+export type FeedState =
+  | { state: "connecting" }
+  | { state: "open" }
+  | { state: "reconnecting"; attempt: number; error: unknown }
+  | { state: "closed"; error?: unknown };
+
 export interface FeedOptions extends RequestOptions {
+  /** Called with each new state while the feed is read. What it throws ends the feed. */
+  onState?: ((state: FeedState) => void) | undefined;
   /** The cursor to go on after, from an earlier feed. */
   cursor?: string | undefined;
   /** Where to start without a cursor: with what is stored from "now" on, the default, or with the first event of every thread. */
@@ -49,20 +70,44 @@ export class RequestError extends Error {
     /** The code of botcore's error, such as "not_found" or "denied". It is empty if the answer had none. */
     readonly code: string,
     message: string,
-    /** The HTTP status, or 200 if a feed was ended. 401 says that there is no login, also if it ended while the feed was open. */
+    /**
+     * The HTTP status. For an open feed that the backend ended, it is the one that a request would
+     * get, so 401 says that there is no login, also if it ended while the feed was open.
+     */
     readonly status: number,
+    /** How long the backend asks to wait at least before the next try, in milliseconds. 0 if it doesn't say. */
+    readonly retryAfter = 0,
   ) {
     super(message);
+  }
+
+  /**
+   * Whether the same request can work later without a change. A feed and {@link readEvents} then try
+   * again by themselves, for a status of 408, 429 or 5xx. After any other, a retry fails the same way.
+   */
+  get retryable(): boolean {
+    return this.status === 408 || this.status === 429 || this.status >= 500;
+  }
+}
+
+/** Carries the reason out of the reading of a stream that the backend ended. */
+class EndOfFeed extends Error {
+  constructor(readonly why: RequestError) {
+    super(why.message, { cause: why });
   }
 }
 
 // The BFF sends a heartbeat every 15 seconds.
 const silenceLimit = 45_000;
+// A backend can't make a page wait for longer than that.
+const maxRetryAfter = 60_000;
 
 /**
  * Reads the events of a BFF. When the connection breaks, it connects again and goes on where it
- * was, for as long as it takes, without gaps or repeats. It ends with a {@link RequestError} when
- * the backend refuses it.
+ * was, for as long as it takes, without gaps or repeats. It waits a random time before each try, and
+ * longer after each one that fails. It ends with a {@link RequestError} when the backend refuses it
+ * in a way that no retry heals, such as with the status 401, 403 or 404. `onState` and `state` say
+ * how it goes, for a page that shows "reconnecting".
  *
  * ```ts
  * const feed = new Feed(`/botcore/events?thread=${thread}`, { start: "beginning" });
@@ -80,6 +125,7 @@ export class Feed implements AsyncIterable<Update> {
   /** The number of the last event of each thread. */
   readonly #seen = new Map<string, number>();
   #cursor: string;
+  #state: FeedState = { state: "connecting" };
 
   constructor(url: string, options: FeedOptions = {}) {
     this.#url = url;
@@ -90,6 +136,16 @@ export class Feed implements AsyncIterable<Update> {
   /** The place after the last update, or empty if there is none yet. */
   get cursor(): string {
     return this.#cursor;
+  }
+
+  /** What the feed does right now. Before it is read, it is `connecting`. */
+  get state(): FeedState {
+    return this.#state;
+  }
+
+  #enter(state: FeedState): void {
+    this.#state = state;
+    this.#options.onState?.(state);
   }
 
   /**
@@ -103,7 +159,22 @@ export class Feed implements AsyncIterable<Update> {
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Update, never> {
+    let end: FeedState = { state: "closed" };
+    try {
+      return yield* this.#follow();
+    } catch (error) {
+      if (!this.#options.signal?.aborted) end = { state: "closed", error };
+      throw error;
+    } finally {
+      this.#enter(end); // also if the page leaves its loop
+    }
+  }
+
+  async *#follow(): AsyncGenerator<Update, never> {
     const { signal, start } = this.#options;
+    this.#enter({ state: "connecting" });
+    let tries = 0; // since something came
+    let ends = 0; // how often the backend ended the feed for now, since the last event
     for (let attempt = 0; ; attempt++) {
       const scope = new Scope(signal);
       let silence: ReturnType<typeof timer> | undefined;
@@ -113,28 +184,41 @@ export class Feed implements AsyncIterable<Update> {
         if (now) silence = timer(() => scope.end(new Error("the feed went silent")), silenceLimit);
       };
       let reading = false;
+      let failed: unknown;
       try {
         const url = start && !this.#cursor ? withQuery(this.#url, `start=${start}`) : this.#url;
         const headers: Record<string, string> = this.#cursor ? { "Last-Event-ID": this.#cursor } : {};
         waiting(true);
         const response = await send(url, "text/event-stream", { ...this.#options, signal: scope.signal }, headers);
+        reading = true;
+        this.#enter({ state: "open" });
+        reading = false;
         for await (const { name, data, id } of parse(response.body!, waiting)) {
-          attempt = -1;
           reading = true;
           if (id !== undefined) this.#cursor = id;
           const update = this.#read(name, data);
           reading = false;
+          attempt = -1;
+          tries = 0;
+          if (update?.type === "event") ends = 0;
           if (update) yield update;
         }
+        failed = new Error("the connection ended");
       } catch (err) {
         if (signal?.aborted) throw signal.reason;
-        // An event that can't be read, or the end of the feed, would only come again.
-        if (reading || (err instanceof RequestError && !passing(err))) throw err;
+        // An event that can't be read, or a refusal for good, would only come again. What the
+        // page's own function throws isn't the connection's fault.
+        const ended = err instanceof EndOfFeed;
+        if (ended ? !err.why.retryable : reading || (err instanceof RequestError && !err.retryable)) throw ended ? err.why : err;
+        failed = ended ? err.why : err;
+        // It may end each time right after it began, and has to wait longer each time.
+        if (ended) attempt = ends++;
       } finally {
         waiting(false);
         scope.end(undefined);
       }
-      await sleep(readerDelay(Math.max(attempt, 0)), signal ?? never);
+      this.#enter({ state: "reconnecting", attempt: ++tries, error: failed });
+      await sleep(delay(Math.max(attempt, 0), failed), signal ?? never);
     }
   }
 
@@ -155,8 +239,8 @@ export class Feed implements AsyncIterable<Update> {
         this.#seen.clear();
         return { type: "reload", cursor: this.#cursor };
       case "end": {
-        const { code, message, status = 200 } = JSON.parse(data) as { code: string; message: string; status?: number };
-        throw new RequestError(code, message, status);
+        const end = JSON.parse(data) as { code: string; message: string; status?: number; retry_after?: number };
+        throw new EndOfFeed(new RequestError(end.code, end.message, end.status ?? 200, (end.retry_after ?? 0) * 1_000));
       }
       default:
         return undefined; // from a newer BFF
@@ -182,8 +266,8 @@ export async function readEvents(url: string, { after = 0, ...options }: Request
       body = await (await send(withQuery(url, `after=${after}`), "application/json", options)).text();
     } catch (err) {
       if (options.signal?.aborted) throw options.signal.reason;
-      if (err instanceof RequestError && !passing(err)) throw err;
-      await sleep(readerDelay(attempt++), options.signal ?? never);
+      if (err instanceof RequestError && !err.retryable) throw err;
+      await sleep(delay(attempt++, err), options.signal ?? never);
       continue;
     }
     attempt = 0;
@@ -199,8 +283,9 @@ const never = new AbortController().signal;
 
 const withQuery = (url: string, query: string) => `${url}${url.includes("?") ? "&" : "?"}${query}`;
 
-/** Reports whether the backend may answer another way soon. */
-const passing = ({ status }: RequestError) => status === 408 || status === 429 || status >= 500;
+/** How long to wait after a failure: a random time, after what the backend asks for. */
+const delay = (attempt: number, err: unknown) =>
+  (err instanceof RequestError ? Math.min(err.retryAfter, maxRetryAfter) : 0) + readerDelay(attempt);
 
 /** Makes a request, and throws unless the answer is good and of the type that is wanted. */
 async function send(url: string, type: string, options: RequestOptions, more: Record<string, string> = {}): Promise<Response> {
@@ -216,7 +301,9 @@ async function send(url: string, type: string, options: RequestOptions, more: Re
     // It is from something in between, such as a proxy.
   }
   const message = problem?.message ?? `the backend answered with the status ${response.status}, and not with ${type}`;
-  throw new RequestError(problem?.code ?? "", message, response.status);
+  // It can also be a date, which counts as none.
+  const later = /^\d+$/.exec(response.headers.get("Retry-After") ?? "");
+  throw new RequestError(problem?.code ?? "", message, response.status, later ? Number(later[0]) * 1_000 : 0);
 }
 
 /** A stored event as the BFF writes it. */

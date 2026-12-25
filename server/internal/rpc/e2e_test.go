@@ -20,12 +20,13 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
-const token = "test-token"
+const token = "token-of-the-tests"
 
 // server is a real botcore instance on a database of its own, behind an
 // HTTP test server.
 type server struct {
 	url     string
+	http    *http.Client
 	runtime botcorev1connect.RuntimeServiceClient
 	client  botcorev1connect.ClientServiceClient
 }
@@ -62,7 +63,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppO
 		t.Fatal(err)
 	}
 	url := serveApp(t, app)
-	auth := connect.WithInterceptors(connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+	auth := connect.WithInterceptors(versioned{}, connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			req.Header().Set("Authorization", "Bearer "+token)
 			return next(ctx, req)
@@ -70,9 +71,46 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppO
 	}))
 	return &server{
 		url:     url,
+		http:    http.DefaultClient,
 		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, url, auth),
 		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, url, auth),
 	}
+}
+
+// versioned names the protocol version in every call that names none, as the
+// SDKs do.
+type versioned struct{}
+
+func (versioned) set(h http.Header) {
+	if len(h.Values(rpc.VersionHeader)) == 0 {
+		h.Set(rpc.VersionHeader, command.ProtocolVersion)
+	}
+}
+
+func (v versioned) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		v.set(req.Header())
+		return next(ctx, req)
+	}
+}
+
+func (v versioned) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		return versionedConn{next(ctx, spec)}
+	}
+}
+
+func (versioned) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return next
+}
+
+// versionedConn sets the header with the message, when the caller's own headers
+// are there.
+type versionedConn struct{ connect.StreamingClientConn }
+
+func (c versionedConn) Send(m any) error {
+	versioned{}.set(c.RequestHeader())
+	return c.StreamingClientConn.Send(m)
 }
 
 // serveApp runs the instance and returns its URL.
@@ -83,6 +121,9 @@ func serveApp(t *testing.T, app *command.App) string {
 	go func() { defer close(done); _ = app.Run(ctx) }()
 	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
 	hs.Config.BaseContext = nil
+	hs.Config.Protocols = new(http.Protocols) // as Serve has them
+	hs.Config.Protocols.SetHTTP1(true)
+	hs.Config.Protocols.SetUnencryptedHTTP2(true)
 	hs.Start()
 	t.Cleanup(func() {
 		cancel()
@@ -266,19 +307,19 @@ func TestErrorsCarryCodes(t *testing.T) {
 		return botcorev1.ErrorCode_ERROR_CODE_UNSPECIFIED
 	}
 	// No token.
-	bare := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url)
+	bare := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, connect.WithInterceptors(versioned{}))
 	_, err := bare.ListEvents(ctx, connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"}))
 	if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_DENIED {
 		t.Errorf("no token: got %v", got)
 	}
-	// The previous protocol version, which can't be served, and one from
-	// the future.
-	for _, version := range []string{"1", "99"} {
+	// No protocol version, the previous one, which can't be served, and one
+	// from the future.
+	for _, version := range []string{"", "1", "99"} {
 		req := connect.NewRequest(&botcorev1.ListEventsRequest{ThreadId: "x"})
 		req.Header().Set(rpc.VersionHeader, version)
 		_, err = s.client.ListEvents(ctx, req)
 		if got := code(err); got != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-			t.Errorf("version %s: got %v", version, got)
+			t.Errorf("version %q: got %v", version, got)
 		}
 		dial := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "old", MaxTurns: 1,
 			Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
@@ -289,7 +330,7 @@ func TestErrorsCarryCodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if stream.Receive() || code(stream.Err()) != botcorev1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-			t.Errorf("work with version %s: got %v", version, stream.Err())
+			t.Errorf("work with version %q: got %v", version, stream.Err())
 		}
 		_ = stream.Close()
 	}

@@ -9,4 +9,4 @@
 {"cursor": "7.16", "event": {"thread": "th", "seq": 8, "turn": "tu", "step_key": "k", "type": "step.retried", "data": "{\"attempt\":2}", "time": "2026-12-24T06:53:31.040Z"}}
 {"cursor": "7.17", "checkpoint": {"live": true}}
 {"cursor": "8.1", "reload": {}}
-{"end": {"code": "not_found", "message": "there is no thread \"<th>\""}}
+{"end": {"code": "not_found", "message": "there is no thread \"<th>\"", "status": 404}}

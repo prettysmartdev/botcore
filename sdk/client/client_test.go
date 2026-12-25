@@ -1,8 +1,10 @@
 package client_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -149,7 +151,7 @@ func TestCallsThatCannotBeRepeated(t *testing.T) {
 
 func TestAnswerCancelDelete(t *testing.T) {
 	c, s := setup(t)
-	for i, want := range []bool{true, false} {
+	for i, want := range []client.Answered{{Accepted: true}, {Refusal: client.RefusedAnswered}} {
 		got, err := c.Answer(t.Context(), "th", "turn", "k", map[string]bool{"ok": true})
 		if err != nil || got != want {
 			t.Errorf("answer %d: got %v, %v", i, got, err)
@@ -213,4 +215,53 @@ func TestGrant(t *testing.T) {
 		}
 	}
 	equal(t, "grants", got, [][]string{nil, {"read,write;acme/eng"}, {"read,write;acme/eng"}, {"decide;%C3%BC"}, nil})
+}
+
+// The same table is in the test of the SDK for TypeScript.
+func TestRetryable(t *testing.T) {
+	c, s := setup(t)
+	call := func(err error) error {
+		s.FailNext("Submit", err)
+		_, got := c.Submit(t.Context(), "th", client.Input{Text: "hi"})
+		return got
+	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	_, given := c.Submit(ended, "th", client.Input{Text: "hi"})
+	tests := []struct {
+		name                   string
+		err                    error
+		retryable, unreachable bool
+	}{
+		{"no error", nil, false, false},
+		{"another error", errors.New("x"), false, false},
+		{"the caller's own end", given, false, false},
+		{"unreachable", call(wiretest.ErrUnreachable), true, true},
+		{"unavailable", call(core.ErrUnavailable), true, false},
+		{"busy", call(core.ErrBusy), true, false},
+		{"lease lost", call(core.ErrLeaseLost), false, false},
+		{"parked", call(core.ErrParked), false, false},
+		{"denied", call(core.ErrDenied), false, false},
+		{"not found", call(core.ErrNotFound), false, false},
+		{"unsupported version", call(core.ErrUnsupportedVersion), false, false},
+		{"outcome unknown", call(core.ErrOutcomeUnknown), false, false},
+		{"invalid", call(core.ErrInvalid), false, false},
+		{"limit exceeded", call(core.ErrLimitExceeded), false, false},
+		{"has children", call(core.ErrHasChildren), false, false},
+		{"internal", call(&core.Error{Code: core.CodeInternal}), false, false},
+	}
+	for _, tt := range tests {
+		wrapped := tt.err
+		if wrapped != nil {
+			wrapped = fmt.Errorf("ordering: %w", tt.err)
+		}
+		for _, err := range []error{tt.err, wrapped} {
+			if got := client.IsRetryable(err); got != tt.retryable {
+				t.Errorf("%s: IsRetryable(%v) = %v", tt.name, err, got)
+			}
+			if got := client.IsUnreachable(err); got != tt.unreachable {
+				t.Errorf("%s: IsUnreachable(%v) = %v", tt.name, err, got)
+			}
+		}
+	}
 }

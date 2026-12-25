@@ -6,11 +6,13 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // dbErr gives an error of the driver its meaning for the callers of the
@@ -23,9 +25,9 @@ func dbErr(ctx context.Context, err error) error {
 	}
 	if cause := ctx.Err(); cause != nil {
 		if !errors.Is(err, cause) && isCut(err) {
-			return fmt.Errorf("%w: %w", cause, err)
+			err = fmt.Errorf("%w: %w", cause, err)
 		}
-		return err
+		return store.Outage(ctx, err)
 	}
 	if code(err) == sqlite3.SQLITE_TOOBIG {
 		return fmt.Errorf("%w: a value is too long to store", model.ErrInvalid)
@@ -49,6 +51,13 @@ func code(err error) int {
 // in the middle of its work.
 func isCut(err error) bool {
 	return code(err) == sqlite3.SQLITE_INTERRUPT || errors.Is(err, sql.ErrTxDone)
+}
+
+// IsOutage reports whether err, from a call under ctx, means that the file could
+// not be opened, read or written. It is for package database, whose calls are
+// not the store's.
+func IsOutage(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (isOutage(err) || errors.Is(err, fs.ErrPermission))
 }
 
 // isOutage reports whether err means that another process kept the file

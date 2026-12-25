@@ -47,6 +47,9 @@ type Sink interface {
 type Start struct {
 	Cursor    *model.Cursor
 	Beginning bool
+	// Tenant is whom the reader counts for when it has to read the database.
+	// Empty is the tenant of what it follows.
+	Tenant string
 }
 
 // Options configure a Feed. Zero values are the defaults.
@@ -62,16 +65,19 @@ type Options struct {
 	// Queue is how many events may wait for one reader.
 	Queue int
 	// CatchUps is how many reads of the database for single readers may run at
-	// once.
+	// once. By default the store says how many it has room for.
 	CatchUps int
-	Logger   *slog.Logger
+	// TenantCatchUps is how many of them may be for one tenant. The default is
+	// half, rounded up.
+	TenantCatchUps int
+	Logger         *slog.Logger
 }
 
 const (
 	// readGap is the least time between two reads of what is new.
 	readGap = 10 * time.Millisecond
 	// staleAfter and two poll intervals are how old the last read may be for a
-	// reader to be told that it has everything.
+	// reader to be told that it has everything, or to be served from memory.
 	staleAfter = 2 * time.Second
 	// waitMost is the most time between two looks at whether a transaction
 	// that holds the feed up has ended.
@@ -100,7 +106,7 @@ type Feed struct {
 	news    chan struct{} // something was stored
 	deleted chan struct{} // a thread was deleted
 	started chan struct{} // the first reader is here
-	slots   chan struct{} // for reads of single readers
+	turns   *turns        // for reads of single readers
 
 	mu sync.Mutex
 	// active says that the fields below follow the log. from is the place
@@ -115,11 +121,12 @@ type Feed struct {
 	texts      map[stepKey]*step
 	swept      time.Time
 	// stored is how far to has to come until the readers have everything that
-	// was stored at the last read, which began at readAt. failing says that
-	// there was none yet, or that the last one failed.
-	stored  model.Position
-	readAt  time.Time
-	failing bool
+	// was stored at the last read.
+	stored model.Position
+	// confirmed is when the last read began, if it showed that what is kept here
+	// is still in the store: it has the same generation, and threads that are
+	// gone were dropped. It is zero if that read failed or there was none.
+	confirmed time.Time
 	// deletes is the store's count when threads that are gone were last dropped
 	// from here. gone are those, for as long as text of them may still come.
 	deletes int64
@@ -168,7 +175,8 @@ func New(st store.Store, o Options) *Feed {
 	def(&o.Page, 500)
 	def(&o.Recent, 4096)
 	def(&o.Queue, 1024)
-	def(&o.CatchUps, 2)
+	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
+	def(&o.TenantCatchUps, (o.CatchUps+1)/2)
 	if o.Poll <= 0 {
 		o.Poll = time.Second
 	}
@@ -179,7 +187,7 @@ func New(st store.Store, o Options) *Feed {
 		o.Logger = slog.Default()
 	}
 	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), slots: make(chan struct{}, o.CatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
+		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}}
 }
 
 func poke(c chan struct{}) {
@@ -334,18 +342,49 @@ func (f *Feed) wanted() bool {
 // next reads the next page, gives it to the readers, and lets go of threads
 // that were deleted.
 func (f *Feed) next(ctx context.Context) (store.Page, error) {
-	p, err := f.advance(ctx)
-	if err != nil {
-		return p, err
+	began := time.Now()
+	p, err := f.advance(ctx, began)
+	if err != nil || p.Generation == 0 {
+		return p, err // or it began a new generation
 	}
 	f.mu.Lock()
-	same := f.deletes == p.Deletes
+	same := f.confirmed.Equal(began)
 	f.mu.Unlock()
 	if same {
 		return p, nil
 	}
 	poke(f.deleted) // the bus may have said nothing
-	return p, f.forget(ctx, p.Deletes)
+	return p, f.forget(ctx, p.Deletes, began)
+}
+
+// fresh reports whether what is kept in memory may be served. It is a cache, and
+// while the store can't be read nobody knows what was deleted since, or whether
+// this is still the same store. f is locked.
+func (f *Feed) fresh() bool {
+	return !f.confirmed.IsZero() && time.Since(f.confirmed) <= 2*f.o.Poll+staleAfter
+}
+
+// confirm notes a read that vouches for what is kept, and tells the readers who
+// wait for one. f is locked.
+func (f *Feed) confirm(began time.Time) {
+	f.confirmed = began
+	f.readers.each(func(r *reader) {
+		if r.textless {
+			r.textless = false
+			f.offerTexts(r)
+		}
+		if r.waits {
+			poke(r.signal)
+		}
+	})
+}
+
+// doubt keeps what is in memory from being served until the next read that
+// confirms it.
+func (f *Feed) doubt() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.confirmed = time.Time{}
 }
 
 // current reports whether a reader who has everything up to f.to has all that
@@ -354,7 +393,7 @@ func (f *Feed) next(ctx context.Context) (store.Page, error) {
 // reached, because with many writers there is always something newer. f is
 // locked.
 func (f *Feed) current(goal **model.Position) bool {
-	if f.failing || time.Since(f.readAt) > 2*f.o.Poll+staleAfter {
+	if !f.fresh() {
 		*goal = nil
 		return false
 	}
@@ -366,8 +405,9 @@ func (f *Feed) current(goal **model.Position) bool {
 }
 
 // forget drops what is kept of threads that are gone, and what waits for a
-// reader. deletes is the store's count from before.
-func (f *Feed) forget(ctx context.Context, deletes int64) error {
+// reader. deletes is the store's count from before, as the read said that began
+// at began.
+func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error {
 	kept := map[string]bool{}
 	f.mu.Lock()
 	for _, it := range f.recent {
@@ -389,6 +429,7 @@ func (f *Feed) forget(ctx context.Context, deletes int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = deletes
+	defer f.confirm(began)
 	if len(gone) == 0 {
 		return nil
 	}
@@ -419,7 +460,9 @@ func (f *Feed) forget(ctx context.Context, deletes int64) error {
 func (f *Feed) missing(ctx context.Context, ids []string) ([]string, error) {
 	var gone []string
 	for some := range slices.Chunk(ids, 1000) {
-		threads, err := f.st.Threads(ctx, some)
+		asking, cancel := store.Within(ctx)
+		threads, err := f.st.Threads(asking, some)
+		cancel()
 		if err != nil {
 			return gone, err
 		}
@@ -436,20 +479,20 @@ func (f *Feed) missing(ctx context.Context, ids []string) ([]string, error) {
 	return gone, nil
 }
 
-func (f *Feed) advance(ctx context.Context) (store.Page, error) {
+func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error) {
 	f.mu.Lock()
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
-	began := time.Now()
-	p, err := f.noted(f.st.Tail(ctx, after, f.o.Page))
+	asking, cancel := store.Within(ctx)
+	p, err := f.noted(f.st.Tail(asking, after, f.o.Page))
+	cancel()
 	if err != nil {
-		f.mu.Lock()
-		f.failing = true
-		f.mu.Unlock()
+		f.doubt()
 		return p, err
 	}
 	if p.Generation != generation {
-		return p, f.reload(ctx)
+		f.doubt()
+		return store.Page{More: true}, f.reload(ctx) // read again at once
 	}
 	items := make([]*item, len(p.Events))
 	for i, e := range p.Events {
@@ -477,26 +520,28 @@ func (f *Feed) advance(ctx context.Context) (store.Page, error) {
 	if f.to.Before(p.To) {
 		f.to = p.To
 	}
-	f.stored, f.readAt, f.failing = p.Stored, began, false
-	f.readers.each(func(r *reader) {
-		if r.waits {
-			poke(r.signal)
-		}
-	})
+	f.stored = p.Stored
+	if f.deletes == p.Deletes {
+		f.confirm(began)
+	} else {
+		f.confirmed = time.Time{} // until the threads that are gone are dropped
+	}
 	f.sweepTexts()
 	return p, nil
 }
 
 // reload starts over in a new generation, and so do all readers.
 func (f *Feed) reload(ctx context.Context) error {
-	p, err := f.noted(f.st.Tail(ctx, model.Position{}, 0))
+	asking, cancel := store.Within(ctx)
+	p, err := f.noted(f.st.Tail(asking, model.Position{}, 0))
+	cancel()
 	if err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
-	f.failing = true // until the next read
+	f.confirmed = time.Time{} // until the next read
 	f.readers.each(func(r *reader) { r.leave(errReload) })
 	return nil
 }

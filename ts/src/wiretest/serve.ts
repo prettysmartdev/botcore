@@ -9,7 +9,7 @@ import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import { BotcoreError } from "../core/index.js";
 import type { ErrorCode, Event, Update } from "../core/index.js";
-import { ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import type { Selector, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
 import { ErrorCode as Wire, ErrorDetailSchema, TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { EventSchema } from "../gen/botcore/v1/common_pb.js";
@@ -30,7 +30,7 @@ export interface Backend {
   nextTurn(lease: t.Lease, n: Next): Promise<t.Assignment | undefined>;
   saveRefs(lease: t.Lease, s: t.Save): Promise<void>;
   heartbeat(leases: t.Lease[]): Promise<t.LeaseState[]>;
-  deletionDone(runner: string, id: bigint): Promise<void>;
+  deletionDone(runner: string, id: bigint, take: string): Promise<void>;
   /** The one client call that a runner makes, for its history. */
   listEvents(thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
 }
@@ -39,7 +39,7 @@ export interface Backend {
 export interface ClientBackend {
   createThread(n: t.NewThread): Promise<string>;
   submit(s: t.Submit): Promise<t.Submitted>;
-  answer(a: Answer): Promise<boolean>;
+  answer(a: Answer): Promise<t.Answered>;
   cancelWork(target: string, id: string): Promise<void>;
   delete(thread: string, tree: boolean): Promise<void>;
   putBot(b: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }>;
@@ -47,6 +47,13 @@ export interface ClientBackend {
   /** Serves one reader's stream until it returns, which breaks the connection, or the signal ends. */
   subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
 }
+
+const refusals = {
+  "": AnswerRefusal.UNSPECIFIED,
+  answered: AnswerRefusal.ANSWERED,
+  expired: AnswerRefusal.EXPIRED,
+  turn_ended: AnswerRefusal.TURN_ENDED,
+};
 
 /** The answer to a question. answer is JSON. */
 export interface Answer {
@@ -120,6 +127,7 @@ const codes: Partial<Record<ErrorCode, Wire>> = {
   limit_exceeded: Wire.LIMIT_EXCEEDED,
   has_children: Wire.HAS_CHILDREN,
   internal: Wire.INTERNAL,
+  unavailable: Wire.UNAVAILABLE,
 };
 
 function toConnect(err: unknown): unknown {
@@ -204,7 +212,7 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       };
     },
     deletionDone: async (req) => {
-      await answer(b.deletionDone(req.runnerId, req.id));
+      await answer(b.deletionDone(req.runnerId, req.id, req.take));
       return {};
     },
   });
@@ -223,9 +231,10 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
         const got = await answer(b.submit({ thread: threadId, input: messages, key, steer: mode === SubmitMode.STEER }));
         return { turnId: got.turn, created: got.created, steered: got.steered };
       },
-      answer: async (req) => ({
-        accepted: await answer(b.answer({ thread: req.threadId, turn: req.turnId, key: req.key, answer: text(req.answer) })),
-      }),
+      answer: async (req) => {
+        const got = await answer(b.answer({ thread: req.threadId, turn: req.turnId, key: req.key, answer: text(req.answer) }));
+        return { accepted: got.accepted, refusal: refusals[got.refusal ?? ""] };
+      },
       cancel: async ({ target }) => {
         await answer(b.cancelWork(target.case!, target.value!));
         return {};
@@ -381,8 +390,8 @@ function toResponse(n: Notice): MessageInitShape<typeof pb.WorkResponseSchema> {
   if (n.cancel) return { message: { case: "cancel", value: { threadId: n.cancel.thread, turnId: n.cancel.turn } } };
   if (n.wake) return { message: { case: "wake", value: { threadId: n.wake } } };
   if (n.deleted) {
-    const { id, thread, runtime, scope, refs } = n.deleted;
-    return { message: { case: "deleted", value: { id, threadId: thread, runtime, scope, refs: toRefs(refs) } } };
+    const { id, take, thread, runtime, scope, refs } = n.deleted;
+    return { message: { case: "deleted", value: { id, take, threadId: thread, runtime, scope, refs: toRefs(refs) } } };
   }
   return { message: { case: "ping", value: {} } };
 }

@@ -73,7 +73,14 @@ type Update struct {
 // EarlyText is a piece of a step's text. Offset is where it starts in the text
 // of this attempt of the step, in bytes. A higher attempt makes the text of the
 // lower ones void.
-type EarlyText = wire.EarlyText
+type EarlyText struct {
+	Thread  core.ThreadID
+	Turn    core.TurnID
+	StepKey string
+	Attempt int
+	Offset  int64
+	Text    string
+}
 
 // Subscription follows a set of threads. One goroutine uses it at a time.
 type Subscription struct {
@@ -106,7 +113,7 @@ func (s *Subscription) Updates(ctx context.Context) iter.Seq2[Update, error] {
 				if u.Cursor != "" {
 					s.cursor = u.Cursor
 				}
-				more = yield(Update{Cursor: u.Cursor, Event: u.Event, Text: u.Text, Reload: u.Reload, Live: u.Live}, nil)
+				more = yield(Update{Cursor: u.Cursor, Event: u.Event, Text: (*EarlyText)(u.Text), Reload: u.Reload, Live: u.Live}, nil)
 				return more
 			})
 		if more && err != nil {

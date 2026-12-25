@@ -335,7 +335,7 @@ func TestACPTurns(t *testing.T) {
 			if q.ToolCall.Title != "rm" || len(q.Options) != 2 || len(ofType(own, acp.EventToolCall)) != 1 {
 				t.Errorf("the question is %+v, after %d tool calls", q, len(ofType(own, acp.EventToolCall)))
 			}
-			if !must(th.c.Answer(ctx, th.id, turn, key, acp.PermissionAnswer{Option: option}))(t) {
+			if !must(th.c.Answer(ctx, th.id, turn, key, acp.PermissionAnswer{Option: option}))(t).Accepted {
 				t.Error("the answer was not accepted")
 			}
 			evs, _ := th.end(turn, "done")

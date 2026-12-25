@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, toError } from "../core/index.js";
+import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, shortError, toError } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
 import type { Begin, Conn, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
@@ -300,9 +300,15 @@ export class TurnRun implements Turn {
    * error.
    */
   async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
-    const message = errorText(failure);
+    let message = errorText(failure);
     try {
-      await this.#commit(step, { error: message });
+      try {
+        await this.#commit(step, { error: message });
+      } catch (err) {
+        const short = shortError(message);
+        if (!hasCode(err, "invalid") || short === message) throw err;
+        await this.#commit(step, { error: (message = short) });
+      }
     } catch (err) {
       return new Error(`step ${quote(step.key)} failed (${message}), and storing that failed: ${errorText(toError(err))}`, { cause: err });
     }

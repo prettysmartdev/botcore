@@ -197,9 +197,9 @@ func TestFailureEmbeddedRestart(t *testing.T) {
 		defer e.botcores[0].mu.Unlock()
 		return e.botcores[0].starts > 1
 	})
-	if ok := must(retry(ctx, func() (bool, error) {
+	if got := must(retry(ctx, func() (client.Answered, error) {
 		return c.Answer(ctx, th, turns[0], "approve", map[string]bool{"approve": true})
-	}))(t); !ok {
+	}))(t); !got.Accepted {
 		t.Error("the answer was not accepted")
 	}
 	wantEnd(ctx, t, c, th, turns[0], "done")

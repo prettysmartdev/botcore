@@ -57,7 +57,7 @@ func (r *accessRig) create(n NewToken) (id, token string) {
 
 func (r *accessRig) identify(token string, grants ...string) Identity {
 	r.Helper()
-	id, e := r.app.Access.Identify(r.Context(), Credentials{Token: token, Grants: grants})
+	id, e := r.app.Access.Identify(r.Context(), Credentials{Token: token, Grants: grants, Version: ProtocolVersion})
 	if e != nil {
 		r.Fatal(e)
 	}
@@ -93,20 +93,18 @@ func TestIdentify(t *testing.T) {
 	_, other := r.create(NewToken{Kind: "admin"})
 	for token, want := range map[string]model.TokenKind{testToken: model.TokenAdmin, admin: model.TokenAdmin,
 		service: model.TokenService, runner: model.TokenRunner} {
-		for _, version := range []string{"", ProtocolVersion} {
-			got, e := a.Identify(t.Context(), Credentials{Token: token, Version: version})
-			if e != nil || got.kind != want {
-				t.Errorf("a %s token with version %q: kind %q, %v", want, version, got.kind, e)
-			}
+		got, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
+		if e != nil || got.kind != want {
+			t.Errorf("a %s token: kind %q, %v", want, got.kind, e)
 		}
 	}
-	wrong := []string{"", "wrong", testToken + " ", "righ", service + "x", service[:len(service)-1], strings.ToUpper(service),
+	wrong := []string{"", "wrong", testToken + " ", testToken[:len(testToken)-1], service + "x", service[:len(service)-1], strings.ToUpper(service),
 		"bct_" + id + "_", "bct_" + id, "bct__x", "bct_" + strings.Repeat("a", 12) + "_x", strings.TrimPrefix(service, "bct_"),
 		// The id of one with the secret of another.
 		"bct_" + id + other[len("bct_")+12:], "bct_%%%%%%%%%%%%_x", "bct_\x00aaaaaaaaaaa_x"}
 	for _, token := range wrong {
 		got, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
-		code(t, fmt.Sprintf("token %q", token), e, CodeDenied)
+		code(t, fmt.Sprintf("token %q", token), e, CodeUnauthenticated)
 		if got.kind != "" {
 			t.Errorf("token %q gave an identity", token)
 		}
@@ -114,7 +112,7 @@ func TestIdentify(t *testing.T) {
 			t.Errorf("the error shows the token: %v", e)
 		}
 	}
-	for _, version := range []string{"0", "1", "3", "2.0"} {
+	for _, version := range []string{"", "0", "1", "3", "2.0"} {
 		for name, identify := range map[string]func(Credentials) (Identity, *Error){
 			"network": func(c Credentials) (Identity, *Error) { return a.Identify(t.Context(), c) }, "local": a.Local} {
 			got, e := identify(Credentials{Token: testToken, Version: version})
@@ -128,10 +126,10 @@ func TestIdentify(t *testing.T) {
 	// Without BOTCORE_TOKEN, nothing but a stored token gets in.
 	bare := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
 	for _, token := range []string{"", testToken} {
-		_, e := bare.Identify(t.Context(), Credentials{Token: token})
-		code(t, "no bootstrap token", e, CodeDenied)
+		_, e := bare.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
+		code(t, "no bootstrap token", e, CodeUnauthenticated)
 	}
-	if _, e := bare.Identify(t.Context(), Credentials{Token: admin}); e != nil {
+	if _, e := bare.Identify(t.Context(), Credentials{Token: admin, Version: ProtocolVersion}); e != nil {
 		t.Error(e)
 	}
 }
@@ -173,7 +171,7 @@ func TestNarrow(t *testing.T) {
 		{testToken, "read;", CodeInvalid},
 		{runner, "read;acme", CodeDenied},
 	} {
-		id, e := a.Identify(t.Context(), Credentials{Token: tc.token, Grants: []string{tc.grant}})
+		id, e := a.Identify(t.Context(), Credentials{Token: tc.token, Grants: []string{tc.grant}, Version: ProtocolVersion})
 		if tc.want == 0 {
 			if e != nil || id.grant.String() != tc.grant || id.kind != model.TokenService {
 				t.Errorf("%q: %+v, %v", tc.grant, id, e)
@@ -185,10 +183,10 @@ func TestNarrow(t *testing.T) {
 			t.Errorf("%q was refused and gave an identity", tc.grant)
 		}
 	}
-	_, e := a.Identify(t.Context(), Credentials{Token: token, Grants: []string{"read;acme/eng", "read;acme/eng"}})
+	_, e := a.Identify(t.Context(), Credentials{Token: token, Grants: []string{"read;acme/eng", "read;acme/eng"}, Version: ProtocolVersion})
 	code(t, "two grants", e, CodeInvalid)
 	// A grant that was narrowed can't be widened again, whoever had it first.
-	id, e := a.Local(Credentials{Grants: []string{"read;acme/eng"}})
+	id, e := a.Local(Credentials{Grants: []string{"read;acme/eng"}, Version: ProtocolVersion})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -526,7 +524,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	code(t, "the owner's full name", e, CodeLeaseLost)
 
 	// Neither can it confirm the deletion.
-	if e := c.DeletionDone(ctx, acme, "same", deletion.ID); e != nil {
+	if e := c.DeletionDone(ctx, acme, "same", deletion.ID, deletion.Take); e != nil {
 		t.Error(e)
 	}
 	left := func() (n int) {
@@ -536,7 +534,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	if n := left(); n != 1 {
 		t.Errorf("%d deletions are left; want the one", n)
 	}
-	if e := c.DeletionDone(ctx, other, "same", deletion.ID); e != nil || left() != 0 {
+	if e := c.DeletionDone(ctx, other, "same", deletion.ID, deletion.Take); e != nil || left() != 0 {
 		t.Errorf("the right runner's confirmation: %v, and %d are left", e, left())
 	}
 
@@ -649,7 +647,7 @@ func TestRevokedToken(t *testing.T) {
 	for _, done := range ended {
 		select {
 		case e := <-done:
-			code(t, "a connected runner", e, CodeDenied)
+			code(t, "a connected runner", e, CodeUnauthenticated)
 			if e != nil && !strings.Contains(e.Message, "revoked") {
 				t.Errorf("it was told %v", e)
 			}
@@ -659,8 +657,8 @@ func TestRevokedToken(t *testing.T) {
 	}
 	time.Sleep(2 * r.app.Access.ttl)
 	for _, token := range []string{service, runner, admin} {
-		_, e := r.app.Access.Identify(ctx, Credentials{Token: token})
-		code(t, "a revoked token", e, CodeDenied)
+		_, e := r.app.Access.Identify(ctx, Credentials{Token: token, Version: ProtocolVersion})
+		code(t, "a revoked token", e, CodeUnauthenticated)
 	}
 	select {
 	case e := <-going:
@@ -697,7 +695,7 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Errorf("the call ended: %v", context.Cause(ctx))
 	}
-	_, e := a.Identify(t.Context(), Credentials{Token: token})
+	_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 	code(t, "a stored token", e, CodeUnavailable)
 	r.identify(testToken) // which isn't in the database
 
@@ -735,7 +733,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
 	a.ttl = 200 * time.Millisecond
 	watch := func(token string, n int) (calls []context.Context) {
-		id, e := a.Identify(t.Context(), Credentials{Token: token})
+		id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -765,7 +763,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 			t.Fatal("a call went on with a revoked token")
 		}
 		var e *Error
-		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeDenied {
+		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeUnauthenticated {
 			t.Fatalf("the call ended with %v", context.Cause(ctx))
 		}
 	}
@@ -825,5 +823,153 @@ func TestBridgeGrant(t *testing.T) {
 	var e *Error
 	if err := b.submit(t.Context(), ids[0], nil, "b", "q", bridgeJob("2", out)); !errors.As(err, &e) || e.Code != CodeNotFound {
 		t.Errorf("outside of the grant: %v; want not found", err)
+	}
+}
+
+// Runners and readers of one token share a limit, and nobody else's count.
+func TestStreamsPerToken(t *testing.T) {
+	r := newAccessRig(t)
+	a := r.app.Access
+	a.limits.Streams = 2
+	_, one := r.create(NewToken{Kind: "admin"})
+	_, two := r.create(NewToken{Kind: "admin"})
+	all := model.Selector{Under: []string{"acme"}}
+	open := func(name string) int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.streams[name]
+	}
+	until := func(name string, want int) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); open(name) != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d streams of %q are open; want %d", open(name), name, want)
+			}
+		}
+	}
+	for _, token := range []string{one, testToken} {
+		id := r.identify(token)
+		_, done := r.work(id, "r", 1, "agent")
+		ctx, leave := context.WithCancel(t.Context())
+		read := make(chan *Error, 1)
+		go func() {
+			read <- r.app.Commands.Subscribe(ctx, id, all, SubscribeFrom{}, noSink{make(chan struct{}, 1), false})
+		}()
+		until(id.token, 2)
+		// Both kinds are refused, also with a narrower grant.
+		e := begins(t.Context(), r.app.Commands, r.identify(token, "read;acme"), all)
+		code(t, "a reader too many", e, CodeBusy)
+		if e != nil && (!strings.Contains(e.Message, "2") || !strings.Contains(e.Fix, "BOTCORE_MAX_STREAMS")) {
+			t.Errorf("the error is %v, and its fix %q", e, e.Fix)
+		}
+		_, refused := r.work(id, "s", 1, "agent")
+		code(t, "a runner too many", <-refused, CodeBusy)
+		// Others are let in, and so is the program itself.
+		if e := begins(t.Context(), r.app.Commands, r.identify(two), all); e != nil {
+			t.Errorf("another token: %v", e)
+		}
+		for range 3 {
+			r.work(Local(), "local", 1, "agent")
+		}
+		// One that ends makes room.
+		leave()
+		<-read
+		until(id.token, 1)
+		if e := begins(t.Context(), r.app.Commands, id, all); e != nil {
+			t.Errorf("after one had ended: %v", e)
+		}
+		select {
+		case e := <-done:
+			t.Errorf("the first runner was ended: %v", e)
+		default:
+		}
+	}
+}
+
+// flaky is a store whose tokens can't be read while down is set.
+type flaky struct {
+	store.Store
+	down  atomic.Bool
+	looks atomic.Int64
+}
+
+func (s *flaky) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	s.looks.Add(1)
+	if s.down.Load() {
+		return nil, fmt.Errorf("%w: it is down", model.ErrUnavailable)
+	}
+	return s.Store.GoodTokens(ctx, ids)
+}
+
+// Nobody hears of a revocation while tokens can't be read, so the log says when
+// that starts and when it is over.
+func TestLogOfTokensThatCantBeChecked(t *testing.T) {
+	r := newAccessRig(t)
+	st, out := &flaky{Store: r.st}, &output{}
+	a := NewAccess(st, "", out.log())
+	a.ttl = 20 * time.Millisecond
+	_, token := r.create(NewToken{Kind: "admin"})
+	id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := id.Watch(t.Context())
+	defer cancel()
+	looks := func(n int64) {
+		t.Helper()
+		for from, began := st.looks.Load(), time.Now(); st.looks.Load() < from+n; time.Sleep(time.Millisecond) {
+			if time.Since(began) > 30*time.Second {
+				t.Fatal("nobody looks after the token")
+			}
+		}
+	}
+	for n := 1; n <= 2; n++ {
+		st.down.Store(true)
+		out.await(t, "can't be checked")
+		looks(5)
+		st.down.Store(false)
+		looks(5)
+		log := out.String()
+		if a, b := strings.Count(log, "can't be checked"), strings.Count(log, "are checked again"); a != n || b != n {
+			t.Fatalf("after %d outages, the log is\n%s", n, log)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the stream ended: %v", context.Cause(ctx))
+	}
+}
+
+// What looks after the streams ends with the instance, also if a stream of it
+// hangs on.
+func TestWatchEndsWithTheInstance(t *testing.T) {
+	r := newAccessRig(t)
+	st := &flaky{Store: r.st}
+	a := r.app.Access
+	a.st = st
+	_, token := r.create(NewToken{Kind: "admin"})
+	ctx, cancel := r.identify(token).Watch(t.Context())
+	defer cancel()
+	run, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.app.Run(run) }()
+	for began := time.Now(); st.looks.Load() < 2; time.Sleep(time.Millisecond) {
+		if time.Since(began) > 30*time.Second {
+			t.Fatal("nobody looks after the token")
+		}
+	}
+	stop()
+	<-done
+	// One look can be on its way. Then there are no more, however long it takes.
+	quiet := 0
+	for began, last := time.Now(), st.looks.Load(); quiet < 20; time.Sleep(a.ttl / 2) {
+		if now := st.looks.Load(); now != last {
+			last, quiet = now, 0
+		}
+		if quiet++; time.Since(began) > 30*time.Second {
+			t.Fatal("it goes on after the instance has ended")
+		}
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the stream was ended with %v", context.Cause(ctx))
 	}
 }

@@ -126,7 +126,7 @@ func TestHeldQuestion(t *testing.T) {
 	cancelled, b := newThread(ctx, t, c, "probe", "ask q", "say next")
 	waitType(ctx, t, c, answered, "question")
 	waitType(ctx, t, c, cancelled, "question")
-	if ok := must(c.Answer(ctx, answered, a[0], "q", "yes"))(t); !ok {
+	if ok := must(c.Answer(ctx, answered, a[0], "q", "yes"))(t).Accepted; !ok {
 		t.Error("the answer was not accepted")
 	}
 	if err := c.CancelTurn(ctx, b[0]); err != nil {
@@ -144,8 +144,8 @@ func TestHeldQuestion(t *testing.T) {
 	if !strings.Contains(string(data["error"]), "nobody answered") {
 		t.Errorf("the question that is too old failed with %s", data["error"])
 	}
-	if ok, err := c.Answer(ctx, old, o[0], "q", "late"); ok {
-		t.Errorf("a late answer was accepted (%v)", err)
+	if got := must(c.Answer(ctx, old, o[0], "q", "late"))(t); got != (client.Answered{Refusal: client.RefusedExpired}) {
+		t.Errorf("a late answer: %+v", got)
 	}
 	wantEnd(ctx, t, c, old, submit(ctx, t, c, old, "say next"), "done")
 }
@@ -250,7 +250,7 @@ func TestFailureTurnsResumeOnTheirVersion(t *testing.T) {
 	e.open("g")
 
 	e.probeRunner("new", probeOptions{caps: allCaps, version: "v2"})
-	if ok := must(c.Answer(ctx, parked, b[0], "q", 1))(t); !ok {
+	if ok := must(c.Answer(ctx, parked, b[0], "q", 1))(t).Accepted; !ok {
 		t.Error("the answer was not accepted")
 	}
 	eventually(ctx, t, "the lost lease to be cleared", func() bool { owner, _ := e.holding(ctx, crashed); return owner == "" })

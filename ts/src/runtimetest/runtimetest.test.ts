@@ -67,7 +67,7 @@ test("instances and refs", async () => {
 });
 
 test("the idle timeout", async () => {
-  const th = await start(new Counter(), { idleTimeout: 0 });
+  const th = await start(new Counter(), { idleTimeout: -1 });
   for (let i = 0; i < 2; i++) {
     wantDone(await th.wait(th.submit("go")));
     await th.waitReleased();
@@ -82,7 +82,7 @@ test("another runner takes over", async () => {
   const errors: unknown[] = [];
   const rt = custom("agent", all, async (turn) => {
     const got = await turn.step("stored", "pure", (step) => {
-      step.emit("note", 1);
+      step.emit("note", "", 1);
       step.setRef("r", "v");
       return "x";
     });
@@ -123,6 +123,29 @@ test("another runner takes over", async () => {
   assert.deepEqual((await th.waitEvent(turn, "turn.started")).data, { attempt: 1, input: [{ role: "user", text: "go" }] });
 });
 
+test("a ref can have any name", async () => {
+  const names = ["__proto__", "constructor", "toString", " ", "", "Ünï.çødé"];
+  const given = Object.fromEntries(names.map((name) => [name, `config ${name}`]));
+  const seen: Record<string, string | undefined>[] = [];
+  const rt: Runtime = {
+    name: "agent",
+    capabilities: {},
+    open(thread) {
+      seen.push(Object.fromEntries(names.map((name) => [name, thread.refs[name]?.value])));
+      return {
+        runTurn: async (turn) => void (await turn.step("s", "pure", (step) => names.forEach((name) => step.setRef(name, `step ${name}`)))),
+      };
+    },
+  };
+  const th = await start(rt, { refs: given, idleTimeout: -1 });
+  wantDone(await th.wait(th.submit("go")));
+  await th.waitReleased();
+  wantDone(await th.wait(th.submit("again")));
+  const stored = Object.fromEntries(names.map((name) => [name, `step ${name}`]));
+  assert.deepEqual(seen, [given, stored]);
+  assert.deepEqual(Object.fromEntries(Object.entries(th.refs()).map(([name, ref]) => [name, ref.value])), stored);
+});
+
 for (const stopping of [true, false]) {
   test(`a runtime without replay whose runner ${stopping ? "stops" : "is killed"}`, async () => {
     let running!: () => void;
@@ -142,6 +165,24 @@ for (const stopping of [true, false]) {
     wantDone(await th.wait(second));
   });
 }
+
+test("a turn that a stopping runner never began", async () => {
+  let running!: () => void;
+  const begun = new Promise<void>((resolve) => (running = resolve));
+  const rt = custom("agent", {}, async (turn) => {
+    if (turn.input[0]!.text === "next") return;
+    running();
+    await stopped(turn.signal);
+  });
+  const th = await start(rt);
+  const [first, second] = [th.submit("go"), th.submit("next")];
+  await begun;
+  await th.stop();
+  wantDone(await th.wait(first));
+  await th.waitEvent(second, "turn.requeued"); // so its first start isn't left open in the log
+  th.startRunner(rt);
+  wantDone(await th.wait(second));
+});
 
 const asker = (capabilities: Capabilities) =>
   custom("agent", capabilities, async (turn) => turn.setResult(await turn.ask("ok?", { text: "Deploy?" })));
@@ -166,9 +207,14 @@ test("questions", async (t) => {
   });
   await t.test("waits too long", async () => {
     const th = await start(asker({}), { askLimit: 20 });
-    const end = await th.wait(th.submit("go"));
+    const turn = th.submit("go");
+    const end = await th.wait(turn);
+    const error = "nobody answered within the limit of 20ms";
     assert.equal(end.status, "failed");
-    assert.match(end.error!, /nobody answered/);
+    assert.ok(end.error!.includes(error), end.error);
+    // Whoever shows the question learns from the log that it is closed.
+    const { stepKey, data } = await th.waitEvent(turn, "question.expired");
+    assert.deepEqual({ stepKey, data }, { stepKey: "ok?", data: { key: "ok?", error } });
   });
   await t.test("cancelled", async () => {
     for (const capabilities of [{}, all]) {
@@ -256,7 +302,7 @@ test("children", async (t) => {
 
 test("history and refusals", async () => {
   const rt = custom("agent", all, async (turn) => {
-    await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake")), (err) => hasCode(err, "invalid"));
+    await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake", "")), (err) => hasCode(err, "invalid"));
     await assert.rejects(turn.step("bad", "pure", (step) => step.setRef("big", "x".repeat(4097))), (err) => hasCode(err, "invalid"));
     let n = 0;
     for await (const _ of turn.history()) n++;

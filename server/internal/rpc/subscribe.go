@@ -10,10 +10,7 @@ import (
 )
 
 func (s *clientServer) Subscribe(ctx context.Context, req *connect.Request[botcorev1.SubscribeRequest], stream *connect.ServerStream[botcorev1.SubscribeResponse]) error {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return err
-	}
+	id := caller(ctx)
 	m := req.Msg
 	from := command.SubscribeFrom{Cursor: m.GetCursor(), Beginning: m.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING}
 	sink := &eventStream{stream: stream}

@@ -243,6 +243,38 @@ func TestConformanceBFFCloseStreams(t *testing.T) {
 	})
 }
 
+// One login can't take every connection of a BFF.
+func TestConformanceBFFStreamsOfALogin(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{streams: 2})
+		read := &grant{Scope: []string{"acme", "eng"}, Verbs: []string{"read"}}
+		open := func(login grant) *eventStream {
+			stream := c.listen(login, "", "")
+			stream.await("its place", func(e sse) bool { return e.data == `{"live":true}` })
+			return stream
+		}
+		c.setLogin("ann", read, 0)
+		c.setLogin("bob", read, 0)
+		first := open(grant{Session: "ann"})
+		open(grant{Session: "ann"})
+		if got, _ := c.request(&grant{Session: "ann"}, "GET", "/events", "", ""); got != "429 busy" {
+			t.Errorf("the third stream of a login: %s", got)
+		}
+		open(grant{Session: "bob"})
+		for range 3 {
+			open(*read) // without a key
+		}
+		first.cancel()
+		w.until("room for another stream", func() bool {
+			got, _ := c.request(&grant{Session: "ann"}, "GET", "/events", "", "")
+			return got == "200"
+		})
+	})
+}
+
 // failing has logins for which the app's function fails, with an error of the
 // SDK and with another one.
 var failing = map[string]*grant{
@@ -315,6 +347,11 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"other", "GET", thread + "/events", "", "", "404 not_found"},
 			{"read", "GET", thread + "/events?after=x", "", "", "400 invalid"},
 			{"read", "GET", thread + "/events?limit=-1", "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?after=9007199254740991&limit=2147483647", "", "", "200"},
+			{"read", "GET", thread + "/events?after=9007199254740992", "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?after=99999999999999999999", "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?limit=2147483648", "", "", "400 invalid"},
+			{"read", "GET", thread + "/events?limit=99999999999999999999", "", "", "400 invalid"},
 
 			{"read", "GET", "/events", "", "", "200"},
 			{"odd", "GET", "/events", "", "", "200"},
@@ -345,6 +382,12 @@ func TestConformanceBFFRequests(t *testing.T) {
 			{"write", "POST", thread + "/submit", js, `{"text":""}`, "400 invalid"},
 			{"write", "POST", thread + "/submit", js, `{"text":1}`, "400 invalid"},
 			{"write", "POST", thread + "/submit", js, `{"text":"[]","mode":"later"}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"[]","mode":null}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"[]","key":null}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":"[]","key":1}`, "400 invalid"},
+			{"write", "POST", thread + "/submit", js, `{"text":null}`, "400 invalid"},
+			{"decide", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":null,"answer":1}`, "400 invalid"},
+			{"decide", "POST", thread + "/answer", js, `{"turn":null,"key":"q","answer":1}`, "400 invalid"},
 			{"write", "POST", thread + "/submit", js, `{"text":"` + strings.Repeat("x", 1<<20) + `"}`, "413 invalid"},
 
 			{"write", "POST", thread + "/answer", js, `{"turn":"` + turn + `","key":"q","answer":1}`, "403 denied"},
@@ -368,6 +411,31 @@ func TestConformanceBFFRequests(t *testing.T) {
 			got, _ := c.request(login, tc.method, tc.path, tc.contentType, tc.body)
 			if got != tc.want {
 				t.Errorf("%s %s %.80s with the login %q: %s, want %s", tc.method, tc.path, tc.body, tc.login, got, tc.want)
+			}
+		}
+
+		// A page of another site can't post, whoever is logged in.
+		own := strings.TrimSuffix(c.bff, "/bff")
+		for _, tc := range []struct{ site, origin, want string }{
+			{"same-origin", own, "200"},
+			{"none", own, "200"},
+			{"cross-site", "https://evil.example", "403 denied"},
+			{"same-site", own, "403 denied"},
+			{"", own, "200"},
+			{"", "https://evil.example", "403 denied"},
+			{"", "null", "403 denied"},
+		} {
+			for _, login := range []string{"write", "token"} {
+				headers, want := []string{"Origin", tc.origin}, tc.want
+				if tc.site != "" {
+					headers = append(headers, "Sec-Fetch-Site", tc.site)
+				}
+				if login == "token" && want == "200" {
+					want = "401 denied"
+				}
+				if got, _ := c.request(logins[login], "POST", thread+"/submit", js, `{"text":"[]"}`, headers...); got != want {
+					t.Errorf("a post from %s, %q, with the login %q: %s, want %s", tc.origin, tc.site, login, got, want)
+				}
 			}
 		}
 
@@ -395,6 +463,17 @@ func TestConformanceBFFRequests(t *testing.T) {
 			"/x/../bff" + thread + "/events":              404,
 			"/bff/threads/../events":                      404,
 			"/bff/threads/%2e/events":                     404,
+			"/bff/threads/x/%2e./" + th.id + "/events":    404,
+			"/bff/threads/%252e%252e/events":              404, // an id that no thread has
+			"/bff/threads/x\\..\\" + th.id + "/events":    404,
+			"/bff/threads//events":                        404,
+			"/bff/threads/a%2Fb^/events":                  404,
+			"/bff" + thread + "/events#x":                 200,
+			"/bff" + thread + "/events?after=0#x":         200,
+			"/bff" + thread + "#/events":                  404,
+			"/bff/threads/é/events":                       400,
+			"/bff" + thread + "/events?later=é":           400,
+			"/bff//threads/" + th.id + "/events":          404,
 			"/bff/threads\\" + th.id + "/events":          404,
 			"/bff" + thread + "/events?after=0&x=/../y":   200,
 			"/bff" + thread + "/events/..":                404,
@@ -428,7 +507,7 @@ func TestConformanceBFFRequests(t *testing.T) {
 			return got
 		}
 		same(t, "the first answer", answer(`{"n":1.5,"none":null,"text":"\uD83C\uDF0D \\ud83d"}`), op{"accepted": true})
-		same(t, "the second answer", answer(`false`), op{"accepted": false})
+		same(t, "the second answer", answer(`false`), op{"accepted": false, "refusal": "answered"})
 		same(t, "the result", th.end(turn, "done").Result, op{"answer": op{"n": 1.5, "none": nil, "text": `🌍 \ud83d`}})
 
 		submit := func(body op) submitted {

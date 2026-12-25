@@ -54,9 +54,13 @@ type Options struct {
 // Conn makes calls to one botcore. It is safe for concurrent use.
 type Conn struct {
 	o       Options // with HTTPClient set, and no Handler
+	err     error   // why no call can work
 	runtime botcorev1connect.RuntimeServiceClient
 	client  botcorev1connect.ClientServiceClient
 }
+
+// Err is what is wrong with the options, if anything. Every call returns it.
+func (c *Conn) Err() error { return c.err }
 
 // New returns a Conn. It doesn't connect until the first call.
 func New(o Options) *Conn {
@@ -73,6 +77,7 @@ func New(o Options) *Conn {
 	auth := connect.WithInterceptors(h)
 	return &Conn{
 		o:       o,
+		err:     CheckURL(o.URL),
 		runtime: botcorev1connect.NewRuntimeServiceClient(o.HTTPClient, o.URL, auth),
 		client:  botcorev1connect.NewClientServiceClient(o.HTTPClient, o.URL, auth),
 	}
@@ -132,7 +137,10 @@ func (h headers) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect
 type unary[Req, Res any] func(context.Context, *connect.Request[Req]) (*connect.Response[Res], error)
 
 // once makes a call that isn't safe to repeat.
-func once[Req, Res any](ctx context.Context, call unary[Req, Res], req *Req) (*Res, error) {
+func once[Req, Res any](ctx context.Context, c *Conn, call unary[Req, Res], req *Req) (*Res, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
 	res, err := call(ctx, connect.NewRequest(req))
 	if err != nil {
 		return nil, fromConnect(ctx, err)
@@ -141,8 +149,12 @@ func once[Req, Res any](ctx context.Context, call unary[Req, Res], req *Req) (*R
 }
 
 // repeat makes a call that is safe to repeat. It tries again after transport
-// errors, for about as long as limit, and gives up early when ctx ends.
-func repeat[Req, Res any](ctx context.Context, limit time.Duration, call unary[Req, Res], req *Req) (*Res, error) {
+// errors and while botcore is unavailable, for about as long as limit, and gives
+// up early when ctx ends.
+func repeat[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, call unary[Req, Res], req *Req) (*Res, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
 	deadline := time.Now().Add(limit)
 	for try := 0; ; try++ {
 		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(limit/2, minBackoff)))
@@ -155,7 +167,7 @@ func repeat[Req, Res any](ctx context.Context, limit time.Duration, call unary[R
 		// try again, and the end of ctx isn't.
 		err = fromConnect(ctx, err)
 		wait := Backoff(try, minBackoff, maxBackoff)
-		if !IsTransport(err) || time.Now().Add(wait).After(deadline) {
+		if !isPassing(err) || time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
 		if err := Sleep(ctx, wait); err != nil {

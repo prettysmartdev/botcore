@@ -83,24 +83,56 @@ func TestSubscribeGoesOn(t *testing.T) {
 	}
 }
 
-func TestSubscribeEnds(t *testing.T) {
-	// A refusal isn't tried again.
-	refusal := connect.NewError(connect.CodeNotFound, errors.New("no such thread"))
-	d, err := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND})
+// refuse is botcore's own error.
+func refuse(t *testing.T, code botcorev1.ErrorCode) error {
+	t.Helper()
+	err := connect.NewError(connect.CodeUnknown, errors.New("no"))
+	d, bad := connect.NewErrorDetail(&botcorev1.ErrorDetail{Code: code})
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	err.AddDetail(d)
+	return err
+}
+
+// All readers of an instance that stops come to the next one at once, which can
+// have too many streams for a moment.
+func TestSubscribeGoesOnWhenBotcoreIsBusy(t *testing.T) {
+	busy := func(func(string, int64)) error { return refuse(t, botcorev1.ErrorCode_ERROR_CODE_BUSY) }
+	away := func(func(string, int64)) error { return refuse(t, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE) }
+	f := &feeds{script: []func(func(string, int64)) error{
+		func(send func(string, int64)) error { send("1.1", 1); return nil },
+		busy, away,
+		func(send func(string, int64)) error { send("1.2", 2); <-t.Context().Done(); return nil },
+	}}
+	var seqs []int64
+	err := serveFeeds(t, f).Subscribe(t.Context(), wire.Subscribe{}, func(u wire.Update) bool {
+		seqs = append(seqs, u.Event.Seq)
+		return u.Event.Seq < 2
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	refusal.AddDetail(d)
-	f := &feeds{script: []func(func(string, int64)) error{func(func(string, int64)) error { return refusal }}}
+	equal(t, "events", seqs, []int64{1, 2})
+	equal(t, "the last cursor", f.asked[3].GetCursor(), "1.1")
+}
+
+func TestSubscribeEnds(t *testing.T) {
 	all := func(wire.Update) bool { return true }
-	if err := serveFeeds(t, f).Subscribe(t.Context(), wire.Subscribe{}, all); !errors.Is(err, core.ErrNotFound) || len(f.asked) != 1 {
-		t.Errorf("got %v after %d calls", err, len(f.asked))
+	// A refusal isn't tried again, and neither is a first call while botcore is busy.
+	for code, want := range map[botcorev1.ErrorCode]error{
+		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND: core.ErrNotFound, botcorev1.ErrorCode_ERROR_CODE_BUSY: core.ErrBusy,
+	} {
+		f := &feeds{script: []func(func(string, int64)) error{func(func(string, int64)) error { return refuse(t, code) }}}
+		if err := serveFeeds(t, f).Subscribe(t.Context(), wire.Subscribe{}, all); !errors.Is(err, want) || len(f.asked) != 1 {
+			t.Errorf("got %v after %d calls, want %v", err, len(f.asked), want)
+		}
 	}
 	// So does the end of the caller's context, with its cause.
 	why := errors.New("enough")
 	ctx, cancel := context.WithCancelCause(t.Context())
-	f = &feeds{script: []func(func(string, int64)) error{func(send func(string, int64)) error { send("1.1", 0); <-ctx.Done(); return nil }}}
-	err = serveFeeds(t, f).Subscribe(ctx, wire.Subscribe{}, func(wire.Update) bool { cancel(why); return true })
+	f := &feeds{script: []func(func(string, int64)) error{func(send func(string, int64)) error { send("1.1", 0); <-ctx.Done(); return nil }}}
+	err := serveFeeds(t, f).Subscribe(ctx, wire.Subscribe{}, func(wire.Update) bool { cancel(why); return true })
 	if !errors.Is(err, why) {
 		t.Errorf("got %v; want %v", err, why)
 	}

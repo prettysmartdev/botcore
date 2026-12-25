@@ -16,15 +16,15 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersi
 	err := s.inTx(ctx, func(t *txn) error {
 		var d model.Deletion
 		var scope string
-		return t.each(ctx, []any{&d.ID, &d.Thread, &d.Runtime, &scope, fromJSON{&d.Refs}}, func() {
+		return t.each(ctx, []any{&d.ID, &d.Take, &d.Thread, &d.Runtime, &scope, fromJSON{&d.Refs}}, func() {
 			d.Scope = model.ParseScope(scope)
 			out = append(out, d)
-		}, `UPDATE deletions SET sent_until = :now + $2
+		}, `UPDATE deletions SET take = lower(hex(randomblob(16))), takes = takes + 1, sent_until = :now + ($2 << min(takes, $4))
 			WHERE id IN (SELECT id FROM deletions
 				WHERE `+offered+` AND (sent_until IS NULL OR sent_until < :now)
 				ORDER BY id LIMIT $3)
-			RETURNING id, thread_id, runtime, scope, refs`,
-			list(runtimes), redelivery.Microseconds(), max(limit, 0))
+			RETURNING id, take, thread_id, runtime, scope, refs`,
+			list(runtimes), redelivery.Microseconds(), max(limit, 0), store.MaxDoublings)
 	})
 	if err != nil {
 		return nil, err
@@ -35,11 +35,11 @@ func (s *Store) TakeDeletions(ctx context.Context, runtimes []store.RuntimeVersi
 }
 
 // DeletionDone implements store.Store.
-func (s *Store) DeletionDone(ctx context.Context, id int64, by *model.Serves) error {
+func (s *Store) DeletionDone(ctx context.Context, id int64, take string, by *model.Serves) error {
 	return s.inTx(ctx, func(t *txn) error {
-		query, args := `DELETE FROM deletions WHERE id = $1`, []any{id}
+		query, args := `DELETE FROM deletions WHERE id = $1 AND take = $2`, []any{id, ident(take)}
 		if by != nil {
-			query += ` AND runtime IN (SELECT value FROM json_each($2)) AND tenant IN (SELECT value FROM json_each($3))`
+			query += ` AND runtime IN (SELECT value FROM json_each($3)) AND tenant IN (SELECT value FROM json_each($4))`
 			args = append(args, list(by.Runtimes), list(by.Tenants))
 		}
 		_, err := t.exec(ctx, query, args...)

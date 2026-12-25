@@ -148,7 +148,7 @@ type Dir struct{ Root string }
 func (d Dir) path(th runtime.Thread) (string, error) {
 	id := string(th.ID)
 	if d.Root == "" {
-		return "", errors.New("acp.Dir has no Root")
+		return "", errors.New("acp: Dir needs a Root")
 	}
 	if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
 		return "", fmt.Errorf("thread id %q can't be a directory name", id)
@@ -209,7 +209,7 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, invalid("a limit or timeout is negative")
 	}
 	if d, ok := cfg.Workspace.(Dir); ok && d.Root == "" {
-		return nil, invalid("acp.Dir needs a Root")
+		return nil, invalid("Dir needs a Root")
 	}
 	if cfg.TranscriptLimit == 0 {
 		cfg.TranscriptLimit = defaultTranscriptLimit

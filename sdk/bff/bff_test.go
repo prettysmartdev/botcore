@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -60,6 +62,9 @@ func (b *botcore) Submit(_ context.Context, r *connect.Request[botcorev1.SubmitR
 
 func (b *botcore) Answer(_ context.Context, r *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
 	err := note(b, r, "answer %q %q %q %s", r.Msg.GetThreadId(), r.Msg.GetTurnId(), r.Msg.GetKey(), r.Msg.GetAnswer())
+	if string(r.Msg.GetAnswer()) == `"late"` {
+		return connect.NewResponse(&botcorev1.AnswerResponse{Refusal: botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED}), err
+	}
 	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: true}), err
 }
 
@@ -174,7 +179,8 @@ func want(t *testing.T, w *httptest.ResponseRecorder, status int, body string) {
 	if w.Code != status || w.Body.String() != body {
 		t.Errorf("%d %s\nwant %d %s", w.Code, w.Body, status, body)
 	}
-	if got := w.Header(); got.Get("Content-Type") != "application/json" || got.Get("Cache-Control") != "no-store" {
+	if got := w.Header(); got.Get("Content-Type") != "application/json" || got.Get("Cache-Control") != "no-store" ||
+		got.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("headers %v", got)
 	}
 }
@@ -191,21 +197,23 @@ func TestInputGoesToBotcoreUnderTheGrant(t *testing.T) {
 	h := newHandler(t, b, nil)
 	want(t, send(h, request("POST", "/threads/t%2F%201/submit", `{"text":"hi","key":"k","mode":"steer","scope":["other"],"role":"system"}`)),
 		200, `{"turn":"u","created":true,"steered":true}`)
-	want(t, send(h, request("POST", "/threads/t/submit", `{"text":"hé","key":null}`, "Content-Type", "Application/JSON; charset=utf-8")),
+	want(t, send(h, request("POST", "/threads/t/submit", `{"text":"hé"}`, "Content-Type", "Application/JSON; charset=utf-8")),
 		200, `{"turn":"u","created":true,"steered":false}`)
 	// An answer goes on as it is.
 	want(t, send(h, request("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer": {"b": 1.50, "a": null} }`)), 200, `{"accepted":true}`)
 	want(t, send(h, request("POST", "/threads/t/answer", `{"answer":null}`)), 200, `{"accepted":true}`)
+	want(t, send(h, request("POST", "/threads/t/answer", `{"answer":"late"}`)), 200, `{"accepted":false,"refusal":"expired"}`)
 	want(t, send(h, request("POST", "/threads/t/cancel", `{}`)), 200, `{}`)
 	want(t, send(h, request("POST", "/threads/t/cancel", ` {"tree": true} `)), 200, `{}`)
 	want(t, send(h, request("POST", "/turns/u/cancel", `{}`)), 200, `{}`)
-	want(t, send(h, request("GET", "/threads/t/events?after=1&limit=99999999999999999999", "")), 200,
+	want(t, send(h, request("GET", "/threads/t/events?after=1&limit=2147483647", "")), 200,
 		`{"events":[{"thread":"t","seq":2,"turn":"u","type":"x","data":1,"time":"1970-01-01T00:00:00.000Z"}],"last_seq":3}`)
 	equal(t, "calls", b.noted(), []string{
 		`submit "t/ 1" ["user: hi"] key="k" steer=true`,
 		`submit "t" ["user: hé"] key="" steer=false`,
 		`answer "t" "u" "q" {"b":1.50,"a":null}`,
 		`answer "t" "" "" null`,
+		`answer "t" "" "" "late"`,
 		`cancel thread="t" tree="" turn=""`,
 		`cancel thread="" tree="t" turn=""`,
 		`cancel thread="" tree="" turn="u"`,
@@ -288,40 +296,263 @@ func TestWhatIsWrongWithARequest(t *testing.T) {
 	equal(t, "botcore was asked", b.noted(), []string(nil))
 }
 
+// The same table is in the test of the BFF for TypeScript.
+func TestPathsAreTakenAsTheyAre(t *testing.T) {
+	for _, tc := range []struct {
+		path, thread string // no thread is a 404
+	}{
+		{"/bc/threads/t/events", "t"},
+		{"/bc/threads/t/events?x=/../y", "t"},
+		{"/bc/threads/x/../t/events", ""},
+		{"/bc/threads/./t/events", ""},
+		{"/bc/threads/x/%2e%2e/t/events", ""},
+		{"/bc/threads/x/%2E./t/events", ""},
+		{"/bc/threads/x/.%2E/t/events", ""},
+		{"/bc/threads/%2e/events", ""},
+		{"/bc/threads/../events", ""},
+		{"/bc/./events", ""},
+		{"/bc/x/../threads/t/events", ""},
+		{"/x/../bc/threads/t/events", ""},
+		{"/bc/threads/t/events/..", ""},
+		{"/bc/threads/t/events/.", ""},
+		// Decoded once, these are ids that look odd.
+		{"/bc/threads/%252e%252e/events", "%2e%2e"},
+		{"/bc/threads/%252E/events", "%2E"},
+		{"/bc/threads/...%2F../events", ".../.."},
+		{"/bc/threads/..%2Ft/events", "../t"},
+		// A backslash is no slash.
+		{"/bc/threads\\t/events", ""},
+		{"/bc\\threads/t/events", ""},
+		{"/bc/threads/x\\..\\t/events", "x\\..\\t"},
+		{"/bc/threads/..\\t/events", "..\\t"},
+		{"/bc/threads/%5C..%5Ct/events", "\\..\\t"},
+		// Characters that a URL shouldn't have change nothing about an escaped slash.
+		{"/bc/threads/a%2Fb\\c/events", "a/b\\c"},
+		{"/bc/threads/a%2Fb^/events", "a/b^"},
+		// A fragment isn't part of a request.
+		{"/bc/threads/a#b/events", ""},
+		{"/bc/threads/t/events#x", "t"},
+		{"/bc/threads/t/events#?after=x", "t"},
+		{"/bc/threads/t/events?limit=0#x?after=x&;", "t"},
+		{"/bc/threads//events", ""},
+		{"/bc//threads/t/events", ""},
+		{"//bc/threads/t/events", ""},
+		{"/bc/threads/t//events", ""},
+		{"/bc/threads/t/events/", ""},
+	} {
+		b := &botcore{}
+		w := send(newHandler(t, b, nil), func() *http.Request {
+			r := request("GET", "", "")
+			u, err := url.ParseRequestURI(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.URL = u
+			return r
+		}())
+		if tc.thread == "" {
+			if w.Code != 404 || len(b.noted()) != 0 {
+				t.Errorf("GET %s: %d %s after the calls %q, want 404", tc.path, w.Code, w.Body, b.noted())
+			}
+			continue
+		}
+		if w.Code != 200 {
+			t.Errorf("GET %s: %d %s", tc.path, w.Code, w.Body)
+		}
+		equal(t, tc.path, b.noted(), []string{fmt.Sprintf("events %q after=0 limit=0", tc.thread)})
+	}
+}
+
+// The same table is in the test of the BFF for TypeScript. The host is
+// app.example.com:8443, and https://other.example.com is allowed.
+func TestPostsOfOtherSites(t *testing.T) {
+	const absent = "-"
+	for _, tc := range []struct {
+		site, origin string
+		ok           bool
+	}{
+		{absent, absent, true}, // no browser, or a page of the same origin in an old one
+		{"same-origin", "https://app.example.com:8443", true},
+		{"same-origin", "https://behind.a.proxy", true}, // which changed the host
+		{"none", absent, true},
+		{"cross-site", "https://evil.example", false},
+		{"cross-site", absent, false},
+		{"cross-site", "https://app.example.com:8443", false},
+		{"same-site", "https://www.example.com", false},
+		{"same-site", absent, false},
+		{"", absent, false},
+		{"later", absent, false},
+		{"Same-Origin", absent, false},
+		{absent, "https://app.example.com:8443", true},
+		{absent, "http://APP.example.com:8443", true}, // TLS can end before the BFF
+		{absent, "https://app.example.com", false},
+		{absent, "https://app.example.com:8443.evil.example", false},
+		{absent, "https://evil.example", false},
+		{absent, "null", false},
+		{absent, "app.example.com:8443", false},
+		{absent, "https://", false},
+		{"same-site", "https://other.example.com", true},
+		{"cross-site", "https://OTHER.example.com", true},
+		{absent, "https://other.example.com", true},
+		{absent, "http://other.example.com", false},
+		{"cross-site", "https://other.example.com:444", false},
+	} {
+		for _, path := range []string{"/threads/t/submit", "/threads/t/answer", "/threads/t/cancel", "/turns/t/cancel"} {
+			b := &botcore{}
+			h := newHandler(t, b, func(c *bff.Config) { c.AllowedOrigins = []string{"https://Other.example.com"} })
+			r := request("POST", path, `{"text":"x","answer":1}`)
+			r.Host = "app.example.com:8443"
+			for name, value := range map[string]string{"Sec-Fetch-Site": tc.site, "Origin": tc.origin} {
+				if value != absent {
+					r.Header.Set(name, value)
+				}
+			}
+			w := send(h, r)
+			if tc.ok {
+				if w.Code != 200 || len(b.noted()) != 1 {
+					t.Errorf("%s from %q, %q: %d %s", path, tc.site, tc.origin, w.Code, w.Body)
+				}
+				continue
+			}
+			want(t, w, 403, `{"error":{"code":"denied","message":"the request comes from another site"}}`)
+			if calls := b.noted(); len(calls) != 0 {
+				t.Errorf("%s from %q, %q: botcore got %q", path, tc.site, tc.origin, calls)
+			}
+		}
+	}
+
+	// The login isn't asked, so nobody learns whether there is one. What only
+	// reads can be asked from anywhere, and a browser keeps the answer to itself.
+	h := newHandler(t, &botcore{}, nil)
+	elsewhere := []string{"Cookie", "", "Sec-Fetch-Site", "cross-site"}
+	want(t, send(h, request("POST", "/turns/u/cancel", "{}", elsewhere...)), 403, `{"error":{"code":"denied","message":"the request comes from another site"}}`)
+	if w := send(h, request("GET", "/threads/t/events", "", elsewhere[2:]...)); w.Code != 200 {
+		t.Errorf("a page: %d %s", w.Code, w.Body)
+	}
+
+	login := func(*http.Request) (*core.Grant, error) { return nil, nil }
+	for _, origin := range []string{"", "*", "null", "app.example.com", "https://", "https://a/", "https://a/b", "https://*.a", "https://u@a", "https://a:443", "http://a:80", "https://a b"} {
+		if _, err := bff.New(bff.Config{Client: client.New(client.Config{Handler: http.NotFoundHandler()}), Login: login, AllowedOrigins: []string{origin}}); err == nil {
+			t.Errorf("the origin %q is accepted", origin)
+		}
+	}
+}
+
+// The same table is in the test of the BFF for TypeScript, with the same words.
+func TestNumbersAndNulls(t *testing.T) {
+	const (
+		after = "after is not a whole number from 0 to 9007199254740991"
+		limit = "limit is not a whole number from 0 to 2147483647"
+	)
+	for _, tc := range []struct{ request, message string }{
+		{"after=0&limit=0", ""},
+		{"after=&limit=", ""},
+		{"after=007", ""},
+		{"after=9007199254740991", ""},
+		{"after=9007199254740992", after},
+		{"after=9007199254740993", after},
+		{"after=9223372036854775808", after},
+		{"after=99999999999999999999999", after},
+		{"after=-1", after},
+		{"after=%2B1", after},
+		{"after=1.0", after},
+		{"after=1e3", after},
+		{"after=0x10", after},
+		{"after=1_000", after},
+		{"after=+1", after},     // a space
+		{"after=%D9%A1", after}, // a digit, but not one of ours
+		{"limit=2147483647", ""},
+		{"limit=2147483648", limit},
+		{"limit=99999999999999999999999", limit},
+		{"limit=-1", limit},
+		{"limit=x", limit},
+
+		{`{"text":"x"}`, ""},
+		{`{"text":"x","key":"","mode":""}`, ""},
+		{`{"text":"x","key":null}`, "key is not a string"},
+		{`{"text":"x","key":1}`, "key is not a string"},
+		{`{"text":"x","key":["k"]}`, "key is not a string"},
+		{`{"text":"x","key":{"k":1}}`, "key is not a string"},
+		{`{"text":"x","key":false}`, "key is not a string"},
+		{`{"text":"x","mode":null}`, "mode is not a string"},
+		{`{"text":"x","mode":0}`, "mode is not a string"},
+		{`{"text":null}`, "text is not a string"},
+		{`{"text":["x"]}`, "text is not a string"},
+		{`{}`, "text is missing or empty"},
+		{`{"answer":null,"turn":"u","key":"q"}`, ""},
+		{`{"answer":1,"turn":null,"key":"q"}`, "turn is not a string"},
+		{`{"answer":1,"turn":"u","key":null}`, "key is not a string"},
+		{`{"tree":null}`, "tree is true or false"},
+	} {
+		b := &botcore{}
+		r := request("GET", "/threads/t/events?"+tc.request, "")
+		if strings.HasPrefix(tc.request, "{") {
+			path := "/threads/t/submit"
+			for field, to := range map[string]string{`{"answer"`: "/threads/t/answer", `{"tree"`: "/threads/t/cancel"} {
+				if strings.HasPrefix(tc.request, field) {
+					path = to
+				}
+			}
+			r = request("POST", path, tc.request)
+		}
+		w := send(newHandler(t, b, nil), r)
+		if tc.message == "" {
+			if w.Code != 200 || len(b.noted()) != 1 {
+				t.Errorf("%s: %d %s", tc.request, w.Code, w.Body)
+			}
+			continue
+		}
+		want(t, w, 400, `{"error":{"code":"invalid","message":"`+tc.message+`"}}`)
+		if calls := b.noted(); len(calls) != 0 {
+			t.Errorf("%s: botcore got %q", tc.request, calls)
+		}
+	}
+}
+
 // botcore holds a call to the grant, and what it says has a status. So a user
 // can't leave the scope, or answer with the verb write alone.
 func TestErrorsOfBotcore(t *testing.T) {
 	b := &botcore{}
-	h := newHandler(t, b, nil)
+	var log strings.Builder
+	h := newHandler(t, b, func(c *bff.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	// The same table is in the test of the BFF for TypeScript.
 	for code, tc := range map[botcorev1.ErrorCode]struct {
-		status int
-		code   string
+		status        int
+		code, message string
 	}{
-		botcorev1.ErrorCode_ERROR_CODE_INVALID:        {400, "invalid"},
-		botcorev1.ErrorCode_ERROR_CODE_DENIED:         {403, "denied"},
-		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:      {404, "not_found"},
-		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:   {409, "has_children"},
-		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED: {409, "limit_exceeded"},
-		botcorev1.ErrorCode_ERROR_CODE_BUSY:           {429, "busy"},
+		botcorev1.ErrorCode_ERROR_CODE_INVALID:        {400, "invalid", "botcore can't take this request"},
+		botcorev1.ErrorCode_ERROR_CODE_DENIED:         {403, "denied", "this login may not do that"},
+		botcorev1.ErrorCode_ERROR_CODE_NOT_FOUND:      {404, "not_found", "there is no such thing, or this login may not see it"},
+		botcorev1.ErrorCode_ERROR_CODE_HAS_CHILDREN:   {409, "has_children", "the thread has children"},
+		botcorev1.ErrorCode_ERROR_CODE_LIMIT_EXCEEDED: {409, "limit_exceeded", "a limit is reached"},
+		botcorev1.ErrorCode_ERROR_CODE_LEASE_LOST:     {409, "lease_lost", "this can't be done now"},
+		botcorev1.ErrorCode_ERROR_CODE_BUSY:           {429, "busy", "too much is waiting; try again later"},
+		botcorev1.ErrorCode_ERROR_CODE_INTERNAL:       {500, "internal", "internal error"},
 	} {
-		b.fail = refusal(code, "what <it> is")
-		body := `{"error":{"code":"` + tc.code + `","message":"what \u003cit\u003e is"}}`
+		// What botcore says is for the log alone.
+		b.fail = refusal(code, "the token has the scope acme and "+tc.code)
+		body := `{"error":{"code":"` + tc.code + `","message":"` + tc.message + `"}}`
 		for _, r := range []*http.Request{
 			request("GET", "/events", ""), request("GET", "/threads/t/events", ""), request("POST", "/threads/t/submit", `{"text":"x"}`),
 			request("POST", "/threads/t/answer", `{"answer":1}`), request("POST", "/turns/u/cancel", `{}`),
 		} {
+			log.Reset()
 			want(t, send(h, r), tc.status, body)
+			if !strings.Contains(log.String(), "the token has the scope acme and "+tc.code) {
+				t.Errorf("%s: the log says %q", tc.code, &log)
+			}
 		}
 	}
-	var log strings.Builder
-	h = newHandler(t, b, func(c *bff.Config) { c.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	log.Reset()
 	submit := func() *httptest.ResponseRecorder {
 		return send(h, request("POST", "/threads/t/submit", `{"text":"x"}`))
 	}
 	b.fail = connect.NewError(connect.CodeUnknown, errors.New("a secret"))
 	want(t, submit(), 500, `{"error":{"code":"internal","message":"internal error"}}`)
 	b.fail = connect.NewError(connect.CodeUnavailable, errors.New("stopping"))
-	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"botcore can't be reached"}}`)
+	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)
+	b.fail = refusal(botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE, "botcore can't reach its database")
+	want(t, submit(), 503, `{"error":{"code":"unavailable","message":"the service is not available right now; try again later"}}`)
 	if !strings.Contains(log.String(), "a secret") || !strings.Contains(log.String(), "stopping") {
 		t.Errorf("the log says %s", &log)
 	}
@@ -359,7 +590,7 @@ func TestLoginThatFails(t *testing.T) {
 			c.Logger = slog.New(slog.NewTextHandler(&log, nil))
 		})
 		want(t, send(h, request("GET", "/events", "")), 500, internal)
-		if !strings.Contains(log.String(), "no grant") {
+		if !strings.Contains(log.String(), "bff: Config.Login returned something that is no grant") {
 			t.Errorf("%v: the log says %q", wrong, &log)
 		}
 		if _, err := h.Client(request("GET", "/", "")); err == nil || errors.Is(err, core.ErrDenied) {
@@ -390,9 +621,10 @@ func TestClientOfTheAppsOwnEndpoints(t *testing.T) {
 }
 
 func TestNewRefuses(t *testing.T) {
-	c := client.New(client.Config{})
+	c := client.New(client.Config{URL: "http://localhost:8080"})
 	login := func(*http.Request) (*core.Grant, error) { return nil, nil }
 	for _, cfg := range []bff.Config{{Login: login}, {Client: c}, {Client: c, Login: login, Path: "bc"},
+		{Client: client.New(client.Config{URL: "localhost:8080"}), Login: login},
 		{Client: c, Login: login, LoginWithKey: func(*http.Request) (*core.Grant, string, error) { return nil, "", nil }}} {
 		if _, err := bff.New(cfg); err == nil {
 			t.Errorf("%+v is accepted", cfg)
@@ -411,12 +643,21 @@ func TestStream(t *testing.T) {
 	}}
 	h := newHandler(t, b, nil)
 	w := send(h, request("GET", "/events", ""))
-	equal(t, "headers", w.Header(), http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-store"}, "X-Accel-Buffering": {"no"}})
+	equal(t, "headers", w.Header(), http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-store"}, "X-Accel-Buffering": {"no"}, "X-Content-Type-Options": {"nosniff"}})
 	equal(t, "stream", w.Body.String(), "id: 1.1\nevent: checkpoint\ndata: {\"live\":true}\n\n"+
 		"event: text\ndata: {\"thread\":\"t\",\"turn\":\"u\",\"step_key\":\"k\",\"attempt\":1,\"offset\":0,\"text\":\"hé\"}\n\n"+
 		"id: 1.2\nevent: void\ndata: {\"thread\":\"t\",\"seq\":4,\"turn\":\"u\",\"type\":\"step.retried\",\"data\":{\"attempt\":2},\"time\":\"1970-01-01T00:00:00.000Z\"}\n\n"+
 		"id: 2.1\nevent: reload\ndata: {}\n\n"+
-		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no thread\"}\n\n")
+		"event: end\ndata: {\"code\":\"not_found\",\"message\":\"there is no such thing, or this login may not see it\",\"status\":404}\n\n")
+
+	// What can go away by itself says so, and when to come back.
+	for status, want := range map[int]string{
+		503: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":503,\"retry_after\":1}\n\n",
+		429: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":429,\"retry_after\":1}\n\n",
+		500: "event: end\ndata: {\"code\":\"c\",\"message\":\"m\",\"status\":500}\n\n",
+	} {
+		equal(t, "the end", string(bff.EndFrame(status, "c", "m")), want)
+	}
 }
 
 func TestWhatAStreamCovers(t *testing.T) {
@@ -432,7 +673,7 @@ func TestWhatAStreamCovers(t *testing.T) {
 		{"/events?tree=c&under=x&thread=a&thread=b", "", `subscribe thread="a" tree="" under=[] or thread="b" tree="" under=[] or ` +
 			`thread="" tree="c" under=[] or thread="" tree="" under=["x"] cursor="" beginning=false`},
 	} {
-		want(t, send(h, request("GET", tc.path, "", "Last-Event-ID", tc.lastID)), 403, `{"error":{"code":"denied","message":"no"}}`)
+		want(t, send(h, request("GET", tc.path, "", "Last-Event-ID", tc.lastID)), 403, `{"error":{"code":"denied","message":"this login may not do that"}}`)
 		calls := b.noted()
 		equal(t, tc.path, calls[len(calls)-1], tc.want)
 	}
@@ -466,6 +707,49 @@ func TestQuietStream(t *testing.T) {
 		<-b.left
 		time.Sleep(5 * time.Minute) // until the idle connections are closed
 	})
+}
+
+// Nobody reads the answer, but the app may count and log the status, and an error
+// in the log would be a false alarm.
+func TestBrowserThatLeft(t *testing.T) {
+	const givenUp = `{"error":{"code":"unavailable","message":"the request was given up"}}`
+	for name, tc := range map[string]struct {
+		login  bool // whether the browser leaves during the login
+		method string
+		path   string
+		status int
+		body   string
+	}{
+		"during the login":              {true, "GET", "/threads/t/events", 503, givenUp},
+		"during a stream's login":       {true, "GET", "/events", 503, givenUp},
+		"while botcore is asked":        {false, "GET", "/threads/t/events", 503, givenUp},
+		"while its body was on the way": {false, "POST", "/threads/t/cancel", 400, `{"error":{"code":"invalid","message":"the body can't be read"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			var log strings.Builder
+			h := newHandler(t, &botcore{}, func(c *bff.Config) {
+				c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+				allow := c.Login
+				c.Login = func(r *http.Request) (*core.Grant, error) {
+					leave()
+					if tc.login {
+						return nil, &core.Error{Code: core.CodeUnavailable, Message: "the database was not asked"}
+					}
+					return allow(r)
+				}
+			})
+			r := request(tc.method, tc.path, "").WithContext(ctx)
+			if tc.method == http.MethodPost {
+				r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+			}
+			want(t, send(h, r), tc.status, tc.body)
+			if log.Len() > 0 {
+				t.Errorf("the log has %s", &log)
+			}
+		})
+	}
 }
 
 // slow is a browser that takes nothing after the first events.

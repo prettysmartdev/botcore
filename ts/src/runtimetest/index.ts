@@ -19,7 +19,8 @@
  * needs a test against a real botcore. It differs in these ways:
  *
  * - Nothing is stored, and there is one thread and one runner at a time. There are no bots,
- *   limits on queues or trees, or tokens.
+ *   limits on queues or trees, or tokens. Only a ref has a limit of its size, so a result or an
+ *   event that botcore refuses as too large passes here.
  * - Jobs go nowhere. `jobs` returns what was stored.
  * - A spawned child doesn't run. The test says how it ended, with `endChild`.
  * - A killed runner loses its lease at once instead of when it runs out, and its instances are
@@ -55,7 +56,7 @@ export interface TestConfig {
   scope?: string[];
   /** What the thread starts with, as it would from a bot. */
   refs?: Record<string, string>;
-  /** As in the runner's config. With 0, the instance is paused and closed after every turn. */
+  /** As in the runner's config. Below 0, the instance is paused and closed after every turn. */
   idleTimeout?: number;
   /** As in the runner's config. */
   pauseTimeout?: number;
@@ -142,7 +143,7 @@ export class TestThread {
    * and closed, and the thread is given up with its refs.
    */
   stop(): Promise<void> {
-    return this.#end(false, patience + (this.#config.pauseTimeout ?? 30_000));
+    return this.#end(false, patience + (this.#config.pauseTimeout || 30_000));
   }
 
   /**
@@ -202,7 +203,8 @@ export class TestThread {
 
   /**
    * Waits until the turn has an event of a type in the log, and returns the first. botcore's own
-   * types include "turn.started", "turn.parked", "question" and "step.text".
+   * types include "turn.started", "turn.requeued", "turn.parked", "question",
+   * "question.expired" and "step.text".
    */
   waitEvent(turn: string, type: string): Promise<Event> {
     return this.#await(`event ${type} of ${turn}`, () => this.#b.events.find((e) => e.turn === turn && e.type === type));

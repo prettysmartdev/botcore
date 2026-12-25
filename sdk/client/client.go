@@ -18,7 +18,9 @@ import (
 
 // Config says which botcore to talk to, and as whom.
 type Config struct {
-	// URL is botcore's base URL, such as "http://localhost:8080".
+	// URL is botcore's base URL, such as "http://localhost:8080". One that can't
+	// be used, for example without "http://", fails every call at once with
+	// core.ErrInvalid. See Client.Err.
 	URL string
 	// Handler, instead of URL, is a botcore that runs in this process: what
 	// Handler of package github.com/prettysmartdev/botcore/server returns. The
@@ -36,16 +38,21 @@ type Config struct {
 
 // Client makes calls to botcore. It is safe for concurrent use.
 //
-// After a connection error, a call is tried again for a few seconds if
-// repeating it does no harm. Create, Submit without a key, Answer and Delete are
-// tried once: if one of them returns a connection error, botcore may or may not
-// have handled it.
+// After a connection error, and while botcore is unavailable, a call is tried
+// again for a few seconds if repeating it does no harm. Create, Submit without a
+// key, Answer and Delete are tried once: if one of them returns a connection error or core.ErrUnavailable,
+// botcore may or may not have handled it.
 type Client struct{ conn *wire.Conn }
 
 // New returns a Client. It doesn't connect until the first call.
 func New(cfg Config) *Client {
 	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler, Grant: cfg.Grant})}
 }
+
+// Err says what is wrong with the Config that c was made with, or nil. It doesn't
+// connect. An app can stop at once with it, and doesn't find out at its first
+// call.
+func (c *Client) Err() error { return c.conn.Err() }
 
 // WithGrant returns a Client that makes its calls under a grant, such as the
 // one that an app builds from a user's login. It is cheap enough to make one for
@@ -128,15 +135,36 @@ func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submit
 }
 
 // Answer answers a question that a turn asked. key is the one in the "question"
-// event, and answer is sent as JSON. accepted is false if the question already
-// had an answer. The first one stands.
-func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (accepted bool, err error) {
+// event, and answer is sent as JSON. Botcore doesn't take an answer that nobody
+// would read, and that is no error.
+func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (Answered, error) {
 	raw, err := json.Marshal(answer)
 	if err != nil {
-		return false, fmt.Errorf("encoding the answer: %w", err)
+		return Answered{}, fmt.Errorf("encoding the answer: %w", err)
 	}
-	return c.conn.Answer(ctx, th, turn, key, raw)
+	got, err := c.conn.Answer(ctx, th, turn, key, raw)
+	return Answered(got), err
 }
+
+// Answered is what became of an answer.
+type Answered struct {
+	// Accepted is true if the turn gets the answer.
+	Accepted bool
+	// Refusal is why it wasn't accepted: RefusedAnswered, RefusedExpired or
+	// RefusedTurnEnded. It is empty if it was, or if botcore gives a reason that
+	// this version doesn't know.
+	Refusal string
+}
+
+const (
+	// RefusedAnswered means that the question had an answer. The first one stands.
+	RefusedAnswered = "answered"
+	// RefusedExpired means that nobody answered in time, and the turn went on
+	// without. The log has a "question.expired" event.
+	RefusedExpired = "expired"
+	// RefusedTurnEnded means that the turn that asked has ended.
+	RefusedTurnEnded = "turn_ended"
+)
 
 // CancelTurn cancels one turn.
 func (c *Client) CancelTurn(ctx context.Context, turn core.TurnID) error {
@@ -218,5 +246,16 @@ func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, err
 }
 
 // IsUnreachable reports whether err says that botcore couldn't be reached or that
-// the connection broke. It isn't known whether botcore handled the call.
+// the connection broke. It isn't known whether botcore handled the call. If
+// botcore was reached and its database was not, that is core.ErrUnavailable
+// instead.
 func IsUnreachable(err error) bool { return wire.IsTransport(err) }
+
+// IsRetryable reports whether the same call can work later without a change:
+// botcore can't be reached, is unavailable or is busy. Wait before you try
+// again, longer each time. For every other error, a retry fails the same way.
+//
+// It doesn't say that a retry does no harm. Unless the error is core.ErrBusy,
+// the call may have taken effect, so repeat a Submit only with the same Key, and
+// look first before you repeat a Create, an Answer or a Delete.
+func IsRetryable(err error) bool { return wire.IsRetryable(err) }

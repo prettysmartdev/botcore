@@ -68,8 +68,8 @@ await run({
   token: config.token,
   runnerId: config.runner_id,
   runtimes: config.runtimes.map(runtime),
-  maxTurns: config.max_turns,
-  idleTimeout: Math.max(0, config.idle_ms),
+  maxThreads: config.max_turns,
+  idleTimeout: config.idle_ms,
   logger,
   signal: stop.signal,
 });

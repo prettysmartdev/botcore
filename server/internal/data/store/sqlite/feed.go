@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -41,7 +42,37 @@ var (
 	threadsPage = feedPage(`SELECT e.row_id AS r FROM threads t CROSS JOIN events e ON e.thread_id = t.id
 		WHERE t.id IN (SELECT value FROM json_each($3) UNION SELECT id FROM threads WHERE root_id IN (SELECT value FROM json_each($4)))
 			AND e.row_id > $1 ORDER BY e.row_id LIMIT $2`, `1`)
+
+	// The same for the threads in a scope. $3 and $4 are a PathRange.
+	narrowPage = feedPage(`SELECT e.row_id AS r FROM threads t CROSS JOIN events e ON e.thread_id = t.id
+		WHERE t.scope >= $3 AND t.scope < $4 AND e.row_id > $1 ORDER BY e.row_id LIMIT $2`, `1`)
+
+	// How many threads are in a scope, and how many events they have after $1,
+	// counted no further than needed.
+	scopeSize = fmt.Sprintf(`SELECT (SELECT count(*) FROM (SELECT 1 FROM threads WHERE scope >= $2 AND scope < $3 LIMIT %d)),
+		(SELECT count(*) FROM (SELECT 1 FROM (SELECT id FROM threads WHERE scope >= $2 AND scope < $3 LIMIT %[1]d) t
+			CROSS JOIN events e ON e.thread_id = t.id WHERE e.row_id > $1 LIMIT %d))`, scopeLooks+1, scopeReads+1)
 )
+
+// A scope below a tenant is read by its threads, if no more than scopeLooks are
+// in it and they have no more than scopeReads events to come. Otherwise it is
+// read from all events of the tenant: a page by threads sorts all that is to come.
+const (
+	scopeLooks = 5000
+	scopeReads = 20000
+)
+
+// narrow says whether to read a scope by its threads. Both ways give the same
+// events.
+func (s *Store) narrow(ctx context.Context, scope model.Scope, after model.Position) (bool, error) {
+	if len(scope) < 2 {
+		return false, nil
+	}
+	from, to := scope.PathRange()
+	var threads, events int
+	err := s.reader().get(ctx, []any{&threads, &events}, scopeSize, after.N, from, to)
+	return threads <= scopeLooks && events <= scopeReads, dbErr(ctx, err)
+}
 
 func (s *Store) page(ctx context.Context, query string, after model.Position, limit int, args ...any) (store.Page, error) {
 	var p store.Page
@@ -73,13 +104,82 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	return p, nil
 }
 
+// CatchUps implements store.Feeds. Two connections are always left for others.
+func (s *Store) CatchUps(n int) int {
+	if n <= 0 {
+		n = readers / 2
+	}
+	return min(n, readers-2)
+}
+
 // Tail implements store.Feeds.
 func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
-	return s.page(ctx, tailPage, after, limit)
+	raised, err := s.checkFile(ctx)
+	if err != nil {
+		return store.Page{}, err
+	}
+	p, err := s.page(ctx, tailPage, after, limit)
+	p.Raised = raised
+	return p, err
+}
+
+// NoteFile writes down which file this is, if that wasn't done before. It is for
+// after a migration, so that the first read of a new database has nothing to
+// raise.
+func (s *Store) NoteFile(ctx context.Context) error {
+	is := fileID(s.path)
+	if is == "" {
+		return nil
+	}
+	return s.inTx(ctx, func(t *txn) error {
+		_, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NULL`, is)
+		return err
+	})
+}
+
+// checkFile raises the generation if it belongs to another file, which this one
+// is a copy of. It says what changed if it did. Commits can be missing from a
+// copy, and readers have cursors behind them. Of several processes that notice
+// it, the first raises it. Once is enough: the file doesn't change while it is
+// open.
+func (s *Store) checkFile(ctx context.Context) (raised string, err error) {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if s.known {
+		return "", nil
+	}
+	is := fileID(s.path)
+	if is == "" {
+		s.known = true
+		return "", nil
+	}
+	var was string
+	if err := s.reader().get(ctx, []any{&was}, `SELECT coalesce(file, '') FROM feed`); err != nil {
+		return "", dbErr(ctx, err)
+	}
+	if was != is {
+		if err := s.inTx(ctx, func(t *txn) error {
+			// Without a file, this can be a copy too: from before the first was
+			// written down. The original may have given out cursors since.
+			n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1`, is)
+			if n > 0 {
+				raised = fmt.Sprintf("from (%s) to (%s)", cmp.Or(was, "a file that was not noted"), is)
+			}
+			return err
+		}); err != nil {
+			return "", err
+		}
+	}
+	s.known = true
+	return raised, nil
 }
 
 // Feed implements store.Feeds.
 func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
+	raised, err := s.checkFile(ctx)
+	if err != nil {
+		return store.Page{}, err
+	}
 	threads, trees, scopes := store.SplitSelector(sel)
 	var pages []store.Page
 	if len(threads)+len(trees) > 0 || len(scopes) == 0 {
@@ -90,14 +190,25 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		pages = append(pages, p)
 	}
 	for _, scope := range scopes {
+		few, err := s.narrow(ctx, scope, after)
+		if err != nil {
+			return store.Page{}, err
+		}
 		from, to := scope.PathRange()
-		p, err := s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
+		var p store.Page
+		if few {
+			p, err = s.page(ctx, narrowPage, after, limit, from, to)
+		} else {
+			p, err = s.page(ctx, scopePage, after, limit, scope.Tenant(), from, to)
+		}
 		if err != nil {
 			return store.Page{}, err
 		}
 		pages = append(pages, p)
 	}
-	return store.MergePages(pages), nil
+	p := store.MergePages(pages)
+	p.Raised = raised
+	return p, nil
 }
 
 // known leaves out what is no id.
@@ -111,11 +222,17 @@ func known(ids []string) []string {
 	return out
 }
 
+// nextGeneration is higher than the one before, and has the seconds since 1970
+// above 31 random bits. An older copy of the file can be put back and raised
+// within the second, or on a host whose clock is behind, and still gets a number
+// that no reader has seen.
+const nextGeneration = `max(generation, :now / 1000000 << 31) + 1 + (random() & 2147483647)`
+
 // RaiseGeneration implements store.Feeds.
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 	var generation int64
 	err := s.inTx(ctx, func(t *txn) error {
-		return t.get(ctx, []any{&generation}, `UPDATE feed SET generation = max(generation + 1, :now / 1000000) RETURNING generation`)
+		return t.get(ctx, []any{&generation}, `UPDATE feed SET file = coalesce($1, file), generation = `+nextGeneration+` RETURNING generation`, optional{key(fileID(s.path))})
 	})
 	return generation, err
 }

@@ -76,7 +76,28 @@ func TestMigrateFromVersion1(t *testing.T) {
 	}
 }
 
-// A row that another transaction has locked is skipped, not waited for.
+// until waits for something that happens by itself.
+func until(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for end := time.Now().Add(30 * time.Second); !done(); <-tick.C {
+		if time.Now().After(end) {
+			t.Fatalf("waited 30s until %s", what)
+		}
+	}
+}
+
+// waiters returns how many of the pool's connections wait for a lock now. The
+// pool has the name for its connections to itself.
+func waiters(t *testing.T, db *dbtest.DB, name string) (n int) {
+	t.Helper()
+	db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, name)
+	return n
+}
+
+// A row that another transaction has locked is listed and not claimed, and nobody
+// waits for it.
 func TestLockedRowsAreSkipped(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.Postgres(t)
@@ -95,7 +116,10 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	if err != nil || old == nil {
 		t.Fatal(old, err)
 	}
-	time.Sleep(10 * time.Millisecond)
+	until(t, "the lease lapses", func() (lapsed bool) {
+		db.Row(t, []any{&lapsed}, `SELECT lease_until < clock_timestamp() FROM threads WHERE id = $1`, th.ID)
+		return lapsed
+	})
 	look := func() (listed int, lease *model.Lease) {
 		t.Helper()
 		wakes, err := s.Ready(ctx, nil, nil, 10, 10)
@@ -109,8 +133,8 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 		return len(wakes), lease
 	}
 	if err := s.Fenced(ctx, *old, func(store.Fenced) error {
-		if listed, lease := look(); listed != 0 || lease != nil {
-			t.Errorf("%d threads listed and lease %v while the row is locked; want neither", listed, lease)
+		if listed, lease := look(); listed != 1 || lease != nil {
+			t.Errorf("%d threads listed and lease %v while the row is locked; want the thread and no lease", listed, lease)
 		}
 		return nil
 	}); err != nil {
@@ -118,6 +142,42 @@ func TestLockedRowsAreSkipped(t *testing.T) {
 	}
 	if listed, lease := look(); listed != 1 || lease == nil {
 		t.Errorf("%d threads listed and lease %v afterwards; want the thread", listed, lease)
+	}
+}
+
+// A look for work locks no row, whatever it lists. With a lock on it, a lease
+// that has just run out could not be renewed.
+func TestReadyOnlyReads(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var threads []string
+	for range 2 {
+		th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Store.Submit(ctx, th.ID, store.Submission{}); err != nil {
+			t.Fatal(err)
+		}
+		threads = append(threads, th.ID)
+	}
+	if l, err := db.Store.Claim(ctx, threads[0], "w1", -time.Second); err != nil || l == nil {
+		t.Fatal(l, err)
+	}
+	cfg := db.Pool().Config()
+	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	s := postgres.New(pool)
+	defer s.Close()
+	if w, err := s.Ready(ctx, []store.RuntimeVersion{{Name: "r"}}, nil, 10, 10); err != nil || len(w) != 2 {
+		t.Errorf("a session that may only read lists %v, %v; want the lease that ran out and the thread without one", w, err)
 	}
 }
 
@@ -254,6 +314,8 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 	ok(db.Migrate(ctx))
 	cfg := db.Pool().Config()
 	cfg.MaxConns = 4
+	name := fmt.Sprintf("botcore test %x", rand.Uint64())
+	cfg.ConnConfig.RuntimeParams["application_name"] = name
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	ok(err)
 	t.Cleanup(pool.Close)
@@ -303,7 +365,10 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(200 * time.Millisecond) // they all wait
+	until(t, "all submits wait, and one of them in the database", func() bool {
+		_, tenants, _ := s.Lines()
+		return tenants == 8 && waiters(t, db, name) > 0
+	})
 	quick := func(what string, fn func(context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -331,7 +396,7 @@ func TestSubmitsThatWaitLeaveConnections(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(200 * time.Millisecond)
+	until(t, "cancels have every place for a transaction", func() bool { return waiters(t, db, name) == 3 })
 	quick("a heartbeat", renew)
 	quick("a token's lookup", find)
 	release()
@@ -365,6 +430,8 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 			ok(db.Migrate(ctx))
 			cfg := db.Pool().Config()
 			cfg.MaxConns = 5
+			name := fmt.Sprintf("botcore test %x", rand.Uint64())
+			cfg.ConnConfig.RuntimeParams["application_name"] = name
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
 			ok(err)
 			t.Cleanup(pool.Close)
@@ -401,7 +468,11 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 						})
 					}
 				}
-				time.Sleep(2 * time.Second) // they have all found their thread locked
+				until(t, "every submit is in line, and every thread was found locked", func() bool {
+					submits, _, found := s.Lines()
+					return submits == tc.threads*tc.each && found == tc.threads
+				})
+				until(t, "one waits in the database", func() bool { return waiters(t, db, name) > 0 })
 				const writes = 15
 				var worst, all time.Duration
 				for range writes {
@@ -438,4 +509,73 @@ func TestSubmitsToLockedThreadsHoldUpNoOther(t *testing.T) {
 			}
 		})
 	}
+}
+
+// There is room for more reads at once in a larger pool, and for as many as were
+// asked for.
+func TestCatchUpsFollowThePool(t *testing.T) {
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		conns     int32
+		ask, want int
+	}{{1, 0, 2}, {5, 0, 2}, {16, 0, 8}, {5, 7, 7}} {
+		cfg := db.Pool().Config()
+		cfg.MaxConns = tc.conns
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := postgres.New(pool)
+		if got := s.CatchUps(tc.ask); got != tc.want {
+			t.Errorf("with %d connections and %d asked for: %d; want %d", tc.conns, tc.ask, got, tc.want)
+		}
+		s.Close()
+		pool.Close()
+	}
+}
+
+// However many threads are ready, a look for work reads about as many as it
+// lists.
+func TestReadyReadsWhatItLists(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const threads, tenants = 20_000, 10
+	db.Exec(t, fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, ready_at)
+		SELECT id, id, 't' || i %% %[2]d, 't' || i %% %[2]d || '/', 'r', '{}', clock_timestamp() - i * interval '1 second'
+		FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, %[1]d) i) s`, threads, tenants))
+	db.Exec(t, `ANALYZE threads`)
+	var plan []struct{ Plan planNode }
+	if err := db.Pool().QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+postgres.ReadyQuery,
+		postgres.ReadyArgs([]store.RuntimeVersion{{Name: "r"}}, nil, 64, 4)...).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	// One probe and four threads for each tenant, and a step or two between them.
+	if n := plan[0].Plan.read("threads"); n < 4*tenants || n > 20*tenants {
+		t.Errorf("a look at %d tenants with %d threads read %v rows", tenants, threads, n)
+	}
+}
+
+type planNode struct {
+	Relation string  `json:"Relation Name"`
+	Rows     float64 `json:"Actual Rows"`
+	Filtered float64 `json:"Rows Removed by Filter"`
+	Loops    float64 `json:"Actual Loops"`
+	Plans    []planNode
+}
+
+// read counts the rows of a table that the plan looked at.
+func (p planNode) read(table string) (n float64) {
+	if p.Relation == table {
+		n = (p.Rows + p.Filtered) * p.Loops
+	}
+	for _, c := range p.Plans {
+		n += c.read(table)
+	}
+	return n
 }

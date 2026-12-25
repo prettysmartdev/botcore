@@ -102,7 +102,7 @@ func TestCommitRefusesBadInput(t *testing.T) {
 			t.Errorf("%s: got %v; want ErrInvalid", what, err)
 		}
 	}
-	for _, typ := range []string{"", "turn.started", "turn.mine", "step.text", "step.x", "child.spawned", "child.x", "question", "answer"} {
+	for _, typ := range []string{"", "turn.started", "turn.mine", "step.text", "step.x", "child.spawned", "child.x", "question", "question.x", "answer"} {
 		refuse("event type "+typ, "k", `1`, model.NewEvent{Type: "fine"}, model.NewEvent{Type: typ})
 	}
 	refuse("event data", "k", `1`, model.NewEvent{Type: "x", Data: json.RawMessage(`{`)})

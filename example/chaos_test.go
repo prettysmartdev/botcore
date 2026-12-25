@@ -47,7 +47,7 @@ func TestChaosEmbedded(t *testing.T) {
 // that, and checks what became of each.
 func chaos(t *testing.T, e *env, pause time.Duration, victim func() *proc) {
 	rounds := 30
-	if v, err := strconv.Atoi(os.Getenv("BOTCORE_CHAOS_ROUNDS")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(os.Getenv("BOTCORE_TEST_CHAOS_ROUNDS")); err == nil && v > 0 {
 		rounds = v
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rounds)*20*time.Second+2*time.Minute)
@@ -176,7 +176,7 @@ func driveOrder(ctx context.Context, c *client.Client, order string) (string, []
 		if answered || len(ofType(evs, "question")) == 0 {
 			return nil
 		}
-		_, err := retry(ctx, func() (bool, error) {
+		_, err := retry(ctx, func() (client.Answered, error) {
 			return c.Answer(ctx, th, sub.Turn, "approve", map[string]bool{"approve": true})
 		})
 		answered = err == nil

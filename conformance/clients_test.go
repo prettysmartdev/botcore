@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"connectrpc.com/connect"
 )
 
 // client is a conformance client of one language: a program that makes the
@@ -45,7 +48,9 @@ type returned struct {
 }
 
 type failure struct {
-	Code string `json:"code"`
+	Code        string `json:"code"`
+	Retryable   bool   `json:"retryable"`
+	Unreachable bool   `json:"unreachable"`
 }
 
 // followed is one thing that a subscription said.
@@ -94,6 +99,9 @@ type clientOptions struct {
 	heartbeat time.Duration // the default is 15 seconds
 	streamAge time.Duration // the default is 10 minutes
 	recheck   time.Duration // the default is not to check the login of an open stream
+	streams   int           // how many a login can have; the default is the SDK's
+	token     string        // the default is the right one
+	slow      bool          // its answers come late; see slowRelay
 }
 
 // client starts a client. name is new for each in the world.
@@ -105,12 +113,17 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	if o.streamAge == 0 {
 		o.streamAge = 10 * time.Minute
 	}
-	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: w.relay(),
+	o.token = cmp.Or(o.token, token)
+	way := w.relay
+	if o.slow {
+		way = w.slowRelay
+	}
+	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: way(o.token),
 		ready: make(chan struct{}), replies: map[int]chan returned{}, follows: map[string][]followed{}}
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
-	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": token,
-		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds()})))
+	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": o.token,
+		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams})))
 	cmd.Stdout = c
 	var err error
 	if c.in, err = cmd.StdinPipe(); err != nil {
@@ -302,15 +315,41 @@ func (c *client) stop() {
 	}
 }
 
-// relay is a client's way to botcore, which the suite can cut.
+// relay is a client's way to botcore, which the suite can cut, or answer itself.
 type relay struct {
 	url string
 
 	mu    sync.Mutex
 	conns map[net.Conn]bool
+	fault error // what the next calls get instead of an answer of botcore
+	times int   // how many calls
 }
 
-func (w *world) relay() *relay {
+// fail has the next calls fail with err, as botcore writes an error.
+func (r *relay) fail(err error, times int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fault, r.times = err, times
+}
+
+// left is how many calls of the last fail are still to come.
+func (r *relay) left() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.times
+}
+
+func (r *relay) takeFault() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.times == 0 {
+		return nil
+	}
+	r.times--
+	return r.fault
+}
+
+func (w *world) relay(token string) *relay {
 	w.t.Helper()
 	target, err := url.Parse(w.d.url)
 	if err != nil {
@@ -339,6 +378,10 @@ func (w *world) relay() *relay {
 		if got := req.Header.Get(versionHeader); got != protocolVersion {
 			w.complain("the client sent %s with protocol version %q", req.URL.Path, got)
 		}
+		if err := r.takeFault(); err != nil {
+			_ = connect.NewErrorWriter().Write(rw, req, err)
+			return
+		}
 		// Without this, Go's HTTP/1 server is done with the request's body when the
 		// answer begins, which can cut a stream short.
 		_ = http.NewResponseController(rw).EnableFullDuplex()
@@ -347,6 +390,62 @@ func (w *world) relay() *relay {
 	go func() { _ = srv.Serve(ln) }()
 	w.t.Cleanup(func() { _ = srv.Close() })
 	return r
+}
+
+// slowRelay passes on the bytes as they are, those of botcore a second late. So
+// botcore has answered long before the client can know, and if botcore resets the
+// connection meanwhile, that is all the client sees. The suite can't cut it or
+// have it fail.
+func (w *world) slowRelay(string) *relay {
+	w.t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go w.passSlowly(client.(*net.TCPConn))
+		}
+	}()
+	return &relay{url: "http://" + ln.Addr().String()}
+}
+
+func (w *world) passSlowly(client *net.TCPConn) {
+	defer client.Close()
+	botcore, err := net.Dial("tcp", strings.TrimPrefix(w.d.url, "http://"))
+	if err != nil {
+		return
+	}
+	defer botcore.Close()
+	go func() {
+		part := make([]byte, 64<<10)
+		for {
+			n, err := botcore.Read(part)
+			select {
+			case <-time.After(time.Second):
+			case <-w.ctx.Done():
+			}
+			if _, failed := client.Write(part[:n]); failed != nil {
+				err = failed
+			}
+			if err == io.EOF {
+				_ = client.CloseWrite() // it may still be sending
+				return
+			}
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+		}
+	}()
+	if _, err := io.Copy(botcore, client); err != nil {
+		_ = client.SetLinger(0) // so that the Close is a reset too
+	}
 }
 
 func (r *relay) track(c net.Conn, state http.ConnState) {
@@ -369,7 +468,8 @@ func (r *relay) cut() {
 }
 
 // browse makes a request of a browser. A nil login is none.
-func (c *client) browse(login *grant, method, path, contentType, body string) (*http.Response, error) {
+// headers are more names and values in turn.
+func (c *client) browse(login *grant, method, path, contentType, body string, headers ...string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(c.w.ctx, method, c.bff+path, strings.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -380,14 +480,17 @@ func (c *client) browse(login *grant, method, path, contentType, body string) (*
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	for i := 0; i < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	return direct.Do(req)
 }
 
 // request makes a request of a browser, and returns the status with the code of
 // the error, if there is one, and the body.
-func (c *client) request(login *grant, method, path, contentType, body string) (outcome string, answer []byte) {
+func (c *client) request(login *grant, method, path, contentType, body string, headers ...string) (outcome string, answer []byte) {
 	c.w.t.Helper()
-	res, err := c.browse(login, method, path, contentType, body)
+	res, err := c.browse(login, method, path, contentType, body, headers...)
 	if err != nil {
 		c.w.t.Fatal(err)
 	}
@@ -397,6 +500,16 @@ func (c *client) request(login *grant, method, path, contentType, body string) (
 	}
 	if answer, err = io.ReadAll(res.Body); err != nil {
 		c.w.t.Fatal(err)
+	}
+	later := ""
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+		later = "1"
+	}
+	if got := res.Header.Get("Retry-After"); got != later {
+		c.w.t.Errorf("%s %s: %d with Retry-After %q, want %q", method, path, res.StatusCode, got, later)
+	}
+	if got := res.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		c.w.t.Errorf("%s %s has X-Content-Type-Options %q", method, path, got)
 	}
 	if got := res.Header.Get("Content-Type"); got != "application/json" {
 		c.w.t.Errorf("%s %s has the type %q", method, path, got)
@@ -447,7 +560,7 @@ func (c *client) listen(login grant, query, lastID string) *eventStream {
 		_ = res.Body.Close()
 		c.w.t.Fatalf("GET /events?%s: %d %s", query, res.StatusCode, body)
 	}
-	for name, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no"} {
+	for name, want := range map[string]string{"Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"} {
 		if got := res.Header.Get(name); got != want {
 			c.w.t.Errorf("a stream has %s: %q, want %q", name, got, want)
 		}

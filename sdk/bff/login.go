@@ -44,9 +44,10 @@ const (
 // openStream is a stream, from before its login is known until it is over.
 type openStream struct {
 	// These are guarded by Handler.mu.
-	key    string
-	known  bool     // whether key is
-	missed []string // keys that were closed while this one's wasn't known
+	key     string
+	known   bool     // whether key is
+	missed  []string // keys that were closed while this one's wasn't known
+	counted bool     // whether it is in Handler.perKey
 
 	once sync.Once
 	why  ending        // read it after over is closed
@@ -81,8 +82,7 @@ func (s *openStream) last(place string) []byte {
 	return b
 }
 
-// noLogin is the end of a stream whose browser has to log in. The status is what
-// tells it from other refusals, as it does in an answer.
+// noLogin is the end of a stream whose browser has to log in.
 var noLogin = problem{Code: string(errNoLogin.Code), Message: errNoLogin.Message, Status: http.StatusUnauthorized}
 
 func (h *Handler) open() *openStream {
@@ -94,21 +94,36 @@ func (h *Handler) open() *openStream {
 }
 
 // name says whose stream it is. A login that was closed since open can have been
-// read before the app ended it.
-func (h *Handler) name(s *openStream, key string) {
+// read before the app ended it. It is false if the login has all the streams that
+// it can have.
+func (h *Handler) name(s *openStream, key string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if most := h.cfg.MaxStreamsPerLogin; key != "" && most > 0 {
+		if h.perKey[key] >= most {
+			return false
+		}
+		h.perKey[key]++
+		s.counted = true
+	}
 	s.key, s.known = key, true
 	if slices.Contains(s.missed, key) {
 		s.end(closed)
 	}
 	s.missed = nil
+	return true
 }
 
 func (h *Handler) forget(s *openStream) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.streams, s)
+	if s.counted {
+		s.counted = false
+		if h.perKey[s.key]--; h.perKey[s.key] == 0 {
+			delete(h.perKey, s.key)
+		}
+	}
 }
 
 // CloseStreams closes the open streams of a login at once: those for which
@@ -187,7 +202,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 	select {
 	case busy <- struct{}{}:
 	default:
-		return session{}, errors.New("the login function is still busy with an earlier check")
+		return session{}, errors.New("bff: the login function is still busy with an earlier check")
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(loginTimeout, h.cfg.LoginRecheck))
 	defer cancel()
@@ -202,7 +217,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 		// net/http isn't there to recover, and a panic would end the process.
 		defer func() {
 			if p := recover(); p != nil {
-				a.err = fmt.Errorf("the login function panicked: %v", p)
+				a.err = fmt.Errorf("bff: the login function panicked: %v", p)
 			}
 			<-busy
 			answers <- a
@@ -213,7 +228,7 @@ func (h *Handler) loginAgain(ctx context.Context, r *http.Request, busy chan str
 	case a := <-answers:
 		return a.session, a.err
 	case <-ctx.Done():
-		return session{}, fmt.Errorf("the login function took too long: %w", ctx.Err())
+		return session{}, fmt.Errorf("bff: the login function took too long: %w", ctx.Err())
 	}
 }
 

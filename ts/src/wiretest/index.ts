@@ -51,8 +51,8 @@ export class Server implements Backend, ClientBackend {
   readonly early: Text[] = [];
   readonly nexts: Next[] = [];
   readonly saves: t.Save[] = [];
-  /** The ids given to deletionDone. */
-  readonly confirmed: bigint[] = [];
+  /** The ids and takes given to deletionDone, such as "7/a". */
+  readonly confirmed: string[] = [];
   /** What an app sent, by method. */
   readonly threads: t.NewThread[] = [];
   readonly submits: t.Submit[] = [];
@@ -187,9 +187,9 @@ export class Server implements Backend, ClientBackend {
     return leases.map((l) => state(l.thread));
   }
 
-  async deletionDone(_runner: string, id: bigint): Promise<void> {
+  async deletionDone(_runner: string, id: bigint, take: string): Promise<void> {
     this.#enter("deletionDone");
-    this.confirmed.push(id);
+    this.confirmed.push(`${id}/${take}`);
   }
 
   /** Gives two events at a time unless asked for fewer. */
@@ -211,10 +211,10 @@ export class Server implements Backend, ClientBackend {
     return { turn: `turn-${this.submits.length}`, created: true, steered: s.steer };
   }
 
-  async answer(a: Answer): Promise<boolean> {
+  async answer(a: Answer): Promise<t.Answered> {
     this.#enter("answer");
     this.answers.push(a);
-    return this.answers.length === 1;
+    return this.answers.length === 1 ? { accepted: true } : { accepted: false, refusal: "answered" };
   }
 
   async cancelWork(target: string, id: string): Promise<void> {

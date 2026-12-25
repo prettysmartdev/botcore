@@ -60,7 +60,7 @@ func TestGoldenStream(t *testing.T) {
 		}
 		got, err := frame(u)
 		if line.End != nil {
-			got, err = endFrame(&refusal{404, line.End.Code, line.End.Message})
+			got, err = endFrame(&refusal{line.End.Status, line.End.Code, line.End.Message})
 		}
 		if err != nil {
 			t.Fatal(err)

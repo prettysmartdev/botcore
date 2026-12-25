@@ -16,6 +16,8 @@
  * - `limit_exceeded`: a tree limit is reached.
  * - `has_children`: a thread with children can only be deleted as a tree.
  * - `internal`: botcore failed. The detail is in its log.
+ * - `unavailable`: botcore was reached, but can't do its work right now, for example because it
+ *   can't reach its database. Try again later. It isn't known whether the call took effect.
  * - `cancelled`: the turn was cancelled. Only the SDK uses this one: it is the
  *   reason of the turn's signal when that happens.
  */
@@ -31,6 +33,7 @@ export type ErrorCode =
   | "limit_exceeded"
   | "has_children"
   | "internal"
+  | "unavailable"
   | "cancelled";
 
 /** A failure botcore reports. Test for one with {@link hasCode}. */
@@ -92,6 +95,22 @@ export function toError(thrown: unknown): Error {
 /** The text that botcore stores for an error. */
 export function errorText(err: Error): string {
   return storableText(err.message || err.name);
+}
+
+/** How many bytes shortError leaves of a text. */
+const shortBytes = 900;
+
+/**
+ * Cuts the text of an error that botcore refused, which knows how much it stores and doesn't tell.
+ * The start says most, and an error that isn't stored at all makes the work run again. The SDK for
+ * Go cuts at the same byte.
+ */
+export function shortError(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= shortBytes) return text;
+  // As a stream, it leaves out the half of a character at the end.
+  const start = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(0, shortBytes), { stream: true });
+  return `${start}… (cut, it had ${bytes.length} bytes)`;
 }
 
 /** Replaces what a database can't store in a text: zero characters, and halves of a character. */

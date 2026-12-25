@@ -77,6 +77,26 @@ Your work was cut off here and was not finished: lost`
 	}
 }
 
+// A turn that was handed back starts again with the same input, and turns that
+// are cancelled in the queue end while another one runs.
+func TestTranscriptOfOneTurnIsWhole(t *testing.T) {
+	const start = `{"attempt":1,"input":[{"role":"user","text":"hello"}]}`
+	events := []core.Event{
+		ev("1", "", "turn.started", start),
+		ev("1", "", "turn.requeued", `{"attempt":1}`),
+		ev("1", "", "turn.started", start),
+		ev("1", "acp/1", "step.text", `{"offset":0,"text":"hi "}`),
+		ev("2", "", "turn.ended", `{"status":"cancelled","error":"cancelled"}`),
+		ev("1", "acp/1", EventMessage, `{"text":"hi there"}`),
+		ev("1", "", "turn.ended", `{"status":"done"}`),
+		ev("3", "", "turn.ended", `{"status":"cancelled","error":"cancelled"}`),
+	}
+	got, err := Transcript(seq(events), 10_000)
+	if want := "[User]\nhello\n\n[You]\nhi there"; err != nil || got != want {
+		t.Errorf("transcript is\n%s\n(%v)\n\nwant\n%s", got, err, want)
+	}
+}
+
 func TestTranscriptKeepsTheNewestPart(t *testing.T) {
 	var events []core.Event
 	for i := range 500 {

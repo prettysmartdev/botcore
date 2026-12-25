@@ -11,8 +11,7 @@ import (
 )
 
 type clientServer struct {
-	cmds   *command.Commands
-	access *command.Access
+	cmds *command.Commands
 }
 
 func messagesIn(in []*botcorev1.Message) []model.Message {
@@ -32,10 +31,7 @@ func messagesOut(in []model.Message) []*botcorev1.Message {
 }
 
 func (s *clientServer) CreateThread(ctx context.Context, req *connect.Request[botcorev1.CreateThreadRequest]) (*connect.Response[botcorev1.CreateThreadResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	m := req.Msg
 	th, cerr := s.cmds.CreateThread(ctx, id, m.GetScope(), m.GetLabels(), m.GetRuntime(), m.GetBot())
 	if cerr != nil {
@@ -45,10 +41,7 @@ func (s *clientServer) CreateThread(ctx context.Context, req *connect.Request[bo
 }
 
 func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	m := req.Msg
 	var mode model.SubmitMode
 	switch m.GetMode() {
@@ -66,24 +59,24 @@ func (s *clientServer) Submit(ctx context.Context, req *connect.Request[botcorev
 	return connect.NewResponse(&botcorev1.SubmitResponse{TurnId: sent.Turn, Created: sent.Created, Steered: sent.Steered}), nil
 }
 
+var refusals = map[model.AnswerRefusal]botcorev1.AnswerRefusal{
+	model.AnswerAnswered:  botcorev1.AnswerRefusal_ANSWER_REFUSAL_ANSWERED,
+	model.AnswerExpired:   botcorev1.AnswerRefusal_ANSWER_REFUSAL_EXPIRED,
+	model.AnswerTurnEnded: botcorev1.AnswerRefusal_ANSWER_REFUSAL_TURN_ENDED,
+}
+
 func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev1.AnswerRequest]) (*connect.Response[botcorev1.AnswerResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	m := req.Msg
-	ok, cerr := s.cmds.Answer(ctx, id, m.GetThreadId(), m.GetTurnId(), m.GetKey(), m.GetAnswer())
+	refused, cerr := s.cmds.Answer(ctx, id, m.GetThreadId(), m.GetTurnId(), m.GetKey(), m.GetAnswer())
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: ok}), nil
+	return connect.NewResponse(&botcorev1.AnswerResponse{Accepted: refused == "", Refusal: refusals[refused]}), nil
 }
 
 func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	m := req.Msg
 	target := command.CancelTarget{Turn: m.GetTurnId(), Thread: m.GetThreadId(), Tree: m.GetTreeId()}
 	if cerr := s.cmds.Cancel(ctx, id, target); cerr != nil {
@@ -93,10 +86,7 @@ func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev1.DeleteRequest]) (*connect.Response[botcorev1.DeleteResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	if cerr := s.cmds.Delete(ctx, id, req.Msg.GetThreadId(), req.Msg.GetTree()); cerr != nil {
 		return nil, toConnect(cerr)
 	}
@@ -104,10 +94,7 @@ func (s *clientServer) Delete(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) ListEvents(ctx context.Context, req *connect.Request[botcorev1.ListEventsRequest]) (*connect.Response[botcorev1.ListEventsResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	m := req.Msg
 	evs, last, cerr := s.cmds.ListEvents(ctx, id, m.GetThreadId(), m.GetAfterSeq(), int(m.GetLimit()))
 	if cerr != nil {
@@ -130,10 +117,7 @@ func botOut(b model.Bot) *botcorev1.Bot {
 }
 
 func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev1.PutBotRequest]) (*connect.Response[botcorev1.PutBotResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	bot, created, cerr := s.cmds.PutBot(ctx, id, req.Msg.GetName(), req.Msg.GetRuntime(), req.Msg.GetRefs())
 	if cerr != nil {
 		return nil, toConnect(cerr)
@@ -142,10 +126,7 @@ func (s *clientServer) PutBot(ctx context.Context, req *connect.Request[botcorev
 }
 
 func (s *clientServer) GetBot(ctx context.Context, req *connect.Request[botcorev1.GetBotRequest]) (*connect.Response[botcorev1.GetBotResponse], error) {
-	id, err := identify(ctx, s.access, req.Header())
-	if err != nil {
-		return nil, err
-	}
+	id := caller(ctx)
 	bot, cerr := s.cmds.GetBot(ctx, id, req.Msg.GetName(), int(req.Msg.GetVersion()))
 	if cerr != nil {
 		return nil, toConnect(cerr)

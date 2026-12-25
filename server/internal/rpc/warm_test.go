@@ -210,7 +210,7 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 		d := want(t, work, (*botcorev1.WorkResponse).GetDeleted)
 		got[d.GetThreadId()] = d
 		for range 2 { // a repeat is fine
-			call(t, s.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: "r1", Id: d.GetId()})
+			call(t, s.runtime.DeletionDone, &botcorev1.DeletionDoneRequest{RunnerId: "r1", Id: d.GetId(), Take: d.GetTake()})
 		}
 	}
 	d := got[thread]
@@ -307,7 +307,7 @@ func TestUnsentTurnsGoElsewhere(t *testing.T) {
 	}}
 	defer small.CloseIdleConnections()
 	stream, err := botcorev1connect.NewRuntimeServiceClient(&http.Client{Transport: small}, s.url,
-		connect.WithAcceptCompression("gzip", nil, nil)).Work(ctx, req)
+		connect.WithAcceptCompression("gzip", nil, nil), connect.WithInterceptors(versioned{})).Work(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}

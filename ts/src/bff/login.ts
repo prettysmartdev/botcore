@@ -35,6 +35,8 @@ export class OpenStream {
   readonly over: AbortSignal = this.#over.signal;
   ending: Ending | undefined;
   key: string | undefined;
+  /** Whether it counts among those of its key. */
+  counted = false;
   /** Keys that were closed while this one's wasn't known. */
   readonly missed = new Set<string>();
 
@@ -47,6 +49,11 @@ export class OpenStream {
 
 export class OpenStreams {
   readonly #all = new Set<OpenStream>();
+  /** How many of the streams have a key. */
+  readonly #perKey = new Map<string, number>();
+
+  /** Below 0, a login can have any number of streams. */
+  constructor(readonly mostPerKey: number) {}
 
   open(): OpenStream {
     const stream = new OpenStream();
@@ -54,14 +61,26 @@ export class OpenStreams {
     return stream;
   }
 
-  /** Says whose stream it is. A login that was closed since `open` can have been read before the app ended it. */
-  name(stream: OpenStream, key = ""): void {
+  /** Says whose stream it is. A login that was closed since `open` can have been read before the app ended it. It is false if the login has all the streams that it can have. */
+  name(stream: OpenStream, key = ""): boolean {
+    if (key && this.mostPerKey > 0) {
+      const open = this.#perKey.get(key) ?? 0;
+      if (open >= this.mostPerKey) return false;
+      this.#perKey.set(key, open + 1);
+      stream.counted = true;
+    }
     stream.key = key;
     if (stream.missed.has(key)) stream.end("closed");
+    return true;
   }
 
   forget(stream: OpenStream): void {
     this.#all.delete(stream);
+    if (!stream.counted) return;
+    stream.counted = false;
+    const left = this.#perKey.get(stream.key!)! - 1;
+    if (left > 0) this.#perKey.set(stream.key!, left);
+    else this.#perKey.delete(stream.key!);
   }
 
   close(key: string): void {
@@ -99,9 +118,9 @@ export async function watch(stream: OpenStream, signal: AbortSignal, { ask, was,
   let busy = false;
   const again = async (): Promise<Login | undefined> => {
     // A function that takes no notice of its signal goes on, and there is no second one beside it.
-    if (busy) throw new Error("the login function is still busy with an earlier check");
+    if (busy) throw new Error("bff: the login function is still busy with an earlier check");
     const scope = new Scope(signal);
-    const limit = timer(() => scope.end(new Error("the login function took too long")), Math.min(loginTimeout, every));
+    const limit = timer(() => scope.end(new Error("bff: the login function took too long")), Math.min(loginTimeout, every));
     try {
       return await new Promise((resolve, reject) => {
         onAbort(scope.signal, () => reject(scope.signal.reason));

@@ -1,10 +1,10 @@
 # Build, check and test every Go module in the repository, and the npm package in
 # ts/.
 #
-# Each module has its own go.mod, so Go commands run once per module. A module
-# whose directory is missing is skipped.
+# Each module has its own go.mod, so Go commands run once per module. go.work
+# lists them, and has Go build each with the others as they are here.
 
-MODULES := proto server sdk example conformance conformance/runners/go tools/layers
+MODULES := $(shell sed -n 's|^[[:space:]]*\./||p' go.work)
 
 # The branch `make breaking` compares the schema with.
 BASE ?= origin/main
@@ -14,6 +14,7 @@ BASE ?= origin/main
 # plugin versions, so changing one here also changes the generated files.
 BUF_VERSION                := v1.76.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
+GOVULNCHECK_VERSION        := v1.11.0
 PROTOC_GEN_CONNECT_VERSION := v1.21.1
 
 # Database tests run on the Postgres that BOTCORE_TEST_DATABASE_URL names.
@@ -26,6 +27,7 @@ POSTGRES_PORT      ?= 5433
 TEST_DATABASE_URL  := $(or $(BOTCORE_TEST_DATABASE_URL),postgres://postgres@127.0.0.1:$(POSTGRES_PORT)/botcore_test?sslmode=disable)
 NEEDS_POSTGRES     := $(if $(BOTCORE_TEST_DATABASE_URL),,postgres)
 WITH_DB            := BOTCORE_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' BOTCORE_TEST_REQUIRE_DB=1
+WITH_REAL          := BOTCORE_TEST_REAL=1
 WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_DB
 
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
@@ -48,13 +50,12 @@ SKIP_SLOW = skip= && if [ "$$m" = example ]; then skip='$(FAILURE_TESTS)'; elif 
 GOTOOLS_BIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
 export PATH := $(GOTOOLS_BIN):$(PATH)
 
-# $(call each_module,command) runs a command in every module that exists, carries
+# $(call each_module,command) runs a command in every module, carries
 # on after a failure so one run shows every problem, and fails at the end if any
 # failed. The command can use $$m, the module's directory.
 define each_module
 @status=0; \
 for m in $(MODULES); do \
-	if [ ! -f "$$m/go.mod" ]; then echo "== $$m: not there, skipped"; continue; fi; \
 	echo "== $$m"; \
 	(cd "$$m" && $(1)) || status=1; \
 done; \
@@ -63,13 +64,13 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers outside vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
 dev: export BOTCORE_DATABASE_URL ?= sqlite:$(CURDIR)/botcore.db
 dev: export BOTCORE_LISTEN ?= 127.0.0.1:8080
-dev: export BOTCORE_TOKEN ?= dev
+dev: export BOTCORE_TOKEN ?= dev-token-for-this-machine
 dev:
 	@cd example && go build -o ../bin/embedded ./cmd/embedded && exec ../bin/embedded
 
@@ -127,16 +128,30 @@ layers:
 	@cd tools/layers && go run . -root ../.. $(MODULES)
 	@node ts/scripts/layers.mjs
 
+# Whether the modules work without the rest of the repository, as they have to for
+# everyone else. The first part checks that each go.mod is complete by itself.
+outside:
+	$(call each_module,GOWORK=off go mod tidy -diff)
+	@cd tools/outside && go run . -root ../..
+
+# Known vulnerabilities in what the modules call, Go's own packages included, so
+# the result also depends on the version of Go. It asks vuln.go.dev.
+vuln:
+	GOTOOLCHAIN=auto go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	$(call each_module,govulncheck ./...)
+
 ## Tests
 
 # The runtimes against real agents and a real model endpoint, with the runner of
-# each SDK. Variables say which; without them, everything skips. See
-# aspec/devops/localdev.md.
+# each SDK. Variables say which; without them, everything skips. They cost model
+# calls, so this target alone turns them on, and no other one passes the switch
+# on. See aspec/devops/localdev.md.
+unexport BOTCORE_TEST_REAL
 test-real: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
-	cd sdk && go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
-	cd ts && npm run --silent build && node --test --test-reporter=spec dist/openresponses/real.test.js
-	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=go go test . -run TestACPRealAgents -count=1 -v -timeout 60m
-	cd example && $(WITH_DB) BOTCORE_ACP_REAL_SDK=ts go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+	cd sdk && $(WITH_REAL) go test ./openresponses -run TestRealEndpoint -count=1 -v -timeout 60m
+	cd ts && npm run --silent build && $(WITH_REAL) node --test --test-reporter=spec dist/openresponses/real.test.js
+	cd example && $(WITH_DB) $(WITH_REAL) BOTCORE_TEST_REAL_ACP_SDK=go go test . -run TestACPRealAgents -count=1 -v -timeout 60m
+	cd example && $(WITH_DB) $(WITH_REAL) BOTCORE_TEST_REAL_ACP_SDK=ts go test . -run TestACPRealAgents -count=1 -v -timeout 60m
 
 # Everything except the failure tests and the conformance suite, on SQLite. The
 # tests of ts/ that need a botcore are in test-db.
@@ -170,7 +185,7 @@ conformance-sqlite: $(NPM_INSTALLED)
 # With 1000 or more, it fails if the promised limit isn't kept.
 LOAD_TURNS ?= 1000
 test-load: $(NEEDS_POSTGRES)
-	cd example && BOTCORE_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
+	cd example && BOTCORE_TEST_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
 
 test-all: test test-db test-failure test-failure-sqlite conformance conformance-sqlite
 

@@ -18,11 +18,11 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-const testToken = "right"
+const testToken = "the right admin token"
 
 func testIdentity(t *testing.T) Identity {
 	t.Helper()
-	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken})
+	id, e := NewAccess(nil, testToken, nil).Identify(t.Context(), Credentials{Token: testToken, Version: ProtocolVersion})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -58,7 +58,7 @@ func TestErrorFrom(t *testing.T) {
 		{model.ErrUnavailable, CodeUnavailable},
 		{context.Canceled, CodeUnavailable},
 		{context.DeadlineExceeded, CodeUnavailable},
-		{Denied("no"), CodeDenied},
+		{Unauthenticated("no"), CodeUnauthenticated},
 	} {
 		code(t, tc.err.Error(), errorFrom(ctx, log, "op", tc.err), tc.want)
 		code(t, "wrapped "+tc.err.Error(), errorFrom(ctx, log, "op", fmt.Errorf("why: %w", tc.err)), tc.want)
@@ -87,7 +87,7 @@ func TestErrorFrom(t *testing.T) {
 }
 
 func TestNewChecksOptions(t *testing.T) {
-	if _, err := New(nil, nil, Options{}); err == nil {
+	if _, err := New(nil, nil, Options{}); err == nil || strings.HasPrefix(err.Error(), "command:") { // operators read it
 		t.Fatal("New accepted a queue limit of 0")
 	}
 }
@@ -112,6 +112,9 @@ func TestCallsRefusedUpFront(t *testing.T) {
 
 			"work without an id":        work(RunnerHello{Runtimes: runtimes, MaxTurns: 1}),
 			"work with a long id":       work(RunnerHello{RunnerID: strings.Repeat("x", 201), Runtimes: runtimes, MaxTurns: 1}),
+			"work with a zero byte":     work(RunnerHello{RunnerID: "r\x00", Runtimes: runtimes, MaxTurns: 1}),
+			"work: zero in a name":      work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a\x00": {}}, MaxTurns: 1}),
+			"work: zero in a version":   work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"a": {Version: "1\x00"}}, MaxTurns: 1}),
 			"work without runtimes":     work(RunnerHello{RunnerID: "r", MaxTurns: 1}),
 			"work with a nameless one":  work(RunnerHello{RunnerID: "r", Runtimes: map[string]RuntimeInfo{"": {}}, MaxTurns: 1}),
 			"work without slots":        work(RunnerHello{RunnerID: "r", Runtimes: runtimes}),
@@ -149,8 +152,9 @@ func TestCallsRefusedUpFront(t *testing.T) {
 		add("reading a bot without a name", e)
 		_, e = c.GetBot(ctx, id, "b", -1)
 		add("version -1 of a bot", e)
-		add("deletion done without a runner", c.DeletionDone(ctx, id, "", 1))
-		add("deletion done without an id", c.DeletionDone(ctx, id, "r", 0))
+		add("deletion done without a runner", c.DeletionDone(ctx, id, "", 1, "t"))
+		add("deletion done without an id", c.DeletionDone(ctx, id, "r", 0, "t"))
+		add("deletion done without a take", c.DeletionDone(ctx, id, "r", 1, ""))
 		_, e = c.NextTurn(ctx, id, lease, "t", RuntimeInfo{Caps: model.Capabilities{Park: true}})
 		add("next turn: park without replay", e)
 		_, e = c.SaveRefs(ctx, id, lease, nil, false, "t")

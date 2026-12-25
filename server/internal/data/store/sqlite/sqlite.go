@@ -11,8 +11,9 @@
 //     waits looks again now and then, in the end every 100 ms, and gets it only
 //     if it is free just then. So a store that writes without a break leaves the
 //     lock free for a moment every now and then; see rest.
-//   - A read outside a transaction is one statement on another connection. It
-//     sees the last commit and never waits for a writer.
+//   - A read outside a transaction that writes is on another connection, in most
+//     cases as one statement. It sees the last commit and never waits for a
+//     writer.
 //
 // Times are integers, in microseconds since 1970.
 package sqlite
@@ -26,9 +27,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the database/sql driver "sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -41,9 +45,17 @@ const (
 	// readers is how many reads run at once.
 	readers = 8
 	// A store that has held the write lock for restAfter, without a break,
-	// leaves it free for a restShare of the time that it held it.
+	// leaves it free for a restShare of the time that it held it, if others
+	// write to the file too. It takes that for true for sharedFor after it saw a
+	// sign of them.
 	restAfter = 20 * time.Millisecond
 	restShare = 4
+	sharedFor = 10 * time.Second
+	// Without a sign, somebody could still be waiting for a first turn. So it
+	// takes one break after aloneAfter that is longer than SQLite ever sleeps
+	// before it asks for a lock again, which is 100 ms.
+	aloneAfter = 2 * time.Second
+	aloneBreak = 110 * time.Millisecond
 )
 
 // Store implements store.Store on a file. The tables must be there already;
@@ -52,13 +64,29 @@ type Store struct {
 	write *sql.DB // one connection, and every transaction takes the write lock
 	read  *sql.DB
 	queue driver.Queue
+	busy  time.Duration // how long a transaction waits for one of another process
 	// submitWait is how long a submit or a cancel moves what the thread has in the
 	// inbox.
 	submitWait time.Duration
 
+	clock clock
+
+	// path is where the file is. known is set once the generation is known to
+	// belong to it.
+	path   string
+	fileMu sync.Mutex
+	known  bool
+
+	// lastTenant is where the last look for ready threads ended.
+	lastTenant atomic.Pointer[string]
+
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break
 	freed time.Time     // when the last one ended
+	// shared is until when others are taken to write to the file, and version is
+	// what SQLite last said about their commits.
+	shared  time.Time
+	version int64
 }
 
 var _ store.Store = (*Store)(nil)
@@ -99,7 +127,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
-	s := &Store{write: write, read: read, submitWait: 10 * time.Second}
+	s := &Store{write: write, read: read, path: path, busy: busy, submitWait: 10 * time.Second}
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -120,6 +148,10 @@ func (s *Store) DB() *sql.DB { return s.write }
 // SetQueue implements store.Store.
 func (s *Store) SetQueue(q driver.Queue) { s.queue = q }
 
+// SetLease implements store.Store. A process that never gave out a lease must
+// know it too when the clock is set.
+func (s *Store) SetLease(ttl time.Duration) { s.clock.leases(ttl) }
+
 // querier is a database or a transaction.
 type querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -129,13 +161,14 @@ type querier interface {
 // conn runs statements. It checks and converts every argument on the way in;
 // see bind.
 type conn struct {
-	q querier
+	q     querier
+	clock *clock
 	// The first failure of a statement. A transaction that has one can't
 	// commit.
 	failed error
 }
 
-func (s *Store) reader() *conn { return &conn{q: s.read} }
+func (s *Store) reader() *conn { return &conn{q: s.read, clock: &s.clock} }
 
 func (c *conn) fail(err error) error {
 	if err != nil && c.failed == nil {
@@ -146,7 +179,7 @@ func (c *conn) fail(err error) error {
 
 // exec runs a statement and returns how many rows it changed.
 func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, error) {
-	args, err := bind(query, args)
+	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return 0, c.fail(err)
 	}
@@ -160,7 +193,7 @@ func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, erro
 
 // each runs a query and calls fn after it has read a row into dst.
 func (c *conn) each(ctx context.Context, dst []any, fn func(), query string, args ...any) error {
-	args, err := bind(query, args)
+	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return c.fail(err)
 	}
@@ -217,12 +250,21 @@ func (t *txn) wake(thread, tenant string) {
 	t.wakes = append(t.wakes, driver.Wake{Thread: thread, Tenant: tenant})
 }
 
-// queueTurn stores a queued turn, makes its thread ready and wakes it. An
-// empty id is a new one.
+// queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
+// parked turn it only stores it, because its place comes when that one has ended.
+// An empty id is a new one.
 func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Message, submitKey string) (model.Turn, error) {
 	var n int64
 	var tenant string
-	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+makeReady+`
+	var parked bool
+	if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
+		return model.Turn{}, err
+	}
+	ready := makeReady
+	if parked {
+		ready = `ready_at = ready_at`
+	}
+	if err := t.get(ctx, []any{&n, &tenant}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant`, thread); err != nil {
 		return model.Turn{}, err
 	}
@@ -230,53 +272,49 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 	if err != nil {
 		return model.Turn{}, err
 	}
-	t.wake(thread, tenant)
+	if !parked {
+		t.wake(thread, tenant)
+	}
 	return turn, nil
 }
 
-// makeThreadReady makes a thread ready and wakes it.
-func (t *txn) makeThreadReady(ctx context.Context, thread string) error {
+// resume makes a thread ready and wakes it, for a reason that concerns its
+// parked turn if it has one.
+func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
 	if err := t.get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
 		return err
 	}
 	t.wake(thread, tenant)
-	return nil
+	_, err := t.exec(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
+	return err
 }
 
-// driverTx is the transaction as a queue driver sees it.
-type driverTx struct{ tx *sql.Tx }
-
-// Driver implements driver.Tx.
-func (t driverTx) Driver() any { return t.tx }
-
-// inTx runs fn in one transaction and sends its wakes: as the last thing
-// before the commit if the queue shares the transaction, else after it.
+// inTx runs fn in one transaction and sends its wakes after the commit.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	shared := s.queue != nil && s.queue.Info().SharesTx
-	wakes, err := s.commit(ctx, shared, fn)
+	wakes, err := s.commit(ctx, fn)
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	if s.queue != nil && !shared {
+	if s.queue != nil {
 		for _, w := range wakes {
 			// The work is committed. If this fails, the sweep finds it.
-			_ = s.queue.Wake(ctx, nil, w)
+			_ = s.queue.Wake(ctx, w)
 		}
 	}
 	return nil
 }
 
-func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([]driver.Wake, error) {
+func (s *Store) commit(ctx context.Context, fn func(*txn) error) ([]driver.Wake, error) {
 	c, err := s.write.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = c.Close() }() // gives it to the next writer
-	if err := s.rest(ctx); err != nil {
+	if err := s.rest(ctx, c); err != nil {
 		return nil, err
 	}
-	tx, err := c.BeginTx(ctx, nil)
+	tx, err := s.begin(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -286,24 +324,63 @@ func (s *Store) commit(ctx context.Context, shared bool, fn func(*txn) error) ([
 		s.freed = time.Now()
 		s.held += s.freed.Sub(began)
 	}()
-	t := &txn{conn: conn{q: tx}}
-	if err := s.run(ctx, t, driverTx{tx}, shared, fn); err != nil {
+	t := &txn{conn: conn{q: tx, clock: &s.clock}}
+	if err := t.run(fn); err != nil {
 		return nil, err
 	}
 	return t.wakes, tx.Commit()
 }
 
+// begin begins a transaction. While nobody else seems to use the file, it asks
+// for the lock without waiting first, because that tells whether somebody has it.
+func (s *Store) begin(ctx context.Context, c *sql.Conn) (*sql.Tx, error) {
+	if time.Now().Before(s.shared) {
+		return c.BeginTx(ctx, nil)
+	}
+	if _, err := c.ExecContext(ctx, `PRAGMA busy_timeout = 0`); err != nil {
+		return nil, err
+	}
+	tx, err := c.BeginTx(ctx, nil)
+	if _, err := c.ExecContext(context.WithoutCancel(ctx), fmt.Sprintf(`PRAGMA busy_timeout = %d`, s.busy.Milliseconds())); err != nil {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+		return nil, err
+	}
+	if code(err) != sqlite3.SQLITE_BUSY {
+		return tx, err
+	}
+	s.shared = time.Now().Add(sharedFor)
+	return c.BeginTx(ctx, nil)
+}
+
 // rest leaves the write lock free for a while if this store had it for long
 // without a break. Without that, writers that queue here take the lock again
 // within microseconds, and another process, or a program that shares the file,
-// can wait for all of its timeout although no transaction is long. The caller
-// has the connection that writes.
-func (s *Store) rest(ctx context.Context) error {
-	wait := s.held/restShare - time.Since(s.freed)
-	if wait > 0 {
-		if s.held < restAfter {
-			return nil // too short to be worth a timer
+// can wait for all of its timeout although no transaction is long. While nobody
+// else seems to use the file, there is little of that. The caller has the
+// connection that writes, which is c.
+func (s *Store) rest(ctx context.Context, c *sql.Conn) error {
+	since := time.Since(s.freed)
+	if since >= max(s.held/restShare, aloneBreak) {
+		s.held = 0
+		return nil
+	}
+	if s.held < restAfter {
+		return nil // too short to be worth a timer
+	}
+	others, err := s.others(ctx, c)
+	if err != nil {
+		return err
+	}
+	wait := s.held/restShare - since
+	if !others {
+		if s.held < aloneAfter {
+			return nil
 		}
+		wait = aloneBreak - since
+	}
+	if wait > 0 {
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -314,22 +391,33 @@ func (s *Store) rest(ctx context.Context) error {
 	return nil
 }
 
-// run calls fn, checks that nothing failed in it, and sends the wakes if the
-// queue shares the transaction.
-func (s *Store) run(ctx context.Context, t *txn, tx driverTx, shared bool, fn func(*txn) error) error {
+// others reports whether somebody else has written to the file, or had it
+// locked, not long ago.
+func (s *Store) others(ctx context.Context, c *sql.Conn) (bool, error) {
+	if time.Now().Before(s.shared) {
+		return true, nil
+	}
+	// It changes when another connection commits a change, and not with those of
+	// this one.
+	var version int64
+	if err := c.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
+		return false, err
+	}
+	if s.version != 0 && version != s.version {
+		s.shared = time.Now().Add(sharedFor)
+	}
+	s.version = version
+	return time.Now().Before(s.shared), nil
+}
+
+// run calls fn and checks that nothing failed in it.
+func (t *txn) run(fn func(*txn) error) error {
 	if err := fn(t); err != nil {
 		return err
 	}
 	if t.failed != nil {
 		// SQLite would commit what came before the failure.
 		return fmt.Errorf("a failed statement was ignored: %w", t.failed)
-	}
-	if shared {
-		for _, w := range t.wakes {
-			if err := s.queue.Wake(ctx, tx, w); err != nil {
-				return fmt.Errorf("wake thread %s: %w", w.Thread, err)
-			}
-		}
 	}
 	return nil
 }
@@ -346,8 +434,7 @@ func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) 
 			_, _ = tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO botcore; RELEASE botcore`)
 		}
 	}()
-	shared := s.queue != nil && s.queue.Info().SharesTx
-	if err := s.run(ctx, &txn{conn: conn{q: tx}}, driverTx{tx}, shared, fn); err != nil {
+	if err := (&txn{conn: conn{q: tx, clock: &s.clock}}).run(fn); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `RELEASE botcore`)
@@ -376,7 +463,7 @@ const openTurn = `status IN ('queued', 'running', 'parked')`
 const makeReady = `ready_at = min(coalesce(ready_at, :now), :now)`
 
 // claimable is true for a thread that has work and no live owner.
-const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :now)`
+const claimable = `ready_at <= :now AND (owner IS NULL OR lease_until < :lease)`
 
 const threadCols = `id, scope, labels, runtime, coalesce(parent_id, ''), root_id,
 	depth, last_seq, epoch, coalesce(owner, '')`
@@ -407,14 +494,14 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 }
 
 const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
 
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
 	err := c.each(ctx, []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, fromJSON{&t.Result}, &t.Error},
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error},
 		func() { out = append(out, t) }, query, args...)
 	return out, err
 }

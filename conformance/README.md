@@ -20,8 +20,8 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 
 - **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `openDatabase` in `database_test.go` is the one place that knows which database it is, and the records are the same for both.
 - **The client and BFF parts** of an SDK are tested by a second program, the *conformance client*. The suite tells it what to call, and is its browser. What an SDK's client answers is compared with botcore's own API, and the bytes a BFF sends with those the suite makes from that API by the spec. So every BFF sends the same. An SDK without these parts is left out of those scenarios.
-- **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, and changes its protocol version.
-- **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.parked`, `step.retried`, `step.unknown` and early text.
+- **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. A kill is a SIGKILL of the runner's process group. The proxy also loses answers, cuts a runner off from its heartbeats, changes its protocol version, and refuses its first calls of `Work`.
+- **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.requeued`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
 
 ## Adding an SDK
@@ -70,8 +70,9 @@ A runner is one program that connects to botcore with its SDK and serves the run
 }
 ```
 
-- `max_turns` is the number of slots.
-- `idle_ms` is how long an idle instance is kept. Below 0, a thread is given up as soon as it has no turn.
+- `botcore_url` and `token` can be wrong on purpose. The runner gives them to the SDK as they are.
+- `max_turns` is the number of slots. 0 goes to the SDK as it is, whose default is 10.
+- `idle_ms` is how long an idle instance is kept. 0 is the SDK's default too. Below 0, a thread is given up as soon as it has no turn.
 - `version`, `pause`, `tools`, `approval` and `unknown` may be missing: then there is no version, no tool, or the answer is no.
 - Effects are `pure`, `idempotent` and `once`.
 
@@ -97,7 +98,7 @@ A note has `what`, `thread` and what the SDK gave the runtime:
 | `close` | An instance is closed | |
 | `deleted` | The runtime is told to clean up a deleted thread | `scope`, `refs` |
 
-If `open`, `run`, `pause` or `deleted` can't be noted, that method of the runtime fails with the message.
+If `open`, `run`, `pause` or `deleted` can't be noted, that method of the runtime fails with the message. The answer to a note can take seconds, as a slow clean-up does. The method lasts as long.
 
 ### The scripted runtime
 
@@ -177,6 +178,7 @@ The files in `testdata/` say which step has which key, kind, effect and result, 
 - The transcript that a new ACP session starts with, whose length is in `acp.session`, shows a tool's input and output as the text of their JSON, written as the result of an Open Responses tool is, with the fields of objects in the order of their names' bytes.
 - No event of the ACP runtime has the value of one of its refs. `acp.session` says how the session was restored and not its id, and in an error of the agent the id becomes `<session>`.
 - Jobs are in the outbox in the order they were sent, a step's with its result and a turn's with its end. A step or a turn that fails, is cancelled or can't be stored sends none.
+- A ref, a label or a step can have any name, `__proto__` and a space included. None is dropped or special.
 - If botcore refuses to store what came of a `once` step, the step is stored as failed, with a message that says the work was done. Any other step stays without a result, and the refusal is the error.
 - The texts of errors that end a turn are part of the record, also those the SDK writes itself. Names in them are quoted as Go's `%q` does. A zero character, or text that isn't Unicode, is replaced by U+FFFD. The part that a language's library or the system wrote, for example about a broken connection or JSON that can't be read, is the language's own, and no scenario has it.
 - If an agent can't be started, the text says `there is no such program, or no such directory` or `it may not be run`, after the program's name.
@@ -190,7 +192,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 - `CONFORMANCE_CONFIG` holds the configuration as JSON, and there are no arguments:
 
   ```json
-  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000 }
+  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000, "max_streams_per_login": 0 }
   ```
 
 - stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.
@@ -200,7 +202,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 
 ### Commands
 
-`{"id": 1, "op": "submit", "grant": {"scope": ["acme"], "verbs": ["write"]}, ...}` is answered with `{"id": 1, "ok": <result>}` or `{"id": 1, "error": {"code": "denied"}}`. The code is the one of the SDK's typed error. It is empty for any other error, such as a broken connection.
+`{"id": 1, "op": "submit", "grant": {"scope": ["acme"], "verbs": ["write"]}, ...}` is answered with `{"id": 1, "ok": <result>}` or `{"id": 1, "error": {"code": "denied", "retryable": false, "unreachable": false}}`. The code is the one of the SDK's typed error. It is empty for any other error, such as a broken connection. `retryable` and `unreachable` are what the SDK's own two tests say of the error (`isRetryable` and `isUnreachable`).
 
 The call is made with the token given in the configuration. With `grant`, it is made with a client that was narrowed to it (`withGrant`), and without one, with a client that has none. The program checks nothing itself. Fields that a table marks with `?` may be missing.
 
@@ -208,7 +210,7 @@ The call is made with the token given in the configuration. With `grant`, it is 
 |---|---|---|
 | `create` | `scope`, `runtime` or `bot`, `labels?` | The thread's id |
 | `submit` | `thread`, `text?`, `messages?` (a list of `role` and `text`), `key?`, `mode?` (`queue` or `steer`) | `{"turn": "", "created": true, "steered": false}` |
-| `answer` | `thread`, `turn`, `key`, `answer` (any JSON) | Whether the answer was accepted |
+| `answer` | `thread`, `turn`, `key`, `answer` (any JSON) | `{"accepted":false,"refusal":"expired"}`. The refusal is `answered`, `expired`, `turn_ended`, or empty if the answer was accepted |
 | `cancel` | One of `turn`, `thread`, and `tree` for a whole tree | null |
 | `delete` | One of `thread`, and `tree` for a whole tree | null |
 | `events` | `thread`, `after?`, `limit?` | `{"events": [...], "last_seq": 12}`, one page |
@@ -232,13 +234,13 @@ A subscription follows on its own and prints a line for each thing it says, unde
 - `{"sub": "all", "update": {"type": "text", "text": {...}, "step": {...}}}`, which has no cursor
 - `{"sub": "all", "update": {"type": "checkpoint", "cursor": "", "live": true}}`
 - `{"sub": "all", "update": {"type": "reload", "cursor": ""}}`
-- `{"sub": "all", "end": {}}` when it has ended because of `unsubscribe`, and `{"sub": "all", "end": {"error": {"code": ""}}}` for any other reason. A refusal can also be the answer to `subscribe` itself, if the SDK finds it before it connects.
+- `{"sub": "all", "end": {}}` when it has ended because of `unsubscribe`, and `{"sub": "all", "end": {"error": {...}}}` for any other reason. A refusal can also be the answer to `subscribe` itself, if the SDK finds it before it connects.
 
 `text` is the piece of early text. `step` is there if the update changed the text of a step, and is what the SDK's own helper (`Texts`) returns for the update: all of the step's text so far. Both have `thread`, `turn`, `step_key`, `attempt`, `offset` and `text`. The program feeds one such helper per subscription with every update.
 
 ### The BFF
 
-The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream. It asks for the login of an open stream again every `login_recheck_ms`, and not at all if that is 0.
+The SDK's own BFF, on a free port of 127.0.0.1, with the prefix `/bff` for its paths. It uses a client without a grant, `heartbeat_ms` as its time to a heartbeat and `max_stream_age_ms` as the age at which it closes a stream. It asks for the login of an open stream again every `login_recheck_ms`, and not at all if that is 0. `max_streams_per_login` is how many open streams a login can have, or 0 for the SDK's default.
 
 Its login takes the header `Conformance-Login`, whose value is a grant as JSON, percent-encoded. Without the header there is no login. Instead of a grant, it can be `{"error":{"code":"denied","message":"…"}}`: the login then fails with an error of the SDK's own type, or with any other error if there is no `code`. A grant that can't be one, such as `{}`, goes to the BFF as it is. It can also be `{"session":"ann"}`: the login is then what the command `login` has set for that name, and the name is its key. A session that was never set has no login. The others have no key. No real app may let a browser choose its grant.
 
@@ -246,12 +248,12 @@ Its login takes the header `Conformance-Login`, whose value is a grant as JSON, 
 
 [`apis.md`](../aspec/architecture/apis.md) is the specification: "BFF: requests" for paths, statuses, codes and bodies, and "BFF: server-sent events" for every byte of a stream and of the events in a page. Other bodies are compared as JSON. In particular:
 
-- Checks come in this order: the path (404), the method (405), the login (401), and only then the type and the body of the request, or its parameters.
+- Checks come in this order: the path (404), the method (405), the site that a POST comes from (403), the login (401), and only then the type and the body of the request, or its parameters.
 - A cursor is passed on as it is. `Last-Event-ID` counts more than `cursor` in the URL, which isn't even looked at then.
 - A stream ends with its login, as "The login of an open stream" says: the next check ends it when there is no login any more or another grant, the third failure in a row does, and the first two don't. The call that closes a login's streams needs no check.
 - The client part goes on by itself after a broken connection, also if botcore is away for a second, without a gap or a repeat. It tries `events` again, and not `submit` without a key.
 - Neither part shows a ref, in any type of event. A bot's refs are empty for everyone but an administrator.
-- Codes are botcore's. The message of a BFF's error is the one that botcore gave.
+- Codes are botcore's. The message of a BFF's error is the BFF's own, the same for a code in every language, and never the one that botcore gave.
 
 ## Not covered
 

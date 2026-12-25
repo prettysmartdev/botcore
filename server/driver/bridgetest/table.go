@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -13,8 +12,8 @@ import (
 )
 
 // Table is a bridge to a stand-in for an app's job queue: a plain table in
-// botcore's database. It can take part in the store's transactions like
-// pg-boss, or act like a queue that knows nothing of them. It is for tests and
+// botcore's database. It can take a job in the transaction that stores its turn,
+// like pg-boss, or act like a queue that knows nothing of it. It is for tests and
 // keeps the contract honest until there is a real bridge.
 type Table struct {
 	db     *dbtest.Conn
@@ -22,7 +21,8 @@ type Table struct {
 }
 
 // OpenTable opens the queue in the database that the URL names, and makes the
-// table if it isn't there. The caller closes it.
+// table if it isn't there. With sharesTx, Receive passes its transaction on. The
+// caller closes it.
 func OpenTable(ctx context.Context, databaseURL string, sharesTx bool) (*Table, error) {
 	db, err := dbtest.Dial(ctx, databaseURL)
 	if err != nil {
@@ -43,17 +43,11 @@ func (q *Table) Close() { q.db.Close() }
 
 // Info implements driver.Bridge.
 func (q *Table) Info() driver.BridgeInfo {
-	return driver.BridgeInfo{Name: "table", SharesTx: q.shares}
+	return driver.BridgeInfo{Name: "table"}
 }
 
 // Send implements driver.Bridge.
-func (q *Table) Send(ctx context.Context, tx driver.Tx, queue string, j driver.Job) error {
-	if (tx != nil) != q.shares {
-		return fmt.Errorf("a bridge with SharesTx %v was given the transaction %v", q.shares, tx)
-	}
-	if q.shares {
-		return insert(ctx, tx, queue, j)
-	}
+func (q *Table) Send(ctx context.Context, queue string, j driver.Job) error {
 	return q.db.InTx(ctx, func(tx driver.Tx) error { return insert(ctx, tx, queue, j) })
 }
 
