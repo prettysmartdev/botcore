@@ -44,10 +44,11 @@ func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fen
 	return s.fenced(ctx, l, family, fn)
 }
 
-// family selects the thread $1, its parent and its children with unfinished turns.
+// family selects the thread $1, its parent and its children with unfinished turns,
+// each once.
 const family = `SELECT id FROM threads WHERE id = $1
-	UNION ALL SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL
-	UNION ALL SELECT u.thread_id FROM threads p JOIN turns u ON u.root_id = p.root_id AND u.parent_id = p.id
+	UNION SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL
+	UNION SELECT u.thread_id FROM threads p JOIN turns u ON u.root_id = p.root_id AND u.parent_id = p.id
 		WHERE p.id = $1 AND ` + openTurn
 
 // fenced is Fenced, and with a list of threads to lock it is FencedTree.

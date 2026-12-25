@@ -138,7 +138,11 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 			case ran:
 				held = wanted
 				return t, err
-			case insist > 0 && errors.Is(err, errMissed): // there was one more
+			case insist > 0 && errors.Is(err, errMissed):
+				// There was one more, or one was deleted while this waited for it.
+				if _, _, err := s.gone(ctx, w, wanted); err != nil {
+					return nil, err
+				}
 			case insist > 0 && waitedTooLong(ctx, err):
 				wait = pause.next()
 			case errors.Is(err, errMissed):
@@ -274,11 +278,12 @@ func (s *Store) gone(ctx context.Context, w want, wanted []string) (parent strin
 		return "", false, err
 	}
 	for _, id := range wanted {
-		if id == w.line && !there[id] {
+		_, is := there[id]
+		if gone = gone || !is; id == w.line && !there[id] {
 			return "", false, w.lost()
 		}
 	}
-	return parent, len(there) < len(wanted), nil
+	return parent, gone, nil
 }
 
 // waitedTooLong reports whether the server ended a statement because of a limit

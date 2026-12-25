@@ -260,6 +260,62 @@ func TestLockWaitEndsWithTheCall(t *testing.T) {
 	}
 }
 
+// A child with several unfinished turns is one thread. A tree write that can't have
+// all of its threads pauses between its tries, also then.
+func TestTreeWritePauses(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	s, _, _ := m.small(4)
+	s.SetLease(time.Hour)
+	s.SetTimeouts(0, time.Minute)
+	child := m.children(1)[0]
+	for range 2 {
+		if _, _, err := s.Submit(ctx, child, store.Submission{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := m.lock(child)
+	done := make(chan error, 1)
+	began := time.Now()
+	go func() { done <- s.FencedTree(ctx, m.threads[0], nothing) }()
+	time.Sleep(2 * time.Second) // for so long the child is locked
+	missed, most := s.Missed(), int64(10+time.Since(began)/(25*time.Millisecond))
+	if missed == 0 || missed > most {
+		t.Errorf("%d tries in %s; want some, and %d at most", missed, time.Since(began), most)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// A thread that is deleted while its runner's write waits for it in Postgres is a
+// lost lease, at once.
+func TestDeletedDuringTheLastResort(t *testing.T) {
+	m := newMovedLog(t)
+	ctx := t.Context()
+	s, _, name := m.small(4)
+	s.SetTimeouts(0, time.Minute)
+	s.SetLease(3 * time.Minute)
+	s.SetTries(time.Second)
+	thread := m.threads[0].Thread
+	tx, _ := open(t, m.db.Pool(), fmt.Sprintf(`DELETE FROM threads WHERE id = '%s'`, thread))
+	done := make(chan error, 1)
+	go func() { done <- s.Fenced(ctx, m.threads[0], nothing) }()
+	until(t, "the write waits in Postgres", func() bool { return waiters(t, m.db, name) == 1 })
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, model.ErrLeaseLost) {
+			t.Errorf("%v; want the lease lost", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the write still tries to get a thread that is gone")
+	}
+}
+
 // How many of the pool's connections 50 writes of a runner have while they wait
 // for one thread that somebody else has locked:
 //
