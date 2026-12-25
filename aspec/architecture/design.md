@@ -60,6 +60,21 @@ graph TD
     end
 ```
 
+## Words with one meaning
+
+These could mean several things, and in the code each means one. `foundation.md` has the terms that users see.
+
+| Word | Means | What isn't called that |
+|---|---|---|
+| Feed | The stream of events across threads | The lock that a transaction takes before it stores events: the append lock |
+| Inbox | The table of submits, and what moves them to the queue | What an ACP agent sent during a prompt: its arrivals |
+| Slot | A place for a thread at a runner | Any other limit on what runs at once: places |
+| Hold | A runner holds a thread while it has the lease | To keep the lease with no turn running: keep idle. The time that a question may wait at a runner: the ask limit, except in the setting `BOTCORE_ASK_HOLD_LIMIT` |
+| Joined | The step `Join` has the results of a thread's children | A submit in the app's own transaction: in-app-tx |
+| Scope | The ordered path of tenancy tiers | What ends work with its parent in the TypeScript SDK: a lifetime |
+
+The error that Postgres raises for events that are stored without the append lock still calls it the feed's lock.
+
 ## Major Components
 
 ### Component 1:
