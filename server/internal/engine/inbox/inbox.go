@@ -1,8 +1,9 @@
-// Package inbox puts what apps have submitted in transactions of their own
-// into the queue, once those are committed. Nothing tells botcore of such a
-// commit: a notification in the app's transaction would make all commits of the
-// database wait for each other. So this looks, often, at an index that is
-// nearly always empty.
+// Package inbox puts what was submitted into the queue. Every submit is a row
+// first. One over the API is decided at once unless its thread is locked, and
+// then the call waits here, see Submit. One in an app's own transaction is moved
+// once that is committed. Nothing tells botcore of such a commit: a notification
+// in the app's transaction would make all commits of the database wait for each
+// other. So this looks, often, at an index that is nearly always empty.
 package inbox
 
 import (
@@ -19,6 +20,9 @@ import (
 
 // Store is what this package needs of the store.
 type Store interface {
+	Submit(ctx context.Context, thread string, s store.Submission) (own store.Submitted, others []store.Submitted, err error)
+	Decisions(ctx context.Context, ids []string) (map[string]store.Submitted, error)
+	Withdraw(ctx context.Context, id string) (bool, error)
 	InboxThreads(ctx context.Context, limit int) ([]string, error)
 	MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error)
 	PurgeInbox(ctx context.Context, app, api time.Duration) error
@@ -29,8 +33,16 @@ type Options struct {
 	// Idle is the longest time between two looks. 0 means DefaultIdle.
 	Idle time.Duration
 	// Retry is how long to wait after an error. 0 means a second.
-	Retry  time.Duration
-	Logger *slog.Logger
+	Retry time.Duration
+	// Wait is how long a submit waits at most until it is decided. 0 means
+	// DefaultWait.
+	Wait time.Duration
+	// Elsewhere is called when a submit was decided here and its call doesn't wait
+	// here, so it may at another instance. Cancelled gets the running turns that a
+	// cancelled submit led to. Neither has to be set.
+	Elsewhere func()
+	Cancelled func(ctx context.Context, running []store.RunningTurn)
+	Logger    *slog.Logger
 }
 
 // DefaultIdle is about how long a turn waits at most before it is in the queue,
@@ -38,10 +50,10 @@ type Options struct {
 const DefaultIdle = 100 * time.Millisecond
 
 const (
-	soonest = time.Millisecond
-	threads = 64 // with one look
-	rows    = 16 // of a thread, before others get their turn
-	workers = 4  // threads at once
+	soonest       = time.Millisecond
+	threadsAtOnce = 64 // with one look
+	rows          = 16 // of a thread, before others get their turn
+	workers       = 4  // that many of the threads side by side
 	// A thread that couldn't be moved is left out for a while: from backoff on,
 	// twice as long each time, up to maxBackoff. A look has a place for this many
 	// of them, so that however many there are, the others don't wait for them.
@@ -67,6 +79,11 @@ type Inbox struct {
 	soon chan struct{}
 	// late are the threads that couldn't be moved. Only Look uses it.
 	late map[string]*late
+
+	mu       sync.Mutex
+	expected map[string]bool // threads that are not to be left out next time
+
+	waits *waits
 }
 
 // late is a thread that couldn't be moved, since the first time in a row.
@@ -87,12 +104,22 @@ func New(st Store, o Options) *Inbox {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Inbox{st: st, o: o, soon: make(chan struct{}, 1), late: map[string]*late{}}
+	if o.Wait <= 0 {
+		o.Wait = DefaultWait
+	}
+	return &Inbox{st: st, o: o, soon: make(chan struct{}, 1), late: map[string]*late{}, expected: map[string]bool{}, waits: newWaits()}
 }
 
-// Expect says that a transaction with a submit is about to be committed. For a
-// while, the looks are closer together.
-func (b *Inbox) Expect() {
+// Expect says that there is or will soon be something to move, such as from a
+// transaction with a submit that is about to be committed. For a while, the looks
+// are closer together. A thread that is named is tried with the next one, even if
+// it was locked a moment ago. An empty name is any thread.
+func (b *Inbox) Expect(thread string) {
+	if thread != "" {
+		b.mu.Lock()
+		b.expected[thread] = true
+		b.mu.Unlock()
+	}
 	select {
 	case b.soon <- struct{}{}:
 	default:
@@ -142,7 +169,7 @@ func (b *Inbox) Run(ctx context.Context) {
 // first.
 func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	// Those that are left out can be on the list, and leave as many places.
-	most := threads + len(b.late)
+	most := threadsAtOnce + len(b.late)
 	asking, cancel := store.Within(ctx)
 	listed, err := b.st.InboxThreads(asking, most)
 	cancel()
@@ -162,12 +189,7 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 				asking, cancel := store.Within(ctx)
 				moved, e := b.st.MoveInbox(asking, thread, rows)
 				cancel()
-				for _, m := range moved {
-					if m.Turn.Refused {
-						b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",
-							"thread", m.Turn.ThreadID, "turn", m.Turn.ID)
-					}
-				}
+				b.decided(ctx, moved)
 				mu.Lock()
 				total += len(moved)
 				more = more || len(moved) == rows
@@ -191,6 +213,14 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 // due returns the threads that were left out for long enough, the longest first,
 // and whether there are more than one look takes.
 func (b *Inbox) due(now time.Time) (threads []string, more bool) {
+	b.mu.Lock()
+	for thread := range b.expected {
+		if l := b.late[thread]; l != nil {
+			l.due = l.since // before the others
+		}
+	}
+	clear(b.expected)
+	b.mu.Unlock()
 	var all []*late
 	for _, l := range b.late {
 		if !l.due.After(now) {

@@ -568,3 +568,58 @@ func TestOpenFails(t *testing.T) {
 		t.Error("Run ran twice")
 	}
 }
+
+// A submit that waits for its thread has nothing to finish: nobody here will
+// decide it any more. So it is answered at once, and leaves nothing behind.
+func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.free()
+		if r.db.Pool() == nil {
+			r.stop()
+			_ = r.result()
+			t.Skip("SQLite locks no threads")
+		}
+		th, e := r.in.app.Commands.CreateThread(t.Context(), command.Local(), []string{"acme"}, nil, "rt", "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		answer := make(chan error, 1)
+		if err := r.db.InTx(t.Context(), func(tx driver.Tx) error {
+			if err := dbtest.ExecTx(t.Context(), tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, th); err != nil {
+				return err
+			}
+			go func() {
+				req := connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: th, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}, Key: "k"})
+				req.Header().Set("Authorization", "Bearer "+testToken)
+				req.Header().Set(rpc.VersionHeader, command.ProtocolVersion)
+				_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url).Submit(t.Context(), req)
+				answer <- err
+			}()
+			waiting := func(n int) bool {
+				var got int
+				r.db.Row(t, []any{&got}, `SELECT count(*) FROM inbox WHERE decided_at IS NULL`)
+				return got == n
+			}
+			until(t, "the submit to wait", func() bool { return waiting(1) })
+			began := time.Now()
+			r.stop()
+			if err := wait(t, "the answer", answer); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "stopping") {
+				t.Errorf("the submit got %v; want unavailable, because botcore stops", err)
+			}
+			if err := r.result(); err != nil {
+				t.Error(err)
+			}
+			// Without that, it would wait for 10 seconds.
+			if took := time.Since(began); took > 5*time.Second {
+				t.Errorf("the stop took %v", took)
+			}
+			if !waiting(0) {
+				t.Error("a row is left in the inbox")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

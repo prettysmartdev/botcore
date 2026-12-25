@@ -92,6 +92,7 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. On Postgres its transaction begins with the feed's lock, and the database refuses events from any other. No row back is `lease lost`, and the whole transaction rolls back.
 - `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
 - `store/storetest`: the store suite, migrations included. It runs on an empty database that an implementation's test opens.
+- `tenants`: the gauge that keeps a tenant near its limit on unfinished turns without a lock. It is a cache in memory, and counts through a function that the store gives it.
 - `database`: turns the database URL into an open store, and migrates what the URL names. It also submits in a transaction of a program that has no store, on either database. It is the one place that picks the implementation.
 - `dbtest`: a real database for one test, for the tests of every layer: Postgres if `BOTCORE_TEST_DATABASE_URL` is set, else a SQLite file.
 - `schema`: botcore's own tables, their numbered migrations and the schema version. It never touches an app's tables. Each database has its own migrations. A version number means the same on all of them, so a change adds a migration with the same number for each. The first is version 100 and makes all tables. Lower numbers are layouts from before the first release: both databases refuse them, because there is no upgrade from them. The classes of botcore's advisory locks are defined here too.
@@ -103,7 +104,7 @@ Mechanics, with no knowledge of who is calling or over what. It trusts that Laye
 - `turn`: the life of a turn from claim to end: offer it, start it when a runner accepts, begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
 - `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends offers, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. With another driver, it hands that one the wakes and goes on sweeping.
-- `inbox`: moves what apps submitted in their own transactions to the queue, once it is committed.
+- `inbox`: moves what was submitted from the inbox to the queue, and lets calls wait until their submits are decided.
 - `tree`: spawn, join, cancel, delete and the limits on depth and on unfinished children and threads.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit that is shared fairly between tenants, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
 - `bus`: the `Bus` interface with `memory`, `poll` and `notify`. It carries kinds of things that happened, and limits how often others can wake an instance. A failing bus is logged and makes things slower. It never fails a call.
@@ -117,7 +118,7 @@ What botcore does, independent of how it was asked.
 - `Access`: turns a token and a grant into an `Identity` and checks an operation against it: the verb, the scope, the selector, and for a runner its runtimes and tenants. Every operation takes an `Identity`, and only `Access` makes one. Go doesn't stop an operation from ignoring it, so a test does: it finds the operations by reflection, calls each for a caller without any rights, and fails for one that has no test with a grant or a token that is not enough. Another test calls every procedure of the schema without a token. The CLI and an embedding program get an identity without a token, because they already hold the database; client calls are still checked against their grant.
 - `Error`: the error taxonomy. Each has a code, a message and a fix. The mapping from lower-layer errors is an exhaustive `switch`; what it doesn't know becomes an internal error, which is logged in full and shown without detail.
 - Limits on what a call may carry: the table is in `config`, and the error text here. The RPC frontend checks messages against it.
-- Limits: a thread's queue length and a tenant's running and waiting turns, checked in the transaction that would exceed them.
+- Limits: a thread's unfinished input and a tenant's unfinished turns. The store asks them before it takes a submit. The tenant's is a gauge from `data/tenants`.
 - `Catalogue`: the single source of CLI commands, their flags (from `config`) and their help. The CLI projects from it.
 - `Bridges`: connects each configured `driver.Bridge` to the submit operation on the way in, and to the engine's outbox on the way out. Every job leaves through the outbox.
 
@@ -211,7 +212,7 @@ botcore/
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/
-│       └── data/               # L0: model/ store/ schema/ database/ config/
+│       └── data/               # L0: model/ store/ schema/ database/ config/ tenants/
 ├── sdk/                        # Go module
 │   ├── core/  internal/wire/
 │   ├── runtime/  client/

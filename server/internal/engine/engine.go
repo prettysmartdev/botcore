@@ -48,6 +48,9 @@ type Options struct {
 	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
 	// means a minute.
 	OutboxRedelivery time.Duration
+	// SubmitWait is how long a submit waits at most for a locked thread. 0 means the
+	// default of package inbox.
+	SubmitWait time.Duration
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
@@ -129,7 +132,8 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Logger: o.Logger})
+	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger,
+		Elsewhere: func() { e.bus.Publish(bus.Decided) }, Cancelled: e.tellRunning})
 	noted := noting{e.q, e.waits}
 	if o.Queue == nil {
 		// A wake that stays in this process also goes to the other instances,
@@ -150,6 +154,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.watchCancels(ctx) })
 	wg.Go(func() { e.out.Run(ctx) })
 	wg.Go(func() { e.in.Run(ctx) })
+	// Calls that are open go on after this, but nobody moves the inbox any more.
+	wg.Go(func() { <-ctx.Done(); e.in.Stop() })
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
@@ -165,8 +171,12 @@ func (e *Engine) Run(ctx context.Context) error {
 }
 
 // Flush tells the other instances what was committed while Run was ending and
-// after it. Without it they find it with a poll, a sweep or a heartbeat.
-func (e *Engine) Flush(ctx context.Context) { e.bus.Flush(ctx) }
+// after it. Without it they find it with a poll, a sweep or a heartbeat. No call
+// may be open any more.
+func (e *Engine) Flush(ctx context.Context) {
+	e.in.Settle(ctx)
+	e.bus.Flush(ctx)
+}
 
 // Connect registers a runner until the returned function is called, and
 // looks for what waits for it.
@@ -186,8 +196,16 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 // sent now.
 func (e *Engine) JobsStored(jobs []model.OutboxJob) { e.out.Stored(jobs) }
 
+// Submit stores input and returns once it is decided what becomes of it: a turn,
+// input for the running one, or a refusal. While its thread is locked it waits,
+// without a connection to the database, and if that takes too long, the input is
+// withdrawn.
+func (e *Engine) Submit(ctx context.Context, thread string, s store.Submission) (store.Submitted, error) {
+	return e.in.Submit(ctx, thread, s)
+}
+
 // ExpectSubmit says that a transaction with a submit is about to be committed.
-func (e *Engine) ExpectSubmit() { e.in.Expect() }
+func (e *Engine) ExpectSubmit() { e.in.Expect("") }
 
 // Delete removes a thread, or with tree, the thread and all below it, and
 // tells the runtimes.

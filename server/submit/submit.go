@@ -58,18 +58,25 @@
 //
 // # Limits
 //
-// Submit counts what the transaction can see: turns that have not ended, input
-// that is committed and not queued yet, and what the transaction itself has
-// submitted. What it can't see can take a thread or a tenant past its limit. The
-// most there can be is the limit, plus the submits in other transactions that
-// were not committed yet when the last one that was let in was checked. In a
-// transaction above read committed, these are the ones that its snapshot doesn't
-// have. One transaction can hold many submits, so a program that keeps many
-// large ones open can go far past a limit. On SQLite nobody submits while
-// another transaction does, so the limits hold exactly.
+// The limits are back-pressure and no quotas. Submit checks them once, before the
+// commit, and what is committed is never refused for one.
 //
-// Submits over the API alone never go past a limit. While a thread or a tenant is
-// past it, they and new calls of Submit are busy, until enough turns have ended.
+// For a thread, Submit counts what the transaction can see: turns that have not
+// ended, input that is committed and not queued yet, and what the transaction
+// itself has submitted. For a tenant, the Submitter does that about once a second,
+// or ten times a second if the tenant has more than half of what it may. In
+// between it adds what it has let in itself. So use one Submitter for all
+// transactions, and not a new one for each.
+//
+// What Submit can't see can take a thread or a tenant past its limit: input in
+// transactions that are not committed yet, what botcore's instances and other
+// programs let in at the same time, and in a transaction above read committed,
+// whatever its snapshot doesn't have. One transaction can hold many submits, so a
+// program that keeps many large ones open can go far past a limit.
+//
+// What is let in counts for the tenant even if the transaction is rolled back,
+// until the next count. So a tenant that is nearly full can stay busy for a moment
+// longer than it is. A Submit whose key had been used is never busy.
 //
 // Input with Steer needs no place in the tenant's limit if a turn is running
 // that can take it. If that turn ends first, the turn that the input becomes is
@@ -162,7 +169,7 @@ type Options struct {
 	// submit fails with CodeBusy. It should be what botcore's instances have as
 	// BOTCORE_MAX_QUEUED. 0 means their default.
 	MaxQueued int
-	// MaxTenant is how many unfinished turns a tenant may have, over all its
+	// MaxTenant is about how many unfinished turns a tenant may have, over all its
 	// threads. Past it, a submit fails with CodeBusy. It should be what
 	// botcore's instances have as BOTCORE_MAX_TENANT_TURNS. 0 means their
 	// default.

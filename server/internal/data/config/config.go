@@ -124,7 +124,7 @@ func Settings() []Setting {
 			Help: "how many unfinished turns one thread may hold",
 			set:  positive(func(c *Config) *int { return &c.MaxQueued })},
 		{Name: "max-tenant-turns", Env: "BOTCORE_MAX_TENANT_TURNS", Default: strconv.Itoa(DefaultMaxTenantTurns),
-			Help: "how many unfinished turns one tenant may have before a submit is refused",
+			Help: "about how many unfinished turns one tenant may have before a submit is refused; each instance counts by itself",
 			set:  positive(func(c *Config) *int { return &c.MaxTenantTurns })},
 		{Name: "tree-depth", Env: "BOTCORE_TREE_DEPTH", Default: strconv.Itoa(model.DefaultTreeLimits.Depth),
 			Help: "levels in a tree of threads, the root included",

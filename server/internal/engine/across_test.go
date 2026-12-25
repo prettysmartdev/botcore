@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,20 @@ type looks struct {
 	store.Store
 	tail, ready, deletions, cancelled atomic.Int64
 	mute                              atomic.Int64 // how many times sending still fails
+	movesNone                         atomic.Bool  // MoveInbox finds every thread locked
+	decisions                         atomic.Int64
+}
+
+func (l *looks) Decisions(ctx context.Context, ids []string) (map[string]store.Submitted, error) {
+	l.decisions.Add(1)
+	return l.Store.Decisions(ctx, ids)
+}
+
+func (l *looks) MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error) {
+	if l.movesNone.Load() {
+		return nil, store.ErrLocked
+	}
+	return l.Store.MoveInbox(ctx, thread, limit)
 }
 
 func (l *looks) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
@@ -270,38 +285,85 @@ func TestDeleteEndsAReaderElsewhere(t *testing.T) {
 	}
 }
 
-// Text that a runner of one instance sends early is for the readers there. Those
-// of the other get it from the log. And no notification says more than that
-// something of a kind happened.
-func TestNoticesHoldNoIDs(t *testing.T) {
-	a, b, _ := two(t)
+// listen hears what goes over the bus until the test ends. The function that it
+// returns says whether a message with the kind has come. All of them hold nothing
+// but a sender and kinds.
+func (r *rig) listen() (said func(letter string) func() bool) {
+	r.Helper()
 	var mu sync.Mutex
 	var payloads []string
-	listening := make(chan struct{})
-	ctx, cancel := context.WithCancel(a.ctx)
-	done := make(chan struct{})
+	listening, done := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(r.ctx)
 	go func() {
 		defer close(done)
-		_ = a.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) {
+		_ = r.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) {
 			mu.Lock()
 			defer mu.Unlock()
 			payloads = append(payloads, p)
 		})
 	}()
-	defer func() { cancel(); <-done }()
+	r.Cleanup(func() {
+		cancel()
+		<-done
+		for _, p := range payloads {
+			if !regexp.MustCompile(`^[A-Z2-7]{12}:[swdcfi]{1,6}$`).MatchString(p) {
+				r.Errorf("the payload %q", p)
+			}
+		}
+	})
 	<-listening
-	kinds := func(letter string) func() bool {
+	return func(letter string) func() bool {
 		return func() bool {
 			mu.Lock()
 			defer mu.Unlock()
-			for _, p := range payloads {
-				if regexp.MustCompile(`:[a-z]*` + letter).MatchString(p) {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(payloads, func(p string) bool { return regexp.MustCompile(`:[a-z]*` + letter).MatchString(p) })
 		}
 	}
+}
+
+// A submit waits at one instance, and another one decides it.
+func TestSubmitDecidedElsewhere(t *testing.T) {
+	a, b, _ := two(t)
+	said := a.listen()
+	a.st.(*looks).movesNone.Store(true)
+	thread := a.thread("agent")
+	type answer struct {
+		store.Submitted
+		err error
+	}
+	got := make(chan answer, 1)
+	a.ok(a.db.InTx(a.ctx, func(tx driver.Tx) error {
+		if err := dbtest.ExecTx(a.ctx, tx, `UPDATE threads SET epoch = epoch WHERE id = $1`, thread); err != nil {
+			return err
+		}
+		go func() {
+			d, err := a.e.Submit(a.ctx, thread, store.Submission{Key: "k"})
+			got <- answer{d, err}
+		}()
+		a.eventually("the submit to wait", func() bool { return a.st.(*looks).decisions.Load() > 0 })
+		return nil
+	}))
+	select {
+	case d := <-got:
+		if d.err != nil || !d.Created || d.Turn.Status != model.TurnQueued {
+			t.Fatalf("got %+v, %v; want a new turn", d.Submitted, d.err)
+		}
+		rn := b.connect("r1", "agent", "v1", 1)
+		if of := rn.assignment(); of.Turn.ID != d.Turn.ID {
+			t.Errorf("turn %s runs; want %s", of.Turn.ID, d.Turn.ID)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the submit goes on waiting")
+	}
+	a.eventually("the notice that submits were decided", said("i"))
+}
+
+// Text that a runner of one instance sends early is for the readers there. Those
+// of the other get it from the log. And no notification says more than that
+// something of a kind happened.
+func TestNoticesHoldNoIDs(t *testing.T) {
+	a, b, _ := two(t)
+	said := a.listen()
 
 	acme := model.Selector{Under: model.Scope{"acme"}}
 	here, _ := b.follow(acme)
@@ -334,14 +396,7 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 	a.e.SlotFreed(a.ctx, l.Owner)
 	a.ok(a.e.Delete(a.ctx, thread, true))
 	for _, letter := range []string{"s", "w", "d", "c", "f"} {
-		a.eventually("a notice of the kind "+letter, kinds(letter))
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, p := range payloads {
-		if !regexp.MustCompile(`^[A-Z2-7]{12}:[swdcf]{1,5}$`).MatchString(p) {
-			t.Errorf("the payload %q", p)
-		}
+		a.eventually("a notice of the kind "+letter, said(letter))
 	}
 }
 
@@ -376,7 +431,7 @@ func TestForgedNotices(t *testing.T) {
 	began := time.Now()
 	const letters = `translate(lpad(to_hex(n), 12, 'A'), '0189abcdef', 'GHIJKLMNOP')`
 	for time.Since(began) < 3*time.Second {
-		send(`SELECT ` + letters + ` || ':swdcf' FROM generate_series(1, 2000) n`)
+		send(`SELECT ` + letters + ` || ':swdcfi' FROM generate_series(1, 2000) n`)
 	}
 	b.eventually("the looks", func() bool { return onB.cancelled.Load() > before[3] })
 	// Each kind causes a look every 25 ms at most, after the first few. Two kinds
