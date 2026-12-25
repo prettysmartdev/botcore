@@ -26,7 +26,6 @@ var errTurnOver = errors.New("the turn is over")
 
 // turn implements Turn. Every call it makes carries the thread's lease.
 type turn struct {
-	conn *wire.Conn
 	hold *hold
 	info wire.TurnInfo
 	log  *slog.Logger
@@ -42,8 +41,8 @@ type turn struct {
 	jobErr    error // the first job that couldn't be encoded
 }
 
-func newTurn(conn *wire.Conn, h *hold, info wire.TurnInfo) *turn {
-	t := &turn{conn: conn, hold: h, info: info, log: h.log.With("turn", info.ID), began: make(map[string]bool)}
+func newTurn(h *hold, info wire.TurnInfo) *turn {
+	t := &turn{hold: h, info: info, log: h.log.With("turn", info.ID), began: make(map[string]bool)}
 	t.ctx, t.cancel = context.WithCancelCause(h.work)
 	h.setTurn(info.ID, t.cancel)
 	return t
@@ -122,8 +121,8 @@ func (t *turn) History(ctx context.Context, after int64) iter.Seq2[core.Event, e
 		ctx, done := t.bind(ctx)
 		defer done()
 		for after := after; ; {
-			events, last, err := t.conn.ListEvents(ctx, t.hold.lease.Thread, after, historyPage)
-			if err != nil {
+			events, last, err := t.hold.calls.ListEvents(ctx, t.hold.lease.Thread, after, historyPage)
+			if err := t.check(err); err != nil {
 				yield(core.Event{}, err)
 				return
 			}

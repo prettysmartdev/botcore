@@ -121,7 +121,7 @@ func serveApp(t *testing.T, app *command.App) string {
 	go func() { defer close(done); _ = app.Run(ctx) }()
 	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
 	hs.Config.BaseContext = nil
-	hs.Config.Protocols = new(http.Protocols) // as Serve has them
+	hs.Config.Protocols = new(http.Protocols) // as an instance has them
 	hs.Config.Protocols.SetHTTP1(true)
 	hs.Config.Protocols.SetUnencryptedHTTP2(true)
 	hs.Start()
@@ -151,23 +151,23 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for stream.Receive() {
-		a := stream.Msg().GetAssignment()
-		if a == nil {
+		offer := stream.Msg().GetOffer()
+		if offer == nil {
 			continue
 		}
-		lease := a.GetLease()
+		lease := offer.GetLease()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for a != nil && ctx.Err() == nil {
-				next, err := s.runTurn(ctx, a)
+			for offer != nil && ctx.Err() == nil {
+				next, err := s.runTurn(ctx, offer)
 				if err != nil {
 					if ctx.Err() == nil {
-						t.Errorf("turn %s: %v", a.GetTurn().GetId(), err)
+						t.Errorf("turn %s: %v", offer.GetTurnId(), err)
 					}
 					return
 				}
-				a = next
+				offer = next
 			}
 			// It keeps nothing warm.
 			if _, err := s.runtime.SaveRefs(ctx, connect.NewRequest(&botcorev1.SaveRefsRequest{
@@ -178,7 +178,16 @@ func (s *server) runner(ctx context.Context, t *testing.T, id string, slots int)
 	}
 }
 
-func (s *server) runTurn(ctx context.Context, a *botcorev1.Assignment) (*botcorev1.Assignment, error) {
+func (s *server) runTurn(ctx context.Context, o *botcorev1.TurnOffer) (*botcorev1.TurnOffer, error) {
+	accepted, err := s.runtime.AcceptTurn(ctx, connect.NewRequest(&botcorev1.AcceptTurnRequest{Lease: o.GetLease(), TurnId: o.GetTurnId(),
+		RuntimeVersion: "1", Capabilities: &botcorev1.Capabilities{Replay: true, Park: true}}))
+	if err != nil {
+		return nil, err
+	}
+	a := accepted.Msg.GetAssignment()
+	if a == nil {
+		return accepted.Msg.GetOffer(), nil
+	}
 	begin, err := s.runtime.BeginStep(ctx, connect.NewRequest(&botcorev1.BeginStepRequest{
 		Lease: a.GetLease(), TurnId: a.GetTurn().GetId(), Key: "echo",
 		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}}))
@@ -200,7 +209,7 @@ func (s *server) runTurn(ctx context.Context, a *botcorev1.Assignment) (*botcore
 	if err != nil {
 		return nil, err
 	}
-	return end.Msg.GetNext(), nil
+	return end.Msg.GetOffer(), nil
 }
 
 // events reads a thread's whole log and checks its numbers have no gaps.

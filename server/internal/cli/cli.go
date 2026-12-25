@@ -20,10 +20,12 @@ type Env struct {
 	Getenv func(string) string
 	// Environ is the whole environment, in the form of os.Environ. A name that
 	// is spelt wrong is only found there.
-	Environ  []string
-	Stdout   io.Writer
-	Stderr   io.Writer
-	Frontend command.Frontend
+	Environ []string
+	Stdout  io.Writer
+	Stderr  io.Writer
+	// Serve runs an instance until ctx ends. The entry point passes it in,
+	// because an instance has the RPC frontend, and no frontend knows another.
+	Serve func(ctx context.Context, cfg command.Config, log *slog.Logger) error
 }
 
 // Run runs one command and returns the exit code.
@@ -92,7 +94,7 @@ func Run(ctx context.Context, e Env) int {
 	log := slog.New(slog.NewTextHandler(e.Stderr, nil))
 	switch c.Name {
 	case "serve":
-		err = command.Serve(ctx, cfg, e.Frontend, log)
+		err = e.Serve(ctx, cfg, log)
 	case "migrate":
 		err = command.Migrate(ctx, cfg, e.Stdout)
 	case "generation raise":

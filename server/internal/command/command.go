@@ -80,7 +80,7 @@ func (c *Commands) reach(ctx context.Context, id Identity, op string, v Verb, th
 	if err != nil {
 		return c.fail(ctx, op, err)
 	}
-	if id.Allows(v, p.Scope) || id.kind == model.TokenRunner && id.serves.Allows(p.Runtime, p.Scope.Tenant()) {
+	if id.Allows(v, p.Scope) {
 		return nil
 	}
 	what, name := "thread", thread
@@ -209,10 +209,25 @@ func (c *Commands) Delete(ctx context.Context, id Identity, thread string, tree 
 	return c.fail(ctx, "delete", c.eng.Delete(ctx, thread, tree))
 }
 
-// ListEvents reads a page of a thread's log, and where the log ends.
-func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, after int64, limit int) ([]model.Event, int64, *Error) {
-	if e := id.can(model.VerbRead); e != nil && id.kind != model.TokenRunner {
-		return nil, 0, e
+// ListEvents reads a page of a thread's log, and where the log ends. With a
+// lease, the thread is the one under it, its parent or one of its children. A
+// runner token needs one, since it names the threads that its runners could
+// get, and a runner reads only what it has.
+func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, after int64, limit int, lease *model.Lease) ([]model.Event, int64, *Error) {
+	var held model.Lease
+	switch {
+	case lease != nil:
+		held = *lease
+		if e := id.lease(&held); e != nil {
+			return nil, 0, e
+		}
+	case id.kind == model.TokenRunner:
+		return nil, 0, &Error{Code: CodeDenied, Message: "a runner token reads events only under a lease",
+			Fix: "send the lease of a thread that the runner holds"}
+	default:
+		if e := id.can(model.VerbRead); e != nil {
+			return nil, 0, e
+		}
 	}
 	if thread == "" {
 		return nil, 0, invalid("reading events needs a thread")
@@ -222,6 +237,10 @@ func (c *Commands) ListEvents(ctx context.Context, id Identity, thread string, a
 	}
 	if limit == 0 || limit > c.o.PageSize {
 		limit = c.o.PageSize
+	}
+	if lease != nil {
+		evs, last, err := c.st.EventsHeld(ctx, held, thread, after, limit)
+		return evs, last, c.fail(ctx, "list events", err)
 	}
 	if e := c.reach(ctx, id, "list events", model.VerbRead, thread, ""); e != nil {
 		return nil, 0, e
@@ -243,7 +262,7 @@ type RunnerHello struct {
 }
 
 // Work registers a connected runner until ctx ends or its token is revoked.
-// Turns, cancels, wakes and deletions go to conn. A runner token gets only
+// Offers, cancels, wakes and deletions go to conn. A runner token gets only
 // those of the tenants it names, and may offer only the runtimes it names.
 func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn dispatch.RunnerConn) *Error {
 	if e := id.runs(); e != nil {
@@ -312,19 +331,53 @@ func checkCaps(who string, caps model.Capabilities) *Error {
 	return nil
 }
 
+// AcceptTurn starts a turn that the runner was offered under the lease, and
+// returns it. A repeat returns the same. Without an assignment, the turn is not to
+// be run any more, and another one may be offered in its place.
+func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, turnID string, rt RuntimeInfo) (*turn.Assignment, *turn.Offer, *Error) {
+	if e := id.lease(&l); e != nil {
+		return nil, nil, e
+	}
+	if e := checkCaps("the runtime", rt.Caps); e != nil {
+		return nil, nil, e
+	}
+	a, next, err := c.eng.Accept(ctx, l, turnID, rt)
+	if err != nil {
+		return nil, nil, c.fail(ctx, "accept turn", err)
+	}
+	return id.own(a), id.ownOffer(next), nil
+}
+
+// WithdrawOffer takes back an offer that the runner may never have got, because
+// its stream has ended. If the runner has accepted the turn, it keeps it.
+func (c *Commands) WithdrawOffer(ctx context.Context, id Identity, l model.Lease) *Error {
+	if e := id.lease(&l); e != nil {
+		return e
+	}
+	return c.fail(ctx, "withdraw offer", c.eng.Withdraw(ctx, l))
+}
+
 // BeginStep records the intent to run a step, or returns its stored
-// outcome.
+// outcome. A runner token starts children only on the runtimes that it names.
 func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, turnID, key string, spec turn.Spec) (turn.Outcome, *Error) {
+	runner := l.Owner
 	if e := id.lease(&l); e != nil {
 		return turn.Outcome{}, e
 	}
+	if id.kind == model.TokenRunner {
+		spec.Spawnable = id.serves.MaySpawn
+	}
 	out, err := c.eng.Turns.Begin(ctx, l, turnID, key, spec)
+	var no *turn.NotSpawnable
+	if errors.As(err, &no) {
+		c.log.WarnContext(ctx, "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
+			"runtime", no.On, "bot", no.Bot, "step", no.Key, "thread", l.Thread, "turn", turnID, "runner", runner, "token", id.tokenName())
+	}
 	if err != nil {
 		return turn.Outcome{}, c.fail(ctx, "begin step", err)
 	}
 	if out.Parked {
-		// The runner's slot is free again.
-		c.eng.Nudge(ctx)
+		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return out, nil
 }
@@ -376,9 +429,9 @@ type TurnEnd struct {
 	Outbox []model.OutboxJob
 }
 
-// EndTurn ends a turn and returns the thread's next one. Without one, the
+// EndTurn ends a turn and offers the thread's next one. Without one, the
 // runner goes on holding the thread.
-func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Assignment, *Error) {
+func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turnID string, te TurnEnd) (*turn.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
@@ -387,21 +440,20 @@ func (c *Commands) EndTurn(ctx context.Context, id Identity, l model.Lease, turn
 		return nil, c.fail(ctx, "end turn", err)
 	}
 	c.eng.JobsStored(te.Outbox)
-	return id.own(next), nil
+	return id.ownOffer(next), nil
 }
 
-// NextTurn returns the next turn of a thread the runner holds between
-// turns, after last, the last turn it ran. Without one, the runner goes on
-// holding the thread.
-func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, last string, rt RuntimeInfo) (*turn.Assignment, *Error) {
+// NextTurn offers the next turn of a thread the runner holds between turns.
+// Without one, the runner goes on holding the thread.
+func (c *Commands) NextTurn(ctx context.Context, id Identity, l model.Lease, rt RuntimeInfo) (*turn.Offer, *Error) {
 	if e := id.lease(&l); e != nil {
 		return nil, e
 	}
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, e
 	}
-	next, err := c.eng.Turns.Next(ctx, l, last, rt)
-	return id.own(next), c.fail(ctx, "next turn", err)
+	next, err := c.eng.Turns.Next(ctx, l, rt)
+	return id.ownOffer(next), c.fail(ctx, "next turn", err)
 }
 
 // DeletionDone confirms that a deleted thread's runtime has cleaned up. A
@@ -457,8 +509,7 @@ func (c *Commands) SaveRefs(ctx context.Context, id Identity, l model.Lease, ref
 		return 0, c.fail(ctx, "save refs", err)
 	}
 	if release {
-		// The runner's slot is free again.
-		c.eng.Nudge(ctx)
+		c.eng.SlotFreed(ctx, l.Owner)
 	}
 	return last, nil
 }

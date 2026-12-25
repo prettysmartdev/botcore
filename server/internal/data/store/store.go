@@ -248,22 +248,28 @@ type Store interface {
 	// where the log ends now. An unknown thread is model.ErrNotFound.
 	Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error)
 
+	// EventsHeld is Events for the owner of a lease: of the thread under it, of
+	// its parent and of its children, and of no other thread. The lease is
+	// checked in the statement that reads. Like for a write, its time doesn't
+	// count. If it is no longer held, that is model.ErrLeaseLost, and any other
+	// thread is model.ErrNotFound.
+	EventsHeld(ctx context.Context, l model.Lease, thread string, after int64, limit int) ([]model.Event, int64, error)
+
 	Feeds
 
 	// Threads reads the threads with these ids, without a lock. Those that
 	// aren't there are left out.
 	Threads(ctx context.Context, ids []string) ([]model.Thread, error)
 
-	// TextStep reads, without a lock, the thread and the attempt of a step that
-	// may produce text: it has begun under this lease and not finished, in a
-	// running turn. Else it is model.ErrLeaseLost or model.ErrInvalid.
-	TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error)
+	// TextSteps reads, in one query and without a lock, which of the steps may
+	// produce text now. The answer has a state for each key, in the same order.
+	TextSteps(ctx context.Context, keys []TextKey) ([]TextState, error)
 
 	// Notifier is how instances on this database can reach each other through
 	// it. Nil if the database has no way.
 	Notifier() Notifier
 
-	// Ready lists threads to look at in three groups, each of at most limit.
+	// Ready lists threads to look at in groups, each of at most limit.
 	//
 	// Runnable threads: the runtime is in runtimes for the thread's tenant,
 	// and the head turn has not started on another version of it (an empty
@@ -274,9 +280,12 @@ type Store interface {
 	// nobody here can run is not listed, so it can't crowd out its tenant's
 	// other threads.
 	//
-	// Threads that need the engine itself: marked for settling, or still
-	// owned by a runner whose lease ran out. They are listed whatever
-	// their runtime and don't count against perTenant.
+	// Threads that are marked for settling, whatever their runtime, and threads
+	// still owned by a runner whose lease ran out, if one of the runtimes can go
+	// on with them. Neither count against perTenant, and each has the limit for
+	// itself, so that they don't keep each other out. Of the other threads whose
+	// owner is gone, a few are listed, others each time: some can end without a
+	// runner, and somebody has to notice those that wait for one.
 	//
 	// Threads held under a live lease by one of the runners, either idle and
 	// with work, or marked for settling and with a cancelled turn in the
@@ -306,14 +315,26 @@ type Store interface {
 	// for long: its own is left as it is and
 	// reported as NotRenewed. Where only one transaction writes at a time,
 	// all of them wait for that one.
+	//
+	// A lease is not extended while a turn waits for its owner to accept it: at
+	// all, if the thread was claimed for that turn, and for longer than ttl, if
+	// the owner holds the thread idle. Such a lease is reported as NotRenewed
+	// too. So an owner that is there and accepts nothing can't keep a turn from
+	// the others.
 	Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]LeaseState, error)
 
 	// Held counts the threads an owner holds under a live lease, idle ones
-	// too.
+	// too. One whose turn the owner has accepted counts for as long as nobody else
+	// has claimed the thread, also after the lease has run out: the owner may be
+	// about to store what the turn has done, and until then its slot is taken.
 	Held(ctx context.Context, owner string) (int, error)
 	// HeldBy is Held for many owners in one query. An owner that holds nothing
 	// is not in the result.
 	HeldBy(ctx context.Context, owners []string) (map[string]int, error)
+
+	// CancelledOf lists the turns that the owners are running and that were
+	// cancelled, in one query and without a lock.
+	CancelledOf(ctx context.Context, owners []string) ([]RunningTurn, error)
 
 	// Fenced runs fn in one transaction under the lease, once at most. If fn
 	// returns an error, nothing is stored.
@@ -333,9 +354,6 @@ type Fenced interface {
 	// HeadTurn is the turn the thread should work on: the running or
 	// parked one if there is one, else the oldest queued. Nil if none.
 	HeadTurn(ctx context.Context) (*model.Turn, error)
-	// LastStarted is the id of the newest turn the thread has started,
-	// whatever became of it. Empty if none.
-	LastStarted(ctx context.Context) (string, error)
 	Turn(ctx context.Context, id string) (model.Turn, error)
 	// CancelledTurns lists the thread's queued turns that are
 	// cancel-requested, oldest first.
@@ -411,6 +429,9 @@ type Fenced interface {
 	// given turn spawned, and as in the cancel of a tree, those don't
 	// report to the parent with a new turn. It needs FencedTree.
 	CancelChildren(ctx context.Context, turn string) error
+	// CancelledRunning reports whether CancelChildren has cancelled a turn that a
+	// runner has. Once this is committed, the runner should hear of it.
+	CancelledRunning() bool
 	// NotifyParent, on a child, tells the parent that the child's turn has
 	// ended. A parked turn of the parent gets that as a reason to go on and
 	// makes the parent ready, whatever turn spawned the child, because it may
@@ -427,9 +448,15 @@ type Fenced interface {
 	// cancel-requested.
 	Settled(ctx context.Context) error
 
-	// Hold keeps the lease with nothing to run: the thread is idle, has no
-	// work until something makes it ready, and is not marked for settling.
-	Hold(ctx context.Context) error
+	// Idle reports whether the owner holds the thread idle.
+	Idle(ctx context.Context) (bool, error)
+	// Hold keeps the lease with no turn running: the thread is idle and not
+	// marked for settling. With ready, a turn waits for its owner to accept it,
+	// and has waited since the thread was held idle and ready, if it is already.
+	// Without, the thread has no work until something makes it ready.
+	Hold(ctx context.Context, ready bool) error
+	// Extend has the lease last for ttl from now.
+	Extend(ctx context.Context, ttl time.Duration) error
 	// Release gives the thread up: no owner, no lease, not idle. With
 	// ready, the thread stays claimable now. So it does without, if it has a
 	// turn that has not ended and is cancel-requested, or a parked turn with a
@@ -560,6 +587,25 @@ type RunningTurn struct {
 	Owner  string
 }
 
+// TextKey names a step and the lease under which it produces text.
+type TextKey struct {
+	Lease model.Lease
+	Turn  string
+	Step  string
+}
+
+// TextState says whether a step may produce text.
+type TextState struct {
+	// Held says that the lease holds the thread, as Fenced would find it.
+	Held bool
+	// Attempt is the step's, if it has begun under the lease and not finished, in
+	// a running turn. Else it is 0.
+	Attempt int
+	// Scope and Root are the thread's, if it is held.
+	Scope model.Scope
+	Root  string
+}
+
 // Place is what access to a thread depends on.
 type Place struct {
 	Scope   model.Scope
@@ -572,8 +618,17 @@ type Peeked struct {
 	Runtime string
 	// Epoch is the thread's.
 	Epoch int64
-	// The version the head turn started on, if it has started.
+	// Head is the head turn, if there is one, and RuntimeVersion the version it
+	// started on, if it has started.
+	Head           string
 	RuntimeVersion string
+	// Accepted says that the thread's epoch is the one that the head turn was
+	// last started under.
+	Accepted bool
+	// Attempts is how often the head turn was started, and Cancelled says that
+	// its cancel was asked for.
+	Attempts  int
+	Cancelled bool
 	// The thread is marked for settling: a cancel is waiting.
 	Settle bool
 	// The thread has an owner, whether or not the lease is still live.
@@ -581,12 +636,18 @@ type Peeked struct {
 	// The owner, and whether its lease has run out.
 	Owner        string
 	LeaseExpired bool
+	// ExpiredFor is how long ago the lease ran out, and zero if it hasn't.
+	ExpiredFor time.Duration
 	// The owner holds the thread and runs no turn.
 	Idle bool
 	// The thread has something to do now. Without it, a wake was a repeat, or
 	// came too late or too early.
 	Ready bool
 }
+
+// ReadyUnserved is how many threads Ready lists at most whose owner is gone and
+// that no runtime here can go on with.
+const ReadyUnserved = 8
 
 // RuntimeVersion names a runtime, at one version, that an instance can
 // hand work to.
@@ -601,7 +662,8 @@ type RuntimeVersion struct {
 type LeaseState struct {
 	Thread string
 	Lost   bool
-	// The lease still stands and was not extended: the thread was locked.
+	// The lease still stands and was not extended: the thread was locked, or
+	// a turn waits for the owner to accept it.
 	NotRenewed bool
 	// The running turn, if it is cancel-requested.
 	CancelledTurn string

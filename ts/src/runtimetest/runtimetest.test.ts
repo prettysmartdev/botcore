@@ -3,6 +3,7 @@ import { after, test } from "node:test";
 
 import { custom, hasCode } from "../runtime/index.js";
 import type { Capabilities, Runtime, Session, Thread, Turn } from "../runtime/index.js";
+import { Botcore, threadId } from "./botcore.js";
 import { start as startThread } from "./index.js";
 import type { End, TestConfig, TestThread } from "./index.js";
 
@@ -179,9 +180,28 @@ test("a turn that a stopping runner never began", async () => {
   await begun;
   await th.stop();
   wantDone(await th.wait(first));
-  await th.waitEvent(second, "turn.requeued"); // so its first start isn't left open in the log
   th.startRunner(rt);
   wantDone(await th.wait(second));
+  // The runner that stopped was offered it and didn't accept it.
+  const starts = th.events().filter((e) => e.turn === second && e.type !== "turn.ended");
+  assert.deepEqual(starts.map((e) => [e.type, (e.data as { attempt: number }).attempt]), [["turn.started", 1]]);
+});
+
+test("a turn that was accepted and never began", async () => {
+  let opening!: () => void;
+  const begun = new Promise<void>((resolve) => (opening = resolve));
+  const stuck: Runtime = {
+    name: "agent",
+    capabilities: {},
+    open: async (_, signal) => (opening(), await stopped(signal), Promise.reject(new Error("too late"))),
+  };
+  const th = await start(stuck);
+  const turn = th.submit("go");
+  await begun;
+  await th.stop();
+  await th.waitEvent(turn, "turn.requeued"); // so its first start isn't left open in the log
+  th.startRunner(custom("agent", {}, () => {}));
+  wantDone(await th.wait(turn));
 });
 
 const asker = (capabilities: Capabilities) =>
@@ -300,6 +320,44 @@ test("children", async (t) => {
   }
 });
 
+// As botcore does for a runner whose token doesn't allow the child's runtime. The runtime can go
+// on, or fail with the error.
+test("spawns are refused", async (t) => {
+  for (const [name, spawns, child, denied] of [
+    ["all by default", undefined, { runtime: "helper" }, ""],
+    ["a bot by default", undefined, { bot: "helper" }, ""],
+    ["listed", ["helper"], { runtime: "helper" }, ""],
+    ["a listed bot", ["helper"], { bot: "helper" }, ""],
+    ["its own", [], { runtime: "agent" }, ""],
+    ["another", ["helper"], { runtime: "other" }, 'the runtime "other"'],
+    ["another bot", ["helper"], { bot: "other" }, 'the runtime of the bot "other"'],
+    ["none", [], { runtime: "helper" }, 'the runtime "helper"'],
+    ["a bot named like it is", [], { bot: "agent" }, 'the runtime of the bot "agent"'],
+  ] as [string, string[] | undefined, { runtime: string } | { bot: string }, string][]) {
+    await t.test(name, async () => {
+      const rt = custom("agent", all, async (turn) => {
+        try {
+          await turn.spawn("c", { ...child, input: "work" });
+        } catch (err) {
+          if (turn.input[0]!.text !== "go on" || !hasCode(err, "denied")) throw err;
+          turn.setResult("did it alone");
+        }
+      });
+      const th = await start(rt, spawns && { spawns });
+      const turn = th.submit("go");
+      const end = await th.wait(turn);
+      if (!denied) {
+        wantDone(end);
+        assert.equal(th.children().length, 1);
+        return;
+      }
+      assert.deepEqual(end, { status: "failed", error: `denied: spawn "c": ${denied} may not be spawned by this runner` });
+      assert.deepEqual([th.children(), th.steps(turn)], [[], []]);
+      wantDone(await th.wait(th.submit("go on")));
+    });
+  }
+});
+
 test("history and refusals", async () => {
   const rt = custom("agent", all, async (turn) => {
     await assert.rejects(turn.step("bad", "pure", (step) => step.emit("turn.fake", "")), (err) => hasCode(err, "invalid"));
@@ -312,6 +370,34 @@ test("history and refusals", async () => {
   for (let i = 0; i < 60; i++) wantDone(await th.wait(th.submit("go")));
   // The start, the second run of the step and the end of each turn before, and two of the last.
   assert.equal((await th.wait(th.submit("go"))).result, 182);
+});
+
+// The stand-in lets a runner read what botcore does: the thread under its lease and the children.
+test("a read needs the lease", async () => {
+  const b = new Botcore("agent", { scope: ["acme"], refs: {}, askLimit: 1000 });
+  const stop = new AbortController();
+  try {
+    b.addRunner("r");
+    b.submit([{ role: "user", text: "go" }]);
+    const hello = { runnerId: "r", maxTurns: 1, runtimes: [{ name: "agent", version: "", replay: true, steer: false, park: false }] };
+    let offer;
+    for await (const n of b.work(stop.signal, hello)) if ((offer = n.offer)) break;
+    assert.ok(offer);
+    const lease = offer.lease;
+    await b.acceptTurn(lease, { turn: offer.turn, runtime: hello.runtimes[0]! });
+    b.children.push({ id: "child-1", turn: "", key: "c", runtime: "helper", input: "", refs: {} });
+    assert.equal((await b.listEvents(lease, threadId, 0, 0)).events.length, 1);
+    assert.deepEqual(await b.listEvents(lease, "child-1", 0, 0), { events: [], lastSeq: 0 });
+    const refused = (l: typeof lease | undefined, thread: string, code: Parameters<typeof hasCode>[1]) =>
+      assert.rejects(b.listEvents(l, thread, 0, 0), (err) => hasCode(err, code));
+    await refused(lease, "thread-2", "not_found");
+    await refused(undefined, threadId, "denied");
+    await refused({ ...lease, epoch: lease.epoch + 1n }, threadId, "lease_lost");
+    await refused({ ...lease, runnerId: "s" }, threadId, "lease_lost");
+  } finally {
+    stop.abort();
+    b.close();
+  }
 });
 
 test("a runner that can't start fails the test", async () => {

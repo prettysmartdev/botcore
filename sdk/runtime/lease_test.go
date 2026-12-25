@@ -21,7 +21,6 @@ func TestMakeRoomSparesWaitingThreads(t *testing.T) {
 		{"the longest idle", 3, map[string]*hold{"1": {phase: idle}, "2": {phase: idle}, "3": {phase: busy}}, "1"},
 		{"not full", 4, map[string]*hold{"1": {phase: idle}, "2": {phase: idle}, "3": {phase: busy}}, ""},
 		{"one waiting", 2, map[string]*hold{"1": {phase: idle, waiting: true}, "2": {phase: idle}}, "2"},
-		{"one unsure", 2, map[string]*hold{"1": {phase: idle, unsure: true}, "2": {phase: idle}}, "2"},
 		{"all waiting", 2, map[string]*hold{"1": {phase: idle, waiting: true}, "2": {phase: idle, waiting: true}}, ""},
 		{"one leaving", 2, map[string]*hold{"1": {phase: leaving}, "2": {phase: idle}}, ""},
 	} {

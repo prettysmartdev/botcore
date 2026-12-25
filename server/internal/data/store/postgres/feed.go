@@ -422,28 +422,42 @@ func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, erro
 	return out, dbErr(ctx, err)
 }
 
-// TextStep implements store.Store.
-func (s *Store) TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error) {
-	if !isID(l.Thread) {
-		return model.Thread{}, 0, leaseLost(l)
+// TextSteps implements store.Store.
+func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.TextState, error) {
+	out := make([]store.TextState, len(keys))
+	var at, epochs []int64
+	var threads, owners []string
+	var turns, steps []*string
+	for i, k := range keys {
+		// The keys come from different runners, so one that the database refuses
+		// must not fail the others. Such a key names nothing.
+		if !isID(k.Lease.Thread) || model.CheckText(k.Lease.Owner) != nil {
+			continue
+		}
+		var turn, step *string
+		if isID(k.Turn) && model.CheckText(k.Step) == nil {
+			turn, step = &k.Turn, &k.Step
+		}
+		at, epochs = append(at, int64(i)), append(epochs, k.Lease.Epoch)
+		threads, owners = append(threads, k.Lease.Thread), append(owners, k.Lease.Owner)
+		turns, steps = append(turns, turn), append(steps, step)
 	}
-	var th model.Thread
-	var scope string
-	var attempt int
-	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.scope, t.root_id::text, coalesce((
+	rows, err := s.pool.Query(ctx, `SELECT k.at, t.scope, t.root_id::text, coalesce((
 			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-			WHERE u.id::text = $4 AND u.thread_id = t.id AND u.status = 'running' AND s.key = $5 AND s.state = 'begun' AND s.epoch = $2), 0)
-		FROM threads t WHERE t.id = $1 AND t.epoch = $2 AND t.owner = $3`,
-		l.Thread, l.Epoch, l.Owner, turn, key).Scan(&th.ID, &scope, &th.RootID, &attempt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Thread{}, 0, leaseLost(l)
-	}
+			WHERE u.id = k.turn::uuid AND u.thread_id = t.id AND u.status = 'running'
+			  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0)
+		FROM unnest($1::bigint[], $2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[]) AS k (at, thread, epoch, owner, turn, step)
+		JOIN threads t ON t.id = k.thread::uuid AND t.epoch = k.epoch AND t.owner = k.owner`,
+		at, threads, epochs, owners, turns, steps)
 	if err != nil {
-		return model.Thread{}, 0, dbErr(ctx, err)
+		return nil, dbErr(ctx, err)
 	}
-	if attempt == 0 {
-		return model.Thread{}, 0, fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
-	}
-	th.Scope = model.ParseScope(scope)
-	return th, attempt, nil
+	var i int64
+	var scope, root string
+	var attempt int
+	_, err = pgx.ForEachRow(rows, []any{&i, &scope, &root, &attempt}, func() error {
+		out[i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root}
+		return nil
+	})
+	return out, dbErr(ctx, err)
 }

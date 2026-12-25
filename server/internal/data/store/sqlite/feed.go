@@ -3,8 +3,6 @@ package sqlite
 import (
 	"cmp"
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -246,25 +244,32 @@ func (s *Store) Threads(ctx context.Context, ids []string) ([]model.Thread, erro
 // Notifier implements store.Store. SQLite can't tell other processes anything.
 func (s *Store) Notifier() store.Notifier { return nil }
 
-// TextStep implements store.Store.
-func (s *Store) TextStep(ctx context.Context, l model.Lease, turn, key string) (model.Thread, int, error) {
-	th := model.Thread{ID: l.Thread}
-	var scope string
-	var attempt int
-	err := s.reader().get(ctx, []any{&scope, &th.RootID, &attempt}, `SELECT t.scope, t.root_id, coalesce((
+// TextSteps implements store.Store.
+func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.TextState, error) {
+	out := make([]store.TextState, len(keys))
+	asked := [][]any{}
+	for i, k := range keys {
+		// The keys come from different runners, so one that can't be bound must not
+		// fail the others. Such a key names nothing.
+		if !model.IsID(k.Lease.Thread) || model.CheckText(k.Lease.Owner) != nil {
+			continue
+		}
+		turn, step := k.Turn, k.Step
+		if !model.IsID(turn) || model.CheckText(step) != nil {
+			turn, step = "", ""
+		}
+		asked = append(asked, []any{i, k.Lease.Thread, k.Lease.Epoch, k.Lease.Owner, turn, step})
+	}
+	var i, attempt int
+	var scope, root string
+	err := s.reader().each(ctx, []any{&i, &scope, &root, &attempt}, func() {
+		out[i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root}
+	}, `WITH k AS MATERIALIZED (SELECT value ->> 0 AS at, value ->> 1 AS thread, value ->> 2 AS epoch, value ->> 3 AS owner,
+			value ->> 4 AS turn, value ->> 5 AS step FROM json_each($1))
+		SELECT k.at, t.scope, t.root_id, coalesce((
 			SELECT s.attempts FROM steps s JOIN turns u ON u.id = s.turn_id
-			WHERE u.id = $4 AND u.thread_id = t.id AND u.status = 'running' AND s.key = $5 AND s.state = 'begun' AND s.epoch = $2), 0)
-		FROM threads t WHERE t.id = $1 AND t.epoch = $2 AND t.owner = $3`,
-		ident(l.Thread), l.Epoch, l.Owner, ident(turn), key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.Thread{}, 0, fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
-	}
-	if err != nil {
-		return model.Thread{}, 0, dbErr(ctx, err)
-	}
-	if attempt == 0 {
-		return model.Thread{}, 0, fmt.Errorf("%w: text belongs to a step that has begun and not finished, in a running turn", model.ErrInvalid)
-	}
-	th.Scope = model.ParseScope(scope)
-	return th, attempt, nil
+			WHERE u.id = k.turn AND u.thread_id = t.id AND u.status = 'running'
+			  AND s.key = k.step AND s.state = 'begun' AND s.epoch = t.epoch), 0)
+		FROM k CROSS JOIN threads t ON t.id = k.thread AND t.epoch = k.epoch AND t.owner = k.owner`, asked)
+	return out, dbErr(ctx, err)
 }

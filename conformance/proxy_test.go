@@ -41,10 +41,22 @@ type network struct {
 	killAt string // the point to kill the runner at
 	// at is called at every point, and says whether to kill the runner there.
 	at func(point string) bool
+	// lose is called at every point too, and says whether the connection breaks
+	// there: the runner gets no answer. It can also take its time, and the call
+	// waits for it.
+	lose func(point string) bool
 	// restartAt is a point at which botcore is killed and started again.
 	restartAt string
+	// asked has botcore told to stop there, as on a deploy, instead of killed.
+	asked bool
 	// loseAnswers drops botcore's first answer to each call.
 	loseAnswers bool
+	// fail gives the error that a call gets instead of reaching botcore, by its
+	// method. nil lets it through.
+	fail func(method string) error
+	// work is a gate that the work of each scripted step waits for before it does
+	// anything.
+	work string
 	// version replaces the protocol version the runner sends.
 	version string
 	// refusals are what the runner's first calls of Work get, in this order,
@@ -57,7 +69,8 @@ type isolation int
 
 const (
 	connected isolation = iota
-	// cutOff: heartbeats, the work stream and requests for the next turn fail.
+	// cutOff: heartbeats, the work stream, and requests for the next turn or to
+	// accept one fail.
 	cutOff
 	// deceived: the same, but heartbeats are answered as if they had arrived.
 	deceived
@@ -78,7 +91,8 @@ type wiring struct {
 	trace     []string
 	hellos    int      // calls of Work
 	hello     []byte   // the body of the last one
-	refused   []string // the methods of calls that botcore refused after isolate
+	refused   []string // the methods of calls that botcore refused after isolate, "early text" for that
+	cancelled []string // the turns whose cancel the runner was sent on its stream
 	// The takes of the notices of deleted threads that the runner was sent, by
 	// thread, and of its confirmations, in order.
 	noticed   map[string][]string
@@ -187,13 +201,20 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		_ = connect.NewErrorWriter().Write(w, req, refusal)
 		return
 	}
-	if method == "Work" || method == "Heartbeat" || method == "NextTurn" {
+	if method == "Work" || method == "Heartbeat" || method == "NextTurn" || method == "AcceptTurn" {
 		if isolation == deceived && method == "Heartbeat" {
 			beat.write(w)
 			return
 		}
 		if isolation != connected {
 			panic(http.ErrAbortHandler)
+		}
+	}
+
+	if r.net.fail != nil {
+		if err := r.net.fail(method); err != nil {
+			_ = connect.NewErrorWriter().Write(w, req, err)
+			return
 		}
 	}
 
@@ -240,6 +261,9 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		r.beats, r.beat = r.beats+1, a
 	}
 	if r.isolation != connected && a.status != http.StatusOK {
+		if method == "StreamText" && point == "" {
+			method = "early text"
+		}
 		r.refused = append(r.refused, method)
 	}
 	r.wiring.mu.Unlock()
@@ -317,6 +341,11 @@ func (r *runner) notices(header http.Header, sent []byte) []byte {
 				r.w.complain("botcore sent runner %s a message that can't be read: %v", r.id, err)
 			}
 		}
+		if c := m.GetCancel(); c != nil {
+			r.wiring.mu.Lock()
+			r.cancelled = append(r.cancelled, c.GetTurnId())
+			r.wiring.mu.Unlock()
+		}
 		if d := m.GetDeleted(); d != nil {
 			r.wiring.mu.Lock()
 			r.noticed[d.GetThreadId()] = append(r.noticed[d.GetThreadId()], d.GetTake())
@@ -337,6 +366,7 @@ func (r *runner) deletions(th *thread) (noticed, confirmed []string) {
 
 // requests has the calls at which there are points: those of one thread.
 var requests = map[string]func() proto.Message{
+	"AcceptTurn": func() proto.Message { return new(botcorev1.AcceptTurnRequest) },
 	"BeginStep":  func() proto.Message { return new(botcorev1.BeginStepRequest) },
 	"StreamText": func() proto.Message { return new(botcorev1.StreamTextRequest) },
 	"CommitStep": func() proto.Message { return new(botcorev1.CommitStepRequest) },
@@ -439,8 +469,11 @@ func (r *runner) reach(when, point string) {
 		r.kill()
 		panic(http.ErrAbortHandler)
 	}
+	if r.net.lose != nil && r.net.lose(point) {
+		panic(http.ErrAbortHandler)
+	}
 	if point == r.net.restartAt {
-		r.w.d.restart()
+		r.w.d.restart(r.net.asked)
 		if when == "after" {
 			panic(http.ErrAbortHandler) // the answer died with it
 		}
@@ -502,6 +535,13 @@ func (r *runner) serve(w http.ResponseWriter, req *http.Request) {
 		r.w.mu.Lock()
 		r.w.rans = append(r.w.rans, v)
 		r.w.mu.Unlock()
+		if r.net.work != "" {
+			select {
+			case <-r.w.gate(r.net.work):
+			case <-req.Context().Done():
+				return
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/gate":
 		var v struct{ Name string }

@@ -13,9 +13,6 @@ import (
 )
 
 const (
-	// maxPayload is under Postgres's limit, which is that a payload is shorter
-	// than 8000 bytes.
-	maxPayload = 7900
 	// quietCheck is how long a listener waits for a message before it asks
 	// whether the connection still works.
 	quietCheck = 10 * time.Second
@@ -31,9 +28,6 @@ type notifier struct{ s *Store }
 
 // Notifier implements store.Store.
 func (s *Store) Notifier() store.Notifier { return notifier{s} }
-
-// MaxPayload implements store.Notifier.
-func (notifier) MaxPayload() int { return maxPayload }
 
 // connect opens a connection and names it. suffix tells the two apart.
 func (n notifier) connect(ctx context.Context, suffix string) (conn *pgx.Conn, channel string, err error) {
@@ -109,8 +103,8 @@ type sender struct {
 
 // Send implements store.Sender. One statement is one transaction, and Postgres
 // lets transactions that notify commit one at a time in the whole cluster.
-func (s *sender) Send(ctx context.Context, payloads []string) error {
-	_, err := s.conn.Exec(ctx, `SELECT pg_notify($1, p) FROM unnest($2::text[]) p`, s.channel, payloads)
+func (s *sender) Send(ctx context.Context, payload string) error {
+	_, err := s.conn.Exec(ctx, `SELECT pg_notify($1, $2)`, s.channel, payload)
 	return dbErr(ctx, err)
 }
 

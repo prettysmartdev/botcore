@@ -56,7 +56,7 @@ func (t *suite) idle(owner string) model.Lease {
 	t.Helper()
 	l, turn := t.running("acme", owner)
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
 	return l
 }
 
@@ -80,33 +80,20 @@ func testHold(t *suite) {
 	t.equal(len(t.held("w2")), 0)
 	t.equal(t.held("w2", "w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
-	last := func() (id string) {
-		t.fenced(l, func(f store.Fenced) {
-			var err error
-			id, err = f.LastStarted(t.ctx)
-			t.ok(err)
-		})
-		return id
-	}
-	if last() == turn {
-		t.Fatal("a queued turn counts as started")
-	}
 	t.start(l, turn)
-	t.equal(last(), turn)
 	t.equal(t.peek(l.Thread).Idle, false)
 	t.equal(len(t.held("w1")), 0)
 	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
 
 	// A cancel is work too, and Hold clears it.
 	t.end(l, turn, model.TurnDone)
-	t.equal(last(), turn)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
 	turn = t.submit(l.Thread)
 	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
 	t.ok(err)
 	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	t.end(l, turn, model.TurnCancelled)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
 	t.equal(t.peek(l.Thread).Settle, false)
 	t.equal(len(t.held("w1")), 0)
 
@@ -117,20 +104,85 @@ func testHold(t *suite) {
 	t.notClaimable(l.Thread)
 }
 
+// A turn waits for the runner that has the thread, claimed for it or idle, to
+// accept it.
+func testOffered(t *suite) {
+	idle := func(l model.Lease) (idle bool) {
+		t.Helper()
+		t.fenced(l, func(f store.Fenced) {
+			var err error
+			idle, err = f.Idle(t.ctx)
+			t.ok(err)
+		})
+		return idle
+	}
+	// Between turns.
+	l := t.idle("w1")
+	turn := t.submit(l.Thread)
+	hold := func() { t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, true)) }) }
+	hold()
+	t.equal(idle(l), true)
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
+	p := t.peek(l.Thread)
+	t.equal([]any{p.Head, p.Accepted, p.Idle, p.Ready}, []any{turn, false, true, true})
+
+	// It has waited since it was offered first, however often it is offered. For
+	// longer than a lease, nobody waits for it.
+	t.db.Exec(t, `UPDATE threads SET ready_at = $2 WHERE id = $1`, l.Thread, t.db.Time(time.Now().Add(-2*long)))
+	hold()
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true, NotRenewed: true})
+	t.start(l, turn)
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
+	p = t.peek(l.Thread)
+	t.equal([]any{p.Head, p.Accepted, idle(l)}, []any{turn, true, false})
+	t.end(l, turn, model.TurnDone)
+	next := t.submit(l.Thread)
+	hold() // the time counts from now
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+
+	// After a claim, a heartbeat doesn't extend the lease, and accepting does.
+	t.release(l, true)
+	l = t.claim(l.Thread, "w2", short)
+	t.equal(idle(l), false)
+	time.Sleep(10 * short)
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, NotRenewed: true})
+	p = t.peek(l.Thread)
+	t.equal([]any{p.Head, p.Accepted, p.LeaseExpired}, []any{next, false, true})
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Extend(t.ctx, long)) })
+	t.equal(t.peek(l.Thread).LeaseExpired, false)
+	t.notClaimable(l.Thread)
+
+	// A turn that lost its runner is not accepted by the next one's claim.
+	t.start(l, next)
+	t.release(l, true)
+	l = t.claim(l.Thread, "w3", long)
+	p = t.peek(l.Thread)
+	t.equal([]any{p.Head, p.Accepted, p.RuntimeVersion}, []any{next, false, "v1"})
+	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, NotRenewed: true})
+}
+
 // HeldBy says for many owners at once what Held says for each.
 func testHeldBy(t *suite) {
 	t.idle("w1")
 	t.running("acme", "w1")
 	t.running("other", "w2")
-	gone, _ := t.running("acme", "w3")
+	// The leases of the others run out. That frees the slot of an idle thread and
+	// of a turn that wasn't accepted, and not of one that was: its owner may still
+	// store the end.
+	idle := t.idle("w3")
+	working, turn := t.running("acme", "w4")
+	offered := t.thread("acme")
+	t.submit(offered)
+	t.claim(offered, "w5", short)
 	t.running("acme", "not asked for")
-	_, err := t.s.Renew(t.ctx, []model.Lease{gone}, short)
+	_, err := t.s.Renew(t.ctx, []model.Lease{idle, working}, short)
 	t.ok(err)
-	time.Sleep(10 * short) // for its lease to end
-	owners := []string{"w1", "w2", "w3", "w4"}
+	time.Sleep(10 * short)
+	owners := []string{"w1", "w2", "w3", "w4", "w5", "w6"}
 	got, err := t.s.HeldBy(t.ctx, owners)
 	t.ok(err)
-	t.equal(got, map[string]int{"w1": 2, "w2": 1})
+	t.equal(got, map[string]int{"w1": 2, "w2": 1, "w4": 1})
 	for _, o := range owners {
 		n, err := t.s.Held(t.ctx, o)
 		t.ok(err)
@@ -139,6 +191,13 @@ func testHeldBy(t *suite) {
 	got, err = t.s.HeldBy(t.ctx, nil)
 	t.ok(err)
 	t.equal(len(got), 0)
+
+	// It ends with the turn, or when somebody else claims the thread.
+	other := t.claim(working.Thread, "w6", long)
+	t.start(other, turn)
+	got, err = t.s.HeldBy(t.ctx, owners)
+	t.ok(err)
+	t.equal(got, map[string]int{"w1": 2, "w2": 1, "w6": 1})
 }
 
 // The owner of an idle thread dies. Nothing happens until there is work, and
@@ -307,7 +366,7 @@ func testChildTurn(t *suite) {
 	t.s.SetQueue(q)
 	l, turn, ids := t.bareParent("a", "b")
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
 	q.take()
 
 	t.endChild(ids[0], model.TurnFailed, `{"n":1}`, "it broke")
@@ -621,22 +680,12 @@ func testUnstartTurn(t *suite) {
 			t.equal(undone, want)
 		})
 	}
-	started := func(l model.Lease) (id string) {
-		t.Helper()
-		t.fenced(l, func(f store.Fenced) {
-			var err error
-			id, err = f.LastStarted(t.ctx)
-			t.ok(err)
-		})
-		return id
-	}
 
 	// The only attempt leaves no trace.
 	l, turn := t.running("acme", "w1")
 	unstart(l, turn, 1)
 	got := t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion, got.Epoch}, []any{model.TurnQueued, 0, "", int64(0)})
-	t.equal(started(l), "")
 	unstart(l, turn, 0) // it is queued, so this changes nothing
 	t.equal(t.turn(l, turn), got)
 
@@ -651,7 +700,6 @@ func testUnstartTurn(t *suite) {
 	unstart(l, turn, 2)
 	got = t.turn(l, turn)
 	t.equal([]any{got.Status, got.Attempts, got.RuntimeVersion}, []any{model.TurnQueued, 1, version})
-	t.equal(started(l), turn)
 
 	// A journal row, a turn of another thread, and ids of nothing.
 	t.start(l, turn)

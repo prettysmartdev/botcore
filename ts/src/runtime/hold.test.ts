@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { BotcoreError } from "../core/index.js";
 import { crashed, sleep } from "../wire/index.js";
 import type { Assignment, Outcome } from "../wire/index.js";
-import { state, until } from "../wiretest/index.js";
+import { state, unreachable, until } from "../wiretest/index.js";
 import type { Hooks, Server } from "../wiretest/index.js";
 import { Box, Gate, on, start, untilStopped, warm } from "./harness.test.js";
 import { makeRoom } from "./hold.js";
@@ -44,7 +44,8 @@ test("a warm thread", async () => {
   await box.expect("open th", "run t1", "run t2");
   await wake(async () => undefined);
   const runtime = { name: "", version: "v7", replay: true, steer: true, park: false };
-  assert.deepEqual(s.nexts, ["t1", "t1", "t1", "t2"].map((last) => ({ last, runtime })));
+  assert.deepEqual(s.nexts, [runtime, runtime, runtime, runtime]);
+  assert.deepEqual(s.accepts, ["t1", "t2"].map((turn) => ({ turn, runtime })));
 
   await stop();
   await box.expect("open th", "run t1", "run t2", "pause th", `save th {"snap":"th"} release=true`, "close th");
@@ -61,43 +62,21 @@ test("a wake by heartbeat", async () => {
   assert.deepEqual(box.calls.slice(0, 3), ["open th", "run t1", "run t2"]);
 });
 
-// A turn that botcore started here, and whose assignment never arrived, is found through the
-// heartbeat: nobody else would ever run it.
-test("a turn that never arrived", async (t) => {
-  const ttl = 600;
-  await t.test("a late duplicate started it", async () => {
-    const box = new Box();
-    let running = "t1"; // which has been run, so it's no reason to ask
-    const { s } = await start(box, {
-      heartbeat: ([l]) => [state(l!.thread, { running })],
-      next: () => on("th", 4, "t2", ttl),
-    }, warm);
-    s.assign(on("th", 4, "t1", ttl));
-    await until("some heartbeats", () => s.calls("heartbeat") >= 3);
-    assert.equal(s.nexts.length, 0);
-    running = "t2";
-    await until("the turn to end", () => s.ends.length === 2);
-    await box.expect("open th", "run t1", "run t2");
-    assert.equal(s.nexts[0]?.last, "t1");
-  });
-  // If the runner gives the thread up before it got the turn, it hands it back.
-  for (const [name, hooks] of Object.entries<Hooks>({
-    "endTurn failed": { end: internal },
-    "nextTurn failed and the runner stops": { next: internal },
-  })) {
-    await t.test(name, async () => {
-      const box = new Box();
-      const { s, stop } = await start(box, { ...hooks, heartbeat: ([l]) => [state(l!.thread, { running: "t2" })] }, warm);
-      s.assign(on("th", 4, "t1")); // no heartbeat is due during the test
-      if (hooks.next) {
-        s.send({ wake: "th" });
-        await until("nextTurn", () => s.nexts.length > 0);
-        await stop();
-      }
-      await box.expect("open th", "run t1", "pause th", "close th");
-      assert.deepEqual(s.saves, [{ refs: { snap: "th" }, release: true, unstarted: "t2" }]);
-    });
-  }
+// An offer starts nothing, so if the answer that carried it is lost, the turn still waits, and the
+// next heartbeat says so.
+test("an offer that never arrived", async () => {
+  const box = new Box();
+  let waiting = false;
+  const { s } = await start(box, {
+    heartbeat: ([l]) => [state(l!.thread, { waiting })],
+    next: () => ((waiting = false), on("th", 4, "t2", 600)),
+  }, warm);
+  s.assign(on("th", 4, "t1", 600));
+  await until("some heartbeats", () => s.calls("heartbeat") >= 3);
+  assert.equal(s.nexts.length, 0);
+  waiting = true;
+  await until("the turn to end", () => s.ends.length === 2);
+  await box.expect("open th", "run t1", "run t2");
 });
 
 // A thread that comes back to the runner while its last instance still closes waits for that.
@@ -148,12 +127,14 @@ test("an idle timeout of 0 is the default", async () => {
 
 // That state is too short to set up from outside.
 test("a full runner spares threads that have a turn waiting", async (t) => {
-  const hold = (phase: Phase, change: { waiting?: boolean; unsure?: boolean } = {}) => ({ phase, waiting: false, unsure: false, ...change });
+  const hold = (phase: Phase, change: { waiting?: boolean } = {}) => ({ phase, waiting: false, ...change });
   for (const [name, max, holds, want] of [
+    // The index of the thread that has to go, or -1.
     ["the longest idle", 3, [hold("idle"), hold("idle"), hold("busy")], 0],
+    ["one too many", 2, [hold("busy"), hold("idle"), hold("busy")], 1],
+    ["all busy", 2, [hold("busy"), hold("busy")], -1],
     ["not full", 4, [hold("idle"), hold("idle"), hold("busy")], -1],
     ["one waiting", 2, [hold("idle", { waiting: true }), hold("idle")], 1],
-    ["one unsure", 2, [hold("idle", { unsure: true }), hold("idle")], 1],
     ["all waiting", 2, [hold("idle", { waiting: true }), hold("idle", { waiting: true })], -1],
     ["one leaving", 2, [hold("leaving"), hold("idle")], -1],
   ] as const) {
@@ -273,14 +254,15 @@ test("shutdown pauses every thread", async () => {
   assert.ok(opened?.aborted, "the signal from open outlived the instance");
 });
 
-// A turn that the runner is given while it stops goes back to the queue, unless runTurn was
-// called for it.
+// A runner that stops accepts no turn any more. One that it accepted, or may have, goes back to the
+// queue, unless runTurn was called for it.
 test("a turn that never began is handed back", async (t) => {
-  const check = (box: Box, s: Server, want: string) => {
+  const check = (box: Box, s: Server, want: string, accepted = "t1") => {
     assert.equal(s.saves.length, 1);
     assert.ok(s.saves[0]!.release);
     assert.equal(s.saves[0]!.unstarted, want);
-    assert.ok(!box.calls.includes(`run ${want}`), box.calls.join());
+    assert.deepEqual([...new Set(s.accepts.map((a) => a.turn))], accepted ? accepted.split(" ") : []);
+    assert.ok(!box.calls.includes(`run ${want || "t2"}`), box.calls.join());
   };
   await t.test("from endTurn", async () => {
     const running = new Gate();
@@ -290,7 +272,7 @@ test("a turn that never began is handed back", async (t) => {
     s.assign(on("th", 1, "t1"));
     await running.passed();
     await stop();
-    check(box, s, "t2");
+    check(box, s, "");
   });
   await t.test("from nextTurn", async () => {
     const answer = new Gate();
@@ -303,7 +285,39 @@ test("a turn that never began is handed back", async (t) => {
     await until("the runner to have left", () => s.left === 1);
     answer.open();
     await stopped;
-    check(box, s, "t2");
+    check(box, s, "");
+  });
+  await t.test("the answer to acceptTurn is missing", async () => {
+    const box = new Box();
+    const { s, stop } = await start(box, { accept: () => Promise.reject(unreachable) }, warm);
+    // Its release fails for a while too. Without it, the turn would count.
+    s.failNext("saveRefs", new BotcoreError("internal"), new BotcoreError("busy"), unreachable, unreachable);
+    s.assign(on("th", 1, "t1", 300));
+    await until("some tries", () => s.accepts.length > 2);
+    assert.equal(s.saves.length, 0);
+    await stop();
+    check(box, s, "t1");
+    assert.deepEqual(box.calls, []);
+  });
+  // Waiting for the answer would take the time that there is for the release.
+  await t.test("while acceptTurn is open", async () => {
+    const [accepting, answer] = [new Gate(), new Gate()];
+    const box = new Box();
+    const accept = async () => (accepting.open(), await answer.passed(), { assignment: on("th", 1, "t1") });
+    const { s, stop } = await start(box, { accept }, warm);
+    s.assign(on("th", 1, "t1"));
+    await accepting.passed();
+    await stop();
+    check(box, s, "t1");
+    answer.open();
+  });
+  await t.test("acceptTurn is refused", async () => {
+    const box = new Box();
+    const { s } = await start(box, { accept: () => Promise.reject(new BotcoreError("denied")) }, warm);
+    s.assign(on("th", 1, "t1"));
+    await until("the release", () => s.saves.length === 1);
+    check(box, s, "t1");
+    assert.equal(s.accepts.length, 1);
   });
   await t.test("while opening", async () => {
     const opening = new Gate();
@@ -455,11 +469,136 @@ test("botcore refuses the refs", async (t) => {
   });
 });
 
-test("a failed endTurn gives the thread up", async () => {
+// What becomes of an end that botcore can't store yet is in outage.test.ts.
+test("botcore refuses the end of a turn", async (t) => {
+  for (const code of ["denied", "not_found", "parked"] as const) {
+    await t.test(code, async () => {
+      const box = new Box();
+      const { s } = await start(box, { saveRefs: box.saves, end: () => Promise.reject(new BotcoreError(code)) }, warm);
+      s.assign(on("th", 1, "t1"));
+      await box.expect("open th", "run t1", "pause th", `save th {"snap":"th"} release=true`, "close th");
+      assert.equal(s.ends.length, 1);
+      assert.equal(s.saves[0]!.unstarted, "");
+    });
+  }
+  await t.test("every end", async () => {
+    const box = new Box();
+    const { s } = await start(box, { saveRefs: box.saves, end: () => Promise.reject(new BotcoreError("invalid", "no")) }, warm);
+    s.assign(on("th", 1, "t1"));
+    await box.expect("open th", "run t1", "pause th", `save th {"snap":"th"} release=true`, "close th");
+    assert.deepEqual(s.ends.map((e) => e.status), ["done", "failed"]);
+  });
+  await t.test("the lease is lost", async () => {
+    const box = new Box();
+    const { s } = await start(box, { end: lost }, warm);
+    s.assign(on("th", 1, "t1"));
+    await box.expect("open th", "run t1", "close th");
+    assert.equal(s.ends.length, 1);
+    assert.equal(s.saves.length, 0);
+  });
+});
+
+test("an offer for a runtime that the runner doesn't have goes back at once", async () => {
   const box = new Box();
-  const { s } = await start(box, { saveRefs: box.saves, end: internal }, warm);
-  s.assign(on("th", 1, "t1"));
-  await box.expect("open th", "run t1", "pause th", `save th {"snap":"th"} release=true`, "close th");
+  const { s } = await start(box, {}, warm);
+  const a = on("th", 1, "t1");
+  a.thread.runtime = "else";
+  s.assign(a);
+  await until("the thread to go back", () => s.saves.length === 1);
+  assert.deepEqual([s.saves, s.accepts, box.calls], [[{ refs: {}, release: true, unstarted: "" }], [], []]);
+});
+
+// botcore counts the slots. It knows of a free one before the runner does, for example when a turn
+// has parked and the answer is still on its way.
+test("a runner takes an offer although it counts itself full", async () => {
+  const finish = new Gate();
+  const box = new Box({ run: () => finish.passed() });
+  const { s } = await start(box, {}, { ...warm, maxThreads: 1 });
+  s.assign(on("a", 1, "a1"));
+  await until("the first turn to run", () => box.calls.includes("run a1"));
+  s.assign(on("b", 1, "b1"));
+  await until("the second turn to run", () => box.calls.includes("run b1"));
+  assert.equal(s.saves.length, 0);
+  finish.open();
+  await until("both turns to end", () => s.ends.length === 2);
+});
+
+// Its lease is not extended before it is accepted, and nothing here counts on it yet.
+test("what is said about accepting a turn", async (t) => {
+  for (const [code, want] of [
+    ["lease_lost", ["info the offered turn is not this runner's any more"]],
+    ["denied", ["error botcore refused to start the turn that it offered, letting go of the thread"]],
+  ] as const) {
+    await t.test(code, async () => {
+      const said: string[] = [];
+      const note = (level: string) => (message: string) => void said.push(`${level} ${message}`);
+      const logger = { debug() {}, info: note("info"), warn: note("warn"), error: note("error") };
+      const answer = new Gate();
+      const accept = async () => (await answer.passed(), Promise.reject(new BotcoreError(code)));
+      const heartbeat: Hooks["heartbeat"] = (leases) => leases.map((l) => state(l.thread, { notRenewed: true }));
+      const box = new Box();
+      const { s, stop } = await start(box, { accept, heartbeat }, { ...warm, logger });
+      s.assign(on("th", 1, "t1", 1500));
+      await until("two heartbeats", () => s.calls("heartbeat") > 1);
+      answer.open();
+      const about = () => said.filter((m) => /offered|not extended|accepting/.test(m));
+      await until("a word about it", () => about().length > 0);
+      await stop();
+      assert.deepEqual(about(), want);
+    });
+  }
+});
+
+// The notice of a cancel can overtake the answer to acceptTurn.
+test("a cancel while accepting", async () => {
+  const [accepting, answer] = [new Gate(), new Gate()];
+  const box = new Box();
+  const accept = async () => (accepting.open(), await answer.passed(), { assignment: on("th", 4, "t1") });
+  const { s } = await start(box, { accept });
+  s.assign(on("th", 4, "t1"));
+  await accepting.passed();
+  s.cancel("th", "t1");
+  // The runner handles what the stream brings in order, so once it has asked for this one, it knows
+  // of the cancel.
+  s.send({ deleted: { id: 7n, take: "a", thread: "other", runtime: "agent", scope: [], refs: {} } });
+  await until("the deletion", () => s.confirmed.length === 1);
+  answer.open();
+  await until("the thread to be given up", () => s.saves.length === 1);
+  assert.deepEqual(s.ends, [{ turn: "t1", status: "cancelled" }]);
+  assert.deepEqual(box.calls, ["deleted other"]); // it wasn't even opened
+});
+
+test("a turn that is not to be run any more", async (t) => {
+  await t.test("another one waits", async () => {
+    const box = new Box();
+    const next = on("th", 1, "t2");
+    const accept: Hooks["accept"] = ({ turn }) =>
+      turn === "t1" ? { offer: { lease: next.lease, turn: "t2", runtime: "agent", ttl: next.ttl } } : { assignment: next };
+    const { s } = await start(box, { accept });
+    s.assign(on("th", 1, "t1"));
+    await box.expect("open th", "run t2", "pause th", "close th");
+    assert.deepEqual(s.accepts.map((a) => a.turn), ["t1", "t2"]);
+  });
+  await t.test("none waits, and there is no instance", async () => {
+    const box = new Box();
+    const { s } = await start(box, { accept: () => ({}) }, warm);
+    s.assign(on("th", 1, "t1"));
+    await until("the thread to go back", () => s.saves.length === 1);
+    assert.deepEqual([s.saves[0]!.unstarted, box.calls], ["", []]);
+  });
+  await t.test("none waits, and the instance stays", async () => {
+    const box = new Box();
+    let turns = 0;
+    const accept: Hooks["accept"] = ({ turn }) => (turn === "t2" ? {} : { assignment: on("th", 1, turn) });
+    const { s } = await start(box, { accept, next: () => on("th", 1, `t${++turns + 1}`) }, warm);
+    s.assign(on("th", 1, "t1"));
+    for (const n of [2, 3]) {
+      await until("the turn before", () => s.accepts.length === n - 1);
+      s.send({ wake: "th" });
+    }
+    await until("the last turn to end", () => s.ends.length === 2);
+    assert.deepEqual(box.calls, ["open th", "run t1", "run t3"]);
+  });
 });
 
 test("a thread was deleted", async (t) => {

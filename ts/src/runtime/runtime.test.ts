@@ -35,6 +35,44 @@ test("an assignment reaches the runtime", async () => {
   ]);
 });
 
+// Only an accepted turn has started, and only the answer to that says what there is to do.
+test("a turn is accepted before the runtime is called", async () => {
+  const [accepting, answer] = [new Gate(), new Gate()];
+  const box = new Box({ run: (turn) => turn.setResult(turn.input[0]!.text) });
+  const { s } = await start(box, {
+    accept: async () => {
+      accepting.open();
+      await answer.passed();
+      const assignment = on("th", 4, "turn");
+      assignment.turn.input = [{ role: "user", text: "from the answer" }];
+      return { assignment };
+    },
+  });
+  s.assign(on("th", 4, "turn"));
+  await accepting.passed();
+  assert.deepEqual(box.calls, []);
+  answer.open();
+  await box.closed();
+  const runtime = { name: "", version: "v7", replay: true, steer: true, park: false };
+  assert.deepEqual(s.accepts, [{ turn: "turn", runtime }]);
+  assert.deepEqual(s.ends, [{ ...done, result: `"from the answer"` }]);
+});
+
+test("the answer to an accept is lost", async () => {
+  const box = new Box();
+  let lost = 0;
+  const { s } = await start(box, {
+    accept: () => {
+      if (++lost <= 2) throw unreachable; // it was started all the same
+      return { assignment: on("th", 4, "turn") };
+    },
+  });
+  s.assign(on("th", 4, "turn"));
+  await box.expect("open th", "run turn", "pause th", "close th");
+  assert.deepEqual(s.accepts.map((a) => a.turn), ["turn", "turn", "turn"]);
+  assert.deepEqual(s.ends, [done]);
+});
+
 test("a step runs and is stored", async () => {
   const s = await runTurn({}, async (turn) => {
     let calls = 0;
@@ -348,6 +386,23 @@ test("steer", async () => {
   assert.deepEqual(s.ends, [done]);
 });
 
+test("a lease that is lost at a read of the history ends the turn", async () => {
+  const box = new Box({
+    run: async (turn) => {
+      await assert.rejects(async () => {
+        for await (const _ of turn.history());
+      }, code("lease_lost"));
+      assert.ok(turn.signal.aborted);
+      assert.ok(code("lease_lost")(turn.signal.reason));
+    },
+  });
+  const { s } = await start(box);
+  s.failNext("listEvents", new BotcoreError("lease_lost"));
+  s.assign(on("th", 4, "turn"));
+  await box.closed();
+  assert.deepEqual(s.ends, []);
+});
+
 test("history reads all pages", async () => {
   const box = new Box({
     run: async (turn) => {
@@ -358,6 +413,8 @@ test("history reads all pages", async () => {
         assert.deepEqual(e, s.events[0]);
         break;
       }
+      for (const lease of s.reads) assert.deepEqual(lease, { thread: "th", epoch: 4n, runnerId: "r1" });
+      assert.ok(s.reads.length > 0);
       s.failNext("listEvents", new BotcoreError("denied"));
       await assert.rejects(async () => {
         for await (const _ of turn.history());
@@ -552,9 +609,9 @@ test("the next turn uses the same instance", async () => {
 });
 
 test("a turn fails", async (t) => {
-  const one = async (box: Box, assignment = on("th", 4, "turn"), hooks: Hooks = {}, ends = 1) => {
+  const one = async (box: Box, hooks: Hooks = {}, ends = 1) => {
     const { s } = await start(box, hooks);
-    s.assign(assignment);
+    s.assign(on("th", 4, "turn"));
     await until("the turn to end", () => s.ends.length === ends);
     return s.ends.at(-1)!;
   };
@@ -566,11 +623,6 @@ test("a turn fails", async (t) => {
     const end = await one(new Box({ open: () => Promise.reject(new Error("no box")) }));
     assert.deepEqual(end, { turn: "turn", status: "failed", error: "opening the instance: no box" });
   });
-  await t.test("for an unknown runtime", async () => {
-    const a = on("th", 4, "turn");
-    a.thread.runtime = "else";
-    assert.match((await one(new Box(), a)).error!, /"else"/);
-  });
   await t.test("with a result that JSON can't carry", async () => {
     const end = await one(new Box({ run: (turn) => turn.setResult(NaN) }));
     assert.equal(end.status, "failed");
@@ -581,7 +633,7 @@ test("a turn fails", async (t) => {
       if (e.status === "done") throw new BotcoreError("invalid", "too big");
       return undefined;
     };
-    const got = await one(new Box({ run: (turn) => (turn.setResult("big"), turn.send("mail", "", 1)) }), undefined, { end }, 2);
+    const got = await one(new Box({ run: (turn) => (turn.setResult("big"), turn.send("mail", "", 1)) }), { end }, 2);
     assert.deepEqual(got, { turn: "turn", status: "failed", error: "storing the turn's result: too big" });
   });
 });

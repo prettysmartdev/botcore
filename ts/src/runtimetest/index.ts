@@ -65,14 +65,21 @@ export interface TestConfig {
    * minutes.
    */
   askLimit?: number;
+  /**
+   * The runtimes that a turn may start children on besides its own, as `botcore token create
+   * runner --spawn` lists them. Any other spawn is refused with the code `denied`. Without it all
+   * are allowed, and an empty list allows only the runtime itself. There are no bots here, so to
+   * allow a bot, list its name.
+   */
+  spawns?: string[];
   /** The runner's logger. By default nothing is logged. */
   logger?: Logger;
 }
 
 /** Makes a thread for the runtime and starts a runner. Close it at the end of the test. */
 export async function start(runtime: Runtime, config: TestConfig = {}): Promise<TestThread> {
-  const { scope = [], refs = {}, askLimit = 15 * 60_000 } = config;
-  const botcore = new Botcore(runtime.name, { scope, refs, askLimit });
+  const { scope = [], refs = {}, askLimit = 15 * 60_000, spawns } = config;
+  const botcore = new Botcore(runtime.name, { scope, refs, askLimit, ...(spawns && { spawns }) });
   const th = new TestThread(botcore, await serve(botcore), runtime.name, config);
   th.startRunner(runtime);
   return th;

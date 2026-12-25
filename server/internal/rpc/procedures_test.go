@@ -47,7 +47,7 @@ func TestEveryProcedureNeedsAToken(t *testing.T) {
 			}
 		}
 	}
-	if n < 18 {
+	if n < 19 {
 		t.Errorf("found only %d procedures", n)
 	}
 }

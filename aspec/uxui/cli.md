@@ -19,7 +19,7 @@ Help:
 
 ### Tokens
 - `botcore token create service --scope TENANT[/TIER...] --verbs read,write,decide`: any of the three verbs, and the scope to stay within
-- `botcore token create runner --runtime NAME --tenant NAME`: both can be repeated
+- `botcore token create runner --runtime NAME --tenant NAME [--spawn NAME]`: all can be repeated. `--spawn` names a runtime that the runner's turns may start children on and that it doesn't run itself. Those in `--runtime` need no `--spawn`. A token can't be changed, so another list takes another token.
 - `botcore token create admin`
 - `botcore token list`: all tokens, also the revoked ones, without their secrets
 - `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`

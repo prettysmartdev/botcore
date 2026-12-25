@@ -171,7 +171,8 @@ type Turn interface {
 	// RunTurn. If the runtime can't park, Ask blocks instead, and fails with a
 	// *StepError when botcore's limit for that has passed without an answer.
 	Ask(ctx context.Context, key string, q Question) (Answer, error)
-	// Spawn starts a child thread and doesn't wait for it.
+	// Spawn starts a child thread and doesn't wait for it. It fails with
+	// core.ErrDenied if the runner's token doesn't allow the child's runtime.
 	Spawn(ctx context.Context, key string, c Child) (core.ThreadID, error)
 	// Join waits until the child threads have finished and returns a result
 	// for each. It needs a runtime that can park, and fails with

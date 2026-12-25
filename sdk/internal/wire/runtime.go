@@ -45,7 +45,28 @@ func (l Lease) proto() *botcorev1.Lease {
 	return &botcorev1.Lease{ThreadId: string(l.Thread), Epoch: l.Epoch, RunnerId: l.RunnerID}
 }
 
-// Assignment gives a runner a thread, under a lease, and the turn to run.
+// Offer is a turn that a runner may have. It starts when the runner accepts it.
+// Until then the thread is the runner's for TTL.
+type Offer struct {
+	Lease   Lease
+	Turn    core.TurnID
+	Runtime string
+	TTL     time.Duration
+}
+
+func fromLease(l *botcorev1.Lease) Lease {
+	return Lease{Thread: core.ThreadID(l.GetThreadId()), Epoch: l.GetEpoch(), RunnerID: l.GetRunnerId()}
+}
+
+func fromOffer(o *botcorev1.TurnOffer) *Offer {
+	if o == nil {
+		return nil
+	}
+	return &Offer{Lease: fromLease(o.GetLease()), Turn: core.TurnID(o.GetTurnId()), Runtime: o.GetRuntime(), TTL: o.GetLeaseTtl().AsDuration()}
+}
+
+// Assignment is a turn that the runner has accepted, with its thread. TTL is how
+// long the lease lasts from now on.
 type Assignment struct {
 	Lease  Lease
 	TTL    time.Duration
@@ -88,12 +109,8 @@ func fromAssignment(a *botcorev1.Assignment) *Assignment {
 		return nil
 	}
 	return &Assignment{
-		Lease: Lease{
-			Thread:   core.ThreadID(a.GetLease().GetThreadId()),
-			Epoch:    a.GetLease().GetEpoch(),
-			RunnerID: a.GetLease().GetRunnerId(),
-		},
-		TTL: a.GetLeaseTtl().AsDuration(),
+		Lease: fromLease(a.GetLease()),
+		TTL:   a.GetLeaseTtl().AsDuration(),
 		Thread: ThreadInfo{
 			ID:      core.ThreadID(a.GetThread().GetId()),
 			Scope:   a.GetThread().GetScope(),
@@ -125,7 +142,7 @@ type Deletion struct {
 type Notices struct {
 	// Opened is called when the first message arrives.
 	Opened func()
-	Assign func(Assignment)
+	Offer  func(Offer)
 	Cancel func(core.ThreadID, core.TurnID)
 	// Wake says that a turn waits for a thread the runner holds between turns.
 	Wake    func(core.ThreadID)
@@ -171,8 +188,8 @@ func (c *Conn) Work(ctx context.Context, h Hello, on Notices) error {
 			on.Opened()
 		}
 		switch m := s.Msg().GetMessage().(type) {
-		case *botcorev1.WorkResponse_Assignment:
-			on.Assign(*fromAssignment(m.Assignment))
+		case *botcorev1.WorkResponse_Offer:
+			on.Offer(*fromOffer(m.Offer))
 		case *botcorev1.WorkResponse_Cancel:
 			on.Cancel(core.ThreadID(m.Cancel.GetThreadId()), core.TurnID(m.Cancel.GetTurnId()))
 		case *botcorev1.WorkResponse_Wake:
@@ -207,8 +224,6 @@ type LeaseState struct {
 	Cancelled core.TurnID
 	// Waiting says that a turn waits for a thread held between turns.
 	Waiting bool
-	// Running is the turn that runs under the lease, if there is one.
-	Running core.TurnID
 }
 
 // Heartbeat renews leases. It keeps trying for about as long as limit.
@@ -231,7 +246,6 @@ func (c *Conn) Heartbeat(ctx context.Context, limit time.Duration, runnerID stri
 			NotRenewed: s.GetNotRenewed(),
 			Cancelled:  core.TurnID(s.GetCancelledTurnId()),
 			Waiting:    s.GetWaiting(),
-			Running:    core.TurnID(s.GetRunningTurnId()),
 		})
 	}
 	return states, nil
@@ -246,8 +260,8 @@ func (c *Conn) DeletionDone(ctx context.Context, runnerID string, id int64, take
 }
 
 // Held makes the calls that need a lease, and attaches it to each. All of them
-// are safe to repeat under the same lease, so they are, for as long as the
-// lease can last without being renewed.
+// are safe to repeat under the same lease, so they are. Most stop after as long as
+// the lease can last without being renewed.
 type Held struct {
 	conn  *Conn
 	lease Lease
@@ -257,6 +271,25 @@ type Held struct {
 // Held returns the calls for one lease.
 func (c *Conn) Held(l Lease, ttl time.Duration) *Held {
 	return &Held{conn: c, lease: l, limit: ttl}
+}
+
+// AcceptTurn starts a turn that was offered under the lease, for the runtime that
+// is about to run it, and returns it. It is repeated until botcore answers: once
+// the turn has started, a second call returns the same. sent is when the call that
+// was answered was sent, which is when the lease of the assignment begins.
+//
+// Without an assignment, the turn is not to be run any more, for example because
+// it was cancelled. If another one waits, that is offered instead.
+//
+// After an error, nobody knows whether the turn has started.
+func (h *Held) AcceptTurn(ctx context.Context, turn core.TurnID, rt RuntimeInfo) (a *Assignment, next *Offer, sent time.Time, err error) {
+	res, sent, err := insist(ctx, h.conn, h.limit, h.conn.runtime.AcceptTurn, &botcorev1.AcceptTurnRequest{
+		Lease: h.lease.proto(), TurnId: string(turn), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(),
+	})
+	if err != nil {
+		return nil, nil, sent, err
+	}
+	return fromAssignment(res.GetAssignment()), fromOffer(res.GetOffer()), sent, nil
 }
 
 // Effect says what botcore does with a step on a rerun.
@@ -479,32 +512,33 @@ type End struct {
 	Outbox []Job
 }
 
-// EndTurn ends a turn. It returns the thread's next turn, which runs under the
+// EndTurn ends a turn. It returns the offer of the thread's next turn, under the
 // same lease, or nil if there is none. The lease goes on either way.
-func (h *Held) EndTurn(ctx context.Context, e End) (*Assignment, error) {
-	res, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
+//
+// A finished turn's result exists nowhere else, so the call is repeated until
+// botcore gives a definite answer or ctx ends.
+func (h *Held) EndTurn(ctx context.Context, e End) (*Offer, error) {
+	res, _, err := insist(ctx, h.conn, h.limit, h.conn.runtime.EndTurn, &botcorev1.EndTurnRequest{
 		Lease: h.lease.proto(), TurnId: string(e.Turn), Status: e.Status.proto(),
 		Result: e.Result, Error: ErrorText(e.Error), Outbox: outbox(e.Outbox),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return fromAssignment(res.GetNext()), nil
+	return fromOffer(res.GetOffer()), nil
 }
 
 // NextTurn asks for the next turn of a thread that is held with no turn running.
-// It returns nil if there is none. last is the last turn that ran under the
-// lease, and rt the runtime that would run the next. It is repeated: once a turn
-// was started, a second call returns the same one. A call that arrives late, when
-// a turn after last has started and ended, starts nothing.
-func (h *Held) NextTurn(ctx context.Context, last core.TurnID, rt RuntimeInfo) (*Assignment, error) {
+// It returns nil if there is none. rt is the runtime that would run it. It starts
+// nothing, so it can be repeated.
+func (h *Held) NextTurn(ctx context.Context, rt RuntimeInfo) (*Offer, error) {
 	res, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.NextTurn, &botcorev1.NextTurnRequest{
-		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(), LastTurnId: string(last),
+		Lease: h.lease.proto(), RuntimeVersion: rt.Version, Capabilities: rt.capabilities(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return fromAssignment(res.GetNext()), nil
+	return fromOffer(res.GetOffer()), nil
 }
 
 // Save is refs to store outside a step.
@@ -512,8 +546,8 @@ type Save struct {
 	Refs map[string]string
 	// Release also gives the thread up.
 	Release bool
-	// Unstarted, with Release, is a turn that was handed to the runner and that
-	// it never began to run. It goes back to the queue, as if nobody had it.
+	// Unstarted, with Release, is a turn that the runner has accepted, or tried
+	// to, and never began to run. It goes back to the queue, uncounted.
 	Unstarted core.TurnID
 }
 
@@ -522,9 +556,26 @@ type Save struct {
 // second is refused with core.ErrLeaseLost, so it can't overwrite the refs of
 // the next owner. After a release, that error therefore means that the thread is
 // given up, one way or the other.
-func (h *Held) SaveRefs(ctx context.Context, s Save) error {
-	_, err := repeat(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, &botcorev1.SaveRefsRequest{
+//
+// With Unstarted, it is repeated for as long as ctx lasts: without the call, the
+// turn counts as one that has run.
+func (h *Held) SaveRefs(ctx context.Context, s Save) (err error) {
+	req := &botcorev1.SaveRefsRequest{
 		Lease: h.lease.proto(), Refs: s.Refs, Release: s.Release, UnstartedTurnId: string(s.Unstarted),
-	})
+	}
+	if s.Unstarted != "" {
+		_, _, err = insist(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, req)
+	} else {
+		_, err = repeat(ctx, h.conn, h.limit, h.conn.runtime.SaveRefs, req)
+	}
 	return err
+}
+
+// ListEvents reads one page of a log, and says where the log ends. The thread is
+// the one under the lease, its parent or one of its children: a runner's token
+// reads no other.
+func (h *Held) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
+	return h.conn.listEvents(ctx, h.limit, &botcorev1.ListEventsRequest{
+		ThreadId: string(th), AfterSeq: after, Limit: clamp(limit), Lease: h.lease.proto(),
+	})
 }

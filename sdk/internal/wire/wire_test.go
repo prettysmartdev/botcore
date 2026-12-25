@@ -163,12 +163,13 @@ func TestNotices(t *testing.T) {
 	var got []any
 	_ = dial(s).Work(ctx, wire.Hello{RunnerID: "r"}, wire.Notices{
 		Opened:  func() { got = append(got, "opened") },
-		Assign:  func(a wire.Assignment) { got = append(got, a) },
+		Offer:   func(o wire.Offer) { got = append(got, o) },
 		Cancel:  func(th core.ThreadID, turn core.TurnID) { got = append(got, wiretest.Cancel{Thread: th, Turn: turn}) },
 		Wake:    func(th core.ThreadID) { got = append(got, th) },
 		Deleted: func(d wire.Deletion) { got = append(got, d); cancel() },
 	})
-	want := []any{"opened", assignment, wiretest.Cancel{Thread: "th", Turn: "turn"}, core.ThreadID("th"), deletion}
+	offer := wire.Offer{Lease: assignment.Lease, Turn: "turn", Runtime: "rt", TTL: time.Minute}
+	want := []any{"opened", offer, wiretest.Cancel{Thread: "th", Turn: "turn"}, core.ThreadID("th"), deletion}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
@@ -180,27 +181,38 @@ func TestCallsBetweenTurns(t *testing.T) {
 		Thread: wire.ThreadInfo{ID: "th", Refs: map[string]wire.Ref{}},
 		Turn:   wire.TurnInfo{ID: "t2", Input: []core.Message{}},
 	}
+	offer := wire.Offer{Lease: next.Lease, Turn: "t2", TTL: time.Minute}
 	var saved wire.Lease
 	s := wiretest.New(t, wiretest.Hooks{
-		Next:     func(wiretest.Next) (*wire.Assignment, error) { return &next, nil },
+		Next:     func() (*wire.Assignment, error) { return &next, nil },
 		SaveRefs: func(l wire.Lease, _ wire.Save) error { saved = l; return nil },
 		Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
-			return []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}, nil
+			return []wire.LeaseState{{Thread: "th", Waiting: true, NotRenewed: true}}, nil
 		},
 	})
 	c := dial(s)
 	h := c.Held(next.Lease, 5*time.Second)
 
 	// All of these are repeated after a transport error.
-	for _, method := range []string{"NextTurn", "SaveRefs", "DeletionDone"} {
+	for _, method := range []string{"NextTurn", "AcceptTurn", "SaveRefs", "DeletionDone"} {
 		s.FailNext(method, wiretest.ErrUnreachable)
 	}
-	a, err := h.NextTurn(t.Context(), "t1", wire.RuntimeInfo{Name: "rt", Version: "v1", Park: true})
-	if err != nil || !reflect.DeepEqual(*a, next) {
-		t.Errorf("NextTurn: got %+v, %v", a, err)
+	rt := wire.RuntimeInfo{Name: "rt", Version: "v1", Park: true}
+	sentRT := wire.RuntimeInfo{Version: "v1", Park: true}
+	o, err := h.NextTurn(t.Context(), rt)
+	if err != nil || *o != offer {
+		t.Errorf("NextTurn: got %+v, %v", o, err)
 	}
-	if got := s.Nexts(); len(got) != 1 || got[0] != (wiretest.Next{Last: "t1", Runtime: wire.RuntimeInfo{Version: "v1", Park: true}}) {
+	if got := s.Nexts(); len(got) != 1 || got[0] != sentRT {
 		t.Errorf("NextTurn sent %v", got)
+	}
+	began := time.Now()
+	a, instead, sent, err := h.AcceptTurn(t.Context(), "t2", rt)
+	if err != nil || instead != nil || !reflect.DeepEqual(*a, next) || sent.Before(began) || sent.After(time.Now()) {
+		t.Errorf("AcceptTurn: got %+v, %v, %v, %v", a, instead, sent, err)
+	}
+	if got := s.Accepts(); len(got) != 1 || got[0] != (wiretest.Accept{Lease: next.Lease, Turn: "t2", Runtime: sentRT}) {
+		t.Errorf("AcceptTurn sent %v", got)
 	}
 	want := wire.Save{Refs: map[string]string{"a": "1"}, Release: true, Unstarted: "t2"}
 	if err := h.SaveRefs(t.Context(), want); err != nil {
@@ -216,7 +228,7 @@ func TestCallsBetweenTurns(t *testing.T) {
 		t.Errorf("DeletionDone sent %v", got)
 	}
 	states, err := c.Heartbeat(t.Context(), time.Second, "r", []wire.Lease{next.Lease})
-	if err != nil || !reflect.DeepEqual(states, []wire.LeaseState{{Thread: "th", Waiting: true, Running: "t2"}}) {
+	if err != nil || !reflect.DeepEqual(states, []wire.LeaseState{{Thread: "th", Waiting: true, NotRenewed: true}}) {
 		t.Errorf("Heartbeat: got %v, %v", states, err)
 	}
 }

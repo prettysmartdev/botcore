@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -390,40 +391,82 @@ func subtree(ctx context.Context, t *txn, thread string) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+const logCols = `coalesce(e.seq, 0), coalesce(e.turn_id::text, ''), coalesce(e.step_key, ''),
+		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, to_timestamp(0))`
+
 // Events implements store.Store.
 func (s *Store) Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error) {
 	if !isID(thread) {
 		return nil, 0, notFound("thread", thread)
 	}
 	// One statement, so the page and the end of the log agree.
-	rows, err := s.pool.Query(ctx, `
-		SELECT t.last_seq, coalesce(e.seq, 0), coalesce(e.turn_id::text, ''), coalesce(e.step_key, ''),
-		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, t.created_at)
+	var last int64
+	events, found, err := s.events(ctx, thread, []any{&last}, `
+		SELECT t.last_seq, `+logCols+`
 		FROM threads t LEFT JOIN LATERAL (
 			SELECT * FROM events WHERE thread_id = t.id AND seq > $2 ORDER BY seq LIMIT $3
 		) e ON true
 		WHERE t.id = $1 ORDER BY e.seq`, thread, after, max(limit, 0))
-	if err != nil {
-		return nil, 0, dbErr(ctx, err)
+	if err == nil && !found {
+		err = notFound("thread", thread)
 	}
-	var events []model.Event
+	return events, last, err
+}
+
+// EventsHeld implements store.Store.
+func (s *Store) EventsHeld(ctx context.Context, l model.Lease, thread string, after int64, limit int) ([]model.Event, int64, error) {
+	if !isID(l.Thread) {
+		return nil, 0, leaseLost(l)
+	}
+	var target *string // null is no thread's id
+	if isID(thread) {
+		target = &thread
+	}
+	// One statement, so that the lease holds for what is read. It always
+	// returns a row, which says what is missing.
+	var held, there bool
 	var last int64
+	events, _, err := s.events(ctx, thread, []any{&held, &there, &last}, `
+		SELECT held.id IS NOT NULL, t.id IS NOT NULL, coalesce(t.last_seq, 0), `+logCols+`
+		FROM (SELECT 1) one
+		LEFT JOIN threads held ON held.id = $1 AND held.epoch = $2 AND held.owner = $3
+		LEFT JOIN threads t ON t.id = $4 AND (t.id = held.id OR t.id = held.parent_id OR t.parent_id = held.id)
+		LEFT JOIN LATERAL (
+			SELECT * FROM events WHERE thread_id = t.id AND seq > $5 ORDER BY seq LIMIT $6
+		) e ON true
+		ORDER BY e.seq`, l.Thread, l.Epoch, l.Owner, target, after, max(limit, 0))
+	switch {
+	case err != nil:
+		return nil, 0, err
+	case !held:
+		return nil, 0, leaseLost(l)
+	case !there:
+		return nil, 0, notFound("thread", thread)
+	}
+	return events, last, nil
+}
+
+// events reads a page of a thread's log from a query for logCols, with other
+// columns before them. A page without events is a row with the number 0. It
+// reports whether there was a row.
+func (s *Store) events(ctx context.Context, thread string, before []any, query string, args ...any) (events []model.Event, found bool, _ error) {
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, false, dbErr(ctx, err)
+	}
 	var e model.Event
 	var data []byte
-	tag, err := pgx.ForEachRow(rows, []any{&last, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, &data, &e.Time}, func() error {
-		if e.Seq > 0 { // else the thread is there and the page is empty
+	tag, err := pgx.ForEachRow(rows, append(before, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, &data, &e.Time), func() error {
+		if e.Seq > 0 {
 			e.ThreadID, e.Data = thread, slices.Clone(data)
 			events = append(events, e)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, 0, dbErr(ctx, err)
+		return nil, false, dbErr(ctx, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, 0, notFound("thread", thread)
-	}
-	return events, last, nil
+	return events, tag.RowsAffected() > 0, nil
 }
 
 // Locate implements store.Store.
@@ -457,11 +500,20 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
-	err := s.pool.QueryRow(ctx, `SELECT tenant, runtime, epoch, settle, owner IS NOT NULL, coalesce(owner, ''),
-			owner IS NOT NULL AND coalesce(lease_until < clock_timestamp(), false), idle,
-			coalesce(ready_at <= clock_timestamp(), false), `+headVersion+`
-		FROM threads WHERE id = $1`, thread).
-		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready, &p.RuntimeVersion)
+	var expired int64 // microseconds
+	err := s.pool.QueryRow(ctx, `SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
+			t.owner IS NOT NULL AND coalesce(t.lease_until < clock_timestamp(), false),
+			coalesce((extract(epoch FROM greatest(clock_timestamp() - t.lease_until, interval '0')) * 1000000)::bigint, 0), t.idle,
+			coalesce(t.ready_at <= clock_timestamp(), false),
+			coalesce(h.id::text, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, false),
+			coalesce(h.attempts, 0), coalesce(h.cancel_requested, false)
+		FROM threads t LEFT JOIN LATERAL (
+			SELECT id, runtime_version, epoch, attempts, cancel_requested FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`
+		) h ON true
+		WHERE t.id = $1`, thread).
+		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &expired, &p.Idle, &p.Ready,
+			&p.Head, &p.RuntimeVersion, &p.Accepted, &p.Attempts, &p.Cancelled)
+	p.ExpiredFor = time.Duration(expired) * time.Microsecond
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

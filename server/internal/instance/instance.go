@@ -1,0 +1,365 @@
+// Package instance is the life of one botcore: it opens the database, runs the
+// engine and the bridges, takes calls and stops all of it in order. The binary
+// and the library that a program embeds are both this, so there is one way to
+// start and one way to stop.
+package instance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/rpc"
+)
+
+// stopTimeout is how long open calls have to finish when an instance stops, and
+// how long they have to return after they were cut off.
+const stopTimeout = 3 * time.Second
+
+// Options are what an instance has besides its configuration.
+type Options struct {
+	App command.AppOptions
+	// Listen makes it listen on the address in the configuration, with the
+	// certificate there. Without it, the program serves the handler itself.
+	Listen bool
+}
+
+// Instance is one botcore. Run must be called, because it also closes what Open
+// opened.
+type Instance struct {
+	app   *command.App
+	rpc   http.Handler
+	log   *slog.Logger
+	calls calls
+	ran   atomic.Bool
+	// close closes the database.
+	close func()
+	grace time.Duration // stopTimeout
+
+	srv    *http.Server // nil without a listener
+	ln     net.Listener
+	secure bool
+
+	// endStreams ends the calls that last. cut ends every call.
+	endStreams context.CancelFunc
+	cut        context.Context
+	cutOff     context.CancelFunc
+
+	firstFromOutside sync.Once
+}
+
+// Open opens the database, connects the parts and, if it is to listen, takes the
+// address. If one of these fails, nothing stays open.
+func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error) {
+	if o.App.Logger == nil {
+		o.App.Logger = slog.Default()
+	}
+	i := &Instance{log: o.App.Logger, grace: stopTimeout, calls: calls{none: make(chan struct{})}}
+	if o.Listen {
+		if err := i.configure(cfg); err != nil {
+			return nil, err
+		}
+	}
+	app, err := command.OpenApp(ctx, cfg, o.App)
+	if err != nil {
+		return nil, err
+	}
+	i.app, i.close = app, app.Close
+	if o.Listen {
+		if i.ln, err = net.Listen("tcp", cfg.Listen); err != nil {
+			app.Close()
+			return nil, fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
+		}
+		i.srv.MaxHeaderBytes = app.Access.Limits().Header
+	}
+	var stopping context.Context
+	stopping, i.endStreams = context.WithCancel(context.Background())
+	i.cut, i.cutOff = context.WithCancel(context.Background())
+	i.rpc = rpc.NewHandler(app.Commands, app.Access, rpc.Options{Stopping: stopping})
+	return i, nil
+}
+
+// configure makes the HTTP server: HTTP/1.1 and HTTP/2 on one port, with TLS if
+// there is a certificate, else without, for a proxy in front that ends it.
+func (i *Instance) configure(cfg command.Config) error {
+	secure, err := cfg.TLS()
+	if err != nil {
+		return err
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(secure != nil)
+	protocols.SetUnencryptedHTTP2(secure == nil)
+	i.secure = secure != nil
+	// Its base context is not the one of Run: that would cut every call off in
+	// the middle, commits included, once the instance is told to stop.
+	i.srv = &http.Server{Handler: i.Handler(), Protocols: protocols, TLSConfig: secure,
+		// The frontend limits the body. There is no ReadTimeout, because it would
+		// end the streams too.
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute,
+		// Notice a runner whose host vanished without closing its stream.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second}}
+	return nil
+}
+
+// Handler takes calls that need a token. It works from Open until Run stops.
+func (i *Instance) Handler() http.Handler {
+	return i.counted(func(w http.ResponseWriter, r *http.Request) {
+		if i.srv == nil {
+			// Only now is it known that the program takes calls from outside. In
+			// memory, nobody needs a token.
+			i.firstFromOutside.Do(func() { i.warnWithoutToken(context.WithoutCancel(r.Context())) })
+		}
+		i.rpc.ServeHTTP(w, r)
+	})
+}
+
+// LocalHandler takes calls from this process, which need no token. Nothing that
+// arrives over a connection may get there.
+func (i *Instance) LocalHandler() http.Handler {
+	return i.counted(func(w http.ResponseWriter, r *http.Request) {
+		i.rpc.ServeHTTP(w, r.WithContext(rpc.Local(r.Context())))
+	})
+}
+
+// counted lets a call in until Run stops. Then Run waits for it or cuts it off.
+func (i *Instance) counted(serve http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !i.calls.enter() {
+			http.Error(w, "botcore has stopped", http.StatusServiceUnavailable)
+			return
+		}
+		defer i.calls.leave()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(i.cut, cancel)()
+		serve(w, r.WithContext(ctx))
+	})
+}
+
+// warnWithoutToken says that nobody will get in, if that is so. Without it, all
+// that shows is that every caller is refused.
+func (i *Instance) warnWithoutToken(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if !i.app.Access.Closed(ctx) {
+		return
+	}
+	refused := "every call"
+	if i.srv == nil {
+		refused = "every call from outside of this process"
+	}
+	i.log.Warn("there is no token, so " + refused + " is refused; create one with \"botcore token create\"")
+}
+
+// Run works until ctx ends, the listener fails or the engine does. Then it stops
+// everything, always in the same order, and returns what failed. It can be
+// called once.
+//
+// The database closes last, after the engine, the bridges and the calls, because
+// all of them use it.
+func (i *Instance) Run(ctx context.Context) error {
+	if i.ran.Swap(true) {
+		return errors.New("botcore: Run was called before")
+	}
+	about := []any{}
+	if i.srv != nil {
+		i.warnWithoutToken(ctx)
+		about = append(about, "listen", i.ln.Addr().String(), "tls", i.secure)
+	}
+	i.log.Info("botcore is serving", about...)
+
+	working, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	engine := start(func() error {
+		err := i.app.Run(working)
+		if working.Err() != nil && only(err, working.Err()) {
+			return nil // that is how it was told to stop
+		}
+		return err
+	})
+	listener := start(func() error {
+		if i.srv == nil {
+			<-working.Done()
+			return nil
+		}
+		return i.listen()
+	})
+	select {
+	case <-ctx.Done():
+	case <-engine.done:
+	case <-listener.done:
+	}
+	asked, began := ctx.Err() != nil, time.Now()
+	if err := errors.Join(listener.failure(), engine.failure()); err != nil {
+		i.log.Error("botcore is stopping, because a part of it failed", "calls_have", i.grace, "err", err)
+	} else {
+		i.log.Info("botcore is stopping", "calls_have", i.grace)
+	}
+
+	stopWork() // no new claims
+	i.calls.refuse()
+	i.endStreams()
+	unfinished := i.finishCalls(asked)
+	<-listener.done
+	<-engine.done // and the bridges
+	i.flush()
+	i.close()
+	i.log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
+	return errors.Join(listener.err, engine.err, unfinished)
+}
+
+// flush lets the other instances know of what the last calls committed. They find
+// it without that too, only later, so it doesn't hold the end up for long.
+func (i *Instance) flush() {
+	ctx, cancel := context.WithTimeout(context.Background(), min(time.Second, i.grace))
+	defer cancel()
+	i.app.Flush(ctx)
+}
+
+func (i *Instance) listen() error {
+	var err error
+	if i.secure {
+		err = i.srv.ServeTLS(i.ln, "", "")
+	} else {
+		err = i.srv.Serve(i.ln)
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil // Shutdown did it
+	}
+	return fmt.Errorf("listening on %s: %w", i.ln.Addr(), err)
+}
+
+// finishCalls closes the listener, gives the calls that are open a moment and
+// cuts off those that are left. Its callers repeat such a call, so if the
+// instance was asked to stop, that is a warning and no failure.
+func (i *Instance) finishCalls(asked bool) error {
+	soon, cancel := context.WithTimeout(context.Background(), i.grace)
+	defer cancel()
+	var err error
+	if i.srv != nil {
+		// It also waits until the answers are written.
+		err = i.srv.Shutdown(soon)
+	}
+	select {
+	case <-i.calls.none:
+	case <-soon.Done():
+	}
+	late := errors.Is(err, context.DeadlineExceeded)
+	if late {
+		err = nil // perhaps only a connection on which nobody asked anything
+	} else if err != nil {
+		err = fmt.Errorf("closing the listener: %w", err)
+	}
+	if n := i.calls.count(); n > 0 {
+		i.log.Warn("calls took too long and were cut off; their callers have to repeat them", "calls", n)
+		if !asked {
+			err = errors.Join(err, fmt.Errorf("%d calls didn't end within %s", n, i.grace))
+		}
+	}
+	i.cutOff()
+	if late {
+		// A call that reads from a caller or writes to one ends with its
+		// connection only.
+		_ = i.srv.Close()
+	}
+	select {
+	case <-i.calls.none:
+	case <-time.After(i.grace):
+		// The process has to end some time, and what they still do fails.
+		i.log.Error("calls that were cut off go on; the database closes without them", "calls", i.calls.count())
+	}
+	return err
+}
+
+// calls counts the calls that are open.
+type calls struct {
+	mu      sync.Mutex
+	open    int
+	refused bool
+	none    chan struct{} // closed once new ones are refused and none is open
+}
+
+// enter reports whether a call may begin. Then leave has to follow.
+func (c *calls) enter() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.refused {
+		c.open++
+	}
+	return !c.refused
+}
+
+func (c *calls) leave() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.open--
+	if c.refused && c.open == 0 {
+		close(c.none)
+	}
+}
+
+// refuse lets no call begin any more. It is called once.
+func (c *calls) refuse() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refused = true
+	if c.open == 0 {
+		close(c.none)
+	}
+}
+
+func (c *calls) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.open
+}
+
+// task is something that runs beside Run.
+type task struct {
+	done chan struct{}
+	err  error // once done is closed
+}
+
+func start(f func() error) *task {
+	t := &task{done: make(chan struct{})}
+	go func() {
+		defer close(t.done)
+		t.err = f()
+	}()
+	return t
+}
+
+// failure is the error of a task that has ended already.
+func (t *task) failure() error {
+	select {
+	case <-t.done:
+		return t.err
+	default:
+		return nil
+	}
+}
+
+// only reports whether err is nothing besides target. errors.Is would also say
+// so of a failure that was joined with it.
+func only(err, target error) bool {
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range many.Unwrap() {
+			if !only(e, target) {
+				return false
+			}
+		}
+		return true
+	}
+	if in := errors.Unwrap(err); in != nil {
+		return only(in, target)
+	}
+	return err == target
+}

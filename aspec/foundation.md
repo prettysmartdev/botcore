@@ -42,7 +42,7 @@ The order is strict. In any trade-off of design or implementation, the item that
 | Scope | A thread's ordered path of tenancy tiers. The first tier is the tenant. |
 | Grant | A scope to stay within, plus the verbs `read`, `write` and `decide`. |
 | Signal | A message to a thread's owner: cancel, steer, an answer, or a child finishing. |
-| Bus | A hint channel for wake-ups and early text. It holds nothing that must be kept. |
+| Bus | A hint channel for wake-ups. It holds nothing that must be kept, and nothing on it is believed. |
 
 # Technical Foundation
 
@@ -102,8 +102,8 @@ Use-cases:
 - Save refs that restore a sandbox, snapshot or bundle
 - Spawn child threads and join their results
 RBAC:
-- allowed: run the runtimes and tenants named in the runner token, and read the threads it runs, including refs
-- disallowed: any thread outside that token, and direct database access
+- allowed: run the runtimes and tenants named in the runner token, read the threads it holds, including refs, and the events of their parents and children, and spawn children on the runtimes that the token names or lists for that
+- disallowed: any other thread, and direct database access
 
 ### Persona 2:
 Name: Application developer

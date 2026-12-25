@@ -34,7 +34,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
-| `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing |
+| `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing. Without a bus (`BOTCORE_BUS=poll`) this is how late a stored event can be. |
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
 | `BOTCORE_TENANT_CATCH_UPS` | Half of `BOTCORE_CATCH_UPS`, rounded up | How many of these reads may be for one tenant, also when no other tenant has any |
 | `BOTCORE_DB_IDLE_TIMEOUT` | 10s | How long a transaction of botcore's own may sit idle before Postgres ends it, at least 1s |
@@ -96,11 +96,24 @@ How exact the limits are:
 - `busy` says to try again later. Callers should wait between attempts. If a tenant is busy for long, it needs more runners or a higher limit.
 
 Version upgrades/downgrades:
-- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A turn that was running goes on if its lease has not run out meanwhile. Else it is taken over from its journal, or fails if its runtime can't replay. An upgrade without downtime is planned (#17).
+- **An upgrade that changes the schema is a full downtime.** Stop all instances, run `botcore migrate`, start the new ones. From the first step to the last no instance answers: submits, answers and page reads fail, live readers wait, and no turn goes on. Nothing stored is lost. Runners and readers of the SDK connect again by themselves. A runner stops a turn that still runs once it couldn't renew its lease for two thirds of `BOTCORE_LEASE_TTL`, which is 20 seconds by default. So after a longer downtime such a turn is taken over from its journal, or fails if its runtime can't replay. A turn that has finished meanwhile is safe: its runner goes on trying to store the result, and the new instances leave it 15 seconds for that, or one lease if that is shorter. Turns that lost their runner go on after that time. An upgrade without downtime is planned (#17).
 - If `botcore migrate` has nothing to do for the new version, the instances can be replaced one after the other. Whether it has shows only when it runs, so plan for the downtime.
 - Upgrade botcore first, then the runners.
 - Protocol version 2 changed what the end of a turn means: the runner now keeps the thread. A version 1 runner would wait for work that never comes, so botcore refuses it instead of serving the previous version this once.
 - A crashed or parked turn resumes only on the runtime version that started it. Keep old runners until their turns drain.
+
+Stopping:
+- `botcore serve` stops on SIGTERM and SIGINT, and an embedded botcore when the context of `Run` ends. Both do the same, in this order:
+  1. The engine takes no new work. A thread that it has just claimed for a runner is handed over or given back first, for which it has 3 seconds.
+  2. New calls are refused with status 503, and the port closes.
+  3. The streams of runners and live readers end as unavailable. Turns that were offered on them and not accepted go back at once, uncounted. The SDKs connect again, to another instance if there is one.
+  4. The other calls that are open have 3 seconds to finish. Those that are left are cut off, and the SDKs repeat them.
+  5. It waits for the engine and for the bridges. A bridge that doesn't return when it is told to holds the end up, without a limit.
+  6. It tells the other instances what the last calls have done, and gives that a second at most. If it fails, they find it a little later by themselves.
+  7. The database closes.
+- That takes a few milliseconds if no call hangs, and seldom more than 7 seconds. Give it 10 or more before a SIGKILL. A kill loses nothing that was stored.
+- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed.
+- Runners go on with their turns meanwhile, if another instance answers before their leases run out.
 
 Database migrations:
 - `botcore migrate` is a separate, explicit step. `botcore serve` refuses a schema version it doesn't know, and says what to do: migrate if the schema is older, and use a newer botcore if it is newer, because a schema never goes back.
@@ -176,14 +189,21 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | Line contains | Means |
 |---|---|
 | `BOTCORE_TOKEN is set` | At the start: there is an admin token that nobody can revoke |
-| `there is no token, so every call is refused` | At the start: no `BOTCORE_TOKEN`, and none in the database that isn't revoked |
-| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. Between the last two, open calls get 3 seconds. |
+| `there is no token` | No `BOTCORE_TOKEN`, and none in the database that isn't revoked. `botcore serve` looks at the start, an embedded botcore at the first call that isn't made in memory. |
+| `botcore is serving`, `botcore is stopping`, `botcore has stopped` | The start and the end. The last one comes once the database is closed. If a part failed, the second one is an error and says `because a part of it failed`. |
+| `calls took too long and were cut off` | At the end: with how many. Their callers repeat them. |
+| `calls that were cut off go on` | At the end: such a call didn't return either, and botcore closes the database without it |
 | `a runner has connected`, `a runner has left` | With the runner, the id of its token, its runtimes and tenants. `why` is there if its token was revoked. |
 | `a token was refused` | With the address and why: `wrong`, `unknown` or `revoked`. One line a minute for each address and reason, with how many there were since the last one. A call without any token is not logged. |
+| `a spawn was refused` | A turn wanted a child on a runtime that its runner's token doesn't allow. With the child's `runtime`, also for a bot, the thread, the runner and its token. If it should be allowed, give the runner a token that also has `--spawn` with that runtime: a token can't be changed. The turn itself is only told that the runtime may not be spawned. |
 | `another one takes it over` | A turn lost its runner and goes on with another one |
+| `did not accept the turn that it was offered` | A runner let an offer lapse, or lost its stream with one more than once. The turn is offered again, to another runner if there is one, and nothing is counted. If one runner comes up again and again, it is stuck or can't reach botcore. |
 | `for the last time and has failed` | A turn lost its runner as often as `BOTCORE_MAX_ATTEMPTS` allows, or its runtime can't replay |
 | `no runner that is connected here serves its runtime` | A turn has been waiting for 10 seconds, and this instance has no runner for its runtime and tenant. Again every minute. With several instances, the runner can be at another one and busy. Turns that waited already when the instance started aren't noticed. |
+| `turns that lost their runner are not taken over` | For a minute or longer, the database has failed again and again, or this process has stood still, for example because it gets no CPU time. New turns run, except on a thread whose runner went away while it held it. Again every minute. |
 | `the database is lost`, `the database is back` | One line each per outage. Everything else that fails only because of the outage is counted in the second one. |
+| `bus: this instance can't hear others`, `bus: can't tell other instances` | The connection for notifications broke. It is opened again by itself, and until then instances find things by polling. |
+| `bus: messages that are not botcore's were ignored` | Something else sends on botcore's notification channel. `messages` counts them, and there is one line a minute. |
 | `the tokens of open streams can't be checked`, `are checked again` | Between the two, a revoked token still has the streams it opened |
 
 Monitoring (planned, #16; today botcore has its log, and the query above):

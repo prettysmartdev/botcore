@@ -94,7 +94,8 @@ func testTokens(t *suite) {
 		{ID: "b", Kind: model.TokenService, Name: "bff", Hash: "h2",
 			Grant: model.Grant{Scope: model.Scope{"acme", "e%g"}, Verbs: []model.Verb{model.VerbRead, model.VerbDecide}}},
 		{ID: "c", Kind: model.TokenRunner, Hash: "h3",
-			Serves: model.Serves{Runtimes: []string{"r1", "a,b"}, Tenants: []string{"acme", "ü"}}},
+			Serves: model.Serves{Runtimes: []string{"r1", "a,b"}, Tenants: []string{"acme", "ü"}, Spawns: []string{"r2", "ü,c"}}},
+		{ID: "d", Kind: model.TokenRunner, Hash: "h4", Serves: model.Serves{Runtimes: []string{"r1"}, Tenants: []string{"acme"}}},
 	} {
 		stored, err := t.s.CreateToken(t.ctx, tok)
 		t.ok(err)
@@ -149,6 +150,105 @@ func testTokens(t *suite) {
 	read, err = t.s.Token(t.ctx, "a")
 	t.ok(err)
 	t.equal(read.RevokedAt.IsZero(), true)
+}
+
+// The owner of a lease reads the log of its thread, of the parent and of the
+// children, and of no other thread. Whoever lost the lease reads nothing.
+func testEventsHeld(t *suite) {
+	grandparent, turn := t.running("acme", "w0")
+	var up []model.Lease // from the parent down to the grandchild
+	for i, l := 0, grandparent; i < 4; i++ {
+		th := t.spawn(l, turn, "next")
+		l = t.claim(th.ID, fmt.Sprint("w", i+1), long)
+		turn = t.head(l).ID
+		t.start(l, turn)
+		up = append(up, l)
+	}
+	parent, own, child, grandchild := up[0], up[1], up[2], up[3]
+	t.fenced(parent, func(f store.Fenced) {
+		// Another child of the parent, by the turn that spawned ours.
+		head, err := f.HeadTurn(t.ctx)
+		t.ok(err)
+		_, err = f.Spawn(t.ctx, store.NewChild{Turn: head.ID, Key: "sibling", Runtime: "r1"})
+		t.ok(err)
+	})
+	var sibling string
+	t.db.Row(t, []any{&sibling}, `SELECT CAST(id AS text) FROM threads WHERE parent_id = $1 AND id <> $2`, parent.Thread, own.Thread)
+	stranger, foreign := t.thread("acme"), t.thread("other")
+	for _, l := range up {
+		t.append(l, "a", "b", "c")
+	}
+	t.append(grandparent, "a")
+	t.write(stranger, "a")
+
+	read := func(l model.Lease, thread string, after int64, limit int) ([]int64, int64, error) {
+		page, last, err := t.s.EventsHeld(t.ctx, l, thread, after, limit)
+		var seqs []int64
+		for _, e := range page {
+			t.equal(e.ThreadID, thread)
+			seqs = append(seqs, e.Seq)
+		}
+		return seqs, last, err
+	}
+	for _, thread := range []string{own.Thread, parent.Thread, child.Thread} {
+		// It is the page that Events gives.
+		for _, at := range [][2]int{{0, 100}, {0, 2}, {2, 100}, {100, 100}} {
+			want, end, err := t.s.Events(t.ctx, thread, int64(at[0]), at[1])
+			t.ok(err)
+			got, last, err := t.s.EventsHeld(t.ctx, own, thread, int64(at[0]), at[1])
+			t.ok(err)
+			t.equal(last, end)
+			t.equal(got, want)
+		}
+		seqs, last, err := read(own, thread, 0, 2)
+		t.ok(err)
+		t.equal(seqs, []int64{1, 2})
+		t.equal(last >= 3, true)
+	}
+	for _, thread := range []string{sibling, grandparent.Thread, grandchild.Thread, stranger, foreign, unknownID, "nonsense", ""} {
+		_, _, err := read(own, thread, 0, 100)
+		t.is(err, model.ErrNotFound)
+		_, _, plain := t.s.Events(t.ctx, unknownID, 0, 100)
+		t.equal(strings.ReplaceAll(err.Error(), fmt.Sprintf("%q", thread), fmt.Sprintf("%q", unknownID)), plain.Error())
+	}
+
+	lost := func(l model.Lease) {
+		t.Helper()
+		for _, thread := range []string{own.Thread, parent.Thread, child.Thread, stranger, unknownID, "nonsense"} {
+			_, _, err := read(l, thread, 0, 100)
+			t.is(err, model.ErrLeaseLost)
+		}
+	}
+	for _, l := range []model.Lease{
+		{Thread: own.Thread, Epoch: own.Epoch + 1, Owner: own.Owner}, {Thread: own.Thread, Epoch: own.Epoch - 1, Owner: own.Owner},
+		{Thread: own.Thread, Epoch: own.Epoch, Owner: "other"}, {Thread: own.Thread, Epoch: own.Epoch},
+		{Thread: stranger, Epoch: own.Epoch, Owner: own.Owner}, {Thread: unknownID, Epoch: 1, Owner: own.Owner},
+		{Thread: "nonsense", Epoch: 1, Owner: own.Owner}, {},
+	} {
+		lost(l)
+	}
+
+	// Between turns the thread is held, and its owner reads on.
+	t.fenced(own, func(f store.Fenced) {
+		head, err := f.HeadTurn(t.ctx)
+		t.ok(err)
+		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))
+		t.ok(f.Hold(t.ctx, false))
+	})
+	_, _, err := read(own, parent.Thread, 0, 100)
+	t.ok(err)
+	t.release(own, false)
+	lost(own)
+	t.ok(t.s.Delete(t.ctx, child.Thread, true))
+	t.submit(own.Thread)
+	next := t.claim(own.Thread, own.Owner, long)
+	lost(own) // the same owner, at the next epoch
+	_, _, err = read(next, child.Thread, 0, 100)
+	t.is(err, model.ErrNotFound)
+	_, _, err = read(next, own.Thread, 0, 100)
+	t.ok(err)
+	t.ok(t.s.Delete(t.ctx, own.Thread, true))
+	lost(next)
 }
 
 func testLocate(t *suite) {

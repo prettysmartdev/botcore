@@ -44,6 +44,7 @@ const methods: Record<string, (body: Uint8Array) => string> = {
   BeginStep: (b) => fromBinary(pb.BeginStepRequestSchema, b).key,
   CommitStep: (b) => fromBinary(pb.CommitStepRequestSchema, b).key,
   StreamText: (b) => fromBinary(pb.StreamTextRequestSchema, b).stepKey,
+  AcceptTurn: () => "",
   EndTurn: () => "",
 };
 
@@ -210,6 +211,8 @@ async function stored(th: string, turns: string[]) {
 // Without a kill, these are the points of a run. Every kind of boundary is here, and all those of the
 // payment. BOTCORE_TEST_EVERY_POINT=1 kills at each point there is.
 const some = [
+  "before AcceptTurn #1",
+  "after AcceptTurn #1",
   "after BeginStep steer/0 #1",
   "after BeginStep model/0 #1",
   "before CommitStep model/0 #1",
@@ -224,6 +227,7 @@ const some = [
   "before StreamText model/1 #1",
   "before EndTurn #1",
   "after EndTurn #1",
+  "before AcceptTurn #2",
 ];
 
 describe("the Open Responses runtime on a real botcore", { skip }, () => {

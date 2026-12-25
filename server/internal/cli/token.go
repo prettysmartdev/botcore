@@ -38,6 +38,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		fs.StringVar(&verbs, "verbs", "", "")
 		fs.Var((*many)(&n.Runtimes), "runtime", "")
 		fs.Var((*many)(&n.Tenants), "tenant", "")
+		fs.Var((*many)(&n.Spawns), "spawn", "")
 	case "token revoke":
 		want = 1
 	}
@@ -133,13 +134,14 @@ type tokenJSON struct {
 	Verbs     []model.Verb `json:"verbs,omitempty"`
 	Runtimes  []string     `json:"runtimes,omitempty"`
 	Tenants   []string     `json:"tenants,omitempty"`
+	Spawns    []string     `json:"spawns,omitempty"`
 	CreatedAt time.Time    `json:"created_at"`
 	RevokedAt *time.Time   `json:"revoked_at,omitempty"`
 }
 
 func tokenOut(t model.Token) tokenJSON {
 	out := tokenJSON{ID: t.ID, Kind: string(t.Kind), Name: t.Name, Scope: t.Grant.Scope, Verbs: t.Grant.Verbs,
-		Runtimes: t.Serves.Runtimes, Tenants: t.Serves.Tenants, CreatedAt: t.CreatedAt.UTC()}
+		Runtimes: t.Serves.Runtimes, Tenants: t.Serves.Tenants, Spawns: t.Serves.Spawns, CreatedAt: t.CreatedAt.UTC()}
 	if !t.RevokedAt.IsZero() {
 		at := t.RevokedAt.UTC()
 		out.RevokedAt = &at
@@ -163,6 +165,9 @@ func printTokens(out io.Writer, all []model.Token) error {
 			allows = fmt.Sprintf("%s on %s", join(t.Grant.Verbs), t.Grant.Scope)
 		case model.TokenRunner:
 			allows = fmt.Sprintf("%s for %s", join(t.Serves.Runtimes), join(t.Serves.Tenants))
+			if len(t.Serves.Spawns) > 0 {
+				allows += ", may spawn " + join(t.Serves.Spawns)
+			}
 		}
 		if !t.RevokedAt.IsZero() {
 			revoked = t.RevokedAt.UTC().Format(time.RFC3339)

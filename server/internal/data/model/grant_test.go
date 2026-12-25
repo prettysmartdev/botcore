@@ -120,10 +120,15 @@ func TestTokenCheck(t *testing.T) {
 	serves := model.Serves{Runtimes: []string{"r"}, Tenants: []string{"acme"}}
 	for _, tok := range []model.Token{
 		{Kind: model.TokenAdmin}, {Kind: model.TokenService, Grant: grant}, {Kind: model.TokenRunner, Serves: serves},
+		{Kind: model.TokenRunner, Serves: model.Serves{Runtimes: serves.Runtimes, Tenants: serves.Tenants, Spawns: []string{"s"}}},
 	} {
 		if err := tok.Check(); err != nil {
 			t.Errorf("%+v: %v", tok, err)
 		}
+	}
+	many := make([]string, 101)
+	for i := range many {
+		many[i] = "s"
 	}
 	for name, tok := range map[string]model.Token{
 		"no kind":              {},
@@ -141,6 +146,11 @@ func TestTokenCheck(t *testing.T) {
 		"a runner's grant":     {Kind: model.TokenRunner, Serves: serves, Grant: grant},
 		"an admin's grant":     {Kind: model.TokenAdmin, Grant: grant},
 		"too many tenants":     {Kind: model.TokenRunner, Serves: model.Serves{Runtimes: serves.Runtimes, Tenants: make([]string, 101)}},
+		"only spawns":          {Kind: model.TokenRunner, Serves: model.Serves{Spawns: []string{"s"}}},
+		"an empty spawn":       {Kind: model.TokenRunner, Serves: model.Serves{Runtimes: serves.Runtimes, Tenants: serves.Tenants, Spawns: []string{""}}},
+		"too many spawns":      {Kind: model.TokenRunner, Serves: model.Serves{Runtimes: serves.Runtimes, Tenants: serves.Tenants, Spawns: many}},
+		"an admin's spawns":    {Kind: model.TokenAdmin, Serves: model.Serves{Spawns: []string{"s"}}},
+		"a service's spawns":   {Kind: model.TokenService, Grant: grant, Serves: model.Serves{Spawns: []string{"s"}}},
 		"a long name":          {Kind: model.TokenAdmin, Name: strings.Repeat("x", 201)},
 	} {
 		if err := tok.Check(); !errors.Is(err, model.ErrInvalid) {

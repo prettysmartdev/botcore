@@ -25,6 +25,27 @@ export interface Lease {
   runnerId: string;
 }
 
+/**
+ * A thread for the runner, under a lease, and the turn that waits there. The turn has not started and
+ * counts no attempt until the runner accepts it.
+ */
+export interface Offer {
+  lease: Lease;
+  turn: string;
+  /** The thread's runtime. */
+  runtime: string;
+  /** How long the lease lasts without a heartbeat or acceptTurn, in milliseconds. */
+  ttl: number;
+}
+
+/** What became of a turn that the runner accepted. */
+export interface Accepted {
+  /** The turn to run. Without it, the turn is not to be run any more. */
+  assignment?: Assignment;
+  /** Only without an assignment: another turn of the thread waits, under the same lease. */
+  offer?: Offer;
+}
+
 /** A thread for the runner, under a lease, and the turn to run. */
 export interface Assignment {
   lease: Lease;
@@ -69,7 +90,7 @@ export interface Deletion {
 export interface Notices {
   /** The first message arrived. */
   opened(): void;
-  assign(a: Assignment): void;
+  offer(o: Offer): void;
   cancel(thread: string, turn: string): void;
   /** A turn waits for a thread that the runner holds between turns. */
   wake(thread: string): void;
@@ -86,8 +107,6 @@ export interface LeaseState {
   cancelled: string;
   /** A turn waits for a thread held between turns. */
   waiting: boolean;
-  /** The turn that runs under the lease, if there is one. */
-  running: string;
 }
 
 export type Effect = "pure" | "idempotent" | "once";
@@ -166,7 +185,7 @@ export interface Save {
   /** Also gives the thread up. */
   release: boolean;
   /**
-   * With release: a turn that was handed to the runner and that it never began to
+   * With release: a turn that the runner accepted, or may have, and never began to
    * run, or empty. It goes back to the queue, as if nobody had it.
    */
   unstarted: string;

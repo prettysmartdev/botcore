@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/server/driver"
 	_ "modernc.org/sqlite"
 )
 
@@ -215,6 +218,41 @@ func TestRunEndsOpenCalls(t *testing.T) {
 	if err := s.Run(t.Context()); err == nil {
 		t.Error("Run ran twice")
 	}
+}
+
+// The program's log says that its botcore started and stopped, as that of the
+// binary does, and what Run failed with isn't lost because it was told to stop.
+func TestRunLogs(t *testing.T) {
+	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db"), Queue: brokenQueue{}}
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer // read once Run has returned
+	o.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	s, err := server.New(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t, s)(); !errors.Is(err, errBroken) {
+		t.Errorf("Run returned %v; want what the queue said when it stopped", err)
+	}
+	for _, want := range []string{"botcore is serving", "botcore is stopping", "botcore has stopped"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, &log)
+		}
+	}
+}
+
+var errBroken = errors.New("the queue lost something")
+
+// brokenQueue fails when it is told to stop.
+type brokenQueue struct{}
+
+func (brokenQueue) Wake(context.Context, driver.Wake) error { return nil }
+func (brokenQueue) Info() driver.QueueInfo                  { return driver.QueueInfo{Name: "broken"} }
+func (brokenQueue) Run(ctx context.Context, _ int, _ driver.Next) error {
+	<-ctx.Done()
+	return errBroken
 }
 
 func TestOptions(t *testing.T) {

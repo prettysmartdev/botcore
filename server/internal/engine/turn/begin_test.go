@@ -154,7 +154,10 @@ func TestBeginNeedsARunningTurn(t *testing.T) {
 	r.is(err, model.ErrInvalid)
 	next, err := r.turns.End(r.ctx, l, first, model.TurnDone, nil, "", nil)
 	r.ok(err)
-	r.equal(next.Turn.ID, second)
+	r.equal(next.Turn, second)
+	_, err = r.turns.Begin(r.ctx, l, second, "k", effect(model.EffectPure)) // offered
+	r.is(err, model.ErrInvalid)
+	r.accept(l, full, second)
 	_, err = r.turns.Begin(r.ctx, l, first, "k", effect(model.EffectPure)) // ended
 	r.is(err, model.ErrInvalid)
 
@@ -200,9 +203,11 @@ func TestStaleLeaseStoresNothing(t *testing.T) {
 		r.is(err, model.ErrLeaseLost)
 		_, err = r.turns.SaveRefs(r.ctx, stale, map[string]string{"a": "b"}, true, "")
 		r.is(err, model.ErrLeaseLost)
-		_, err = r.turns.Next(r.ctx, stale, id, *full)
+		_, err = r.turns.Next(r.ctx, stale, *full)
 		r.is(err, model.ErrLeaseLost)
-		_, err = r.turns.Advance(r.ctx, stale, full)
+		_, err = r.turns.Offer(r.ctx, stale, full)
+		r.is(err, model.ErrLeaseLost)
+		_, _, err = r.turns.Accept(r.ctx, stale, id, *full)
 		r.is(err, model.ErrLeaseLost)
 	}
 	r.equal(len(r.events(l.Thread)), before)

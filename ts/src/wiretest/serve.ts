@@ -26,13 +26,14 @@ export interface Backend {
   beginStep(lease: t.Lease, b: t.Begin): Promise<t.Outcome>;
   commitStep(lease: t.Lease, c: t.Commit): Promise<void>;
   streamText(lease: t.Lease, turn: string, text: Text): Promise<void>;
-  endTurn(lease: t.Lease, e: t.End): Promise<t.Assignment | undefined>;
-  nextTurn(lease: t.Lease, n: Next): Promise<t.Assignment | undefined>;
+  acceptTurn(lease: t.Lease, a: Accept): Promise<t.Accepted>;
+  endTurn(lease: t.Lease, e: t.End): Promise<t.Offer | undefined>;
+  nextTurn(lease: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined>;
   saveRefs(lease: t.Lease, s: t.Save): Promise<void>;
   heartbeat(leases: t.Lease[]): Promise<t.LeaseState[]>;
   deletionDone(runner: string, id: bigint, take: string): Promise<void>;
-  /** The one client call that a runner makes, for its history. */
-  listEvents(thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
+  /** The one client call that a runner makes, for its history. An app's has no lease. */
+  listEvents(lease: t.Lease | undefined, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }>;
 }
 
 /** What a stand-in does behind the protocol for apps, besides listEvents. */
@@ -65,7 +66,7 @@ export interface Answer {
 
 /** Something to send on a work stream. Without a field, it is a ping. */
 export interface Notice {
-  assign?: t.Assignment;
+  offer?: t.Offer;
   cancel?: { thread: string; turn: string };
   wake?: string;
   deleted?: t.Deletion;
@@ -80,9 +81,9 @@ export interface Text {
   early?: true;
 }
 
-/** What nextTurn sends: the last turn the runner ran, and the runtime. */
-export interface Next {
-  last: string;
+/** What acceptTurn sends: the turn that was offered, and the runtime that will run it. */
+export interface Accept {
+  turn: string;
   runtime: t.RuntimeInfo;
 }
 
@@ -182,6 +183,11 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       await answer(b.streamText(fromLease(req.lease), req.turnId, piece));
       return {};
     },
+    acceptTurn: async (req) => {
+      const accept = { turn: req.turnId, runtime: fromRuntime("", req.runtimeVersion, req.capabilities) };
+      const { assignment, offer } = await answer(b.acceptTurn(fromLease(req.lease), accept));
+      return { ...(assignment && { assignment: toAssignment(assignment) }), ...toNext(offer) };
+    },
     endTurn: async (req) => {
       const status = TurnStatus[req.status].toLowerCase() as t.End["status"];
       const end: t.End = { turn: req.turnId, status };
@@ -191,8 +197,8 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       return toNext(await answer(b.endTurn(fromLease(req.lease), end)));
     },
     nextTurn: async (req) => {
-      const next = { last: req.lastTurnId, runtime: fromRuntime("", req.runtimeVersion, req.capabilities) };
-      return toNext(await answer(b.nextTurn(fromLease(req.lease), next)));
+      const runtime = fromRuntime("", req.runtimeVersion, req.capabilities);
+      return toNext(await answer(b.nextTurn(fromLease(req.lease), runtime)));
     },
     saveRefs: async (req) => {
       await answer(b.saveRefs(fromLease(req.lease), { refs: req.refs, release: req.release, unstarted: req.unstartedTurnId }));
@@ -207,7 +213,6 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
           notRenewed: s.notRenewed,
           cancelledTurnId: s.cancelled,
           waiting: s.waiting,
-          runningTurnId: s.running,
         })),
       };
     },
@@ -218,7 +223,7 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
   });
   router.service(ClientService, {
     listEvents: async (req) => {
-      const { events, lastSeq } = await answer(b.listEvents(req.threadId, Number(req.afterSeq), req.limit));
+      const { events, lastSeq } = await answer(b.listEvents(req.lease && fromLease(req.lease), req.threadId, Number(req.afterSeq), req.limit));
       return { lastSeq: BigInt(lastSeq), events: events.map(toEvent) };
     },
     ...("subscribe" in b && {
@@ -306,6 +311,10 @@ function fromLease(l: pb.BeginStepRequest["lease"]): t.Lease {
   return { thread: l!.threadId, epoch: l!.epoch, runnerId: l!.runnerId };
 }
 
+function toLease(l: t.Lease) {
+  return { threadId: l.thread, epoch: l.epoch, runnerId: l.runnerId };
+}
+
 function fromJob(j: pb.OutboxJob): t.Job {
   return { queue: j.queue, kind: j.kind, data: text(j.data) };
 }
@@ -366,9 +375,13 @@ function toRefs(refs: Record<string, t.Ref>) {
   return Object.fromEntries(Object.entries(refs).map(([k, r]) => [k, { value: r.value, seq: BigInt(r.seq) }]));
 }
 
+function toOffer(o: t.Offer): MessageInitShape<typeof pb.TurnOfferSchema> {
+  return { lease: toLease(o.lease), turnId: o.turn, runtime: o.runtime, leaseTtl: toDuration(o.ttl) };
+}
+
 function toAssignment(a: t.Assignment): MessageInitShape<typeof pb.AssignmentSchema> {
   return {
-    lease: { threadId: a.lease.thread, epoch: a.lease.epoch, runnerId: a.lease.runnerId },
+    lease: toLease(a.lease),
     leaseTtl: toDuration(a.ttl),
     thread: {
       id: a.thread.id,
@@ -381,12 +394,12 @@ function toAssignment(a: t.Assignment): MessageInitShape<typeof pb.AssignmentSch
   };
 }
 
-function toNext(a: t.Assignment | undefined) {
-  return a ? { next: toAssignment(a) } : {};
+function toNext(o: t.Offer | undefined) {
+  return o ? { offer: toOffer(o) } : {};
 }
 
 function toResponse(n: Notice): MessageInitShape<typeof pb.WorkResponseSchema> {
-  if (n.assign) return { message: { case: "assignment", value: toAssignment(n.assign) } };
+  if (n.offer) return { message: { case: "offer", value: toOffer(n.offer) } };
   if (n.cancel) return { message: { case: "cancel", value: { threadId: n.cancel.thread, turnId: n.cancel.turn } } };
   if (n.wake) return { message: { case: "wake", value: { threadId: n.wake } } };
   if (n.deleted) {

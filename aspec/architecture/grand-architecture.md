@@ -14,6 +14,7 @@ botcore has two sides that meet only at the Protobuf schema.
 ```
 ┌────────────────────────── server · server/ ──────────────────────────┐
 │ L4  entry      cmd/botcore, server   main(), and the embedded library│
+│     instance   instance              start and stop of one botcore   │
 │ L3  frontend   rpc, cli, submit      Connect, terminal, app's own tx │
 │ L2  command    command               operations, access, errors      │
 │ L1  engine     engine                turns, queue, trees, feeds,     │
@@ -51,13 +52,13 @@ Every change upholds these.
 ## The execution model
 Each part of the model has one place that decides it. The behaviour itself is specified in [`design.md`](design.md) and [`genai/agents.md`](../genai/agents.md).
 
-- **Ownership.** The store decides who owns a thread: a claim is one statement that raises the epoch and sets owner and lease. Lease times come from the database's clock, never from an instance's or a runner's. The queue says where to look and the bus says when; neither can give a thread to anyone.
+- **Ownership.** The store decides who owns a thread: a claim is one statement that raises the epoch and sets owner and lease. That offers the turn to a runner, and the runner's accept starts it. Lease times come from the database's clock, never from an instance's or a runner's. The queue says where to look and the bus says when; neither can give a thread to anyone.
 - **The log.** Only the lease holder appends. A submit, cancel or answer writes to `turns` or `signals`. When botcore itself must end a turn that no runner holds, such as one past its attempt limit or a parked one that is cancelled, the engine claims the thread first and writes as its owner, through the same fenced transaction.
 - **The journal.** The server decides what a step does on a rerun: `BeginStep` returns the stored result, permission to run, or "outcome unknown", from the step's row and its declared effect. The SDK does as it is told. `Ask`, `Spawn`, `Join` and `Steer` are steps too, so replay has one mechanism and not five.
 - **Capabilities.** A runtime declares Replay, Steer and Park. The engine chooses the fallback where one is false. Neither the engine nor the SDK's runtime part ever branches on a runtime's name or kind.
 - **Refs.** The store commits refs with a step's events or after a pause, under the lease. The server checks a ref's size and who writes it, and nothing about its content.
 - **Trees.** A child is an ordinary thread. The tree rules (limits, scope inside the parent's, join, cancel, delete) live in one engine package. A transaction that touches several threads takes them from the store in one call, which locks the deepest first.
-- **Feeds.** A subscription is a selector and a cursor. The store reads the log in feed order; the engine sends early text from where the reader's text ends, and the reader merges the two by offset. A reader never receives an event straight from a runner or takes one from the bus as stored: a bus message is either early text or a reason to read the log.
+- **Feeds.** A subscription is a selector and a cursor. The store reads the log in feed order; the engine sends early text from where the reader's text ends, and the reader merges the two by offset. A reader never receives an event straight from a runner or from the bus: a bus message is only a reason to look in the database. Early text comes from the call of a runner at the same instance, after a check of its lease.
 - **Bridges.** A bridge carries an app's jobs, so it is part of the I/O corner and not a queue driver. A job that arrives becomes the same submit command as any other input, under a grant the bridge was configured with. A job that leaves is written to `outbox` with the commit that causes it, and is sent to the app's queue after that, with the same ID each time.
 - **Versions.** The server accepts the current protocol version, and from version 3 on also the previous one (planned). The difference between them will be handled where messages are decoded and nowhere deeper. The runtime version is stored with the turn, and the claim honours it.
 
@@ -70,7 +71,8 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | L1 engine | `internal/engine/…` | `driver`, L0 |
 | L2 command | `internal/command` | `driver`, L0, L1 |
 | L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
-| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, L3 |
+| L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model` |
+| L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`; `cmd/botcore` also `internal/cli` |
 | Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, L0, L1; `bridgetest` also L2 |
 
 `internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
@@ -98,13 +100,13 @@ Values, storage and configuration. No network besides the database, no goroutine
 ### Layer 1: engine (`server/internal/engine`)
 Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.
 
-- `turn`: the life of a turn from claim to end: begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
-- `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends work, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
+- `turn`: the life of a turn from claim to end: offer it, start it when a runner accepts, begin and commit a step, renew, park and wake, count attempts, take over, and apply the fallback for a missing capability.
+- `dispatch`: the runners connected to this instance, with their runtimes, versions, capabilities and free slots. It matches ready threads to them, prefers the runner that already holds the thread, and sends offers, cancels and deletions through `RunnerConn`, an interface the frontend implements. Its list of runners is a cache.
 - `queue`: the built-in `driver.Queue`, and the sweep that finds ready threads whatever the driver did. With another driver, it hands that one the wakes and goes on sweeping.
 - `inbox`: moves what apps submitted in their own transactions to the queue, once it is committed.
 - `tree`: spawn, join, cancel, delete and the limits on depth, children and size.
 - `feed`: subscriptions. One shared poll for all of an instance's readers, wake-ups from the bus, catch-up with a limit that is shared fairly between tenants, and the early text that isn't stored yet. It writes to `EventSink`, an interface the frontend implements, and drops early text for a slow one instead of waiting.
-- `bus`: the `Bus` interface with `memory`, `poll` and `notify`. A failing bus is logged and makes things slower. It never fails a call.
+- `bus`: the `Bus` interface with `memory`, `poll` and `notify`. It carries kinds of things that happened, and limits how often others can wake an instance. A failing bus is logged and makes things slower. It never fails a call.
 - `outbox`: delivers the jobs that were stored with a commit, and retries until each is accepted, with the same ID each time. An instance takes a job for a minute before it sends it, so any number of them can share the work. Each queue is delivered on its own, so one that hangs holds up no other.
 - `Engine`: owns all of the above and their goroutines. `NewEngine` checks and connects; `Run(ctx)` works until the context ends and then stops everything in order.
 
@@ -127,10 +129,11 @@ Presentation and input only. Each holds no business strings, defaults or validat
 - **Submit in a transaction** (`server/submit`): the public Go package with which an app that shares the store's database submits a turn in its own transaction, and reads what became of it. It has the same grant, key, limits and errors as the submit operation, and puts the input into the inbox on the caller's `driver.Tx`. It needs no running instance in the app's process: any instance moves the inbox to the queue.
 
 ### Layer 4: entry points
-Both do assembly and nothing else.
+The two entry points do assembly and nothing else. What they start is the same.
 
-- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI's `serve` the RPC frontend to listen with.
-- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns an `http.Handler` and a `Run(ctx)`. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
+- **Instance** (`server/internal/instance`): the life of one botcore, for both entry points. `Open` opens the database, connects the parts, builds the RPC frontend and, for the binary, takes the port. `Run(ctx)` works until the context ends, the port fails or the engine does, and then stops everything in one order: the engine is told to stop, new calls are refused, the streams end, the other calls finish or are cut off, the engine and the bridges are waited for, and the database closes. So the database outlives everything that uses it, on every path. Only a call that ignores that it was cut off isn't waited for longer than 3 seconds. [`operations.md`](../devops/operations.md) has the times. No entry point may import the RPC frontend, so there is no second way.
+- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI's `serve` an instance that listens.
+- **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns the `http.Handler` and the `Run(ctx)` of an instance. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
 
@@ -149,7 +152,7 @@ The Rust crate (planned) has the same parts as modules, under the same rules.
 
 - **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
 - **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`. If the handler has a method `InMemory() http.Handler`, it calls what that returns.
-- **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, and the self-stop when a lease can't be renewed. It never decides whether a step may run again; `BeginStep` does.
+- **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, the self-stop when a lease can't be renewed, and holding on to a finished turn until its end is stored. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page, subscribe, and put and get bots. A client can be narrowed to a grant, and shares its connections with those made from it. A subscription resumes by itself.
 - **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
 - **Browser**: event types and the SSE reader. The rules by which early and stored text come together are in core, so the client and the browser have the same ones. It has no service token and no way to take one. Every other package throws on import in a browser build: its `browser` export is a stand-in that throws, and its first import is a check that throws where a bundler ignores that export.
@@ -204,6 +207,7 @@ botcore/
 │   ├── driver/                 # the contract for queue drivers and bridges
 │   │   └── queuetest/  bridgetest/
 │   └── internal/
+│       ├── instance/           # L4: start and stop, for both
 │       ├── rpc/  cli/          # L3
 │       ├── command/            # L2
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ tree/ feed/ bus/ outbox/

@@ -132,18 +132,47 @@ func (r *rig) lose(thread, next string) model.Lease {
 	return r.claim(thread, next)
 }
 
-func (r *rig) advance(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+// offer is what a runner that has just claimed the thread is offered. Nil means
+// that the thread was released.
+func (r *rig) offer(l model.Lease, rt *turn.Runtime) *turn.Offer {
 	r.Helper()
-	a, err := r.turns.Advance(r.ctx, l, rt)
+	o, err := r.turns.Offer(r.ctx, l, rt)
 	r.ok(err)
+	return o
+}
+
+// accept accepts a turn, which must start or have started under this lease.
+func (r *rig) accept(l model.Lease, rt *turn.Runtime, turnID string) *turn.Assignment {
+	r.Helper()
+	a, next, err := r.turns.Accept(r.ctx, l, turnID, *rt)
+	r.ok(err)
+	if a == nil || next != nil || a.Turn.ID != turnID || a.Lease != l || a.TTL != time.Minute {
+		r.Fatalf("accepting turn %s gave %+v and the offer %+v; want the turn", turnID, a, next)
+	}
 	return a
 }
 
-// settle advances and fails if that starts a turn.
+// taken accepts what was offered, if anything was.
+func (r *rig) taken(o *turn.Offer, rt *turn.Runtime) *turn.Assignment {
+	r.Helper()
+	if o == nil {
+		return nil
+	}
+	return r.accept(o.Lease, rt, o.Turn)
+}
+
+// advance is a runner that has just claimed the thread and accepts what it is
+// offered. Nil means that the thread was released.
+func (r *rig) advance(l model.Lease, rt *turn.Runtime) *turn.Assignment {
+	r.Helper()
+	return r.taken(r.offer(l, rt), rt)
+}
+
+// settle fails if a claimed thread has a turn to offer.
 func (r *rig) settle(l model.Lease, rt *turn.Runtime) {
 	r.Helper()
-	if a := r.advance(l, rt); a != nil {
-		r.Fatalf("Advance started %+v; want nothing started", a)
+	if o := r.offer(l, rt); o != nil {
+		r.Fatalf("got the offer %+v; want none", o)
 	}
 }
 
@@ -152,7 +181,7 @@ func (r *rig) run(l model.Lease, rt *turn.Runtime, turnID string) *turn.Assignme
 	r.Helper()
 	a := r.advance(l, rt)
 	if a == nil {
-		r.Fatal("Advance released the thread; want an assignment")
+		r.Fatal("the thread was released; want an offer")
 	}
 	r.equal(a.Turn.ID, turnID)
 	return a
@@ -298,11 +327,12 @@ func (r *rig) expire(thread string) {
 		thread, r.db.Time(time.Now().Add(-time.Hour))), int64(1))
 }
 
-func (r *rig) next(l model.Lease, last string, rt *turn.Runtime) *turn.Assignment {
+// next asks for the next turn of a thread that is held idle, and accepts it.
+func (r *rig) next(l model.Lease, rt *turn.Runtime) *turn.Assignment {
 	r.Helper()
-	a, err := r.turns.Next(r.ctx, l, last, *rt)
+	o, err := r.turns.Next(r.ctx, l, *rt)
 	r.ok(err)
-	return a
+	return r.taken(o, rt)
 }
 
 type turnState struct {

@@ -176,6 +176,47 @@ func repeat[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, cal
 	}
 }
 
+// stubbornFor is how long insist repeats a call that botcore answers with an
+// internal error.
+const stubbornFor = time.Minute
+
+// insist makes a call whose answer matters more than anything else the caller
+// could do. It repeats it until botcore gives a definite answer or ctx ends,
+// however long that takes. An internal error counts as definite when nothing else
+// came for a minute: a lasting fault in botcore must not hold the caller for
+// good. It also returns when the last attempt was sent.
+func insist[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, call unary[Req, Res], req *Req) (*Res, time.Time, error) {
+	if c.err != nil {
+		return nil, time.Time{}, c.err
+	}
+	var internal time.Time // since when there were only internal errors
+	for try := 0; ; try++ {
+		sent := time.Now()
+		attempt, cancel := context.WithTimeout(ctx, min(attemptTimeout, max(limit/2, minBackoff)))
+		res, err := call(attempt, connect.NewRequest(req))
+		cancel()
+		if err == nil {
+			return res.Msg, sent, nil
+		}
+		err = fromConnect(ctx, err)
+		switch {
+		case ctx.Err() != nil:
+			return nil, sent, err
+		case IsRetryable(err):
+			internal = time.Time{}
+		case !errors.Is(err, core.ErrInternal):
+			return nil, sent, err
+		case internal.IsZero():
+			internal = time.Now()
+		case time.Since(internal) >= stubbornFor:
+			return nil, sent, err
+		}
+		if err := Sleep(ctx, Backoff(try, minBackoff, maxBackoff)); err != nil {
+			return nil, sent, err
+		}
+	}
+}
+
 // Backoff returns how long to wait after failed attempt number try, counted
 // from 0. It doubles from lowest up to highest, and is spread at random so that
 // many callers don't come back at the same moment.

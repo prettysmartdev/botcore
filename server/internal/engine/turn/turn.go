@@ -1,4 +1,4 @@
-// Package turn is the life of a turn from claim to end: start, begin and
+// Package turn is the life of a turn from claim to end: offer, start, begin and
 // commit a step, park and wake, count attempts, take over, and the
 // fallback for a missing capability. Every write goes through a fenced
 // transaction of the store.
@@ -7,6 +7,7 @@ package turn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -33,10 +34,9 @@ type Options struct {
 
 // Turns runs turns on a store.
 type Turns struct {
-	st store.Store
-	o  Options
-	// early remembers which steps may send early text.
-	early texts
+	st    store.Store
+	o     Options
+	early checks // of early text
 }
 
 // New checks the options.
@@ -53,7 +53,7 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	return &Turns{st: st, o: o, early: texts{known: map[textKey]source{}}}, nil
+	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
 }
 
 // Runtime is what a runner declared about the runtime that will run a
@@ -61,6 +61,16 @@ func New(st store.Store, o Options) (*Turns, error) {
 type Runtime struct {
 	Version string
 	Caps    model.Capabilities
+}
+
+// Offer gives a runner a thread, and names the turn that waits. The turn has not
+// started until the runner accepts it.
+type Offer struct {
+	Lease   model.Lease
+	Turn    string
+	Runtime string
+	// TTL is how long the lease lasts if it is not extended.
+	TTL time.Duration
 }
 
 // Assignment gives a runner a thread and the turn to run.
@@ -73,38 +83,123 @@ type Assignment struct {
 	TTL     time.Duration
 }
 
-// Advance works on a thread that was just claimed, under that lease. It
-// ends turns that must end without a runner: cancelled ones, and ones that
-// lost too many runners. Then it starts the thread's next turn for rt and
-// returns it, or releases the thread and returns nil. With rt nil it only
-// settles and releases.
-func (t *Turns) Advance(ctx context.Context, l model.Lease, rt *Runtime) (*Assignment, error) {
-	var out *Assignment
-	var lost *model.Turn // that a runner was lost on
-	var th model.Thread
-	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
-		th = f.Thread()
-		a, was, err := t.advance(ctx, f, l, rt)
-		out, lost = a, was
-		return err
+// OfferFor is how long the lease of a claim lasts at most. Accepting the turn
+// extends it. So a turn whose offer reached nobody doesn't wait for long.
+const OfferFor = 10 * time.Second
+
+// OfferTTL is how long the lease of a claim is to last.
+func (t *Turns) OfferTTL() time.Duration { return min(t.o.LeaseTTL, OfferFor) }
+
+// Offer works on a thread that was just claimed, under that lease. It ends
+// turns that must end without a runner: cancelled ones, and ones that lost too
+// many runners. Then it returns the thread's next turn as an offer to a runner
+// with rt, which starts nothing and counts nothing. Or it releases the thread
+// and returns nil. With rt nil it only settles and releases.
+func (t *Turns) Offer(ctx context.Context, l model.Lease, rt *Runtime) (*Offer, error) {
+	var out *Offer
+	err := t.settling(ctx, l, rt, func(f store.Fenced, head *model.Turn) error {
+		out = nil
+		switch {
+		case !waits(head):
+			return f.Release(ctx, false)
+		case rt == nil || !fits(head, *rt):
+			// Nobody here can run it. Give it up and leave it ready, for an
+			// instance that has a runner for it.
+			return f.Release(ctx, true)
+		}
+		out = offer(f, l, head, t.OfferTTL())
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if lost != nil {
-		attrs := []any{"thread", th.ID, "turn", lost.ID, "tenant", th.Scope.Tenant(), "runtime", th.Runtime, "attempts", lost.Attempts}
-		if out != nil && out.Turn.ID == lost.ID {
-			t.o.Logger.Warn("turn: a turn lost its runner, and another one takes it over", append(attrs, "runner", l.Owner)...)
-		} else {
-			t.o.Logger.Warn("turn: a turn lost its runner for the last time and has failed", append(attrs, "max_attempts", t.o.MaxAttempts)...)
-		}
-	}
 	return out, nil
 }
 
-// advance also returns the turn that a runner was lost on, if that was the
-// reason to go on with it or to fail it.
-func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (_ *Assignment, lost *model.Turn, _ error) {
+// Accept starts a turn that was offered under the lease, for a runner with rt,
+// and extends the lease. This is the only way in which a turn starts, and an
+// attempt counts from here. A repeat gets the same assignment again, because the
+// answer to the first may have been lost.
+//
+// If the turn is not to be run any more, the assignment is nil. Then either
+// another turn waits and is offered, or the runner holds the thread idle.
+func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt Runtime) (*Assignment, *Offer, error) {
+	if turnID == "" {
+		return nil, nil, fmt.Errorf("%w: accepting names the turn that was offered", model.ErrInvalid)
+	}
+	var out *Assignment
+	var next *Offer
+	var lost *model.Turn // that this runner takes over
+	var th model.Thread
+	unfit := false
+	err := t.settling(ctx, l, &rt, func(f store.Fenced, head *model.Turn) (err error) {
+		out, next, lost, th, unfit = nil, nil, nil, f.Thread(), false
+		switch {
+		case accepted(head, l) && head.ID != turnID:
+			return nil // a late repeat, and the runner has moved on
+		case accepted(head, l):
+			out, err = t.assignment(ctx, f, l, *head, head.Attempts, th.LastSeq)
+		case !waits(head) || head.ID != turnID:
+			next, err = t.hold(ctx, f, l, head)
+		case !fits(head, rt):
+			unfit = true
+			return f.Release(ctx, true)
+		default:
+			if head.Status == model.TurnRunning {
+				lost = head
+			}
+			out, err = t.start(ctx, f, l, *head, rt)
+		}
+		if err != nil {
+			return err
+		}
+		return f.Extend(ctx, t.o.LeaseTTL)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if unfit {
+		return nil, nil, fmt.Errorf("%w: turn %s of thread %s began on another version of its runtime, so the thread was given up",
+			model.ErrLeaseLost, turnID, l.Thread)
+	}
+	if lost != nil {
+		t.o.Logger.Warn("turn: a turn lost its runner, and another one takes it over", append(about(th, lost), "runner", l.Owner)...)
+	}
+	return out, next, nil
+}
+
+// settling runs fn in a transaction on the thread and its children, after it has
+// ended the turns that must end without running. fn gets the head turn, or nil if
+// there is none.
+func (t *Turns) settling(ctx context.Context, l model.Lease, rt *Runtime, fn func(f store.Fenced, head *model.Turn) error) error {
+	var failed *model.Turn
+	var th model.Thread
+	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
+		var head *model.Turn
+		var err error
+		th = f.Thread()
+		if head, failed, err = t.settle(ctx, f, l, rt); err != nil {
+			return err
+		}
+		return fn(f, head)
+	})
+	if err == nil && failed != nil {
+		t.o.Logger.Warn("turn: a turn lost its runner for the last time and has failed", append(about(th, failed), "max_attempts", t.o.MaxAttempts)...)
+	}
+	return err
+}
+
+// about names a turn in the log.
+func about(th model.Thread, turn *model.Turn) []any {
+	return []any{"thread", th.ID, "turn", turn.ID, "tenant", th.Scope.Tenant(), "runtime", th.Runtime, "attempts", turn.Attempts}
+}
+
+// settle ends every turn that must end without running: cancelled ones, those
+// that lost too many runners, and those that lost one and that rt can't replay.
+// It returns the head turn then, if there is one, and the turn that it failed. A
+// head that is accepted under this lease is left alone, because its runner ends
+// it.
+func (t *Turns) settle(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (head, failed *model.Turn, err error) {
 	for {
 		// Each time around, because the end of a turn can queue steer input
 		// that was cancelled.
@@ -112,43 +207,98 @@ func (t *Turns) advance(ctx context.Context, f store.Fenced, l model.Lease, rt *
 			return nil, nil, err
 		}
 		head, err := f.HeadTurn(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		if head == nil {
-			return nil, lost, f.Release(ctx, false)
+		if err != nil || head == nil || accepted(head, l) {
+			return head, failed, err
 		}
 		lostRunner := head.Status == model.TurnRunning
 		switch {
 		case head.CancelRequested:
 			err = t.end(ctx, f, *head, model.TurnCancelled, nil, "cancelled")
-		case head.Status == model.TurnParked && !head.Resume:
-			// The thread was ready for another reason, which is settled now.
-			// What the turn waits for makes it ready again.
-			return nil, lost, f.Release(ctx, false)
 		case lostRunner && head.Attempts >= t.o.MaxAttempts:
-			lost = head
+			failed = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				fmt.Sprintf("the turn lost its runner %d times, which is the limit", head.Attempts))
-		case rt == nil || (head.RuntimeVersion != "" && head.RuntimeVersion != rt.Version):
-			// Nobody here can run it. Give it up and leave it ready, for an
-			// instance that has a runner for it.
-			return nil, lost, f.Release(ctx, true)
-		case lostRunner && !rt.Caps.Replay:
-			lost = head
+		case lostRunner && rt != nil && fits(head, *rt) && !rt.Caps.Replay:
+			failed = head
 			err = t.end(ctx, f, *head, model.TurnFailed, nil,
 				"the turn lost its runner and its runtime can't replay")
 		default:
-			if lostRunner {
-				lost = head
-			}
-			a, err := t.start(ctx, f, l, *head, *rt)
-			return a, lost, err
+			return head, failed, nil
 		}
 		if err != nil {
 			return nil, nil, err
 		}
 	}
+}
+
+// accepted reports whether the owner of the lease runs the turn. One that is
+// running under any other lease has lost its runner.
+func accepted(head *model.Turn, l model.Lease) bool {
+	return head != nil && head.Status == model.TurnRunning && head.Epoch == l.Epoch
+}
+
+// notRunning refuses what only the runner of a turn may do with it.
+func notRunning(turn model.Turn) error {
+	if turn.Status == model.TurnRunning {
+		return fmt.Errorf("%w: turn %s has not been accepted under this lease", model.ErrInvalid, turn.ID)
+	}
+	return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turn.ID, turn.Status)
+}
+
+// waits reports whether the head turn, which is not accepted, is one to run. If
+// it is parked and has no reason to go on, the thread was ready for something
+// else, which is settled now. What the turn waits for makes it ready again.
+func waits(head *model.Turn) bool {
+	return head != nil && (head.Status != model.TurnParked || head.Resume)
+}
+
+// fits reports whether the runtime has the version that the turn began on.
+func fits(head *model.Turn, rt Runtime) bool {
+	return head.RuntimeVersion == "" || head.RuntimeVersion == rt.Version
+}
+
+func offer(f store.Fenced, l model.Lease, head *model.Turn, ttl time.Duration) *Offer {
+	return &Offer{Lease: l, Turn: head.ID, Runtime: f.Thread().Runtime, TTL: ttl}
+}
+
+// hold has the owner hold the thread with no turn running, and offers it the head
+// turn, which is not accepted, if that waits.
+func (t *Turns) hold(ctx context.Context, f store.Fenced, l model.Lease, head *model.Turn) (*Offer, error) {
+	ready := waits(head)
+	if err := f.Hold(ctx, ready); err != nil || !ready {
+		return nil, err
+	}
+	return offer(f, l, head, t.o.LeaseTTL), nil
+}
+
+// Withdraw takes a thread back from a runner that may never have heard of the
+// offer, and leaves it ready. It does nothing if the runner has accepted a turn
+// under the lease, or holds the thread idle. So it is safe when nobody knows
+// what the runner got: if it did hear of the offer and accepts it now, it is
+// told that the lease is lost.
+func (t *Turns) Withdraw(ctx context.Context, l model.Lease) error {
+	p, err := t.st.Peek(ctx, l.Thread)
+	if errors.Is(err, model.ErrNotFound) || err == nil && (p.Epoch != l.Epoch || p.Owner != l.Owner || p.Idle || p.Accepted) {
+		return nil // most were accepted long ago, and that needs no lock
+	}
+	if err != nil {
+		return err
+	}
+	err = t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		head, err := f.HeadTurn(ctx)
+		if err != nil || accepted(head, l) {
+			return err
+		}
+		idle, err := f.Idle(ctx)
+		if err != nil || idle {
+			return err
+		}
+		return f.Release(ctx, waits(head))
+	})
+	if errors.Is(err, model.ErrLeaseLost) {
+		return nil
+	}
+	return err
 }
 
 func (t *Turns) start(ctx context.Context, f store.Fenced, l model.Lease, head model.Turn, rt Runtime) (*Assignment, error) {
@@ -233,11 +383,10 @@ func (t *Turns) end(ctx context.Context, f store.Fenced, turn model.Turn, status
 }
 
 // End ends a running turn for its runner, stores jobs for the outbox with
-// that, and hands over the thread's next
-// turn under the same lease. Without one, the runner goes on holding the
-// thread, idle. A repeat for a turn that already ended starts and stores
-// nothing: it returns the next turn if the first call started one.
-func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string, jobs []model.OutboxJob) (*Assignment, error) {
+// that, and offers the thread's next turn under the same lease. Either way, the
+// runner goes on holding the thread, idle until it accepts a turn. A repeat for a
+// turn that already ended stores nothing, and offers what waits now.
+func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status model.TurnStatus, result json.RawMessage, errMsg string, jobs []model.OutboxJob) (*Offer, error) {
 	if !status.Ended() {
 		return nil, fmt.Errorf("%w: a turn ends as done, failed or cancelled, not %q", model.ErrInvalid, status)
 	}
@@ -247,30 +396,32 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 	if err := checkJobs(jobs); err != nil {
 		return nil, err
 	}
-	var out *Assignment
+	var out *Offer
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
 		out = nil
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
 		}
-		ends := cur.Status == model.TurnRunning
-		if !ends && !cur.Status.Ended() {
-			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
-		}
-		if ends {
+		switch {
+		case accepted(&cur, l):
 			if err := t.end(ctx, f, cur, status, result, errMsg); err != nil {
 				return err
 			}
 			if err := f.Outbox(ctx, turnID, jobs); err != nil {
 				return err
 			}
+			// The lease may be about to run out, or have run out. The next
+			// turn is offered for a whole one.
+			if err := f.Extend(ctx, t.o.LeaseTTL); err != nil {
+				return err
+			}
+		case !cur.Status.Ended():
+			return notRunning(cur)
 		}
-		// The same runner and runtime carry on, so what the turn that just
-		// ended ran on holds. A repeat can arrive after the runner has
-		// given up on it, and then nobody would run what it starts.
-		rt := Runtime{Version: cur.RuntimeVersion, Caps: model.Capabilities{Park: cur.CanPark, Steer: cur.CanSteer}}
-		out, err = t.next(ctx, f, l, turnID, rt, ends)
+		// Nothing is lost here that would have to fail: only the turn that has
+		// just ended could have been running.
+		out, err = t.next(ctx, f, l, nil)
 		return err
 	})
 	if err != nil {
@@ -279,23 +430,13 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 	return out, nil
 }
 
-// Next starts the next turn of a thread that its runner holds between
-// turns, and returns it. Without one, the runner goes on holding the
-// thread.
-//
-// last is the last turn the runner ran. A queued turn starts only if that is
-// the newest turn the thread has started. So a request that arrives after
-// the runner has moved on doesn't start a turn whose answer nobody reads. If
-// the newest is another one that runs under this lease, the answer that
-// carried it was lost, and it is returned again.
-func (t *Turns) Next(ctx context.Context, l model.Lease, last string, rt Runtime) (*Assignment, error) {
-	var out *Assignment
+// Next offers the next turn of a thread that its runner holds between turns.
+// Without one, the runner goes on holding the thread. It starts nothing, so a
+// request that arrives late does no harm.
+func (t *Turns) Next(ctx context.Context, l model.Lease, rt Runtime) (*Offer, error) {
+	var out *Offer
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) (err error) {
-		newest, err := f.LastStarted(ctx)
-		if err != nil {
-			return err
-		}
-		out, err = t.next(ctx, f, l, last, rt, last != "" && last == newest)
+		out, err = t.next(ctx, f, l, &rt)
 		return err
 	})
 	if err != nil {
@@ -304,27 +445,15 @@ func (t *Turns) Next(ctx context.Context, l model.Lease, last string, rt Runtime
 	return out, nil
 }
 
-// next ends queued turns that were cancelled and finds the turn the owner
-// should run now, after last. It starts a queued one if start is set. Nil
-// means the owner has nothing to run, or nothing to start with this call.
-func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, last string, rt Runtime, start bool) (*Assignment, error) {
-	if err := t.endCancelled(ctx, f); err != nil {
+// next settles the thread and offers its owner the turn that waits. Nil means
+// that none does, or that the owner is running one: this is a late repeat then,
+// and must not make the thread idle.
+func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt *Runtime) (*Offer, error) {
+	head, _, err := t.settle(ctx, f, l, rt)
+	if err != nil || accepted(head, l) {
 		return nil, err
 	}
-	head, err := f.HeadTurn(ctx)
-	switch {
-	case err != nil:
-		return nil, err
-	case head == nil:
-		return nil, f.Hold(ctx)
-	case head.Status == model.TurnRunning && head.ID != last && head.Epoch == l.Epoch && head.RuntimeVersion == rt.Version:
-		// A repeat: the turn was started, and the answer was lost.
-		return t.assignment(ctx, f, l, *head, head.Attempts, f.Thread().LastSeq)
-	case head.Status != model.TurnQueued || !start:
-		// Not this owner's to run, or not with this call.
-		return nil, nil
-	}
-	return t.start(ctx, f, l, *head, rt)
+	return t.hold(ctx, f, l, head)
 }
 
 // Outcome is the answer to BeginStep. Exactly one field is set.
@@ -347,6 +476,9 @@ type Spec struct {
 	// Rerun says that the runner ran this step before under the same lease,
 	// and that it failed.
 	Rerun bool
+	// Spawnable says on which runtimes the caller may start a child. Nil allows
+	// all.
+	Spawnable func(runtime string) bool
 }
 
 // Ask is a question to store.
@@ -396,15 +528,14 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		return Outcome{}, fmt.Errorf("%w: the question of step %q is not JSON", model.ErrInvalid, key)
 	}
 	var out Outcome
-	var th model.Thread
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		out, th = Outcome{}, f.Thread()
+		out = Outcome{}
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
 		}
-		if cur.Status != model.TurnRunning {
-			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
+		if !accepted(&cur, l) {
+			return notRunning(cur)
 		}
 		st, err := f.Step(ctx, turnID, key)
 		if err != nil {
@@ -426,7 +557,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindAsk:
 			out, err = t.beginAsk(ctx, f, l, cur, key, st, spec.Ask)
 		case model.KindSpawn:
-			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn)
+			out, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spec.Spawnable)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
 		case model.KindSteer:
@@ -438,9 +569,6 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 	})
 	if err != nil {
 		return Outcome{}, err
-	}
-	if out.Run > 0 {
-		t.early.put(textKey{l, turnID, key}, source{thread: th, attempt: out.Run})
 	}
 	return out, nil
 }
@@ -562,7 +690,7 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 	return Outcome{Done: &s}, nil
 }
 
-func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn) (Outcome, error) {
+func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn, spawnable func(string) bool) (Outcome, error) {
 	if (sp.Runtime == "") == (sp.Bot == "") {
 		return Outcome{}, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
@@ -582,6 +710,10 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	if err != nil {
 		return Outcome{}, err
 	}
+	// Only now is the runtime of a bot known. The error undoes the child.
+	if spawnable != nil && !spawnable(child.Runtime) {
+		return Outcome{}, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime}
+	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
 	if err := f.PutStep(ctx, s); err != nil {
@@ -593,6 +725,27 @@ func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, c
 	}
 	return Outcome{Done: &s}, nil
 }
+
+// NotSpawnable refuses a child on a runtime that Spec.Spawnable doesn't allow.
+// Its text can end up in the thread's log, for everyone who reads the thread. So
+// it names what the turn asked for, and neither a bot's runtime nor what the
+// operator can do.
+type NotSpawnable struct {
+	Key          string
+	Runtime, Bot string // as the turn asked
+	On           string // the runtime of the child, also for a bot
+}
+
+func (e *NotSpawnable) Error() string {
+	what := fmt.Sprintf("the runtime %q", e.Runtime)
+	if e.Bot != "" {
+		what = fmt.Sprintf("the runtime of the bot %q", e.Bot)
+	}
+	return fmt.Sprintf("%v: spawn %q: %s may not be spawned by this runner", model.ErrDenied, e.Key, what)
+}
+
+// Unwrap returns model.ErrDenied.
+func (e *NotSpawnable) Unwrap() error { return model.ErrDenied }
 
 func (t *Turns) beginJoin(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, st *model.Step, j *Join) (Outcome, error) {
 	if !cur.CanPark {
@@ -682,8 +835,8 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		if err != nil {
 			return err
 		}
-		if cur.Status != model.TurnRunning {
-			return fmt.Errorf("%w: turn %s is %s, not running", model.ErrInvalid, turnID, cur.Status)
+		if !accepted(&cur, l) {
+			return notRunning(cur)
 		}
 		if failure != nil {
 			st.State, st.Error = model.StepFailed, *failure

@@ -144,7 +144,8 @@ func MergePages(pages []Page) Page {
 
 // Notifier carries short messages between the botcore instances on one
 // database, through the database. A message can be lost, and nothing says so
-// but a new call of ready.
+// but a new call of ready. Anyone who may use the database can send one too, and
+// hear them all, so a payload must hold nothing that is secret or is believed.
 type Notifier interface {
 	// Listen calls fn for each message until ctx or the connection ends, and
 	// returns why. It calls ready when it has begun to listen: messages before
@@ -152,12 +153,10 @@ type Notifier interface {
 	Listen(ctx context.Context, ready func(), fn func(payload string)) error
 	// Sender opens a connection to send with.
 	Sender(ctx context.Context) (Sender, error)
-	// MaxPayload is the most bytes of a message.
-	MaxPayload() int
 }
 
 // Sender sends messages on a connection of its own. One goroutine uses it.
 type Sender interface {
-	Send(ctx context.Context, payloads []string) error
+	Send(ctx context.Context, payload string) error
 	Close()
 }

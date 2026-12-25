@@ -16,21 +16,14 @@ package server
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
-	"github.com/prettysmartdev/botcore/server/internal/rpc"
+	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
-
-// stopTimeout is how long Run waits for open calls when it ends.
-const stopTimeout = 3 * time.Second
 
 // Options configure an embedded botcore.
 type Options struct {
@@ -140,18 +133,7 @@ func Migrate(ctx context.Context, o Options) error {
 }
 
 // Server is one botcore instance.
-type Server struct {
-	app *command.App
-	rpc http.Handler
-	ran atomic.Bool
-
-	mu      sync.Mutex
-	stopped bool
-	calls   sync.WaitGroup
-	// serving ends when Run does, and open calls with it.
-	serving context.Context
-	stop    context.CancelFunc
-}
+type Server struct{ in *instance.Instance }
 
 // New opens the database and returns an instance on it. It refuses a database
 // that Migrate has not brought to this version. ErrNotMigrated and the errors
@@ -166,44 +148,26 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	for _, b := range o.Bridges {
 		bridges = append(bridges, command.BridgeOptions{Bridge: b.Driver, Receive: b.Receive, Send: b.Send, Grant: b.Grant})
 	}
-	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger})
+	in, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger}})
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{app: app, rpc: rpc.NewHandler(app.Commands, app.Access, rpc.Options{})}
-	s.serving, s.stop = context.WithCancel(context.Background())
-	return s, nil
+	return &Server{in}, nil
 }
 
 // Run does botcore's work until ctx ends: it gives turns to runners, notices
-// lost ones and serves the bridges. Then it ends the calls that are open,
-// refuses new ones and closes the database. It can be called once.
+// lost ones and serves the bridges. Then it stops as "botcore serve" does: it
+// refuses new calls, ends the streams, gives the other calls that are open 3
+// seconds to finish, waits for the bridges and closes the database. It can be
+// called once.
+//
+// The error is nil if ctx ended and nothing failed. A bridge or a queue has to
+// return when its context ends, or Run doesn't.
 //
 // Stop the runners in this process before ctx ends. Otherwise they can't give
 // their threads up or store what they pause, and those threads wait until
 // their leases have run out, as after a crash.
-func (s *Server) Run(ctx context.Context) error {
-	if s.ran.Swap(true) {
-		return errors.New("server: Run was called before")
-	}
-	err := s.app.Run(ctx)
-
-	s.mu.Lock()
-	s.stopped = true
-	s.mu.Unlock()
-	s.stop()
-	done := make(chan struct{})
-	go func() { defer close(done); s.calls.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(stopTimeout):
-	}
-	s.app.Close()
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
-}
+func (s *Server) Run(ctx context.Context) error { return s.in.Run(ctx) }
 
 // Handler returns the handler for the Handler field in the Config of the SDK's
 // packages runtime and client. It works from New until Run ends.
@@ -218,36 +182,16 @@ func (s *Server) Run(ctx context.Context) error {
 // example for runners in other processes, every call from there needs a token,
 // as with "botcore serve": one that "botcore token create" made, or the one in
 // BOTCORE_TOKEN. No connection is trusted for what kind it is.
-func (s *Server) Handler() http.Handler { return handler{s} }
+func (s *Server) Handler() http.Handler { return handler{s.in.Handler(), s.in} }
 
 // handler serves calls that need a token.
-type handler struct{ s *Server }
-
-func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.s.serve(w, r) }
+type handler struct {
+	http.Handler
+	in *instance.Instance
+}
 
 // InMemory returns the handler for calls from this process, which need no
 // token. Only code in this process can call the method, so nothing that arrives
 // over a connection gets there. Never serve it on a port, and never pass other
 // people's requests to it.
-func (h handler) InMemory() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.s.serve(w, r.WithContext(rpc.Local(r.Context())))
-	})
-}
-
-func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		http.Error(w, "botcore has stopped", http.StatusServiceUnavailable)
-		return
-	}
-	s.calls.Add(1)
-	s.mu.Unlock()
-	defer s.calls.Done()
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	defer context.AfterFunc(s.serving, cancel)()
-	s.rpc.ServeHTTP(w, r.WithContext(ctx))
-}
+func (h handler) InMemory() http.Handler { return h.in.LocalHandler() }

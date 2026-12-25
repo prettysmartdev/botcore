@@ -38,7 +38,7 @@ The SDK has the same three parts in Go and TypeScript, and Rust is planned:
 |---|---|
 | The bus, a botcore instance or a reader | Nothing |
 | A runner with a replayable runtime | Up to a second of text. The current model call runs again. |
-| A runner with an ACP agent | Up to a second of text, and the turn. The next turn works. |
+| A runner with an ACP agent | Up to a second of text, and the turn that it had accepted. The next turn works. |
 
 A step marked `once`, such as a payment, is never repeated on a guess. If its outcome is unknown, the agent is told so.
 

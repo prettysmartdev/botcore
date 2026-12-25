@@ -40,6 +40,9 @@ type NewToken struct {
 	Verbs    []string
 	Runtimes []string
 	Tenants  []string
+	// Spawns are runtimes that a runner's turns may start children on, besides
+	// Runtimes.
+	Spawns []string
 }
 
 // Create stores a new token and returns it. The secret is not stored, so nobody
@@ -49,7 +52,7 @@ func (t *Tokens) Create(ctx context.Context, id Identity, n NewToken) (stored mo
 		return model.Token{}, "", e
 	}
 	tok := model.Token{Kind: model.TokenKind(n.Kind), Name: n.Name, Grant: Grant{Scope: n.Scope},
-		Serves: model.Serves{Runtimes: n.Runtimes, Tenants: n.Tenants}}
+		Serves: model.Serves{Runtimes: n.Runtimes, Tenants: n.Tenants, Spawns: n.Spawns}}
 	for _, v := range n.Verbs {
 		tok.Grant.Verbs = append(tok.Grant.Verbs, Verb(v))
 	}

@@ -41,6 +41,7 @@ const (
 	l2         = "server/internal/command"
 	rpc        = "server/internal/rpc/..."
 	cli        = "server/internal/cli/..."
+	instance   = "server/internal/instance"
 	embedded   = "server"
 	schemas    = "proto/..."
 	core       = "sdk/core"
@@ -80,15 +81,24 @@ var rules = []rule{
 	},
 	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
 	{
+		// The life of one botcore. Its tests make calls to it.
+		layer: "L4 instance",
+		pkgs:  []string{instance},
+		may:   []string{driver, model, l2, rpc},
+		tests: []string{dbtest, schemas},
+	},
+	// The entry points don't get the RPC frontend, so neither can put an instance
+	// together in a way of its own.
+	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, l2, rpc, cli},
+		may:   []string{driver, l2, cli, instance},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
 		layer: "L4 entry",
 		pkgs:  []string{embedded},
-		may:   []string{driver, l2, rpc},
+		may:   []string{driver, l2, instance},
 		tests: []string{schemas},
 	},
 

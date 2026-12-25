@@ -23,6 +23,16 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
+// patience is how long a test waits for something that must happen. An engine that
+// has just started leaves leases that ran out alone for SettleFor, so a test must
+// wait for clearly longer than that.
+const patience = engine.SettleFor + 15*time.Second
+
+// sweep is how often the engine of a rig sweeps. That is often enough for a wake that
+// got lost. More often would only cost: under the race detector, a look at SQLite
+// takes so long that the engine would do little else.
+const sweep = 100 * time.Millisecond
+
 // rig is a running engine on a database of its own.
 type rig struct {
 	*testing.T
@@ -30,6 +40,9 @@ type rig struct {
 	db  *dbtest.DB
 	st  store.Store
 	e   *engine.Engine
+	// stop ends the engine, and ended is closed when it has.
+	stop  context.CancelFunc
+	ended chan struct{}
 }
 
 func newRig(t *testing.T, change func(*engine.Options)) *rig {
@@ -43,7 +56,7 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	t.Parallel()
 	db := dbtest.Open(t)
 	st := wrap(db.Store)
-	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 4,
+	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: sweep, Workers: 4,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	if change != nil {
 		change(&o)
@@ -51,22 +64,28 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	if m, ok := modes.Load(t); ok {
 		o.Queue = queuetest.NewThrowaway(t, m.(queuetest.Mode))
 		// A lost wake is found with the sweep, so that can't be far away.
-		o.SweepInterval = min(o.SweepInterval, 20*time.Millisecond)
+		o.SweepInterval = min(o.SweepInterval, sweep)
 	}
 	e, err := engine.New(st, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	done := make(chan error, 1)
-	go func() { done <- e.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
+	// Only for a test that hangs where nothing else limits it. A whole test may take
+	// long: SQLite is 30 times slower under the race detector.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	running, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		if err := e.Run(running); err != nil {
 			t.Errorf("Run: %v", err)
 		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
 	})
-	return &rig{T: t, ctx: ctx, db: db, st: st, e: e}
+	return &rig{T: t, ctx: ctx, db: db, st: st, e: e, stop: stop, ended: ended}
 }
 
 func (r *rig) ok(err error) {
@@ -88,7 +107,7 @@ func (r *rig) submit(runtime string) (thread, turnID string) {
 // eventually polls until ok returns true.
 func (r *rig) eventually(what string, ok func() bool) {
 	r.Helper()
-	for deadline := time.Now().Add(15 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			r.Fatalf("timed out waiting for %s", what)
 		}
@@ -104,6 +123,7 @@ type runner struct {
 	broken  atomic.Bool
 	gone    atomic.Bool // its stream has ended, so nothing can be sent
 	bare    bool        // its runtime can do nothing
+	rt      turn.Runtime
 	remove  func()
 }
 
@@ -127,8 +147,9 @@ func (r *rig) attach(rn *runner, runtime, version string, maxTurns int) {
 		caps = model.Capabilities{}
 	}
 	rn.gone.Store(false)
+	rn.rt = turn.Runtime{Version: version, Caps: caps}
 	remove := r.e.Connect(r.ctx, &dispatch.Runner{ID: rn.id, MaxTurns: maxTurns, Conn: rn,
-		Runtimes: map[string]turn.Runtime{runtime: {Version: version, Caps: caps}},
+		Runtimes: map[string]turn.Runtime{runtime: rn.rt},
 		Drop:     func() { rn.dropped.Add(1) }})
 	rn.remove = func() {
 		rn.gone.Store(true)
@@ -141,19 +162,37 @@ func (rn *runner) next() dispatch.Work {
 	select {
 	case w := <-rn.work:
 		return w
-	case <-time.After(15 * time.Second):
+	case <-time.After(patience):
 		rn.Fatalf("runner %s was sent nothing", rn.id)
 		return dispatch.Work{}
 	}
 }
 
-func (rn *runner) assignment() *turn.Assignment {
+// offer is the next thing that the runner is sent, which must be a turn. The
+// runner doesn't answer.
+func (rn *runner) offer() *turn.Offer {
 	rn.Helper()
 	w := rn.next()
-	if w.Assignment == nil {
-		rn.Fatalf("runner %s was sent %+v; want an assignment", rn.id, w)
+	if w.Offer == nil {
+		rn.Fatalf("runner %s was sent %+v; want an offer", rn.id, w)
 	}
-	return w.Assignment
+	return w.Offer
+}
+
+// assignment is a turn that the runner was offered and has accepted.
+func (rn *runner) assignment() *turn.Assignment {
+	rn.Helper()
+	return rn.accept(rn.offer())
+}
+
+func (rn *runner) accept(o *turn.Offer) *turn.Assignment {
+	rn.Helper()
+	a, _, err := rn.e.Accept(rn.ctx, o.Lease, o.Turn, rn.rt)
+	rn.ok(err)
+	if a == nil {
+		rn.Fatalf("runner %s was refused turn %s", rn.id, o.Turn)
+	}
+	return a
 }
 
 func (rn *runner) idle() {
@@ -275,7 +314,9 @@ func (c *counting) Held(ctx context.Context, owner string) (int, error) {
 }
 
 func (c *counting) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
-	c.grouped.Add(1)
+	if len(owners) > 0 { // without any, the engine only asks whether the database is there
+		c.grouped.Add(1)
+	}
 	return c.Store.HeldBy(ctx, owners)
 }
 
@@ -361,7 +402,7 @@ func TestEachCallOfALookHasItsTime(t *testing.T) {
 	rn := r.connect("r1", "agent", "v1", 1)
 	rn.broken.Store(true) // so that the turn is given back
 	r.submit("agent")
-	want := []string{"Peek", "Held", "Claim", "FencedTree", "Fenced"}
+	want := []string{"Peek", "Held", "Claim", "FencedTree", "Peek", "Fenced"}
 	r.eventually("the thread is given back", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) >= len(want) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -369,6 +410,9 @@ func TestEachCallOfALookHasItsTime(t *testing.T) {
 		t.Fatalf("the look called %q; want %q", got, want)
 	}
 	for i := range want {
+		if i == len(want)-1 { // one call with the look before it
+			break
+		}
 		if s.until[i].IsZero() || i > 0 && !s.until[i].After(s.until[i-1]) {
 			t.Errorf("%s may take until %s, and the call before it had less or as long", want[i], s.until[i])
 		}
@@ -401,7 +445,7 @@ func TestConnectingRunnerGetsWaitingThread(t *testing.T) {
 
 func TestFullRunnerGetsNothing(t *testing.T) {
 	r := newRig(t, nil)
-	const limit, threads = 2, 9
+	const limit, threads = 2, 5 // so three slots become free while threads wait
 	rn := r.connect("r1", "agent", "v1", limit)
 	for range threads {
 		r.submit("agent")
@@ -461,7 +505,7 @@ func TestCancelReachesTheRunner(t *testing.T) {
 }
 
 func TestDeadRunnerIsReplaced(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 2 * time.Second })
 	dead := r.connect("r1", "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	first := dead.assignment()
@@ -478,7 +522,7 @@ func TestDeadRunnerIsReplaced(t *testing.T) {
 // A runner that is still connected but stopped renewing loses its stream
 // with its lease, so it is not handed the same thread again.
 func TestSilentRunnerIsDropped(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 2 * time.Second })
 	silent := r.connect("r1", "agent", "v1", 5)
 	_, id := r.submit("agent")
 	silent.assignment()
@@ -606,24 +650,30 @@ func TestTurnsRunInOrder(t *testing.T) {
 					return
 				case w = <-rn.work:
 				}
-				for a := w.Assignment; a != nil; {
-					if a.Attempt != 1 {
-						t.Errorf("turn %s was given out %d times", a.Turn.ID, a.Attempt)
-					}
-					next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
-					if err != nil {
-						t.Errorf("ending turn %s: %v", a.Turn.ID, err)
-						return
-					}
-					if next == nil {
-						if _, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, nil, true, ""); err != nil {
-							t.Errorf("giving up thread %s: %v", a.Thread.ID, err)
+				// As in the SDKs, no offer waits for the turns of another thread, or it
+				// could lapse meanwhile.
+				wg.Go(func() {
+					for o := w.Offer; o != nil; {
+						a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, rn.rt)
+						if err != nil || a == nil || a.Attempt != 1 {
+							t.Errorf("accepting turn %s gave %+v, %v; want its first attempt", o.Turn, a, err)
+							return
 						}
-						r.e.Nudge(r.ctx)
+						next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
+						if err != nil {
+							t.Errorf("ending turn %s: %v", a.Turn.ID, err)
+							return
+						}
+						if next == nil {
+							if _, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, nil, true, ""); err != nil {
+								t.Errorf("giving up thread %s: %v", a.Thread.ID, err)
+							}
+							r.e.Nudge(r.ctx)
+						}
+						o = next
+						left.Add(-1)
 					}
-					a = next
-					left.Add(-1)
-				}
+				})
 			}
 		})
 	}
@@ -701,9 +751,9 @@ func TestHeldThreadWakesItsOwner(t *testing.T) {
 	if p, err := r.st.Peek(r.ctx, thread); err != nil || !p.Idle || p.Owner != "r1" {
 		t.Fatalf("the thread is %+v, %v; want it still idle with r1", p, err)
 	}
-	next, err := r.e.Turns.Next(r.ctx, a.Lease, a.Turn.ID, turn.Runtime{Version: "v1"})
+	next, err := r.e.Turns.Next(r.ctx, a.Lease, rn.rt)
 	r.ok(err)
-	if next == nil || next.Turn.ID != id || next.Lease != a.Lease {
+	if next == nil || next.Turn != id || next.Lease != a.Lease {
 		t.Fatalf("got %+v; want turn %s under the same lease", next, id)
 	}
 	other.idle()
@@ -793,6 +843,56 @@ func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
 	}
 	if rn.dropped.Load() != 0 {
 		t.Fatal("the runner was dropped")
+	}
+}
+
+// Only an instance that has just started, or had an outage, waits with an idle thread
+// whose lease ran out. One that has been up for a while offers the turn at once.
+func TestAbandonedIdleThreadGoesOnAtOnce(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	// The first time, this waits until the instance has settled.
+	for n := range 3 {
+		rn.end(a)
+		_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+		r.ok(err)
+		time.Sleep(5 * time.Millisecond)
+		began := time.Now()
+		id := r.resubmit(thread)
+		if a = rn.assignment(); a.Turn.ID != id {
+			t.Fatalf("got %+v; want turn %s", a, id)
+		}
+		if took := time.Since(began); n > 0 && took > engine.SettleFor/2 {
+			t.Errorf("the turn waited for %s on an instance that has settled", took)
+		}
+	}
+}
+
+// The lease of an idle thread ran out while botcore was away, and a turn waits. The
+// runner may have been giving the thread back, with the refs of its pause. So botcore
+// waits with this thread too, or the turn would go on without them.
+func TestPauseOutlastsItsLease(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	rn.end(a)
+	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+	r.ok(err)
+	r.eventually("the lease to run out", func() bool {
+		p, err := r.st.Peek(r.ctx, thread)
+		r.ok(err)
+		return p.LeaseExpired
+	})
+	id := r.resubmit(thread)
+	r.barrier()
+	rn.idle()
+	_, err = r.e.Turns.SaveRefs(r.ctx, a.Lease, map[string]string{"snap": "s1"}, true, "")
+	r.ok(err)
+	if again := rn.assignment(); again.Turn.ID != id || again.Refs["snap"].Value != "s1" {
+		t.Fatalf("got %+v; want turn %s with the refs of the pause", again, id)
 	}
 }
 

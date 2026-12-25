@@ -10,7 +10,8 @@ Transport:
 Authentication:
 - Every call over a network carries a token: `Authorization: Bearer <token>`. The database holds tokens of three kinds, and only the SHA-256 of each:
   - A service token has a grant, the most that its calls may do.
-  - A runner token names the runtimes and tenants it may serve, because a runner sees whole conversations. It gets the turns, wakes, cancels and deletion notices of those threads and of no other, also when another runner died. Besides running them, it may only read their events.
+  - A runner token names the runtimes and tenants it may serve, because a runner sees whole conversations. It gets the turns, wakes, cancels and deletion notices of those threads and of no other, also when another runner died. Besides running them, its runners may only read events, and only of a thread that they hold, its parent and its direct children. The call carries the lease, and the statement that reads checks its id, epoch and owner. Without a lease it is `denied`. Any other thread is `not found`, also one that the token would let them run. Like a write, a read goes on after the lease has run out until somebody else has the thread.
+  - A runner's turn may start children only on the runtimes that its token names, and on those that it lists with `--spawn`. The token doesn't run those. The check comes when the runtime of a bot is known, in the transaction that would store the child. A refusal is `denied`, stores nothing and leaves the turn and the lease as they were. Its text can end up in the thread's log, so it names the runtime or the bot that the turn asked for, and neither the bot's runtime nor what to do about it. Those are in a line of botcore's own log. A spawn that is stored is replayed without the check. A child's tenant is its parent's. Runners with an admin token and those of an embedded botcore may spawn on any runtime.
   - An admin token may do everything, in every tenant, including reading refs and putting bots.
 - One token can have a limited number of streams open at an instance (`BOTCORE_MAX_STREAMS`), so a caller that opens them without end shuts out only itself.
 - The token is checked by the headers alone, before the body of the request is read. What a refused caller still sends is thrown away, up to a bound. The size of everything that a caller sends is limited: [`operations.md`](../devops/operations.md) has the table.
@@ -48,7 +49,13 @@ RBAC:
 - A browser gets a code and a fixed message for each error of botcore, never botcore's own message, which can name the grant of the service token. The BFF logs the original.
 - Labels never grant access. Nothing reads them yet, and the selector that filters by them (planned) will need a grant for the threads like any other.
 - A thread's scope is fixed when it is created, and a child's scope never leaves its parent's.
-- The bus is in botcore's process or in its database, so nothing besides botcore can reach it.
+- The bus is not trusted. On Postgres, any role that is allowed into the database can send and hear notifications, whatever tables it may read. So they only say that something of a kind happened, with an id of the sending instance: no thread, turn, runner, tenant or text. botcore looks in the database and acts on that alone.
+- What such a role can still do costs time and no data:
+  - It sees when something of a kind happens, and roughly how many instances there are.
+  - It can make every instance look at the database more often, up to 40 times a second for each of the five kinds.
+  - It can disturb the bus, for example by filling Postgres's notification queue. The instances then find everything by polling, later than usual.
+- In a database that is shared with programs that aren't trusted, give botcore a database of its own: Postgres has no privilege that keeps a role from `NOTIFY`.
+- Early text is checked against the lease like a write, so a runner that lost its thread can't show text to readers. [`design.md`](design.md) says what that check can't do.
 
 ## Data
 

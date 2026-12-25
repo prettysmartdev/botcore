@@ -11,11 +11,11 @@ import { createClient } from "@connectrpc/connect";
 import type { CallOptions, Client, Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 
-import { backoff, BotcoreError, decodeJSON, formatGrant, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
+import { backoff, BotcoreError, decodeJSON, formatGrant, hasCode, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
-import type { Bot, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
+import type { Bot, ListEventsResponse, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
@@ -39,6 +39,8 @@ export const grantHeader = "Botcore-Grant";
 // Bounds how long an app's call is repeated. Calls under a lease are bounded by
 // the lease's length instead.
 const clientRetryFor = 5_000;
+// How long insist repeats a call that botcore answers with nothing but internal errors.
+const internalFor = 60_000;
 // Ends one attempt of a call that may be repeated, so that a dead connection
 // doesn't use up all the time there is.
 const attemptTimeout = 10_000;
@@ -140,8 +142,8 @@ export class Conn {
         if (first) on.opened();
         first = false;
         switch (message.case) {
-          case "assignment":
-            on.assign(fromAssignment(message.value));
+          case "offer":
+            on.offer(fromOffer(message.value));
             break;
           case "cancel":
             on.cancel(message.value.threadId, message.value.turnId);
@@ -179,7 +181,6 @@ export class Conn {
         notRenewed: s.notRenewed,
         cancelled: s.cancelledTurnId,
         waiting: s.waiting,
-        running: s.runningTurnId,
       }));
     } finally {
       clearTimeout(deadline);
@@ -264,9 +265,7 @@ export class Conn {
 
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
-    const request = { threadId: thread, afterSeq: BigInt(whole(after, "after")), limit: int32(limit, "limit") };
-    const res = await this.#repeat(signal, this.#client.listEvents, request);
-    return { events: res.events.map(fromEvent), lastSeq: Number(res.lastSeq) };
+    return fromPage(await this.#repeat(signal, this.#client.listEvents, toPage(thread, after, limit)));
   }
 
   /**
@@ -325,24 +324,55 @@ export class Conn {
 
   /** Returns the calls for one lease, which lasts ttl milliseconds. */
   held(lease: t.Lease, ttl: number): Held {
-    return new Held(this.#runtime, lease, ttl);
+    return new Held(this.#runtime, this.#client, lease, ttl);
   }
 }
 
 /**
  * Makes the calls that need a lease, and attaches it to each. All of them are safe
- * to repeat under the same lease, so they are, for as long as the lease can last
+ * to repeat under the same lease, so they are. Most stop after as long as the lease can last
  * without being renewed.
  */
 export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
+  readonly #client: Client<typeof ClientService>;
   readonly #lease: ReturnType<typeof toLease>;
-  readonly #limit: number;
+  #limit: number;
 
-  constructor(calls: Client<typeof pb.RuntimeService>, lease: t.Lease, ttl: number) {
+  constructor(calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: t.Lease, ttl: number) {
     this.#calls = calls;
+    this.#client = client;
     this.#lease = toLease(lease);
     this.#limit = ttl;
+  }
+
+  /** Notes how long the lease lasts from now on. The lease of an offer is shorter than that of a turn. */
+  lasts(ttl: number): void {
+    this.#limit = ttl;
+  }
+
+  /**
+   * Accepts a turn that was offered. Only this starts it. runtime is the one that will run it. It is
+   * repeated until botcore answers: once the turn has started, a second call returns the same. sent
+   * is when the call that was answered was sent: it extended the lease, and those before it may not
+   * have arrived.
+   *
+   * After an error, nobody knows whether the turn has started.
+   */
+  async acceptTurn(signal: AbortSignal, turn: string, runtime: t.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
+    let sent = 0;
+    const call: typeof this.#calls.acceptTurn = (request, options) => {
+      sent = now();
+      return this.#calls.acceptTurn(request, options);
+    };
+    const { assignment, offer } = await insist(signal, this.#limit, call, {
+      lease: this.#lease,
+      turnId: turn,
+      runtimeVersion: runtime.version,
+      capabilities: capabilities(runtime),
+    });
+    if (assignment) return { sent, assignment: fromAssignment(assignment) };
+    return { sent, ...(offer && { offer: fromOffer(offer) }) };
   }
 
   /** Records the intent to run a step, or returns its stored result. */
@@ -413,36 +443,37 @@ export class Held {
   }
 
   /**
-   * Ends a turn. It returns the thread's next turn, which runs under the same lease,
-   * or undefined if there is none. The lease goes on either way.
+   * Ends a turn. It returns the thread's next turn, for the runner to accept under the same
+   * lease, or undefined if there is none. The lease goes on either way.
+   *
+   * What the turn did is only here until botcore has it, so this is repeated until botcore gives a
+   * definite answer or the signal ends.
    */
-  async endTurn(signal: AbortSignal, e: t.End): Promise<t.Assignment | undefined> {
-    const { next } = await repeat(signal, this.#limit, this.#calls.endTurn, {
+  async endTurn(signal: AbortSignal, e: t.End): Promise<t.Offer | undefined> {
+    const request = {
       lease: this.#lease,
       turnId: e.turn,
       status: statuses[e.status],
       result: bytes(e.result ?? ""),
       error: (e.error ?? "").toWellFormed(),
       outbox: toOutbox(e.outbox),
-    });
-    return next && fromAssignment(next);
+    };
+    const { offer } = await insist(signal, this.#limit, this.#calls.endTurn, request);
+    return offer && fromOffer(offer);
   }
 
   /**
-   * Asks for the next turn of a thread that is held with no turn running. It returns
-   * undefined if there is none. last is the last turn that ran under the lease, and
-   * runtime the one that would run the next. It is repeated: once a turn was started, a
-   * second call returns the same one. A call that arrives late, when a turn after last
-   * has started and ended, starts nothing.
+   * Asks for the next turn of a thread that is held with no turn running, for the runner to
+   * accept. It returns undefined if there is none. runtime is the one that would run it. It starts
+   * nothing, so it can be repeated and can arrive late.
    */
-  async nextTurn(signal: AbortSignal, last: string, runtime: t.RuntimeInfo): Promise<t.Assignment | undefined> {
-    const { next } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
+  async nextTurn(signal: AbortSignal, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+    const { offer } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
       lease: this.#lease,
       runtimeVersion: runtime.version,
       capabilities: capabilities(runtime),
-      lastTurnId: last,
     });
-    return next && fromAssignment(next);
+    return offer && fromOffer(offer);
   }
 
   /**
@@ -450,14 +481,22 @@ export class Held {
    * the first call got through, the lease is gone and the second is refused with
    * lease_lost, so it can't overwrite the refs of the next owner. After a release, that
    * error therefore means that the thread is given up, one way or the other.
+   *
+   * With unstarted, it is repeated for as long as the signal lasts: without the call, the turn
+   * counts as one that has run.
    */
   async saveRefs(signal: AbortSignal, s: t.Save): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.saveRefs, {
-      lease: this.#lease,
-      refs: s.refs,
-      release: s.release,
-      unstartedTurnId: s.unstarted,
-    });
+    const request = { lease: this.#lease, refs: s.refs, release: s.release, unstartedTurnId: s.unstarted };
+    await (s.unstarted ? insist : repeat)(signal, this.#limit, this.#calls.saveRefs, request);
+  }
+
+  /**
+   * Reads one page of a log, and says where the log ends. The thread is the one under the
+   * lease, its parent or one of its children: a runner's token reads no other.
+   */
+  async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
+    const request = { ...toPage(thread, after, limit), lease: this.#lease };
+    return fromPage(await repeat(signal, this.#limit, this.#client.listEvents, request));
   }
 }
 
@@ -472,9 +511,8 @@ async function repeat<I, O>(
   for (let attempt = 0; ; attempt++) {
     // Without this, a call under a signal that has ended might still be sent.
     signal.throwIfAborted();
-    const timeoutMs = Math.min(attemptTimeout, Math.max(limit / 2, minBackoff));
     try {
-      return await call(request, { signal, headers, timeoutMs: Math.ceil(timeoutMs) });
+      return await call(request, { signal, headers, timeoutMs: attemptFor(limit) });
     } catch (thrown) {
       // Judged by the caller's signal: the end of one attempt is a reason to try
       // again, and the end of the signal isn't.
@@ -483,6 +521,34 @@ async function repeat<I, O>(
       if (!isPassing(err) || now() + wait > deadline) throw err;
       await sleep(wait, signal);
     }
+  }
+}
+
+/** How long one attempt of a call may take. */
+function attemptFor(limit: number): number {
+  return Math.ceil(Math.min(attemptTimeout, Math.max(limit / 2, minBackoff)));
+}
+
+/**
+ * Makes a call whose answer matters more than anything else the caller could do. It repeats it
+ * until botcore gives a definite answer or the signal ends, however long that takes. Being
+ * unavailable or busy is none. An internal error counts as definite when nothing else came for a
+ * minute: a lasting fault in botcore must not hold the caller for good.
+ */
+async function insist<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O>, request: I): Promise<O> {
+  let broken: number | undefined; // since when there were only internal errors
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await call(request, { signal, timeoutMs: attemptFor(limit) });
+    } catch (thrown) {
+      const err = fromConnect(signal, thrown);
+      if (signal.aborted) throw err;
+      if (isRetryable(err)) broken = undefined;
+      else if (!hasCode(err, "internal")) throw err;
+      else if (now() - (broken ??= now()) >= internalFor) throw err;
+    }
+    await sleep(backoff(attempt, minBackoff, maxBackoff), signal);
   }
 }
 
@@ -502,6 +568,14 @@ function capabilities(r: t.RuntimeInfo) {
 
 function toOutbox(jobs: t.Job[] = []) {
   return jobs.map((j) => ({ queue: j.queue, kind: j.kind, data: bytes(j.data) }));
+}
+
+function toPage(thread: string, after: number, limit: number) {
+  return { threadId: thread, afterSeq: BigInt(whole(after, "after")), limit: int32(limit, "limit") };
+}
+
+function fromPage(res: ListEventsResponse): { events: Event[]; lastSeq: number } {
+  return { events: res.events.map(fromEvent), lastSeq: Number(res.lastSeq) };
 }
 
 function toLease(l: t.Lease) {
@@ -579,9 +653,17 @@ function fromRefs(refs: Record<string, pbc.Ref>): Record<string, t.Ref> {
   return Object.fromEntries(Object.entries(refs).map(([k, r]) => [k, { value: r.value, seq: Number(r.seq) }]));
 }
 
+function fromLease(l: pbc.Lease | undefined): t.Lease {
+  return { thread: l?.threadId ?? "", epoch: l?.epoch ?? 0n, runnerId: l?.runnerId ?? "" };
+}
+
+function fromOffer(o: pb.TurnOffer): t.Offer {
+  return { lease: fromLease(o.lease), turn: o.turnId, runtime: o.runtime, ttl: fromDuration(o.leaseTtl) };
+}
+
 function fromAssignment(a: pb.Assignment): t.Assignment {
   return {
-    lease: { thread: a.lease?.threadId ?? "", epoch: a.lease?.epoch ?? 0n, runnerId: a.lease?.runnerId ?? "" },
+    lease: fromLease(a.lease),
     ttl: fromDuration(a.leaseTtl),
     thread: {
       id: a.thread?.id ?? "",

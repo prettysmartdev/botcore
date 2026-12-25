@@ -43,6 +43,7 @@ type deployment struct {
 	db       *sql.DB
 	dir      string
 	worlds   atomic.Int64
+	env      []string // of the commands of botcore
 
 	cmd func() *exec.Cmd
 	mu  sync.Mutex
@@ -60,6 +61,7 @@ func deploy(t *testing.T, s settings) *deployment {
 		s.attempts = 5
 	}
 	env := append(append(os.Environ(), "BOTCORE_DATABASE_URL="+url, "BOTCORE_TOKEN="+token), s.env...)
+	d.env = env
 	migrate := exec.Command(d.programs.botcore, "migrate")
 	migrate.Env = env
 	if out, err := migrate.CombinedOutput(); err != nil {
@@ -84,6 +86,20 @@ func deploy(t *testing.T, s settings) *deployment {
 	d.url = "http://" + addr
 	t.Cleanup(func() { d.process().kill() })
 	return d
+}
+
+// token makes a token with botcore's command. args are what follows
+// "botcore token create".
+func (d *deployment) token(t *testing.T, args ...string) string {
+	t.Helper()
+	var stderr strings.Builder
+	cmd := exec.Command(d.programs.botcore, append([]string{"token", "create"}, args...)...)
+	cmd.Env, cmd.Stderr = d.env, &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("token create %q: %v\n%s", args, err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (d *deployment) process() *process {
@@ -127,10 +143,15 @@ func (d *deployment) tryStart() bool {
 	return true
 }
 
-// restart kills botcore the way a crash does, and starts it again.
-func (d *deployment) restart() {
+// restart kills botcore the way a crash does, or tells it to stop as a deploy
+// does, and starts it again.
+func (d *deployment) restart(asked bool) {
 	d.t.Helper()
-	d.process().kill()
+	if asked {
+		d.process().stop(d.t)
+	} else {
+		d.process().kill()
+	}
 	d.start()
 }
 
@@ -266,6 +287,21 @@ func (d *deployment) held() string {
 func showLog(t *testing.T, log string) {
 	b, _ := os.ReadFile(log)
 	t.Logf("---- %s (tail)\n%s", filepath.Base(log), b[max(0, len(b)-5000):])
+}
+
+// stop tells the process to end, and waits until it has. That is no failure of it.
+func (p *process) stop(t *testing.T) {
+	t.Helper()
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.dead:
+		if p.code != 0 {
+			t.Errorf("the process ended with code %d after SIGTERM", p.code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("the process goes on after SIGTERM")
+		p.kill()
+	}
 }
 
 // kill ends the process the way a crash does, and waits until it is gone.

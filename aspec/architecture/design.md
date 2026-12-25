@@ -53,7 +53,7 @@ graph TD
     Client <-->|turns, events| Core["botcore instances, stateless"]
     Bridges <--> Core
     Runners <-->|dial in, work under a lease| Core
-    Core <-->|wake, early text| Bus
+    Core <-->|wake| Bus
     Core <-->|every read and write| Store
     subgraph ST["Storage corner"]
         Queue[Turn queue] --- Store[("Postgres or SQLite")]
@@ -132,12 +132,32 @@ type Queue interface {
 Name: Turn engine
 Purpose: run a turn exactly as far as its runtime allows, through any crash
 Description and Scope:
-- **Claim:** raises the epoch and counts the attempt. Past the attempt limit the turn is marked failed and the thread moves on.
+- **Claim:** raises the epoch and offers the turn to a runner. The lease of an offer lasts at most 10 seconds.
+- **Accept:** starts the turn, counts the attempt and gives the runner a whole lease. Nothing else starts a turn. Past the attempt limit the turn is marked failed and the thread moves on.
+  - A turn that no runner accepted goes back uncounted. The log says nothing of it, and it never fails for that. If the runner's stream ends, its offers go back at once. Otherwise, or if the instance died, they go back when their lease runs out.
+  - Such a turn is offered again without a limit, first to runners that haven't let it go. If there are none, botcore waits before each new offer, from a tenth of a second up to 10 seconds, so that a runner at another instance can have the turn. The log has a warning each time a lease ran out like that, and when an offer has come back with a broken stream more than once.
+  - A runner that never accepts can't keep a turn from the others for long. A heartbeat doesn't extend the lease of an offer that came with a claim, which lasts 10 seconds at most. An offer in the answer to `EndTurn` or `NextTurn` stands under the lease that the runner has. Heartbeats extend that until the turn has waited for one lease, so it can take two leases until somebody else gets the turn.
+  - If botcore itself fails between the claim and the offer, it gives the thread back, and the runner keeps its stream.
+  - A runner repeats its accept until botcore gives a definite answer, however long that takes: nothing of the turn runs meanwhile, and botcore may have started it. If it has to stop before that, it gives the turn back as one that never began.
+  - A cancel can reach the runner before the answer to its accept does. The runner remembers it, and the runtime never hears of the turn.
+  - A runner that dies after its accept was stored, and before it called the runtime, looks like one that began. So without replay that turn fails.
 - **Run:** the runner gets the turn, its journal and the refs. Each step commits its result, events and refs in one checked transaction.
-- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots, of which `MaxThreads` says how many there are.
-- **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn it was handed and never began goes back to the queue uncounted.
-- **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result.
-- **Self-stop:** a runner that can't renew in time stops its own work. The epoch check covers the case where it doesn't.
+- **Stay warm:** the runner keeps the lease between turns, with the instance open. botcore tells it when a turn waits, on its stream or with the next heartbeat, and the runner asks for the turn, is offered it and accepts it. The answer to the end of a turn can offer the next one too. botcore never starts a turn under a held lease by itself. A held thread uses one of the runner's slots, of which `MaxThreads` says how many there are.
+- **Slots:** botcore counts them, and a runner takes every offer. It can count itself full for a moment when botcore already knows of a free slot, for example while the answer to a parked turn is on its way.
+  - A thread uses a slot while its lease lasts. If the runner has accepted its turn, it goes on using one after that, until the turn ends or somebody else claims the thread. So a runner that couldn't store the end of a turn in an outage isn't given another one on top.
+  - A thread whose turn its runner has lost needs no second slot at that runner. So one whose slots are all taken by such turns still gets them again, and the slots become free with that.
+- **Give back:** the runner pauses the instance, stores its refs and releases the thread in one transaction. It does so when the thread has been idle for a while, when the runner stops, and when it is full: a runner that holds as many threads as it has slots gives back the one that has been idle the longest. A turn that it hasn't accepted goes back by itself. One that it accepted and never began goes back uncounted if the runner says so, and the log gets `turn.requeued`. The runner repeats that for as long as it may, also after internal errors, because otherwise the turn counts. The lease is not renewed any more by then. If botcore can't be reached until it has run out and the thread was claimed, the turn counts all the same.
+- **End:** a runner repeats the end of a turn until botcore gives a definite answer, also past the end of its lease, and keeps the thread until then. So an outage of botcore or its database doesn't cost a finished result. It gives up in three cases: botcore refuses the end, botcore answers with nothing but internal errors for a minute, or the runner has to stop and its time for that is over. In the last case it doesn't release the thread.
+- **Take over:** when a lease runs out, another runner claims the thread and replays. Finished steps return their stored result. Once it is claimed, a late result of the runner before is lost, because the epoch check refuses it. So botcore claims such a thread only if somebody gains by it, and gives a runner that may be on its way back a moment. That moment is 15 seconds, or one lease if that is shorter. It is longer than an attempt of the SDKs that hangs, the pause after it and the next attempt.
+  - **After a start or an outage.** After a start of an instance and after an outage of the database, an instance first waits for that moment. The runners that are alive use it to renew their leases and to store what they have finished. That goes for idle threads too: the runner may be giving one back, with the refs of its pause. So a new turn on such a thread waits as well, if the lease has run out. An error of the database begins the wait again, and so does a time in which the process stood still. A slow database doesn't. The log has a warning once a minute while an instance can't get past the wait. One that never runs for that long takes nothing over. If it is the only one, turns that lost their runner don't go on until it stays up.
+  - **Without a runner for it.** A thread whose turn was accepted stays with its runner, however long ago the lease ran out, until another runner with room for it is connected. So the result of a runner that was cut off isn't lost while nobody else could have run the turn. The instances without such a runner leave the thread to the others. What needs no runner is done all the same: a cancelled turn ends at once, and a deletion works as ever. A turn that may not be started once more fails a lease and that moment after its lease ran out.
+  - **A runner that has just come** gets lost turns only after that moment, and all others at once. If several runners were cut off together, the first that is back would else shut the others out. A runner whose stream broke for less than that moment hasn't been away.
+  - **The runner itself.** If its stream is open and nobody else can have the turn, it is offered its own lost turn again a lease and that moment after its lease ran out. So a runner whose heartbeats and `EndTurn` fail for two leases, while no other runner is there, still stores its result. The price is that a turn that the only runner stopped by itself, because it couldn't renew the lease, waits for that long before it goes on: 45 seconds with the default lease.
+  - The order is durability before speed. With a second runner connected, a turn goes on as soon as the lease runs out, and a result that comes after that is lost.
+- **Self-stop:** a runner that can't renew in time stops its own work, when two thirds of the lease have gone by since the last call that extended it. The epoch check covers the case where it doesn't.
+  - It is for the runtime's code, which may do what botcore can't refuse. So it is on while a turn runs, while the instance waits for the next one, and while it is paused.
+  - It is off while the runner only talks to botcore: from the offer until the accept is answered, and from the end of the turn's work until botcore has the end. Then botcore says whether the thread is lost.
+  - After the end of a turn it is on again at once, with what is left of the lease. If heartbeats fail from then on, the runner closes the idle instance, without a pause, before anybody else can have the thread. If more than two thirds had gone by before the end was stored, it counts from the next heartbeat that works.
 
 | Effect | On a rerun | Used for |
 |---|---|---|
@@ -180,7 +200,7 @@ Name: Threads in trees
 Purpose: let agents delegate
 Description and Scope:
 - A child is an ordinary thread with a parent and a root. It has its own queue, log, lease and refs, and can run on any runner.
-- `Spawn` takes a key, so a replayed parent finds the same children. `Join` parks the parent, which frees its slot until the children end.
+- `Spawn` takes a key, so a replayed parent finds the same children. The parent's runner needs a token that allows the child's runtime: see [`security.md`](security.md). `Join` parks the parent, which frees its slot until the children end.
 - A parent that can't park gets each child's result as a new turn, and can't join. Its children outlive the turn that spawned them when that turn ends well. A child that was cancelled along with its parent doesn't report. When such a parent's turn later fails or is cancelled, only its direct children are cancelled: a grandchild under a child that has already ended runs on, unless the tree is cancelled.
 - A failed child gives the parent a result with an error. The parent decides what to do.
 - When a parent ends early, its children are cancelled, unless they are detached (planned).
@@ -210,9 +230,13 @@ Description and Scope:
 - A slow reader loses only its early text, and catches up from the log.
 - **Deleted threads.** Their events are gone from every feed, read or not. An instance also drops what it keeps of them in memory: at once if the bus tells it, else with its next poll, because the store counts deletes. A subscription that names the thread, or the root of the tree, ends with "not found". One on a scope just hears no more of it.
 - **One read for all.** Each instance reads what is new once for all its readers, when the bus says so and at every poll interval, and hands it out. It keeps the last few thousand events, so a reader whose connection broke rarely needs the database. These are a cache. They are served only while the last read is recent, was of the same generation and left out the threads that are gone. While the log can't be read, a reader that comes back gets "unavailable" and tries again, and those that are live wait. Only a reader that is further behind reads on its own, and only a few of those reads run at once.
-- **Text takes two paths.** Small batches go to live readers over the bus at once, and the text so far is committed at least once a second. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
+- **Text takes two paths.** Small batches go at once to the live readers at the instance that gets them, and the text so far is committed at least once a second. The stored text is the truth. Readers at other instances get only that, so they see text about a second later. Offsets let a reader merge both without gaps or repeats. If a model call is repeated, its earlier text is marked void.
   - A piece of text, early or stored, has the attempt of its step and its offset in bytes. A step that runs again has a higher attempt, and `step.retried` in the log says so. All text of lower attempts is void.
-  - The instance that gets an early piece adds the attempt. It asks the database when a piece doesn't follow the last one. Only if a proxy sends the first pieces of a new attempt to another instance can it get the attempt wrong, for up to a second. Readers then ignore the piece, or drop it with the void text, and get the right text from the log.
+  - An early piece is a preview and can get lost. Before the instance that gets one passes it on, it reads in the database that the runner still holds the thread and that the step runs, and adds the step's attempt. The read begins after the piece arrived. So a runner gets nothing through that it sent after the loss of its thread was committed. One query runs at a time and checks all pieces that wait, so the load doesn't grow with the number of steps.
+  - A slow database costs early text and nothing else. At most 1,000 pieces wait for the next query. If more come, the oldest are dropped, and so is one whose runner no longer waits for the answer. If a query takes longer than 2 seconds, the pieces that it was for and those that wait are dropped.
+  - Early text stores nothing, so this check can't be one with the act, as it is for a write. A thread can be taken over, or a turn can end, between the check and the moment the reader gets the piece. If the step runs again, the piece has the old attempt, and readers drop it with the void text. If the turn is over, there is no newer attempt. So once an instance has read the end of a turn from the log, it passes on no more early text of it, neither to live readers nor to those who join. The same goes for a deleted thread. A piece that comes before the instance has read the end is shown, and the end follows it.
+  - A runner's calls can reach any instance. A reader at one that gets only some of the pieces waits at the gap until the stored text fills it.
+  - Nothing orders the early pieces of a step but the runner, which sends one after the other has been answered. The SDKs do. If one sends them side by side, they can overtake each other, and a reader then waits at a gap in the same way. The stored text is right in any case.
   - Only the store decides what is stored: it refuses a gap, and leaves out what it has.
 - On Postgres every transaction that botcore begins itself, and so every one that stores events, begins with a limit on how long it may sit idle and one on how long it may wait for a lock. A writer that hangs would otherwise hold up every reader until TCP gives its connection up. The limits are set in the transaction and not for the session, so they also work behind a connection pooler and don't reach the transactions of apps. Single statements outside of a transaction, such as a claim, a heartbeat or a look at the outbox, have neither limit. They store no events, so no reader waits for them. There is no limit on how long a statement may run, except where a write to a tree tries to lock its threads. The background loops give each call to the store 15 seconds, and so does a live reader that catches up, because it keeps a turn from others meanwhile.
 - Every cursor starts with a store generation number. When the generation is raised, readers reload their threads instead of skipping events. It is the time in seconds at which it was raised, or what it was before if that is higher, above 31 random bits. So it only grows, and a database that is restored and raised twice from the same backup gets two numbers, also within a second or with a clock that is behind. That two are the same has a chance of about one in two billion for each pair. To clients a cursor is text, and none reads the number.
@@ -226,20 +250,34 @@ Description and Scope:
 
 ### Component 8:
 Name: Message bus
-Purpose: wake instances and carry early text
+Purpose: wake instances
 Description and Scope:
 
 | Bus | Used for |
 |---|---|
 | Memory | One process |
-| Polling, no bus | Any number of instances. Text arrives in chunks of about a second. |
+| Polling, no bus | Any number of instances. What was stored arrives up to a poll interval later. |
 | Postgres `NOTIFY` | Low delay across instances, with nothing extra to run. Notifications are sent in small batches, outside the transaction that commits the events. |
 
 - `BOTCORE_BUS` picks one. The default is `postgres` on Postgres and `memory` on SQLite.
-- A message says that something was stored, that a thread is ready, that a thread was deleted or that a runner's turn was cancelled, or carries early text. Any of them may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call.
+- A message says that something of a kind happened, and nothing else: it names no thread, turn, runner or tenant, and has no text. An instance that hears one looks in the database and believes only what it finds there. The kinds are:
+
+  | Kind | What an instance does |
+  |---|---|
+  | Something was stored | Reads the log for its live readers |
+  | A thread may be ready | Looks for threads that its runners can run |
+  | A thread was deleted | Compares the store's count of deletes with its own, and drops what is gone. Sends the deletion to a runner. |
+  | A running turn was cancelled | Reads which turns of the runners connected to it are cancelled, and tells each once. This also goes for a child's turn that was cancelled when its parent's ended. |
+  | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. It is only sent if the runner has no stream at the instance that took the call. If that stream is dead and not yet known to be, the next sweep finds the thread. |
+
+- A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
+- An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
+- Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.
+- An instance acts on messages of others a limited number of times: for each kind 5 at once, and then one every 25 ms. What is over that melts into one that comes when there is room, so the last one always counts. [`security.md`](security.md) says why.
+- With any bus, a reader gets the same: every stored event, and early text only at the instance that the runner sent it to.
 - A bus outside the database, such as NATS, is deferred indefinitely.
 - Each instance runs one shared poll for all its readers. After the bus returns, it reads the log once more to close the gap.
-- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload stays under 7,900 bytes, and longer text is cut. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
+- **Postgres `NOTIFY`** has two connections per instance outside the pool, one that listens and one that sends. Notifications are sent after an event's commit, in batches of their own every 10 ms at most, because Postgres lets commits that notify through one at a time in the whole cluster. A payload is a random id of the sending instance, by which that one knows its own, and a letter for each kind. An instance ignores a payload in any other form. `LISTEN` needs a direct connection or a pooler in session mode. Behind a pooler in transaction mode, use `poll`.
 - Reconnecting readers are spread out in time, over a second from their first attempt on, and catch-up reads are limited, so an outage doesn't flood the database.
 - How many catch-up reads run at once follows the size of the instance's connection pool. One tenant gets at most half of them by default, and tenants that wait are served in turn, one read each. So a tenant with many readers slows down its own and not those of others.
 - A catch-up in a scope below a tenant reads only the threads in that scope. If they are too many for that, it goes through the events of the tenant.
@@ -304,11 +342,11 @@ Description and Scope:
 
 | What dies | What is lost |
 |---|---|
-| The bus | Nothing. Live text arrives up to a second late. |
+| The bus | Nothing. What an instance learns from others it finds up to a poll interval later, or with the next sweep or heartbeat. |
 | A botcore instance | Nothing. Runners and readers reconnect to another. |
 | A reader or BFF | Nothing. It resumes from its cursor. |
 | A runner, replayable runtime | Up to a second of text. The current model call runs again and is paid for again. |
-| A runner, ACP | Up to a second of text, and the turn. The next turn starts from refs or the transcript. |
+| A runner, ACP | Up to a second of text, and the turn that it had accepted. The next turn starts from refs or the transcript. |
 | Postgres primary, synchronous standby | Nothing that was confirmed |
 | Postgres primary, asynchronous standby | The last commits. A forgotten `once` step can then run again. |
 | The SQLite host | About a second, with Litestream |

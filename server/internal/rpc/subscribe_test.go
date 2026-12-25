@@ -218,7 +218,9 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 	turn := s.submit(ctx, t, th.Msg.GetThreadId(), "go")
 	var a *botcorev1.Assignment
 	for a == nil && stream.Receive() {
-		a = stream.Msg().GetAssignment()
+		if o := stream.Msg().GetOffer(); o != nil {
+			a = s.accept(t, o, &botcorev1.Capabilities{Replay: true, Park: true})
+		}
 	}
 	if a.GetThread().GetRefs()["key"].GetValue() != secret {
 		t.Fatalf("the runner got refs %v", a.GetThread().GetRefs())
@@ -255,8 +257,9 @@ func TestSubscribersGetNoRefs(t *testing.T) {
 }
 
 // The bus tells an instance of what happened at another: that there is work
-// for its runner, that its runner's turn was cancelled, and early text for its
-// readers. The sweep and the heartbeats would take a minute here.
+// for its runner, that its runner's turn was cancelled, and that there is text in
+// the log for its readers. Early text stays at the instance that the runner sent it
+// to. The sweep and the heartbeats would take an hour here.
 func TestInstancesTellEachOther(t *testing.T) {
 	db := dbtest.Open(t)
 	if db.Pool() == nil {
@@ -265,12 +268,13 @@ func TestInstancesTellEachOther(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 	defer cancel()
 	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
-	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db, slow, command.AppOptions{})
+	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
 	// Until both listen.
 	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 	}
-	// The runner has a token of its own, which is a part of its name on the bus.
+	// The runner has a token of its own, which is a part of its name in the
+	// database.
 	log := slog.New(slog.DiscardHandler)
 	tokens, err := command.OpenTokens(ctx, command.Config{DatabaseURL: db.URL}, log)
 	if err != nil {
@@ -295,7 +299,10 @@ func TestInstancesTellEachOther(t *testing.T) {
 	// A turn that wasn't submitted yet, so that no wake can come from
 	// connecting.
 	in, _ := a.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})
+	atB, _ := b.subscribe(ctx, t, &botcorev1.SubscribeRequest{Selector: under("acme")})
 	for !next(t, in).GetCheckpoint().GetLive() {
+	}
+	for !next(t, atB).GetCheckpoint().GetLive() {
 	}
 	th := a.thread(ctx, t, "acme")
 	turn := a.submit(ctx, t, th, "go")
@@ -304,7 +311,9 @@ func TestInstancesTellEachOther(t *testing.T) {
 		if !stream.Receive() {
 			t.Fatal(stream.Err())
 		}
-		as = stream.Msg().GetAssignment()
+		if o := stream.Msg().GetOffer(); o != nil {
+			as = b.accept(t, o, nil)
+		}
 	}
 	if e, _ := nextEvent(t, in); e.GetType() != model.EventTurnStarted {
 		t.Fatalf("event %v", e)
@@ -313,14 +322,31 @@ func TestInstancesTellEachOther(t *testing.T) {
 		Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.runtime.StreamText(ctx, connect.NewRequest(&botcorev1.StreamTextRequest{Lease: as.GetLease(), TurnId: turn,
-		StepKey: "k", Text: "hello", Early: true})); err != nil {
-		t.Fatal(err)
+	text := func(text string, early bool) {
+		t.Helper()
+		if _, err := b.runtime.StreamText(ctx, connect.NewRequest(&botcorev1.StreamTextRequest{Lease: as.GetLease(), TurnId: turn,
+			StepKey: "k", Text: text, Early: early})); err != nil {
+			t.Fatal(err)
+		}
 	}
+	text("hello", true)
 	for {
-		if early := next(t, in).GetEarlyText(); early != nil {
+		if early := next(t, atB).GetEarlyText(); early != nil {
 			if early.GetText() != "hello" || early.GetThreadId() != th || early.GetTurnId() != turn || early.GetStepKey() != "k" || early.GetAttempt() != 1 {
 				t.Fatalf("early text %v", early)
+			}
+			break
+		}
+	}
+	text("hello world", false)
+	for {
+		m := next(t, in)
+		if m.GetEarlyText() != nil {
+			t.Fatalf("the reader at the other instance got %v", m)
+		}
+		if m.GetEvent().GetType() == model.EventStepText {
+			if !strings.Contains(string(m.GetEvent().GetData()), `"hello world"`) {
+				t.Fatalf("the stored text is %s", m.GetEvent().GetData())
 			}
 			break
 		}
@@ -335,5 +361,84 @@ func TestInstancesTellEachOther(t *testing.T) {
 		if stream.Msg().GetCancel().GetTurnId() == turn {
 			return
 		}
+	}
+}
+
+// A runner's calls can go to any instance. When one there frees its slot, the
+// instance that the runner is connected to gives it the next thread at once.
+func TestFreedSlotIsUsedAtOnce(t *testing.T) {
+	db := dbtest.Open(t)
+	if db.Pool() == nil {
+		t.Skip("only on Postgres")
+	}
+	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
+	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
+		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
+	}
+	caps := &botcorev1.Capabilities{Replay: true, Park: true}
+	work := b.workWith(t, "r", 1, caps)
+	assigned := func(turn string) *botcorev1.Lease {
+		t.Helper()
+		a := b.assigned(t, work, caps)
+		if a.GetTurn().GetId() != turn {
+			t.Fatalf("got turn %s; want %s", a.GetTurn().GetId(), turn)
+		}
+		return a.GetLease()
+	}
+	ctx := t.Context()
+	one, two, three := a.thread(ctx, t, "acme"), a.thread(ctx, t, "acme"), a.thread(ctx, t, "acme")
+	first := a.submit(ctx, t, one, "go")
+	l := assigned(first)
+	second := a.submit(ctx, t, two, "go")
+	// A turn parks, and with it the thread is given up.
+	if got := call(t, a.runtime.BeginStep, &botcorev1.BeginStepRequest{Lease: l, TurnId: first, Key: "q",
+		Step: &botcorev1.BeginStepRequest_Ask{Ask: &botcorev1.AskSpec{Question: []byte(`"?"`)}}}); got.GetParked() == nil {
+		t.Fatalf("the turn didn't park: %v", got)
+	}
+	l = assigned(second)
+	third := a.submit(ctx, t, three, "go")
+	// A runner gives a thread up that it holds between turns.
+	call(t, a.runtime.EndTurn, &botcorev1.EndTurnRequest{Lease: l, TurnId: second, Status: botcorev1.TurnStatus_TURN_STATUS_DONE})
+	call(t, a.runtime.SaveRefs, &botcorev1.SaveRefsRequest{Lease: l, Release: true})
+	assigned(third)
+}
+
+// An offer whose stream has ended goes to a runner at another instance at once.
+func TestWithdrawnOfferGoesElsewhere(t *testing.T) {
+	db := dbtest.Open(t)
+	if db.Pool() == nil {
+		t.Skip("only on Postgres")
+	}
+	slow := command.Config{SweepInterval: time.Hour, LeaseTTL: time.Hour, PollInterval: time.Hour}
+	a, b := newServerOn(t, db, slow, command.AppOptions{}), newServerOn(t, db.Another(t), slow, command.AppOptions{})
+	for n := 0; n < 2; time.Sleep(5 * time.Millisecond) {
+		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
+	}
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "gone", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "echo", Version: "1"}}})
+	req.Header().Set("Authorization", "Bearer "+token)
+	stream, err := a.runtime.Work(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := a.thread(t.Context(), t, "acme")
+	turn := a.submit(t.Context(), t, thread, "go")
+	for stream.Receive() && stream.Msg().GetOffer() == nil {
+	}
+	if stream.Msg().GetOffer().GetTurnId() != turn {
+		t.Fatalf("no offer came: %v", stream.Err())
+	}
+	caps := &botcorev1.Capabilities{}
+	work := b.workWith(t, "next", 2, caps)
+	// Once it has a turn, it is connected, and looks no more for what waits.
+	other := b.submit(t.Context(), t, b.thread(t.Context(), t, "acme"), "go")
+	if got := b.assigned(t, work, caps); got.GetTurn().GetId() != other {
+		t.Fatalf("got %v; want the other thread's turn", got)
+	}
+	leave()
+	if got := b.assigned(t, work, caps); got.GetTurn().GetId() != turn || got.GetTurn().GetAttempt() != 1 {
+		t.Fatalf("got %v; want the first attempt of the turn", got)
 	}
 }

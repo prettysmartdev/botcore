@@ -815,7 +815,10 @@ type ListEventsRequest struct {
 	// Events after this number. 0 reads from the start.
 	AfterSeq int64 `protobuf:"varint,2,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
 	// At most this many. 0 means the server's default.
-	Limit         int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	// Needed with a runner token. The thread is then the one under the lease, its
+	// parent or one of its children, and any other is not found.
+	Lease         *Lease `protobuf:"bytes,4,opt,name=lease,proto3" json:"lease,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -869,6 +872,13 @@ func (x *ListEventsRequest) GetLimit() int32 {
 		return x.Limit
 	}
 	return 0
+}
+
+func (x *ListEventsRequest) GetLease() *Lease {
+	if x != nil {
+		return x.Lease
+	}
+	return nil
 }
 
 type ListEventsResponse struct {
@@ -1841,11 +1851,12 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\rDeleteRequest\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x12\n" +
 	"\x04tree\x18\x02 \x01(\bR\x04tree\"\x10\n" +
-	"\x0eDeleteResponse\"c\n" +
+	"\x0eDeleteResponse\"\x8c\x01\n" +
 	"\x11ListEventsRequest\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x1b\n" +
 	"\tafter_seq\x18\x02 \x01(\x03R\bafterSeq\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\"Z\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12'\n" +
+	"\x05lease\x18\x04 \x01(\v2\x11.botcore.v1.LeaseR\x05lease\"Z\n" +
 	"\x12ListEventsResponse\x12)\n" +
 	"\x06events\x18\x01 \x03(\v2\x11.botcore.v1.EventR\x06events\x12\x19\n" +
 	"\blast_seq\x18\x02 \x01(\x03R\alastSeq\"\xb5\x01\n" +
@@ -1980,50 +1991,52 @@ var file_botcore_v1_client_proto_goTypes = []any{
 	nil,                          // 29: botcore.v1.Bot.RefsEntry
 	nil,                          // 30: botcore.v1.PutBotRequest.RefsEntry
 	(*Message)(nil),              // 31: botcore.v1.Message
-	(*Event)(nil),                // 32: botcore.v1.Event
+	(*Lease)(nil),                // 32: botcore.v1.Lease
+	(*Event)(nil),                // 33: botcore.v1.Event
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
 	28, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
 	31, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
 	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
 	1,  // 3: botcore.v1.AnswerResponse.refusal:type_name -> botcore.v1.AnswerRefusal
-	32, // 4: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	29, // 5: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
-	30, // 6: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
-	15, // 7: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
-	15, // 8: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
-	21, // 9: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
-	22, // 10: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
-	20, // 11: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
-	20, // 12: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
-	2,  // 13: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
-	32, // 14: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
-	25, // 15: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
-	26, // 16: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
-	27, // 17: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
-	3,  // 18: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	5,  // 19: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	7,  // 20: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	9,  // 21: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	11, // 22: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	13, // 23: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	16, // 24: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
-	18, // 25: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
-	23, // 26: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
-	4,  // 27: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	6,  // 28: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	8,  // 29: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	10, // 30: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	12, // 31: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	14, // 32: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	17, // 33: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
-	19, // 34: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
-	24, // 35: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
-	27, // [27:36] is the sub-list for method output_type
-	18, // [18:27] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	32, // 4: botcore.v1.ListEventsRequest.lease:type_name -> botcore.v1.Lease
+	33, // 5: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	29, // 6: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	30, // 7: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	15, // 8: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
+	15, // 9: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
+	21, // 10: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
+	22, // 11: botcore.v1.Selector.any_of:type_name -> botcore.v1.AnyOf
+	20, // 12: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
+	20, // 13: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
+	2,  // 14: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
+	33, // 15: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
+	25, // 16: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
+	26, // 17: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
+	27, // 18: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
+	3,  // 19: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	5,  // 20: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	7,  // 21: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	9,  // 22: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	11, // 23: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	13, // 24: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	16, // 25: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	18, // 26: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	23, // 27: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
+	4,  // 28: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	6,  // 29: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	8,  // 30: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	10, // 31: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	12, // 32: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	14, // 33: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	17, // 34: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	19, // 35: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	24, // 36: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
+	28, // [28:37] is the sub-list for method output_type
+	19, // [19:28] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }

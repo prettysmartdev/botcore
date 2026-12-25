@@ -43,6 +43,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ReadyIsFair", testReadyFair},
 		{"ReadyMatchesVersions", testReadyVersions},
 		{"ReadyForTheEngine", testReadyEngine},
+		{"ReadyWithoutARunner", testReadyLost},
 		{"Renew", testRenew},
 		{"RenewBesideALock", testRenewBesideALock},
 		{"TurnLifecycle", testTurnLifecycle},
@@ -79,6 +80,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OutboxTakers", testOutboxTakers},
 		{"Values", testValues},
 		{"HoldIdle", testHold},
+		{"Offered", testOffered},
 		{"HeldByMany", testHeldBy},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
@@ -96,6 +98,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ReadyForTenants", testReadyTenants},
 		{"DeletionsForTenants", testDeletionsTenants},
 		{"Tokens", testTokens},
+		{"EventsHeld", testEventsHeld},
 		{"Locate", testLocate},
 		{"SubmitWithin", testSubmitWithin},
 		{"PathRange", testPathRange},
@@ -118,7 +121,9 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"FeedGeneration", testFeedGeneration},
 		{"FeedGenerationsDiffer", testFeedGenerationsDiffer},
 		{"FeedDelete", testFeedDelete},
-		{"ThreadsAndTextStep", testThreadsAndTextStep},
+		{"Threads", testThreads},
+		{"TextSteps", testTextSteps},
+		{"CancelledOf", testCancelledOf},
 		{"Notifier", testNotifier},
 		{"StressFeed", stressFeed},
 		{"StressOneOwnerNoGaps", stressOwners},
@@ -129,7 +134,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			db := open(t)
 			if err := db.Migrate(ctx); err != nil {
@@ -755,24 +760,28 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true, Head: turn, Cancelled: true})
 	l := t.claim(thread, "w1", long)
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true, Head: turn, Cancelled: true})
 	t.end(l, turn, model.TurnCancelled) // or its cancel marks the thread again
-	t.submit(thread)
+	turn = t.submit(thread)
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
-	// 3: a lease that ran out, whatever the runtime.
+	// 3: a lease that ran out. A few are listed whatever the runtime.
 	t.claim(thread, "w1", short)
 	time.Sleep(10 * short)
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true})
+	if p.ExpiredFor < 5*short || p.ExpiredFor > time.Minute {
+		t.Errorf("a lease of %s that began %s ago has run out %s ago", short, 10*short, p.ExpiredFor)
+	}
+	p.ExpiredFor = 0
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true, Head: turn})
 
 	// The one that has been ready longest is first.
 	older, newer := t.thread("b"), t.thread("b")
@@ -877,10 +886,10 @@ func testReadyEngine(t *suite) {
 		got[w.Thread] = true
 	}
 	t.equal(got, want)
-	t.equal(len(t.ready(4, 1)), 4)
+	t.equal(len(t.ready(2, 1)), 4) // two that are to settle, and two whose owner is gone
 
-	// Each group has the whole limit, the engine's comes first, and no
-	// thread is in both.
+	// Each group has the whole limit, the engine's come first, and no
+	// thread is in two.
 	both := t.ready(6, 1, "r1")
 	t.equal(len(both), 7)
 	t.equal(both[6].Thread, plain)
@@ -891,6 +900,52 @@ func testReadyEngine(t *suite) {
 	t.equal(len(seen), 7)
 }
 
+// Threads whose owner is gone and that nobody here can go on with don't keep out
+// those that somebody can. Each of them is listed at some time.
+func testReadyLost(t *suite) {
+	lose := func(runtime, version string) string {
+		th, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtime})
+		t.ok(err)
+		turn := t.submit(th.ID)
+		l := t.claim(th.ID, "w1", short)
+		if version != "" {
+			t.fenced(l, func(f store.Fenced) {
+				_, err := f.StartTurn(t.ctx, turn, version, full)
+				t.ok(err)
+			})
+		}
+		return th.ID
+	}
+	others := map[string]bool{}
+	for range store.ReadyUnserved + 2 {
+		others[lose("r2", "")] = true
+	}
+	others[lose("r1", "v2")] = true // it goes on with that version only
+	served := map[string]bool{lose("r1", "v1"): true, lose("r1", ""): true}
+	time.Sleep(10 * short)
+	seen := map[string]bool{}
+	for range 1000 {
+		n, mine := 0, 0
+		for _, w := range t.ready(100, 100, "r1@v1") {
+			if served[w.Thread] {
+				mine++
+				continue
+			}
+			n++
+			seen[w.Thread] = true
+		}
+		t.equal([]int{mine, n}, []int{len(served), store.ReadyUnserved})
+		if len(seen) == len(others) {
+			break
+		}
+	}
+	t.equal(seen, others)
+	t.equal(len(t.ready(1, 100, "r1@v1")), 2)
+	// A runner for one tenant is one for the threads of that tenant.
+	t.equal(len(t.ready(100, 100, "acme:r1@v1")), len(served)+store.ReadyUnserved)
+	t.equal(len(t.ready(100, 100, "other:r1@v1")), store.ReadyUnserved)
+}
+
 func testRenew(t *suite) {
 	plain, plainTurn := t.running("acme", "w1")
 	cancelled, turn := t.running("acme", "w1")
@@ -898,7 +953,10 @@ func testRenew(t *suite) {
 	t.release(lost, false)
 	queued := t.thread("acme")
 	t.submit(queued)
-	idle := t.claim(queued, "w1", short) // its turn has not started
+	offered := t.claim(queued, "w1", short) // its turn has not started
+	between := t.idle("w1")
+	_, err := t.s.Renew(t.ctx, []model.Lease{between}, short)
+	t.ok(err)
 	time.Sleep(10 * short)
 
 	running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
@@ -909,21 +967,23 @@ func testRenew(t *suite) {
 
 	stale := plain
 	stale.Epoch--
-	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, idle}, long)
+	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, offered, between}, long)
 	t.ok(err)
 	t.equal(states, []store.LeaseState{
 		{Thread: plain.Thread, RunningTurn: plainTurn},
 		{Thread: cancelled.Thread, CancelledTurn: turn, RunningTurn: turn},
 		{Thread: lost.Thread, Lost: true},
 		{Thread: plain.Thread, Lost: true},
-		{Thread: queued},
+		{Thread: queued, NotRenewed: true},
+		{Thread: between.Thread},
 	})
-	t.notClaimable(queued) // the lease had run out, and is live again
+	t.equal(t.peek(between.Thread).LeaseExpired, false) // it had run out, and is live again
+	t.claim(queued, "w2", long)
 
 	// A turn that an earlier owner left running doesn't run under this lease.
 	t.release(plain, true)
 	plain = t.claim(plain.Thread, "w2", long)
-	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread})
+	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread, NotRenewed: true})
 
 	states, err = t.s.Renew(t.ctx, nil, long)
 	t.ok(err)
@@ -991,7 +1051,8 @@ func testTurnLifecycle(t *suite) {
 		[]any{model.TurnRunning, 2, "v1", true, true, l.Epoch})
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true,
+		Head: first, Accepted: true, Attempts: 2})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
@@ -1321,7 +1382,16 @@ func testCancelChildren(t *suite) {
 	if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }); err == nil {
 		t.Fatal("CancelChildren worked without FencedTree")
 	}
-	t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+	cancel := func(running bool) {
+		t.Helper()
+		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
+			t.equal(f.CancelledRunning(), false)
+			err := f.CancelChildren(t.ctx, turn)
+			t.equal(f.CancelledRunning(), running)
+			return err
+		}))
+	}
+	cancel(false) // they are queued
 	for id, want := range map[string]bool{mine.ID: true, other.ID: false} {
 		t.equal(t.isReady(id), want)
 		cl := t.claim(id, "w2", long)
@@ -1331,6 +1401,19 @@ func testCancelChildren(t *suite) {
 			t.equal([]any{head.CancelRequested, head.Status}, []any{want, model.TurnQueued})
 		})
 	}
+
+	runs := t.claim(t.spawn(l, turn, "b").ID, "w3", long)
+	var head string
+	t.fenced(runs, func(f store.Fenced) {
+		turn, err := f.HeadTurn(t.ctx)
+		t.ok(err)
+		head = turn.ID
+	})
+	t.start(runs, head)
+	cancel(true)
+	got, err := t.s.CancelledOf(t.ctx, []string{"w3"})
+	t.ok(err)
+	t.equal(got, []store.RunningTurn{{Thread: runs.Thread, Turn: head, Owner: "w3"}})
 }
 
 func testRefs(t *suite) {

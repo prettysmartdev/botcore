@@ -1,0 +1,351 @@
+{
+  "threads": [
+    {
+      "name": "stranger",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "mine": "mine"
+          },
+          "steps": [
+            {
+              "key": "mine",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "mine"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "mine",
+          "data": "mine"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "mine": "mine"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": {
+                  "log": [
+                    "1 turn.started"
+                  ]
+                }
+              }
+            ],
+            "log": [
+              "1 turn.started"
+            ],
+            "refused": {
+              "error": "denied"
+            }
+          },
+          "steps": [
+            {
+              "key": "join <root/kid>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "log": [
+                      "1 turn.started"
+                    ]
+                  },
+                  "status": "done",
+                  "thread_id": "<root/kid>"
+                }
+              ]
+            },
+            {
+              "key": "kid",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/kid>"
+              }
+            },
+            {
+              "key": "root",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            }
+          ]
+        },
+        {
+          "status": "failed",
+          "error": "denied: spawn \"elsewhere\": the runtime \"other\" may not be spawned by this runner"
+        },
+        {
+          "status": "done",
+          "result": {
+            "after": "after"
+          },
+          "steps": [
+            {
+              "key": "after",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "after"
+            }
+          ]
+        },
+        {
+          "status": "done",
+          "result": {
+            "kids": [
+              {
+                "result": {
+                  "far": "far"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "key": "elsewhere",
+              "kind": "spawn",
+              "state": "done",
+              "value": {
+                "thread_id": "<root/elsewhere>"
+              }
+            },
+            {
+              "key": "join <root/elsewhere>",
+              "kind": "join",
+              "state": "done",
+              "value": [
+                {
+                  "result": {
+                    "far": "far"
+                  },
+                  "status": "done",
+                  "thread_id": "<root/elsewhere>"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "child.spawned",
+          "step": "kid",
+          "data": {
+            "key": "kid",
+            "thread_id": "<root/kid>"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "child.joined",
+          "step": "join <root/kid>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "log": [
+                    "1 turn.started"
+                  ]
+                },
+                "status": "done",
+                "thread_id": "<root/kid>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": {
+                    "log": [
+                      "1 turn.started"
+                    ]
+                  }
+                }
+              ],
+              "log": [
+                "1 turn.started"
+              ],
+              "refused": {
+                "error": "denied"
+              }
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 2,
+          "type": "turn.ended",
+          "data": {
+            "error": "denied: spawn \"elsewhere\": the runtime \"other\" may not be spawned by this runner",
+            "status": "failed"
+          }
+        },
+        {
+          "turn": 3,
+          "type": "worked",
+          "step": "after",
+          "data": "after"
+        },
+        {
+          "turn": 3,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "after": "after"
+            },
+            "status": "done"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "child.spawned",
+          "step": "elsewhere",
+          "data": {
+            "key": "elsewhere",
+            "thread_id": "<root/elsewhere>"
+          }
+        },
+        {
+          "turn": 4,
+          "type": "child.joined",
+          "step": "join <root/elsewhere>",
+          "data": {
+            "results": [
+              {
+                "result": {
+                  "far": "far"
+                },
+                "status": "done",
+                "thread_id": "<root/elsewhere>"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 4,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "kids": [
+                {
+                  "result": {
+                    "far": "far"
+                  }
+                }
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/elsewhere",
+      "runtime": "other",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "far": "far"
+          },
+          "steps": [
+            {
+              "key": "far",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": "far"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "worked",
+          "step": "far",
+          "data": "far"
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "far": "far"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "root/kid",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "log": [
+              "1 turn.started"
+            ]
+          },
+          "steps": [
+            {
+              "key": "kid",
+              "kind": "step",
+              "effect": "pure",
+              "state": "done",
+              "value": null
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "log": [
+                "1 turn.started"
+              ]
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

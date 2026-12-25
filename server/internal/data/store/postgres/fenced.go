@@ -26,6 +26,8 @@ type fenced struct {
 	// The last turn found to belong to the thread. A turn never moves, so
 	// one check for a run of calls is enough.
 	own string
+	// Whether CancelChildren has cancelled a turn that a runner has.
+	cancelled bool
 }
 
 var _ store.Fenced = (*fenced)(nil)
@@ -176,18 +178,6 @@ func (f *fenced) HeadTurn(ctx context.Context) (*model.Turn, error) {
 		return nil, err
 	}
 	return &t, nil
-}
-
-// LastStarted implements store.Fenced. Turns start in the order of n, so
-// the highest one that started is the newest.
-func (f *fenced) LastStarted(ctx context.Context) (string, error) {
-	var id string
-	err := f.QueryRow(ctx, `SELECT id::text FROM turns WHERE thread_id = $1 AND started_at IS NOT NULL
-		ORDER BY n DESC LIMIT 1`, f.thread.ID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return id, err
 }
 
 // Turn implements store.Fenced.
@@ -543,9 +533,24 @@ func (f *fenced) Settled(ctx context.Context) error {
 	return err
 }
 
+// Idle implements store.Fenced.
+func (f *fenced) Idle(ctx context.Context) (idle bool, err error) {
+	err = f.QueryRow(ctx, `SELECT idle FROM threads WHERE id = $1`, f.thread.ID).Scan(&idle)
+	return idle, err
+}
+
 // Hold implements store.Fenced.
-func (f *fenced) Hold(ctx context.Context) error {
-	_, err := f.Exec(ctx, `UPDATE threads SET idle = true, ready_at = NULL, settle = false WHERE id = $1`, f.thread.ID)
+func (f *fenced) Hold(ctx context.Context, ready bool) error {
+	_, err := f.Exec(ctx, `UPDATE threads SET idle = true, settle = false,
+			ready_at = CASE WHEN $2::boolean THEN coalesce(CASE WHEN idle THEN ready_at END, clock_timestamp()) END
+		WHERE id = $1`, f.thread.ID, ready)
+	return err
+}
+
+// Extend implements store.Fenced.
+func (f *fenced) Extend(ctx context.Context, ttl time.Duration) error {
+	_, err := f.Exec(ctx, `UPDATE threads SET lease_until = clock_timestamp() + $2::bigint * interval '1 microsecond'
+		WHERE id = $1`, f.thread.ID, ttl.Microseconds())
 	return err
 }
 

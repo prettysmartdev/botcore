@@ -37,10 +37,11 @@ func TestChaosExampleTurn(t *testing.T) {
 // TestChaosEmbedded is the same with botcore embedded: one process is botcore,
 // the runner and the agent, and all of it dies at once and starts again on the
 // same database. The kills are further apart, as each stops every turn until
-// the leases of the dead runner have run out.
+// the leases of the dead runner have run out, and until the new botcore has run
+// for as long as a lease: before that it takes nothing over.
 func TestChaosEmbedded(t *testing.T) {
 	e := newEnv(t, envOptions{embedded: true, leaseTTL: time.Second, attempts: 40, env: crashEnv(0.04)})
-	chaos(t, e, 250*time.Millisecond, func() *proc { return e.botcores[0] })
+	chaos(t, e, 750*time.Millisecond, func() *proc { return e.botcores[0] })
 }
 
 // chaos runs example turns while it kills a victim every pause to four times

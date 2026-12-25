@@ -31,8 +31,8 @@ func (r *rig) release(l model.Lease, refs map[string]string) {
 
 func TestNext(t *testing.T) {
 	r := newRig(t)
-	l, last := r.idle(full)
-	if a := r.next(l, last, full); a != nil {
+	l, _ := r.idle(full)
+	if a := r.next(l, full); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
 	r.held(l)
@@ -40,12 +40,18 @@ func TestNext(t *testing.T) {
 	first, second := r.submit(l.Thread), r.submit(l.Thread)
 	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
 	for range 2 { // the answer to the first call was lost
-		a := r.next(l, last, bare)
-		if a == nil {
-			t.Fatal("got nothing; want the first turn")
-		}
-		r.equal([]any{a.Turn.ID, a.Attempt, a.Lease, a.Thread.LastSeq}, []any{first, 1, l, int64(3)})
-		r.equal(a.Turn.Input, []model.Message{{Role: "user", Text: "hi"}})
+		o, err := r.turns.Next(r.ctx, l, *bare)
+		r.ok(err)
+		r.equal(o, &turn.Offer{Lease: l, Turn: first, Runtime: runtimeName, TTL: time.Minute})
+		r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
+		r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded)
+	}
+	a := r.accept(l, bare, first)
+	r.equal([]any{a.Attempt, a.Thread.LastSeq}, []any{1, int64(3)})
+	r.equal(a.Turn.Input, []model.Message{{Role: "user", Text: "hi"}})
+	// One that comes late neither offers what runs nor makes the thread idle.
+	if o, err := r.turns.Next(r.ctx, l, *bare); err != nil || o != nil {
+		t.Fatalf("a late call got %+v, %v; want nothing", o, err)
 	}
 	r.equal(r.state(l.Thread), threadState{Owned: true, Ready: true})
 	r.equal(r.turnState(second).Status, model.TurnQueued)
@@ -55,122 +61,15 @@ func TestNext(t *testing.T) {
 	r.equal(r.begin(l, first, "q", ask(`"?"`)), turn.Outcome{Wait: waitRetry})
 }
 
-// Next starts only queued turns. One that already ran resumes through a
-// claim, on the version that started it.
-func TestNextLeavesStartedTurnsAlone(t *testing.T) {
-	r := newRig(t)
-	v2 := &turn.Runtime{Version: "v2", Caps: full.Caps}
-	none := func(l model.Lease, last string, rt *turn.Runtime) {
-		t.Helper()
-		if a := r.next(l, last, rt); a != nil {
-			t.Fatalf("got %+v; want nothing", a)
-		}
-	}
-	l, id := r.running(full)
-	none(l, "", v2)            // running on another version
-	none(l, id, full)          // the runner knows it already
-	l = r.lose(l.Thread, "r2") // claimed, and not started under this lease
-	none(l, "", full)
-	none(l, id, full)
-	r.release(l, nil)
-	r.settle(r.claim(l.Thread, "r3"), v2)
-	l = r.claim(l.Thread, "r4")
-	r.equal(r.run(l, full, id).Attempt, 2)
-
-	r.begin(l, id, "q", ask(`"?"`)) // parked
-	r.answer(l.Thread, id, "q", `1`)
-	l = r.claim(l.Thread, "r5")
-	none(l, "", full)
-	none(l, id, full)
-	r.equal(r.turnState(id).Status, model.TurnParked)
-}
-
-// A repeated EndTurn that arrives late must not start a turn, because its
-// runner no longer listens to the answer.
-func TestLateEndStartsNothing(t *testing.T) {
-	r := newRig(t)
-	l, first := r.running(full)
-	r.end(l, first, model.TurnDone)
-	second := r.submit(l.Thread)
-	r.end(l, first, model.TurnDone)
-	r.equal(r.turnState(second).Status, model.TurnQueued)
-	r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true}) // the owner is still told
-	r.equal(r.next(l, first, full).Turn.ID, second)
-}
-
-// A NextTurn that arrives after the runner has moved on starts nothing, and
-// neither does one that doesn't know the thread's last turn.
-func TestLateNextStartsNothing(t *testing.T) {
-	r := newRig(t)
-	l, first := r.idle(full)
-	second := r.submit(l.Thread)
-	r.equal(r.next(l, first, full).Turn.ID, second)
-	r.end(l, second, model.TurnDone)
-
-	third, dropped := r.submit(l.Thread), r.submit(l.Thread)
-	r.cancel(dropped)
-	for _, last := range []string{first, "", third, "nonsense"} {
-		if a := r.next(l, last, full); a != nil {
-			t.Fatalf("last turn %q: got %+v; want nothing", last, a)
-		}
-		r.equal(r.turnState(third), turnState{Status: model.TurnQueued})
-		r.equal(r.turnState(dropped), cancelled)
-		states, err := r.turns.Renew(r.ctx, []model.Lease{l}) // the owner is still told
-		r.ok(err)
-		r.equal(states, []store.LeaseState{{Thread: l.Thread, Waiting: true}})
-	}
-	// The turn that ended without a start is not the newest one.
-	r.equal(r.next(l, second, full).Turn.ID, third)
-	// Now that it runs, whoever doesn't know it has missed an answer.
-	r.equal(r.next(l, first, full).Turn.ID, third)
-	r.equal(r.turnState(third).Attempts, 1)
-}
-
-// A turn can be started by a NextTurn whose answer never arrived. The
-// heartbeat names it, and the next NextTurn returns it.
-func TestHeartbeatNamesALostTurn(t *testing.T) {
-	recover := func(r *rig, l model.Lease, last, lost string) {
-		r.Helper()
-		states, err := r.turns.Renew(r.ctx, []model.Lease{l})
-		r.ok(err)
-		r.equal(states, []store.LeaseState{{Thread: l.Thread, RunningTurn: lost}})
-		a := r.next(l, last, bare)
-		if a == nil || a.Turn.ID != lost || a.Attempt != 1 {
-			r.Fatalf("got %+v; want the first attempt of turn %s", a, lost)
-		}
-		r.end(l, lost, model.TurnDone)
-		r.held(l)
-	}
-	t.Run("the answer was lost", func(t *testing.T) {
-		r := newRig(t)
-		l, a := r.idle(bare)
-		b := r.submit(l.Thread)
-		r.next(l, a, bare)
-		recover(r, l, a, b)
-	})
-	t.Run("a late duplicate", func(t *testing.T) {
-		r := newRig(t)
-		l, a := r.idle(bare)
-		b := r.submit(l.Thread)
-		r.cancel(b)
-		if got := r.next(l, a, bare); got != nil {
-			t.Fatalf("got %+v; want nothing, for the turn was cancelled", got)
-		}
-		c := r.submit(l.Thread)
-		r.next(l, a, bare) // the duplicate, whose answer nobody reads
-		recover(r, l, a, c)
-	})
-}
-
 func TestNextEndsCancelledTurns(t *testing.T) {
 	r := newRig(t)
-	l, last := r.idle(full)
+	l, _ := r.idle(full)
 	id := r.submit(l.Thread)
 	r.cancel(id)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
 	r.equal(states, []store.LeaseState{{Thread: l.Thread, Waiting: true}})
-	if a := r.next(l, last, full); a != nil {
+	if a := r.next(l, full); a != nil {
 		t.Fatalf("got %+v; want nothing to run", a)
 	}
 	r.equal(r.turnState(id), cancelled)
@@ -256,7 +155,16 @@ func TestReleaseAnUnstartedTurn(t *testing.T) {
 	r.sameJSON(evs[1].Data, `{"attempt":1}`)
 	next, err := r.turns.End(r.ctx, now, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
-	r.equal(next.Turn.ID, later)
+	r.equal(next.Turn, later)
+
+	// One that it was only offered was not started, so there is nothing to undo.
+	th := r.thread()
+	id = r.submit(th)
+	l = r.claim(th, "r")
+	r.equal(r.offer(l, bare).Turn, id)
+	handBack(l, id)
+	r.equal(r.turnState(id), turnState{Status: model.TurnQueued})
+	r.log(th)
 
 	// With a step, it did run.
 	l, id = r.running(bare)
@@ -460,12 +368,14 @@ func TestSteerThatNobodyTook(t *testing.T) {
 	waiting := r.submit(l.Thread)
 	r.steer(l.Thread, "one", "k1")
 	r.steer(l.Thread, "two", "k2")
-	a, err := r.turns.End(r.ctx, l, id, model.TurnFailed, nil, "it broke", nil)
+	o, err := r.turns.End(r.ctx, l, id, model.TurnFailed, nil, "it broke", nil)
 	r.ok(err)
-	r.equal(a.Turn.ID, waiting)
+	r.equal(o.Turn, waiting)
+	a := r.taken(o, full)
 	for _, key := range []string{"k1", "k2"} {
-		a, err = r.turns.End(r.ctx, l, a.Turn.ID, model.TurnDone, nil, "", nil)
+		o, err = r.turns.End(r.ctx, l, a.Turn.ID, model.TurnDone, nil, "", nil)
 		r.ok(err)
+		a = r.taken(o, full)
 		r.equal(a.Turn.Key, key)
 		again := r.steer(l.Thread, "x", key)
 		r.equal([]any{again.Turn.ID, again.Created, again.Steered}, []any{a.Turn.ID, false, false})
@@ -494,9 +404,9 @@ func TestCancelAndSteer(t *testing.T) {
 	l, id = r.running(full)
 	r.steer(l.Thread, "one", "k")
 	r.cancel(id)
-	a, err := r.turns.End(r.ctx, l, id, model.TurnCancelled, nil, "", nil)
+	o, err := r.turns.End(r.ctx, l, id, model.TurnCancelled, nil, "", nil)
 	r.ok(err)
-	r.equal(a.Turn.Key, "k")
+	r.equal(r.taken(o, full).Turn.Key, "k")
 }
 
 // The id of a submit whose input went to a running turn cancels the input and
@@ -537,8 +447,9 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	l, id := r.running(bare)
 	child, slow := r.spawn(l, id, "a"), r.spawn(l, id, "b")
 	r.finish(child, model.TurnDone, `{"n":1}`, "") // while the parent's turn runs
-	a, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", nil)
+	o, err := r.turns.End(r.ctx, l, id, model.TurnDone, nil, "", nil)
 	r.ok(err)
+	a := r.taken(o, bare)
 	expect := func(a *turn.Assignment, child, want string) {
 		t.Helper()
 		if a == nil {
@@ -555,7 +466,7 @@ func TestChildResultsArriveAsATurn(t *testing.T) {
 	// The other child was not cancelled, and reports later.
 	r.equal(r.state(slow), threadState{Ready: true})
 	r.finish(slow, model.TurnFailed, "", "it broke")
-	expect(r.next(l, a.Turn.ID, bare), slow, fmt.Sprintf(`{"thread_id":%q,"status":"failed","error":"it broke"}`, slow))
+	expect(r.next(l, bare), slow, fmt.Sprintf(`{"thread_id":%q,"status":"failed","error":"it broke"}`, slow))
 	r.equal(r.count(`SELECT count(*) FROM signals WHERE kind = 'child_done'`), 0)
 }
 
@@ -574,7 +485,7 @@ func TestCancelledLaterTurnOfAChild(t *testing.T) {
 	r.equal(r.turnState(second), cancelled)
 	r.held(l)
 	r.end(cl, first, model.TurnDone)
-	if a := r.next(l, id, bare); a == nil || !strings.Contains(a.Turn.Input[0].Text, `"done"`) {
+	if a := r.next(l, bare); a == nil || !strings.Contains(a.Turn.Input[0].Text, `"done"`) {
 		t.Fatalf("got %+v; want the result of the child's first turn", a)
 	}
 }

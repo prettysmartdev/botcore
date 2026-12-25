@@ -22,6 +22,18 @@ import (
 const offered = `((runtime, '') IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1))
 	OR (runtime, tenant) IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1)))`
 
+// served is true for a row of threads that one of the runtimes in the JSON array
+// $3 can go on with. It uses sets for the same reason.
+const served = `((runtime, '') IN ` + names3 + ` OR (runtime, tenant) IN ` + names3 + `) AND EXISTS (
+	SELECT 1 FROM (SELECT ` + headVersion + ` AS version) head WHERE head.version = ''
+		OR (runtime, '', '') IN ` + versions3 + ` OR (runtime, tenant, '') IN ` + versions3 + `
+		OR (runtime, '', head.version) IN ` + versions3 + ` OR (runtime, tenant, head.version) IN ` + versions3 + `)`
+
+const (
+	names3    = `(SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($3))`
+	versions3 = `(SELECT value ->> 'Name', value ->> 'Tenant', value ->> 'Version' FROM json_each($3))`
+)
+
 // Ready implements store.Store. It only reads: a thread that somebody is
 // claiming may be listed, and then the claim finds nothing. It reads one state,
 // in which the groups exclude each other, so no thread is listed twice, unless
@@ -37,10 +49,17 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 	var out []driver.Wake
 	var w driver.Wake
 	if err := c.each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
-		WITH engine AS MATERIALIZED (
+		WITH settling AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
-			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
+			WHERE `+claimable+` AND (settle OR owner IS NOT NULL) AND settle
 			ORDER BY ready_at LIMIT $1
+		), lost AS MATERIALIZED (
+			SELECT id, tenant, ready_at, `+served+` AS served FROM threads
+			WHERE `+claimable+` AND (settle OR owner IS NOT NULL) AND owner IS NOT NULL AND NOT settle
+		), served AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM lost WHERE served ORDER BY ready_at LIMIT $1
+		), unserved AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM lost WHERE NOT served ORDER BY random() LIMIT min($1, $4)
 		), held AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
 			WHERE owner IN (SELECT value FROM json_each($2)) AND (idle OR settle AND EXISTS (SELECT 1 FROM turns
@@ -49,11 +68,15 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			ORDER BY ready_at LIMIT $1
 		)
 		SELECT id, tenant FROM (
-			SELECT 0 AS grp, ready_at, id, tenant FROM engine
+			SELECT 0 AS grp, ready_at, id, tenant FROM settling
+			UNION ALL
+			SELECT 0, ready_at, id, tenant FROM served
+			UNION ALL
+			SELECT 0, ready_at, id, tenant FROM unserved
 			UNION ALL
 			SELECT 1, ready_at, id, tenant FROM held
 		)
-		ORDER BY grp, ready_at, id`, limit, list(runners)); err != nil {
+		ORDER BY grp, ready_at, id`, limit, list(runners), list(runtimes), store.ReadyUnserved); err != nil {
 		return nil, dbErr(ctx, err)
 	}
 	runnable, err := s.runnable(ctx, c, runtimes, limit, perTenant)
@@ -226,6 +249,11 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	return l, nil
 }
 
+// extendable is true for a row of threads whose lease Renew extends by $4: no
+// turn waits for the owner to accept it, or not for that long yet.
+const extendable = `(CASE WHEN idle THEN coalesce(ready_at > :now - $4, 1)
+	ELSE EXISTS (SELECT 1 FROM turns WHERE thread_id = threads.id AND status = 'running' AND epoch = threads.epoch) END)`
+
 // Renew implements store.Store. A lease that ran out is still renewed if
 // nobody else has claimed the thread.
 func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]store.LeaseState, error) {
@@ -237,9 +265,10 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	err := s.inTx(ctx, func(t *txn) error {
 		for i, l := range leases {
 			st := store.LeaseState{Thread: l.Thread}
-			err := t.get(ctx, []any{&st.Waiting}, `UPDATE threads SET lease_until = :now + $4
+			var extended bool
+			err := t.get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END
 				WHERE id = $1 AND epoch = $2 AND owner = $3
-				RETURNING idle AND coalesce(ready_at <= :now, 0)`, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
+				RETURNING idle AND coalesce(ready_at <= :now, 0), `+extendable, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
 			if errors.Is(err, sql.ErrNoRows) {
 				states[i] = store.LeaseState{Thread: l.Thread, Lost: true}
 				continue
@@ -247,6 +276,7 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			if err != nil {
 				return err
 			}
+			st.NotRenewed = !extended
 			var turn string
 			var epoch int64
 			var cancelled bool
@@ -271,10 +301,14 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 	return states, nil
 }
 
+// heldNow is true for a thread that takes one of its owner's slots.
+const heldNow = `(lease_until > :lease OR EXISTS (SELECT 1 FROM turns
+	WHERE thread_id = threads.id AND status = 'running' AND epoch = threads.epoch))`
+
 // Held implements store.Store.
 func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
-	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND lease_until > :lease`, owner)
+	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND `+heldNow, owner)
 	return n, dbErr(ctx, err)
 }
 
@@ -285,6 +319,16 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 	var n int
 	c := s.reader()
 	err := c.each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
-		WHERE owner IN (SELECT value FROM json_each($1)) AND lease_until > :lease GROUP BY owner`, owners)
+		WHERE owner IN (SELECT value FROM json_each($1)) AND `+heldNow+` GROUP BY owner`, owners)
+	return out, dbErr(ctx, err)
+}
+
+// CancelledOf implements store.Store.
+func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.RunningTurn, error) {
+	var out []store.RunningTurn
+	var r store.RunningTurn
+	err := s.reader().each(ctx, []any{&r.Thread, &r.Turn, &r.Owner}, func() { out = append(out, r) },
+		`SELECT t.id, u.id, t.owner FROM threads t JOIN turns u ON u.thread_id = t.id
+		WHERE t.owner IN (SELECT value FROM json_each($1)) AND u.status = 'running' AND u.epoch = t.epoch AND u.cancel_requested`, owners)
 	return out, dbErr(ctx, err)
 }

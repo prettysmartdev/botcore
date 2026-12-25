@@ -126,6 +126,9 @@ message ListEventsRequest {
   int64 after_seq = 2;
   // At most this many. 0 means the server's default.
   int32 limit = 3;
+  // Needed with a runner token. The thread is then the one under the lease, its
+  // parent or one of its children, and any other is not found.
+  Lease lease = 4;
 }
 
 message ListEventsResponse {

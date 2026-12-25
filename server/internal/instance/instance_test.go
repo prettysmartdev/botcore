@@ -1,0 +1,570 @@
+package instance
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
+	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/rpc"
+)
+
+const testToken = "token-of-the-tests"
+
+// patience is how long a test waits for what has to happen.
+const patience = time.Minute
+
+// output is a log that a test reads while it is written.
+type output struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
+}
+
+func (o *output) log() *slog.Logger { return slog.New(slog.NewTextHandler(o, nil)) }
+
+// until waits for a condition.
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited in vain for %s", what)
+		}
+	}
+}
+
+func wait[T any](t *testing.T, what string, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(patience):
+		t.Fatalf("waited in vain for %s", what)
+		panic("unreachable")
+	}
+}
+
+// bridge is one that takes its time to stop.
+type bridge struct {
+	started chan struct{}
+	told    chan struct{} // closed when its context has ended
+	release chan struct{} // it returns after this
+	last    func()        // what it does before
+	ended   atomic.Bool
+}
+
+func (b *bridge) Receive(ctx context.Context, _ string, _ driver.OnJob) error {
+	close(b.started)
+	<-ctx.Done()
+	close(b.told)
+	<-b.release
+	b.last()
+	b.ended.Store(true)
+	return nil
+}
+func (*bridge) Send(context.Context, string, driver.Job) error { return nil }
+func (*bridge) Info() driver.BridgeInfo                        { return driver.BridgeInfo{Name: "slow"} }
+
+// rig is an instance that runs, with a bridge.
+type rig struct {
+	*testing.T
+	in     *Instance
+	db     *dbtest.DB
+	out    *output
+	bridge *bridge
+	url    string
+	stop   context.CancelFunc
+	ended  chan error // gets what Run returned
+	closed chan struct{}
+}
+
+// ways are the two that an instance is used in: it listens, or the program that
+// embeds it does.
+func ways(t *testing.T, test func(t *testing.T, listen bool)) {
+	t.Run("with a listener", func(t *testing.T) { test(t, true) })
+	t.Run("without one", func(t *testing.T) { test(t, false) })
+}
+
+// newRig opens an instance, lets prepare change it and runs it. The instance
+// gives open calls so much time that no test passes only because it was up.
+func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig)) *rig {
+	t.Helper()
+	r := &rig{T: t, db: dbtest.Open(t), out: &output{}, ended: make(chan error, 1), closed: make(chan struct{}),
+		bridge: &bridge{started: make(chan struct{}), told: make(chan struct{}), release: make(chan struct{}), last: func() {}}}
+	cfg, _, err := command.ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_DATABASE_URL": r.db.URL}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Logger = r.out.log()
+	o.Bridges = []command.BridgeOptions{{Bridge: r.bridge, Receive: []string{"in"}}}
+	if r.in, err = Open(t.Context(), cfg, Options{App: o, Listen: listen}); err != nil {
+		t.Fatal(err)
+	}
+	r.in.grace = 10 * patience
+	closeDB := r.in.close
+	r.in.close = func() {
+		if !r.bridge.ended.Load() {
+			t.Error("the database closes while a bridge works")
+		}
+		if n := r.in.calls.count(); n > 0 {
+			t.Errorf("the database closes while %d calls are open", n)
+		}
+		closeDB()
+		close(r.closed)
+	}
+	if prepare != nil {
+		prepare(r)
+	}
+	if listen {
+		r.url = "http://" + r.in.ln.Addr().String()
+	} else {
+		hs := httptest.NewServer(r.in.Handler())
+		t.Cleanup(hs.Close)
+		r.url = hs.URL
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	r.stop = stop
+	go func() { r.ended <- r.in.Run(ctx) }()
+	wait(t, "the bridge to start", r.bridge.started)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the log is\n%s", r.out)
+		}
+	})
+	return r
+}
+
+// free lets the bridge go.
+func (r *rig) free() { close(r.bridge.release) }
+
+// result waits for Run. The database has to be closed then.
+func (r *rig) result() error {
+	r.Helper()
+	err := wait(r.T, "Run to return", r.ended)
+	select {
+	case <-r.closed:
+	default:
+		r.Error("Run has returned and the database is open")
+	}
+	return err
+}
+
+// create sends CreateThread and finishes the request only when it is told to.
+func (r *rig) create() (finish func(), status chan string) {
+	body, w := io.Pipe()
+	req, err := http.NewRequestWithContext(r.Context(), "POST", r.url+botcorev1connect.ClientServiceCreateThreadProcedure, body)
+	if err != nil {
+		r.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set(rpc.VersionHeader, command.ProtocolVersion)
+	status = make(chan string, 1)
+	go func() {
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			status <- err.Error()
+			return
+		}
+		defer res.Body.Close()
+		_, _ = io.Copy(io.Discard, res.Body)
+		status <- res.Status
+	}()
+	until(r.T, "the call to begin", func() bool { return r.in.calls.count() > 0 })
+	return func() {
+		_, _ = io.WriteString(w, `{"scope": ["acme"], "runtime": "rt"}`)
+		_ = w.Close()
+	}, status
+}
+
+func (r *rig) refusesCalls() bool {
+	r.in.calls.mu.Lock()
+	defer r.in.calls.mu.Unlock()
+	return r.in.calls.refused
+}
+
+func TestDatabaseOutlivesTheBridges(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.bridge.last = func() {
+			if _, e := r.in.app.Commands.CreateThread(context.Background(), command.Local(), []string{"acme"}, nil, "rt", ""); e != nil {
+				t.Errorf("a bridge that is stopping can't use the database: %v", e)
+			}
+		}
+		r.stop()
+		wait(t, "the bridge to be told", r.bridge.told)
+		wait(t, "the calls to be over", r.in.calls.none)
+		select { // nothing may happen now, so this decides nothing that is right
+		case <-r.closed:
+		case err := <-r.ended:
+			t.Fatalf("Run returned %v while a bridge works", err)
+		case <-time.After(time.Second):
+		}
+		r.free()
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// What an instance has begun when it is told to stop, it finishes.
+func TestOpenCallsFinish(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.free()
+		finish, status := r.create()
+		r.stop()
+		until(t, "calls to be refused", r.refusesCalls)
+		w := httptest.NewRecorder()
+		r.in.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/", nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("a call that comes now: status %d", w.Code)
+		}
+		finish()
+		if got := wait(t, "the answer", status); got != "200 OK" {
+			t.Errorf("the open call: %s", got)
+		}
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+		var n int
+		if r.db.Row(t, []any{&n}, `SELECT count(*) FROM threads`); n != 1 {
+			t.Errorf("%d threads are stored; want that of the open call", n)
+		}
+	})
+}
+
+// Streams end at once, whatever time the other calls have.
+// The bus stops with the engine, and what the last calls do comes after that. The
+// other instances hear of it all the same.
+func TestLastCallsAreAnnounced(t *testing.T) {
+	r := newRig(t, false, command.AppOptions{}, nil)
+	if r.db.Pool() == nil {
+		r.free()
+		r.stop()
+		_ = r.result()
+		t.Skip("only Postgres has notifications")
+	}
+	heard, listening := make(chan string, 100), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) { heard <- p })
+	}()
+	defer func() { cancel(); <-done }()
+	wait(t, "the test to listen", listening)
+	th, e := r.in.app.Commands.CreateThread(t.Context(), command.Local(), []string{"acme"}, nil, "rt", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.bridge.last = func() {
+		// Only the test's own connection is left.
+		until(t, "the bus to end", func() bool {
+			var n int
+			r.db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'botcore_' || md5(current_schema()) || '/%'`)
+			return n == 1
+		})
+		if e := r.in.app.Commands.Delete(context.Background(), command.Local(), th, false); e != nil {
+			t.Error(e)
+		}
+	}
+	r.stop()
+	r.free()
+	if err := r.result(); err != nil {
+		t.Error(err)
+	}
+	for {
+		if _, kinds, _ := strings.Cut(wait(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
+			return
+		}
+	}
+}
+
+func TestStreamsEnd(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.free()
+		header := func(h http.Header) {
+			h.Set("Authorization", "Bearer "+testToken)
+			h.Set(rpc.VersionHeader, command.ProtocolVersion)
+		}
+		hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
+		header(hello.Header())
+		work, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(t.Context(), hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.Close()
+		follow := connect.NewRequest(&botcorev1.SubscribeRequest{Selector: &botcorev1.Selector{
+			Rule: &botcorev1.Selector_Under{Under: &botcorev1.ScopePath{Tiers: []string{"acme"}}}}})
+		header(follow.Header())
+		events, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url).Subscribe(t.Context(), follow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer events.Close()
+		if !work.Receive() || !events.Receive() {
+			t.Fatalf("the streams don't begin: %v, %v", work.Err(), events.Err())
+		}
+		r.stop()
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+		for work.Receive() {
+		}
+		for events.Receive() {
+		}
+		// It is what the SDKs connect again after.
+		if connect.CodeOf(work.Err()) != connect.CodeUnavailable || connect.CodeOf(events.Err()) != connect.CodeUnavailable {
+			t.Errorf("the streams ended with %v and %v; want both unavailable", work.Err(), events.Err())
+		}
+		if strings.Contains(r.out.String(), "cut off") {
+			t.Error("the log says that calls were cut off")
+		}
+	})
+}
+
+// What a runner was offered and hasn't accepted goes back before the database
+// closes, so that another instance can give the turn to somebody else at once.
+func TestStopGivesOffersBack(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		r := newRig(t, listen, command.AppOptions{}, nil)
+		r.free()
+		header := func(h http.Header) {
+			h.Set("Authorization", "Bearer "+testToken)
+			h.Set(rpc.VersionHeader, command.ProtocolVersion)
+		}
+		hello := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r", MaxTurns: 1, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt"}}})
+		header(hello.Header())
+		work, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(t.Context(), hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.Close()
+		client := botcorev1connect.NewClientServiceClient(http.DefaultClient, r.url)
+		create := connect.NewRequest(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}})
+		header(create.Header())
+		made, err := client.CreateThread(t.Context(), create)
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread := made.Msg.GetThreadId()
+		submit := connect.NewRequest(&botcorev1.SubmitRequest{ThreadId: thread, Input: []*botcorev1.Message{{Role: "user", Text: "hi"}}})
+		header(submit.Header())
+		if _, err := client.Submit(t.Context(), submit); err != nil {
+			t.Fatal(err)
+		}
+		for work.Receive() && work.Msg().GetOffer() == nil {
+		}
+		if work.Msg().GetOffer().GetLease().GetThreadId() != thread {
+			t.Fatalf("no offer came: %v", work.Err())
+		}
+		r.stop()
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+		p, err := r.db.Store.Peek(t.Context(), thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Owned || !p.Ready || p.Accepted || p.RuntimeVersion != "" {
+			t.Errorf("the thread is %+v; want it free, with a turn that waits", p)
+		}
+	})
+}
+
+// A call that doesn't finish in time is cut off, and the database waits for it
+// to return. That is no failure of a stop that was asked for.
+func TestSlowCallsAreCutOff(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		began := make(chan struct{})
+		r := newRig(t, listen, command.AppOptions{}, func(r *rig) {
+			r.in.grace = stopTimeout
+			r.in.rpc = http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				close(began)
+				<-req.Context().Done()
+			})
+		})
+		r.free()
+		go func() {
+			if res, err := http.Get(r.url); err == nil {
+				_ = res.Body.Close()
+			}
+		}()
+		wait(t, "the call to begin", began)
+		r.stop()
+		if err := r.result(); err != nil {
+			t.Error(err)
+		}
+		if log := r.out.String(); !strings.Contains(log, "cut off") || !strings.Contains(log, "calls=1") {
+			t.Error("the log doesn't say that one call was cut off")
+		}
+	})
+}
+
+// A call that waits for its caller notices no context, only that the connection
+// is closed.
+func TestCallersThatHangAreCutOff(t *testing.T) {
+	r := newRig(t, true, command.AppOptions{}, func(r *rig) { r.in.grace = stopTimeout })
+	r.free()
+	finish, _ := r.create()
+	defer finish()
+	r.stop()
+	if err := r.result(); err != nil {
+		t.Error(err)
+	}
+}
+
+// If the listener fails, everything else stops too, and Run says why.
+func TestListenerFails(t *testing.T) {
+	r := newRig(t, true, command.AppOptions{}, nil)
+	finish, status := r.create()
+	if err := r.in.ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the bridge to be told", r.bridge.told)
+	finish()
+	if got := wait(t, "the answer", status); got != "200 OK" {
+		t.Errorf("the open call: %s", got)
+	}
+	r.free()
+	if err := r.result(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Run returned %v; want the listener's error", err)
+	}
+	if log := r.out.String(); !strings.Contains(log, "a part of it failed") || !strings.Contains(log, "botcore has stopped") {
+		t.Error("the log doesn't say that a part failed and that botcore has stopped")
+	}
+}
+
+type badListener struct {
+	net.Listener
+	err error
+}
+
+func (l badListener) Close() error { return errors.Join(l.Listener.Close(), l.err) }
+
+func TestShutdownErrorIsReported(t *testing.T) {
+	bad := errors.New("the address stays taken")
+	r := newRig(t, true, command.AppOptions{}, func(r *rig) { r.in.ln = badListener{r.in.ln, bad} })
+	r.free()
+	// Once a call has come through, the server has the listener.
+	finish, status := r.create()
+	finish()
+	wait(t, "the answer", status)
+	r.stop()
+	if err := r.result(); !errors.Is(err, bad) {
+		t.Errorf("Run returned %v; want what closing the listener said", err)
+	}
+}
+
+// queue is a driver that fails when it is told to.
+type queue struct {
+	fail  chan struct{}
+	atEnd error // what it returns when ctx ends
+}
+
+var errQueue = errors.New("the queue broke")
+
+func (*queue) Wake(context.Context, driver.Wake) error { return nil }
+func (*queue) Info() driver.QueueInfo                  { return driver.QueueInfo{Name: "failing"} }
+func (q *queue) Run(ctx context.Context, _ int, _ driver.Next) error {
+	select {
+	case <-ctx.Done():
+		return q.atEnd
+	case <-q.fail:
+		return errQueue
+	}
+}
+
+func TestEngineFails(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		q := &queue{fail: make(chan struct{})}
+		r := newRig(t, listen, command.AppOptions{Queue: q}, nil)
+		close(q.fail)
+		wait(t, "the bridge to be told", r.bridge.told)
+		r.free()
+		if err := r.result(); !errors.Is(err, errQueue) {
+			t.Errorf("Run returned %v; want the queue's error", err)
+		}
+	})
+}
+
+// An engine that fails while it stops is an error too, unless all it says is
+// that it was told to stop.
+func TestEngineFailsAtTheEnd(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		for _, c := range []struct{ says, want error }{
+			{fmt.Errorf("queue: %w", context.Canceled), nil},
+			{errors.Join(context.Canceled, errQueue), errQueue},
+		} {
+			r := newRig(t, listen, command.AppOptions{Queue: &queue{atEnd: c.says}}, nil)
+			r.free()
+			r.stop()
+			if err := r.result(); !errors.Is(err, c.want) {
+				t.Errorf("the engine said %q and Run returned %v; want %v", c.says, err, c.want)
+			}
+		}
+	})
+}
+
+// Whatever fails in Open, nothing stays open.
+func TestOpenFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	db := dbtest.Open(t)
+	cfg, _, err := command.ResolveConfig([]string{"--listen=" + ln.Addr().String()}, func(k string) string {
+		return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), cfg, Options{Listen: true}); err == nil || !strings.Contains(err.Error(), ln.Addr().String()) {
+		t.Errorf("on an address that is taken: %v; want an error that names it", err)
+	}
+	// Without a listener, the address doesn't matter.
+	in, err := Open(t.Context(), cfg, Options{App: command.AppOptions{Logger: slog.New(slog.DiscardHandler)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, stop := context.WithCancel(t.Context())
+	stop()
+	if err := in.Run(ended); err != nil {
+		t.Error(err)
+	}
+	if err := in.Run(ended); err == nil {
+		t.Error("Run ran twice")
+	}
+}

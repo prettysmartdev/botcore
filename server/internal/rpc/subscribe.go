@@ -11,14 +11,17 @@ import (
 
 func (s *clientServer) Subscribe(ctx context.Context, req *connect.Request[botcorev1.SubscribeRequest], stream *connect.ServerStream[botcorev1.SubscribeResponse]) error {
 	id := caller(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.stopping, cancel)()
 	m := req.Msg
 	from := command.SubscribeFrom{Cursor: m.GetCursor(), Beginning: m.GetStart() == botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING}
 	sink := &eventStream{stream: stream}
 	cerr := s.cmds.Subscribe(ctx, id, selectorIn(m.GetSelector(), 0), from, sink)
 	switch {
-	case ctx.Err() != nil:
-		// The reader left, or this instance is stopping and the reader can go on
-		// at another.
+	case s.stopping.Err() != nil:
+		return errStopping()
+	case ctx.Err() != nil: // the reader left
 		return connect.NewError(connect.CodeUnavailable, ctx.Err())
 	case sink.err != nil:
 		return sink.err

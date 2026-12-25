@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -158,9 +159,11 @@ func clamp(n int) int32 { return int32(max(math.MinInt32, min(n, math.MaxInt32))
 
 // ListEvents reads one page of a thread's log, and says where the log ends.
 func (c *Conn) ListEvents(ctx context.Context, th core.ThreadID, after int64, limit int) (events []core.Event, lastSeq int64, err error) {
-	res, err := repeat(ctx, c, clientRetryFor, c.client.ListEvents, &botcorev1.ListEventsRequest{
-		ThreadId: string(th), AfterSeq: after, Limit: clamp(limit),
-	})
+	return c.listEvents(ctx, clientRetryFor, &botcorev1.ListEventsRequest{ThreadId: string(th), AfterSeq: after, Limit: clamp(limit)})
+}
+
+func (c *Conn) listEvents(ctx context.Context, limit time.Duration, req *botcorev1.ListEventsRequest) (events []core.Event, lastSeq int64, err error) {
+	res, err := repeat(ctx, c, limit, c.client.ListEvents, req)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -253,7 +253,10 @@ func TestFailureTurnsResumeOnTheirVersion(t *testing.T) {
 	if ok := must(c.Answer(ctx, parked, b[0], "q", 1))(t).Accepted; !ok {
 		t.Error("the answer was not accepted")
 	}
-	eventually(ctx, t, "the lost lease to be cleared", func() bool { owner, _ := e.holding(ctx, crashed); return owner == "" })
+	time.Sleep(3 * time.Second) // the lease runs out, and nobody here can have the thread
+	if owner, _ := e.holding(ctx, crashed); owner == "" {
+		t.Error("botcore took the lost turn from its runner for nobody")
+	}
 	// The new version works through other threads and leaves these two alone.
 	for i := range 5 {
 		th, turns := newThread(ctx, t, c, "probe", fmt.Sprintf("say %d", i))

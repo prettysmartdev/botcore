@@ -55,7 +55,7 @@ test("errors are mapped", async () => {
 });
 
 const notices = (change: Partial<t.Notices>): t.Notices => ({
-  opened() {}, assign() {}, cancel() {}, wake() {}, deleted() {}, ...change,
+  opened() {}, offer() {}, cancel() {}, wake() {}, deleted() {}, ...change,
 });
 
 test("every request has the headers", async () => {
@@ -133,17 +133,19 @@ for (const [name, first] of Object.entries<(socket: Socket, res: http.ServerResp
   });
 }
 
+const assignment: t.Assignment = {
+  lease,
+  ttl: 60_000,
+  thread: { id: "th", scope: ["acme"], runtime: "rt", refs: { box: { value: "b1", seq: 5 } }, lastSeq: 9 },
+  turn: { id: "t2", input: [{ role: "user", text: "hi" }] },
+};
+const offer: t.Offer = { lease, turn: "t2", runtime: "rt", ttl: 60_000 };
+
 test("notices arrive in order", async () => {
   const { s, c } = await dial();
   const refs = { box: { value: "b1", seq: 5 } };
-  const assignment: t.Assignment = {
-    lease: { thread: "th", epoch: 2n, runnerId: "r" },
-    ttl: 1500,
-    thread: { id: "th", scope: ["acme"], runtime: "rt", refs, lastSeq: 9 },
-    turn: { id: "turn", input: [{ role: "user", text: "hi" }] },
-  };
   const deletion = { id: 2n ** 60n, take: "a", thread: "th", runtime: "rt", scope: ["acme"], refs };
-  s.assign(assignment);
+  s.assign({ ...assignment, ttl: 1500 });
   s.cancel("th", "turn");
   s.send({ wake: "th" });
   s.send({ deleted: deletion });
@@ -152,34 +154,61 @@ test("notices arrive in order", async () => {
   await assert.rejects(
     c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, {
       opened: () => got.push("opened"),
-      assign: (a) => got.push(a),
+      offer: (o) => got.push(o),
       cancel: (...ids) => got.push(ids),
       wake: (thread) => got.push(thread),
       deleted: (d) => (got.push(d), stop.end(new Error("enough"))),
     }),
   );
-  assert.deepEqual(got, ["opened", assignment, ["th", "turn"], "th", deletion]);
+  assert.deepEqual(got, ["opened", { ...offer, ttl: 1500 }, ["th", "turn"], "th", deletion]);
 });
 
 test("the calls between turns", async () => {
-  const next: t.Assignment = {
-    lease, ttl: 60_000,
-    thread: { id: "th", scope: [], runtime: "", refs: {}, lastSeq: 0 },
-    turn: { id: "t2", input: [] },
-  };
-  const held = state("th", { waiting: true, running: "t2", notRenewed: true });
-  const { s, c } = await dial({ next: () => next, heartbeat: () => [held] });
+  const held = state("th", { waiting: true, notRenewed: true });
+  const { s, c } = await dial({ next: () => assignment, heartbeat: () => [held] });
   const h = c.held(lease, 5000);
   for (const method of ["nextTurn", "saveRefs", "deletionDone"] as const) s.failNext(method, unreachable);
   const caps = { version: "v1", replay: false, steer: false, park: true };
-  assert.deepEqual(await h.nextTurn(never, "t1", { name: "rt", ...caps }), next);
-  assert.deepEqual(s.nexts, [{ last: "t1", runtime: { name: "", ...caps } }]);
+  assert.deepEqual(await h.nextTurn(never, { name: "rt", ...caps }), offer);
+  assert.deepEqual(s.nexts, [{ name: "", ...caps }]);
   const save = { refs: { a: "1" }, release: true, unstarted: "t2" };
   await h.saveRefs(never, save);
   assert.deepEqual(s.saves, [save]);
   await c.deletionDone(never, "r", 7n, "a");
   assert.deepEqual(s.confirmed, ["7/a"]);
   assert.deepEqual(await c.heartbeat(never, 1000, "r", [lease]), [held]);
+});
+
+test("accepting a turn", async () => {
+  const other = { ...offer, turn: "t3" };
+  const answers: t.Accepted[] = [{ assignment }, { offer: other }, {}];
+  const { s, c } = await dial({ accept: () => answers.shift()! });
+  const h = c.held(lease, 5000);
+  const caps = { version: "v1", replay: true, steer: false, park: false };
+  const accept = async () => {
+    const { sent, ...got } = await h.acceptTurn(never, "t2", { name: "rt", ...caps });
+    assert.ok(sent > 0);
+    return got;
+  };
+  s.failNext("acceptTurn", unreachable, new BotcoreError("unavailable"));
+  assert.deepEqual(await accept(), { assignment });
+  assert.equal(s.calls("acceptTurn"), 3);
+  assert.deepEqual(await accept(), { offer: other });
+  assert.deepEqual(await accept(), {});
+  assert.deepEqual(s.accepts[0], { turn: "t2", runtime: { name: "", ...caps } });
+  s.failNext("acceptTurn", new BotcoreError("lease_lost"));
+  await assert.rejects(accept(), { code: "lease_lost" });
+});
+
+// A connection that says nothing must not use up the lease in which another try would get through.
+test("one attempt to end a turn takes half a lease at most", async () => {
+  let calls = 0;
+  const { s, c } = await dial({ end: () => (++calls === 1 ? new Promise<undefined>(() => {}) : undefined) });
+  const start = performance.now();
+  assert.equal(await c.held(lease, 3000).endTurn(never, { turn: "t1", status: "done" }), undefined);
+  const took = performance.now() - start;
+  assert.ok(took >= 1400 && took < 8000, `it took ${took} ms`);
+  assert.equal(s.calls("endTurn"), 2);
 });
 
 test("text that isn't valid Unicode doesn't stop a turn from ending", async () => {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, shortError, toError } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
 import { Scope, sleep } from "../wire/index.js";
-import type { Begin, Conn, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
+import type { Begin, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
 import type { CallOptions, Child, ChildResult, Effect, Question, StepFunction, Turn } from "./runtime.js";
@@ -18,7 +18,6 @@ export class TurnRun implements Turn {
   readonly log: Log;
   // Ends when the turn has to stop.
   readonly #scope: Scope;
-  readonly #conn: Conn;
   readonly #hold: Hold;
   readonly #input: Message[];
   /** The steps that ran here. */
@@ -28,10 +27,9 @@ export class TurnRun implements Turn {
   #jobFailure: Error | undefined; // the first job that couldn't be encoded
   #over = false;
 
-  constructor(conn: Conn, hold: Hold, info: TurnInfo) {
+  constructor(hold: Hold, info: TurnInfo) {
     this.id = info.id;
     this.#input = info.input;
-    this.#conn = conn;
     this.#hold = hold;
     this.log = hold.log.with({ turn: info.id });
     this.#scope = new Scope(hold.work.signal);
@@ -107,7 +105,7 @@ export class TurnRun implements Turn {
     const scope = this.#bind(options);
     try {
       for (;;) {
-        const { events, lastSeq } = await this.#conn.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage);
+        const { events, lastSeq } = await this.call((calls) => calls.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage));
         for (const e of events) {
           yield e;
           after = e.seq;

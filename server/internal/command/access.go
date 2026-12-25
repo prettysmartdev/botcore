@@ -208,7 +208,7 @@ type ownConn struct {
 }
 
 func (c ownConn) Send(ctx context.Context, w dispatch.Work) error {
-	w.Assignment = c.id.own(w.Assignment)
+	w.Offer = c.id.ownOffer(w.Offer)
 	return c.RunnerConn.Send(ctx, w)
 }
 
@@ -218,6 +218,15 @@ func (id Identity) own(a *Assignment) *Assignment {
 	}
 	out := *a
 	out.Lease.Owner = strings.TrimPrefix(a.Lease.Owner, id.prefix())
+	return &out
+}
+
+func (id Identity) ownOffer(o *Offer) *Offer {
+	if o == nil {
+		return nil
+	}
+	out := *o
+	out.Lease.Owner = strings.TrimPrefix(o.Lease.Owner, id.prefix())
 	return &out
 }
 
@@ -294,6 +303,16 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 		a.bootstrap = h[:]
 	}
 	return a
+}
+
+// Closed reports whether nobody can get in with a token, because there is none
+// that isn't revoked. If the database doesn't say, it is false.
+func (a *Access) Closed(ctx context.Context) bool {
+	if a.bootstrap != nil {
+		return false
+	}
+	all, err := a.st.Tokens(ctx)
+	return err == nil && !slices.ContainsFunc(all, func(t model.Token) bool { return t.RevokedAt.IsZero() })
 }
 
 // Limits are what a caller may send to this instance. The frontend that reads a

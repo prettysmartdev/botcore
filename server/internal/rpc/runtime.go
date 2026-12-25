@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 type runtimeServer struct {
 	cmds *command.Commands
 	ping time.Duration
+	// stopping ends the Work streams.
+	stopping context.Context
 }
 
 func leaseIn(l *botcorev1.Lease) model.Lease {
@@ -34,12 +37,23 @@ func refsOut(in map[string]model.Ref) map[string]*botcorev1.Ref {
 	return out
 }
 
+func offerOut(o *command.Offer) *botcorev1.TurnOffer {
+	if o == nil {
+		return nil
+	}
+	return &botcorev1.TurnOffer{Lease: leaseOut(o.Lease), TurnId: o.Turn, Runtime: o.Runtime, LeaseTtl: durationpb.New(o.TTL)}
+}
+
+func leaseOut(l model.Lease) *botcorev1.Lease {
+	return &botcorev1.Lease{ThreadId: l.Thread, Epoch: l.Epoch, RunnerId: l.Owner}
+}
+
 func assignmentOut(a *command.Assignment) *botcorev1.Assignment {
 	if a == nil {
 		return nil
 	}
 	return &botcorev1.Assignment{
-		Lease: &botcorev1.Lease{ThreadId: a.Lease.Thread, Epoch: a.Lease.Epoch, RunnerId: a.Lease.Owner},
+		Lease: leaseOut(a.Lease),
 		Thread: &botcorev1.ThreadInfo{
 			Id: a.Thread.ID, Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refsOut(a.Refs),
 			LastSeq: a.Thread.LastSeq, ParentId: a.Thread.ParentID, RootId: a.Thread.RootID, Labels: a.Thread.Labels,
@@ -55,32 +69,45 @@ type conn struct {
 	out    chan *botcorev1.WorkResponse
 	mu     sync.Mutex // so that nothing is queued after close
 	closed bool
+	// offers are those that were given to the stream and whose leases may still
+	// last, oldest first. Nobody knows whether a message that was written has
+	// arrived.
+	offers []sentOffer
 }
 
-// close makes Send fail from now on, and returns the assignments that were
-// queued and never written to the stream.
-func (c *conn) close() []*botcorev1.Assignment {
+type sentOffer struct {
+	lease model.Lease
+	until time.Time
+}
+
+// close makes Send fail from now on, and returns the leases of the offers that
+// the runner may not have got.
+func (c *conn) close() []model.Lease {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
-	var left []*botcorev1.Assignment
-	for {
-		select {
-		case msg := <-c.out:
-			if a := msg.GetAssignment(); a != nil {
-				left = append(left, a)
-			}
-		default:
-			return left
+	var left []model.Lease
+	for _, o := range c.offers {
+		if time.Now().Before(o.until) {
+			left = append(left, o.lease)
 		}
 	}
+	c.offers = nil
+	return left
+}
+
+// sent notes an offer.
+func (c *conn) sent(o *command.Offer) {
+	now := time.Now()
+	c.offers = slices.DeleteFunc(c.offers, func(o sentOffer) bool { return !now.Before(o.until) })
+	c.offers = append(c.offers, sentOffer{o.Lease, now.Add(o.TTL)})
 }
 
 func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 	var msg *botcorev1.WorkResponse
 	switch {
-	case w.Assignment != nil:
-		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Assignment{Assignment: assignmentOut(w.Assignment)}}
+	case w.Offer != nil:
+		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Offer{Offer: offerOut(w.Offer)}}
 	case w.Cancel != nil:
 		msg = &botcorev1.WorkResponse{Message: &botcorev1.WorkResponse_Cancel{
 			Cancel: &botcorev1.CancelNotice{ThreadId: w.Cancel.Thread, TurnId: w.Cancel.Turn}}}
@@ -99,12 +126,15 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 		return errors.New("the runner's stream has ended")
 	}
 	// Wakes and deletions come again by themselves, so they leave room for
-	// what doesn't. A runner that can't be sent a turn loses its stream.
+	// what doesn't. A runner that can't be offered a turn loses its stream.
 	if again := w.Wake != nil || w.Deleted != nil; again && len(c.out) >= cap(c.out)/2 {
 		return errors.New("the runner's stream is busy")
 	}
 	select {
 	case c.out <- msg:
+		if w.Offer != nil {
+			c.sent(w.Offer)
+		}
 		return nil
 	default:
 		return errors.New("the runner's stream is not taking messages")
@@ -119,6 +149,7 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer context.AfterFunc(s.stopping, cancel)()
 	c := &conn{out: make(chan *botcorev1.WorkResponse, 64)}
 	defer func() { s.handBack(ctx, id, c.close()) }()
 	done := make(chan *command.Error, 1)
@@ -139,6 +170,9 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 			if cerr != nil {
 				return toConnect(cerr)
 			}
+			if s.stopping.Err() != nil {
+				return errStopping()
+			}
 			return ctxErr(ctx)
 		case msg = <-c.out:
 		case <-t.C:
@@ -152,17 +186,26 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 }
 
-// handBack returns turns that a runner was never told of, so that they run
-// elsewhere at once and count no attempt. An assignment whose write failed
-// is not one of them: the runner may have it. Its lease decides.
-func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, unsent []*botcorev1.Assignment) {
+// handBack takes back what a runner was offered on a stream that has ended, so
+// that it goes elsewhere at once. Turns that the runner has accepted stay with it.
+func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, offered []model.Lease) {
 	// The stream's own context has ended.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	for _, a := range unsent {
-		// If this fails, the lease runs out and the turn is a lost one.
-		_, _ = s.cmds.SaveRefs(ctx, id, leaseIn(a.GetLease()), nil, true, a.GetTurn().GetId())
+	for _, l := range offered {
+		// If this fails, the offer's lease runs out soon.
+		_ = s.cmds.WithdrawOffer(ctx, id, l)
 	}
+}
+
+func (s *runtimeServer) AcceptTurn(ctx context.Context, req *connect.Request[botcorev1.AcceptTurnRequest]) (*connect.Response[botcorev1.AcceptTurnResponse], error) {
+	id := caller(ctx)
+	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
+	a, next, cerr := s.cmds.AcceptTurn(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetTurnId(), rt)
+	if cerr != nil {
+		return nil, toConnect(cerr)
+	}
+	return connect.NewResponse(&botcorev1.AcceptTurnResponse{Assignment: assignmentOut(a), Offer: offerOut(next)}), nil
 }
 
 func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
@@ -272,17 +315,17 @@ func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcor
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.EndTurnResponse{Next: assignmentOut(next)}), nil
+	return connect.NewResponse(&botcorev1.EndTurnResponse{Offer: offerOut(next)}), nil
 }
 
 func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
 	id := caller(ctx)
 	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
-	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetLastTurnId(), rt)
+	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), rt)
 	if cerr != nil {
 		return nil, toConnect(cerr)
 	}
-	return connect.NewResponse(&botcorev1.NextTurnResponse{Next: assignmentOut(next)}), nil
+	return connect.NewResponse(&botcorev1.NextTurnResponse{Offer: offerOut(next)}), nil
 }
 
 func (s *runtimeServer) DeletionDone(ctx context.Context, req *connect.Request[botcorev1.DeletionDoneRequest]) (*connect.Response[botcorev1.DeletionDoneResponse], error) {

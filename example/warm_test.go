@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -349,29 +350,30 @@ func TestBots(t *testing.T) {
 	}
 }
 
-// nextTurns is a network on which the answers of NextTurn can get lost, and which
-// can send an old request again.
-type nextTurns struct {
+// lossy is a network on which the answers to one method can get lost, and which
+// can send old requests again.
+type lossy struct {
 	work severable // for the work stream alone
 
-	mu      sync.Mutex
-	losing  bool
-	lost    int
-	request *http.Request // the last one
-	body    []byte
+	mu     sync.Mutex
+	losing string // the method
+	lost   int
+	last   map[string]*http.Request // by method, with GetBody set
 }
 
-func newNextTurns() *nextTurns {
-	n := &nextTurns{work: severable{next: http.DefaultTransport}}
+func newLossy() *lossy {
+	n := &lossy{work: severable{next: http.DefaultTransport}, last: map[string]*http.Request{}}
 	n.work.gone, n.work.cut = context.WithCancel(context.Background())
 	return n
 }
 
-func (n *nextTurns) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(req.URL.Path, "/Work") {
+func (n *lossy) RoundTrip(req *http.Request) (*http.Response, error) {
+	method := path.Base(req.URL.Path)
+	switch method {
+	case "Work":
 		return n.work.RoundTrip(req)
-	}
-	if !strings.HasSuffix(req.URL.Path, "/NextTurn") {
+	case "NextTurn", "AcceptTurn":
+	default:
 		return http.DefaultTransport.RoundTrip(req)
 	}
 	body, err := io.ReadAll(req.Body)
@@ -379,14 +381,16 @@ func (n *nextTurns) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
+	req = req.Clone(req.Context())
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	req.Body, _ = req.GetBody()
 	n.mu.Lock()
-	n.request, n.body = req, body
+	n.last[method] = req
 	n.mu.Unlock()
 	res, err := http.DefaultTransport.RoundTrip(req)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err == nil && n.losing {
+	if err == nil && n.losing == method {
 		n.lost++
 		res.Body.Close()
 		return nil, errors.New("the answer got lost")
@@ -394,23 +398,28 @@ func (n *nextTurns) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-func (n *nextTurns) lose(losing bool) {
+// lose loses the answers to a method from now on, or to none.
+func (n *lossy) lose(method string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.losing = losing
+	n.losing = method
 }
 
-// again sends the last NextTurn once more, naming another last turn. Nobody reads
-// the answer. Turn ids all have the same length, so the message stays valid.
-func (n *nextTurns) again(ctx context.Context, was, now core.TurnID) error {
+func (n *lossy) losses() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	body := bytes.ReplaceAll(n.body, []byte(was), []byte(now))
-	if !bytes.Contains(body, []byte(now)) { // the runner may have asked since
-		return errors.New("the request names neither turn")
+	return n.lost
+}
+
+// again sends the last request of a method once more. Nobody reads the answer.
+func (n *lossy) again(ctx context.Context, method string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.last[method] == nil {
+		return fmt.Errorf("there was no %s", method)
 	}
-	req := n.request.Clone(ctx)
-	req.Body = io.NopCloser(bytes.NewReader(body))
+	req := n.last[method].Clone(ctx)
+	req.Body, _ = req.GetBody()
 	res, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		return err
@@ -430,39 +439,44 @@ func wantOneRun(t *testing.T, e *env, evs []core.Event, th core.ThreadID, turn c
 	}
 }
 
-// The runner's NextTurn starts a turn, but every answer gets lost, for longer
-// than the call is retried. The turn runs all the same, once, on the runner that
-// was given it: its runtime can't replay, so any other way out would fail it.
-func TestAnswersOfNextTurnGetLost(t *testing.T) {
-	const ttl = time.Second
-	e := newEnv(t, envOptions{leaseTTL: ttl})
-	ctx := testContext(t)
-	c := e.client(0)
-	net := newNextTurns()
-	e.netRunner("a", net, runtime.Capabilities{})
-	th, turns := newThread(ctx, t, c, "probe", "say one")
-	wantEnd(ctx, t, c, th, turns[0], "done")
-	e.awaitIdle(ctx, th, "a")
+// The answers to NextTurn or AcceptTurn get lost for longer than a lease lasts.
+// The turn runs all the same, once, on the runner that has the thread: its runtime
+// can't replay, so any other way out would fail it.
+func TestAnswersGetLost(t *testing.T) {
+	for _, method := range []string{"NextTurn", "AcceptTurn"} {
+		t.Run(method, func(t *testing.T) {
+			const ttl = time.Second
+			e := newEnv(t, envOptions{leaseTTL: ttl})
+			ctx := testContext(t)
+			c := e.client(0)
+			net := newLossy()
+			e.netRunner("a", net, runtime.Capabilities{})
+			th, turns := newThread(ctx, t, c, "probe", "say one")
+			wantEnd(ctx, t, c, th, turns[0], "done")
+			e.awaitIdle(ctx, th, "a")
 
-	net.lose(true)
-	second := submit(ctx, t, c, th, "say two")
-	time.Sleep(ttl * 3 / 2) // a call is retried for one lease length
-	net.lose(false)
-	evs, _ := wantEnd(ctx, t, c, th, second, "done")
-	wantOneRun(t, e, evs, th, second)
-	if net.lost < 2 {
-		t.Errorf("%d answers got lost, want several", net.lost)
+			net.lose(method)
+			second := submit(ctx, t, c, th, "say two")
+			time.Sleep(ttl * 3 / 2)
+			net.lose("")
+			evs, _ := wantEnd(ctx, t, c, th, second, "done")
+			wantOneRun(t, e, evs, th, second)
+			if n := net.losses(); n < 2 {
+				t.Errorf("%d answers got lost, want several", n)
+			}
+		})
 	}
 }
 
-// A NextTurn that was delayed on the way arrives when the runner is idle again,
-// and starts a turn whose answer nobody reads. The runner hears of the turn with
-// its next heartbeat, and runs it. No wake can tell it: its work stream is cut.
-func TestLateNextTurnStartsATurn(t *testing.T) {
+// Requests that were delayed on the way arrive when the runner is idle again and
+// another turn waits. They start nothing, for nobody reads the answers. The
+// runner hears of the turn with its next heartbeat, and runs it. No wake can tell
+// it: its work stream is cut.
+func TestLateRequestsStartNothing(t *testing.T) {
 	e := newEnv(t, envOptions{leaseTTL: 3 * time.Second})
 	ctx := testContext(t)
 	c := e.client(0)
-	net := newNextTurns()
+	net := newLossy()
 	e.netRunner("a", net, runtime.Capabilities{})
 	th, turns := newThread(ctx, t, c, "probe", "say one")
 	wantEnd(ctx, t, c, th, turns[0], "done")
@@ -473,12 +487,13 @@ func TestLateNextTurnStartsATurn(t *testing.T) {
 
 	net.work.cut()
 	third := submit(ctx, t, c, th, "say three")
-	if err := net.again(ctx, turns[0], second); err != nil {
-		t.Fatal(err)
-	}
-	if n := countStarts(must(readLog(ctx, c, th))(t), third); n != 1 {
-		t.Fatalf("the late request started the turn %d times, want once", n)
+	for _, method := range []string{"AcceptTurn", "NextTurn"} {
+		if err := net.again(ctx, method); err != nil {
+			t.Fatal(err)
+		}
 	}
 	evs, _ := wantEnd(ctx, t, c, th, third, "done")
-	wantOneRun(t, e, evs, th, third)
+	for _, turn := range []core.TurnID{second, third} {
+		wantOneRun(t, e, evs, th, turn)
+	}
 }
