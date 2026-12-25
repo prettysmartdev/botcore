@@ -280,11 +280,9 @@ func TestCancelWhileAccepting(t *testing.T) {
 	s.Send(wiretest.Notice{Deleted: &wire.Deletion{ID: 7, Take: "a", Thread: "other", Runtime: "agent"}})
 	wiretest.Wait(t, "the deletion", func() bool { return len(s.Confirmed()) == 1 })
 	close(answer)
-	wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+	wiretest.Wait(t, "the thread to be given up", func() bool { return len(s.Saves()) == 1 })
 	equal(t, "ends", s.Ends(), []wire.End{{Turn: "t1", Status: wire.TurnCancelled}})
-	if slices.Contains(b.noted(), "run t1") {
-		t.Errorf("a cancelled turn ran: %q", b.noted())
-	}
+	equal(t, "calls", b.noted(), []string{"deleted other", "save th map[] release=true"}) // it wasn't even opened
 }
 
 // A thread that comes back to the runner while its last instance still closes
@@ -740,6 +738,48 @@ func TestEndTurnOutlastsTheLease(t *testing.T) {
 	b.await(t, "open th", "run t1", `stored "t1"`)
 	s.Send(wiretest.Notice{Wake: "th"})
 	b.await(t, "open th", "run t1", `stored "t1"`, "run t2")
+}
+
+// Without heartbeats after a turn, its instance is neither kept nor paused: another
+// runner may have the thread by then, and botcore can't refuse what a Pause does to
+// a box.
+func TestSelfStopAfterATurn(t *testing.T) {
+	const ttl = 3 * time.Second // the turn has two thirds of it to end
+	for name, idle := range map[string]time.Duration{"idle": time.Hour, "pausing": -1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := &box{pause: func(ctx context.Context) (map[string]string, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}}
+			s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) {
+				return nil, wiretest.ErrUnreachable
+			}})
+			start(t, s, b, func(c *runtime.Config) { c.IdleTimeout, c.PauseTimeout = idle, time.Hour })
+			s.Assign(on("th", 1, "t1", ttl))
+			want := []string{"open th", "run t1", "close th"}
+			if idle < 0 {
+				want = []string{"open th", "run t1", "pause th", "the context from Open ended early", "close th"}
+			}
+			b.await(t, want...)
+			equal(t, "ends", len(s.Ends()), 1)
+		})
+	}
+}
+
+// Every botcore says how long the lease of a turn lasts. If one doesn't, the length
+// of the offer has to do.
+func TestAssignmentWithoutALeaseLength(t *testing.T) {
+	b := &box{run: func(ctx context.Context, _ core.ThreadID, _ runtime.Turn) error {
+		return wire.Sleep(ctx, time.Second) // for a self-stop
+	}}
+	s := wiretest.New(t, wiretest.Hooks{SaveRefs: b.saves, Accept: func(a wiretest.Accept) (*wire.Assignment, *wire.Offer, error) {
+		as := on("th", 1, a.Turn, 0)
+		return &as, nil, nil
+	}})
+	start(t, s, b)
+	s.Assign(on("th", 1, "t1", longTTL))
+	b.await(t, "open th", "run t1", "pause th", "save th map[snap:th] release=true", "close th")
 }
 
 // What ends the tries to store the end of a turn, and what the runner does then.

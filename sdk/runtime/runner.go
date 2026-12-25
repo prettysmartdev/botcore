@@ -313,7 +313,9 @@ func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.O
 	case a == nil:
 		return nil, next, "", true
 	}
-	h.calls = r.conn.Held(h.lease, a.TTL)
+	if a.TTL > 0 { // otherwise the length it had has to do
+		h.calls = r.conn.Held(h.lease, a.TTL)
+	}
 	h.accepted(a.TTL, sent)
 	return a, nil, "", false
 }
@@ -324,8 +326,8 @@ func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.O
 // before RunTurn was called for it.
 func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Offer, unstarted core.TurnID, stay bool) {
 	t := newTurn(h, a.Turn)
-	var err error
-	if s == nil {
+	err := context.Cause(t.ctx) // a cancel can come before the turn does
+	if err == nil && s == nil {
 		s, err = r.open(h, t, a)
 	}
 	if err == nil && t.ctx.Err() != nil {

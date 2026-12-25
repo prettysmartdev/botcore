@@ -123,7 +123,10 @@ func (h *hold) renewed(sent time.Time) {
 func (h *hold) accepted(ttl time.Duration, sent time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.ttl, h.extended, h.relied = ttl, sent, true
+	if ttl > 0 {
+		h.ttl = ttl
+	}
+	h.extended, h.relied = sent, true
 	h.expiry.Reset(max(h.left(), 0))
 }
 
