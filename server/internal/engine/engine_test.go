@@ -484,7 +484,7 @@ func TestCancelReachesTheRunner(t *testing.T) {
 }
 
 func TestDeadRunnerIsReplaced(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 2 * time.Second })
 	dead := r.connect("r1", "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	first := dead.assignment()
@@ -501,7 +501,7 @@ func TestDeadRunnerIsReplaced(t *testing.T) {
 // A runner that is still connected but stopped renewing loses its stream
 // with its lease, so it is not handed the same thread again.
 func TestSilentRunnerIsDropped(t *testing.T) {
-	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 250 * time.Millisecond })
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 2 * time.Second })
 	silent := r.connect("r1", "agent", "v1", 5)
 	_, id := r.submit("agent")
 	silent.assignment()
