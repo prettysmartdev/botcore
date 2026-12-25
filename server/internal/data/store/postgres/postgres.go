@@ -29,9 +29,9 @@ type Store struct {
 	pool *pgxpool.Pool
 	// announce is what SetAnnouncer has set.
 	announce func(context.Context, store.Committed)
-	// feeds is a small pool for reading feeds, opened when it is first needed.
+	// readers is a small pool for reading feeds, opened when it is first needed.
 	// Live readers shouldn't wait behind everything that is being stored.
-	feeds func() (*pgxpool.Pool, error)
+	readers func() (*pgxpool.Pool, error)
 	// catchUps is how many reads for single readers that pool has room for.
 	catchUps atomic.Int32
 	// txs has a place for each transaction of run: one less than the pool has
@@ -68,7 +68,7 @@ func New(pool *pgxpool.Pool) *Store {
 	s.catchUps.Store(int32(catchUps(pool)))
 	s.SetTimeouts(0, 0)
 	s.SetLease(30 * time.Second)
-	s.feeds = sync.OnceValues(func() (*pgxpool.Pool, error) {
+	s.readers = sync.OnceValues(func() (*pgxpool.Pool, error) {
 		cfg := pool.Config()
 		// One more for the read that serves all live readers.
 		cfg.MaxConns, cfg.MinConns, cfg.MinIdleConns = s.catchUps.Load()+1, 0, 0
@@ -96,7 +96,7 @@ func (s *Store) SetTimeouts(idle, lock time.Duration) {
 // Close closes the connections that the store opened itself. The pool that New
 // was given is the caller's. Nothing may use the store any more.
 func (s *Store) Close() {
-	if p, err := s.feeds(); err == nil {
+	if p, err := s.readers(); err == nil {
 		p.Close()
 	}
 }

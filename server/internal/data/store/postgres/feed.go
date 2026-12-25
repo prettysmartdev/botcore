@@ -31,18 +31,18 @@ import (
 // cluster but another history, such as that of a promoted standby, NoteHistory
 // raises it. Reads only say what they found, and write nothing.
 
-// lockFeed takes the feed's lock, which no other botcore waits for, before
+// lockAppend takes the append lock, which no other botcore waits for, before
 // anything can give the transaction an id. The database refuses events from one
 // that didn't do that. It lasts until the transaction ends, so a pooler can sit
 // in between.
-var lockFeed = fmt.Sprintf(`SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
-	set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, schema.FeedLock)
+var lockAppend = fmt.Sprintf(`SELECT pg_advisory_xact_lock_shared(%d, 'events'::regclass::oid::int),
+	set_config('botcore.feed', CASE WHEN pg_current_xact_id_if_assigned() IS NULL THEN 'locked' ELSE 'late' END, true)`, schema.AppendLock)
 
 // begins are the messages that begin transactions. Each is one message, and
 // costs no round trip more than BEGIN does.
 type begins struct {
-	plain string
-	feed  string // may store events
+	plain     string
+	appending string // may store events
 }
 
 // newBegins makes them with the limits that the server puts on a transaction.
@@ -52,12 +52,11 @@ func newBegins(idle, lock time.Duration) begins {
 	plain := fmt.Sprintf(`BEGIN ISOLATION LEVEL READ COMMITTED;
 	SET LOCAL idle_in_transaction_session_timeout = %d;
 	SET LOCAL lock_timeout = %d`, idle.Milliseconds(), lock.Milliseconds())
-	feed := plain + ";\n	" + lockFeed
-	return begins{plain: plain, feed: feed}
+	return begins{plain: plain, appending: plain + ";\n	" + lockAppend}
 }
 
 // horizonQuery finds the transaction id up to which the feed can be read. A
-// writer is a transaction that has the feed's lock. This statement
+// writer is a transaction that has the append lock. This statement
 //
 //	(a) takes xmax from its snapshot, which Postgres makes before it runs it,
 //	(b) then reads the table of locks once: the writers, and their ids,
@@ -102,7 +101,7 @@ var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
 			WHERE NOT EXISTS (SELECT FROM b WHERE b.locktype = 'transactionid' AND b.id = x::text::bigint & 4294967295)
 				AND pg_xact_status(x) = 'in progress')
 		END)
-	FROM a, feed f`, schema.FeedLock)
+	FROM a, feed f`, schema.AppendLock)
 
 // recorded and current are the history that the generation belongs to, in a row f
 // of feed, and the one that the database has now, in h from botcore_history. The
@@ -213,7 +212,7 @@ type horizon struct{ generation, id int64 }
 
 // read finds the horizon and calls fn to read pages up to it.
 func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store.Page, error)) (store.Page, error) {
-	pool, err := s.feeds()
+	pool, err := s.readers()
 	if err != nil {
 		return store.Page{}, err
 	}

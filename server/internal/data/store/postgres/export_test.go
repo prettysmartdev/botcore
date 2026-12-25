@@ -30,8 +30,8 @@ func (s *Store) Waiting() (n int) {
 	return n
 }
 
-// LockFeed is for a test that does what it does in another order.
-var LockFeed = lockFeed
+// LockAppend is for a test that does what it does in another order.
+var LockAppend = lockAppend
 
 // ReadyQuery and ReadyArgs are for tests that ask for its plan.
 var (

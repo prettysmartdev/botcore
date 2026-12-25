@@ -27,7 +27,7 @@ import (
 // Such tries stand in no line of Postgres's, and where others want the threads
 // all the time, somebody may have them at each try. So there is a last resort:
 // after a while, one write of the instance at a time waits in Postgres. If it may
-// store events, it has the feed's lock and holds the feeds up from its first thread
+// store events, it has the append lock and holds the feeds up from its first thread
 // on until it has the last. Late events do less harm than a result that isn't
 // stored before the lease is over.
 //

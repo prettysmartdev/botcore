@@ -535,7 +535,7 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 		t.Errorf("%s, tracked %v, %v; want a timeline", now, tracked, err)
 	}
 	// A writer of the one role holds readers of the other up.
-	writer, id := open(t, b.pool, lockFeed)
+	writer, id := open(t, b.pool, lockAppend)
 	for next := id; next < 4<<32+10; {
 		if err := admin.QueryRow(t.Context(), `SELECT pg_current_xact_id()::text::bigint`).Scan(&next); err != nil {
 			t.Fatal(err)

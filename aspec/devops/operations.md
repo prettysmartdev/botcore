@@ -159,7 +159,7 @@ Backup and restore:
 - botcore logs once per start if the database can't show every restore (`doesn't tell all that would show a restore`): a Postgres that doesn't tell its timeline, or a SQLite file anywhere but on Linux. Raise by hand after a restore or a promotion there.
 
 Logical replicas on Postgres:
-- The database refuses events that were not stored under the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
+- The database refuses events that were not stored under the append lock, which its error calls the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
 - Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
 - To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
 - Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
@@ -196,7 +196,7 @@ Advisory locks on Postgres. botcore takes these three and no others. They have t
 
 | Lock | Class | Second key | Taken |
 |---|---|---|---|
-| Feed | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
+| Append | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
 | Migration | `1651471460` | The oid of the Postgres schema that the tables are in | Alone, by `botcore migrate`, until it is done |
 | Turn | `1651471461` | A hash of the thread's id: `uuid_hash(id)`, which `pg_locks` shows in `objid` as `uuid_hash(id)::bigint & 4294967295` | Shared, by a write to the thread, and alone by one that waits for it in Postgres. Until the transaction ends |
 

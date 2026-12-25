@@ -12,7 +12,7 @@ import (
 
 // fenced is one transaction that has the thread's row locked under a matching epoch
 // and owner; see ops.Fenced. Only its Append stores events, and only Store.fenced
-// makes one, in a transaction that has the feed's lock.
+// makes one, in a transaction that has the append lock.
 type fenced struct {
 	*ops.Fenced
 	*txn
@@ -39,7 +39,7 @@ const family = `SELECT id FROM threads WHERE id = $1
 
 // fenced is Fenced, and with a list of threads to lock it is FencedTree.
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(store.Fenced) error) error {
-	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.feed, list: tree, parent: tree != "", lease: &l}
+	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.appending, list: tree, parent: tree != "", lease: &l}
 	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
 		thread := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == l.Thread })]
 		var locked func(context.Context) ([]string, error)

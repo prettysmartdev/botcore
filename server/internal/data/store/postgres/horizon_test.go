@@ -110,21 +110,21 @@ func TestForeignTransactionsHoldNothingUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = idle.Rollback(ctx) }()
-	if _, err := idle.Exec(ctx, lockFeed); err != nil {
+	if _, err := idle.Exec(ctx, lockAppend); err != nil {
 		t.Fatal(err)
 	}
 	m.add(0, "e")
 	m.all(5)
 }
 
-const lockFeed = `SELECT pg_advisory_xact_lock_shared(1651471459, 'events'::regclass::oid::int)`
+const lockAppend = `SELECT pg_advisory_xact_lock_shared(1651471459, 'events'::regclass::oid::int)`
 
 // A transaction has its id a moment before pg_locks shows it. Here that moment
 // lasts: the reader's pg_locks is a view without the one row.
 func TestWriterWhoseIDDoesNotShowYet(t *testing.T) {
 	m := newMovedLog(t)
 	pool := m.db.Pool()
-	writer, id := open(t, pool, lockFeed)
+	writer, id := open(t, pool, lockAppend)
 	m.db.Exec(t, fmt.Sprintf(`CREATE VIEW pg_locks AS SELECT * FROM pg_catalog.pg_locks
 		WHERE transactionid IS NULL OR transactionid::text <> '%d'`, id&(1<<32-1)))
 	cfg := pool.Config()
@@ -154,7 +154,7 @@ func TestWriterWhoseIDDoesNotShowYet(t *testing.T) {
 	}
 }
 
-// Events are refused from whoever doesn't have the feed's lock, or took it
+// Events are refused from whoever doesn't have the append lock, or took it
 // after getting an id, as an instance of an older version would.
 func TestEventsNeedTheLock(t *testing.T) {
 	m := newMovedLog(t)
@@ -168,7 +168,7 @@ func TestEventsNeedTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, sql := range []string{`SELECT pg_current_xact_id()`, postgres.LockFeed} {
+	for _, sql := range []string{`SELECT pg_current_xact_id()`, postgres.LockAppend} {
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
