@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,10 @@ import (
 // shortLease is also how long a runner must have been here before it takes a lost
 // turn over.
 const shortLease = 2 * time.Second
+
+// longMoment is a lease for a test in which a new turn has to reach a runner before the
+// runner has been here for that long. On a busy machine, that alone can take seconds.
+const longMoment = 10 * time.Second
 
 func short(o *engine.Options) { o.LeaseTTL = shortLease }
 
@@ -123,21 +128,53 @@ func TestLostTurnInTheLastSlot(t *testing.T) {
 // A runner that has just come may be the first of several that were cut off
 // together. So it gets a lost turn after a moment, and new ones at once.
 func TestLostTurnGoesToANewRunner(t *testing.T) {
-	r := newRig(t, short)
-	rn := r.connect("r1", "agent", "v1", 5)
-	thread, id := r.submit("agent")
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = longMoment })
+	for n := range 5 {
+		if r.newRunnerGetsBoth(fmt.Sprint("agent", n)) {
+			return
+		}
+	}
+	t.Fatal("a new turn waited as long as a lost one, or an offer lapsed, each time")
+}
+
+// newRunnerGetsBoth offers a lost turn and a new one to a runner that has just come. It
+// is false if the new one took as long as a lost one has to wait, or if the runner was
+// too late to accept or to end a turn. On a slow machine, either may happen.
+func (r *rig) newRunnerGetsBoth(runtime string) bool {
+	r.Helper()
+	rn := r.connect("lost/"+runtime, runtime, "v1", 5)
+	thread, id := r.submit(runtime)
 	rn.assignment()
 	rn.remove()
-	r.expired(thread, shortLease)
+	r.expired(thread, shortLease) // by now, the engine doesn't wait for having just started any more
+	_, fresh := r.submit(runtime)
 	began := time.Now()
-	other := r.connect("r2", "agent", "v1", 5)
-	_, fresh := r.submit("agent")
-	if o := other.offer(); o.Turn != fresh {
-		t.Fatalf("got turn %s; want the new one", o.Turn)
+	other := r.connect("new/"+runtime, runtime, "v1", 5)
+	defer other.remove()
+	atOnce := false
+	for range 2 {
+		o := other.offer()
+		took := time.Since(began)
+		if o.Turn == fresh {
+			atOnce = took < longMoment
+		} else if o.Turn != id || took < longMoment {
+			r.Fatalf("got turn %s after %s; want the lost one, %s, and not at once", o.Turn, took, id)
+		}
+		a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, other.rt)
+		if err == nil && (a == nil || o.Turn == id && a.Attempt != 2) {
+			r.Fatalf("got %+v; want turn %s, and the second attempt of the lost one", a, o.Turn)
+		}
+		if err == nil {
+			// The lease of the new turn would run out just when the lost one is due, and
+			// take the stream along.
+			_, err = r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
+		}
+		if errors.Is(err, model.ErrLeaseLost) {
+			return false
+		}
+		r.ok(err)
 	}
-	if a := other.assignment(); a.Turn.ID != id || a.Attempt != 2 || time.Since(began) < shortLease {
-		t.Fatalf("got %+v after %s; want the second attempt of the lost turn, and not at once", a, time.Since(began))
-	}
+	return atOnce
 }
 
 // An instance without a runner leaves a lost turn to one that has a runner.

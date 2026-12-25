@@ -342,6 +342,10 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	// run out, as long as nobody else has the thread, and only botcore knows that.
 	h.unrely()
 	end := t.conclude(err)
+	if t.dropped {
+		r.handBack(h, s)
+		return nil, nil, "", false
+	}
 	if end == nil {
 		return s, nil, unstarted, false
 	}
@@ -409,6 +413,18 @@ func (r *runner) idle(h *hold) *wire.Offer {
 	}
 }
 
+// handBack closes the instance, if there is one, and gives a thread up whose turn has to
+// run again. The turn's attempt counts, or one that breaks each time would never end.
+// There is no pause: the thread may be somebody else's by now, and botcore can't refuse
+// what a pause does. If botcore isn't told, the lease has to run out.
+func (r *runner) handBack(h *hold, s Session) {
+	h.handedBack() // from now on, a Close that never returns doesn't hold the thread
+	if s != nil {
+		r.close(h, s)
+	}
+	r.release(h, wire.Save{Release: true})
+}
+
 // giveUp pauses the instance, if there is one, and hands the thread back with
 // the refs, and with a turn that never began, if there is one. It does nothing if
 // the thread is not this runner's any more.
@@ -438,9 +454,12 @@ func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	if unstarted != "" {
 		h.log.Info("handing back a turn that never began", "turn", unstarted)
 	}
-	save := wire.Save{Refs: refs, Release: true, Unstarted: unstarted}
+	r.release(h, wire.Save{Refs: refs, Release: true, Unstarted: unstarted})
+}
+
+func (r *runner) release(h *hold, save wire.Save) {
 	err := h.calls.SaveRefs(h.owned, save)
-	if errors.Is(err, core.ErrInvalid) && len(refs) > 0 {
+	if errors.Is(err, core.ErrInvalid) && len(save.Refs) > 0 {
 		h.log.Error("botcore refused the refs from Pause, giving the thread up without them", "error", err)
 		save.Refs = nil
 		err = h.calls.SaveRefs(h.owned, save)

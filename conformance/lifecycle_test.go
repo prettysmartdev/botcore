@@ -244,7 +244,8 @@ func TestConformanceStaleRunner(t *testing.T) {
 
 // A runner that stood still for longer than its lease has lost its turns, whatever
 // they were doing. On waking, every call that was on its way has run out of time at
-// once. That is no failure of a turn: each runs again, and ends as it would have.
+// once. That is no failure of a turn: each runs again, and ends as it would have. Only
+// the outcome of a once step is unknown then, and its work isn't done twice.
 func TestConformanceSuspendedRunner(t *testing.T) {
 	t.Parallel()
 	d := deploy(t, settings{lease: shortLease})
@@ -256,6 +257,8 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 			{"committing", "before CommitStep committing-%d second (turn 1, #1)"},
 			{"storing-text", "before StreamText storing-text-%d second (turn 1, #1)"},
 			{"working", ""}, // in the function of the step
+			{"paying", ""},  // the same in a once step
+			{"paid", "before CommitStep paid-%d second (turn 1, #1)"},
 		}
 		const each = 5
 		stuck := map[string]bool{}
@@ -291,6 +294,10 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 					second["text"] = []string{"some text"}
 				case "working":
 					second["gate"] = "work"
+				case "paying":
+					second["gate"], second["effect"], second["catch"] = "work", "once", true
+				case "paid":
+					second["effect"], second["catch"] = "once", true
 				}
 				th := w.thread(fmt.Sprintf("%s-%d", wait.name, i), "script")
 				runs = append(runs, run{th, th.run(work("first"), second, work("third"))})
@@ -298,7 +305,7 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 		}
 		w.until("every call to be on its way", func() bool { return int(reached.Load()) == len(stuck) })
 		for _, r := range runs {
-			if strings.HasPrefix(r.th.name, "working") {
+			if strings.HasPrefix(r.th.name, "working") || strings.HasPrefix(r.th.name, "paying") {
 				w.awaitRun(r.turn, "second", 1)
 			}
 		}
@@ -316,10 +323,19 @@ func TestConformanceSuspendedRunner(t *testing.T) {
 			}
 			var got struct {
 				First, Third string
-				Second       int
+				Second       any
 			}
-			if err := json.Unmarshal(ended.Result, &got); err != nil || got.First != "first" || got.Second != 2 || got.Third != "third" {
+			once := strings.HasPrefix(r.th.name, "pa")
+			if err := json.Unmarshal(ended.Result, &got); err != nil || got.First != "first" || got.Third != "third" ||
+				got.Second != 2.0 && !(once && fmt.Sprint(got.Second) == "map[error:outcome_unknown]") {
 				t.Errorf("the result of %s is %s", r.th.name, ended.Result)
+			}
+			if once {
+				// Whether the first run was stopped or went on, nobody pays twice.
+				if n := len(w.runs(r.turn, "second")); n != 1 {
+					t.Errorf("the once step of %s was done %d times", r.th.name, n)
+				}
+				continue
 			}
 			if n := len(w.runs(r.turn, "first")); n != 1 {
 				t.Errorf("the step of %s that was stored before the stop was done %d times, want once", r.th.name, n)

@@ -39,10 +39,12 @@ export interface Script {
 export class Box implements Runtime {
   readonly name = "agent";
   readonly version = "v7";
-  readonly capabilities = { replay: true, steer: true };
   readonly calls: string[] = [];
 
-  constructor(readonly script: Script = {}) {}
+  constructor(
+    readonly script: Script = {},
+    readonly capabilities = { replay: true, steer: true },
+  ) {}
 
   /** A hook that notes each saveRefs. */
   readonly saves = (l: { thread: string }, s: Save): void => {

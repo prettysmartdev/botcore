@@ -39,6 +39,8 @@ export class TurnRun implements Turn {
   #over = false;
   // A call gave up, and nobody knows whether botcore did what it asked for.
   #unanswered = false;
+  /** conclude has decided that the turn has to run again. */
+  dropped = false;
 
   constructor(hold: Hold, info: TurnInfo) {
     this.id = info.id;
@@ -110,7 +112,7 @@ export class TurnRun implements Turn {
       return end;
     }
     this.log.warn(`dropping the turn, so that it runs again: ${why}`, { error });
-    this.#hold.loseLease();
+    this.dropped = true;
     return undefined;
   }
 
@@ -119,14 +121,22 @@ export class TurnRun implements Turn {
    * whatever error the runtime has made of that. Then it mustn't be stored, as that is for good.
    * Without a reason it is empty.
    *
-   * The runner doesn't release the thread of such a turn, and doesn't renew its lease any more. So
-   * the turn runs again once the lease has run out, and by then nothing of this run is left that
-   * botcore wouldn't refuse.
+   * A turn that can't be replayed would only fail later, with less of a reason. So its failure is
+   * stored.
    */
   #noFailure(): string {
-    if (this.#hold.lapsed) return "the lease was not renewed in time";
+    if (!this.#hold.runtime.replay) return "";
+    if (this.lapsed) return "the lease was not renewed in time";
     if (this.#unanswered) return "botcore gave no answer to one of its calls";
     return "";
+  }
+
+  /**
+   * Whether what breaks in the turn now may have broken because the runner stood still, and the turn
+   * can run again.
+   */
+  get lapsed(): boolean {
+    return this.#hold.runtime.replay && this.#hold.lapsed;
   }
 
   #done(): End {
@@ -147,7 +157,12 @@ export class TurnRun implements Turn {
     const scope = this.#bind(options);
     try {
       for (;;) {
-        const { events, lastSeq } = await this.call((calls) => calls.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage));
+        scope.signal.throwIfAborted();
+        const page = this.call((calls) => calls.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage));
+        const { events, lastSeq } = await page.catch((err: unknown) => {
+          this.#limited(scope.signal, err);
+          throw err;
+        });
         for (const e of events) {
           yield e;
           after = e.seq;
@@ -164,16 +179,29 @@ export class TurnRun implements Turn {
     return new Scope(this.signal, options?.signal);
   }
 
-  /** Makes a call under the lease, and acts on the errors that end the turn. */
-  async call<T>(fn: (calls: Held) => Promise<T>): Promise<T> {
+  /**
+   * Makes a call under the lease, and acts on the errors that end the turn. One that is final isn't
+   * made again when it gets no answer.
+   */
+  async call<T>(fn: (calls: Held) => Promise<T>, final = true): Promise<T> {
     try {
       return await fn(this.#hold.calls);
     } catch (err) {
       if (hasCode(err, "lease_lost")) this.#hold.loseLease();
       else if (hasCode(err, "parked")) this.#hold.park();
-      else if (isPassing(err)) this.#unanswered = true;
+      else if (final && isPassing(err)) this.#unanswered = true;
       throw err;
     }
+  }
+
+  /**
+   * Notes that a time limit of the runtime's own ended a call before botcore answered. That is no
+   * answer either. Any other abort is something else: the runtime wanted the call no more. The signal
+   * is the call's, and err what it threw.
+   */
+  #limited(signal: AbortSignal, err: unknown): void {
+    const reason: unknown = signal.reason;
+    if (!this.signal.aborted && err === reason && reason instanceof Error && reason.name === "TimeoutError") this.#unanswered = true;
   }
 
   /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
@@ -209,8 +237,12 @@ export class TurnRun implements Turn {
   async #await(key: string, step: Begin["step"], options: CallOptions | undefined): Promise<unknown> {
     const scope = this.#bind(options);
     try {
-      for (;;) {
-        const o = await this.#begin(scope.signal, key, step);
+      for (let asked = false; ; asked = true) {
+        const o = await this.#begin(scope.signal, key, step).catch((err: unknown) => {
+          // Later, botcore has said that there is nothing yet.
+          if (!asked) this.#limited(scope.signal, err);
+          throw err;
+        });
         if (o.decision !== "wait") return decode(this.#settle(key, o));
         await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, scope.signal);
       }
@@ -277,7 +309,10 @@ export class TurnRun implements Turn {
   async #runStep(signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>): Promise<string> {
     // Only here it is known whether this is a second run of the step or the answer to the
     // first call got lost.
-    const o = await this.#begin(signal, key, { kind: "step", effect }, this.#began.has(key));
+    const o = await this.#begin(signal, key, { kind: "step", effect }, this.#began.has(key)).catch((err: unknown) => {
+      this.#limited(signal, err);
+      throw err;
+    });
     if (o.decision !== "run") return this.#settle(key, o);
     if (effect === "once" && this.#began.has(key)) throw outcomeUnknown(key);
     this.#began.add(key);
@@ -327,8 +362,17 @@ export class TurnRun implements Turn {
       // is stored that says it failed.
       return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
     }
-    // Work that broke because the runner stood still was cut short too.
-    if (effect !== "once" || this.#hold.lapsed) return thrown;
+    if (effect !== "once") return thrown;
+    if (this.lapsed) {
+      // It was cut short too, in its own way. A rerun hears the same.
+      const why = errorText(toError(thrown));
+      return new BotcoreError(
+        "outcome_unknown",
+        `step ${quote(step.key)} broke after its runner had stood still, so its outcome is unknown: ${why}`,
+        "",
+        { cause: thrown },
+      );
+    }
     try {
       await step.flush(this.#hold.owned.signal, true);
     } catch (err) {

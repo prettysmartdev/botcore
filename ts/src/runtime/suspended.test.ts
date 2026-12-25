@@ -7,15 +7,19 @@ import type { TestContext } from "node:test";
 
 import { BotcoreError, hasCode, Log, moment, sleep } from "../core/index.js";
 import { Conn } from "../wire/index.js";
-import type { End, Offer } from "../wire/index.js";
+import type { End, Offer, Save } from "../wire/index.js";
 import { unreachable } from "../wiretest/index.js";
 import type { Method } from "../wiretest/index.js";
 import { Box, clock, Gate, longTTL, on, silent, start, warm } from "./harness.test.js";
 import { Hold } from "./hold.js";
 import type { Effect, Turn } from "./index.js";
+import { TurnRun } from "./turn.js";
 
 const never = new Promise<never>(() => {});
 const own = () => Promise.reject(new Error("the model didn't answer"));
+
+/** What botcore hears of a turn that has to run again: the thread is free, and the attempt counts. */
+const dropped: Save = { refs: {}, release: true, unstarted: "" };
 
 const step = (turn: Turn, effect: Effect = "pure", text = "") =>
   turn.step("work", effect, (s) => {
@@ -39,11 +43,10 @@ async function stopped(t: TestContext, ms: number, run: Run, hang?: "begin" | "c
   await pass("the turn to be in the middle", () => reached.opened);
   await suspend(ms);
   await pass("the turn to be over", () => box.calls.includes("close th") || s.ends.length > 0);
-  const got = { ends: [...s.ends], saves: [...s.saves], commits: [...s.commits] };
   let over = false;
   void stop().finally(() => (over = true));
   await pass("the runner to stop", () => over);
-  return got;
+  return { ends: s.ends, saves: s.saves, commits: s.commits };
 }
 
 test("a runner that stood still for longer than its lease", async (t) => {
@@ -64,7 +67,7 @@ test("a runner that stood still for longer than its lease", async (t) => {
   for (const [name, run, hang] of lost) {
     await t.test(name, async (t) => {
       const { ends, saves, commits } = await stopped(t, 40_000, run, hang);
-      assert.deepEqual({ ends, saves }, { ends: [], saves: [] });
+      assert.deepEqual({ ends, saves }, { ends: [], saves: [dropped] });
       if (!hang) assert.deepEqual(commits, [], "the step was stored as failed");
     });
   }
@@ -78,27 +81,45 @@ test("a runner that stood still for longer than its lease", async (t) => {
   });
 });
 
+/** A hold without a runner. sleep lets time go by, of which the timers see nothing if seen is false. */
+function suspendable(t: TestContext) {
+  let [up, day] = [1_000_000, Date.now()];
+  t.mock.method(performance, "now", () => up);
+  t.mock.method(Date, "now", () => day);
+  const running = new AbortController().signal;
+  const offer: Offer = { lease: { thread: "th", epoch: 4n, runnerId: "r1" }, ttl: longTTL, turn: "turn", runtime: "agent" };
+  const runtime = { name: "agent", version: "", replay: true, steer: true, park: true };
+  const h = new Hold(running, running, new Conn({ url: "http://127.0.0.1:1", token: "secret" }), offer, runtime, new Log(silent));
+  t.after(() => h.release());
+  h.accepted(moment(), longTTL);
+  return { h, sleep: (ms: number, seen = true) => ((day += ms), void (up += seen ? ms : 1)) };
+}
+
+test("a cancelled turn ends as such, also past the lease", async (t) => {
+  const { h, sleep } = suspendable(t);
+  const turn = new TurnRun(h, { id: "turn", input: [] });
+  sleep(longTTL);
+  h.unrely();
+  h.cancelTurn("turn");
+  assert.deepEqual(turn.conclude(new Error("the model didn't answer")), { turn: "turn", status: "cancelled" });
+});
+
 test("a heartbeat that works after the process stood still", async (t) => {
-  const hold = (t: TestContext) => {
-    let [up, day] = [1_000_000, Date.now()];
-    t.mock.method(performance, "now", () => up);
-    t.mock.method(Date, "now", () => day);
-    const running = new AbortController().signal;
-    const offer: Offer = { lease: { thread: "th", epoch: 4n, runnerId: "r1" }, ttl: longTTL, turn: "turn", runtime: "agent" };
-    const runtime = { name: "agent", version: "", replay: true, steer: true, park: true };
-    const h = new Hold(running, running, new Conn({ url: "http://127.0.0.1:1", token: "secret" }), offer, runtime, new Log(silent));
-    t.after(() => h.release());
-    h.accepted(moment(), longTTL);
-    return { h, sleep: (ms: number, seen = true) => ((day += ms), void (up += seen ? ms : 1)) };
-  };
   await t.test("doesn't overtake the self-stop", (t) => {
-    const { h, sleep } = hold(t);
+    const { h, sleep } = suspendable(t);
     sleep(longTTL);
     h.renewed(moment());
     assert.ok(hasCode(h.owned.signal.reason, "lease_lost"));
   });
+  await t.test("doesn't hide the lapse from a turn that has just returned", (t) => {
+    const { h, sleep } = suspendable(t);
+    sleep(longTTL);
+    h.unrely();
+    h.renewed(moment());
+    assert.deepEqual([h.owned.ended, h.lapsed], [false, true]);
+  });
   await t.test("is not stopped by the time of day, and counts for this turn only", (t) => {
-    const { h, sleep } = hold(t);
+    const { h, sleep } = suspendable(t);
     sleep(longTTL, false);
     h.renewed(moment());
     assert.deepEqual([h.owned.ended, h.lapsed], [false, true]);
@@ -124,8 +145,8 @@ test("a machine that was suspended for longer than a lease", async (t) => {
       });
       const { s, stop } = await start(box, {}, warm);
       s.assign(on("th", 4, "t1"));
-      await pass("the instance to close", () => box.calls.includes("close th"));
-      assert.deepEqual([s.ends, s.saves], [[], []]);
+      await pass("the thread to be given back", () => s.saves.length > 0);
+      assert.deepEqual([s.ends, s.saves], [[], [dropped]]);
       if (wait) assert.ok(s.calls("heartbeat") > 0);
       // That was then.
       s.assign(on("th", 5, "t2"));
@@ -138,8 +159,7 @@ test("a machine that was suspended for longer than a lease", async (t) => {
   }
 });
 
-// The lease stands all the while, and the runner lets it run out: nobody else may have the thread
-// while something could go on here.
+// The runner gives the thread back without a pause, once the instance is closed, and the attempt counts.
 test("a call that gives up without an answer of botcore's is no failure of the turn", async (t) => {
   const calls: [string, Method, (turn: Turn) => Promise<unknown>][] = [
     ["beginning a step", "beginStep", (turn) => step(turn)],
@@ -174,9 +194,10 @@ test("a call that gives up without an answer of botcore's is no failure of the t
         const { s, stop } = await start(box, {}, warm);
         s.failNext(method, ...Array<Error>(1_000).fill(outage));
         s.assign(on("th", 4, "turn"));
-        await pass("the instance to close", () => box.calls.includes("close th"));
+        await pass("the thread to be given back", () => s.saves.length > 0);
         assert.equal(stoppedBy, undefined, "the turn was stopped");
-        assert.deepEqual([s.ends, s.saves], [[], []]);
+        assert.deepEqual([s.ends, s.saves], [[], [dropped]]);
+        assert.deepEqual(box.calls.slice(-2), ["run turn", "close th"]);
         const beats = s.calls("heartbeat");
         assert.ok(beats > 0);
         await wait(longTTL / 2);
@@ -196,6 +217,16 @@ test("failures of calls that say nothing against the turn's own", async (t) => {
     ["botcore fails", [new BotcoreError("internal", "a bug")], (turn) => step(turn), failed("a bug")],
     ["a tenant limit", [new BotcoreError("busy", "too much")], (turn) => step(turn), failed("too much")],
     ["an outage that is over in time", Array<Error>(10).fill(unreachable), (turn) => step(turn).then(own), failed("the model didn't answer")],
+    ["the runtime cancels the call", Array<Error>(1_000).fill(unreachable), async (turn) => {
+      const cancel = new AbortController();
+      setTimeout(() => cancel.abort(), 5_000);
+      await turn.step("work", "pure", () => 1, { signal: cancel.signal }).catch(own);
+    }, failed("the model didn't answer")],
+    ["its time is up, but not in a call", [], async (turn) => {
+      const limit = new AbortController();
+      setTimeout(() => limit.abort(new DOMException("too late", "TimeoutError")), 5_000);
+      await turn.step("work", "pure", (s) => sleep(60_000, s.signal), { signal: limit.signal });
+    }, failed("too late")],
     ["the runtime did without", Array<Error>(1_000).fill(unreachable), (turn) => step(turn).catch(() => {}), [{ turn: "turn", status: "done" }]],
   ];
   for (const [name, errors, run, want] of cases) {
@@ -212,4 +243,172 @@ test("failures of calls that say nothing against the turn's own", async (t) => {
       await pass("the runner to stop", () => over);
     });
   }
+});
+
+/** A turn on a machine that can be suspended, so that only the time of day goes on. */
+async function onSuspended(t: TestContext, box: Box, ends: number) {
+  const { pass } = clock(t);
+  let day = Date.now();
+  t.mock.method(Date, "now", () => day);
+  const { s, stop } = await start(box);
+  return {
+    suspend: () => void (day += 2 * longTTL),
+    run: async () => {
+      s.assign(on("th", 4, "turn"));
+      await pass("the thread to be given up", () => s.saves.length > 0);
+      assert.equal(s.ends.length, ends);
+      let over = false;
+      void stop().finally(() => (over = true));
+      await pass("the runner to stop", () => over);
+      return s;
+    },
+  };
+}
+
+test("a once step that breaks on a machine that was suspended", async (t) => {
+  const broken = (turn: Turn, thrown: unknown = new Error("the model didn't answer")) =>
+    turn.step("pay", "once", () => {
+      m.suspend();
+      throw thrown;
+    });
+  let m: Awaited<ReturnType<typeof onSuspended>>;
+  await t.test("its turn is dropped", async (t) => {
+    m = await onSuspended(t, new Box({ run: (turn) => broken(turn) }), 0);
+    const s = await m.run();
+    assert.deepEqual([s.saves, s.commits], [[dropped], []]);
+  });
+  // The runtime goes on as a rerun would.
+  for (const thrown of [new Error("own"), new DOMException("own", "AbortError")]) {
+    await t.test(`its outcome is unknown to a runtime that handles that, ${thrown.name}`, async (t) => {
+      const got: unknown[] = [];
+      const run = async (turn: Turn) => {
+        for (let i = 0; i < 2; i++) await broken(turn, thrown).catch((err: unknown) => got.push(err));
+      };
+      m = await onSuspended(t, new Box({ run }), 1);
+      const s = await m.run();
+      assert.ok(got.length === 2 && got.every((err) => hasCode(err, "outcome_unknown")), String(got));
+      assert.match(String(got[0]), /step "pay" broke after its runner had stood still, so its outcome is unknown: .*own/);
+      assert.deepEqual([s.ends, s.commits], [[{ turn: "turn", status: "done" }], []]);
+    });
+  }
+});
+
+test("what else can end on a machine that was suspended", async (t) => {
+  let m: Awaited<ReturnType<typeof onSuspended>>;
+  await t.test("a step can tell", async (t) => {
+    const got: boolean[] = [];
+    const run = (turn: Turn) =>
+      turn.step("work", "pure", (step) => {
+        got.push(step.interrupted);
+        m.suspend();
+        got.push(step.interrupted);
+      });
+    m = await onSuspended(t, new Box({ run }), 1);
+    await m.run();
+    assert.deepEqual(got, [false, true]);
+  });
+  await t.test("an open that fails", async (t) => {
+    const box = new Box({ open: () => (m.suspend(), own()) });
+    m = await onSuspended(t, box, 0);
+    assert.deepEqual((await m.run()).saves, [dropped]);
+    assert.deepEqual(box.calls, ["open th"]);
+  });
+  // It would only fail later otherwise, with less of a reason.
+  for (const effect of ["pure", "once"] as const) {
+    await t.test(`a ${effect} step under a runtime that can't replay`, async (t) => {
+      const run = (turn: Turn) => turn.step("work", effect, () => (m.suspend(), own()));
+      m = await onSuspended(t, new Box({ run }, { replay: false, steer: true }), 1);
+      const s = await m.run();
+      assert.equal(s.ends[0]?.status, "failed");
+      assert.match(s.ends[0]?.error ?? "", /the model didn't answer/);
+      assert.equal(s.commits.length, effect === "once" ? 1 : 0);
+    });
+  }
+});
+
+test("a call that got no answer, under a runtime that can't replay", async (t) => {
+  const { pass } = clock(t);
+  const { s, stop } = await start(new Box({ run: async (turn) => void (await step(turn).catch(own)) }, { replay: false, steer: true }));
+  s.failNext("beginStep", ...Array<Error>(1_000).fill(unreachable));
+  s.assign(on("th", 4, "turn"));
+  await pass("the thread to be given up", () => s.saves.length > 0);
+  assert.deepEqual(s.ends, [{ turn: "turn", status: "failed", error: "the model didn't answer" }]);
+  let over = false;
+  void stop().finally(() => (over = true));
+  await pass("the runner to stop", () => over);
+});
+
+test("an open that ends past the lease", async (t) => {
+  const { pass, suspend } = clock(t);
+  const opening = new Gate();
+  const box = new Box({
+    open: async () => {
+      opening.open();
+      await sleep(5_000, new AbortController().signal);
+      return own();
+    },
+  });
+  const { s, stop } = await start(box);
+  s.assign(on("th", 4, "turn", 30_000));
+  await pass("the instance to be opened", () => opening.opened);
+  await suspend(40_000);
+  let over = false;
+  void stop().finally(() => (over = true));
+  await pass("the runner to stop", () => over);
+  assert.deepEqual(s.ends, []);
+});
+
+// A time limit of the runtime's own can end a call that botcore doesn't answer.
+test("a time limit in an outage", async (t) => {
+  const limited = (): AbortSignal => {
+    const limit = new AbortController();
+    setTimeout(() => limit.abort(new DOMException("too late", "TimeoutError")), 5_000);
+    return limit.signal;
+  };
+  const cases: [string, Method, (turn: Turn, signal: AbortSignal) => Promise<unknown>][] = [
+    ["beginning a step", "beginStep", (turn, signal) => turn.step("work", "pure", () => 1, { signal })],
+    ["reading the history", "listEvents", async (turn, signal) => {
+      for await (const _ of turn.history(0, { signal })) break;
+    }],
+  ];
+  for (const [name, method, call] of cases) {
+    await t.test(name, async (t) => {
+      const { pass } = clock(t);
+      let thrown: unknown;
+      const run = async (turn: Turn) => {
+        await call(turn, limited()).catch((err: unknown) => (thrown = err));
+        await own();
+      };
+      const { s, stop } = await start(new Box({ run }), {}, warm);
+      s.failNext(method, ...Array<Error>(1_000).fill(unreachable));
+      s.assign(on("th", 4, "turn"));
+      await pass("the thread to be given back", () => s.saves.length > 0);
+      assert.equal((thrown as Error).name, "TimeoutError");
+      assert.deepEqual([s.ends, s.saves], [[], [dropped]]);
+      let over = false;
+      void stop().finally(() => (over = true));
+      await pass("the runner to stop", () => over);
+    });
+  }
+});
+
+// Text that botcore gets with a later try leaves no doubt.
+test("text that arrives late", async (t) => {
+  const { pass } = clock(t);
+  const run = async (turn: Turn) => {
+    await turn.step("work", "pure", async (s) => {
+      s.text("hello");
+      await sleep(45_000, turn.signal);
+    });
+    await own();
+  };
+  const { s, stop } = await start(new Box({ run }));
+  // More than fit into the time of one call.
+  s.failNext("streamText", ...Array<Error>(30).fill(unreachable));
+  s.assign(on("th", 4, "turn", 15_000));
+  await pass("the thread to be given up", () => s.saves.length > 0);
+  assert.deepEqual(s.ends, [{ turn: "turn", status: "failed", error: "the model didn't answer" }]);
+  let over = false;
+  void stop().finally(() => (over = true));
+  await pass("the runner to stop", () => over);
 });

@@ -72,7 +72,7 @@ export class Hold implements Room {
   #armed = false;
   // When the call was sent that extended the lease last.
   #extended: Moment = { up: -Infinity, day: -Infinity };
-  // The lease once went unextended for too long during this turn.
+  // The lease went on too long without that once during this turn, by the time of day.
   #gap = false;
   readonly #undo: () => boolean;
   #setClosed!: () => void;
@@ -122,9 +122,9 @@ export class Hold implements Room {
   }
 
   /**
-   * Whether the lease may have run out since the turn was accepted, also if a heartbeat has extended
-   * it again. When a process that stood still goes on, everything is late at once, and the timer of
-   * the self-stop can be the last to run.
+   * Whether the lease may have run out since the turn was accepted. When a process that stood still
+   * goes on, everything is late at once, and the timer of the self-stop can be the last to run.
+   * After a machine was suspended, a heartbeat may have extended the lease again before that.
    */
   get lapsed(): boolean {
     return this.#gap || this.#overdue;

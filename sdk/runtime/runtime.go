@@ -57,7 +57,8 @@ type Session interface {
 	// any other error than those below that it failed. If the runner stood still
 	// for too long to keep the thread, or a call on t gave up because botcore
 	// couldn't be reached, no failure is stored: the turn runs again, whatever the
-	// error.
+	// error. A time limit of the runtime's own that ends such a call counts too. A
+	// turn of a runtime that can't replay fails all the same.
 	//
 	// ctx ends when the turn has to stop, and context.Cause says why:
 	// core.ErrCancelled, core.ErrLeaseLost, or that the runner is stopping.
@@ -167,7 +168,8 @@ type Turn interface {
 	// fails. A Once step stores that failure too, because its work was done.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
-	// began earlier and never reported back.
+	// began earlier and never reported back, or if fn failed after the runner
+	// stood still for too long to keep the thread. Then nothing is stored.
 	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
 	// Ask puts a question to the thread's clients and returns the answer. It
 	// returns core.ErrParked if the turn stops to wait for it: return that from
