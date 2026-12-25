@@ -22,6 +22,18 @@ import (
 const offered = `((runtime, '') IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1))
 	OR (runtime, tenant) IN (SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($1)))`
 
+// served is true for a row of threads that one of the runtimes in the JSON array
+// $3 can go on with. It uses sets for the same reason.
+const served = `((runtime, '') IN ` + names3 + ` OR (runtime, tenant) IN ` + names3 + `) AND EXISTS (
+	SELECT 1 FROM (SELECT ` + headVersion + ` AS version) head WHERE head.version = ''
+		OR (runtime, '', '') IN ` + versions3 + ` OR (runtime, tenant, '') IN ` + versions3 + `
+		OR (runtime, '', head.version) IN ` + versions3 + ` OR (runtime, tenant, head.version) IN ` + versions3 + `)`
+
+const (
+	names3    = `(SELECT value ->> 'Name', value ->> 'Tenant' FROM json_each($3))`
+	versions3 = `(SELECT value ->> 'Name', value ->> 'Tenant', value ->> 'Version' FROM json_each($3))`
+)
+
 // Ready implements store.Store. It only reads: a thread that somebody is
 // claiming may be listed, and then the claim finds nothing. It reads one state,
 // in which the groups exclude each other, so no thread is listed twice, unless
@@ -37,10 +49,17 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 	var out []driver.Wake
 	var w driver.Wake
 	if err := c.each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
-		WITH engine AS MATERIALIZED (
+		WITH settling AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
-			WHERE `+claimable+` AND (settle OR owner IS NOT NULL)
+			WHERE `+claimable+` AND (settle OR owner IS NOT NULL) AND settle
 			ORDER BY ready_at LIMIT $1
+		), lost AS MATERIALIZED (
+			SELECT id, tenant, ready_at, `+served+` AS served FROM threads
+			WHERE `+claimable+` AND (settle OR owner IS NOT NULL) AND owner IS NOT NULL AND NOT settle
+		), served AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM lost WHERE served ORDER BY ready_at LIMIT $1
+		), unserved AS MATERIALIZED (
+			SELECT id, tenant, ready_at FROM lost WHERE NOT served ORDER BY random() LIMIT min($1, $4)
 		), held AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
 			WHERE owner IN (SELECT value FROM json_each($2)) AND (idle OR settle AND EXISTS (SELECT 1 FROM turns
@@ -49,11 +68,15 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 			ORDER BY ready_at LIMIT $1
 		)
 		SELECT id, tenant FROM (
-			SELECT 0 AS grp, ready_at, id, tenant FROM engine
+			SELECT 0 AS grp, ready_at, id, tenant FROM settling
+			UNION ALL
+			SELECT 0, ready_at, id, tenant FROM served
+			UNION ALL
+			SELECT 0, ready_at, id, tenant FROM unserved
 			UNION ALL
 			SELECT 1, ready_at, id, tenant FROM held
 		)
-		ORDER BY grp, ready_at, id`, limit, list(runners)); err != nil {
+		ORDER BY grp, ready_at, id`, limit, list(runners), list(runtimes), store.ReadyUnserved); err != nil {
 		return nil, dbErr(ctx, err)
 	}
 	runnable, err := s.runnable(ctx, c, runtimes, limit, perTenant)

@@ -101,7 +101,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 		o.DeletionRedelivery = time.Minute
 	}
 	st.SetLease(o.LeaseTTL)
-	outage := newOutage(o.LeaseTTL, o.SweepInterval, nil)
+	outage := newOutage(o.LeaseTTL, nil, o.Logger)
 	told := &announced{Store: st, asked: outage.asked}
 	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
@@ -109,7 +109,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
 		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
@@ -153,9 +153,14 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
+	wg.Go(func() {
+		e.outage.watch(ctx, func(ctx context.Context) error {
+			_, err := within(ctx, func(ctx context.Context) (map[string]int, error) { return e.st.HeldBy(ctx, nil) })
+			return err
+		})
+	})
 	defer wg.Wait()
 	defer cancel()
-	defer e.outage.stop()
 	return e.q.Run(ctx, e.o.Workers, e.look)
 }
 
@@ -166,10 +171,15 @@ func (e *Engine) Flush(ctx context.Context) { e.bus.Flush(ctx) }
 // Connect registers a runner until the returned function is called, and
 // looks for what waits for it.
 func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func()) {
-	remove = e.Runners.Add(rn)
+	leave := e.Runners.Add(rn)
 	e.Nudge(ctx)
 	e.nudgeDeletions()
-	return remove
+	// From then on it can take over what others have lost.
+	later := time.AfterFunc(time.Until(rn.Known().Add(e.outage.wait)), e.outage.over)
+	return func() {
+		later.Stop()
+		leave()
+	}
 }
 
 // JobsStored says that jobs were committed to the outbox, so that they are
@@ -286,14 +296,16 @@ func (e *Engine) Nudge(ctx context.Context) {
 
 // look is what the queue calls for a thread that may have work. It finds
 // a connected runner with a free slot, claims the thread for it and offers
-// it the turn. Where no runner is needed or none can be had, the engine
-// claims the thread itself to settle it.
+// it the turn. Where no runner is needed or none can be had, the engine claims
+// the thread itself to settle it, but not one whose turn was lost only a moment
+// ago or can still go on.
 func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	if w.Thread == "" {
 		return nil
 	}
 	// Each call has its own time. If they shared one, a slow claim could leave none
 	// for what follows it, and the thread would be claimed for nobody.
+	began := time.Now()
 	p, err := within(ctx, func(ctx context.Context) (store.Peeked, error) { return e.st.Peek(ctx, w.Thread) })
 	if errors.Is(err, model.ErrNotFound) {
 		return nil
@@ -311,15 +323,21 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// If the owner is alive, it is about to store what it has done.
 		return nil
 	}
-	if p.Owner != "" && p.LeaseExpired && !p.Idle {
+	blameless := p.LeaseExpired && e.offers.blameless(w.Thread, p)
+	if p.Owner != "" && p.LeaseExpired && !p.Idle && !blameless {
 		// The owner let its lease run out. If it is connected here, its
 		// stream is dead or its process is stuck: stop sending it turns,
 		// each of which would wait for as long as its lease lasts. A
-		// runner that is alive dials in again. One that let go of an idle
-		// thread ran nothing, so that says nothing about it.
-		e.Runners.DropID(p.Owner)
+		// runner that is alive dials in again, and is left alone then. One
+		// that let go of an idle thread ran nothing, so that says nothing
+		// about it.
+		if rn := e.Runners.ByID(p.Owner); rn != nil && (!p.Accepted || began.Sub(rn.Connected()) > p.ExpiredFor) {
+			e.Runners.Drop(rn)
+		}
 	}
-	if runner, again := e.offers.lapsed(w.Thread, p); runner != "" && (p.LeaseExpired || again) {
+	if blameless {
+		// botcore failed between the claim and the offer.
+	} else if runner, again := e.offers.lapsed(w.Thread, p); runner != "" && (p.LeaseExpired || again) {
 		// One that gave the thread back once was probably stopping.
 		e.log.Warn("engine: a runner did not accept the turn that it was offered, so it is offered again",
 			"runner", runner, "thread", w.Thread, "turn", p.Head, "tenant", p.Tenant, "runtime", p.Runtime)
@@ -333,10 +351,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		}
 		return nil
 	}
-	if p.Settle && p.Owner != "" && !p.LeaseExpired {
+	if p.Settle && p.Owner != "" && (!p.LeaseExpired || p.Accepted && !p.Cancelled) {
 		// A queued turn was cancelled while the owner runs another one. That
 		// can take long, and nobody has to wait for it to hear of the cancel.
-		// Sweeps list the thread until this is done.
+		// Sweeps list the thread until this is done. If the owner is lost, its
+		// turn is looked at after that.
 		settling, cancel := store.Within(ctx)
 		err := e.Turns.Settle(settling, model.Lease{Thread: w.Thread, Epoch: p.Epoch, Owner: p.Owner})
 		cancel()
@@ -350,12 +369,14 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	working := ctx
 	ctx, done := finishing(ctx)
 	defer done()
-	for _, rn := range e.offers.order(w.Thread, p.Head, e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) {
+	here := e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)
+	for _, rn := range e.offers.order(w.Thread, p.Head, e.takers(p, here)) {
 		if working.Err() != nil {
 			return nil // it has claimed nothing yet
 		}
-		lease, err := e.claimFor(ctx, rn, w.Thread)
+		lease, err := e.claimFor(ctx, rn, w.Thread, p)
 		if err != nil {
+			e.offers.failed(w.Thread, rn.ID) // it may be claimed all the same
 			return err
 		}
 		if lease == nil {
@@ -367,7 +388,11 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			if errors.Is(err, model.ErrLeaseLost) {
 				return nil
 			}
-			return err
+			// The runner knows nothing of it, so the thread goes back. If that
+			// fails too, the lease runs out soon, and nobody is to blame.
+			e.offers.failed(w.Thread, rn.ID)
+			_, back := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Turns.Withdraw(ctx, *lease) })
+			return errors.Join(err, back)
 		}
 		if of != nil {
 			e.offers.made(of)
@@ -390,9 +415,19 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// It only needs a runner, and none here has room.
 		return nil
 	}
-	// A cancel is waiting, or a runner's lease ran out. Take the thread as
-	// this instance: end what must end, and clear the dead owner so the
-	// thread is an ordinary ready one again.
+	if !p.Settle && lost(p) && !e.spent(p) {
+		// It needs a runner too. To claim it for none would gain nothing, and
+		// it would shut out the one that had it, which may come back with a
+		// result.
+		if len(here) == 0 {
+			e.waits.woken(w.Thread) // the log says so if it goes on
+		}
+		return nil
+	}
+	// A cancel is waiting, or the lease of an owner that runs nothing ran out, or
+	// a lost turn may not be started once more. Take the thread as this instance:
+	// end what must end, and clear the dead owner so the thread is an ordinary
+	// ready one again.
 	lease, err := e.claim(ctx, w.Thread, e.owner)
 	if err != nil || lease == nil {
 		return err
@@ -403,14 +438,47 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	return nil
 }
 
-// claimFor claims a thread for a runner if the runner has a free slot.
+// lost reports whether the thread's turn runs at a runner whose lease ran out.
+// That runner may only be cut off, and hold the turn's result.
+func lost(p store.Peeked) bool { return p.Accepted && p.LeaseExpired && !p.Cancelled }
+
+// patience is how long a lost turn stays with its runner when to take it away
+// gains little. A runner that can't get through for two leases, but whose stream
+// stays open, still stores its result.
+func (e *Engine) patience() time.Duration { return e.o.LeaseTTL + e.outage.wait }
+
+// spent reports whether the turn is lost and may not be started once more, so
+// that all that is left to do is to end it.
+func (e *Engine) spent(p store.Peeked) bool {
+	return lost(p) && p.Attempts >= e.o.MaxAttempts && p.ExpiredFor >= e.patience()
+}
+
+// takers returns those of the runners that may have the thread now. Only a lost
+// turn isn't for all of them. If the runners were cut off from botcore together,
+// the first that is back must not take the turns of the others, which need a
+// moment too. And the owner itself has let its lease run out: if it holds a
+// result, it is trying to store that, and an offer would only shut it out.
+func (e *Engine) takers(p store.Peeked, runners []*dispatch.Runner) []*dispatch.Runner {
+	if !lost(p) {
+		return runners
+	}
+	return slices.DeleteFunc(runners, func(rn *dispatch.Runner) bool {
+		return time.Since(rn.Known()) < e.outage.wait || rn.ID == p.Owner && p.ExpiredFor < e.patience()
+	})
+}
+
+// claimFor claims a thread for a runner if the runner has a free slot, or if the
+// thread takes one of its slots already: a turn that it accepted and lost.
 // Nil means it has none, or the thread is not claimable.
-func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string) (*model.Lease, error) {
+func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (*model.Lease, error) {
 	rn.Claiming.Lock()
 	defer rn.Claiming.Unlock()
 	held, err := within(ctx, func(ctx context.Context) (int, error) { return e.st.Held(ctx, rn.ID) })
 	if err != nil {
 		return nil, err
+	}
+	if p.Accepted && p.Owner == rn.ID {
+		held--
 	}
 	if held >= rn.MaxTurns {
 		return nil, nil

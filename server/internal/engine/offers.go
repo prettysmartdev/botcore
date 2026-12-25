@@ -25,10 +25,13 @@ type offers struct {
 	// due is called when a pause is over.
 	due func()
 
-	mu    sync.Mutex
-	out   map[string]offered // by thread
-	past  map[string]*passed // by thread
-	swept time.Time
+	mu   sync.Mutex
+	out  map[string]offered // by thread
+	past map[string]*passed // by thread
+	// unsent has the runners that a thread was claimed for and that were offered
+	// nothing, because botcore failed at it.
+	unsent map[string]unsent // by thread
+	swept  time.Time
 }
 
 // offered is an offer that a runner got from here, and that nobody here has
@@ -37,6 +40,11 @@ type offered struct {
 	lease model.Lease
 	turn  string
 	at    time.Time
+}
+
+type unsent struct {
+	runner string
+	at     time.Time
 }
 
 // passed is a turn that runners were offered and didn't accept.
@@ -57,7 +65,7 @@ const (
 )
 
 func newOffers(due func()) *offers {
-	return &offers{due: due, out: map[string]offered{}, past: map[string]*passed{}}
+	return &offers{due: due, out: map[string]offered{}, past: map[string]*passed{}, unsent: map[string]unsent{}}
 }
 
 // made notes an offer.
@@ -69,8 +77,28 @@ func (o *offers) made(of *turn.Offer) {
 		o.swept = now
 		maps.DeleteFunc(o.out, func(_ string, of offered) bool { return now.Sub(of.at) > keepOffers })
 		maps.DeleteFunc(o.past, func(_ string, p *passed) bool { return now.Sub(p.last) > keepOffers })
+		maps.DeleteFunc(o.unsent, func(_ string, u unsent) bool { return now.Sub(u.at) > keepOffers })
 	}
+	delete(o.unsent, of.Lease.Thread)
 	o.out[of.Lease.Thread] = offered{of.Lease, of.Turn, now}
+}
+
+// failed notes that a thread was or may have been claimed for a runner, which was
+// then offered nothing.
+func (o *offers) failed(thread, runner string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.unsent[thread] = unsent{runner, time.Now()}
+}
+
+// blameless reports whether the owner of a thread whose lease ran out was offered
+// nothing. That is so once for each claim.
+func (o *offers) blameless(thread string, p store.Peeked) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	u, ok := o.unsent[thread]
+	delete(o.unsent, thread)
+	return ok && u.runner == p.Owner && !p.Accepted
 }
 
 // accepted notes that a runner has answered an offer.

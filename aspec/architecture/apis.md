@@ -76,7 +76,7 @@ message Lease {
   - A repeat for the same lease and turn returns the same turn again and changes nothing, because an answer may have been lost. The SDKs repeat the call until botcore answers, with a success or a definite refusal, or the runner stops.
   - Without a turn in the answer, the offered one is not to be run any more, for example because it was cancelled. The answer may offer another one, under the same lease.
   - `lease_lost` says that the offer is over. Nothing was counted.
-  - An offer that is not accepted lapses with its lease, after at most 10 seconds. No heartbeat extends it.
+  - An offer that is not accepted lapses with its lease. One that came with a claim, on the stream, lasts at most 10 seconds, and no heartbeat extends it. One in the answer to `EndTurn` or `NextTurn` stands under the lease that the runner has. Heartbeats extend that until the turn has waited for one lease.
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
 - `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers of the instance that gets the call, after a check that the runner still holds the thread, and is `lease_lost` otherwise. The SDK sends that at once and then every 100 ms, and doesn't repeat it.

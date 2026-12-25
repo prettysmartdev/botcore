@@ -5,9 +5,11 @@ package dispatch
 
 import (
 	"context"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -56,17 +58,34 @@ type Runner struct {
 	// Claiming serialises this instance's claims for the runner, so two of
 	// them don't both see the last free slot.
 	Claiming sync.Mutex
+
+	// connected is when this connection began. known is since when the runner
+	// has been here, apart from short times without a connection.
+	connected, known time.Time
 }
+
+// Connected is when this connection began.
+func (rn *Runner) Connected() time.Time { return rn.connected }
+
+// Known is since when the runner has been connected here. A time without a
+// connection that was short doesn't count.
+func (rn *Runner) Known() time.Time { return rn.known }
 
 // Registry is the set of runners connected to this instance.
 type Registry struct {
 	mu      sync.Mutex
 	runners map[*Runner]struct{}
+	keep    time.Duration
+	left    map[string]left // by runner id
 }
 
-// NewRegistry builds an empty registry.
-func NewRegistry() *Registry {
-	return &Registry{runners: map[*Runner]struct{}{}}
+// left is a runner whose connection has ended.
+type left struct{ known, at time.Time }
+
+// NewRegistry builds an empty registry. A runner that comes back within keep has
+// not been away.
+func NewRegistry(keep time.Duration) *Registry {
+	return &Registry{runners: map[*Runner]struct{}{}, keep: keep, left: map[string]left{}}
 }
 
 // Add registers a runner until the returned function is called. A runner
@@ -76,16 +95,30 @@ func (r *Registry) Add(rn *Runner) (remove func()) {
 	r.mu.Lock()
 	for old := range r.runners {
 		if old.ID == rn.ID {
-			delete(r.runners, old)
+			r.removeLocked(old)
 			old.drop()
 		}
+	}
+	now := time.Now()
+	maps.DeleteFunc(r.left, func(_ string, l left) bool { return now.Sub(l.at) > r.keep })
+	rn.connected, rn.known = now, now
+	if l, ok := r.left[rn.ID]; ok {
+		rn.known = l.known
+		delete(r.left, rn.ID)
 	}
 	r.runners[rn] = struct{}{}
 	r.mu.Unlock()
 	return func() {
 		r.mu.Lock()
-		delete(r.runners, rn)
+		r.removeLocked(rn)
 		r.mu.Unlock()
+	}
+}
+
+func (r *Registry) removeLocked(rn *Runner) {
+	if _, ok := r.runners[rn]; ok {
+		delete(r.runners, rn)
+		r.left[rn.ID] = left{rn.known, time.Now()}
 	}
 }
 
@@ -153,25 +186,13 @@ func (rn *Runner) Offers() []store.RuntimeVersion {
 }
 
 // Drop forgets one connection of a runner and ends its stream. If the runner
-// has dialed in again since, that connection stays.
+// has dialed in again since, that connection stays. A runner that is alive dials
+// in again.
 func (r *Registry) Drop(rn *Runner) {
 	r.mu.Lock()
 	if _, ok := r.runners[rn]; ok {
-		delete(r.runners, rn)
+		r.removeLocked(rn)
 		rn.drop()
-	}
-	r.mu.Unlock()
-}
-
-// DropID forgets a runner id and ends its stream. It is for a runner that
-// has stopped answering: one that is alive dials in again.
-func (r *Registry) DropID(id string) {
-	r.mu.Lock()
-	for rn := range r.runners {
-		if rn.ID == id {
-			delete(r.runners, rn)
-			rn.drop()
-		}
 	}
 	r.mu.Unlock()
 }

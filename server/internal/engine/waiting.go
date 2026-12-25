@@ -120,7 +120,7 @@ func (e *Engine) reportWaiting(ctx context.Context) {
 			asking, cancel := store.Within(ctx)
 			p, err := e.st.Peek(asking, thread)
 			cancel()
-			if err != nil || !p.Ready || p.Owned || len(e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) > 0 {
+			if err != nil || !p.Ready || p.Owned && !p.LeaseExpired || len(e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) > 0 {
 				// It runs, or it only waits for a free slot. An error is for
 				// others to tell.
 				e.waits.forget(thread)

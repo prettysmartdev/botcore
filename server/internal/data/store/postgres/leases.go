@@ -23,6 +23,11 @@ const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
 // nothing to do with who they are.
 const tenantHash = `hashtextextended(tenant, 0)`
 
+// served is true for a row of threads that one of the offers can go on with.
+const served = `EXISTS (SELECT FROM offers v, (SELECT ` + headVersion + ` AS version) head
+	WHERE v.name = threads.runtime AND v.tenant IN ('', threads.tenant)
+	  AND (v.version = '' OR head.version = '' OR v.version = head.version))`
+
 // runnable gives the threads of the tenant c.tenant that can run here, the one
 // that has been ready longest first and at most as many as the limit says. A
 // thread that waits for a version of its runtime that nobody here has isn't one
@@ -33,9 +38,7 @@ func runnable(limit string) string {
 			SELECT id, tenant, ready_at FROM threads
 			WHERE runtime = o.name AND ` + tenantHash + ` = c.hash AND tenant = c.tenant
 			  AND ` + unowned + ` AND ready_at <= statement_timestamp()
-			  AND EXISTS (SELECT FROM offers v, (SELECT ` + headVersion + ` AS version) head
-				WHERE v.name = threads.runtime AND v.tenant IN ('', threads.tenant)
-				  AND (v.version = '' OR head.version = '' OR v.version = head.version))
+			  AND ` + served + `
 			ORDER BY ready_at LIMIT ` + limit + `
 		) r
 		ORDER BY r.ready_at LIMIT ` + limit
@@ -86,10 +89,19 @@ var readyQuery = `
 		) c
 		WHERE EXISTS (` + runnable("1") + `)
 		LIMIT $8
-	), engine AS MATERIALIZED (
+	), settling AS MATERIALIZED (
 		SELECT id, tenant, ready_at FROM threads
-		WHERE ` + claimable + ` AND (settle OR owner IS NOT NULL)
+		WHERE ` + claimable + ` AND settle
 		ORDER BY ready_at LIMIT $3
+	), lost AS MATERIALIZED (
+		SELECT id, tenant, ready_at, ` + served + ` AS served FROM threads
+		WHERE ` + claimable + ` AND owner IS NOT NULL AND NOT settle
+	), engine AS (
+		SELECT * FROM settling
+		UNION ALL
+		(SELECT id, tenant, ready_at FROM lost WHERE served ORDER BY ready_at LIMIT $3)
+		UNION ALL
+		(SELECT id, tenant, ready_at FROM lost WHERE NOT served ORDER BY random() LIMIT least($3, $9))
 	), runnable AS MATERIALIZED (
 		SELECT r.*, c.place
 		FROM (SELECT * FROM chosen ORDER BY place) c CROSS JOIN LATERAL (` + runnable("$4") + `) r
@@ -114,7 +126,7 @@ var readyQuery = `
 func readyArgs(runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) []any {
 	names, versions, tenants := columns(runtimes)
 	limit = max(limit, 0)
-	return []any{names, versions, limit, max(perTenant, 0), runners, tenants, int64(rand.Uint64()), 2 * limit}
+	return []any{names, versions, limit, max(perTenant, 0), runners, tenants, int64(rand.Uint64()), 2 * limit, store.ReadyUnserved}
 }
 
 // Ready implements store.Store. It only reads. A lock on a row, even for the time

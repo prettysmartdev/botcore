@@ -269,7 +269,7 @@ type Store interface {
 	// it. Nil if the database has no way.
 	Notifier() Notifier
 
-	// Ready lists threads to look at in three groups, each of at most limit.
+	// Ready lists threads to look at in groups, each of at most limit.
 	//
 	// Runnable threads: the runtime is in runtimes for the thread's tenant,
 	// and the head turn has not started on another version of it (an empty
@@ -280,9 +280,12 @@ type Store interface {
 	// nobody here can run is not listed, so it can't crowd out its tenant's
 	// other threads.
 	//
-	// Threads that need the engine itself: marked for settling, or still
-	// owned by a runner whose lease ran out. They are listed whatever
-	// their runtime and don't count against perTenant.
+	// Threads that are marked for settling, whatever their runtime, and threads
+	// still owned by a runner whose lease ran out, if one of the runtimes can go
+	// on with them. Neither count against perTenant, and each has the limit for
+	// itself, so that they don't keep each other out. Of the other threads whose
+	// owner is gone, a few are listed, others each time: some can end without a
+	// runner, and somebody has to notice those that wait for one.
 	//
 	// Threads held under a live lease by one of the runners, either idle and
 	// with work, or marked for settling and with a cancelled turn in the
@@ -622,6 +625,10 @@ type Peeked struct {
 	// Accepted says that the thread's epoch is the one that the head turn was
 	// last started under.
 	Accepted bool
+	// Attempts is how often the head turn was started, and Cancelled says that
+	// its cancel was asked for.
+	Attempts  int
+	Cancelled bool
 	// The thread is marked for settling: a cancel is waiting.
 	Settle bool
 	// The thread has an owner, whether or not the lease is still live.
@@ -629,12 +636,18 @@ type Peeked struct {
 	// The owner, and whether its lease has run out.
 	Owner        string
 	LeaseExpired bool
+	// ExpiredFor is how long ago the lease ran out, and zero if it hasn't.
+	ExpiredFor time.Duration
 	// The owner holds the thread and runs no turn.
 	Idle bool
 	// The thread has something to do now. Without it, a wake was a repeat, or
 	// came too late or too early.
 	Ready bool
 }
+
+// ReadyUnserved is how many threads Ready lists at most whose owner is gone and
+// that no runtime here can go on with.
+const ReadyUnserved = 8
 
 // RuntimeVersion names a runtime, at one version, that an instance can
 // hand work to.

@@ -413,7 +413,7 @@ func TestForgedNotices(t *testing.T) {
 // A runner that lost its thread a moment after its text was let through gets
 // nothing more to the readers, from the commit of the loss on.
 func TestTextOfAStaleRunnerIsNotPassedOn(t *testing.T) {
-	r := newRig(t, nil)
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = 5 * time.Second }) // the longest wait for a take-over
 	reader, _ := r.follow(model.Selector{Under: model.Scope{"acme"}})
 	rn := r.connect("r1", "agent", "v1", 1)
 	thread, id := r.submit("agent")

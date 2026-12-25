@@ -43,6 +43,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ReadyIsFair", testReadyFair},
 		{"ReadyMatchesVersions", testReadyVersions},
 		{"ReadyForTheEngine", testReadyEngine},
+		{"ReadyWithoutARunner", testReadyLost},
 		{"Renew", testRenew},
 		{"RenewBesideALock", testRenewBesideALock},
 		{"TurnLifecycle", testTurnLifecycle},
@@ -759,23 +760,27 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true, Head: turn})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Settle: true, Ready: true, Head: turn, Cancelled: true})
 	l := t.claim(thread, "w1", long)
 	t.equal(t.isReady(thread, "r1"), false) // a live lease
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
-	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true, Head: turn})
+	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Ready: true, Head: turn, Cancelled: true})
 	t.end(l, turn, model.TurnCancelled) // or its cancel marks the thread again
 	turn = t.submit(thread)
 	t.release(l, true)
 	t.equal(t.isReady(thread), false)
 
-	// 3: a lease that ran out, whatever the runtime.
+	// 3: a lease that ran out. A few are listed whatever the runtime.
 	t.claim(thread, "w1", short)
 	time.Sleep(10 * short)
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
+	if p.ExpiredFor < 5*short || p.ExpiredFor > time.Minute {
+		t.Errorf("a lease of %s that began %s ago has run out %s ago", short, 10*short, p.ExpiredFor)
+	}
+	p.ExpiredFor = 0
 	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true, Head: turn})
 
 	// The one that has been ready longest is first.
@@ -881,10 +886,10 @@ func testReadyEngine(t *suite) {
 		got[w.Thread] = true
 	}
 	t.equal(got, want)
-	t.equal(len(t.ready(4, 1)), 4)
+	t.equal(len(t.ready(2, 1)), 4) // two that are to settle, and two whose owner is gone
 
-	// Each group has the whole limit, the engine's comes first, and no
-	// thread is in both.
+	// Each group has the whole limit, the engine's come first, and no
+	// thread is in two.
 	both := t.ready(6, 1, "r1")
 	t.equal(len(both), 7)
 	t.equal(both[6].Thread, plain)
@@ -893,6 +898,52 @@ func testReadyEngine(t *suite) {
 		seen[w.Thread] = true
 	}
 	t.equal(len(seen), 7)
+}
+
+// Threads whose owner is gone and that nobody here can go on with don't keep out
+// those that somebody can. Each of them is listed at some time.
+func testReadyLost(t *suite) {
+	lose := func(runtime, version string) string {
+		th, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: runtime})
+		t.ok(err)
+		turn := t.submit(th.ID)
+		l := t.claim(th.ID, "w1", short)
+		if version != "" {
+			t.fenced(l, func(f store.Fenced) {
+				_, err := f.StartTurn(t.ctx, turn, version, full)
+				t.ok(err)
+			})
+		}
+		return th.ID
+	}
+	others := map[string]bool{}
+	for range store.ReadyUnserved + 2 {
+		others[lose("r2", "")] = true
+	}
+	others[lose("r1", "v2")] = true // it goes on with that version only
+	served := map[string]bool{lose("r1", "v1"): true, lose("r1", ""): true}
+	time.Sleep(10 * short)
+	seen := map[string]bool{}
+	for range 1000 {
+		n, mine := 0, 0
+		for _, w := range t.ready(100, 100, "r1@v1") {
+			if served[w.Thread] {
+				mine++
+				continue
+			}
+			n++
+			seen[w.Thread] = true
+		}
+		t.equal([]int{mine, n}, []int{len(served), store.ReadyUnserved})
+		if len(seen) == len(others) {
+			break
+		}
+	}
+	t.equal(seen, others)
+	t.equal(len(t.ready(1, 100, "r1@v1")), 2)
+	// A runner for one tenant is one for the threads of that tenant.
+	t.equal(len(t.ready(100, 100, "acme:r1@v1")), len(served)+store.ReadyUnserved)
+	t.equal(len(t.ready(100, 100, "other:r1@v1")), store.ReadyUnserved)
 }
 
 func testRenew(t *suite) {
@@ -1001,7 +1052,7 @@ func testTurnLifecycle(t *suite) {
 	p, err := t.s.Peek(t.ctx, thread)
 	t.ok(err)
 	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", RuntimeVersion: "v1", Owned: true, Owner: "w1", Epoch: 1, Ready: true,
-		Head: first, Accepted: true})
+		Head: first, Accepted: true, Attempts: 2})
 
 	// One turn at a time.
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

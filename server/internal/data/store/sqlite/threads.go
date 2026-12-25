@@ -397,14 +397,18 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 // Peek implements store.Store.
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
-	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready,
-		&p.Head, &p.RuntimeVersion, &p.Accepted},
+	var expired int64 // microseconds
+	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &expired, &p.Idle, &p.Ready,
+		&p.Head, &p.RuntimeVersion, &p.Accepted, &p.Attempts, &p.Cancelled},
 		`SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
-			t.owner IS NOT NULL AND coalesce(t.lease_until < :lease, 0), t.idle, coalesce(t.ready_at <= :now, 0),
-			coalesce(h.id, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, 0)
+			t.owner IS NOT NULL AND coalesce(t.lease_until < :lease, 0),
+			max(coalesce(:lease - t.lease_until, 0), 0), t.idle, coalesce(t.ready_at <= :now, 0),
+			coalesce(h.id, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, 0),
+			coalesce(h.attempts, 0), coalesce(h.cancel_requested, 0)
 		FROM threads t LEFT JOIN turns h ON h.id = (
 			SELECT id FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`)
 		WHERE t.id = $1`, ident(thread))
+	p.ExpiredFor = time.Duration(expired) * time.Microsecond
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}

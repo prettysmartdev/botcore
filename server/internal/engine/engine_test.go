@@ -302,7 +302,9 @@ func (c *counting) Held(ctx context.Context, owner string) (int, error) {
 }
 
 func (c *counting) HeldBy(ctx context.Context, owners []string) (map[string]int, error) {
-	c.grouped.Add(1)
+	if len(owners) > 0 { // without any, the engine only asks whether the database is there
+		c.grouped.Add(1)
+	}
 	return c.Store.HeldBy(ctx, owners)
 }
 

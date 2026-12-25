@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -499,16 +500,20 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	if !isID(thread) {
 		return p, notFound("thread", thread)
 	}
+	var expired int64 // microseconds
 	err := s.pool.QueryRow(ctx, `SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
-			t.owner IS NOT NULL AND coalesce(t.lease_until < clock_timestamp(), false), t.idle,
+			t.owner IS NOT NULL AND coalesce(t.lease_until < clock_timestamp(), false),
+			coalesce((extract(epoch FROM greatest(clock_timestamp() - t.lease_until, interval '0')) * 1000000)::bigint, 0), t.idle,
 			coalesce(t.ready_at <= clock_timestamp(), false),
-			coalesce(h.id::text, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, false)
+			coalesce(h.id::text, ''), coalesce(h.runtime_version, ''), coalesce(h.epoch = t.epoch AND h.epoch > 0, false),
+			coalesce(h.attempts, 0), coalesce(h.cancel_requested, false)
 		FROM threads t LEFT JOIN LATERAL (
-			SELECT id, runtime_version, epoch FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`
+			SELECT id, runtime_version, epoch, attempts, cancel_requested FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`
 		) h ON true
 		WHERE t.id = $1`, thread).
-		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &p.Idle, &p.Ready,
-			&p.Head, &p.RuntimeVersion, &p.Accepted)
+		Scan(&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &expired, &p.Idle, &p.Ready,
+			&p.Head, &p.RuntimeVersion, &p.Accepted, &p.Attempts, &p.Cancelled)
+	p.ExpiredFor = time.Duration(expired) * time.Microsecond
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, notFound("thread", thread)
 	}
