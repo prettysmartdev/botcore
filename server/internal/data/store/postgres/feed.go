@@ -27,8 +27,8 @@ import (
 // was moved gives no page until RaiseGeneration, whatever the ids are by then.
 // Events can be stored meanwhile: raising makes every cursor an old one, and
 // what comes after it has higher positions than all that is there. In the same
-// cluster but another history, such as that of a promoted standby, the first to
-// read raises it.
+// cluster but another history, such as that of a promoted standby, NoteHistory
+// raises it. Reads only say what they found, and write nothing.
 
 // lockFeed takes the feed's lock, which no other botcore waits for, before
 // anything can give the transaction an id. The database refuses events from one
@@ -105,7 +105,7 @@ var horizonQuery = fmt.Sprintf(`WITH a AS MATERIALIZED (
 
 // recorded and current are the history that the generation belongs to, in a row f
 // of feed, and the one that the database has now, in h from botcore_history. The
-// cluster is not among them: see page.
+// cluster is not among them: in another one, only an operator can raise it.
 const (
 	recorded = `(f.timeline, f.stats_since, f.events_table, f.database)`
 	current  = `(h.timeline, h.stats_since, h.events_table, h.database)`
@@ -122,10 +122,10 @@ func feedPage(from string) string {
 			SELECT f.generation, $4::bigint + f.pos_offset AS horizon,
 				pg_snapshot_xmax(pg_current_snapshot())::text::bigint + f.pos_offset AS newest, f.deletes,
 				f.moved OR f.cluster IS DISTINCT FROM h.cluster AS moved, pg_is_in_recovery() AS replays,
-				` + recorded + ` IS DISTINCT FROM ` + current + ` AS other, h.timeline IS NULL AS unsure
+				` + recorded + ` IS DISTINCT FROM ` + current + ` AS other
 			FROM feed f, botcore_history('events') h
 		)
-		SELECT h.generation, h.horizon, h.newest, h.moved, h.replays, h.other, h.unsure, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
+		SELECT h.generation, h.horizon, h.newest, h.moved, h.replays, h.other, h.deletes, coalesce((SELECT max(pos) FROM events), 0) AS last,
 			coalesce(e.pos, 0), coalesce(e.thread_id::text, ''), coalesce(e.seq, 0), coalesce(e.turn_id::text, ''),
 			coalesce(e.step_key, ''), coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, 'epoch'),
 			coalesce(e.scope, ''), coalesce(e.root, ''), coalesce(e.covered, false)
@@ -210,17 +210,12 @@ var errAgain = errors.New("the generation was raised meanwhile")
 // horizon is how far the feed can be read, in the generation it was found in.
 type horizon struct{ generation, id int64 }
 
-// errOther says that the generation belongs to another history of the database
-// than the one it has now.
-var errOther = errors.New("the database has another history than its generation")
-
 // read finds the horizon and calls fn to read pages up to it.
 func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store.Page, error)) (store.Page, error) {
 	pool, err := s.feeds()
 	if err != nil {
 		return store.Page{}, err
 	}
-	var raised string
 	for try := 1; ; try++ {
 		var h horizon
 		var replays bool
@@ -231,27 +226,28 @@ func (s *Store) read(ctx context.Context, fn func(*pgxpool.Pool, horizon) (store
 			return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 		}
 		p, err := fn(pool, h)
-		switch {
-		case try == 5 && (errors.Is(err, errOther) || errors.Is(err, errAgain)):
-			return store.Page{}, fmt.Errorf("%w: %w, again and again", model.ErrUnavailable, err)
-		case errors.Is(err, errOther):
-			c, err := histories(ctx, pool)
-			if err != nil {
-				return store.Page{}, err
-			}
-			did, err := s.NoteHistory(ctx, c)
-			if err != nil {
-				return store.Page{}, err
-			}
-			if did {
-				raised = fmt.Sprintf("from (%s) to (%s)", c.Was, c.Is)
-			}
-		case errors.Is(err, errAgain):
-		default:
-			p.Raised = raised
+		if !errors.Is(err, errAgain) {
 			return p, err
 		}
+		if try == 5 {
+			return store.Page{}, fmt.Errorf("%w: %w, again and again", model.ErrUnavailable, err)
+		}
 	}
+}
+
+// changed is the error for a page of a generation that belongs to another history,
+// or errAgain if somebody has raised it since. moved says that the log can only
+// come from another cluster, whatever the names of the two are.
+func changed(ctx context.Context, pool *pgxpool.Pool, generation int64, moved bool) error {
+	c, err := histories(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if c.Generation != generation {
+		return errAgain
+	}
+	c.Moved = c.Moved || moved
+	return c
 }
 
 // histories reads the history that the generation belongs to, and the one that the
@@ -287,7 +283,7 @@ func (s *Store) NoteHistory(ctx context.Context, c *store.HistoryChanged) (raise
 		_, err := s.pool.Exec(ctx, noteMoved, c.Generation)
 		return false, dbErr(ctx, err)
 	}
-	generation, err := s.raise(ctx, true)
+	generation, err := s.raise(ctx, &c.Generation)
 	return generation != 0, err
 }
 
@@ -311,7 +307,7 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 	var scope string
 	var moved, replays, other, covered bool
 	read := 0
-	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &other, &p.Unsure, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
+	if _, err := pgx.ForEachRow(rows, []any{&p.Generation, &p.End.N, &newest, &moved, &replays, &other, &p.Deletes, &last, &e.At.N, &e.At.Thread, &e.At.Seq, &e.TurnID,
 		&e.StepKey, &e.Type, &e.ID, &data, &e.Time, &scope, &e.Root, &covered}, func() error {
 		if e.At.Seq == 0 {
 			return nil // the page is empty
@@ -331,27 +327,17 @@ func page(ctx context.Context, pool *pgxpool.Pool, h horizon, query string, afte
 		return store.Page{}, fmt.Errorf("%w: %w", model.ErrUnavailable, standby())
 	case p.Generation != h.generation:
 		return store.Page{}, errAgain
-	case moved:
-	case other:
-		return store.Page{}, errOther
+	case moved, other:
+		return store.Page{}, changed(ctx, pool, p.Generation, moved)
 	case last >= newest:
 		// The cluster has no name that could be read, or says the old one. New
 		// transactions will come past these events, so it has to be written down.
-		moved = true
-		if _, err := pool.Exec(ctx, noteMoved, p.Generation); err != nil {
-			return store.Page{}, dbErr(ctx, err)
-		}
-	}
-	if moved {
-		return store.Page{}, &model.FixError{
-			Err: errors.New("the database was moved to another Postgres cluster, where the places in its log mean nothing"),
-			Fix: "run \"botcore generation raise\" on this database once"}
+		return store.Page{}, changed(ctx, pool, p.Generation, true)
 	}
 	p.Stored = model.Position{N: max(last+1, p.End.N)}
 	p.More = limit > 0 && read >= limit
 	if !p.More {
 		p.To = p.End
-		p.Waiting = last >= p.End.N
 	}
 	return p, nil
 }
@@ -406,14 +392,14 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 const nextGeneration = `greatest(generation, extract(epoch FROM clock_timestamp())::bigint << 31) + 1 + floor(random() * 2147483647)::bigint`
 
 // RaiseGeneration implements store.Feeds.
-func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) { return s.raise(ctx, false) }
+func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) { return s.raise(ctx, nil) }
 
-// raise raises the generation and returns the new one. If only another history
-// is a reason to, it returns 0 when there is none: of several that notice it at
-// once, the first raises it.
-func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err error) {
+// raise raises the generation and returns the new one. With old, it does so only if
+// that is still the generation and belongs to another history of the same cluster,
+// and else returns 0: of several that notice a restore at once, the first raises it.
+func (s *Store) raise(ctx context.Context, old *int64) (generation int64, err error) {
 	err = s.inTx(ctx, func(t *txn) error {
-		if ifOther {
+		if old != nil {
 			// Storing waits behind this one. Another try comes soon.
 			if _, err := t.Exec(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
 				return err
@@ -430,14 +416,15 @@ func (s *Store) raise(ctx context.Context, ifOther bool) (generation int64, err 
 				generation = `+nextGeneration+`,
 				pos_offset = greatest(pos_offset, coalesce((SELECT max(pos) FROM events), 0) + 1 - pg_current_xact_id()::text::bigint)
 			FROM botcore_history('events') h
-			WHERE NOT $1 OR `+recorded+` IS DISTINCT FROM `+current+`
-			RETURNING generation`, ifOther).Scan(&generation)
-		if ifOther && errors.Is(err, pgx.ErrNoRows) {
+			WHERE $1::bigint IS NULL OR f.generation = $1 AND NOT f.moved AND f.cluster IS NOT DISTINCT FROM h.cluster
+				AND `+recorded+` IS DISTINCT FROM `+current+`
+			RETURNING generation`, old).Scan(&generation)
+		if old != nil && errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return err
 	})
-	if !ifOther && isLockTimeout(err) {
+	if old == nil && isLockTimeout(err) {
 		err = &model.FixError{Err: fmt.Errorf("another transaction has botcore's events locked, so nothing was changed: %w", err),
 			Fix: "run it again, and if that doesn't help, look for what holds the lock on the table events, such as an index build"}
 	}

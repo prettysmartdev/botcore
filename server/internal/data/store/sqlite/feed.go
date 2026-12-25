@@ -111,13 +111,10 @@ func (s *Store) CatchUps(n int) int {
 
 // Tail implements store.Feeds.
 func (s *Store) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
-	raised, err := s.checkFile(ctx)
-	if err != nil {
+	if err := s.checkFile(ctx); err != nil {
 		return store.Page{}, err
 	}
-	p, err := s.page(ctx, tailPage, after, limit)
-	p.Raised = raised
-	return p, err
+	return s.page(ctx, tailPage, after, limit)
 }
 
 // NoteFile writes down which file this is, if that wasn't done before. It is for
@@ -134,49 +131,32 @@ func (s *Store) NoteFile(ctx context.Context) error {
 	})
 }
 
-// checkFile raises the generation if it belongs to another file, which this one
-// is a copy of. It says what changed if it did. Commits can be missing from a
-// copy, and readers have cursors behind them. Of several processes that notice
-// it, the first raises it. Once is enough: the file doesn't change while it is
-// open.
-func (s *Store) checkFile(ctx context.Context) (raised string, err error) {
+// checkFile returns a store.HistoryChanged if the generation belongs to another
+// file, which this one is a copy of, or to none that is known: that can be a copy
+// too, from before the first was written down, and the original may have given out
+// cursors since. Commits can be missing from a copy, and readers have cursors behind
+// them. Once it was the same file, it is not looked at again: the file doesn't change
+// while it is open.
+func (s *Store) checkFile(ctx context.Context) error {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	if s.known {
-		return "", nil
+		return nil
 	}
 	is := fileID(s.path)
 	if is == "" {
 		s.known = true
-		return "", nil
+		return nil
 	}
-	var was string
-	if err := s.reader().get(ctx, []any{&was}, `SELECT coalesce(file, '') FROM feed`); err != nil {
-		return "", dbErr(ctx, err)
+	c := store.HistoryChanged{Is: store.History{File: is}}
+	if err := s.reader().get(ctx, []any{&c.Generation, &c.Was.File}, `SELECT generation, coalesce(file, '') FROM feed`); err != nil {
+		return dbErr(ctx, err)
 	}
-	if was != is {
-		did, err := s.raiseFor(ctx, is)
-		if err != nil {
-			return "", err
-		}
-		if did {
-			raised = fmt.Sprintf("from (%s) to (%s)", store.History{File: was}, store.History{File: is})
-		}
+	if c.Was != c.Is {
+		return &c
 	}
 	s.known = true
-	return raised, nil
-}
-
-// raiseFor writes down the file, and raises the generation if it had another one
-// or none: without a file, this can be a copy too, from before the first was
-// written down. The original may have given out cursors since.
-func (s *Store) raiseFor(ctx context.Context, file string) (raised bool, err error) {
-	err = s.inTx(ctx, func(t *txn) error {
-		n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1`, file)
-		raised = n > 0
-		return err
-	})
-	return raised && err == nil, err
+	return nil
 }
 
 // History implements store.Feeds.
@@ -190,18 +170,17 @@ func (s *Store) NoteHistory(ctx context.Context, c *store.HistoryChanged) (raise
 	if c.Is.File == "" {
 		return false, nil
 	}
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	if raised, err = s.raiseFor(ctx, c.Is.File); err == nil {
-		s.known = true
-	}
-	return raised, err
+	err = s.inTx(ctx, func(t *txn) error {
+		n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1 AND generation = $2`, c.Is.File, c.Generation)
+		raised = n > 0
+		return err
+	})
+	return raised && err == nil, err
 }
 
 // Feed implements store.Feeds.
 func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (store.Page, error) {
-	raised, err := s.checkFile(ctx)
-	if err != nil {
+	if err := s.checkFile(ctx); err != nil {
 		return store.Page{}, err
 	}
 	threads, trees, scopes := store.SplitSelector(sel)
@@ -230,9 +209,7 @@ func (s *Store) Feed(ctx context.Context, sel model.Selector, after model.Positi
 		}
 		pages = append(pages, p)
 	}
-	p := store.MergePages(pages)
-	p.Raised = raised
-	return p, nil
+	return store.MergePages(pages), nil
 }
 
 // known leaves out what is no id.

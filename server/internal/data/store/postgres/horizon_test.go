@@ -47,8 +47,8 @@ func (m *movedLog) all(want int) store.Page {
 	if err != nil {
 		m.Fatal(err)
 	}
-	if len(p.Events) != want || p.Waiting {
-		m.Fatalf("%d events, waiting %v; want %d and none that wait", len(p.Events), p.Waiting, want)
+	if len(p.Events) != want || p.Waiting() {
+		m.Fatalf("%d events, waiting %v; want %d and none that wait", len(p.Events), p.Waiting(), want)
 	}
 	return p
 }
@@ -142,8 +142,8 @@ func TestWriterWhoseIDDoesNotShowYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.End.N != id || len(p.Events) != 2 || !p.Waiting {
-		t.Errorf("%d events up to %d, waiting %v; want 2 up to %d, and one that waits", len(p.Events), p.End.N, p.Waiting, id)
+	if p.End.N != id || len(p.Events) != 2 || !p.Waiting() {
+		t.Errorf("%d events up to %d, waiting %v; want 2 up to %d, and one that waits", len(p.Events), p.End.N, p.Waiting(), id)
 	}
 	if err := writer.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -290,7 +290,7 @@ func TestManyWritersAndRestartedReaders(t *testing.T) {
 					if at.Before(p.To) {
 						at = p.To
 					}
-					if finished = last && !p.More && !p.Waiting; finished {
+					if finished = last && !p.More && !p.Waiting(); finished {
 						break
 					}
 				}
@@ -322,12 +322,12 @@ func TestOneRaiseForARestore(t *testing.T) {
 		wg.Go(func() {
 			st := postgres.New(m.db.Pool())
 			defer st.Close()
-			p, err := st.Tail(t.Context(), model.Position{}, 10)
+			p, raised, err := noted(t.Context(), st, func() (store.Page, error) { return st.Tail(t.Context(), model.Position{}, 10) })
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			if p.Raised != "" {
+			if raised != "" {
 				raises.Add(1)
 			}
 			if len(p.Events) != 2 {
@@ -544,11 +544,11 @@ func TestHungWriterIsEnded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Events) == 3 && !p.Waiting {
+		if len(p.Events) == 3 && !p.Waiting() {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting)
+			t.Fatalf("a reader has %d events, waiting %v; want 3 once the server ended the writer", len(p.Events), p.Waiting())
 		}
 	}
 	wake()

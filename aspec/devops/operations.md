@@ -147,8 +147,8 @@ Backup and restore:
 | A SQLite file was moved to another host or disk | By itself on Linux. Nothing was lost, so it isn't needed. |
 
 - When the database is in another cluster than at the last raise, botcore refuses live reads until the next one and logs why. Turns go on. `pg_upgrade` makes another cluster in this sense. In the other cases with a "yes" botcore may notice nothing: without a raise, readers can miss events silently.
-- When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with what changed. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
-- botcore logs once per start if the server doesn't tell its timeline (`doesn't tell its timeline`). Raise by hand after a restore or a promotion there.
+- When botcore raises the generation by itself, the instance that did logs a warning that contains `the store generation was raised`, with the old generation and what the history was and is. Nothing is raised while nobody reads live. `pg_stat_reset_shared('bgwriter')` looks like a crash and causes one too.
+- botcore logs once per start if the database can't show every restore (`doesn't tell all that would show a restore`): a Postgres that doesn't tell its timeline, or a SQLite file anywhere but on Linux. Raise by hand after a restore or a promotion there.
 
 Logical replicas on Postgres:
 - The database refuses events that were not stored under the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.

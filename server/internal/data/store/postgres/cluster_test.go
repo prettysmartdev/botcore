@@ -201,6 +201,8 @@ type instance struct {
 	pool  *pgxpool.Pool
 	st    *postgres.Store
 	lease model.Lease
+	// restored is what the last call of tail wrote down about a restore, if it did.
+	restored string
 }
 
 func (p *cluster) instance(role, database string) *instance {
@@ -255,10 +257,11 @@ func (i *instance) add(types ...string) {
 
 func (i *instance) tail(after model.Position) store.Page {
 	i.Helper()
-	p, err := i.st.Tail(i.Context(), after, 100)
+	p, restored, err := noted(i.Context(), i.st, func() (store.Page, error) { return i.st.Tail(i.Context(), after, 100) })
 	if err != nil {
 		i.Fatal(err)
 	}
+	i.restored = restored
 	return p
 }
 
@@ -278,14 +281,14 @@ func (i *instance) wants(p store.Page, types ...string) {
 func (i *instance) raised(what string, old store.Page) store.Page {
 	i.Helper()
 	p := i.tail(model.Position{})
-	if p.Generation <= old.Generation || p.Raised == "" {
-		i.Fatalf("%s: generation %d after %d, %q; want it raised", what, p.Generation, old.Generation, p.Raised)
+	if p.Generation <= old.Generation || i.restored == "" {
+		i.Fatalf("%s: generation %d after %d, %q; want it raised", what, p.Generation, old.Generation, i.restored)
 	}
-	i.Logf("%s: %s", what, p.Raised)
+	i.Logf("%s: %s", what, i.restored)
 	i.add("after " + what)
 	next := i.tail(p.End)
 	i.wants(next, "after "+what)
-	if next.Generation != p.Generation || next.Raised != "" {
+	if next.Generation != p.Generation || i.restored != "" {
 		i.Errorf("%s: raised again, from %d to %d", what, p.Generation, next.Generation)
 	}
 	return next
@@ -294,7 +297,7 @@ func (i *instance) raised(what string, old store.Page) store.Page {
 func (i *instance) notRaised(what string, old store.Page) {
 	i.Helper()
 	if p := i.tail(old.End); p.Generation != old.Generation {
-		i.Errorf("%s: the generation was raised: %s", what, p.Raised)
+		i.Errorf("%s: the generation was raised: %s", what, i.restored)
 	}
 }
 
@@ -337,8 +340,8 @@ func TestRestoresAreNoticed(t *testing.T) {
 	b.add("1", "2")
 	before := b.tail(model.Position{})
 	b.wants(before, "1", "2")
-	if before.Unsure {
-		t.Error("the timeline is not known")
+	if _, tracked, err := b.st.History(t.Context()); err != nil || !tracked {
+		t.Errorf("the timeline is not known: %v", err)
 	}
 
 	// A standby, and a backup to restore from.
@@ -533,8 +536,11 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 	b.add("1")
 	start := second.tail(model.Position{})
 	second.wants(start, "1")
-	if start.Unsure || start.End.N>>32 != 3 {
-		t.Fatalf("at %d, unsure %v; want a sure one in epoch 3", start.End.N, start.Unsure)
+	if start.End.N>>32 != 3 {
+		t.Fatalf("at %d; want epoch 3", start.End.N)
+	}
+	if now, tracked, err := second.st.History(t.Context()); err != nil || !tracked {
+		t.Errorf("%s, tracked %v, %v; want a timeline", now, tracked, err)
 	}
 	// A writer of the one role holds readers of the other up.
 	writer, id := open(t, b.pool, lockFeed)
@@ -544,8 +550,8 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 		}
 	}
 	second.add("2")
-	if held := second.tail(start.End); len(held.Events) != 0 || !held.Waiting || held.End.N != id {
-		t.Errorf("%d events up to %d, waiting %v; want none up to %d", len(held.Events), held.End.N, held.Waiting, id)
+	if held := second.tail(start.End); len(held.Events) != 0 || !held.Waiting() || held.End.N != id {
+		t.Errorf("%d events up to %d, waiting %v; want none up to %d", len(held.Events), held.End.N, held.Waiting(), id)
 	}
 	// It does so as well once it is prepared, and nobody is connected.
 	if _, err := writer.Exec(t.Context(), `PREPARE TRANSACTION 'writer'`); err != nil {
@@ -557,7 +563,7 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 	p.exec(b.pool, `ROLLBACK PREPARED 'writer'`)
 	after := second.tail(start.End)
 	second.wants(after, "2")
-	if after.End.N>>32 != 4 || after.Waiting {
-		t.Errorf("the feed is at %d, waiting %v; want epoch 4", after.End.N, after.Waiting)
+	if after.End.N>>32 != 4 || after.Waiting() {
+		t.Errorf("the feed is at %d, waiting %v; want epoch 4", after.End.N, after.Waiting())
 	}
 }

@@ -70,8 +70,8 @@ type Store struct {
 
 	clock clock
 
-	// path is where the file is. known is set once the generation is known to
-	// belong to it.
+	// path is where the file is. known is set once a read has found that the
+	// generation belongs to it.
 	path   string
 	fileMu sync.Mutex
 	known  bool

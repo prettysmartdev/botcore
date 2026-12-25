@@ -147,7 +147,7 @@ func TestNewFileIsNoted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if p, err := db.Store.Tail(t.Context(), model.Position{}, 10); err != nil || p.Raised != "" {
-		t.Errorf("raised %q, %v; want nothing to raise", p.Raised, err)
+	if _, err := db.Store.Tail(t.Context(), model.Position{}, 10); err != nil {
+		t.Errorf("%v; want nothing to raise", err)
 	}
 }

@@ -28,6 +28,11 @@ type Feeds interface {
 	// Feed reads the events of the threads that a selector covers. It looks at
 	// about limit events and returns those that match, so a page can be empty
 	// and still have More after it.
+	//
+	// Neither of the two writes anything. If the database shows that it isn't the one
+	// that the generation belongs to, for example because it was restored, both return
+	// a *HistoryChanged and no page. The caller passes that to NoteHistory, unless it
+	// is Noted, and reads again.
 	Feed(ctx context.Context, sel model.Selector, after model.Position, limit int) (Page, error)
 	// CatchUps makes room for n calls of Feed at once, or with 0 for as many as
 	// suit the store, and returns how many there may be. It counts only before
@@ -36,16 +41,15 @@ type Feeds interface {
 	// RaiseGeneration makes every cursor that is out there an old one, and
 	// returns the new number. It is for a database that has lost commits or
 	// was moved: it also makes the order of what is stored from now on follow
-	// that of what is there. Tail and Feed do it by themselves, once, where the
-	// database shows that it was restored.
+	// that of what is there.
 	RaiseGeneration(ctx context.Context) (int64, error)
 	// History is the one that the database has now. tracked is false if it can't
 	// tell all that would show a restore.
 	History(ctx context.Context) (now History, tracked bool, err error)
 	// NoteHistory writes down what a HistoryChanged says. If the log was moved to
 	// another cluster, that is all, and feeds can't be read until RaiseGeneration.
-	// Otherwise it raises the generation, unless somebody has done so since for the
-	// history that the database has now, and says whether it did.
+	// Otherwise it raises the generation, unless that isn't c.Generation any more
+	// because somebody else has raised it, and says whether it did.
 	NoteHistory(ctx context.Context, c *HistoryChanged) (raised bool, err error)
 }
 
@@ -77,7 +81,8 @@ func (h History) String() string {
 }
 
 // HistoryChanged says that the generation belongs to another history of the
-// database than the one it has now, so its cursors can't be trusted.
+// database than the one it has now, so its cursors can't be trusted. Tail and Feed
+// return it instead of a page.
 type HistoryChanged struct {
 	// Generation is the one that belongs to Was.
 	Generation int64
@@ -91,7 +96,7 @@ type HistoryChanged struct {
 
 func (c *HistoryChanged) Error() string {
 	if c.Moved {
-		return "the database was moved to another cluster"
+		return "the database was moved to another Postgres cluster, where the places in its log mean nothing"
 	}
 	return fmt.Sprintf("the database has another history than its generation: it was (%s) and is (%s)", c.Was, c.Is)
 }
@@ -108,22 +113,20 @@ type Page struct {
 	End model.Position
 	// More says that the limit ended the page, and not End.
 	More bool
-	// Waiting says that there are events after End, which can't be read yet
-	// because a transaction that began before them, and may store events too,
-	// was still open.
-	Waiting bool
 	// Stored is how far End has to come until everything can be read that was
-	// stored when the page was. It is End unless Waiting.
+	// stored when the page was. It is after End while a transaction is open that
+	// began before the last events and may store some too.
 	Stored model.Position
 	// Deletes is how many times threads were deleted. When it changes, events
 	// that were read before may be those of a thread that is gone.
 	Deletes int64
-	// Raised is set on the page whose read raised the generation, and says what
-	// showed that the database was restored.
-	Raised string
-	// Unsure says that the store can't see all that would show a restore.
-	Unsure bool
 }
+
+// Waiting says that the page got to the End, but that there are events after it,
+// which can't be read yet because of an open transaction. That is only so for the
+// pages of Tail: MergePages can put pages together that were read at different
+// times, and then this isn't defined.
+func (p Page) Waiting() bool { return !p.More && p.End.Before(p.Stored) }
 
 // Fed is an event in a feed, and what a selector asks about its thread.
 type Fed struct {
@@ -175,7 +178,6 @@ func MergePages(pages []Page) Page {
 			out.Generation = min(out.Generation, p.Generation)
 		}
 		out.More = out.More || p.More
-		out.Waiting = out.Waiting || p.Waiting
 		if out.Stored.Before(p.Stored) {
 			out.Stored = p.Stored
 		}

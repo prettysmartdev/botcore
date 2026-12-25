@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -128,28 +129,38 @@ func TestClockIsSetWhereNothingWasClaimed(t *testing.T) {
 	look()
 }
 
+// tail reads a page as the engine does: it has the store write down that the
+// generation belongs to another file, and then reads again. raised says whether
+// that raised the generation.
+func tail(t *testing.T, s *Store) (p store.Page, raised bool) {
+	t.Helper()
+	p, err := s.Tail(t.Context(), model.Position{}, 10)
+	var c *store.HistoryChanged
+	if errors.As(err, &c) {
+		if raised, err = s.NoteHistory(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		p, err = s.Tail(t.Context(), model.Position{}, 10)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, raised
+}
+
 // An older copy that takes the place of the file raises the generation once.
 func TestOlderCopyIsNoticed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	if fileID(t.TempDir()) == "" {
 		t.Skip("files have no identity here")
 	}
-	ctx := t.Context()
-	tail := func(s *Store) store.Page {
-		t.Helper()
-		p, err := s.Tail(ctx, model.Position{}, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
 	s := openTest(t, path, busyTimeout)
-	if err := s.NoteFile(ctx); err != nil { // as a migration does
+	if err := s.NoteFile(t.Context()); err != nil { // as a migration does
 		t.Fatal(err)
 	}
-	before := tail(s)
-	if before.Raised != "" {
-		t.Errorf("a new file: raised %s", before.Raised)
+	before, raised := tail(t, s)
+	if raised {
+		t.Error("a new file: raised")
 	}
 	reopen := func(change func()) *Store {
 		t.Helper()
@@ -160,8 +171,8 @@ func TestOlderCopyIsNoticed(t *testing.T) {
 		s = openTest(t, path, busyTimeout)
 		return s
 	}
-	if p := tail(reopen(func() {})); p.Generation != before.Generation || p.Raised != "" {
-		t.Errorf("the same file: generation %d after %d, %q", p.Generation, before.Generation, p.Raised)
+	if p, raised := tail(t, reopen(func() {})); p.Generation != before.Generation || raised {
+		t.Errorf("the same file: generation %d after %d, raised %v", p.Generation, before.Generation, raised)
 	}
 	backup := path + ".backup"
 	reopen(func() {
@@ -172,13 +183,23 @@ func TestOlderCopyIsNoticed(t *testing.T) {
 		copyFile(t, backup, path)
 	})
 	other := openTest(t, path, busyTimeout) // a second process
-	first, second := tail(s), tail(other)
-	if first.Generation <= before.Generation || first.Raised == "" || second.Generation != first.Generation || second.Raised != "" {
-		t.Errorf("a copy: generations %d, %q and %d, %q after %d; want it raised once",
-			first.Generation, first.Raised, second.Generation, second.Raised, before.Generation)
+	// Both have seen it before either writes it down.
+	var changed [2]*store.HistoryChanged
+	for i, s := range []*Store{s, other} {
+		if _, err := s.Tail(t.Context(), model.Position{}, 10); !errors.As(err, &changed[i]) {
+			t.Fatalf("a copy: %v; want HistoryChanged", err)
+		}
 	}
-	if p := tail(s); p.Generation != first.Generation || p.Raised != "" {
-		t.Errorf("the next read: generation %d, %q", p.Generation, p.Raised)
+	for i, s := range []*Store{s, other} {
+		if raised, err := s.NoteHistory(t.Context(), changed[i]); err != nil || raised != (i == 0) {
+			t.Errorf("process %d raised: %v, %v; want it raised by the first alone", i, raised, err)
+		}
+	}
+	first, again := tail(t, s)
+	second, late := tail(t, other)
+	if first.Generation <= before.Generation || second.Generation != first.Generation || again || late {
+		t.Errorf("a copy: generations %d and %d after %d, raised again %v, %v",
+			first.Generation, second.Generation, before.Generation, again, late)
 	}
 }
 
@@ -189,17 +210,13 @@ func TestCopyFromBeforeTheFirstReadIsNoticed(t *testing.T) {
 	if fileID(t.TempDir()) == "" {
 		t.Skip("files have no identity here")
 	}
-	ctx := t.Context()
 	s := openTest(t, path, busyTimeout)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	copyFile(t, path, path+".backup")
 	s = openTest(t, path, busyTimeout)
-	before, err := s.Tail(ctx, model.Position{}, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before, _ := tail(t, s)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +226,57 @@ func TestCopyFromBeforeTheFirstReadIsNoticed(t *testing.T) {
 	copyFile(t, path+".backup", path)
 	s = openTest(t, path, busyTimeout)
 	// Both were raised from the same number, so either can be the higher one.
-	if p, err := s.Tail(ctx, model.Position{}, 10); err != nil || p.Generation == before.Generation || p.Raised == "" {
-		t.Errorf("generation %d, %q, %v after %d; want it raised", p.Generation, p.Raised, err, before.Generation)
+	if p, raised := tail(t, s); p.Generation == before.Generation || !raised {
+		t.Errorf("generation %d, raised %v after %d; want it raised", p.Generation, raised, before.Generation)
+	}
+}
+
+// Reading a feed changes nothing, also not in a file that took another's place.
+func TestFeedReadsWriteNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	if fileID(t.TempDir()) == "" {
+		t.Skip("files have no identity here")
+	}
+	ctx := t.Context()
+	s := openTest(t, path, busyTimeout)
+	if err := s.NoteFile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row := func() (r struct {
+		generation, deletes int64
+		file                string
+	}) {
+		if err := s.reader().get(ctx, []any{&r.generation, &r.deletes, &r.file}, `SELECT generation, deletes, file FROM feed`); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	before := row()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, path, path+".backup")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, path+".backup", path)
+	s = openTest(t, path, busyTimeout)
+	for range 2 {
+		for name, read := range map[string]func() (store.Page, error){
+			"Tail": func() (store.Page, error) { return s.Tail(ctx, model.Position{}, 10) },
+			"Feed": func() (store.Page, error) {
+				return s.Feed(ctx, model.Selector{Under: model.Scope{"acme"}}, model.Position{}, 10)
+			},
+		} {
+			p, err := read()
+			var c *store.HistoryChanged
+			if !errors.As(err, &c) || c.Generation != before.generation || c.Was.File != before.file || c.Is.File != fileID(path) || c.Moved || c.Noted || p.Generation != 0 {
+				t.Errorf("%s: %+v, %v; want no page, and HistoryChanged from the old file to this one", name, p, err)
+			}
+			if after := row(); after != before {
+				t.Errorf("the row in feed was %+v and is %+v after %s", before, after, name)
+			}
+		}
 	}
 }
 

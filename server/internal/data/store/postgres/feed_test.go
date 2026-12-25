@@ -1,14 +1,19 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/postgres"
 )
 
 // movedLog is a database with two threads that have an event each.
@@ -53,14 +58,43 @@ func (m *movedLog) add(thread int, typ string) {
 	}
 }
 
+// noted reads a page as the engine does: it has the store write down that the
+// database has another history, and then reads again. restored says what changed, if
+// that raised the generation.
+func noted(ctx context.Context, st store.Feeds, read func() (store.Page, error)) (p store.Page, restored string, err error) {
+	for {
+		p, err := read()
+		var c *store.HistoryChanged
+		if !errors.As(err, &c) || c.Noted {
+			return p, restored, err
+		}
+		raised, err := st.NoteHistory(ctx, c)
+		if err != nil {
+			return p, restored, err
+		}
+		if raised {
+			restored = fmt.Sprintf("from (%s) to (%s)", c.Was, c.Is)
+		}
+	}
+}
+
+// reads are the ways to read a feed.
+func reads(ctx context.Context, st store.Feeds) map[string]func() (store.Page, error) {
+	return map[string]func() (store.Page, error){
+		"Tail": func() (store.Page, error) { return st.Tail(ctx, model.Position{}, 10) },
+		"Feed": func() (store.Page, error) {
+			return st.Feed(ctx, model.Selector{Under: model.Scope{"acme"}}, model.Position{}, 10)
+		},
+	}
+}
+
 func (m *movedLog) refused(when string) {
 	m.Helper()
-	var fix *model.FixError
-	if _, err := m.db.Store.Tail(m.Context(), model.Position{}, 10); !errors.As(err, &fix) {
-		m.Fatalf("Tail %s: %v; want an error with a fix", when, err)
-	}
-	if _, err := m.db.Store.Feed(m.Context(), model.Selector{Under: model.Scope{"acme"}}, model.Position{}, 10); !errors.As(err, &fix) {
-		m.Fatalf("Feed %s: %v; want an error with a fix", when, err)
+	for name, read := range reads(m.Context(), m.db.Store) {
+		var c *store.HistoryChanged
+		if _, restored, err := noted(m.Context(), m.db.Store, read); !errors.As(err, &c) || !c.Moved || restored != "" {
+			m.Fatalf("%s %s: %v, %q; want it to say that the log was moved", name, when, err, restored)
+		}
 	}
 }
 
@@ -121,4 +155,87 @@ func TestFeedInAnotherCluster(t *testing.T) {
 	m.add(0, "c") // work goes on
 	m.refused("after another event")
 	m.raised("a", "b", "c")
+}
+
+// Reading a feed changes nothing, whatever it finds: here it is not even allowed to.
+func TestFeedReadsWriteNothing(t *testing.T) {
+	ahead := `UPDATE events SET pos = pos + 1000000`
+	for name, c := range map[string]struct {
+		change string
+		moved  bool
+	}{
+		"as before":                   {change: `UPDATE feed SET deletes = deletes`},
+		"restored":                    {change: `UPDATE feed SET database = 0`},
+		"in another cluster":          {change: `UPDATE feed SET cluster = '1'`, moved: true},
+		"in a cluster without a name": {change: ahead, moved: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovedLog(t)
+			ctx := t.Context()
+			m.db.Exec(t, c.change)
+			cfg := m.db.Pool().Config()
+			cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+			pool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			reader := postgres.New(pool)
+			defer reader.Close()
+			row := func() (s string) {
+				m.db.Row(t, []any{&s}, `SELECT feed::text || xmin::text FROM feed`)
+				return s
+			}
+
+			before := row()
+			for how, read := range reads(ctx, reader) {
+				for range 2 {
+					p, err := read()
+					var is *store.HistoryChanged
+					switch {
+					case name == "as before":
+						if err != nil || len(p.Events) != 2 {
+							t.Errorf("%s: %d events, %v; want 2", how, len(p.Events), err)
+						}
+					case !errors.As(err, &is) || is.Moved != c.moved || is.Noted || len(p.Events) != 0 || p.Generation != 0:
+						t.Errorf("%s: %+v, %v; want no page, and HistoryChanged with moved %v", how, p, err, c.moved)
+					}
+				}
+			}
+			if after := row(); after != before {
+				t.Errorf("the row in feed was %s and is %s after reads", before, after)
+			}
+			if name == "as before" {
+				return
+			}
+
+			// Once it is noted, a log that was moved stays so, and every other one can
+			// be read again.
+			for how, read := range reads(ctx, m.db.Store) {
+				p, _, err := noted(ctx, m.db.Store, read)
+				var is *store.HistoryChanged
+				if c.moved {
+					if !errors.As(err, &is) || !is.Moved || !is.Noted {
+						t.Errorf("%s once it is noted: %v; want HistoryChanged that is noted", how, err)
+					}
+				} else if err != nil || len(p.Events) != 2 {
+					t.Errorf("%s once it is noted: %d events, %v; want 2", how, len(p.Events), err)
+				}
+			}
+		})
+	}
+}
+
+// What was seen as a restore doesn't raise the generation of a log that turns out
+// to be in another cluster: only an operator does that.
+func TestNoRaiseInAnotherCluster(t *testing.T) {
+	m := newMovedLog(t)
+	c := &store.HistoryChanged{Generation: m.all(2).Generation}
+	for _, change := range []string{`UPDATE feed SET database = 0, cluster = '1'`, `UPDATE feed SET cluster = (SELECT cluster FROM botcore_history('events')), moved = true`} {
+		m.db.Exec(t, change)
+		if raised, err := m.db.Store.NoteHistory(t.Context(), c); err != nil || raised {
+			t.Errorf("%s: raised %v, %v; want it left to the operator", change, raised, err)
+		}
+		m.refused("after " + change)
+	}
 }

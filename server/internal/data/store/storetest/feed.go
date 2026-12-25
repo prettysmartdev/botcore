@@ -228,11 +228,8 @@ func testFeedLateCommit(t *suite) {
 	for name, read := range map[string]func(model.Position) (store.Page, error){"Tail": t.tail(100), "Feed": t.feed(all, 100)} {
 		p, err := read(model.Position{})
 		t.ok(err)
-		if len(p.Events) != 0 || p.More || !p.Waiting {
+		if len(p.Events) != 0 || p.More || !p.Waiting() {
 			t.Errorf("%s while the first transaction is open: %+v; want nothing yet, and waiting", name, p)
-		}
-		if !p.End.Before(p.Stored) {
-			t.Errorf("%s says that all is stored up to %+v and can be read up to %+v", name, p.Stored, p.End)
 		}
 	}
 	reader, err := t.s.Tail(t.ctx, model.Position{}, 0)
@@ -326,15 +323,16 @@ func testFeedHistory(t *suite) {
 	if !tracked {
 		t.Skip("this database can't tell one history from another")
 	}
-	before, err := t.s.Tail(t.ctx, model.Position{}, 0) // from here on, it is written down
+	before, err := t.s.Tail(t.ctx, model.Position{}, 0) // the migration has written it down
 	t.ok(err)
 	generation := func() (g int64) {
 		t.db.Row(t, []any{&g}, `SELECT generation FROM feed`)
 		return g
 	}
+	old := before.Generation
 	note := func(want bool) {
 		t.Helper()
-		raised, err := t.s.NoteHistory(t.ctx, &store.HistoryChanged{Generation: before.Generation, Is: now})
+		raised, err := t.s.NoteHistory(t.ctx, &store.HistoryChanged{Generation: old, Is: now})
 		t.ok(err)
 		t.equal(raised, want)
 	}
@@ -345,6 +343,10 @@ func testFeedHistory(t *suite) {
 	} else {
 		t.db.Exec(t, `UPDATE feed SET file = 'another'`)
 	}
+	old-- // what an instance saw that is late, and somebody has raised it since
+	note(false)
+	t.equal(generation(), before.Generation)
+	old++
 	note(true)
 	raised := generation()
 	if raised <= before.Generation {
