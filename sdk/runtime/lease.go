@@ -61,6 +61,8 @@ type hold struct {
 	ttl       time.Duration
 	extended  time.Time // when the call was sent that extended the lease last
 	relied    bool      // the self-stop is on
+	armed     bool      // its timer runs, or has run out
+	gap       bool      // the lease once went unextended for too long during this turn
 	phase     phase
 	waiting   bool // a wake arrived and hasn't been looked at
 	idleSince time.Time
@@ -82,13 +84,9 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slo
 	work, stop := context.WithCancelCause(h.owned)
 	h.work = work
 	h.expiry = time.AfterFunc(time.Hour, func() {
-		if !h.isRelied() {
-			return
+		if h.isRelied() {
+			h.selfStop()
 		}
-		if h.owned.Err() == nil {
-			log.Warn("the lease could not be renewed in time, stopping the work")
-		}
-		h.lose(core.ErrLeaseLost)
 	})
 	h.expiry.Stop()
 	h.undo = context.AfterFunc(ctx, func() {
@@ -101,8 +99,39 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slo
 	return h
 }
 
+func (h *hold) selfStop() {
+	if h.owned.Err() == nil {
+		h.log.Warn("the lease could not be renewed in time, stopping the work")
+	}
+	h.lose(core.ErrLeaseLost)
+}
+
 // left is for how long the runner relies on the lease now. Called with mu held.
 func (h *hold) left() time.Duration { return h.ttl*2/3 - time.Since(h.extended) }
+
+// arm starts the timer of the self-stop. Called with mu held.
+func (h *hold) arm() {
+	h.armed = true
+	h.expiry.Reset(max(h.left(), 0))
+}
+
+// overdue reports whether the lease has gone unextended for longer than the runner
+// relies on it, by either clock. The one that timers go by can stand still while the
+// machine is suspended, and then only the time of day tells. That one can also be
+// set, so nothing is stopped because of it. Called with mu held.
+func (h *hold) overdue() bool {
+	wall := time.Now().Round(0).Sub(h.extended.Round(0)) // Round takes the other clock out
+	return h.left() <= 0 || wall >= h.ttl*2/3
+}
+
+// lapsed reports whether the lease may have run out since the turn was accepted, also
+// if a heartbeat has extended it again. When a process that stood still goes on,
+// everything is late at once, and the timer of the self-stop can be the last to run.
+func (h *hold) lapsed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gap || h.overdue()
+}
 
 // renewed notes that a heartbeat sent at the given time worked. The lease
 // counts from when it was sent, as the answer may have taken a while.
@@ -112,9 +141,15 @@ func (h *hold) renewed(sent time.Time) {
 	if !sent.After(h.extended) {
 		return
 	}
+	if h.armed && h.left() <= 0 {
+		// The self-stop is due. It mustn't depend on which of the two came first.
+		h.selfStop()
+		return
+	}
+	h.gap = h.gap || h.overdue()
 	h.extended = sent
 	if h.relied {
-		h.expiry.Reset(max(h.left(), 0))
+		h.arm()
 	}
 }
 
@@ -126,8 +161,8 @@ func (h *hold) accepted(ttl time.Duration, sent time.Time) {
 	if ttl > 0 {
 		h.ttl = ttl
 	}
-	h.extended, h.relied = sent, true
-	h.expiry.Reset(max(h.left(), 0))
+	h.extended, h.relied, h.gap = sent, true, false
+	h.arm()
 }
 
 // rely turns the self-stop on, because the instance is about to be used again or
@@ -137,8 +172,8 @@ func (h *hold) rely() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.relied = true
-	if left := h.left(); left > 0 {
-		h.expiry.Reset(left)
+	if h.left() > 0 {
+		h.arm()
 	}
 }
 
@@ -147,7 +182,7 @@ func (h *hold) rely() {
 func (h *hold) unrely() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.relied = false
+	h.relied, h.armed = false, false
 	h.expiry.Stop()
 }
 

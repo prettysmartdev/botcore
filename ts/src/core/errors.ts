@@ -156,7 +156,8 @@ export function isRetryable(err: unknown): boolean {
 
 /**
  * Reports whether a call that is safe to repeat is repeated after err. `busy` isn't among them: it
- * can last, and the caller has to know.
+ * can last, and the caller has to know. If such a call gives up with one of these errors, it isn't
+ * known whether botcore did what it asked for.
  */
 export function isPassing(err: unknown): boolean {
   return isUnreachable(err) || hasCode(err, "unavailable");

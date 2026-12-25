@@ -19,6 +19,7 @@ import {
   hasCode,
   isPassing,
   isRetryable,
+  moment,
   now,
   readerDelay,
   Scope,
@@ -27,7 +28,7 @@ import {
   TransportError,
 } from "../core/index.js";
 import type * as core from "../core/index.js";
-import type { Event, Grant, Selector, Update } from "../core/index.js";
+import type { Event, Grant, Moment, Selector, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary, TurnSummary } from "../gen/botcore/v1/client_pb.js";
@@ -425,10 +426,10 @@ export class Held {
    *
    * After an error, nobody knows whether the turn has started.
    */
-  async acceptTurn(signal: AbortSignal, turn: string, runtime: core.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
-    let sent = 0;
+  async acceptTurn(signal: AbortSignal, turn: string, runtime: core.RuntimeInfo): Promise<t.Accepted & { sent: Moment }> {
+    let sent = moment();
     const call: typeof this.#calls.acceptTurn = (request, options) => {
-      sent = now();
+      sent = moment();
       return this.#calls.acceptTurn(request, options);
     };
     const { assignment, offer } = await insist(signal, this.#limit, call, {

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -32,6 +33,9 @@ type turn struct {
 	// ctx ends when the turn has to stop. Its cause says why.
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	// unanswered is set when a call gave up, and nobody knows whether botcore did
+	// what it asked for.
+	unanswered atomic.Bool
 
 	mu        sync.Mutex
 	began     map[string]bool // the steps that ran here
@@ -87,10 +91,35 @@ func (t *turn) conclude(err error) *wire.End {
 		t.log.Info("runner is stopping, leaving the turn to another one")
 		return nil
 	default:
-		t.log.Warn("turn failed", "error", err)
 		end.Status, end.Error = wire.TurnFailed, err.Error()
 	}
+	if end.Status == wire.TurnFailed {
+		if why := t.noFailure(); why != "" {
+			t.log.Warn("dropping the turn, so that it runs again: "+why, "error", err)
+			t.hold.lose(core.ErrLeaseLost)
+			return nil
+		}
+		t.log.Warn("turn failed", "error", err)
+	}
 	return end
+}
+
+// noFailure says why a failure of the turn may only show that this runner was cut
+// off or stood still, whatever error the runtime has made of that. Then it mustn't be
+// stored, as that is for good. Without a reason it is empty.
+//
+// The runner doesn't release the thread of such a turn, and doesn't renew its lease any
+// more. So the turn runs again once the lease has run out, and by then nothing of this
+// run is left that botcore wouldn't refuse.
+func (t *turn) noFailure() string {
+	switch {
+	case t.hold.lapsed():
+		return "the lease was not renewed in time"
+	case t.unanswered.Load():
+		return "botcore gave no answer to one of its calls"
+	default:
+		return ""
+	}
 }
 
 func (t *turn) ID() core.TurnID { return t.info.ID }
@@ -161,6 +190,8 @@ func (t *turn) check(err error) error {
 		t.hold.lose(core.ErrLeaseLost)
 	case errors.Is(err, core.ErrParked):
 		t.hold.park()
+	case wire.IsPassing(err):
+		t.unanswered.Store(true)
 	}
 	return err
 }
@@ -380,7 +411,8 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 		}
 		return err
 	}
-	if e != Once {
+	if e != Once || t.hold.lapsed() {
+		// Work that broke because the runner stood still was cut short too.
 		return err
 	}
 	if ferr := s.flush(t.hold.owned, true); ferr != nil {

@@ -57,6 +57,18 @@ export function now(): number {
   return performance.now();
 }
 
+/** A moment on two clocks, in milliseconds. */
+export interface Moment {
+  /** On the one that is never set back and that timers go by. It can stand still while the machine is suspended. */
+  readonly up: number;
+  /** The time of day. It goes on then, but it can be set. */
+  readonly day: number;
+}
+
+export function moment(): Moment {
+  return { up: now(), day: Date.now() };
+}
+
 // A longer timer than this fires at once.
 const longestTimer = 2 ** 31 - 1;
 

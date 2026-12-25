@@ -187,7 +187,7 @@ test("accepting a turn", async () => {
   const caps = { version: "v1", replay: true, steer: false, park: false };
   const accept = async () => {
     const { sent, ...got } = await h.acceptTurn(never, "t2", { name: "rt", ...caps });
-    assert.ok(sent > 0);
+    assert.ok(sent.up > 0 && sent.day > 0);
     return got;
   };
   s.failNext("acceptTurn", unreachable, new BotcoreError("unavailable"));
