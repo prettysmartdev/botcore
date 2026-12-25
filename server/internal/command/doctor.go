@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
@@ -169,6 +168,7 @@ func (d *doctor) address(ctx context.Context) error {
 	// expected says that a botcore should be there.
 	at, expected := cmp.Or(d.o.URL, d.getenv("BOTCORE_URL")), true
 	token := d.getenv("BOTCORE_TOKEN")
+	var listen string // what botcore would listen on
 	if at == "" {
 		expected = false
 		last, err := devdir.Last(d.o.Dir)
@@ -177,7 +177,7 @@ func (d *doctor) address(ctx context.Context) error {
 			if err != nil {
 				return config.Invalid(fmt.Errorf("BOTCORE_LISTEN: %w", err))
 			}
-			at = "http://" + net.JoinHostPort(reachable(cmp.Or(host, "127.0.0.1")), port)
+			at, listen = "http://"+net.JoinHostPort(reachable(cmp.Or(host, "127.0.0.1")), port), d.cfg.Listen
 		} else {
 			token = cmp.Or(token, DevToken)
 		}
@@ -195,14 +195,24 @@ func (d *doctor) address(ctx context.Context) error {
 	if err != nil {
 		if expected {
 			d.add("port", CheckFailed, "nobody answers at "+at+": "+err.Error(), "start botcore, or correct the URL")
-		} else if n, _ := strconv.Atoi(port); n > 0 {
-			d.add("port", CheckOK, fmt.Sprintf("no botcore runs, and the port %d is free for one", n), "")
+		} else if ln, err := net.Listen("tcp", cmp.Or(listen, net.JoinHostPort(u.Hostname(), port))); err != nil {
+			// Somebody can have a port without answering, or it isn't allowed.
+			d.add("port", CheckFailed, "no botcore runs, and none could: can't listen on port "+port+": "+err.Error(),
+				"stop the program that has the port, or give botcore another one: \"botcore dev\" finds one by itself, and \"botcore serve\" takes --listen")
+		} else {
+			_ = ln.Close()
+			d.add("port", CheckOK, "no botcore runs, and the port "+port+" is free for one", "")
 		}
 		skip("no botcore runs there")
 		return nil
 	}
 	_ = c.Close()
-	got := d.o.Probe(ctx, u.String(), token)
+	// Whoever has the port must not get the token before it has shown to be a
+	// botcore.
+	got := d.o.Probe(ctx, u.String(), "")
+	if got.Other == nil && token != "" {
+		got = d.o.Probe(ctx, u.String(), token)
+	}
 	if got.Other != nil {
 		fix := "stop the program that has the port, or give botcore another one: \"botcore dev\" finds one by itself, and \"botcore serve\" takes --listen"
 		if expected {

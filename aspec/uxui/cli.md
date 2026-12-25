@@ -91,10 +91,10 @@ It is a client like any other: it shows and does what the token allows. The runn
 | `database` | It can be reached. It is the one in `BOTCORE_DATABASE_URL`, else that of `botcore dev` in `DIR`. |
 | `schema` | Its version is the one that this binary needs |
 | `clock` | The clocks of the database and of this host are at most 5 seconds apart |
-| `port` | botcore answers there, or the port is free if none has to be there |
+| `port` | botcore answers there, or botcore could listen on the port, which is tried, if none has to be there |
 | `client`, `runner` | Both can connect. A token for only one of the two skips the other. The runner's call is refused once it has been let in, so it gets no turn. |
 
-The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`, else `BOTCORE_LISTEN`. The token is the one in `BOTCORE_TOKEN`. The exit code is 1 if a check fails. `--json` prints `{"ok", "checks": [{"name", "status", "message", "fix"}]}`, and `status` is `ok`, `failed` or `skipped`.
+The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`, else `BOTCORE_LISTEN`. The token is the one in `BOTCORE_TOKEN`. It is sent only after a first call without it was answered as botcore answers, so that another program which happens to have the port doesn't get it. That is no proof: a program that pretends to be botcore gets the token, as from any client. The exit code is 1 if a check fails. `--json` prints `{"ok", "checks": [{"name", "status", "message", "fix"}]}`, and `status` is `ok`, `failed` or `skipped`.
 
 ### Flag structure
 Flag guidance:
