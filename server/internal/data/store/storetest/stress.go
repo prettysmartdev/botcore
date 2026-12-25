@@ -1,12 +1,14 @@
 package storetest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -14,6 +16,43 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
+
+// standstill is how long nothing may move in a stress test. A round takes a second
+// or two on a slow machine, and two that wait for each other wait for ever.
+const standstill = time.Minute
+
+var errStandstill = fmt.Errorf("nothing has moved for %v", standstill)
+
+// runStress runs the tests that race with themselves, one after the other. The rest
+// of the suite is parallel, so Go starts it when these are done, and nothing else of
+// the suite takes the machine from them. How long one takes is no failure, however
+// slow the machine is; only a standstill is.
+func runStress(t *testing.T, open func(t *testing.T) *dbtest.DB) {
+	for _, tc := range []struct {
+		name string
+		fn   func(*suite)
+	}{
+		{"StressFeed", stressFeed},
+		{"StressOneOwnerNoGaps", stressOwners},
+		{"StressLockOrder", stressLockOrder},
+		{"StressSpawnAgainstCancel", stressSpawnCancel},
+		{"StressTreeLimit", stressTreeLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			still := time.AfterFunc(standstill, func() { cancel(errStandstill) })
+			defer still.Stop()
+			db := open(t)
+			suite := &suite{T: t, ctx: ctx, s: db.Store, db: db, still: still}
+			suite.ok(db.Migrate(ctx))
+			tc.fn(suite)
+		})
+	}
+}
+
+// progress says that a stress test has moved. Any goroutine may call it.
+func (t *suite) progress() { t.still.Reset(standstill) }
 
 // mark is what the stress workers write in each event.
 type mark struct {
@@ -161,6 +200,7 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 			return err
 		}
 		ended.Add(1)
+		t.progress()
 	}
 }
 
@@ -171,6 +211,7 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 func stressLockOrder(t *suite) {
 	const rounds, children = 150, 4
 	for round := range rounds {
+		t.progress()
 		parent, turn := t.running("acme", "w1")
 		if round%2 == 0 { // it can't park, so the children queue turns on it
 			t.fenced(parent, func(f store.Fenced) {
@@ -221,6 +262,7 @@ func stressLockOrder(t *suite) {
 // cancelled by it.
 func stressSpawnCancel(t *suite) {
 	for round := range 40 {
+		t.progress()
 		parent, turn := t.running("acme", "w1")
 		var mu sync.Mutex
 		var before []string // spawned before the cancel took effect
@@ -285,6 +327,7 @@ func stressSpawnCancel(t *suite) {
 func stressTreeLimit(t *suite) {
 	const rounds, children, limit, each = 40, 6, 16, 3
 	for range rounds {
+		t.progress()
 		root, rootTurn := t.running("acme", "w1")
 		leases := []model.Lease{root}
 		turns := []string{rootTurn}

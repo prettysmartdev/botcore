@@ -418,6 +418,7 @@ func stressFeed(t *suite) {
 					}
 					last[e.ThreadID]++
 					n++
+					t.progress()
 				}
 				if at.Before(p.To) {
 					at = p.To
@@ -442,6 +443,7 @@ func stressFeed(t *suite) {
 			}); err != nil {
 				return err
 			}
+			t.progress()
 		}
 		return nil
 	})

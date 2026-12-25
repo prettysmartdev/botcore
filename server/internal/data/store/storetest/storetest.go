@@ -25,6 +25,7 @@ import (
 // Run runs the suite. open returns an empty database, without botcore's
 // tables, and cleans up after the test it is given.
 func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
+	runStress(t, open)
 	for _, tc := range []struct {
 		name string
 		fn   func(*suite)
@@ -142,11 +143,6 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"TextSteps", testTextSteps},
 		{"CancelledOf", testCancelledOf},
 		{"Notifier", testNotifier},
-		{"StressFeed", stressFeed},
-		{"StressOneOwnerNoGaps", stressOwners},
-		{"StressLockOrder", stressLockOrder},
-		{"StressSpawnAgainstCancel", stressSpawnCancel},
-		{"StressTreeLimit", stressTreeLimit},
 		{"StressSharedDatabase", stressShared},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,6 +175,8 @@ type suite struct {
 	ctx context.Context
 	s   store.Store
 	db  *dbtest.DB
+
+	still *time.Timer // see progress; nil if the test has a limit as a whole
 }
 
 const (
@@ -195,6 +193,9 @@ var (
 func (t *suite) ok(err error) {
 	t.Helper()
 	if err != nil {
+		if why := context.Cause(t.ctx); why != nil && !errors.Is(err, why) {
+			err = fmt.Errorf("%w: %w", why, err)
+		}
 		t.Fatal(err)
 	}
 }
