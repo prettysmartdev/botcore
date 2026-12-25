@@ -25,17 +25,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	info, _ := debug.ReadBuildInfo()
 	code := cli.Run(ctx, cli.Env{
-		Args:     os.Args[1:],
-		Getenv:   os.Getenv,
-		Environ:  os.Environ(),
-		Stdin:    os.Stdin,
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Terminal: isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stdin.Fd()),
-		Build:    command.BuildOf(version, commit, info),
-		Open:     open,
-		Probe:    instance.Probe,
-		View:     view,
+		Args:          os.Args[1:],
+		Getenv:        os.Getenv,
+		Environ:       os.Environ(),
+		Stdin:         os.Stdin,
+		Stdout:        os.Stdout,
+		Stderr:        os.Stderr,
+		InputTerminal: isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd()),
+		Terminal:      isatty.IsTerminal(os.Stdout.Fd()) && isatty.IsTerminal(os.Stdin.Fd()),
+		Build:         command.BuildOf(version, commit, info),
+		Open:          open,
+		Probe:         instance.Probe,
+		View:          view,
 	})
 	stop()
 	os.Exit(code)

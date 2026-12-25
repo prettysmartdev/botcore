@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,5 +75,46 @@ func TestDevNamesWholePaths(t *testing.T) {
 	info, err := d.Serving("127.0.0.1:8080")
 	if err != nil || !filepath.IsAbs(info.Database) || !filepath.IsAbs(info.EnvFile) || filepath.Dir(info.Database) != filepath.Dir(info.EnvFile) {
 		t.Errorf("the files are %q and %q, %v", info.Database, info.EnvFile, err)
+	}
+}
+
+// The port of the last run is only a wish: if it can't be had, for whatever reason,
+// another one is looked for. One that somebody asked for is not.
+func TestDevGivesUpTheLastPort(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dev")
+	prepared := func(port int) *Dev {
+		t.Helper()
+		d, err := NewDev(DevOptions{Dir: dir, Port: port}, func(string) string { return "" }, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	const low = "127.0.0.1:81"
+	d := prepared(0)
+	if _, err := d.Serving(low); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	forbidden := CantListen(low, &net.OpError{Op: "listen", Err: os.ErrPermission})
+	var tried []string
+	open := func(cfg Config) error {
+		if tried = append(tried, cfg.Listen); cfg.Listen == low {
+			return forbidden
+		}
+		return nil
+	}
+	d = prepared(0)
+	if err := d.Open(open); err != nil || len(tried) != 2 || tried[0] != low {
+		t.Errorf("tried %v: %v", tried, err)
+	}
+	d.Close()
+	d = prepared(81)
+	defer d.Close()
+	if tried = nil; !errors.Is(d.Open(open), os.ErrPermission) || len(tried) != 1 {
+		t.Errorf("with --port, tried %v", tried)
 	}
 }

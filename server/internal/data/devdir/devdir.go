@@ -27,6 +27,9 @@ const (
 // Database is where the SQLite file in the directory is.
 func Database(dir string) string { return filepath.Join(dir, databaseFile) }
 
+// LockFile is where the lock file in the directory is.
+func LockFile(dir string) string { return filepath.Join(dir, lockFile) }
+
 // State is what the last "botcore dev" in the directory said about itself. It
 // stays there when that one has ended.
 type State struct {
@@ -46,6 +49,10 @@ func (e *RunningError) Error() string {
 
 // ErrForeign: the directory has files, and botcore dev didn't make it.
 var ErrForeign = errors.New("the directory has other files, and botcore dev didn't make it")
+
+// ErrNoLock: the directory has a database of botcore dev, but not the lock file by
+// which botcore dev knows its own.
+var ErrNoLock = errors.New("it has a " + databaseFile + " and no " + lockFile + ", by which botcore dev knows its own directory")
 
 // ErrNoFile: something that isn't a plain file has the name of one of botcore dev's
 // files. What it points to belongs to somebody else.
@@ -129,10 +136,16 @@ func own(path string) error {
 		return err
 	}
 	// Another start can have made the lock since then, and the others after it.
-	if len(files) > 0 && !slices.ContainsFunc(files, func(f os.DirEntry) bool { return f.Name() == lockFile }) {
-		return ErrForeign
+	has := func(name string) bool {
+		return slices.ContainsFunc(files, func(f os.DirEntry) bool { return f.Name() == name })
 	}
-	return nil
+	switch {
+	case len(files) == 0 || has(lockFile):
+		return nil
+	case has(databaseFile):
+		return ErrNoLock
+	}
+	return ErrForeign
 }
 
 // Close gives the directory back.
@@ -198,6 +211,10 @@ func (d *Dir) note() error {
 	return d.lock.Truncate(int64(len(b)))
 }
 
+// ignored names botcore dev's own files and not all files. The directory can have
+// been an empty one that becomes a project later, whose files git must see.
+const ignored = "/.gitignore\n/" + lockFile + "*\n/" + databaseFile + "*\n/" + envFile + "*\n"
+
 // ignore keeps the directory out of git.
 func (d *Dir) ignore() error {
 	f, err := os.OpenFile(filepath.Join(d.path, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -207,7 +224,7 @@ func (d *Dir) ignore() error {
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString("*\n")
+	_, err = f.WriteString(ignored)
 	return errors.Join(err, f.Close())
 }
 

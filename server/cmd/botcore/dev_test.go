@@ -469,3 +469,37 @@ func TestDevStopsWithStdin(t *testing.T) {
 		p.end(t)
 	}
 }
+
+// An input that was closed all along, and one that is a terminal, are mistakes.
+func TestDevStdinRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dev")
+	p := start(t, nil, func(e *cli.Env) { e.Stdin = strings.NewReader("") }, "dev", "--stop-with-stdin", "--dir", dir)
+	if exit := p.wait(t); exit != 1 || !strings.Contains(p.log.String(), "the standard input was closed before") ||
+		!strings.Contains(p.log.String(), "Fix: ") || strings.Contains(p.log.String(), "context canceled") {
+		t.Errorf("a closed input: exit %d, %q", exit, p.log.String())
+	}
+	p = start(t, nil, func(e *cli.Env) { e.Stdin, e.InputTerminal = strings.NewReader(""), true }, "dev", "--stop-with-stdin", "--dir", dir)
+	if exit := p.wait(t); exit != 2 || !strings.Contains(p.log.String(), "is a terminal") || !strings.Contains(p.log.String(), "Ctrl-C") {
+		t.Errorf("a terminal: exit %d, %q", exit, p.log.String())
+	}
+}
+
+// A project that lost its lock file is told how to get its threads back.
+func TestDevLostLock(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dev")
+	p, _ := dev(t, dir)
+	p.end(t)
+	lock := filepath.Join(dir, "dev.lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	exit, _, log := run(t, nil, "dev", "--dir", dir)
+	if exit != 1 || !strings.Contains(log, "make an empty file "+lock) || strings.Contains(log, filepath.Join(dir, "dev")+string(filepath.Separator)+"dev") {
+		t.Errorf("exit %d, %q", exit, log)
+	}
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = dev(t, dir)
+	p.end(t)
+}

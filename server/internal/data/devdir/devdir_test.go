@@ -98,7 +98,7 @@ func TestFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if got := read(".gitignore"); got != "*\n" {
+	if got := read(".gitignore"); got != "/.gitignore\n/dev.lock*\n/dev.db*\n/dev.env*\n" {
 		t.Errorf(".gitignore is %q", got)
 	}
 	for _, port := range []int{80800, 1} {

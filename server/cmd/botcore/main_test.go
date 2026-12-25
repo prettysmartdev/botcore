@@ -47,6 +47,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("BOTCORE_TEST_AS_BINARY") != "" {
 		main()
 	}
+	if dir := os.Getenv("BOTCORE_TEST_AS_STARTER"); dir != "" {
+		starter(dir)
+		return
+	}
 	os.Exit(m.Run())
 }
 

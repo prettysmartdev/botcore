@@ -141,6 +141,10 @@ func (d *Dev) Prepare(ctx context.Context) error {
 		return &Error{Code: CodeBusy, Message: fmt.Sprintf("botcore dev is already running for %s, %s (process %d)", d.o.Dir, where, running.State.PID),
 			Fix: "use that one, or stop it first; with --dir, another one has a directory and a database of its own"}
 	}
+	if errors.Is(err, devdir.ErrNoLock) {
+		return &Error{Code: CodeInvalid, Message: fmt.Sprintf("botcore dev doesn't use the directory %s, and changed nothing in it: %v", d.o.Dir, err),
+			Fix: "if botcore dev made that directory, make an empty file " + devdir.LockFile(d.o.Dir) + " and start again, and the threads are there; if not, name another directory with --dir"}
+	}
 	if errors.Is(err, devdir.ErrForeign) || errors.Is(err, devdir.ErrNoFile) {
 		return &Error{Code: CodeInvalid, Message: fmt.Sprintf("botcore dev doesn't use the directory %s, and changed nothing in it: %v", d.o.Dir, err),
 			Fix: "leave --dir out, or name a directory that is empty or not there yet, such as " + filepath.Join(d.o.Dir, "dev")}
@@ -212,7 +216,12 @@ func (d *Dev) Open(open func(Config) error) error {
 		if answers(d.o.Listen, port) {
 			continue
 		}
-		if err := open(cfg); !errors.Is(err, ErrPortTaken) {
+		err := open(cfg)
+		var listening *net.OpError
+		if d.o.Port == 0 && port == d.dir.Port() && errors.As(err, &listening) && listening.Op == "listen" {
+			continue // for example a low port, from a run with other rights
+		}
+		if !errors.Is(err, ErrPortTaken) {
 			return err
 		}
 	}

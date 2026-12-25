@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os/signal"
 	"sync"
+	"syscall"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 )
@@ -43,18 +45,34 @@ func dev(ctx context.Context, e Env, args []string) int {
 	if err != nil {
 		return misused(e, "dev", err)
 	}
+	over := func(err error) error { return err }
 	if tied {
-		var stop context.CancelFunc
-		ctx, stop = context.WithCancel(ctx)
-		defer stop()
+		if e.InputTerminal {
+			return misused(e, "dev", errors.New("--stop-with-stdin is for a program that starts botcore dev, and the standard input is a terminal; leave it out, and stop botcore with Ctrl-C"))
+		}
+		// When that program is killed, nobody reads the log any more either. A line of
+		// it would end the process in the middle of its stop.
+		signal.Ignore(syscall.SIGPIPE)
+		closed := errors.New("the standard input is closed")
+		var stop context.CancelCauseFunc
+		ctx, stop = context.WithCancelCause(ctx)
+		defer stop(nil)
 		go func() {
 			// Also an input that can't be read is nobody's who could still stop botcore.
 			_, _ = io.Copy(io.Discard, e.Stdin)
-			stop()
+			stop(closed)
 		}()
+		// over says why the start ended, if it was that.
+		over = func(err error) error {
+			if !errors.Is(context.Cause(ctx), closed) {
+				return err
+			}
+			return &command.Error{Code: command.CodeInvalid, Message: "the standard input was closed before botcore dev served, and --stop-with-stdin says to stop then",
+				Fix: "have the program that starts botcore dev keep a pipe to its standard input open, or leave --stop-with-stdin out"}
+		}
 	}
 	if err := d.Prepare(ctx); err != nil {
-		return failed(e, "dev", err)
+		return failed(e, "dev", over(err))
 	}
 	defer d.Close()
 	var i Instance
@@ -62,16 +80,19 @@ func dev(ctx context.Context, e Env, args []string) int {
 		i, err = e.Open(ctx, cfg, log)
 		return err
 	}); err != nil {
-		return failed(e, "dev", err)
+		return failed(e, "dev", over(err))
 	}
 	info, err := d.Serving(i.Addr())
+	if err == nil {
+		err = over(nil)
+	}
 	if err == nil {
 		err = greet(e.Stdout, info, asJSON)
 	}
 	if err != nil {
-		over, end := context.WithCancel(ctx)
+		done, end := context.WithCancel(ctx)
 		end()
-		return failed(e, "dev", errors.Join(err, i.Run(over))) // which closes the database
+		return failed(e, "dev", errors.Join(err, i.Run(done))) // which closes the database
 	}
 	if e.View == nil || !e.canView() || plain || asJSON || tied {
 		err = i.Run(ctx)
