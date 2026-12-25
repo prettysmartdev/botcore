@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -96,14 +97,7 @@ func (w *waiting) tell(s served, thread string) bool {
 
 // reportWaiting logs what waits for a runner that isn't here, until ctx ends.
 func (e *Engine) reportWaiting(ctx context.Context) {
-	t := time.NewTicker(max(e.waits.after/5, time.Millisecond))
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
+	pace.Poller{Every: max(e.waits.after/5, time.Millisecond)}.Run(ctx, func(ctx context.Context) (bool, error) {
 		for _, thread := range e.waits.due() {
 			asking, cancel := store.Within(ctx)
 			p, err := e.st.Peek(asking, thread)
@@ -122,5 +116,6 @@ func (e *Engine) reportWaiting(ctx context.Context) {
 				e.log.Warn("engine: a turn waits, and no runner that is connected here serves its runtime", attrs...)
 			}
 		}
-	}
+		return false, nil
+	})
 }

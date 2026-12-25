@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -67,17 +68,10 @@ func (e *Engine) heard(k bus.Kind, here bool) {
 		e.nudgeDeletions()
 	}
 	if k.Has(bus.Cancelled) {
-		poke(e.cancels)
+		e.cancels.Poke()
 	}
 	if k.Has(bus.Decided) {
 		e.in.Decided()
-	}
-}
-
-func poke(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
 	}
 }
 
@@ -122,12 +116,7 @@ func (e *Engine) watchCancels(ctx context.Context) {
 	// Whom it told, and over which connection. Anyone can wake this as often as
 	// they like, and a stream full of the same cancel has no room for turns.
 	told := map[store.RunningTurn]*dispatch.Runner{}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.cancels:
-		}
+	pace.Poller{Nudge: e.cancels}.Run(ctx, func(ctx context.Context) (bool, error) {
 		runners := map[string]*dispatch.Runner{}
 		for _, rn := range e.Runners.All() {
 			runners[rn.ID] = rn
@@ -141,7 +130,7 @@ func (e *Engine) watchCancels(ctx context.Context) {
 				if ctx.Err() == nil {
 					e.log.Error("engine: looking for cancelled turns", "err", err)
 				}
-				continue // the heartbeats bring them
+				return false, err // the heartbeats bring them
 			}
 			for _, r := range cancelled {
 				rn := runners[r.Owner]
@@ -151,7 +140,8 @@ func (e *Engine) watchCancels(ctx context.Context) {
 			}
 		}
 		told = now
-	}
+		return false, nil
+	})
 }
 
 // SlotFreed says that a runner has a free slot again, so that a waiting thread

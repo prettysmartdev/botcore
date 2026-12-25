@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -56,13 +57,14 @@ type passed struct {
 	pausing bool // somebody will look when the pause is over
 }
 
-// The pause before a turn is offered to the same runners again.
 const (
-	minPause = 100 * time.Millisecond
 	maxPause = 10 * time.Second
 	// keepOffers is how long any of this is remembered.
 	keepOffers = 6 * maxPause
 )
+
+// offerPause is the pause before a turn is offered to the same runners again.
+var offerPause = pace.Backoff{First: 100 * time.Millisecond, Most: maxPause}
 
 func newOffers(due func()) *offers {
 	return &offers{due: due, out: map[string]offered{}, past: map[string]*passed{}, unsent: map[string]unsent{}}
@@ -164,7 +166,7 @@ func (o *offers) order(thread, turn string, runners []*dispatch.Runner) []*dispa
 		return runners
 	}
 	fresh := slices.DeleteFunc(slices.Clone(runners), func(rn *dispatch.Runner) bool { return past.runners[rn.ID] })
-	pause := min(minPause<<min(past.times-1, 10), maxPause) - time.Since(past.last)
+	pause := offerPause.After(past.times) - time.Since(past.last)
 	if pause > 0 {
 		if !past.pausing {
 			past.pausing = true

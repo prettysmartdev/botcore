@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -79,8 +80,8 @@ type Engine struct {
 	log   *slog.Logger
 	owner string // this instance, as the owner of threads it settles itself
 
-	deletions chan struct{} // says to look for deletions now
-	cancels   chan struct{} // the same for running turns that were cancelled
+	deletions pace.Nudge // says to look for deletions now
+	cancels   pace.Nudge // the same for running turns that were cancelled
 	waits     *waiting
 	offers    *offers
 	outage    *outage
@@ -108,7 +109,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), waits: newWaiting(), outage: outage}
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), waits: newWaiting(), outage: outage}
 	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
 		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})
 	if err != nil {
@@ -208,54 +209,45 @@ func (e *Engine) Delete(ctx context.Context, thread string, tree bool) error {
 	return e.st.Delete(ctx, thread, tree)
 }
 
-func (e *Engine) nudgeDeletions() { poke(e.deletions) }
+func (e *Engine) nudgeDeletions() { e.deletions.Poke() }
 
 // deliver sends deletions to runners when nudged and at every sweep
 // interval.
 func (e *Engine) deliver(ctx context.Context) {
-	t := time.NewTicker(e.o.SweepInterval)
-	defer t.Stop()
-	for {
-		if err := e.sendDeletions(ctx); err != nil && ctx.Err() == nil {
+	pace.Poller{Every: e.o.SweepInterval, Nudge: e.deletions}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+		more, err = e.sendDeletions(ctx)
+		if err != nil && ctx.Err() == nil {
 			e.log.Error("engine: delivering deletions", "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.deletions:
-		case <-t.C:
-		}
-	}
+		return more, err
+	})
 }
 
-// sendDeletions sends each deletion that is due to one runner here that
-// offers its runtime. One that can't be sent, or that nobody confirms, is
-// due again after the redelivery time.
-func (e *Engine) sendDeletions(ctx context.Context) error {
+// sendDeletions sends a batch of the deletions that are due, each to one runner
+// here that offers its runtime, and says whether there may be more. One that can't
+// be sent, or that nobody confirms, is due again after the redelivery time.
+func (e *Engine) sendDeletions(ctx context.Context) (more bool, err error) {
 	offers := unique(e.Runners.All())
 	if len(offers) == 0 {
-		return nil
+		return false, nil
 	}
-	for {
-		asking, cancel := store.Within(ctx)
-		due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, e.o.Tuning.DeletionBatch)
-		cancel()
-		if err != nil {
-			return err
-		}
-		sent := 0
-		for _, d := range due {
-			for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
-				if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
-					sent++
-					break
-				}
+	asking, cancel := store.Within(ctx)
+	due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, e.o.Tuning.DeletionBatch)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	sent := 0
+	for _, d := range due {
+		for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
+			if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
+				sent++
+				break
 			}
 		}
-		if sent < e.o.Tuning.DeletionBatch {
-			return nil // that was all, or the streams are full
-		}
 	}
+	// With fewer, that was all, or the streams are full.
+	return sent == e.o.Tuning.DeletionBatch, nil
 }
 
 // available lists what the connected runners that have a free slot offer.
