@@ -240,7 +240,7 @@ func tell(ctx context.Context, t Tx, parent, child, turn string, n tree.News) er
 		return nil
 	}
 	// A key that was used must not stop the child from ending.
-	if _, seen, err := Submitted(ctx, t, parent, n.Report.Key); err != nil || seen {
+	if _, seen, err := submitted(ctx, t, parent, n.Report.Key); err != nil || seen {
 		return err
 	}
 	_, err := QueueTurn(ctx, t, parent, "", n.Report.Input, n.Report.Key)

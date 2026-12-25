@@ -14,6 +14,7 @@ var dialect = ops.New(ops.Dialect{
 	In:       `IN (SELECT value FROM json_each(%s))`,
 	Rows:     `SELECT value AS id FROM json_each(%s)`,
 	IsUnique: isUnique,
+	Err:      dbErr,
 	StepAge:  `SELECT :now - created_at FROM steps WHERE turn_id = $1 AND key = $2`,
 	Extend:   `UPDATE threads SET lease_until = :now + $2 WHERE id = $1`,
 	MarkCancelled: []string{

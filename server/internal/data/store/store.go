@@ -618,33 +618,6 @@ type Submitted struct {
 // locked meanwhile. If its own is behind more than that, it waits.
 const MoveRows = 16
 
-// ThreadFull is the error of input for a thread that has as much as it may.
-func ThreadFull(thread string, most int) error {
-	return fmt.Errorf("%w: thread %s already has as many turns that have not ended as it may, which is %d", model.ErrBusy, thread, most)
-}
-
-// RefusedRow is what became of a row of the inbox that was refused.
-func RefusedRow(id, origin, thread, key string, why error) Submitted {
-	return Submitted{ID: id, Origin: origin, Created: true, Refused: why, Turn: model.Turn{ID: id, ThreadID: thread, Key: key,
-		Input: []model.Message{}, Status: model.TurnFailed, Refused: true, Error: why.Error()}}
-}
-
-// Decided is what Decisions returns, from what was found.
-func Decided(ids []string, found map[string]Found) map[string]Submitted {
-	out := make(map[string]Submitted, len(ids))
-	for _, id := range ids {
-		f, ok := found[id]
-		if !ok {
-			f.Refused = fmt.Errorf("%w: there is no submit %q", model.ErrNotFound, id)
-		}
-		if f.Turn.Status != model.TurnPending {
-			f.ID = id
-			out[id] = f.Submitted
-		}
-	}
-	return out
-}
-
 // Found is what became of a submit.
 type Found struct {
 	Submitted
@@ -694,21 +667,18 @@ func Outage(ctx context.Context, err error) error {
 // PurgeBatch is how many rows of the inbox one transaction removes.
 const PurgeBatch = 1000
 
-// SteerSignal selects the signal that has the input of the turn $1, if that
-// went to a running turn as steer: its own, or if it was a repeat, the first.
-const SteerSignal = `SELECT coalesce((SELECT id FROM signals WHERE submit_id = $1),
-	(SELECT s.id FROM inbox i JOIN signals s ON s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.turn_id = i.turn_id
-		WHERE i.id = $1))`
-
-// ErrSteerTaken is a cancel that comes too late for steer input.
-var ErrSteerTaken = fmt.Errorf("%w: a running turn has already taken the input", model.ErrInvalid)
-
-// SteerTaken is ErrSteerTaken with what to do about it.
-func SteerTaken(turn, to string) error {
-	return &model.FixError{
-		Err: fmt.Errorf("%w: that of turn %s went to turn %s", ErrSteerTaken, turn, to),
-		Fix: "cancel turn " + to + " to stop the work"}
+// SteerTakenError is a cancel that comes too late for steer input.
+type SteerTakenError struct {
+	Turn string // the submit's
+	To   string // the running turn that has taken the input
 }
+
+func (e *SteerTakenError) Error() string {
+	return fmt.Sprintf("%v: a running turn has already taken the input: that of turn %s went to turn %s", model.ErrInvalid, e.Turn, e.To)
+}
+
+// Unwrap returns model.ErrInvalid.
+func (e *SteerTakenError) Unwrap() error { return model.ErrInvalid }
 
 // RefusedAnswer says why nobody would read an answer to a question, from its
 // step, whether it has an answer, and its turn. Empty if somebody would.

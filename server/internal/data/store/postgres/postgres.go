@@ -269,17 +269,6 @@ func scanThread(row pgx.Row) (model.Thread, error) {
 	return r.Thread(), err
 }
 
-const turnCols = `id::text, thread_id::text, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
-
-// scanTurn reads a turn, and the columns before turnCols if there are others.
-func scanTurn(row pgx.Row, before ...any) (model.Turn, error) {
-	var t model.Turn
-	err := row.Scan(append(before, &t.ID, &t.ThreadID, &t.N, &t.Key, &t.Input, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, (*[]byte)(&t.Result), &t.Error)...)
-	return t, err
-}
-
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.

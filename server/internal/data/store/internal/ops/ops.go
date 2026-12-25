@@ -71,6 +71,9 @@ type Dialect struct {
 	// IsUnique reports whether err says that a row would be the second one in a
 	// unique index. These are the indexes' names, as the schema for Postgres has them.
 	IsUnique func(err error, index string) bool
+	// Err gives an error of the database, from a call under ctx, its meaning for the
+	// callers of the store.
+	Err func(ctx context.Context, err error) error
 
 	// StepAge reads for how many microseconds the turn $1 has had the step $2.
 	StepAge string

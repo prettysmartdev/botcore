@@ -108,8 +108,11 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 			e.Code = CodeDenied
 		}
 		var fix *model.FixError
+		var taken *store.SteerTakenError
 		if errors.As(err, &fix) {
 			e.Fix = fix.Fix
+		} else if errors.As(err, &taken) {
+			e.Fix = "cancel turn " + taken.To + " to stop the work"
 		}
 		return e
 	case errors.Is(err, model.ErrLimit):
@@ -117,12 +120,8 @@ func errorFrom(ctx context.Context, log *slog.Logger, op string, err error) *Err
 	case errors.Is(err, model.ErrHasChildren):
 		return &Error{Code: CodeHasChildren, Message: err.Error(), Fix: "delete the whole tree"}
 	case errors.Is(err, store.ErrNoWriteLock):
-		e := &Error{Code: CodeUnavailable, Message: store.ErrNoWriteLock.Error()}
-		var fix *model.FixError
-		if errors.As(err, &fix) {
-			e.Fix = fix.Fix
-		}
-		return e
+		return &Error{Code: CodeUnavailable, Message: store.ErrNoWriteLock.Error(),
+			Fix: "open the file with _txlock=immediate and a busy_timeout in every program that writes to it, and run the whole transaction again"}
 	case errors.Is(err, inbox.ErrNotInTime), errors.Is(err, inbox.ErrStopping):
 		return &Error{Code: CodeUnavailable, Message: err.Error(), Fix: "submit it again"}
 	case errors.Is(err, inbox.ErrUnknown):

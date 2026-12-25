@@ -109,7 +109,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 	var running []store.RunningTurn
 	err := s.acquire(ctx, w, func(t *txn, held []model.Thread) (err error) {
 		if target.Turn != "" {
-			running, err = cancelInput(ctx, t, w.line, target.Turn)
+			running, err = ops.CancelInput(ctx, t, w.line, target.Turn)
 			return err
 		}
 		var ids, below []string
@@ -118,7 +118,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 				below = append(below, th.ID)
 			}
 		}
-		if running, err = cancelThreads(ctx, t, ids); err != nil || len(below) == 0 {
+		if running, err = ops.CancelThreads(ctx, t, ids); err != nil || len(below) == 0 {
 			return err
 		}
 		return ops.Orphan(ctx, t, below)
@@ -127,36 +127,6 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 		return nil, err
 	}
 	return running, nil
-}
-
-// cancelThreads asks for the cancel of all that the threads have to do. What still
-// waits in the inbox is marked, and cancelled when it is decided, however much that
-// is. The caller has the threads locked.
-func cancelThreads(ctx context.Context, t *txn, ids []string) ([]store.RunningTurn, error) {
-	running, err := ops.MarkCancelled(ctx, t, ids, "")
-	if err != nil {
-		return nil, err
-	}
-	_, err = t.Exec(ctx, `UPDATE inbox SET cancel_requested = true WHERE thread_id = ANY ($1::text[]::uuid[]) AND `+waits, ids)
-	return running, err
-}
-
-// cancelInput asks for the cancel of the input that was submitted with the id,
-// wherever it is: in the inbox, with a turn that takes steer, or in a turn. The
-// caller has the thread locked.
-func cancelInput(ctx context.Context, t *txn, thread, id string) ([]store.RunningTurn, error) {
-	if steer, err := cancelSteer(ctx, t, id); err != nil || steer {
-		return nil, err
-	}
-	tag, err := t.Exec(ctx, `UPDATE inbox SET cancel_requested = true WHERE id = $1 AND `+waits, id)
-	if err != nil || tag.RowsAffected() > 0 {
-		return nil, err
-	}
-	turn, err := turnOf(ctx, t, id)
-	if err != nil {
-		return nil, err
-	}
-	return ops.MarkCancelled(ctx, t, []string{thread}, turn)
 }
 
 // threadOf returns the thread a turn belongs to, which never changes.
@@ -175,36 +145,6 @@ func threadOf(ctx context.Context, q querier, turn string) (thread string, err e
 // in the inbox, or one whose input went to another turn.
 const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
-
-// turnOf returns the turn that has the input of the turn: itself, or if it was
-// a repeat, that one.
-func turnOf(ctx context.Context, t *txn, turn string) (id string, err error) {
-	err = t.QueryRow(ctx, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-		(SELECT turn_id FROM inbox WHERE id = $1), $1)::text`, turn).Scan(&id)
-	return id, err
-}
-
-// cancelSteer cancels the input of the turn, if that went to a running turn as
-// steer. It is false if it did not, or has its own turn since. The caller has
-// the thread locked.
-func cancelSteer(ctx context.Context, t *txn, turn string) (bool, error) {
-	var signal int64
-	var to string
-	var taken bool
-	err := t.QueryRow(ctx, `SELECT s.id, s.turn_id::text, s.used_at IS NOT NULL FROM signals s
-		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT FROM turns WHERE id = $1)`, turn).Scan(&signal, &to, &taken)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err == nil && taken {
-		err = store.SteerTaken(turn, to)
-	}
-	if err != nil {
-		return false, err
-	}
-	_, err = t.Exec(ctx, `UPDATE signals SET cancelled = true WHERE id = $1`, signal)
-	return true, err
-}
 
 // Delete implements store.Store. A spawn needs the lock of the parent, so no child
 // can appear once a thread and all below it are locked.
@@ -253,7 +193,7 @@ const subtree = `SELECT id FROM (WITH RECURSIVE tree AS (
 // turn or input that waits. A child can only be spawned by a turn that runs, so
 // none appears below the others.
 const busyBelow = subtree + ` WHERE EXISTS (SELECT FROM turns WHERE thread_id = below.id AND ` + openTurn + `)
-	OR EXISTS (SELECT FROM inbox WHERE thread_id = below.id AND ` + waits + `)`
+	OR EXISTS (SELECT FROM inbox WHERE thread_id = below.id AND ` + ops.Waits + `)`
 
 const logCols = `coalesce(e.seq, 0), coalesce(e.turn_id::text, ''), coalesce(e.step_key, ''),
 		       coalesce(e.type, ''), coalesce(e.id, ''), e.data, coalesce(e.created_at, to_timestamp(0))`

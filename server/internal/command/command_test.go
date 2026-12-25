@@ -357,6 +357,16 @@ func TestFix(t *testing.T) {
 	}
 }
 
+// A cancel that comes too late for steer input says what is left to cancel.
+func TestFixOfTakenSteer(t *testing.T) {
+	err := fmt.Errorf("cancel: %w", &store.SteerTakenError{Turn: "a", To: "b"})
+	e := errorFrom(t.Context(), slog.New(slog.DiscardHandler), "op", err)
+	if e.Code != CodeInvalid || !strings.Contains(e.Message, "a running turn has already taken the input: that of turn a went to turn b") ||
+		e.Fix != "cancel turn b to stop the work" {
+		t.Fatalf("got %+v", e)
+	}
+}
+
 type sink struct{}
 
 func (sink) Send(context.Context, model.Work) error { return nil }

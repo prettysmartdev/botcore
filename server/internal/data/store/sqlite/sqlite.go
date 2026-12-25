@@ -455,35 +455,6 @@ func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.
 	return threads[0], nil
 }
 
-const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
-
-// turnDst is where turnCols go.
-func turnDst(t *model.Turn) []any {
-	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, ops.JSON{To: &t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, ops.JSON{To: &t.Result}, &t.Error}
-}
-
-// eachTurn reads turns from a query for turnCols.
-func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
-	var out []model.Turn
-	var t model.Turn
-	err := c.Each(ctx, turnDst(&t), func() { out = append(out, t) }, query, args...)
-	return out, err
-}
-
-// getTurn reads one turn. Without one it is ops.ErrNoRow.
-func (c *conn) getTurn(ctx context.Context, query string, args ...any) (model.Turn, error) {
-	turns, err := c.eachTurn(ctx, query, args...)
-	if err != nil {
-		return model.Turn{}, err
-	}
-	if len(turns) == 0 {
-		return model.Turn{}, ops.ErrNoRow
-	}
-	return turns[0], nil
-}
-
 // headOrder picks the turn a thread should work on: the running or parked
 // one, else the oldest queued. The turns_one_active index allows only one
 // running or parked turn.

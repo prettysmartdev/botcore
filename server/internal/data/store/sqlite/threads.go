@@ -49,23 +49,13 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	return out, nil
 }
 
-// checkThread refuses a thread that isn't there.
-func (t *txn) checkThread(ctx context.Context, id string) error {
-	var one int
-	err := t.Get(ctx, []any{&one}, `SELECT 1 FROM threads WHERE id = $1`, ops.Ident(id))
-	if errors.Is(err, ops.ErrNoRow) {
-		return ops.NotFound("thread", id)
-	}
-	return err
-}
-
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
 	if err := model.CheckAnswer(answer); err != nil {
 		return "", err
 	}
 	err = s.inTx(ctx, func(t *txn) error {
-		if err := t.checkThread(ctx, thread); err != nil {
+		if err := ops.CheckThread(ctx, t, thread); err != nil {
 			return err
 		}
 		var status model.TurnStatus
@@ -106,15 +96,15 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 			if err != nil {
 				return err
 			}
-			if running, err = t.cancelThreads(ctx, ids); err != nil {
+			if running, err = ops.CancelThreads(ctx, t, ids); err != nil {
 				return err
 			}
 			return ops.Orphan(ctx, t, slices.DeleteFunc(ids, func(id string) bool { return id == target.Tree }))
 		case target.Thread != "":
-			if err := t.checkThread(ctx, target.Thread); err != nil {
+			if err := ops.CheckThread(ctx, t, target.Thread); err != nil {
 				return err
 			}
-			running, err = t.cancelThreads(ctx, []string{target.Thread})
+			running, err = ops.CancelThreads(ctx, t, []string{target.Thread})
 			return err
 		}
 		thread, err := t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ops.Ident(target.Turn))
@@ -124,7 +114,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 		if len(thread) == 0 {
 			return ops.NotFound("turn", target.Turn)
 		}
-		running, err = t.cancelInput(ctx, thread[0], target.Turn)
+		running, err = ops.CancelInput(ctx, t, thread[0], target.Turn)
 		return err
 	})
 	if err != nil {
@@ -133,61 +123,10 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 	return running, nil
 }
 
-// cancelThreads asks for the cancel of all that the threads have to do. What still
-// waits in the inbox is marked, and cancelled when it is decided, however much that
-// is.
-func (t *txn) cancelThreads(ctx context.Context, ids []string) ([]store.RunningTurn, error) {
-	running, err := ops.MarkCancelled(ctx, t, ids, "")
-	if err != nil {
-		return nil, err
-	}
-	_, err = t.Do(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE thread_id IN (SELECT value FROM json_each($1)) AND `+waits, list(ids))
-	return running, err
-}
-
-// cancelInput asks for the cancel of the input that was submitted with the id,
-// wherever it is: in the inbox, with a turn that takes steer, or in a turn.
-func (t *txn) cancelInput(ctx context.Context, thread, id string) ([]store.RunningTurn, error) {
-	if steer, err := t.cancelSteer(ctx, id); err != nil || steer {
-		return nil, err
-	}
-	if n, err := t.Do(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE id = $1 AND `+waits, id); err != nil || n > 0 {
-		return nil, err
-	}
-	// The turn that has the input: itself, or if it was a repeat, that one.
-	var turn string
-	if err := t.Get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
-		(SELECT turn_id FROM inbox WHERE id = $1), $1)`, id); err != nil {
-		return nil, err
-	}
-	return ops.MarkCancelled(ctx, t, []string{thread}, turn)
-}
-
 // threadOfTurn is the thread of the turn $1. The turn can be one that is still
 // in the inbox, or one whose input went to another turn.
 const threadOfTurn = `coalesce((SELECT thread_id FROM turns WHERE id = $1),
 	(SELECT thread_id FROM signals WHERE submit_id = $1), (SELECT thread_id FROM inbox WHERE id = $1))`
-
-// cancelSteer cancels the input of the turn, if that went to a running turn as
-// steer. It is false if it did not, or has its own turn since.
-func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
-	var signal int64
-	var to string
-	var taken bool
-	err := t.Get(ctx, []any{&signal, &to, &taken}, `SELECT s.id, s.turn_id, s.used_at IS NOT NULL FROM signals s
-		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, ops.Ident(turn))
-	if errors.Is(err, ops.ErrNoRow) {
-		return false, nil
-	}
-	if err == nil && taken {
-		err = store.SteerTaken(turn, to)
-	}
-	if err != nil {
-		return false, err
-	}
-	_, err = t.Do(ctx, `UPDATE signals SET cancelled = 1 WHERE id = $1`, signal)
-	return true, err
-}
 
 // Delete implements store.Store.
 func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {

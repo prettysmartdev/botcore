@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // SetPatience is for a test in which callers don't get to be as urgent as runners.
@@ -44,9 +46,9 @@ func (s *Store) InTx(ctx context.Context, fn func(pgx.Tx) error) error {
 var Usable = usable
 
 // The queries of a submit, for a test that asks for their plans.
-const (
-	AdmitQuery  = admitQuery
-	TenantQuery = tenantQuery
-	RowsQuery   = rowsQuery
-	FoundQuery  = foundQuery
+var (
+	AdmitQuery  = dialect.Text(ops.AdmitQuery)
+	TenantQuery = dialect.Text(ops.TenantQuery)
+	RowsQuery   = dialect.Text(ops.RowsQuery)
+	FoundQuery  = dialect.Text(ops.FoundQuery)
 )
