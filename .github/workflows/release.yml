@@ -1,0 +1,185 @@
+name: Release
+
+# A tag such as v0.1.0 publishes the binaries, the image and the npm packages.
+# aspec/devops/cicd.md has the steps before it. Started by hand, it builds and
+# tries all of that and publishes nothing.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: What the build calls itself. Nothing is published.
+        default: v0.0.0-try.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  PUBLISH: ${{ github.event_name == 'push' }}
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+  COMMIT: ${{ github.sha }}
+
+jobs:
+  # Nothing that is published can be taken back, so this comes first.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      latest: ${{ steps.tag.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags, and main
+          persist-credentials: false
+      - name: Check the tags and what the Go modules require
+        id: tag
+        if: env.PUBLISH == 'true'
+        run: node tools/release/tag.mjs "$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Check that CI has passed on main for this commit
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push \
+            --commit "$COMMIT" --json conclusion --jq 'map(select(.conclusion == "success")) | length')
+          if [ "$passed" = 0 ]; then
+            echo "::error::CI has not passed for this commit on main. Wait for it, then run this again."
+            exit 1
+          fi
+
+  binaries:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.26.x # as in the Dockerfile: what CI tests, with Go's own fixes
+          check-latest: true
+          cache: false # a release takes nothing from other runs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: make dist
+      - name: Check that the binary knows its version
+        run: |
+          dist/bin/linux_amd64/botcore version | tee version.txt
+          grep -qF "$VERSION" version.txt && grep -qF "$COMMIT" version.txt
+      - run: make test-release
+      - run: make npm-packages # only to see that it works; the job for npm makes them again
+      - run: (cd dist/release && sha256sum --check checksums.txt)
+      - name: Publish the release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          # An earlier run may have got here. What is public stays as it is.
+          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = false ]; then
+            gh release download "$VERSION" --pattern checksums.txt --output published.txt
+            diff published.txt dist/release/checksums.txt
+            echo "The release is there already, with the same files."
+            exit 0
+          fi
+          if [ "$draft" = true ]; then gh release delete "$VERSION" --yes; fi
+          # Nobody sees it before all files are there.
+          gh release create "$VERSION" --verify-tag --draft --title "$VERSION" --generate-notes \
+            --prerelease="$PRERELEASE" dist/release/*
+          gh release edit "$VERSION" --draft=false --latest="$LATEST"
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # the image
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make image
+      - run: make test-image
+      # One build for both processors needs a builder of its own.
+      - run: docker buildx create --use
+      - name: Build for both processors, and publish
+        env:
+          TOKEN: ${{ github.token }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          out=(--output type=cacheonly)
+          if [ "$PUBLISH" = true ]; then
+            echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            out=(--push --tag "$IMAGE:${VERSION#v}")
+            if [ "$LATEST" = true ]; then out+=(--tag "$IMAGE:latest"); fi
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 "${out[@]}" \
+            --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$COMMIT" .
+
+  # Last, because @botcore/cli fetches from the release, and a version on npm can
+  # never be replaced.
+  npm:
+    needs: [check, binaries, image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Make the packages, with the checksums of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt --dir dist/release
+          make npm-packages
+      # As a user's machine does it: this fetches from the release that is public now.
+      - name: Try the package
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          npm init -y >/dev/null
+          npm install --save-dev "$GITHUB_WORKSPACE/dist/npm/botcore-cli-${VERSION#v}.tgz"
+          npx botcore version | grep -F "$VERSION"
+      - name: Publish the packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning::The repository has no secret NPM_TOKEN, so nothing was published on npm. Add it and run this job again."
+            exit 0
+          fi
+          npm config set '//registry.npmjs.org/:_authToken' '${NODE_AUTH_TOKEN}' # npm fills it in
+          tag=previous # a fix for an older version must not become what everybody gets
+          if [ "$LATEST" = true ]; then tag=latest; fi
+          if [ "$PRERELEASE" = true ]; then tag=next; fi
+          for name in sdk cli; do
+            # An earlier run may have published one of the two.
+            if [ "$(npm view "@botcore/$name@${VERSION#v}" version 2>/dev/null)" = "${VERSION#v}" ]; then
+              echo "@botcore/$name ${VERSION#v} is there already."
+              continue
+            fi
+            npm publish "./dist/npm/botcore-$name-${VERSION#v}.tgz" --access public --tag "$tag"
+          done

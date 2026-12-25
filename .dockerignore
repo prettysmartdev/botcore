@@ -1,0 +1,6 @@
+# Only what the Dockerfile copies.
+*
+!LICENSE
+!Makefile
+!proto
+!server

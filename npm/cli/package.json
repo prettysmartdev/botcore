@@ -1,0 +1,27 @@
+{
+  "name": "@botcore/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The botcore binary for a project's own scripts: npx botcore dev",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/prettysmartdev/botcore.git",
+    "directory": "npm/cli"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "botcore": "lib/botcore.js"
+  },
+  "files": [
+    "lib",
+    "checksums.json"
+  ],
+  "scripts": {
+    "postinstall": "node lib/postinstall.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}
