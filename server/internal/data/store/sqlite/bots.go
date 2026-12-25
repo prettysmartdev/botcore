@@ -12,10 +12,10 @@ import (
 
 // PutBot implements store.Store.
 func (s *Store) PutBot(ctx context.Context, name, runtime string, refs map[string]string) (model.Bot, bool, error) {
-	if name == "" || runtime == "" {
-		return model.Bot{}, false, fmt.Errorf("%w: a bot needs a name and a runtime", model.ErrInvalid)
+	if err := model.CheckBot(name, runtime); err != nil {
+		return model.Bot{}, false, err
 	}
-	if err := checkRefs(refs); err != nil {
+	if err := model.CheckRefs(refs); err != nil {
 		return model.Bot{}, false, err
 	}
 	if refs == nil {

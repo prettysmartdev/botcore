@@ -85,8 +85,6 @@ func TestTextsForWrongInput(t *testing.T) {
 	refs := func(refs map[string]string, release bool, unstarted string) func() *Error {
 		return func() *Error { _, e := c.SaveRefs(ctx, id, l, refs, release, unstarted); return e }
 	}
-	// An answer to a turn whose id has not the form of one is left out: the two stores
-	// say different things about it.
 	for _, tc := range []struct {
 		name string
 		do   func() *Error
@@ -123,6 +121,7 @@ func TestTextsForWrongInput(t *testing.T) {
 		{"answer to no question", answer(thread, head, "q", one), CodeNotFound, `not found: turn TURN of thread THREAD has not asked a question "q"`},
 		{"answer to an unknown thread", answer(none, head, "q", one), CodeNotFound, `not found: there is no thread "00000000-0000-4000-8000-000000000000"`},
 		{"answer to an unknown turn", answer(thread, none, "q", one), CodeNotFound, `not found: turn 00000000-0000-4000-8000-000000000000 of thread THREAD has not asked a question "q"`},
+		{"answer to a malformed turn", answer(thread, "nope", "q", one), CodeNotFound, `not found: turn nope of thread THREAD has not asked a question "q"`},
 
 		{"cancel of nothing", stop(store.CancelTarget{}), CodeInvalid, "cancel names one turn, one thread or one tree"},
 		{"cancel of two", stop(store.CancelTarget{Turn: head, Thread: thread}), CodeInvalid, "cancel names one turn, one thread or one tree"},

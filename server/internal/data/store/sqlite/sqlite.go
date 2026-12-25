@@ -537,19 +537,9 @@ func (t *txn) insertTurn(ctx context.Context, at home, id string, n int64, input
 		id, at.thread, at.tenant, at.root, optional{key(at.parent)}, n, optional{key(submitKey)}, input)
 }
 
-// checkRefs refuses values over the limit.
-func checkRefs(refs map[string]string) error {
-	for k, v := range refs {
-		if len(v) > model.MaxRefBytes {
-			return fmt.Errorf("%w: ref %q has %d bytes, and the most is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
-		}
-	}
-	return nil
-}
-
 // saveRefs stores refs at the log's current position.
 func (t *txn) saveRefs(ctx context.Context, thread string, refs map[string]string) error {
-	if err := checkRefs(refs); err != nil {
+	if err := model.CheckRefs(refs); err != nil {
 		return err
 	}
 	for k, v := range refs {

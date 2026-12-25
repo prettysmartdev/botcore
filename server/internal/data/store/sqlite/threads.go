@@ -20,8 +20,8 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	if n.Scope.Tenant() == "" {
 		return out, fmt.Errorf("%w: a thread needs a scope", model.ErrInvalid)
 	}
-	if n.Runtime == "" && n.Bot == "" {
-		return out, fmt.Errorf("%w: a thread needs a runtime or a bot", model.ErrInvalid)
+	if err := model.CheckAgent(n.Runtime, n.Bot); err != nil {
+		return out, err
 	}
 	if n.Labels == nil {
 		n.Labels = map[string]string{}
@@ -34,9 +34,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 				return err
 			}
 			version = bot.Version
-			if n.Runtime == "" {
-				n.Runtime = bot.Runtime
-			}
+			n.Runtime = bot.Runtime
 		}
 		var err error
 		out, err = t.getThread(ctx, `INSERT INTO threads
@@ -64,8 +62,8 @@ func (t *txn) checkThread(ctx context.Context, id string) error {
 
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
-	if len(answer) == 0 {
-		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+	if err := model.CheckAnswer(answer); err != nil {
+		return "", err
 	}
 	err = s.inTx(ctx, func(t *txn) error {
 		if err := t.checkThread(ctx, thread); err != nil {
@@ -98,14 +96,8 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 
 // Cancel implements store.Store.
 func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.RunningTurn, error) {
-	set := 0
-	for _, id := range []string{target.Turn, target.Thread, target.Tree} {
-		if id != "" {
-			set++
-		}
-	}
-	if set != 1 {
-		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
+	if err := target.Check(); err != nil {
+		return nil, err
 	}
 	var running []store.RunningTurn
 	err := s.inTx(ctx, func(t *txn) (err error) {

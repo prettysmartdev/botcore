@@ -25,8 +25,11 @@ func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, e
 
 // Spawn implements store.Fenced.
 func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, error) {
-	if (c.Runtime == "") == (c.Bot == "") || c.Key == "" {
-		return model.Thread{}, fmt.Errorf("%w: a child needs a key and either a runtime or a bot", model.ErrInvalid)
+	if c.Key == "" {
+		return model.Thread{}, fmt.Errorf("%w: a child needs a key", model.ErrInvalid)
+	}
+	if err := model.CheckAgent(c.Runtime, c.Bot); err != nil {
+		return model.Thread{}, err
 	}
 	if err := f.check(ctx, c.Turn); err != nil {
 		return model.Thread{}, err

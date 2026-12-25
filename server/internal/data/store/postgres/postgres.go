@@ -367,22 +367,12 @@ func turnArgs(at home, id string, n int64, input []model.Message, key string) []
 	return []any{at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)}
 }
 
-// checkRefs refuses values over the limit.
-func checkRefs(refs map[string]string) error {
-	for k, v := range refs {
-		if len(v) > model.MaxRefBytes {
-			return fmt.Errorf("%w: ref %q has %d bytes, and the most is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
-		}
-	}
-	return nil
-}
-
 // saveRefs stores refs at the log's current position.
 func saveRefs(ctx context.Context, t *txn, thread string, refs map[string]string) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	if err := checkRefs(refs); err != nil {
+	if err := model.CheckRefs(refs); err != nil {
 		return err
 	}
 	var keys, values []string

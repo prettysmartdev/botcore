@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -228,8 +227,8 @@ func (r *ring) threads(ctx context.Context, tenant string, limit int) ([]driver.
 // Claim implements store.Store. No other writer runs meanwhile, so a plain
 // update is enough.
 func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
-	if owner == "" {
-		return nil, fmt.Errorf("%w: a claim needs an owner", model.ErrInvalid)
+	if err := model.CheckOwner(owner); err != nil {
+		return nil, err
 	}
 	s.clock.leases(ttl)
 	l := &model.Lease{Thread: thread, Owner: owner}

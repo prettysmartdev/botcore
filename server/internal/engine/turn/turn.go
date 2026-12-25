@@ -376,7 +376,7 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 	if len(result) > 0 && !json.Valid(result) {
 		return nil, fmt.Errorf("%w: the turn's result is not JSON", model.ErrInvalid)
 	}
-	if err := checkJobs(jobs); err != nil {
+	if err := model.CheckJobs(jobs); err != nil {
 		return nil, err
 	}
 	var out *Offer
@@ -654,13 +654,13 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 // of the step, and refused says so: a rerun must not get a child where this run
 // got none, however many have finished by then.
 func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *Spawn, spawnable func(string) bool) (out Outcome, refused, err error) {
-	if (sp.Runtime == "") == (sp.Bot == "") {
+	// The checks are model's. The words of both refusals are older than those there,
+	// and callers know them.
+	if model.CheckAgent(sp.Runtime, sp.Bot) != nil {
 		return Outcome{}, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
-	for k, v := range sp.Refs {
-		if len(v) > model.MaxRefBytes {
-			return Outcome{}, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(v), model.MaxRefBytes)
-		}
+	if k, long := model.LongRef(sp.Refs); long {
+		return Outcome{}, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(sp.Refs[k]), model.MaxRefBytes)
 	}
 	liveChildren, liveThreads, err := f.TreeSize(ctx)
 	if err != nil {
@@ -774,15 +774,10 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 	if failure == nil && !json.Valid(value) {
 		return 0, fmt.Errorf("%w: the result of step %q is not JSON", model.ErrInvalid, key)
 	}
-	for _, e := range events {
-		if e.Type == "" || reserved(e.Type) {
-			return 0, fmt.Errorf("%w: event type %q is empty or one of botcore's own", model.ErrInvalid, e.Type)
-		}
-		if len(e.Data) > 0 && !json.Valid(e.Data) {
-			return 0, fmt.Errorf("%w: the data of event %q is not JSON", model.ErrInvalid, e.Type)
-		}
+	if err := model.CheckEvents(events); err != nil {
+		return 0, err
 	}
-	if err := checkJobs(jobs); err != nil {
+	if err := model.CheckJobs(jobs); err != nil {
 		return 0, err
 	}
 	var last int64
@@ -833,18 +828,6 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 	return last, err
 }
 
-func checkJobs(jobs []model.OutboxJob) error {
-	for _, j := range jobs {
-		if j.Queue == "" {
-			return fmt.Errorf("%w: an outbox job names no queue", model.ErrInvalid)
-		}
-		if len(j.Data) > 0 && !json.Valid(j.Data) {
-			return fmt.Errorf("%w: the data of an outbox job for queue %q is not JSON", model.ErrInvalid, j.Queue)
-		}
-	}
-	return nil
-}
-
 // SaveRefs stores refs outside a step. With release, it gives the thread up
 // in the same transaction. The thread stays ready if it has a turn to run,
 // and one that is still running is then a turn that lost its runner.
@@ -892,14 +875,4 @@ func list(input []model.Message) []model.Message {
 		return []model.Message{}
 	}
 	return input
-}
-
-// reserved reports whether an event type is one botcore writes itself.
-func reserved(typ string) bool {
-	for _, p := range []string{"turn.", "step.", "child.", "question."} {
-		if strings.HasPrefix(typ, p) {
-			return true
-		}
-	}
-	return typ == model.EventQuestion || typ == model.EventAnswer
 }

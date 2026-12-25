@@ -21,8 +21,8 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	if n.Scope.Tenant() == "" {
 		return out, fmt.Errorf("%w: a thread needs a scope", model.ErrInvalid)
 	}
-	if n.Runtime == "" && n.Bot == "" {
-		return out, fmt.Errorf("%w: a thread needs a runtime or a bot", model.ErrInvalid)
+	if err := model.CheckAgent(n.Runtime, n.Bot); err != nil {
+		return out, err
 	}
 	if n.Labels == nil {
 		n.Labels = map[string]string{}
@@ -35,9 +35,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 				return err
 			}
 			version = &bot.Version
-			if n.Runtime == "" {
-				n.Runtime = bot.Runtime
-			}
+			n.Runtime = bot.Runtime
 		}
 		var err error
 		out, err = scanThread(t.QueryRow(ctx, `WITH new AS MATERIALIZED (SELECT gen_random_uuid() AS id)
@@ -55,12 +53,14 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 
 // Answer implements store.Store.
 func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
-	if len(answer) == 0 {
-		return "", fmt.Errorf("%w: the answer is empty, and it must be JSON", model.ErrInvalid)
+	if err := model.CheckAnswer(answer); err != nil {
+		return "", err
 	}
 	err = s.acquire(ctx, want{rank: callersWrite, line: thread, begin: s.begins.plain}, func(t *txn, _ []model.Thread) error {
+		// The words are the same whether there is no such turn or the id is none.
+		notAsked := fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 		if !isID(turn) {
-			return notFound("turn", turn)
+			return notAsked
 		}
 		var status model.TurnStatus
 		var state model.StepState
@@ -70,7 +70,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
 			turn, key, string(model.KindAsk), thread).Scan(&status, &state, &answered)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
+			return notAsked
 		}
 		if err != nil {
 			return err
@@ -92,14 +92,8 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 
 // Cancel implements store.Store.
 func (s *Store) Cancel(ctx context.Context, target store.CancelTarget) ([]store.RunningTurn, error) {
-	set := 0
-	for _, id := range []string{target.Turn, target.Thread, target.Tree} {
-		if id != "" {
-			set++
-		}
-	}
-	if set != 1 {
-		return nil, fmt.Errorf("%w: a cancel names one turn, one thread or one tree, not %d of them", model.ErrInvalid, set)
+	if err := target.Check(); err != nil {
+		return nil, err
 	}
 
 	w := want{rank: callersWrite, line: target.Thread, begin: s.begins.plain}

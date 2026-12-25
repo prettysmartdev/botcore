@@ -525,7 +525,8 @@ type Fenced interface {
 	Release(ctx context.Context, ready bool) error
 }
 
-// NewThread is a root thread to create.
+// NewThread is a root thread to create. It has a runtime or a bot, and with both or
+// neither it is model.ErrInvalid.
 type NewThread struct {
 	Scope   model.Scope
 	Labels  map[string]string

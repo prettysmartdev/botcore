@@ -383,6 +383,11 @@ func testCreateThread(t *suite) {
 	t.is(err, model.ErrInvalid)
 	_, err = t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Bot: "nobody"})
 	t.is(err, model.ErrNotFound)
+	// With both, one of them would be dropped without a word.
+	_, _, err = t.s.PutBot(t.ctx, "helper", "r2", nil)
+	t.ok(err)
+	_, err = t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r1", Bot: "helper"})
+	t.is(err, model.ErrInvalid)
 }
 
 func testSubmit(t *suite) {
@@ -1186,6 +1191,18 @@ func testAnswer(t *suite) {
 	t.is(err, model.ErrNotFound) // another thread's question
 	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", nil)
 	t.is(err, model.ErrInvalid)
+	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`{`))
+	t.is(err, model.ErrInvalid)
+	// The form of an id tells nobody more than that there is no such question.
+	for name, id := range map[string]string{"unknown turn": "00000000-0000-4000-8000-000000000000", "malformed turn": "nope"} {
+		t.Run(name, func(tt *testing.T) {
+			s := *t
+			s.T = tt
+			_, err := s.s.Answer(s.ctx, l.Thread, id, "q", json.RawMessage(`1`))
+			s.is(err, model.ErrNotFound)
+			s.equal(err.Error(), fmt.Sprintf("not found: turn %s of thread %s has not asked a question %q", id, l.Thread, "q"))
+		})
+	}
 	t.notClaimable(l.Thread)
 
 	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))

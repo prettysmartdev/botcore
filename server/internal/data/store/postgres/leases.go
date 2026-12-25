@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -160,8 +159,8 @@ func columns(runtimes []store.RuntimeVersion) (names, versions, tenants []string
 
 // Claim implements store.Store.
 func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
-	if owner == "" {
-		return nil, fmt.Errorf("%w: a claim needs an owner", model.ErrInvalid)
+	if err := model.CheckOwner(owner); err != nil {
+		return nil, err
 	}
 	if !isID(thread) {
 		return nil, nil

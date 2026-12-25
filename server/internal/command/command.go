@@ -115,8 +115,8 @@ func (c *Commands) CreateThread(ctx context.Context, id Identity, scope []string
 		return "", &Error{Code: CodeDenied, Message: fmt.Sprintf("the scope %q is outside of the grant, which is for %q", sc, id.grant.Scope),
 			Fix: "create the thread in the grant's scope or below it"}
 	}
-	if (runtime == "") == (bot == "") {
-		return "", invalid("a thread needs a runtime or a bot, and not both")
+	if err := model.CheckAgent(runtime, bot); err != nil {
+		return "", c.fail(ctx, "create thread", err)
 	}
 	th, err := c.st.CreateThread(ctx, store.NewThread{Scope: sc, Labels: labels, Runtime: runtime, Bot: bot})
 	if err != nil {
@@ -132,8 +132,8 @@ func (c *Commands) PutBot(ctx context.Context, id Identity, name, runtime string
 	if e := id.admin("putting a bot"); e != nil {
 		return model.Bot{}, false, e
 	}
-	if name == "" || runtime == "" {
-		return model.Bot{}, false, invalid("a bot needs a name and a runtime")
+	if err := model.CheckBot(name, runtime); err != nil {
+		return model.Bot{}, false, c.fail(ctx, "put bot", err)
 	}
 	b, created, err := c.st.PutBot(ctx, name, runtime, refs)
 	return b, created, c.fail(ctx, "put bot", err)
@@ -164,8 +164,8 @@ func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key 
 	if thread == "" || turnID == "" || key == "" {
 		return "", invalid("an answer names the thread, the turn and the key of its question")
 	}
-	if !json.Valid(answer) {
-		return "", invalid("the answer is not JSON")
+	if err := model.CheckAnswer(answer); err != nil {
+		return "", c.fail(ctx, "answer", err)
 	}
 	if e := c.reach(ctx, id, "answer", model.VerbDecide, thread, ""); e != nil {
 		return "", e
@@ -182,14 +182,8 @@ func (c *Commands) Cancel(ctx context.Context, id Identity, target store.CancelT
 	if e := id.can(model.VerbWrite); e != nil {
 		return e
 	}
-	set := 0
-	for _, v := range []string{target.Turn, target.Thread, target.Tree} {
-		if v != "" {
-			set++
-		}
-	}
-	if set != 1 {
-		return invalid("cancel names one turn, one thread or one tree")
+	if err := target.Check(); err != nil {
+		return c.fail(ctx, "cancel", err)
 	}
 	if e := c.reach(ctx, id, "cancel", model.VerbWrite, target.Thread+target.Tree, target.Turn); e != nil {
 		return e
