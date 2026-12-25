@@ -28,11 +28,12 @@ func IsTransport(err error) bool {
 
 // IsRetryable reports whether err is one that can go away by itself: botcore
 // can't be reached, is unavailable or is busy.
-func IsRetryable(err error) bool { return isPassing(err) || errors.Is(err, core.ErrBusy) }
+func IsRetryable(err error) bool { return IsPassing(err) || errors.Is(err, core.ErrBusy) }
 
-// isPassing reports whether a call that is safe to repeat is repeated after err.
-// Busy isn't among them: it can last, and the caller has to know.
-func isPassing(err error) bool { return IsTransport(err) || errors.Is(err, core.ErrUnavailable) }
+// IsPassing reports whether a call that is safe to repeat is repeated after err.
+// Busy isn't among them: it can last, and the caller has to know. If such a call
+// gives up with one, it isn't known whether botcore did what it asked for.
+func IsPassing(err error) bool { return IsTransport(err) || errors.Is(err, core.ErrUnavailable) }
 
 // fromConnect turns an error from a call into a *core.Error, a TransportError
 // or, if ctx has ended, the reason it did.

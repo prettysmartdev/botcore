@@ -59,7 +59,9 @@ export interface Runtime {
 export interface Session {
   /**
    * Runs one turn. Returning means that the turn is done, and throwing that it failed,
-   * except for the errors below.
+   * except for the errors below. If the runner stood still for too long to keep the
+   * thread, or a call on `turn` gave up because botcore couldn't be reached, no failure is
+   * stored: the turn runs again, whatever the error.
    *
    * `turn.signal` ends when the turn has to stop, and its reason says why: an error
    * with the code `cancelled` or `lease_lost`, or that the runner is stopping. Throw

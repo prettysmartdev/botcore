@@ -6,6 +6,7 @@ import {
   encodeJSON,
   errorText,
   hasCode,
+  isPassing,
   quote,
   Scope,
   shortError,
@@ -36,6 +37,8 @@ export class TurnRun implements Turn {
   readonly #jobs: Job[] = [];
   #jobFailure: Error | undefined; // the first job that couldn't be encoded
   #over = false;
+  // A call gave up, and nobody knows whether botcore did what it asked for.
+  #unanswered = false;
 
   constructor(hold: Hold, info: TurnInfo) {
     this.id = info.id;
@@ -87,14 +90,43 @@ export class TurnRun implements Turn {
       this.#hold.loseLease();
       return undefined;
     }
-    if (!err) return this.#done();
+    if (!err) {
+      const end = this.#done();
+      return end.status === "failed" ? this.#failed(end) : end;
+    }
     if (hasCode(reason, "cancelled")) return { turn: this.id, status: "cancelled" };
     if (stopped) {
       this.log.info("runner is stopping, leaving the turn to another one");
       return undefined;
     }
-    this.log.warn("turn failed", { error: err });
-    return { turn: this.id, status: "failed", error: errorText(err) };
+    return this.#failed({ turn: this.id, status: "failed", error: errorText(err) }, err);
+  }
+
+  /** Returns the end of a turn that failed, or undefined if botcore should not hear of it. */
+  #failed(end: End, error: Error | string | undefined = end.error): End | undefined {
+    const why = this.#noFailure();
+    if (!why) {
+      this.log.warn("turn failed", { error });
+      return end;
+    }
+    this.log.warn(`dropping the turn, so that it runs again: ${why}`, { error });
+    this.#hold.loseLease();
+    return undefined;
+  }
+
+  /**
+   * Says why a failure of the turn may only show that this runner was cut off or stood still,
+   * whatever error the runtime has made of that. Then it mustn't be stored, as that is for good.
+   * Without a reason it is empty.
+   *
+   * The runner doesn't release the thread of such a turn, and doesn't renew its lease any more. So
+   * the turn runs again once the lease has run out, and by then nothing of this run is left that
+   * botcore wouldn't refuse.
+   */
+  #noFailure(): string {
+    if (this.#hold.lapsed) return "the lease was not renewed in time";
+    if (this.#unanswered) return "botcore gave no answer to one of its calls";
+    return "";
   }
 
   #done(): End {
@@ -139,6 +171,7 @@ export class TurnRun implements Turn {
     } catch (err) {
       if (hasCode(err, "lease_lost")) this.#hold.loseLease();
       else if (hasCode(err, "parked")) this.#hold.park();
+      else if (isPassing(err)) this.#unanswered = true;
       throw err;
     }
   }
@@ -294,7 +327,8 @@ export class TurnRun implements Turn {
       // is stored that says it failed.
       return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
     }
-    if (effect !== "once") return thrown;
+    // Work that broke because the runner stood still was cut short too.
+    if (effect !== "once" || this.#hold.lapsed) return thrown;
     try {
       await step.flush(this.#hold.owned.signal, true);
     } catch (err) {

@@ -54,7 +54,10 @@ type Runtime interface {
 // it opens another, unless Close takes longer than Config.PauseTimeout.
 type Session interface {
 	// RunTurn runs one turn. Returning nil means that the turn is done, and
-	// any other error than those below that it failed.
+	// any other error than those below that it failed. If the runner stood still
+	// for too long to keep the thread, or a call on t gave up because botcore
+	// couldn't be reached, no failure is stored: the turn runs again, whatever the
+	// error.
 	//
 	// ctx ends when the turn has to stop, and context.Cause says why:
 	// core.ErrCancelled, core.ErrLeaseLost, or that the runner is stopping.

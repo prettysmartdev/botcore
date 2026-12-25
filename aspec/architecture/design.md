@@ -165,6 +165,13 @@ Description and Scope:
   - It is for the runtime's code, which may do what botcore can't refuse. So it is on while a turn runs, while the instance waits for the next one, and while it is paused.
   - It is off while the runner only talks to botcore: from the offer until the accept is answered, and from the end of the turn's work until botcore has the end. Then botcore says whether the thread is lost.
   - After the end of a turn it is on again at once, with what is left of the lease. If heartbeats fail from then on, the runner closes the idle instance, without a pause, before anybody else can have the thread. If more than two thirds had gone by before the end was stored, it counts from the next heartbeat that works.
+- **No failure without a lease:** a runner stores that a turn failed only if the failure is the turn's own. Otherwise it drops the turn as lost, whatever error the runtime returned, and the turn runs again. That is so in two cases:
+  - More than two thirds of the lease went by without a call that extended it, at some time since the turn was accepted. The process may have stood still, and then every call that was on its way, to botcore or to anybody else, fails at once when it goes on, maybe before the self-stop runs. The runner looks at the time of day as well, because the clock that timers use can stop with a suspended machine. The time of day decides only this, and never stops a turn: it can be set.
+  - A call of the turn gave up, after as long as a lease lasts, without a definite answer: botcore couldn't be reached or was unavailable. The lease may still stand, because the heartbeats arrived.
+  - A dropped turn is not released, and its lease isn't renewed any more. So it is given out again only when the lease has run out, and what this runner still had on its way is refused once it is. The run counts as an attempt. A turn that may not be started again, because its runtime can't replay or it had its last attempt, fails then, as it does when a runner dies.
+  - A definite refusal of botcore's, such as `invalid`, `busy` or `internal`, is an answer: the runtime gets it, and the turn can fail with it. A turn that is done or cancelled ends as such, also past the end of the lease.
+  - In the first case, a `once` step whose work fails isn't stored as failed either. The rerun gets `outcome_unknown`, because nobody knows whether the work was done.
+  - The server doesn't refuse the end of a turn because its lease has run out, as long as nobody else has claimed the thread. Without that, an outage would cost finished results.
 
 | Effect | On a rerun | Used for |
 |---|---|---|

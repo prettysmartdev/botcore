@@ -1,10 +1,12 @@
 package conformance
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -238,6 +240,95 @@ func TestConformanceStaleRunner(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A runner that stood still for longer than its lease has lost its turns, whatever
+// they were doing. On waking, every call that was on its way has run out of time at
+// once. That is no failure of a turn: each runs again, and ends as it would have.
+func TestConformanceSuspendedRunner(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		// What the first run of each turn waits for when its runner is stopped.
+		waits := []struct{ name, point string }{
+			{"beginning", "before BeginStep beginning-%d second (turn 1, #1)"},
+			{"committing", "before CommitStep committing-%d second (turn 1, #1)"},
+			{"storing-text", "before StreamText storing-text-%d second (turn 1, #1)"},
+			{"working", ""}, // in the function of the step
+		}
+		const each = 5
+		stuck := map[string]bool{}
+		for _, wait := range waits {
+			for i := range each {
+				if wait.point != "" {
+					stuck[fmt.Sprintf(wait.point, i)] = true
+				}
+			}
+		}
+		var reached atomic.Int64
+		over := w.gate("over")
+		defer w.open("over")
+		a := w.start(s, "a", options{slots: len(waits) * each, net: network{lose: func(point string) bool {
+			if !stuck[point] {
+				return false
+			}
+			reached.Add(1)
+			<-over
+			return true
+		}}})
+
+		type run struct {
+			th   *thread
+			turn string
+		}
+		var runs []run
+		for _, wait := range waits {
+			for i := range each {
+				second := op{"op": "step", "key": "second", "effect": "idempotent", "value": 2, "as": "second"}
+				switch wait.name {
+				case "storing-text":
+					second["text"] = []string{"some text"}
+				case "working":
+					second["gate"] = "work"
+				}
+				th := w.thread(fmt.Sprintf("%s-%d", wait.name, i), "script")
+				runs = append(runs, run{th, th.run(work("first"), second, work("third"))})
+			}
+		}
+		w.until("every call to be on its way", func() bool { return int(reached.Load()) == len(stuck) })
+		for _, r := range runs {
+			if strings.HasPrefix(r.th.name, "working") {
+				w.awaitRun(r.turn, "second", 1)
+			}
+		}
+
+		a.Signal(syscall.SIGSTOP)
+		time.Sleep(d.lease * 3 / 2)
+		a.Signal(syscall.SIGCONT)
+		w.open("work")
+
+		for _, r := range runs {
+			ended := read[ending](t, r.th.await(r.turn, "turn.ended", 1).GetData())
+			if ended.Status != "done" {
+				t.Errorf("%s ended as %s: %s", r.th.name, ended.Status, ended.Error)
+				continue
+			}
+			var got struct {
+				First, Third string
+				Second       int
+			}
+			if err := json.Unmarshal(ended.Result, &got); err != nil || got.First != "first" || got.Second != 2 || got.Third != "third" {
+				t.Errorf("the result of %s is %s", r.th.name, ended.Result)
+			}
+			if n := len(w.runs(r.turn, "first")); n != 1 {
+				t.Errorf("the step of %s that was stored before the stop was done %d times, want once", r.th.name, n)
+			}
+			if n := len(find(r.th.events(), r.turn, "turn.started")); n < 2 {
+				t.Errorf("%s was started %d times, so the stop cost it nothing", r.th.name, n)
+			}
+		}
+	})
 }
 
 // Text of a runner that no longer has the lease reaches nobody, also what is sent

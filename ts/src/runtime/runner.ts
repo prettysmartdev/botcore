@@ -8,6 +8,7 @@ import {
   errorText,
   hasCode,
   Log,
+  moment,
   now,
   onAbort,
   quote,
@@ -583,7 +584,7 @@ class Runner {
    * here relies on.
    */
   async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<boolean> {
-    const sent = now();
+    const sent = moment();
     let states: Map<string, LeaseState>;
     try {
       const leases = holds.map((h) => h.lease);

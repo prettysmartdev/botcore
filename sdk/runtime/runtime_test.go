@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -772,6 +773,111 @@ func TestSelfStop(t *testing.T) {
 			t.Errorf("ends: %v", s.Ends())
 		}
 	})
+}
+
+// A call that gives up without an answer of botcore's is no failure of the turn,
+// whatever the runtime makes of it. The lease stands all the while, and the runner
+// lets it run out: nobody else may have the thread while something could go on here.
+func TestUnansweredCallIsNoFailure(t *testing.T) {
+	step := func(tn runtime.Turn, ctx context.Context, e runtime.Effect, text string) error {
+		_, err := tn.Step(ctx, "work", e, func(_ context.Context, s *runtime.Step) (any, error) {
+			s.Text(text)
+			return 1, nil
+		})
+		return err
+	}
+	for _, tc := range []struct {
+		name, method string
+		call         func(ctx context.Context, tn runtime.Turn) error
+	}{
+		{"beginning a step", "BeginStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Pure, "") }},
+		{"storing a step", "CommitStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Pure, "") }},
+		{"storing a once step", "CommitStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Once, "") }},
+		{"storing text", "StreamText", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Idempotent, "hello") }},
+		{"asking", "BeginStep", func(ctx context.Context, tn runtime.Turn) error {
+			_, err := tn.Ask(ctx, "q", runtime.Question{Text: "Go on?"})
+			return err
+		}},
+		{"reading the history", "ListEvents", func(ctx context.Context, tn runtime.Turn) error {
+			for _, err := range tn.History(ctx, 0) {
+				return err
+			}
+			return nil
+		}},
+	} {
+		for how, outage := range map[string]struct {
+			failure error
+			as      func(error) error // what the runtime makes of the error
+		}{
+			"unreachable":                {wiretest.ErrUnreachable, func(err error) error { return err }},
+			"unavailable, its own error": {core.ErrUnavailable, func(error) error { return errors.New("the agent gave up") }},
+		} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
+				bubble(t, func(t *testing.T) {
+					s := wiretest.InMemory(wiretest.Hooks{})
+					a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+						err := tc.call(ctx, tn)
+						if err == nil || ctx.Err() != nil {
+							t.Errorf("the call returned %v, and the turn was stopped with %v; want an error and no stop", err, context.Cause(ctx))
+						}
+						return outage.as(err)
+					}}
+					start(t, s, a, warm)
+					s.FailNext(tc.method, slices.Repeat([]error{outage.failure}, 1000)...)
+					s.Assign(assignment("turn", longTTL))
+					wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+					if len(s.Ends()) != 0 || len(s.Saves()) != 0 {
+						t.Errorf("ends %+v and saves %+v, want none", s.Ends(), s.Saves())
+					}
+					beats := s.Calls("Heartbeat")
+					time.Sleep(longTTL)
+					if n := s.Calls("Heartbeat"); beats == 0 || n != beats {
+						t.Errorf("%d heartbeats before the turn was dropped and %d after, want some and none", beats, n-beats)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Failures of calls that say nothing against the turn's own.
+func TestAnsweredCallsAndFailures(t *testing.T) {
+	failed := func(why string) []wire.End {
+		return []wire.End{{Turn: "turn", Status: wire.TurnFailed, Error: why}}
+	}
+	step := func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
+		return err
+	}
+	for _, tc := range []struct {
+		name string
+		fail []error
+		run  func(ctx context.Context, tn runtime.Turn) error
+		want []wire.End
+	}{
+		{"botcore refuses", []error{&core.Error{Code: core.CodeInvalid, Message: "the key is too long"}}, step, failed("the key is too long")},
+		{"botcore fails", []error{&core.Error{Code: core.CodeInternal, Message: "a bug"}}, step, failed("a bug")},
+		{"a tenant limit", []error{&core.Error{Code: core.CodeBusy, Message: "too much"}}, step, failed("too much")},
+		{"an outage that is over in time", slices.Repeat([]error{wiretest.ErrUnreachable}, 10), func(ctx context.Context, tn runtime.Turn) error {
+			return errors.Join(step(ctx, tn), errors.New("a bug of its own"))
+		}, failed("a bug of its own")},
+		{"the runtime did without", slices.Repeat([]error{wiretest.ErrUnreachable}, 1000), func(ctx context.Context, tn runtime.Turn) error {
+			_ = step(ctx, tn)
+			return nil
+		}, []wire.End{{Turn: "turn", Status: wire.TurnDone}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				s := wiretest.InMemory(wiretest.Hooks{})
+				a := &agent{run: tc.run}
+				start(t, s, a)
+				s.FailNext("BeginStep", tc.fail...)
+				s.Assign(assignment("turn", longTTL))
+				wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+				equal(t, "ends", s.Ends(), tc.want)
+			})
+		})
+	}
 }
 
 // A heartbeat that could not extend the lease is no loss: the next one comes

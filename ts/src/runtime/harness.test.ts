@@ -12,7 +12,7 @@ import type { Config, Logger, Runtime, Session, Thread, Turn } from "./index.js"
 
 export const longTTL = 60_000;
 
-const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 /** The assignment of a turn on a thread. */
 export function on(thread: string, epoch: number, turn: string, ttl = longTTL): Assignment {
@@ -150,7 +150,16 @@ export function clock(t: TestContext) {
     return time - from;
   };
   const wait = (ms: number) => ((until) => pass("the time to go by", () => time >= until))(time + ms);
-  return { pass, wait };
+  // As if the process had stood still for so long: the clock is far ahead at once, and then what is
+  // late runs, each timer with what follows from it before the next.
+  const suspend = async (ms: number): Promise<void> => {
+    time += ms;
+    for (let late = 0; late < ms; late += 50) {
+      t.mock.timers.tick(50);
+      await settle();
+    }
+  };
+  return { pass, wait, suspend };
 }
 
 /** Keeps idle threads for as long as the test runs. */

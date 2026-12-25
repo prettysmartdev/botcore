@@ -1,7 +1,7 @@
-import { Bell, BotcoreError, now, onAbort, Scope, timer } from "../core/index.js";
+import { Bell, BotcoreError, moment, onAbort, Scope, timer } from "../core/index.js";
 import { crashed } from "../wire/index.js";
 import type { Conn, Held, Lease, Offer, RuntimeInfo } from "../wire/index.js";
-import type { Log } from "../core/index.js";
+import type { Log, Moment } from "../core/index.js";
 
 /**
  * What a hold is doing.
@@ -68,8 +68,12 @@ export class Hold implements Room {
   // botcore. Then botcore says whether the lease still stands.
   #expiry: NodeJS.Timeout | undefined;
   #relied = false;
+  // Its timer runs, or has run out.
+  #armed = false;
   // When the call was sent that extended the lease last.
-  #extended = -Infinity;
+  #extended: Moment = { up: -Infinity, day: -Infinity };
+  // The lease once went unextended for too long during this turn.
+  #gap = false;
   readonly #undo: () => boolean;
   #setClosed!: () => void;
 
@@ -91,16 +95,39 @@ export class Hold implements Room {
 
   /** For how long the runner relies on the lease now. */
   get #left(): number {
-    return (this.ttl * 2) / 3 - (now() - this.#extended);
+    return (this.ttl * 2) / 3 - (moment().up - this.#extended.up);
   }
 
   #arm(): void {
     clearTimeout(this.#expiry);
+    this.#armed = true;
     this.#expiry = timer(() => {
       if (this.#left > 1) return this.#arm(); // longer than a timer can be
-      if (!this.owned.ended) this.log.warn("the lease could not be renewed in time, stopping the work");
-      this.loseLease();
+      this.#selfStop();
     }, this.#left);
+  }
+
+  #selfStop(): void {
+    if (!this.owned.ended) this.log.warn("the lease could not be renewed in time, stopping the work");
+    this.loseLease();
+  }
+
+  /**
+   * Whether the lease has gone unextended for longer than the runner relies on it, by either clock.
+   * The one that timers go by can stand still while the machine is suspended, and then only the time
+   * of day tells. That one can also be set, so nothing is stopped because of it.
+   */
+  get #overdue(): boolean {
+    return this.#left <= 0 || moment().day - this.#extended.day >= (this.ttl * 2) / 3;
+  }
+
+  /**
+   * Whether the lease may have run out since the turn was accepted, also if a heartbeat has extended
+   * it again. When a process that stood still goes on, everything is late at once, and the timer of
+   * the self-stop can be the last to run.
+   */
+  get lapsed(): boolean {
+    return this.#gap || this.#overdue;
   }
 
   /** Stops everything that depends on the lease. */
@@ -112,8 +139,11 @@ export class Hold implements Room {
    * Notes that a call sent at the given time extended the lease. It counts from when the call was
    * sent, as the answer may have taken a while. A call sent before the last one adds nothing.
    */
-  renewed(sent: number): void {
-    if (sent <= this.#extended) return;
+  renewed(sent: Moment): void {
+    if (sent.up <= this.#extended.up) return;
+    // The self-stop is due. It mustn't depend on which of the two came first.
+    if (this.#armed && this.#left <= 0) return this.#selfStop();
+    this.#gap ||= this.#overdue;
     this.#extended = sent;
     if (this.#relied && !this.owned.ended) this.#arm();
   }
@@ -122,13 +152,14 @@ export class Hold implements Room {
    * Notes that botcore started a turn here, by a call sent at the given time, and turns the
    * self-stop on. The lease lasts ttl now.
    */
-  accepted(sent: number, ttl: number): void {
+  accepted(sent: Moment, ttl: number): void {
     if (ttl > 0) {
       this.ttl = ttl;
       this.calls.lasts(ttl);
     } // otherwise the length it had has to do
     this.#extended = sent;
     this.#relied = true;
+    this.#gap = false;
     if (!this.owned.ended) this.#arm();
   }
 
@@ -145,6 +176,7 @@ export class Hold implements Room {
   /** Turns the self-stop off: from now on nothing runs, and only botcore says whether the thread is lost. */
   unrely(): void {
     this.#relied = false;
+    this.#armed = false;
     clearTimeout(this.#expiry);
   }
 
