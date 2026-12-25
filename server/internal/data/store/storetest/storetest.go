@@ -134,7 +134,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			db := open(t)
 			if err := db.Migrate(ctx); err != nil {

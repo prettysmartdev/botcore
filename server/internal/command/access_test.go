@@ -30,8 +30,14 @@ type accessRig struct {
 
 func newAccessRig(t *testing.T) *accessRig {
 	t.Helper()
+	return newLeasingRig(t, "30s")
+}
+
+// newLeasingRig is newAccessRig with a length for the leases.
+func newLeasingRig(t *testing.T, lease string) *accessRig {
+	t.Helper()
 	cfg, _, err := ResolveConfig(nil, func(k string) string {
-		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_SWEEP_INTERVAL": "50ms"}[k]
+		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_SWEEP_INTERVAL": "50ms", "BOTCORE_LEASE_TTL": lease}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -818,7 +824,9 @@ func TestStoredSpawnIsNotCheckedAgain(t *testing.T) {
 // Another tenant's thread whose runner died goes to a runner that may have it,
 // though another one waits with free slots.
 func TestTakeoverStaysWithinTheToken(t *testing.T) {
-	r := newAccessRig(t)
+	// Nothing is taken over for one lease after the start, or for 15 seconds if that
+	// is shorter. The test waits for 15 seconds, so the lease is far below that.
+	r := newLeasingRig(t, "5s")
 	_, acmeToken := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	_, bothToken := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme", "other"}})
 	ctx := t.Context()

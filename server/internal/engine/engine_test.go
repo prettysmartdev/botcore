@@ -645,26 +645,30 @@ func TestTurnsRunInOrder(t *testing.T) {
 					return
 				case w = <-rn.work:
 				}
-				for o := w.Offer; o != nil; {
-					a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, rn.rt)
-					if err != nil || a == nil || a.Attempt != 1 {
-						t.Errorf("accepting turn %s gave %+v, %v; want its first attempt", o.Turn, a, err)
-						return
-					}
-					next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
-					if err != nil {
-						t.Errorf("ending turn %s: %v", a.Turn.ID, err)
-						return
-					}
-					if next == nil {
-						if _, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, nil, true, ""); err != nil {
-							t.Errorf("giving up thread %s: %v", a.Thread.ID, err)
+				// As in the SDKs, no offer waits for the turns of another thread, or it
+				// could lapse meanwhile.
+				wg.Go(func() {
+					for o := w.Offer; o != nil; {
+						a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, rn.rt)
+						if err != nil || a == nil || a.Attempt != 1 {
+							t.Errorf("accepting turn %s gave %+v, %v; want its first attempt", o.Turn, a, err)
+							return
 						}
-						r.e.Nudge(r.ctx)
+						next, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
+						if err != nil {
+							t.Errorf("ending turn %s: %v", a.Turn.ID, err)
+							return
+						}
+						if next == nil {
+							if _, err := r.e.Turns.SaveRefs(r.ctx, a.Lease, nil, true, ""); err != nil {
+								t.Errorf("giving up thread %s: %v", a.Thread.ID, err)
+							}
+							r.e.Nudge(r.ctx)
+						}
+						o = next
+						left.Add(-1)
 					}
-					o = next
-					left.Add(-1)
-				}
+				})
 			}
 		})
 	}
@@ -834,6 +838,30 @@ func TestAbandonedIdleThreadIsNoReasonToDrop(t *testing.T) {
 	}
 	if rn.dropped.Load() != 0 {
 		t.Fatal("the runner was dropped")
+	}
+}
+
+// Only an instance that has just started, or had an outage, waits with an idle thread
+// whose lease ran out. One that has been up for a while offers the turn at once.
+func TestAbandonedIdleThreadGoesOnAtOnce(t *testing.T) {
+	r := newRig(t, nil)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, _ := r.submit("agent")
+	a := rn.assignment()
+	// The first time, this waits until the instance has settled.
+	for n := range 3 {
+		rn.end(a)
+		_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
+		r.ok(err)
+		time.Sleep(5 * time.Millisecond)
+		began := time.Now()
+		id := r.resubmit(thread)
+		if a = rn.assignment(); a.Turn.ID != id {
+			t.Fatalf("got %+v; want turn %s", a, id)
+		}
+		if took := time.Since(began); n > 0 && took > engine.SettleFor/2 {
+			t.Errorf("the turn waited for %s on an instance that has settled", took)
+		}
 	}
 }
 
