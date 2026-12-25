@@ -50,9 +50,9 @@ The order is strict. In any trade-off of design or implementation, the item that
 
 ### Server
 Language: Go
-Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, OpenTelemetry (planned, #16)
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, Bubble Tea for the view in the terminal, OpenTelemetry (planned, #16)
 Guidance:
-- The server is its own Go module, so SDK users don't inherit its database drivers.
+- The server is its own Go module, so SDK users don't inherit its database drivers. It requires the SDK for `botcore tui` alone.
 - It keeps no state of its own between calls. Any instance can answer any call.
 - A Go program can embed it as a library. The runtime then talks to it in memory with the same messages, which gives a single binary with SQLite.
 

@@ -10,6 +10,7 @@ Storage location: none. State is in the database. Only `botcore dev` keeps files
 Top level command groups:
 - `botcore serve`: run an instance
 - `botcore dev`: run a botcore for the project in this directory, see below
+- `botcore tui`: show the threads and the runners of any botcore in the terminal, see below
 - `botcore init`: write a small runner and a client into a project
 - `botcore doctor`: check the database, the clock, the port and whether a runner and a client can connect
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
@@ -45,7 +46,29 @@ It is the same instance as that of `serve`, with a database, a port and a token 
 - A lease lasts 4 seconds, so a runner that was killed and started again has its turns back after about 5. A program that is stopped in a debugger for longer than that loses its turn.
 - It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` and `BOTCORE_TOKEN` are not used, and a warning says so if one is set.
 - Ctrl-C stops it. Turns that weren't finished go on after the next start.
-- `--no-tui` prints the log also where a view of the threads could be shown in a terminal. There is no such view yet (planned, #15).
+- In a terminal it shows the view of `botcore tui`, with the log in it. With `--no-tui` or `--json`, in a pipe, and in a terminal with `TERM=dumb`, it prints the log. Closing the view stops botcore, as Ctrl-C does.
+
+### `botcore tui`
+`botcore tui [--url URL] [--token TOKEN]` shows a running botcore in the terminal. The URL and the token are the flags, else `BOTCORE_URL` and `BOTCORE_TOKEN`. The variable is the safer way for a token, because other users of the machine can see a command line, and the shell keeps it.
+
+It is a client like any other: it shows and does what the token allows. The runners need an admin token. Without one, that part says so and the rest works.
+
+| Part | What it shows |
+|---|---|
+| Threads | By scope, with status, unfinished turns, runtime, the runner that has the lease and the time since something happened. Next to it: that a question is open, that a lease has run out, or that no connected runner can run the turn, once that has lasted for 3 seconds. |
+| One thread | Its turns, live: the input, each step with its attempt, its text as it is written and the runtime's events, questions with what became of them, and how the turn ended. Or the events of the log, one a line. |
+| Runners | Those that are connected to any instance, with their runtimes, tenants and threads, and which turns they run |
+| Log | That of `botcore dev`. Another botcore's log isn't there. |
+
+- Keys: `enter` opens a thread, `i` submits input, `c` cancels the turn that runs and `C` all unfinished ones, `a` answers the question, `d` deletes. `/` finds a thread by the start of its id, `s`, `r` and `t` keep a scope, a runtime or a status, and `x` clears that. `n` and `p` turn pages. `?` shows all of them.
+- `d` and `C` ask first, and only `y` is a yes. A thread with children is deleted with them after a second question.
+- An answer that is JSON is sent as it is, and any other text as a JSON string.
+- A submit whose answer got lost keeps its text. Sent again as it is, it is never there twice.
+- It has one page of threads, 100 of them, and asks for that again every 2 seconds. A thread that is open has a subscription of its own, and begins with the last 500 events. Going up reads the ones before.
+- The effect of a step isn't shown: the log doesn't have it, and no operation of the API returns it (planned, #15). A step that stored no event isn't there either. Turns that wait are a number, because the API doesn't list them.
+- Text from threads can't give orders to the terminal: control characters show as spaces.
+- A small terminal shows less, and one without colours (`NO_COLOR`) the same without them. Whatever a colour says, the text says too.
+- Without a terminal, or with `TERM=dumb`, it refuses with the exit code 1. A missing or wrong URL and a missing token are mistakes in the command line, with the exit code 2.
 
 ### `botcore init`
 `botcore init [--lang go|ts] [--dir DIR] [--force]` writes `starter/`: a runner with an agent that repeats what it is told, and a client that sends it a message and prints the reply as it comes. It says which commands to go on with.
@@ -69,8 +92,8 @@ The address is `--url`, else `BOTCORE_URL`, else that of `botcore dev` in `DIR`,
 
 ### Flag structure
 Flag guidance:
-- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `init`, `doctor` and `version` have a few flags of their own.
-- Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` is the exception.
+- Every setting has an environment variable and a flag of the same name. The flag wins. Only `serve` has these flags. `migrate`, `token`, `generation` and `doctor` take the URL of the database from the environment, because it is a secret. `dev`, `tui`, `init`, `doctor` and `version` have a few flags of their own.
+- Secrets are read from the environment only, so they don't show up in process lists. `botcore dev --postgres` and `botcore tui --token` are the exceptions, and both can be left out: Postgres reads `PGPASSWORD`, and `tui` reads `BOTCORE_TOKEN`.
 
 ### Inputs and outputs
 I/O Guidance:

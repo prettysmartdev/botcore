@@ -26,7 +26,7 @@ Use three terminals, all in the directory `my-agent`. The first one runs botcore
 npx botcore dev
 ```
 
-It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It says where it listens and with which token, and writes both to `.botcore/dev.env`, where the starter finds them.
+It keeps its data in `.botcore/` in your project, and needs no database and no set-up. It says where it listens and with which token, and writes both to `.botcore/dev.env`, where the starter finds them. Then it shows the threads in the terminal, with the log below them: `enter` opens one, `?` shows the keys, and `q` stops botcore.
 
 The second one runs the agent:
 
@@ -76,6 +76,7 @@ test("the agent", async () => {
 
 - `npx botcore doctor` checks the database, the port and the connection, and says what to change.
 - `npx botcore dev --reset` starts again with an empty database.
+- `npx botcore dev --no-tui` prints the log instead of showing the threads.
 - `npx botcore dev --help` has the rest.
 - pnpm and some other package managers don't run install scripts. Then the first `npx botcore` fetches the binary.
 

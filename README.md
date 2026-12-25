@@ -64,7 +64,7 @@ From an empty directory to a first reply: the quickstarts for [Go](docs/quicksta
 In a directory of your own, with the `bin/botcore` that `make botcore` builds:
 
 ```sh
-botcore dev                  # a botcore for this project; its data is in .botcore/
+botcore dev                  # a botcore for this project, with a view of its threads; its data is in .botcore/
 botcore init --lang go       # or ts: writes a runner and a client, and says how to start them
 botcore doctor               # if something doesn't work
 ```
