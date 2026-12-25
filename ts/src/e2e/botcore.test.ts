@@ -65,7 +65,8 @@ describe("a real botcore", { skip }, () => {
     t.after(() => other.stop());
     await other.start();
     const stranger = startRunner(other.token);
-    assert.equal(await ended(stranger), 1);
+    await until("botcore to refuse the stranger", () => stranger.exitCode ?? undefined);
+    assert.equal(stranger.exitCode, 1);
   });
 
   test("a turn whose runner is killed twice", async () => {
