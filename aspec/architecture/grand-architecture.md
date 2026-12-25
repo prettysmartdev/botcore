@@ -88,7 +88,7 @@ The Go interfaces a package outside the server can implement: `Queue`, `Wake`, `
 Two suites say what a driver has to do: `queuetest` for a `Queue` and `bridgetest` for a `Bridge`. They are public packages beside the contract, so that a driver's own module can run them, and they need nothing from it but the driver and, for a bridge, the app's side of its queue. Inside they stand on the server's own layers and a real database, and no internal type is in their signatures. `driver` itself knows nothing of them. Each has a stand-in: a queue driver that repeats, delays and loses wakes, and a bridge to a plain table.
 
 ### Layer 0: data (`server/internal/data`)
-Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer. All other policy belongs to the layers above.
+Values, storage and configuration. No network besides the database, no goroutines of its own. A decision that needs what a transaction has read under a lock is made in that transaction, by pure rules in this layer and by the operations in `store/internal/ops`. All other policy belongs to the layers above.
 
 - `model`: ids, `Scope`, `Selector`, `Grant`, `Cursor`, `Lease`, `Effect`, `Capabilities`, events, signals and refs, what runners and the engine give each other, such as an offer or the outcome of a step, and the errors that layer 2 tells apart, with their parsing, limits and pure rules, such as narrowing a grant or whether a scope lies under another. The checks of input that more than one layer makes are here once. An operation asks them first, and the stores ask the same ones, because they are used without it too.
 - `store`: the `Store` interface and everything that is one transaction: claim, renew, submit, signal, park, read a page, read a feed, sweep, delete.
@@ -96,7 +96,8 @@ Values, storage and configuration. No network besides the database, no goroutine
 - Two things don't come from a commit of botcore's. An app commits a submit in its own transaction, so nothing is announced then: the operation tells the inbox to look more often for a while, and the wake comes when the engine moves the submit to the queue. And a runner's free slot is announced by the engine's operation with which the runner gives a thread up. It can't follow from the commit, because the engine gives threads up too, those that no runner here can run, and would find them again at once.
 - Nesting: code that runs inside a store transaction uses only that transaction. SQLite has one writer, so a second transaction inside the first would wait for itself.
 - `store.Fenced`: the transaction for a lease. It locks the thread, checks epoch and owner, and hands out event numbers in one statement. It is the only type with methods that append events, commit steps, save refs, spawn children, write the outbox or end a turn. On Postgres its transaction begins with the feed's lock, and the database refuses events from any other. No row back is `lease lost`, and the whole transaction rolls back.
-- `store/postgres` and `store/sqlite`: the two implementations. All SQL is here, and so is every difference between the databases. No other package asks which one is in use.
+- `store/postgres` and `store/sqlite`: the two implementations. Every difference between the databases is here, and so is the SQL that only one of them reads. No other package asks which one is in use.
+- `store/internal/ops`: what a transaction does, once for both implementations, with the SQL that both databases read the same way. A store begins the transaction, locks the threads and calls an operation. Where the databases need other words, the store gives them; no operation asks which database it is on. What differs in kind is in each store on its own: the feed and the append to it, how threads are locked and claimed, and leases.
 - `store/storetest`: the store suite, migrations included. It runs on an empty database that an implementation's test opens.
 - `pace`: the waiting that loops do: a nudge that says "look now", a pause that a context ends, waits that grow while something fails, a limited number of places, and the loop made of these. It knows no database and logs nothing.
 - `tree`: the rules for threads in trees, as pure functions. It imports only `model`.
@@ -202,7 +203,7 @@ A change to the SDK is finished when it exists in every language and the conform
 | Error a caller can see | a code in `proto/`, an `Error` in `command`, every SDK, [`apis.md`](apis.md) |
 | Table or column | `schema` with a migration for each database, both stores, the store suite, [`design.md`](design.md) |
 | Write by a runner | a method on `store.Fenced` |
-| SQL | `store/postgres` and `store/sqlite` |
+| SQL | `store/internal/ops` if both databases read it the same way, else `store/postgres` and `store/sqlite` |
 | Setting | `config`, and [`operations.md`](../devops/operations.md) |
 | CLI command | `Catalogue` and an operation in `command`; rendering in `cli` |
 | Access rule or limit | `command`, with its pure part in `model` |

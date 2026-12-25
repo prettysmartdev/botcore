@@ -7,6 +7,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // The feed is in the order of row_id. Only one transaction writes at a time,
@@ -67,7 +68,7 @@ func (s *Store) narrow(ctx context.Context, scope model.Scope, after model.Posit
 	}
 	from, to := scope.PathRange()
 	var threads, events int
-	err := s.reader().get(ctx, []any{&threads, &events}, scopeSize, after.N, from, to)
+	err := s.reader().Get(ctx, []any{&threads, &events}, scopeSize, after.N, from, to)
 	return threads <= scopeLooks && events <= scopeReads, dbErr(ctx, err)
 }
 
@@ -78,8 +79,8 @@ func (s *Store) page(ctx context.Context, query string, after model.Position, li
 	var created int64
 	var covered bool
 	read := 0
-	err := s.reader().each(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
-		fromJSON{&e.Data}, &created, &scope, &e.Root, &covered}, func() {
+	err := s.reader().Each(ctx, []any{&p.Generation, &p.Deletes, &p.End.N, &e.At.N, &e.ThreadID, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID,
+		ops.JSON{To: &e.Data}, &created, &scope, &e.Root, &covered}, func() {
 		if e.Seq == 0 {
 			return // the page is empty
 		}
@@ -126,7 +127,7 @@ func (s *Store) NoteFile(ctx context.Context) error {
 		return nil
 	}
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NULL`, is)
+		_, err := t.Do(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NULL`, is)
 		return err
 	})
 }
@@ -149,7 +150,7 @@ func (s *Store) checkFile(ctx context.Context) error {
 		return nil
 	}
 	c := store.HistoryChanged{Is: store.History{File: is}}
-	if err := s.reader().get(ctx, []any{&c.Generation, &c.Was.File}, `SELECT generation, coalesce(file, '') FROM feed`); err != nil {
+	if err := s.reader().Get(ctx, []any{&c.Generation, &c.Was.File}, `SELECT generation, coalesce(file, '') FROM feed`); err != nil {
 		return dbErr(ctx, err)
 	}
 	if c.Was != c.Is {
@@ -171,7 +172,7 @@ func (s *Store) NoteHistory(ctx context.Context, c *store.HistoryChanged) (raise
 		return false, nil
 	}
 	err = s.inTx(ctx, func(t *txn) error {
-		n, err := t.exec(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1 AND generation = $2`, c.Is.File, c.Generation)
+		n, err := t.Do(ctx, `UPDATE feed SET file = $1, generation = `+nextGeneration+` WHERE file IS NOT $1 AND generation = $2`, c.Is.File, c.Generation)
 		raised = n > 0
 		return err
 	})
@@ -233,7 +234,7 @@ const nextGeneration = `max(generation, :now / 1000000 << 31) + 1 + (random() & 
 func (s *Store) RaiseGeneration(ctx context.Context) (int64, error) {
 	var generation int64
 	err := s.inTx(ctx, func(t *txn) error {
-		return t.get(ctx, []any{&generation}, `UPDATE feed SET file = coalesce($1, file), generation = `+nextGeneration+` RETURNING generation`, optional{key(fileID(s.path))})
+		return t.Get(ctx, []any{&generation}, `UPDATE feed SET file = coalesce($1, file), generation = `+nextGeneration+` RETURNING generation`, ops.Optional(fileID(s.path)))
 	})
 	return generation, err
 }
@@ -265,7 +266,7 @@ func (s *Store) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 	}
 	var i, attempt int
 	var scope, root string
-	err := s.reader().each(ctx, []any{&i, &scope, &root, &attempt}, func() {
+	err := s.reader().Each(ctx, []any{&i, &scope, &root, &attempt}, func() {
 		out[i] = store.TextState{Held: true, Attempt: attempt, Scope: model.ParseScope(scope), Root: root}
 	}, `WITH k AS MATERIALIZED (SELECT value ->> 0 AS at, value ->> 1 AS thread, value ->> 2 AS epoch, value ->> 3 AS owner,
 			value ->> 4 AS turn, value ->> 5 AS step FROM json_each($1))

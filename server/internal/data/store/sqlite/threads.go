@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
@@ -29,7 +29,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	err := s.inTx(ctx, func(t *txn) error {
 		var version any
 		if n.Bot != "" {
-			bot, err := t.readBot(ctx, n.Bot, 0)
+			bot, err := ops.ReadBot(ctx, t, n.Bot, 0)
 			if err != nil {
 				return err
 			}
@@ -41,7 +41,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 				(id, root_id, tenant, scope, labels, runtime, bot_name, bot_version, created_at)
 			VALUES ($1, $1, $2, $3, $4, $5, $6, $7, :now)
 			RETURNING `+threadCols,
-			newID(), key(n.Scope.Tenant()), key(n.Scope.Path()), n.Labels, key(n.Runtime), optional{key(n.Bot)}, version)
+			ops.NewID(), ops.Key(n.Scope.Tenant()), ops.Key(n.Scope.Path()), n.Labels, ops.Key(n.Runtime), ops.Optional(n.Bot), version)
 		return err
 	})
 	if err != nil {
@@ -53,9 +53,9 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 // checkThread refuses a thread that isn't there.
 func (t *txn) checkThread(ctx context.Context, id string) error {
 	var one int
-	err := t.get(ctx, []any{&one}, `SELECT 1 FROM threads WHERE id = $1`, ident(id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return notFound("thread", id)
+	err := t.Get(ctx, []any{&one}, `SELECT 1 FROM threads WHERE id = $1`, ops.Ident(id))
+	if errors.Is(err, ops.ErrNoRow) {
+		return ops.NotFound("thread", id)
 	}
 	return err
 }
@@ -72,11 +72,11 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 		var status model.TurnStatus
 		var state model.StepState
 		var answered bool
-		err := t.get(ctx, []any{&status, &state, &answered}, `SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+		err := t.Get(ctx, []any{&status, &state, &answered}, `SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
 			FROM steps s JOIN turns t ON t.id = s.turn_id
 			WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`,
-			ident(turn), question, string(model.KindAsk), thread)
-		if errors.Is(err, sql.ErrNoRows) {
+			ops.Ident(turn), question, string(model.KindAsk), thread)
+		if errors.Is(err, ops.ErrNoRow) {
 			return fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, question)
 		}
 		if err != nil {
@@ -85,8 +85,8 @@ func (s *Store) Answer(ctx context.Context, thread, turn, question string, answe
 		if refused = store.RefusedAnswer(state, answered, status); refused != "" {
 			return nil
 		}
-		if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
-			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, key(question), answer); err != nil {
+		if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
+			VALUES ($1, $2, 'answer', $3, $4, :now)`, thread, turn, ops.Key(question), answer); err != nil {
 			return err
 		}
 		return t.resume(ctx, thread)
@@ -118,12 +118,12 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 			running, err = t.cancelThreads(ctx, []string{target.Thread})
 			return err
 		}
-		thread, err := t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ident(target.Turn))
+		thread, err := t.texts(ctx, `SELECT id FROM threads WHERE id = `+threadOfTurn, ops.Ident(target.Turn))
 		if err != nil {
 			return err
 		}
 		if len(thread) == 0 {
-			return notFound("turn", target.Turn)
+			return ops.NotFound("turn", target.Turn)
 		}
 		running, err = t.cancelInput(ctx, thread[0], target.Turn)
 		return err
@@ -142,7 +142,7 @@ func (t *txn) cancelThreads(ctx context.Context, ids []string) ([]store.RunningT
 	if err != nil {
 		return nil, err
 	}
-	_, err = t.exec(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE thread_id IN (SELECT value FROM json_each($1)) AND `+waits, list(ids))
+	_, err = t.Do(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE thread_id IN (SELECT value FROM json_each($1)) AND `+waits, list(ids))
 	return running, err
 }
 
@@ -152,12 +152,12 @@ func (t *txn) cancelInput(ctx context.Context, thread, id string) ([]store.Runni
 	if steer, err := t.cancelSteer(ctx, id); err != nil || steer {
 		return nil, err
 	}
-	if n, err := t.exec(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE id = $1 AND `+waits, id); err != nil || n > 0 {
+	if n, err := t.Do(ctx, `UPDATE inbox SET cancel_requested = 1 WHERE id = $1 AND `+waits, id); err != nil || n > 0 {
 		return nil, err
 	}
 	// The turn that has the input: itself, or if it was a repeat, that one.
 	var turn string
-	if err := t.get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
+	if err := t.Get(ctx, []any{&turn}, `SELECT coalesce((SELECT id FROM turns WHERE id = $1),
 		(SELECT turn_id FROM inbox WHERE id = $1), $1)`, id); err != nil {
 		return nil, err
 	}
@@ -175,9 +175,9 @@ func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
 	var signal int64
 	var to string
 	var taken bool
-	err := t.get(ctx, []any{&signal, &to, &taken}, `SELECT s.id, s.turn_id, s.used_at IS NOT NULL FROM signals s
-		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, ident(turn))
-	if errors.Is(err, sql.ErrNoRows) {
+	err := t.Get(ctx, []any{&signal, &to, &taken}, `SELECT s.id, s.turn_id, s.used_at IS NOT NULL FROM signals s
+		WHERE s.id = (`+store.SteerSignal+`) AND NOT EXISTS (SELECT 1 FROM turns WHERE id = $1)`, ops.Ident(turn))
+	if errors.Is(err, ops.ErrNoRow) {
 		return false, nil
 	}
 	if err == nil && taken {
@@ -186,7 +186,7 @@ func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = t.exec(ctx, `UPDATE signals SET cancelled = 1 WHERE id = $1`, signal)
+	_, err = t.Do(ctx, `UPDATE signals SET cancelled = 1 WHERE id = $1`, signal)
 	return true, err
 }
 
@@ -198,22 +198,22 @@ func (t *txn) cancelSteer(ctx context.Context, turn string) (bool, error) {
 func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) ([]store.RunningTurn, error) {
 	const marked = ` FROM turns WHERE thread_id IN (SELECT value FROM json_each($1)) AND ` + openTurn + `
 		AND ($2 IS NULL OR id = $2)`
-	args := []any{list(threads), optional{key(turn)}}
-	if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, created_at)
+	args := []any{list(threads), ops.Optional(turn)}
+	if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, created_at)
 		SELECT thread_id, id, 'cancel', :now`+marked+`
 		AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.turn_id = turns.id AND s.kind = 'cancel')`, args...); err != nil {
 		return nil, err
 	}
-	if _, err := t.exec(ctx, `UPDATE turns SET cancel_requested = 1 WHERE id IN (SELECT id`+marked+`)`, args...); err != nil {
+	if _, err := t.Do(ctx, `UPDATE turns SET cancel_requested = 1 WHERE id IN (SELECT id`+marked+`)`, args...); err != nil {
 		return nil, err
 	}
 	if turn == "" {
-		if _, err := t.exec(ctx, `UPDATE signals SET cancelled = 1
+		if _, err := t.Do(ctx, `UPDATE signals SET cancelled = 1
 			WHERE thread_id IN (SELECT value FROM json_each($1)) AND kind = 'steer' AND used_at IS NULL`, args[0]); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := t.exec(ctx, `UPDATE threads SET settle = 1, `+makeReady+`
+	if _, err := t.Do(ctx, `UPDATE threads SET settle = 1, `+makeReady+`
 		WHERE id IN (SELECT thread_id`+marked+`)`, args...); err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) 
 	var r store.RunningTurn
 	var tenant string
 	var live bool
-	err := t.each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() {
+	err := t.Each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() {
 		t.did.Wake(r.Thread, tenant)
 		if live {
 			running = append(running, r)
@@ -236,7 +236,7 @@ func (t *txn) markCancelled(ctx context.Context, threads []string, turn string) 
 // orphan marks children that were cancelled along with their parent's turn
 // or tree.
 func (t *txn) orphan(ctx context.Context, children []string) error {
-	_, err := t.exec(ctx, `UPDATE threads SET orphaned = 1 WHERE id IN (SELECT value FROM json_each($1))`, list(children))
+	_, err := t.Do(ctx, `UPDATE threads SET orphaned = 1 WHERE id IN (SELECT value FROM json_each($1))`, list(children))
 	return err
 }
 
@@ -254,7 +254,7 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 			}
 			return fmt.Errorf("%w: thread %s has %d; delete the whole tree or delete them first", model.ErrHasChildren, thread, len(children))
 		}
-		if _, err := t.exec(ctx, `UPDATE feed SET deletes = deletes + 1`); err != nil {
+		if _, err := t.Do(ctx, `UPDATE feed SET deletes = deletes + 1`); err != nil {
 			return err
 		}
 		return t.remove(ctx, thread, ids)
@@ -271,26 +271,26 @@ func (t *txn) remove(ctx context.Context, top string, ids []string) error {
 		return err
 	}
 	var unfinished bool
-	if err := t.get(ctx, []any{&unfinished}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND n = 1 AND `+openTurn+`)`,
+	if err := t.Get(ctx, []any{&unfinished}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND n = 1 AND `+openTurn+`)`,
 		top); err != nil {
 		return err
 	}
 	for _, id := range ids {
-		refs, err := t.refs(ctx, id)
+		refs, err := ops.Refs(ctx, t, id)
 		if err != nil {
 			return err
 		}
-		if _, err := t.exec(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, created_at, sent_until)
+		if _, err := t.Do(ctx, `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, created_at, sent_until)
 			SELECT id, runtime, tenant, scope, $2, :now, lease_until FROM threads WHERE id = $1`, id, refs); err != nil {
 			return err
 		}
 	}
-	if _, err := t.exec(ctx, `DELETE FROM inbox WHERE thread_id IN (SELECT value FROM json_each($1)) AND decided_at IS NOT NULL`, ids); err != nil {
+	if _, err := t.Do(ctx, `DELETE FROM inbox WHERE thread_id IN (SELECT value FROM json_each($1)) AND decided_at IS NOT NULL`, ids); err != nil {
 		return err
 	}
 	t.did.Deleted = true
 	// One statement, so parents and children go together.
-	if _, err := t.exec(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
+	if _, err := t.Do(ctx, `DELETE FROM threads WHERE id IN (SELECT value FROM json_each($1))`, ids); err != nil {
 		return err
 	}
 	news, err := tree.Deleted(parent, top, unfinished)
@@ -308,9 +308,9 @@ func (t *txn) subtree(ctx context.Context, thread string) ([]string, error) {
 			SELECT id, depth FROM threads WHERE id = $1
 			UNION ALL
 			SELECT c.id, c.depth FROM threads c JOIN tree p ON c.parent_id = p.id
-		) SELECT id FROM tree ORDER BY depth DESC, id`, ident(thread))
+		) SELECT id FROM tree ORDER BY depth DESC, id`, ops.Ident(thread))
 	if err == nil && len(ids) == 0 {
-		return nil, notFound("thread", thread)
+		return nil, ops.NotFound("thread", thread)
 	}
 	return ids, err
 }
@@ -324,9 +324,9 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 	var last int64
 	events, found, err := s.events(ctx, thread, []any{&last}, `SELECT t.last_seq, `+logCols+`
 		FROM threads t LEFT JOIN events e ON e.thread_id = t.id AND e.seq > $2 AND $3 > 0
-		WHERE t.id = $1 ORDER BY e.seq LIMIT max($3, 1)`, ident(thread), after, limit)
+		WHERE t.id = $1 ORDER BY e.seq LIMIT max($3, 1)`, ops.Ident(thread), after, limit)
 	if err == nil && !found {
-		err = notFound("thread", thread)
+		err = ops.NotFound("thread", thread)
 	}
 	return events, last, err
 }
@@ -343,14 +343,14 @@ func (s *Store) EventsHeld(ctx context.Context, l model.Lease, thread string, af
 		LEFT JOIN threads held ON held.id = $1 AND held.epoch = $2 AND held.owner = $3
 		LEFT JOIN threads t ON t.id = $4 AND (t.id = held.id OR t.id = held.parent_id OR t.parent_id = held.id)
 		LEFT JOIN events e ON e.thread_id = t.id AND e.seq > $5 AND $6 > 0
-		ORDER BY e.seq LIMIT max($6, 1)`, ident(l.Thread), l.Epoch, l.Owner, ident(thread), after, limit)
+		ORDER BY e.seq LIMIT max($6, 1)`, ops.Ident(l.Thread), l.Epoch, l.Owner, ops.Ident(thread), after, limit)
 	switch {
 	case err != nil:
 		return nil, 0, err
 	case !held:
 		return nil, 0, fmt.Errorf("%w: %q no longer holds thread %q at epoch %d", model.ErrLeaseLost, l.Owner, l.Thread, l.Epoch)
 	case !there:
-		return nil, 0, notFound("thread", thread)
+		return nil, 0, ops.NotFound("thread", thread)
 	}
 	return events, last, nil
 }
@@ -361,7 +361,7 @@ func (s *Store) EventsHeld(ctx context.Context, l model.Lease, thread string, af
 func (s *Store) events(ctx context.Context, thread string, before []any, query string, args ...any) (events []model.Event, found bool, _ error) {
 	var created int64
 	e := model.Event{ThreadID: thread}
-	err := s.reader().each(ctx, append(before, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, fromJSON{&e.Data}, &created), func() {
+	err := s.reader().Each(ctx, append(before, &e.Seq, &e.TurnID, &e.StepKey, &e.Type, &e.ID, ops.JSON{To: &e.Data}, &created), func() {
 		found = true
 		if e.Seq > 0 {
 			e.Time = time.UnixMicro(created)
@@ -388,9 +388,9 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 	}
 	var scope string
 	var p store.Place
-	err := c.get(ctx, []any{&scope, &p.Runtime}, query, ident(id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return store.Place{}, notFound(what, id)
+	err := c.Get(ctx, []any{&scope, &p.Runtime}, query, ops.Ident(id))
+	if errors.Is(err, ops.ErrNoRow) {
+		return store.Place{}, ops.NotFound(what, id)
 	}
 	p.Scope = model.ParseScope(scope)
 	return p, err
@@ -400,7 +400,7 @@ func (c *conn) locate(ctx context.Context, thread, turn string) (store.Place, er
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
 	var expired int64 // microseconds
-	err := s.reader().get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &expired, &p.Idle, &p.Ready,
+	err := s.reader().Get(ctx, []any{&p.Tenant, &p.Runtime, &p.Epoch, &p.Settle, &p.Owned, &p.Owner, &p.LeaseExpired, &expired, &p.Idle, &p.Ready,
 		&p.Head, &p.RuntimeVersion, &p.Accepted, &p.Attempts, &p.Cancelled},
 		`SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
 			t.owner IS NOT NULL AND coalesce(t.lease_until < :lease, 0),
@@ -409,10 +409,10 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 			coalesce(h.attempts, 0), coalesce(h.cancel_requested, 0)
 		FROM threads t LEFT JOIN turns h ON h.id = (
 			SELECT id FROM turns WHERE thread_id = t.id AND `+openTurn+` `+headOrder+`)
-		WHERE t.id = $1`, ident(thread))
+		WHERE t.id = $1`, ops.Ident(thread))
 	p.ExpiredFor = time.Duration(expired) * time.Microsecond
-	if errors.Is(err, sql.ErrNoRows) {
-		return p, notFound("thread", thread)
+	if errors.Is(err, ops.ErrNoRow) {
+		return p, ops.NotFound("thread", thread)
 	}
 	return p, dbErr(ctx, err)
 }

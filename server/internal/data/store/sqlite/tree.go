@@ -2,19 +2,19 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
 // TreeSize implements store.Fenced. Its index has only what is unfinished, so
 // what a tree has done before costs nothing.
 func (f *fenced) TreeSize(ctx context.Context) (liveChildren, liveThreads int, err error) {
-	err = f.get(ctx, []any{&liveChildren, &liveThreads}, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
+	err = f.Get(ctx, []any{&liveChildren, &liveThreads}, `SELECT count(DISTINCT thread_id) FILTER (WHERE parent_id = $1), 1 + count(DISTINCT thread_id)
 		FROM turns WHERE root_id = $2 AND parent_id IS NOT NULL AND `+openTurn, f.thread.ID, f.thread.RootID)
 	return liveChildren, liveThreads, err
 }
@@ -32,14 +32,14 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	}
 	var version any
 	if c.Bot != "" {
-		bot, err := f.readBot(ctx, c.Bot, 0)
+		bot, err := ops.ReadBot(ctx, f, c.Bot, 0)
 		if err != nil {
 			return model.Thread{}, err
 		}
 		c.Runtime, version = bot.Runtime, bot.Version
 	}
 	var used bool
-	if err := f.get(ctx, []any{&used}, `SELECT EXISTS (SELECT 1 FROM threads
+	if err := f.Get(ctx, []any{&used}, `SELECT EXISTS (SELECT 1 FROM threads
 		WHERE parent_turn_id = $1 AND spawn_key = $2)`, c.Turn, c.Key); err != nil {
 		return model.Thread{}, err
 	}
@@ -52,14 +52,14 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 			parent_turn_id, spawn_key, next_turn, ready_at, created_at)
 		SELECT $7, id, root_id, depth + 1, tenant, scope, labels, $2, $5, $6, $3, $4, 2, :now, :now
 		FROM threads WHERE id = $1
-		RETURNING `+threadCols, f.thread.ID, key(c.Runtime), c.Turn, key(c.Key), optional{key(c.Bot)}, version, newID())
+		RETURNING `+threadCols, f.thread.ID, ops.Key(c.Runtime), c.Turn, ops.Key(c.Key), ops.Optional(c.Bot), version, ops.NewID())
 	if err != nil {
 		return model.Thread{}, err
 	}
 	if _, err := f.insertTurn(ctx, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
-	if err := f.saveRefs(ctx, child.ID, c.Refs); err != nil {
+	if err := ops.SaveRefs(ctx, f, child.ID, c.Refs); err != nil {
 		return model.Thread{}, err
 	}
 	f.did.Wake(child.ID, child.Scope.Tenant())
@@ -71,18 +71,18 @@ func (f *fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 	out := make([]model.ChildResult, len(ids))
 	for i, id := range ids {
 		r := model.ChildResult{ThreadID: id}
-		err := f.get(ctx, []any{&r.Status, fromJSON{&r.Result}, &r.Error}, `SELECT t.status, t.result, t.error
+		err := f.Get(ctx, []any{&r.Status, ops.JSON{To: &r.Result}, &r.Error}, `SELECT t.status, t.result, t.error
 			FROM threads c JOIN turns t ON t.thread_id = c.id
-			WHERE c.id = $1 AND c.parent_id = $2 ORDER BY t.n LIMIT 1`, ident(id), f.thread.ID)
-		if errors.Is(err, sql.ErrNoRows) {
+			WHERE c.id = $1 AND c.parent_id = $2 ORDER BY t.n LIMIT 1`, ops.Ident(id), f.thread.ID)
+		if errors.Is(err, ops.ErrNoRow) {
 			// It may be gone, and then the journal has it as the outcome of
 			// a spawn by this thread.
 			var deleted bool
-			if err = f.get(ctx, []any{&deleted}, `SELECT
+			if err = f.Get(ctx, []any{&deleted}, `SELECT
 				EXISTS (SELECT 1 FROM steps s JOIN turns t ON t.id = s.turn_id
 					WHERE t.thread_id = $1 AND s.kind = $3 AND s.value ->> 'thread_id' = $2)
 				AND NOT EXISTS (SELECT 1 FROM threads WHERE id = $2)`,
-				f.thread.ID, ident(id), string(model.KindSpawn)); err == nil && !deleted {
+				f.thread.ID, ops.Ident(id), string(model.KindSpawn)); err == nil && !deleted {
 				return nil, fmt.Errorf("%w: %q is not a child of thread %s", model.ErrInvalid, id, f.thread.ID)
 			}
 			r = tree.DeletedResult(id)
@@ -118,7 +118,7 @@ func (f *fenced) CancelChildren(ctx context.Context, turn string) error {
 // parentOf reads a child's parent.
 func (t *txn) parentOf(ctx context.Context, child string) (tree.Parent, error) {
 	var p tree.Parent
-	err := t.get(ctx, []any{&p.Thread, &p.CanPark, &p.Orphaned, &p.Parked}, `SELECT coalesce(c.parent_id, ''), coalesce(s.can_park, 1), c.orphaned,
+	err := t.Get(ctx, []any{&p.Thread, &p.CanPark, &p.Orphaned, &p.Parked}, `SELECT coalesce(c.parent_id, ''), coalesce(s.can_park, 1), c.orphaned,
 			EXISTS (SELECT 1 FROM turns WHERE thread_id = c.parent_id AND status = 'parked')
 		FROM threads c LEFT JOIN turns s ON s.id = c.parent_turn_id
 		WHERE c.id = $1`, child)
@@ -134,7 +134,7 @@ func (t *txn) tell(ctx context.Context, parent, child, turn string, n tree.News)
 		}
 	}
 	if n.Signal {
-		if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
+		if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
 			SELECT parent_id, parent_turn_id, 'child_done', spawn_key, json_object('thread_id', id, 'turn_id', $2), :now
 			FROM threads WHERE id = $1`, child, turn); err != nil {
 			return err

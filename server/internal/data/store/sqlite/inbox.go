@@ -14,6 +14,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // Submit implements store.Store. The row is inserted and decided in one
@@ -86,21 +87,21 @@ func (c *conn) admit(ctx context.Context, thread string, in store.Submission, ap
 	var scope, before string
 	var used, waiting, steerable bool
 	var open int
-	err = c.get(ctx, []any{&scope, &used, &waiting, &before, &steerable, &open}, admitQuery,
-		ident(thread), in.MaxQueued, optional{key(in.Key)})
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, notFound("thread", thread)
+	err = c.Get(ctx, []any{&scope, &used, &waiting, &before, &steerable, &open}, admitQuery,
+		ops.Ident(thread), in.MaxQueued, ops.Optional(in.Key))
+	if errors.Is(err, ops.ErrNoRow) {
+		return out, ops.NotFound("thread", thread)
 	}
 	if err != nil {
 		return out, err
 	}
 	if out.scope = model.ParseScope(scope); in.Within != nil && !in.Within.Contains(out.scope) {
-		return out, notFound("thread", thread)
+		return out, ops.NotFound("thread", thread)
 	}
 	if used {
 		first, seen, err := c.submitted(ctx, thread, in.Key)
 		if err == nil && !seen {
-			err = notFound("thread", thread) // deleted since then
+			err = ops.NotFound("thread", thread) // deleted since then
 		}
 		out.first = &first
 		return out, err
@@ -124,7 +125,7 @@ func (c *conn) admit(ctx context.Context, thread string, in store.Submission, ap
 	// If a count fails in an app's transaction, so does the submit, whatever Room
 	// says; see run.
 	return out, in.Room(ctx, out.scope.Tenant(), func(ctx context.Context, most int) (n int, err error) {
-		err = c.get(ctx, []any{&n}, tenantQuery, out.scope.Tenant(), max(most, 0))
+		err = c.Get(ctx, []any{&n}, tenantQuery, out.scope.Tenant(), max(most, 0))
 		return n, dbErr(ctx, err)
 	})
 }
@@ -140,7 +141,7 @@ func (c *conn) submitted(ctx context.Context, thread, submitKey string) (out sto
 	out.Turn, err = c.getTurn(ctx, `SELECT `+turnCols+` FROM turns WHERE id = coalesce(
 			(SELECT id FROM turns WHERE thread_id = $1 AND key = $2),
 			(SELECT turn_id FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = $2 AND key <> ''))`, thread, submitKey)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, ops.ErrNoRow) {
 		return store.Submitted{}, false, nil
 	}
 	out.Steered = out.Turn.Key != submitKey
@@ -156,10 +157,10 @@ func (t *txn) put(ctx context.Context, thread string, scope model.Scope, in stor
 	if in.Input == nil {
 		in.Input = []model.Message{}
 	}
-	id := newID()
-	_, err := t.exec(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+	id := ops.NewID()
+	_, err := t.Do(ctx, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now)`, id, thread, scope.Tenant(), scope.Path(),
-		optional{key(in.Key)}, in.Input, string(cmp.Or(in.Mode, model.SubmitQueue)), origin)
+		ops.Optional(in.Key), in.Input, string(cmp.Or(in.Mode, model.SubmitQueue)), origin)
 	return store.Submitted{Turn: model.Turn{ID: id, ThreadID: thread, Key: in.Key, Input: in.Input, Status: model.TurnPending}, Created: true}, err
 }
 
@@ -184,7 +185,7 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 	err = s.savepoint(ctx, outer, func(t *txn) error {
 		// The caller's transaction may not have the write lock yet. This takes
 		// it, before a read could fix what the transaction sees.
-		if _, err := t.exec(ctx, `UPDATE inbox SET seq = seq WHERE seq = 0`); err != nil {
+		if _, err := t.Do(ctx, `UPDATE inbox SET seq = seq WHERE seq = 0`); err != nil {
 			if code(err) == sqlite3.SQLITE_BUSY && ctx.Err() == nil {
 				// One that began with the lock can't get this.
 				return &model.FixError{Err: fmt.Errorf("%w: %w", store.ErrNoWriteLock, err), Fix: "open the file with _txlock=immediate " +
@@ -238,7 +239,7 @@ func (c *conn) findTurns(ctx context.Context, ids []string) (map[string]store.Fo
 	out := map[string]store.Found{}
 	var f store.Found
 	var id, refused, scope string
-	err := c.each(ctx, append([]any{&id, &f.Created, &f.Steered, &refused, &scope}, turnDst(&f.Turn)...), func() {
+	err := c.Each(ctx, append([]any{&id, &f.Created, &f.Steered, &refused, &scope}, turnDst(&f.Turn)...), func() {
 		f.Turn.Refused, f.Scope, f.Refused = refused != "", model.ParseScope(scope), store.Refusal(refused, f.Turn.Error)
 		out[id] = f
 	}, foundQuery, list(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !model.IsID(id) })))
@@ -250,7 +251,7 @@ func (c *conn) findTurn(ctx context.Context, id string) (store.Found, error) {
 	if f, ok := found[id]; ok || err != nil {
 		return f, err
 	}
-	return store.Found{}, notFound("turn", id)
+	return store.Found{}, ops.NotFound("turn", id)
 }
 
 // FindTurn implements store.Store.
@@ -276,7 +277,7 @@ func (s *Store) Decisions(ctx context.Context, ids []string) (map[string]store.S
 func (s *Store) Withdraw(ctx context.Context, id string) (bool, error) {
 	var n int64
 	err := s.inTx(ctx, func(t *txn) (err error) {
-		n, err = t.exec(ctx, `DELETE FROM inbox WHERE id = $1 AND `+waits, ident(id))
+		n, err = t.Do(ctx, `DELETE FROM inbox WHERE id = $1 AND `+waits, ops.Ident(id))
 		return err
 	})
 	return err == nil && n > 0, err
@@ -288,7 +289,7 @@ func (s *Store) InboxThreads(ctx context.Context, limit int) ([]string, error) {
 	// Whoever is behind in the order of the ids must get its turn too. So it
 	// starts anywhere, and goes on from the lowest.
 	out := []string{}
-	for _, from := range []string{newID(), ""} {
+	for _, from := range []string{ops.NewID(), ""} {
 		if limit <= len(out) {
 			break
 		}
@@ -345,8 +346,8 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 	var r inboxRow
 	var steerable string // the running turn that takes steer
 	var open int
-	if err := t.each(ctx, []any{&r.seq, &r.id, &r.key, fromJSON{&r.input}, &r.mode, &r.origin, &r.cancelled, &r.used, &steerable, &open},
-		func() { waiting = append(waiting, r) }, rowsQuery, ident(thread), s.maxQueued, limit); err != nil || len(waiting) == 0 {
+	if err := t.Each(ctx, []any{&r.seq, &r.id, &r.key, ops.JSON{To: &r.input}, &r.mode, &r.origin, &r.cancelled, &r.used, &steerable, &open},
+		func() { waiting = append(waiting, r) }, rowsQuery, ops.Ident(thread), s.maxQueued, limit); err != nil || len(waiting) == 0 {
 		return nil, err
 	}
 	gone := t.checkThread(ctx, thread)
@@ -372,7 +373,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 			}
 			if r.cancelled && s.maxQueued > 0 {
 				// That can have cancelled steer, which then has no place any more.
-				if err := t.get(ctx, []any{&open}, `SELECT `+openOnThread, thread, s.maxQueued); err != nil {
+				if err := t.Get(ctx, []any{&open}, `SELECT `+openOnThread, thread, s.maxQueued); err != nil {
 					return nil, err
 				}
 			}
@@ -386,8 +387,8 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 				}
 			}
 			d.Turn, d.Steered = running, true
-			if _, err := t.exec(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id, created_at)
-				VALUES ($1, $2, 'steer', $3, $4, $5, :now)`, thread, steerable, key(r.key), list(r.input), r.id); err != nil {
+			if _, err := t.Do(ctx, `INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id, created_at)
+				VALUES ($1, $2, 'steer', $3, $4, $5, :now)`, thread, steerable, ops.Key(r.key), list(r.input), r.id); err != nil {
 				return nil, err
 			}
 		case r.origin == store.OriginAPI && s.maxQueued > 0 && open >= s.maxQueued && !r.cancelled:
@@ -412,7 +413,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 				d.Turn.CancelRequested = true
 			}
 		}
-		if _, err := t.exec(ctx, `DELETE FROM inbox WHERE seq = $1`, r.seq); err != nil {
+		if _, err := t.Do(ctx, `DELETE FROM inbox WHERE seq = $1`, r.seq); err != nil {
 			return nil, err
 		}
 		open++
@@ -425,7 +426,7 @@ func (s *Store) moveRows(ctx context.Context, t *txn, thread string, limit int) 
 }
 
 func (t *txn) refuse(ctx context.Context, seq int64, kind string, why error) error {
-	_, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = $2, error = $3 WHERE seq = $1`,
+	_, err := t.Do(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', refused = $2, error = $3 WHERE seq = $1`,
 		seq, kind, why.Error())
 	return err
 }
@@ -441,7 +442,7 @@ func (t *txn) repeat(ctx context.Context, thread string, r inboxRow) (store.Subm
 		return first, err
 	}
 	first.ID = r.id
-	if _, err := t.exec(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', turn_id = $2 WHERE seq = $1`,
+	if _, err := t.Do(ctx, `UPDATE inbox SET decided_at = :now, input = '[]', turn_id = $2 WHERE seq = $1`,
 		r.seq, first.Turn.ID); err != nil || !r.cancelled {
 		return first, err
 	}
@@ -464,7 +465,7 @@ func (s *Store) PurgeInbox(ctx context.Context, app, api time.Duration) error {
 		// Each round is a transaction of its own, which is over soon.
 		var n int64
 		err := s.inTx(ctx, func(t *txn) (err error) {
-			n, err = t.exec(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
+			n, err = t.Do(ctx, `DELETE FROM inbox WHERE seq IN (SELECT seq FROM inbox
 				WHERE decided_at < :now - min($1, $2) AND decided_at < :now - CASE origin WHEN 'api' THEN $2 ELSE $1 END
 				ORDER BY decided_at LIMIT $3)`, app.Microseconds(), api.Microseconds(), store.PurgeBatch)
 			return err

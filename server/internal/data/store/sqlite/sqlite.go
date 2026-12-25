@@ -20,9 +20,7 @@ package sqlite
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -36,6 +34,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 const (
@@ -179,8 +178,11 @@ func (c *conn) fail(err error) error {
 	return err
 }
 
-// exec runs a statement and returns how many rows it changed.
-func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, error) {
+// Dialect implements ops.Reader.
+func (c *conn) Dialect() *ops.Dialect { return dialect }
+
+// Do runs a statement and returns how many rows it changed.
+func (c *conn) Do(ctx context.Context, query string, args ...any) (int64, error) {
 	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return 0, c.fail(err)
@@ -193,8 +195,8 @@ func (c *conn) exec(ctx context.Context, query string, args ...any) (int64, erro
 	return n, c.fail(err)
 }
 
-// each runs a query and calls fn after it has read a row into dst.
-func (c *conn) each(ctx context.Context, dst []any, fn func(), query string, args ...any) error {
+// Each runs a query and calls fn after it has read a row into dst.
+func (c *conn) Each(ctx context.Context, dst []any, fn func(), query string, args ...any) error {
 	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return c.fail(err)
@@ -213,15 +215,15 @@ func (c *conn) each(ctx context.Context, dst []any, fn func(), query string, arg
 	return c.fail(rows.Err())
 }
 
-// get reads the one row of a query into dst. Without a row it is
-// sql.ErrNoRows, which is an answer and not a failure.
-func (c *conn) get(ctx context.Context, dst []any, query string, args ...any) error {
+// Get reads the one row of a query into dst. Without a row it is
+// ops.ErrNoRow, which is an answer and not a failure.
+func (c *conn) Get(ctx context.Context, dst []any, query string, args ...any) error {
 	found := false
-	if err := c.each(ctx, dst, func() { found = true }, query, args...); err != nil {
+	if err := c.Each(ctx, dst, func() { found = true }, query, args...); err != nil {
 		return err
 	}
 	if !found {
-		return sql.ErrNoRows
+		return ops.ErrNoRow
 	}
 	return nil
 }
@@ -230,7 +232,7 @@ func (c *conn) get(ctx context.Context, dst []any, query string, args ...any) er
 func (c *conn) texts(ctx context.Context, query string, args ...any) ([]string, error) {
 	var out []string
 	var v string
-	err := c.each(ctx, []any{&v}, func() { out = append(out, v) }, query, args...)
+	err := c.Each(ctx, []any{&v}, func() { out = append(out, v) }, query, args...)
 	return out, err
 }
 
@@ -241,6 +243,25 @@ type txn struct {
 	did store.Committed
 }
 
+// Did implements ops.Tx.
+func (t *txn) Did() *store.Committed { return &t.did }
+
+// All implements ops.Tx.
+func (t *txn) All(ctx context.Context, stmts ...ops.Stmt) error {
+	for _, s := range stmts {
+		var err error
+		if s.Dst != nil {
+			err = t.Get(ctx, s.Dst, s.Query, s.Args...)
+		} else {
+			_, err = t.Do(ctx, s.Query, s.Args...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // queueTurn stores a queued turn, makes its thread ready and wakes it. Behind a
 // parked turn it only stores it, because its place comes when that one has ended.
 // An empty id is a new one.
@@ -248,14 +269,14 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 	var n int64
 	at := home{thread: thread}
 	var parked bool
-	if err := t.get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
+	if err := t.Get(ctx, []any{&parked}, `SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND status = 'parked')`, thread); err != nil {
 		return model.Turn{}, err
 	}
 	ready := makeReady
 	if parked {
 		ready = `ready_at = ready_at`
 	}
-	if err := t.get(ctx, []any{&n, &at.tenant, &at.root, &at.parent}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
+	if err := t.Get(ctx, []any{&n, &at.tenant, &at.root, &at.parent}, `UPDATE threads SET next_turn = next_turn + 1, `+ready+`
 		WHERE id = $1 RETURNING next_turn - 1, tenant, root_id, coalesce(parent_id, '')`, thread); err != nil {
 		return model.Turn{}, err
 	}
@@ -273,12 +294,17 @@ func (t *txn) queueTurn(ctx context.Context, thread, id string, input []model.Me
 // parked turn if it has one.
 func (t *txn) resume(ctx context.Context, thread string) error {
 	var tenant string
-	if err := t.get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
+	if err := t.Get(ctx, []any{&tenant}, `UPDATE threads SET `+makeReady+` WHERE id = $1 RETURNING tenant`, thread); err != nil {
 		return err
 	}
 	t.did.Wake(thread, tenant)
-	_, err := t.exec(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
+	_, err := t.Do(ctx, `UPDATE turns SET resume = 1 WHERE thread_id = $1 AND status = 'parked'`, thread)
 	return err
+}
+
+// opsTx is inTx for an operation of package ops.
+func (s *Store) opsTx(ctx context.Context, fn func(ops.Tx) error) error {
+	return s.inTx(ctx, func(t *txn) error { return fn(t) })
 }
 
 // inTx runs fn in one transaction and announces it after the commit.
@@ -430,18 +456,6 @@ func (s *Store) savepoint(ctx context.Context, tx *sql.Tx, fn func(*txn) error) 
 	return err
 }
 
-// newID returns a random UUID, version 4.
-func newID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // it never fails
-	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
-}
-
-func notFound(what, id string) error {
-	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
-}
-
 // openTurn is true for a turn that has not ended. The text matches the
 // predicate of the turns_open index.
 const openTurn = `status IN ('queued', 'running', 'parked')`
@@ -461,7 +475,7 @@ func (c *conn) eachThread(ctx context.Context, query string, args ...any) ([]mod
 	var out []model.Thread
 	var t model.Thread
 	var scope string
-	err := c.each(ctx, []any{&t.ID, &scope, fromJSON{&t.Labels}, &t.Runtime, &t.ParentID, &t.RootID,
+	err := c.Each(ctx, []any{&t.ID, &scope, ops.JSON{To: &t.Labels}, &t.Runtime, &t.ParentID, &t.RootID,
 		&t.Depth, &t.LastSeq, &t.Epoch, &t.Owner}, func() {
 		t.Scope = model.ParseScope(scope)
 		out = append(out, t)
@@ -469,14 +483,14 @@ func (c *conn) eachThread(ctx context.Context, query string, args ...any) ([]mod
 	return out, err
 }
 
-// getThread reads one thread. Without one it is sql.ErrNoRows.
+// getThread reads one thread. Without one it is ops.ErrNoRow.
 func (c *conn) getThread(ctx context.Context, query string, args ...any) (model.Thread, error) {
 	threads, err := c.eachThread(ctx, query, args...)
 	if err != nil {
 		return model.Thread{}, err
 	}
 	if len(threads) == 0 {
-		return model.Thread{}, sql.ErrNoRows
+		return model.Thread{}, ops.ErrNoRow
 	}
 	return threads[0], nil
 }
@@ -486,26 +500,26 @@ const turnCols = `id, thread_id, n, coalesce(key, ''), input, status, attempts,
 
 // turnDst is where turnCols go.
 func turnDst(t *model.Turn) []any {
-	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, fromJSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, fromJSON{&t.Result}, &t.Error}
+	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, ops.JSON{To: &t.Input}, &t.Status, &t.Attempts,
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, ops.JSON{To: &t.Result}, &t.Error}
 }
 
 // eachTurn reads turns from a query for turnCols.
 func (c *conn) eachTurn(ctx context.Context, query string, args ...any) ([]model.Turn, error) {
 	var out []model.Turn
 	var t model.Turn
-	err := c.each(ctx, turnDst(&t), func() { out = append(out, t) }, query, args...)
+	err := c.Each(ctx, turnDst(&t), func() { out = append(out, t) }, query, args...)
 	return out, err
 }
 
-// getTurn reads one turn. Without one it is sql.ErrNoRows.
+// getTurn reads one turn. Without one it is ops.ErrNoRow.
 func (c *conn) getTurn(ctx context.Context, query string, args ...any) (model.Turn, error) {
 	turns, err := c.eachTurn(ctx, query, args...)
 	if err != nil {
 		return model.Turn{}, err
 	}
 	if len(turns) == 0 {
-		return model.Turn{}, sql.ErrNoRows
+		return model.Turn{}, ops.ErrNoRow
 	}
 	return turns[0], nil
 }
@@ -530,54 +544,9 @@ func (t *txn) insertTurn(ctx context.Context, at home, id string, n int64, input
 		input = []model.Message{}
 	}
 	if id == "" {
-		id = newID()
+		id = ops.NewID()
 	}
 	return t.getTurn(ctx, `INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, :now) RETURNING `+turnCols,
-		id, at.thread, at.tenant, at.root, optional{key(at.parent)}, n, optional{key(submitKey)}, input)
-}
-
-// saveRefs stores refs at the log's current position.
-func (t *txn) saveRefs(ctx context.Context, thread string, refs map[string]string) error {
-	if err := model.CheckRefs(refs); err != nil {
-		return err
-	}
-	for k, v := range refs {
-		if _, err := t.exec(ctx, `INSERT INTO refs (thread_id, key, value, seq)
-			SELECT id, $2, $3, last_seq FROM threads WHERE id = $1
-			ON CONFLICT (thread_id, key) DO UPDATE SET value = excluded.value, seq = excluded.seq`,
-			thread, key(k), v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// refs are the thread's refs overlaid on those of its bot, which have log
-// position 0.
-func (t *txn) refs(ctx context.Context, thread string) (map[string]model.Ref, error) {
-	defaults := map[string]string{}
-	err := t.get(ctx, []any{fromJSON{&defaults}}, `SELECT b.refs FROM threads t
-		JOIN bots b ON b.name = t.bot_name AND b.version = t.bot_version
-		WHERE t.id = $1`, thread)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	refs := map[string]model.Ref{}
-	for k, v := range defaults {
-		refs[k] = model.Ref{Value: v}
-	}
-	var k string
-	var r model.Ref
-	err = t.each(ctx, []any{&k, &r.Value, &r.Seq}, func() { refs[k] = r },
-		`SELECT key, value, seq FROM refs WHERE thread_id = $1`, thread)
-	return refs, err
-}
-
-// raw is JSON as a parameter. Empty means SQL null.
-func raw(v json.RawMessage) any {
-	if len(v) == 0 {
-		return nil
-	}
-	return v
+		id, at.thread, at.tenant, at.root, ops.Optional(at.parent), n, ops.Optional(submitKey), input)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // Every write locks all the threads that it touches before it writes, all in one
@@ -75,7 +76,7 @@ func (w want) lost() error {
 	if w.lease != nil {
 		return leaseLost(*w.lease)
 	}
-	return notFound("thread", w.line)
+	return ops.NotFound("thread", w.line)
 }
 
 // holds reports whether the lease, if there has to be one, is that of a thread

@@ -13,6 +13,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // waits is true for a row of the inbox that nobody has moved yet. The text
@@ -59,7 +60,7 @@ const openOnThread = `(SELECT count(*) FROM (SELECT FROM turns WHERE thread_id =
 // with the key. app is true for a submit in an app's transaction, which q is then.
 func admit(ctx context.Context, q querier, thread string, in store.Submission, app bool) (out admission, err error) {
 	if !isID(thread) {
-		return out, notFound("thread", thread)
+		return out, ops.NotFound("thread", thread)
 	}
 	var scope, before string
 	var used, waiting, steerable bool
@@ -67,18 +68,18 @@ func admit(ctx context.Context, q querier, thread string, in store.Submission, a
 	err = q.QueryRow(ctx, admitQuery, thread, in.MaxQueued, nullable(in.Key)).
 		Scan(&scope, &used, &waiting, &before, &steerable, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, notFound("thread", thread)
+		return out, ops.NotFound("thread", thread)
 	}
 	if err != nil {
 		return out, err
 	}
 	if out.scope = model.ParseScope(scope); in.Within != nil && !in.Within.Contains(out.scope) {
-		return out, notFound("thread", thread)
+		return out, ops.NotFound("thread", thread)
 	}
 	if used {
 		first, seen, err := submitted(ctx, q, thread, in.Key)
 		if err == nil && !seen {
-			err = notFound("thread", thread) // deleted since then
+			err = ops.NotFound("thread", thread) // deleted since then
 		}
 		out.first = &first
 		return out, err
@@ -88,7 +89,7 @@ func admit(ctx context.Context, q querier, thread string, in store.Submission, a
 		// it. So whoever repeats it adds a row, and the mover makes one turn of both.
 		found, err := findTurn(ctx, q, before)
 		if errors.Is(err, model.ErrNotFound) || err == nil && found.Refused != nil {
-			err = notFound("thread", thread)
+			err = ops.NotFound("thread", thread)
 		}
 		out.first = &store.Submitted{Turn: found.Turn, Steered: found.Steered}
 		return out, err
@@ -287,7 +288,7 @@ func checkThread(ctx context.Context, t *txn, id string) error {
 	var there bool
 	err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads WHERE id = $1)`, id).Scan(&there)
 	if err == nil && !there {
-		err = notFound("thread", id)
+		err = ops.NotFound("thread", id)
 	}
 	return err
 }
@@ -341,7 +342,7 @@ func findTurn(ctx context.Context, q querier, id string) (store.Found, error) {
 	if f, ok := found[id]; ok || err != nil {
 		return f, err
 	}
-	return store.Found{}, notFound("turn", id)
+	return store.Found{}, ops.NotFound("turn", id)
 }
 
 // FindTurn implements store.Store.

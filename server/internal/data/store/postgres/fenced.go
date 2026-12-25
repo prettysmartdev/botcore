@@ -11,6 +11,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // fenced is one transaction that has the thread's row locked under a
@@ -298,35 +299,12 @@ func (f *fenced) Append(ctx context.Context, turn, stepKey string, events ...mod
 
 // SaveRefs implements store.Fenced.
 func (f *fenced) SaveRefs(ctx context.Context, refs map[string]string) error {
-	return saveRefs(ctx, f.txn, f.thread.ID, refs)
+	return ops.SaveRefs(ctx, f, f.thread.ID, refs)
 }
 
-// Refs implements store.Fenced. A ref from the bot has log position 0.
+// Refs implements store.Fenced.
 func (f *fenced) Refs(ctx context.Context) (map[string]model.Ref, error) {
-	defaults := map[string]string{}
-	err := f.QueryRow(ctx, `SELECT b.refs FROM threads t
-		JOIN bots b ON b.name = t.bot_name AND b.version = t.bot_version
-		WHERE t.id = $1`, f.thread.ID).Scan(&defaults)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	refs := map[string]model.Ref{}
-	for k, v := range defaults {
-		refs[k] = model.Ref{Value: v}
-	}
-	rows, err := f.Query(ctx, `SELECT key, value, seq FROM refs WHERE thread_id = $1`, f.thread.ID)
-	if err != nil {
-		return nil, err
-	}
-	var key string
-	var r model.Ref
-	if _, err := pgx.ForEachRow(rows, []any{&key, &r.Value, &r.Seq}, func() error {
-		refs[key] = r
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return refs, nil
+	return ops.Refs(ctx, f, f.thread.ID)
 }
 
 // Outbox implements store.Fenced.

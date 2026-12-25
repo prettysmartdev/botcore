@@ -1,6 +1,7 @@
 // Package store is the Store interface: everything that is one
-// transaction. All SQL, and every difference between databases, is in the
-// implementations below it.
+// transaction. Every difference between databases is in the implementations
+// below it, postgres and sqlite. What a transaction does on both of them the
+// same way, SQL included, is in internal/ops.
 //
 // Rules every implementation keeps:
 //

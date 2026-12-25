@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // Store implements store.Store on a pool. The tables must be there already;
@@ -186,6 +186,11 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 	return err
 }
 
+// opsTx is inTx for an operation of package ops.
+func (s *Store) opsTx(ctx context.Context, fn func(ops.Tx) error) error {
+	return s.inTx(ctx, func(t *txn) error { return fn(t) })
+}
+
 // inTx runs fn in one transaction and announces it after the commit. fn must
 // not wait for a thread's lock: what needs one goes through acquire.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
@@ -265,19 +270,9 @@ func (s *Store) committed(ctx context.Context, t *txn) {
 	}
 }
 
-// isUnique reports whether err is a violation of the named unique index.
-func isUnique(err error, index string) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == index
-}
-
 // isID reports whether s has the form of an id this store hands out.
 // Anything else can't exist, and Postgres would answer it with a syntax error.
 func isID(s string) bool { return model.IsID(s) }
-
-func notFound(what, id string) error {
-	return fmt.Errorf("%w: there is no %s %q", model.ErrNotFound, what, id)
-}
 
 // checkJSON is model.CheckJSON for a parameter of jsonArg, which may be empty.
 func (t *txn) checkJSON(raw json.RawMessage) error {
@@ -365,27 +360,6 @@ func turnArgs(at home, id string, n int64, input []model.Message, key string) []
 		input = []model.Message{}
 	}
 	return []any{at.thread, at.tenant, at.root, nullable(at.parent), n, nullable(key), input, nullable(id)}
-}
-
-// saveRefs stores refs at the log's current position.
-func saveRefs(ctx context.Context, t *txn, thread string, refs map[string]string) error {
-	if len(refs) == 0 {
-		return nil
-	}
-	if err := model.CheckRefs(refs); err != nil {
-		return err
-	}
-	var keys, values []string
-	for k, v := range refs {
-		keys, values = append(keys, k), append(values, v)
-	}
-	_, err := t.Exec(ctx, `INSERT INTO refs (thread_id, key, value, seq)
-		SELECT t.id, r.key, r.value, t.last_seq
-		FROM threads t, unnest($2::text[], $3::text[]) AS r (key, value)
-		WHERE t.id = $1
-		ON CONFLICT (thread_id, key) DO UPDATE SET value = excluded.value, seq = excluded.seq`,
-		thread, keys, values)
-	return err
 }
 
 func isLockTimeout(err error) bool {

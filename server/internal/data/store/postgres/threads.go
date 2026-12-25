@@ -12,6 +12,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
@@ -30,7 +31,7 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 	err := s.inTx(ctx, func(t *txn) error {
 		var version *int
 		if n.Bot != "" {
-			bot, err := readBot(ctx, t, n.Bot, 0)
+			bot, err := ops.ReadBot(ctx, t, n.Bot, 0)
 			if err != nil {
 				return err
 			}
@@ -162,11 +163,11 @@ func cancelInput(ctx context.Context, t *txn, thread, id string) ([]store.Runnin
 // threadOf returns the thread a turn belongs to, which never changes.
 func threadOf(ctx context.Context, q querier, turn string) (thread string, err error) {
 	if !isID(turn) {
-		return "", notFound("turn", turn)
+		return "", ops.NotFound("turn", turn)
 	}
 	err = q.QueryRow(ctx, `SELECT coalesce(`+threadOfTurn+`::text, '')`, turn).Scan(&thread)
 	if err == nil && thread == "" {
-		return "", notFound("turn", turn)
+		return "", ops.NotFound("turn", turn)
 	}
 	return thread, err
 }
@@ -367,7 +368,7 @@ const logCols = `coalesce(e.seq, 0), coalesce(e.turn_id::text, ''), coalesce(e.s
 // Events implements store.Store.
 func (s *Store) Events(ctx context.Context, thread string, after int64, limit int) ([]model.Event, int64, error) {
 	if !isID(thread) {
-		return nil, 0, notFound("thread", thread)
+		return nil, 0, ops.NotFound("thread", thread)
 	}
 	// One statement, so the page and the end of the log agree.
 	var last int64
@@ -378,7 +379,7 @@ func (s *Store) Events(ctx context.Context, thread string, after int64, limit in
 		) e ON true
 		WHERE t.id = $1 ORDER BY e.seq`, thread, after, max(limit, 0))
 	if err == nil && !found {
-		err = notFound("thread", thread)
+		err = ops.NotFound("thread", thread)
 	}
 	return events, last, err
 }
@@ -411,7 +412,7 @@ func (s *Store) EventsHeld(ctx context.Context, l model.Lease, thread string, af
 	case !held:
 		return nil, 0, leaseLost(l)
 	case !there:
-		return nil, 0, notFound("thread", thread)
+		return nil, 0, ops.NotFound("thread", thread)
 	}
 	return events, last, nil
 }
@@ -452,13 +453,13 @@ func locate(ctx context.Context, q querier, thread, turn string) (store.Place, e
 			WHERE id = `+threadOfTurn
 	}
 	if !isID(id) {
-		return store.Place{}, notFound(what, id)
+		return store.Place{}, ops.NotFound(what, id)
 	}
 	var scope string
 	var p store.Place
 	err := q.QueryRow(ctx, query, id).Scan(&scope, &p.Runtime)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return store.Place{}, notFound(what, id)
+		return store.Place{}, ops.NotFound(what, id)
 	}
 	p.Scope = model.ParseScope(scope)
 	return p, err
@@ -468,7 +469,7 @@ func locate(ctx context.Context, q querier, thread, turn string) (store.Place, e
 func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 	var p store.Peeked
 	if !isID(thread) {
-		return p, notFound("thread", thread)
+		return p, ops.NotFound("thread", thread)
 	}
 	var expired int64 // microseconds
 	err := s.pool.QueryRow(ctx, `SELECT t.tenant, t.runtime, t.epoch, t.settle, t.owner IS NOT NULL, coalesce(t.owner, ''),
@@ -485,7 +486,7 @@ func (s *Store) Peek(ctx context.Context, thread string) (store.Peeked, error) {
 			&p.Head, &p.RuntimeVersion, &p.Accepted, &p.Attempts, &p.Cancelled)
 	p.ExpiredFor = time.Duration(expired) * time.Microsecond
 	if errors.Is(err, pgx.ErrNoRows) {
-		return p, notFound("thread", thread)
+		return p, ops.NotFound("thread", thread)
 	}
 	return p, dbErr(ctx, err)
 }

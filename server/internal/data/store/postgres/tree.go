@@ -9,6 +9,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
 )
 
@@ -36,7 +37,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	}
 	var version *int
 	if c.Bot != "" {
-		bot, err := readBot(ctx, f.txn, c.Bot, 0)
+		bot, err := ops.ReadBot(ctx, f, c.Bot, 0)
 		if err != nil {
 			return model.Thread{}, err
 		}
@@ -58,7 +59,7 @@ func (f *fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 	if _, err := insertTurn(ctx, f.txn, home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}, "", 1, c.Input, ""); err != nil {
 		return model.Thread{}, err
 	}
-	if err := saveRefs(ctx, f.txn, child.ID, c.Refs); err != nil {
+	if err := ops.SaveRefs(ctx, f, child.ID, c.Refs); err != nil {
 		return model.Thread{}, err
 	}
 	f.did.Wake(child.ID, child.Scope.Tenant())

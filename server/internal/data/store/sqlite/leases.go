@@ -3,7 +3,6 @@ package sqlite
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // offered is true for a row of threads or deletions that one of the runtimes in
@@ -47,7 +47,7 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 	c := &conn{q: tx, clock: &s.clock}
 	var out []driver.Wake
 	var w driver.Wake
-	if err := c.each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
+	if err := c.Each(ctx, []any{&w.Thread, &w.Tenant}, func() { out = append(out, w) }, `
 		WITH settling AS MATERIALIZED (
 			SELECT id, tenant, ready_at FROM threads
 			WHERE `+claimable+` AND (settle OR owner IS NOT NULL) AND settle
@@ -177,9 +177,9 @@ func (r *ring) next(ctx context.Context, after string) (tenant string, ok bool, 
 	}
 	for _, name := range r.all {
 		var t string
-		err := r.c.get(ctx, []any{&t}, `SELECT tenant FROM threads
+		err := r.c.Get(ctx, []any{&t}, `SELECT tenant FROM threads
 			WHERE runtime = $1 AND `+unowned+` AND tenant > $2 ORDER BY tenant LIMIT 1`, name, after)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, ops.ErrNoRow) {
 			continue
 		}
 		if err != nil {
@@ -207,7 +207,7 @@ func (r *ring) threads(ctx context.Context, tenant string, limit int) ([]driver.
 		if len(versions) == 0 {
 			continue
 		}
-		if err := r.c.each(ctx, []any{&t.id, &t.at}, func() { found = append(found, t) }, `
+		if err := r.c.Each(ctx, []any{&t.id, &t.at}, func() { found = append(found, t) }, `
 			SELECT id, ready_at FROM threads
 			WHERE runtime = $1 AND tenant = $2 AND `+unowned+` AND ready_at <= :now
 			  AND ($3 OR (SELECT head.version = '' OR head.version IN (SELECT value FROM json_each($4))
@@ -233,10 +233,10 @@ func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Durati
 	s.clock.leases(ttl)
 	l := &model.Lease{Thread: thread, Owner: owner}
 	err := s.inTx(ctx, func(t *txn) error {
-		err := t.get(ctx, []any{&l.Epoch}, `UPDATE threads SET owner = $2, epoch = epoch + 1, settle = 0, idle = 0,
+		err := t.Get(ctx, []any{&l.Epoch}, `UPDATE threads SET owner = $2, epoch = epoch + 1, settle = 0, idle = 0,
 				lease_until = :now + $3
-			WHERE id = $1 AND `+claimable+` RETURNING epoch`, ident(thread), key(owner), ttl.Microseconds())
-		if errors.Is(err, sql.ErrNoRows) {
+			WHERE id = $1 AND `+claimable+` RETURNING epoch`, ops.Ident(thread), ops.Key(owner), ttl.Microseconds())
+		if errors.Is(err, ops.ErrNoRow) {
 			l = nil
 			return nil
 		}
@@ -265,10 +265,10 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		for i, l := range leases {
 			st := model.LeaseState{Thread: l.Thread}
 			var extended bool
-			err := t.get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END
+			err := t.Get(ctx, []any{&st.Waiting, &extended}, `UPDATE threads SET lease_until = CASE WHEN `+extendable+` THEN :now + $4 ELSE lease_until END
 				WHERE id = $1 AND epoch = $2 AND owner = $3
-				RETURNING idle AND coalesce(ready_at <= :now, 0), `+extendable, ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
-			if errors.Is(err, sql.ErrNoRows) {
+				RETURNING idle AND coalesce(ready_at <= :now, 0), `+extendable, ops.Ident(l.Thread), l.Epoch, l.Owner, ttl.Microseconds())
+			if errors.Is(err, ops.ErrNoRow) {
 				states[i] = model.LeaseState{Thread: l.Thread, Lost: true}
 				continue
 			}
@@ -279,9 +279,9 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 			var turn string
 			var epoch int64
 			var cancelled bool
-			err = t.get(ctx, []any{&turn, &epoch, &cancelled}, `SELECT id, epoch, cancel_requested FROM turns
+			err = t.Get(ctx, []any{&turn, &epoch, &cancelled}, `SELECT id, epoch, cancel_requested FROM turns
 				WHERE thread_id = $1 AND status = 'running'`, l.Thread)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err != nil && !errors.Is(err, ops.ErrNoRow) {
 				return err
 			}
 			if cancelled {
@@ -307,7 +307,7 @@ const heldNow = `(lease_until > :lease OR EXISTS (SELECT 1 FROM turns
 // Held implements store.Store.
 func (s *Store) Held(ctx context.Context, owner string) (int, error) {
 	var n int
-	err := s.reader().get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND `+heldNow, owner)
+	err := s.reader().Get(ctx, []any{&n}, `SELECT count(*) FROM threads WHERE owner = $1 AND `+heldNow, owner)
 	return n, dbErr(ctx, err)
 }
 
@@ -317,7 +317,7 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 	var owner string
 	var n int
 	c := s.reader()
-	err := c.each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
+	err := c.Each(ctx, []any{&owner, &n}, func() { out[owner] = n }, `SELECT owner, count(*) FROM threads
 		WHERE owner IN (SELECT value FROM json_each($1)) AND `+heldNow+` GROUP BY owner`, owners)
 	return out, dbErr(ctx, err)
 }
@@ -326,7 +326,7 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.RunningTurn, error) {
 	var out []store.RunningTurn
 	var r store.RunningTurn
-	err := s.reader().each(ctx, []any{&r.Thread, &r.Turn, &r.Owner}, func() { out = append(out, r) },
+	err := s.reader().Each(ctx, []any{&r.Thread, &r.Turn, &r.Owner}, func() { out = append(out, r) },
 		`SELECT t.id, u.id, t.owner FROM threads t JOIN turns u ON u.thread_id = t.id
 		WHERE t.owner IN (SELECT value FROM json_each($1)) AND u.status = 'running' AND u.epoch = t.epoch AND u.cancel_requested`, owners)
 	return out, dbErr(ctx, err)

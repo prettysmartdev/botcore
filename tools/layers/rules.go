@@ -79,6 +79,13 @@ var rules = []rule{
 	},
 	// Pure rules, which the stores and the engine ask.
 	{layer: "L0 tree", pkgs: []string{"server/internal/data/tree"}, may: []string{model}},
+	{
+		// What a transaction does, once for both stores. It has to work for either, so
+		// it can't use one. Go itself keeps it from everyone but the stores.
+		layer: "L0 store operations",
+		pkgs:  []string{"server/internal/data/store/internal/ops"},
+		may:   []string{model, "server/internal/data/store", "server/internal/data/tree"},
+	},
 	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}, tests: []string{await}},
 	// The queue suite runs a queue on a real store.
 	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},
