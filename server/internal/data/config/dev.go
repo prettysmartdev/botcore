@@ -6,12 +6,10 @@ import "slices"
 // is no secret, and no other botcore takes it: see the setting "token".
 const DevToken = "botcore-dev-token-not-a-secret"
 
-// devDefaults are the settings for which "botcore dev" has defaults of its own. A
-// runner that was killed and started again gets its turns back once the lease has
-// run out and it has been connected for as long as one lasts. So a lease is short
-// here, but not so short that a busy laptop loses one.
+// devDefaults are the settings for which "botcore dev" has defaults of its own. The
+// lease isn't one of them, although a shorter one would bring the turns of a killed
+// runner back sooner: a runner that is paused in a debugger must keep its turn.
 var devDefaults = map[string]string{
-	"BOTCORE_LEASE_TTL":       "4s",
 	"BOTCORE_SWEEP_INTERVAL":  "250ms",
 	"BOTCORE_NO_RUNNER_AFTER": "3s",
 }

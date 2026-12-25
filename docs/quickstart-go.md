@@ -49,7 +49,7 @@ You said: Hello
 {"status":"done"}
 ```
 
-Stop the runner, send another message, and start the runner again: the message waited for it. If a runner dies in the middle of a reply, the next one takes the turn over after a few seconds.
+Stop the runner, send another message, and start the runner again: the message waited for it. If you stop a runner in the middle of a reply, the next one goes on with it at once. If it is killed, the next one waits until botcore is sure that it is gone, for up to 30 seconds.
 
 ## 4. Make it yours
 

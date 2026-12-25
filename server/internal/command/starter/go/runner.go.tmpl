@@ -15,7 +15,11 @@ func echo(ctx context.Context, turn runtime.Turn) error {
 		// Call your model here, and pass its text on as it comes.
 		for word := range strings.FieldsSeq("You said: " + turn.Input()[0].Text) {
 			step.Text(word + " ")
-			time.Sleep(50 * time.Millisecond)
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done(): // the runner stops, and the turn goes to the next one
+				return nil, ctx.Err()
+			}
 		}
 		return nil, nil
 	})

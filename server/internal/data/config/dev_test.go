@@ -24,8 +24,13 @@ func TestResolveDev(t *testing.T) {
 		t.Errorf("lease %s, sweep %s, no runner after %s", c.LeaseTTL, c.SweepInterval, c.NoRunnerAfter)
 	}
 	env = map[string]string{"BOTCORE_TOKEN": DevToken}
-	if _, unused, err := ResolveDev(func(k string) string { return env[k] }); err != nil || len(unused) != 0 {
+	c, unused, err = ResolveDev(func(k string) string { return env[k] })
+	if err != nil || len(unused) != 0 {
 		t.Errorf("with its own token: %q, %v", unused, err)
+	}
+	// A runner that is paused in a debugger keeps its turn as long as with serve.
+	if served, _, err := Resolve(nil, func(string) string { return "" }); err != nil || c.LeaseTTL != served.LeaseTTL {
+		t.Errorf("a lease lasts %s, and with serve %s, %v", c.LeaseTTL, served.LeaseTTL, err)
 	}
 	if _, _, err := Resolve(nil, func(k string) string { return env[k] }); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "botcore dev") {
 		t.Errorf("another botcore with the token of dev mode: %v", err)

@@ -13,7 +13,8 @@ const echo = custom("echo", { replay: true }, async (turn) => {
     // Call your model here, and pass its text on as it comes.
     for (const word of `You said: ${turn.input[0]?.text}`.split(" ")) {
       step.text(`${word} `);
-      await sleep(50);
+      // If the runner stops, this throws, and the turn goes to the next one.
+      await sleep(50, undefined, { signal: step.signal });
     }
   });
 });

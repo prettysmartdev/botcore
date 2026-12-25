@@ -9,7 +9,8 @@
  * ```
  *
  * The binary comes from the package `@botcore/cli`, which a project adds as a dev dependency. It
- * is started as `botcore dev`, so runners get their turns back within seconds.
+ * is started as `botcore dev`. As with `botcore serve`, a lease lasts 30 seconds, so the turn of a
+ * runner that was killed waits for up to that long. One that is stopped gives its turn up at once.
  *
  * To test a runtime alone, without a botcore, there is `@botcore/sdk/runtimetest`.
  *

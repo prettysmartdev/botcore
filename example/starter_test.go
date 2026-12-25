@@ -31,6 +31,9 @@ func startDev(t *testing.T, project string, args ...string) *devBotcore {
 	defer log.Close()
 	d.cmd = exec.Command(botcore, append([]string{"dev"}, args...)...)
 	d.cmd.Dir, d.cmd.Stderr = project, log
+	// The default is that of "botcore serve", and the tests that kill something would
+	// wait for it.
+	d.cmd.Env = append(os.Environ(), "BOTCORE_LEASE_TTL=4s")
 	out := must(d.cmd.StdoutPipe())(t)
 	if err := d.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -158,11 +161,36 @@ func TestStarter(t *testing.T) {
 		t.Errorf("after the restart, the client says %q, %v", reply.String(), err)
 	}
 
+	// It stops when it is asked to, also in the middle of a reply, and the next runner
+	// goes on with that.
+	long = strings.TrimSpace(strings.Repeat("word ", 300)) // fifteen seconds
+	asked = command(starter, "client", long)
+	asked.Stdout, asked.Stderr = nil, nil
+	if err := asked.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = asked.Process.Kill(); _ = asked.Wait() }()
+	until(4)
+	asking := time.Now()
 	if err := runner.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.Wait(); err != nil {
 		t.Errorf("the runner stops with %v", err)
+	}
+	if took := time.Since(asking); took > 10*time.Second {
+		t.Errorf("the runner took %s to stop", took)
+	}
+	runner = command(starter, "runner")
+	if err := runner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("after a clean stop, the next runner had the turn after %s", until(5))
+	if err := runner.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Wait(); err != nil {
+		t.Errorf("the second runner stops with %v", err)
 	}
 	for _, want := range []string{"turn started   echo  thread ", "turn done      echo  thread "} {
 		if !strings.Contains(d.said(t), want) {
@@ -171,8 +199,7 @@ func TestStarter(t *testing.T) {
 	}
 }
 
-// Killing either side loses nothing: a runner that is started again gets its turns
-// back within seconds, and so does a botcore.
+// Killing both sides loses nothing: the turn goes on once the lease has run out.
 func TestDevRestarts(t *testing.T) {
 	project := t.TempDir()
 	d := startDev(t, project, "--no-tui")

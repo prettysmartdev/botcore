@@ -43,7 +43,12 @@ It is the same instance as that of `serve`, with a database, a port and a token 
 - It prints the URL, the token, where the data is, and the two lines `BOTCORE_URL=…` and `BOTCORE_TOKEN=…`, which are also in `DIR/dev.env`. With `--json`, stdout gets one line of JSON with `pid`, `url`, `token`, `database` and `env_file` once it serves, and the log is in JSON.
 - The log, on stderr, has one line for each turn that starts, waits or ends, with its runtime, its thread and how long it took.
 - One directory has one `botcore dev`. A second one says where the first one serves and its process id, and exits with 1. The system frees the lock when the process ends, however that happens.
-- A lease lasts 4 seconds, so a runner that was killed and started again has its turns back after about 5. A program that is stopped in a debugger for longer than that loses its turn.
+- A lease lasts 30 seconds, as with `serve`, so that a runner which is paused in a debugger for a moment keeps its turn. How soon a turn goes on after something ends:
+  - The runner stops, for example with Ctrl-C: at once at the next runner, because it gives its threads up. That needs code which ends when its context or signal does.
+  - The runner is killed: once its lease has run out, 20 to 30 seconds later. The new runner must also have been connected for 15 seconds.
+  - botcore stops or is killed, and the runner stays up: the runner goes on by itself, if botcore is back within about 10 seconds. After two thirds of a lease without a renewal the runner stops the turn. Then the same runner gets it again only 45 seconds after the lease has run out, and one that is started anew sooner.
+  - Both are killed: once the lease has run out, and both have been up for 15 seconds.
+  - `BOTCORE_LEASE_TTL` changes the lease, as a test that kills runners may want.
 - It takes the other settings from the environment. `BOTCORE_DATABASE_URL`, `BOTCORE_LISTEN`, `BOTCORE_TLS_CERT`, `BOTCORE_TLS_KEY` and `BOTCORE_TOKEN` are not used, and a warning says so if one is set.
 - Ctrl-C stops it. Turns that weren't finished go on after the next start.
 - In a terminal it shows the view of `botcore tui`, with the log in it. With `--no-tui` or `--json`, in a pipe, and in a terminal with `TERM=dumb`, it prints the log. Closing the view stops botcore, as Ctrl-C does.
