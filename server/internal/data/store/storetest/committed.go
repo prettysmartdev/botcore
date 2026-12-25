@@ -19,8 +19,10 @@ var announceNothing = map[string]string{
 		SubmitIn InboxThreads Decisions Withdraw PurgeInbox FindTurn
 		TakeDeletions DeletionDone TakeOutbox OutboxDone OutboxRetry OutboxReturn
 		Events EventsHeld Threads TextSteps Tail Feed RaiseGeneration History NoteHistory
-		Ready Peek Claim Renew Held HeldBy CancelledOf`,
-	"Fenced": `Thread HeadTurn Turn CancelledTurns StartTurn UnstartTurn ParkTurn EndTurn
+		Ready Peek Claim Renew Held HeldBy CancelledOf
+		Now PageKey ListThreads ListTurns
+		PutRunners RemoveRunners ConnectedRunners PurgeRunners`,
+	"Fenced": `Thread HeadTurn Turn CancelledTurns UnstartTurn
 		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children
 		Settled Idle Hold Extend`,
 }
@@ -39,6 +41,11 @@ func testCommitted(t *suite) {
 		h.all()
 		do()
 		got := h.all()
+		for _, c := range got { // of the thread, the id is enough here
+			for i, turn := range c.Turns {
+				c.Turns[i].Thread = model.Thread{ID: turn.Thread.ID}
+			}
+		}
 		if want.Nothing() {
 			if len(got) != 0 {
 				t.Fatalf("%s announced %+v; want nothing", what, got)
@@ -123,6 +130,31 @@ func testCommitted(t *suite) {
 		t.is(t.s.Fenced(t.ctx, model.Lease{Thread: l.Thread, Owner: "w1", Epoch: 7}, nil), model.ErrLeaseLost)
 	})
 
+	// What became of a turn.
+	turned := func(l model.Lease, c store.TurnChange) []store.TurnChange {
+		c.Thread.ID = l.Thread
+		return []store.TurnChange{c}
+	}
+	tl := t.claim(func() string { id := t.thread("acme"); t.submit(id); return id }(), "w1", long)
+	first := t.head(tl).ID
+	did("StartTurn", store.Committed{Turns: turned(tl, store.TurnChange{Turn: first, Attempt: 1, Status: model.TurnRunning})}, func() { t.start(tl, first) })
+	did("StartTurn that rolls back", nothing, func() {
+		t.is(t.s.Fenced(t.ctx, tl, func(f store.Fenced) error {
+			_, err := f.StartTurn(t.ctx, first, "v1", full)
+			t.ok(err)
+			return errRollback
+		}), errRollback)
+	})
+	did("ParkTurn", store.Committed{Turns: turned(tl, store.TurnChange{Turn: first, Status: model.TurnParked})}, func() {
+		t.fenced(tl, func(f store.Fenced) { t.ok(f.ParkTurn(t.ctx, first)) })
+	})
+	did("EndTurn", store.Committed{Turns: turned(tl, store.TurnChange{Turn: first, Status: model.TurnFailed, Err: "no model"})}, func() {
+		t.fenced(tl, func(f store.Fenced) { t.ok(f.EndTurn(t.ctx, first, model.TurnFailed, nil, "no model")) })
+	})
+	did("EndTurn that is refused", nothing, func() {
+		t.fenced(tl, func(f store.Fenced) { t.is(f.EndTurn(t.ctx, first, model.TurnDone, nil, ""), model.ErrInvalid) })
+	})
+
 	// Questions.
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}))
@@ -154,7 +186,7 @@ func testCommitted(t *suite) {
 			return errRollback
 		}), errRollback)
 	})
-	did("NotifyParent", woke(l.Thread), func() {
+	did("NotifyParent", store.Committed{Wakes: wakes(l.Thread), Turns: turned(rl, store.TurnChange{Turn: runsTurn, Status: model.TurnDone})}, func() {
 		t.fencedTree(rl, func(f store.Fenced) {
 			t.ok(f.EndTurn(t.ctx, runsTurn, model.TurnDone, nil, ""))
 			t.ok(f.NotifyParent(t.ctx, runsTurn))
@@ -184,7 +216,7 @@ func testCommitted(t *suite) {
 	// The end of a turn that leaves steer behind, and of the lease.
 	s, steered := t.running("acme", "w1")
 	did("Submit of steer", nothing, func() { t.send(s.Thread, store.Submission{Mode: model.SubmitSteer}) })
-	did("RequeueSteer", woke(s.Thread), func() {
+	did("RequeueSteer", store.Committed{Wakes: wakes(s.Thread), Turns: turned(s, store.TurnChange{Turn: steered, Status: model.TurnDone})}, func() {
 		t.fenced(s, func(f store.Fenced) {
 			t.ok(f.EndTurn(t.ctx, steered, model.TurnDone, nil, ""))
 			t.ok(f.RequeueSteer(t.ctx, steered))

@@ -21,7 +21,7 @@ function inBrowser(script: string): void {
   }
 }
 
-for (const [part, name] of [["runtime", "run"], ["runtimetest", "start"], ["openresponses", "openResponses"], ["acp", "acp"], ["client", "Client"], ["bff", "Bff"]] as const) {
+for (const [part, name] of [["runtime", "run"], ["runtimetest", "start"], ["testing", "startBotcore"], ["openresponses", "openResponses"], ["acp", "acp"], ["client", "Client"], ["bff", "Bff"]] as const) {
   test(`/${part} throws on import in a browser build`, async () => {
     const script = await bundle(`import { ${name} } from "@botcore/sdk/${part}"; globalThis.used = ${name};`);
     assert.throws(() => inBrowser(script), { message: refusal(part) });

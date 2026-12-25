@@ -196,6 +196,11 @@ func (c *conn) Do(ctx context.Context, query string, args ...any) (int64, error)
 
 // Each runs a query and calls fn after it has read a row into dst.
 func (c *conn) Each(ctx context.Context, dst []any, fn func(), query string, args ...any) error {
+	return c.some(ctx, dst, func() bool { fn(); return true }, query, args...)
+}
+
+// some is Each until fn returns false. SQLite doesn't look for the rows after that.
+func (c *conn) some(ctx context.Context, dst []any, fn func() bool, query string, args ...any) error {
 	args, err := bind(c.clock, query, args)
 	if err != nil {
 		return c.fail(err)
@@ -209,7 +214,9 @@ func (c *conn) Each(ctx context.Context, dst []any, fn func(), query string, arg
 		if err := rows.Scan(dst...); err != nil {
 			return c.fail(err)
 		}
-		fn()
+		if !fn() {
+			return nil
+		}
 	}
 	return c.fail(rows.Err())
 }

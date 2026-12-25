@@ -5,6 +5,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 
 import { BotcoreError } from "../core/index.js";
+import type * as core from "../core/index.js";
 import type { Event, Update } from "../core/index.js";
 import type * as t from "../wire/index.js";
 import { Queue } from "./queue.js";
@@ -30,7 +31,7 @@ export interface Hooks {
   /** By default every lease is renewed. */
   heartbeat?(leases: t.Lease[]): Awaitable<t.LeaseState[]>;
   /** By default there is no turn. An assignment is offered as by assign. */
-  next?(runtime: t.RuntimeInfo): Awaitable<t.Assignment | undefined>;
+  next?(runtime: core.RuntimeInfo): Awaitable<t.Assignment | undefined>;
   /** By default they are only recorded. */
   saveRefs?(l: t.Lease, s: t.Save): Awaitable<void>;
   /** By default the stream has one checkpoint and stays open. When it returns, the connection breaks. */
@@ -55,7 +56,7 @@ export class Server implements Backend, ClientBackend {
   readonly early: Text[] = [];
   readonly accepts: Accept[] = [];
   /** The runtimes that nextTurn was called for. */
-  readonly nexts: t.RuntimeInfo[] = [];
+  readonly nexts: core.RuntimeInfo[] = [];
   readonly saves: t.Save[] = [];
   /** The ids and takes given to deletionDone, such as "7/a". */
   readonly confirmed: string[] = [];
@@ -67,6 +68,14 @@ export class Server implements Backend, ClientBackend {
   readonly deletes: { thread: string; tree: boolean }[] = [];
   readonly bots: t.Bot[] = [];
   readonly subscribes: t.Subscribe[] = [];
+  /** What listThreads was called with. */
+  readonly lists: { filter: core.ThreadFilter; limit: number; page: string }[] = [];
+  /** What the lists have. Nothing filters them. */
+  listed: { threads: core.ThreadSummary[]; runners: core.ConnectedRunner[] } = { threads: [], runners: [] };
+  /** What listTurns was called with. */
+  readonly turnLists: { thread: string; limit: number; page: string }[] = [];
+  /** What listTurns has. A page that is a key of `more` gives those turns. */
+  turns: { all: core.TurnSummary[]; more: Record<string, core.TurnSummary[]> } = { all: [], more: {} };
   /** How many work streams have ended. */
   left = 0;
   /** The log that listEvents reads. */
@@ -192,7 +201,7 @@ export class Server implements Backend, ClientBackend {
     return next && this.#offer(next);
   }
 
-  async nextTurn(_lease: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+  async nextTurn(_lease: t.Lease, runtime: core.RuntimeInfo): Promise<t.Offer | undefined> {
     this.#enter("nextTurn");
     this.nexts.push(runtime);
     const next = await this.#hooks.next?.(runtime);
@@ -266,6 +275,29 @@ export class Server implements Backend, ClientBackend {
     return bot;
   }
 
+  /** Gives two at a time unless asked for fewer. */
+  async listThreads(filter: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }> {
+    this.#enter("listThreads");
+    this.lists.push({ filter, limit, page });
+    const { some, next } = pageOf(this.listed.threads, limit, page);
+    return { threads: some, next };
+  }
+
+  async listRunners(limit: number, page: string): Promise<{ runners: core.ConnectedRunner[]; next: string }> {
+    this.#enter("listRunners");
+    const { some, next } = pageOf(this.listed.runners, limit, page);
+    return { runners: some, next };
+  }
+
+  async listTurns(thread: string, limit: number, page: string): Promise<{ turns: core.TurnSummary[]; next: string }> {
+    this.#enter("listTurns");
+    this.turnLists.push({ thread, limit, page });
+    const more = this.turns.more[page];
+    if (more) return { turns: more, next: "" };
+    const { some, next } = pageOf(this.turns.all, limit, page);
+    return { turns: some, next };
+  }
+
   async *subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update> {
     this.#enter("subscribe");
     this.subscribes.push(s);
@@ -273,6 +305,12 @@ export class Server implements Backend, ClientBackend {
     yield { type: "checkpoint", cursor: s.cursor || "1.1", live: true };
     await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
   }
+}
+
+function pageOf<T>(all: T[], limit: number, page: string): { some: T[]; next: string } {
+  const from = Number(page);
+  const to = from + (limit === 1 ? 1 : 2);
+  return { some: all.slice(from, to), next: to < all.length ? String(to) : "" };
 }
 
 const named = (l: t.Lease, turn: string) => `${l.thread}/${l.epoch}/${turn}`;

@@ -26,10 +26,11 @@ import {
   timer,
   TransportError,
 } from "../core/index.js";
+import type * as core from "../core/index.js";
 import type { Event, Grant, Selector, Update } from "../core/index.js";
-import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
-import type { Bot, ListEventsResponse, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
+import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary, TurnSummary } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect } from "./errors.js";
@@ -72,6 +73,32 @@ export const crashed = new Error("the runner crashed");
 type Unary<I, O> = (request: I, options?: CallOptions) => Promise<O>;
 
 const effects = { pure: pb.Effect.PURE, idempotent: pb.Effect.IDEMPOTENT, once: pb.Effect.ONCE };
+const threadStatuses: Partial<Record<string, ThreadStatus>> = {
+  idle: ThreadStatus.IDLE,
+  queued: ThreadStatus.QUEUED,
+  running: ThreadStatus.RUNNING,
+  parked: ThreadStatus.PARKED,
+} satisfies Record<core.ThreadStatus, ThreadStatus>;
+
+const turnStatuses = {
+  queued: TurnStatus.QUEUED,
+  running: TurnStatus.RUNNING,
+  parked: TurnStatus.PARKED,
+  done: TurnStatus.DONE,
+  failed: TurnStatus.FAILED,
+  cancelled: TurnStatus.CANCELLED,
+} satisfies Record<core.TurnStatus, TurnStatus>;
+const stepStatuses = {
+  running: StepStatus.RUNNING,
+  done: StepStatus.DONE,
+  failed: StepStatus.FAILED,
+  unknown: StepStatus.UNKNOWN,
+  unfinished: StepStatus.UNFINISHED,
+} satisfies Record<core.StepStatus, StepStatus>;
+
+/** The name of a value from the schema. One that this version doesn't know is empty. */
+const nameOf = <K extends string, V>(names: Record<K, V>, value: V): K | "" => (Object.keys(names) as K[]).find((name) => names[name] === value) ?? "";
+
 const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
   [AnswerRefusal.ANSWERED]: "answered",
   [AnswerRefusal.EXPIRED]: "expired",
@@ -275,6 +302,33 @@ export class Conn {
     return fromBot((await this.#repeat(signal, this.#client.getBot, { name, version: int32(version, "version") })).bot);
   }
 
+  /** Reads one page of a list of threads, and the token of the next page. A limit of 0 leaves the size to botcore. */
+  async listThreads(signal: AbortSignal, f: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }> {
+    const status = f.status ? threadStatuses[f.status] : ThreadStatus.UNSPECIFIED;
+    if (status === undefined) throw new BotcoreError("invalid", `there is no thread status ${JSON.stringify(f.status)}`);
+    const res = await this.#repeat(signal, this.#client.listThreads, {
+      ...(f.under && { under: { tiers: f.under } }),
+      runtime: f.runtime ?? "",
+      status,
+      idPrefix: f.idPrefix ?? "",
+      limit: int32(limit, "limit"),
+      pageToken: page,
+    });
+    return { threads: res.threads.map(fromSummary), next: res.nextPageToken };
+  }
+
+  /** Reads one page of the list of runners, and the token of the next page. */
+  async listRunners(signal: AbortSignal, limit: number, page: string): Promise<{ runners: core.ConnectedRunner[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listRunners, { limit: int32(limit, "limit"), pageToken: page });
+    return { runners: res.runners.map(fromRunner), next: res.nextPageToken };
+  }
+
+  /** Reads one page of the list of a thread's turns, and the token of the next page. */
+  async listTurns(signal: AbortSignal, thread: string, limit: number, page: string): Promise<{ turns: core.TurnSummary[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listTurns, { threadId: thread, limit: int32(limit, "limit"), pageToken: page });
+    return { turns: res.turns.map(fromTurn), next: res.nextPageToken };
+  }
+
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
     return fromPage(await this.#repeat(signal, this.#client.listEvents, toPage(thread, after, limit)));
@@ -371,7 +425,7 @@ export class Held {
    *
    * After an error, nobody knows whether the turn has started.
    */
-  async acceptTurn(signal: AbortSignal, turn: string, runtime: t.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
+  async acceptTurn(signal: AbortSignal, turn: string, runtime: core.RuntimeInfo): Promise<t.Accepted & { sent: number }> {
     let sent = 0;
     const call: typeof this.#calls.acceptTurn = (request, options) => {
       sent = now();
@@ -479,7 +533,7 @@ export class Held {
    * accept. It returns undefined if there is none. runtime is the one that would run it. It starts
    * nothing, so it can be repeated and can arrive late.
    */
-  async nextTurn(signal: AbortSignal, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+  async nextTurn(signal: AbortSignal, runtime: core.RuntimeInfo): Promise<t.Offer | undefined> {
     const { offer } = await repeat(signal, this.#limit, this.#calls.nextTurn, {
       lease: this.#lease,
       runtimeVersion: runtime.version,
@@ -574,7 +628,7 @@ function int32(n: number, name: string): number {
   return Math.max(-(2 ** 31), Math.min(whole(n, name), 2 ** 31 - 1));
 }
 
-function capabilities(r: t.RuntimeInfo) {
+function capabilities(r: core.RuntimeInfo) {
   return { replay: r.replay, steer: r.steer, park: r.park };
 }
 
@@ -655,6 +709,44 @@ function fromUpdate({ cursor, message }: SubscribeResponse): Update | undefined 
 
 function fromBot(b: Bot | undefined): t.Bot {
   return { name: b?.name ?? "", version: b?.version ?? 0, runtime: b?.runtime ?? "", refs: b?.refs ?? {} };
+}
+
+function fromSummary(s: ThreadSummary): core.ThreadSummary {
+  const status = (Object.keys(threadStatuses) as core.ThreadStatus[]).find((name) => threadStatuses[name] === s.status) ?? "";
+  const { id, scope, runtime, bot, botVersion, unfinishedTurns, runtimeVersion, questionOpen, runnerId: runner, leaseExpired } = s;
+  return {
+    id, scope, runtime, bot, botVersion, status, unfinishedTurns, runtimeVersion, questionOpen, runner, leaseExpired,
+    created: fromTimestamp(s.createdAt),
+    active: fromTimestamp(s.activeAt),
+  };
+}
+
+function fromTurn({ id, status, attempts, runtimeVersion, questionOpen, createdAt, startedAt, endedAt, steps, moreSteps }: TurnSummary): core.TurnSummary {
+  return {
+    id, status: nameOf(turnStatuses, status), attempts, runtimeVersion, questionOpen,
+    created: fromTimestamp(createdAt),
+    started: startedAt && fromTimestamp(startedAt),
+    ended: endedAt && fromTimestamp(endedAt),
+    steps: steps.map(({ key, effect, status, attempts, beganAt }) => ({
+      key, effect: nameOf(effects, effect), status: nameOf(stepStatuses, status), attempts, began: fromTimestamp(beganAt),
+    })),
+    moreSteps,
+  };
+}
+
+function fromRunner(r: ConnectedRunner): core.ConnectedRunner {
+  return {
+    id: r.id,
+    token: r.tokenId,
+    runtimes: r.runtimes.map(({ name, version, capabilities: c }) => ({ name, version, replay: !!c?.replay, steer: !!c?.steer, park: !!c?.park })),
+    tenants: r.tenants,
+    maxThreads: r.maxThreads,
+    heldThreads: r.heldThreads,
+    connected: fromTimestamp(r.connectedAt),
+    seen: fromTimestamp(r.seenAt),
+    instance: r.instanceId,
+    protocol: r.protocolVersion,
+  };
 }
 
 function fromDuration(d: Duration | undefined): number {

@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
@@ -52,3 +54,18 @@ var (
 	RowsQuery   = dialect.Text(ops.RowsQuery)
 	FoundQuery  = dialect.Text(ops.FoundQuery)
 )
+
+// The queries of the lists, for a test that asks for their plans.
+const (
+	SummaryQuery = summaryQuery
+	RunnersQuery = runnersQuery
+	TurnsQuery   = turnsQuery
+)
+
+// WalkQueries returns the queries of a walk with their arguments.
+func WalkQueries(f model.ThreadFilter, after store.ThreadPlace, n int) (sql []string, args [][]any) {
+	for _, q := range walkQueries(f, store.WalkOf(f), after, n) {
+		sql, args = append(sql, q.sql), append(args, q.args)
+	}
+	return sql, args
+}

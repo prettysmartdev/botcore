@@ -48,11 +48,10 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	t.Parallel()
 	st, out := dbtest.Open(t).Store, &output{}
 	e, err := New(st, Filled(Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 3,
-		Tree: model.DefaultTreeLimits, Logger: slog.New(slog.NewTextHandler(out, nil))}))
+		NoRunnerAfter: 50 * time.Millisecond, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.NewTextHandler(out, nil))}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.waits.after = 50 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- e.Run(ctx) }()
@@ -85,7 +84,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 	// Two threads stay in mind, one for each tenant. The rest is dealt with.
 	await.Until(t, "two threads to be remembered, and two lines in the log", func() bool { return left() == 2 && len(out.lines(text)) == 2 })
 	for _, l := range out.lines(text) {
-		if !strings.Contains(l, "runtime=misspelled") || !strings.Contains(l, "tenant=acme") && !strings.Contains(l, "tenant=other") {
+		if !strings.Contains(l, "runtime=misspelled") || !strings.Contains(l, "connected=[served]") || !strings.Contains(l, "fix=") || !strings.Contains(l, "tenant=acme") && !strings.Contains(l, "tenant=other") {
 			t.Errorf("the line is %s", l)
 		}
 	}
@@ -96,8 +95,7 @@ func TestWaitingForARuntimeIsLogged(t *testing.T) {
 }
 
 func TestWaitingIsBounded(t *testing.T) {
-	w := newWaiting()
-	w.after = 0
+	w := newWaiting(0)
 	for i := range 3 * waitingOf {
 		w.woken(fmt.Sprint(i))
 	}

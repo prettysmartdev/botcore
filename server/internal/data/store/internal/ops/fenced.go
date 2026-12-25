@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // Fenced is store.Fenced but for Append, on a transaction that has the thread's row
@@ -119,8 +120,18 @@ func (f *Fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, cap
 	if err != nil {
 		return 0, err
 	}
-	_, err = do(ctx, f.t, startThread, f.thread.ID)
-	return attempts, err
+	if _, err = do(ctx, f.t, startThread, f.thread.ID); err != nil {
+		return attempts, err
+	}
+	f.changed(store.TurnChange{Turn: turn, Attempt: attempts, Status: model.TurnRunning})
+	return attempts, nil
+}
+
+// changed notes what became of a turn.
+func (f *Fenced) changed(c store.TurnChange) {
+	c.Thread = f.thread
+	did := f.t.Did()
+	did.Turns = append(did.Turns, c)
 }
 
 var unstartTurn = SQL(`UPDATE turns SET status = 'queued', attempts = attempts - 1, epoch = 0,
@@ -151,6 +162,9 @@ func (f *Fenced) ParkTurn(ctx context.Context, turn string) error {
 	if err == nil && n == 0 {
 		return f.refused(ctx, turn, "parked")
 	}
+	if err == nil {
+		f.changed(store.TurnChange{Turn: turn, Status: model.TurnParked})
+	}
 	return err
 }
 
@@ -167,6 +181,9 @@ func (f *Fenced) EndTurn(ctx context.Context, turn string, status model.TurnStat
 	n, err := do(ctx, f.t, endTurn, turn, string(status), result, errMsg)
 	if err == nil && n == 0 {
 		return f.refused(ctx, turn, "ended again")
+	}
+	if err == nil {
+		f.changed(store.TurnChange{Turn: turn, Status: status, Err: errMsg})
 	}
 	return err
 }

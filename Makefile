@@ -215,3 +215,71 @@ postgres:
 
 postgres-stop:
 	docker stop $(POSTGRES_CONTAINER)
+
+## Releases, the npm packages and the local run
+
+.PHONY: binary dist image image-builder image-archive image-load npm-packages test-release test-image test-localrun
+
+# What a release is built with. VERSION is a tag such as v0.1.0. Without it the
+# binary says what Go knows about the build. This is the one place that names the
+# variables, which are in server/cmd/botcore.
+VERSION         ?=
+COMMIT          ?= $(shell git rev-parse HEAD 2>/dev/null)
+VERSION_PACKAGE := main
+RELEASE_LDFLAGS  = -s -w $(if $(VERSION),-X $(VERSION_PACKAGE).version=$(VERSION)) $(if $(COMMIT),-X $(VERSION_PACKAGE).commit=$(COMMIT))
+PLATFORMS       := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64
+IMAGE           ?= ghcr.io/prettysmartdev/botcore
+IMAGE_TAG        = $(IMAGE):$(or $(VERSION:v%=%),dev)
+
+# One binary as a release has it, static and for any system: GOOS=... GOARCH=... OUT=...
+OUT ?= $(CURDIR)/bin/botcore
+binary:
+	@cd server && CGO_ENABLED=0 GOOS='$(GOOS)' GOARCH='$(GOARCH)' go build -trimpath -buildvcs=false -ldflags '$(strip $(RELEASE_LDFLAGS))' -o '$(OUT)' ./cmd/botcore
+
+# All of them, as archives with checksums.txt in dist/release.
+dist:
+	@rm -rf dist/bin dist/release
+	@for p in $(PLATFORMS); do \
+		echo "== $$p"; os=$${p%_*}; ext=; if [ $$os = windows ]; then ext=.exe; fi; \
+		$(MAKE) --no-print-directory binary GOOS=$$os GOARCH=$${p#*_} OUT="$(CURDIR)/dist/bin/$$p/botcore$$ext" || exit 1; \
+	done
+	node tools/release/pack.mjs dist/bin dist/release
+
+# The image for this machine. A release builds the same file for two processors.
+image:
+	docker buildx build --load --tag '$(IMAGE_TAG)' --build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
+
+# What a release pushes: the image for both processors in one file. That needs a
+# builder of its own, which image-builder makes and selects. image-load takes
+# the one for this machine out of it with skopeo, so what is tried is what is
+# pushed.
+BUILDKIT := moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+image-builder:
+	docker buildx create --use --driver docker-container --driver-opt 'image=$(BUILDKIT)'
+image-archive:
+	@mkdir -p dist
+	docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --output type=oci,dest=dist/image.tar \
+		--build-arg 'VERSION=$(VERSION)' --build-arg 'COMMIT=$(COMMIT)' .
+image-load:
+	@rm -f dist/image-here.tar
+	skopeo copy oci-archive:dist/image.tar 'docker-archive:dist/image-here.tar:$(IMAGE_TAG)'
+	docker load --input dist/image-here.tar
+
+# What a release publishes on npm, as .tgz files in dist/npm: the SDK, and
+# @botcore/cli with the checksums that `make dist` made.
+npm-packages: $(NPM_INSTALLED)
+	cd ts && npm run --silent build
+	node tools/release/npm.mjs '$(VERSION)' dist/release/checksums.txt dist/npm
+
+# The launcher of @botcore/cli and the scripts of a release.
+test-release:
+	node --test npm/cli/test/*.test.js tools/release/*.test.mjs
+
+# Whether the image that `make image` or `make image-load` left runs botcore for a developer.
+test-image:
+	node tools/release/tryimage.mjs '$(IMAGE_TAG)' $(if $(VERSION),'$(VERSION)' '$(COMMIT)')
+
+# From an empty directory to a first reply, as a developer has it, with what this
+# copy builds in place of what a release publishes.
+test-localrun: $(NPM_INSTALLED)
+	node tools/localrun/localrun.mjs

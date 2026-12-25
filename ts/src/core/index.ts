@@ -17,6 +17,18 @@ export { Texts } from "./feed.js";
 export type { EarlyText, StepText, Update } from "./feed.js";
 export { formatGrant } from "./grant.js";
 export type { Grant, Verb } from "./grant.js";
+export type {
+  ConnectedRunner,
+  Effect,
+  RuntimeInfo,
+  StepStatus,
+  StepSummary,
+  ThreadFilter,
+  ThreadStatus,
+  ThreadSummary,
+  TurnStatus,
+  TurnSummary,
+} from "./lists.js";
 export { quote } from "./quote.js";
 export { defaultLogger, Log } from "./log.js";
 export type { Logger } from "./log.js";

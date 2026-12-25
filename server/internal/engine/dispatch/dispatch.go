@@ -33,6 +33,9 @@ type Runner struct {
 	Tenants  []string
 	MaxTurns int
 	Conn     RunnerConn
+	// Name is the id that the runner chose, Token the id of its token and Protocol
+	// the version that it speaks. They are for the list of runners only.
+	Name, Token, Protocol string
 	// Drop ends the runner's stream. A runner that is alive dials in
 	// again.
 	Drop func()

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,6 +41,40 @@ func TestServe(t *testing.T) {
 			t.Errorf("the log has no %q:\n%s", want, &out)
 		}
 	}
+}
+
+// TestMain is the binary itself for a test that needs it as a process.
+func TestMain(m *testing.M) {
+	if os.Getenv("BOTCORE_TEST_AS_BINARY") != "" {
+		main()
+	}
+	if dir := os.Getenv("BOTCORE_TEST_AS_STARTER"); dir != "" {
+		starter(dir)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// Without a terminal, such as in a pipe, there is nothing to show a view on.
+func TestTUIWithoutATerminal(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "tui", "--url", "http://127.0.0.1:1")
+	cmd.Env = append(os.Environ(), "BOTCORE_TEST_AS_BINARY=1", "BOTCORE_TOKEN=some-token", "TERM=xterm")
+	var out, log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &log
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || out.Len() > 0 || !strings.Contains(log.String(), "terminal") || !strings.Contains(log.String(), "Fix: ") {
+		t.Errorf("%v, stdout %q, stderr %q", err, &out, &log)
+	}
+}
+
+// serve is what "botcore serve" does with an instance.
+func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	i, err := open(ctx, cfg, log)
+	if err != nil {
+		return err
+	}
+	return i.Run(ctx)
 }
 
 // stopAt is a log that stops the program at a line. A logger writes one line at a

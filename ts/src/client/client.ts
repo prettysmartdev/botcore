@@ -1,5 +1,5 @@
 import { BotcoreError, encodeJSON } from "../core/index.js";
-import type { Event, Grant, Message, Selector } from "../core/index.js";
+import type { ConnectedRunner, Event, Grant, Message, Selector, ThreadFilter, ThreadSummary, TurnSummary } from "../core/index.js";
 import { Conn } from "../wire/index.js";
 import { never, Subscription } from "./subscribe.js";
 import type { SubscribeOptions } from "./subscribe.js";
@@ -23,6 +23,38 @@ export interface CallOptions {
    * timeout beforehand, so the call may have taken effect.
    */
   signal?: AbortSignal | undefined;
+}
+
+/** Which part of a list to read. By default, the first page. */
+export interface PageOptions extends CallOptions {
+  /** The most that the page may have. botcore gives 100 by default, and 500 at most. For turns it is 20 and 100. */
+  limit?: number | undefined;
+  /** The `next` of the page before. */
+  page?: string | undefined;
+}
+
+/** A part of a list of threads. */
+export interface ThreadPage {
+  threads: ThreadSummary[];
+  /**
+   * What to read the next page with. It is empty on the last page, and only there: a page can have
+   * few threads or none although more follow.
+   */
+  next: string;
+}
+
+/** A part of the list of runners. */
+export interface RunnerPage {
+  runners: ConnectedRunner[];
+  /** What to read the next page with. Empty on the last page. */
+  next: string;
+}
+
+/** A part of the list of a thread's turns. */
+export interface TurnPage {
+  turns: TurnSummary[];
+  /** What to read the next page with. Empty on the last page. */
+  next: string;
 }
 
 /** A thread to create, with a runtime or a bot. */
@@ -263,4 +295,77 @@ export class Client {
   getBot(name: string, { version = 0, signal = never }: CallOptions & { version?: number } = {}): Promise<Bot> {
     return this.#conn.getBot(signal, name, version);
   }
+
+  /**
+   * Reads a page of the threads that fit the filter. It needs the verb "read". The order is up to
+   * botcore and stays the same from page to page: a thread that is there and fits all the time is
+   * listed once. {@link Client.allThreads} goes through all pages.
+   */
+  listThreads(filter: ThreadFilter = {}, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<ThreadPage> {
+    return this.#conn.listThreads(signal, filter, limit, page);
+  }
+
+  /** Goes through all threads that fit the filter, and reads a page whenever it needs one. */
+  allThreads(filter: ThreadFilter = {}, { signal }: CallOptions = {}): AsyncGenerator<ThreadSummary, void> {
+    return all(async (page) => {
+      const { threads, next } = await this.listThreads(filter, { page, signal });
+      return { found: threads, next };
+    });
+  }
+
+  /**
+   * Reads a page of the runners that are connected to any instance. It takes an admin token and no
+   * grant. A runner is in the list a moment after it connects and gone a moment after it leaves. If
+   * its instance died, it stays for up to 30 seconds. {@link Client.allRunners} goes through all
+   * pages.
+   */
+  listRunners({ limit = 0, page = "", signal = never }: PageOptions = {}): Promise<RunnerPage> {
+    return this.#conn.listRunners(signal, limit, page);
+  }
+
+  /** Goes through all runners, and reads a page whenever it needs one. */
+  allRunners({ signal }: CallOptions = {}): AsyncGenerator<ConnectedRunner, void> {
+    return all(async (page) => {
+      const { runners, next } = await this.listRunners({ page, signal });
+      return { found: runners, next };
+    });
+  }
+
+  /**
+   * Reads a page of a thread's turns, the newest first, with their steps. It needs the verb "read".
+   * botcore gives 20 turns by default and 100 at most, each with up to 100 steps.
+   * {@link Client.allTurns} goes through all of both.
+   */
+  listTurns(thread: string, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<TurnPage> {
+    return this.#conn.listTurns(signal, thread, limit, page);
+  }
+
+  /**
+   * Goes through all turns of a thread, the newest first, each with all of its steps, and reads a
+   * page whenever it needs one.
+   */
+  async *allTurns(thread: string, { signal }: CallOptions = {}): AsyncGenerator<TurnSummary, void> {
+    const read = (page: string) => this.listTurns(thread, { page, signal });
+    for await (const turn of all(async (page) => {
+      const { turns, next } = await read(page);
+      return { found: turns, next };
+    })) {
+      while (turn.moreSteps) {
+        const [more] = (await read(turn.moreSteps)).turns;
+        turn.steps.push(...(more?.steps ?? []));
+        turn.moreSteps = more?.moreSteps ?? "";
+      }
+      yield turn;
+    }
+  }
+}
+
+/** Goes through the pages of a list. */
+async function* all<T>(read: (page: string) => Promise<{ found: T[]; next: string }>): AsyncGenerator<T, void> {
+  let page = "";
+  do {
+    const { found, next } = await read(page);
+    yield* found;
+    page = next;
+  } while (page);
 }

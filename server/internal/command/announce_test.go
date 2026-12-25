@@ -134,6 +134,9 @@ func TestOperationsAnnounce(t *testing.T) {
 		return e
 	})
 	does("ListEvents", "", func() *Error { _, _, e := c.ListEvents(ctx, id, thread, 0, 0, nil); return e })
+	does("ListThreads", "", func() *Error { _, e := c.ListThreads(ctx, id, model.ThreadFilter{}, 0, ""); return e })
+	does("ListTurns", "", func() *Error { _, e := c.ListTurns(ctx, id, thread, 0, ""); return e })
+	does("ListRunners", "", func() *Error { _, e := c.ListRunners(ctx, id, 0, ""); return e })
 	does("Heartbeat", "", func() *Error { _, e := c.Heartbeat(ctx, id, "r", []model.Lease{l}); return e })
 	does("SaveRefs", "", func() *Error { _, e := c.SaveRefs(ctx, id, l, map[string]string{"dir": "x"}, false, ""); return e })
 	does("BeginStep of a spawn", "stored work", begin("c", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent"}}))

@@ -129,6 +129,11 @@ func TestTLS(t *testing.T) {
 		}
 	}
 
+	// What the HTTP server has to say is in the log like all else.
+	await.Until(t, "the refused call to be logged", func() bool {
+		return regexp.MustCompile(`level=WARN msg="http: TLS handshake error`).MatchString(out.String())
+	})
+
 	// Files that don't work stop it before it opens anything.
 	for _, bad := range [][2]string{{cert + "x", key}, {cert, cert}} {
 		cfg := config.Config{TLSCert: bad[0], TLSKey: bad[1]}

@@ -57,6 +57,9 @@ type Options struct {
 	// PollInterval is how often to look for events for live readers without
 	// being told.
 	PollInterval time.Duration
+	// NoRunnerAfter is how long a turn waits before the log says that no runner here
+	// serves its runtime.
+	NoRunnerAfter time.Duration
 	// CatchUps is how many reads of the database for single live readers may run
 	// at once, and TenantCatchUps how many of them for one tenant. 0 is a share of
 	// what there is.
@@ -82,6 +85,8 @@ type Engine struct {
 
 	deletions pace.Nudge // says to look for deletions now
 	cancels   pace.Nudge // the same for running turns that were cancelled
+	joined    pace.Nudge // says that a runner has connected or left
+	turns     *turnLog
 	waits     *waiting
 	offers    *offers
 	outage    *outage
@@ -95,7 +100,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if o.Workers < 1 {
 		return nil, fmt.Errorf("the number of workers must be at least 1")
 	}
-	if err := cmp.Or(config.Need("the sweep interval", o.SweepInterval), config.Need("the deletion redelivery time", o.DeletionRedelivery),
+	if err := cmp.Or(config.Need("the sweep interval", o.SweepInterval), config.Need("the time until a turn without a runner is logged", o.NoRunnerAfter), config.Need("the deletion redelivery time", o.DeletionRedelivery),
 		config.Need("the number of deletions that are sent at once", o.Tuning.DeletionBatch)); err != nil {
 		return nil, err
 	}
@@ -109,7 +114,8 @@ func New(st store.Store, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), waits: newWaiting(), outage: outage}
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), joined: pace.NewNudge(),
+		turns: newTurnLog(o.Logger), waits: newWaiting(o.NoRunnerAfter), outage: outage}
 	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
 		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})
 	if err != nil {
@@ -158,6 +164,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.bus.Run(ctx) })
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
+	wg.Go(func() { e.writePresence(ctx) })
 	wg.Go(func() {
 		e.outage.watch(ctx, func(ctx context.Context) error {
 			_, err := within(ctx, func(ctx context.Context) (map[string]int, error) { return e.st.HeldBy(ctx, nil) })
@@ -183,11 +190,13 @@ func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func(
 	leave := e.Runners.Add(rn)
 	e.Nudge(ctx)
 	e.nudgeDeletions()
+	e.joined.Poke()
 	// From then on it can take over what others have lost.
 	later := time.AfterFunc(time.Until(rn.Known().Add(e.outage.wait)), e.outage.over)
 	return func() {
 		later.Stop()
 		leave()
+		e.joined.Poke()
 	}
 }
 

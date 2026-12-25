@@ -90,6 +90,7 @@ type Server struct {
 	deleted []string
 	targets []string
 	events  []core.Event
+	lists   lists
 	left    int
 }
 

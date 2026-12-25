@@ -43,6 +43,7 @@ type Commands struct {
 	o       Options
 	log     *slog.Logger
 	tenants *tenants.Gauge
+	sealer  *sealer
 }
 
 // newCommands checks the options.
@@ -59,7 +60,7 @@ func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, erro
 	if o.Logger == nil {
 		return nil, errors.New("the operations need a logger")
 	}
-	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant)}, nil
+	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), sealer: &sealer{st: st}}, nil
 }
 
 // reach refuses a thread, or the thread of a turn, that is outside of what the
@@ -300,7 +301,7 @@ func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn Ru
 	ctx, drop := id.Watch(ctx)
 	defer drop()
 	remove := c.eng.Connect(ctx, &dispatch.Runner{ID: id.owner(h.RunnerID), Runtimes: h.Runtimes, Tenants: tenants,
-		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Drop: drop})
+		MaxTurns: h.MaxTurns, Conn: ownConn{conn, id}, Name: h.RunnerID, Token: id.token, Protocol: ProtocolVersion, Drop: drop})
 	defer remove()
 	log := c.log.With("runner", h.RunnerID, "token", id.tokenName())
 	began := time.Now()

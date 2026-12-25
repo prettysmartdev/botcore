@@ -31,10 +31,24 @@ import (
 // connectTimeout is how long opening may take.
 const connectTimeout = 10 * time.Second
 
+// ErrLocked is what an error is, for errors.Is, if another program has the SQLite
+// file locked. It is a model.ErrUnreachable too.
+var ErrLocked = errors.New("another program has the database locked")
+
 // unreachable makes err a model.ErrUnreachable. Its text stays the same.
 type unreachable struct{ error }
 
-func (e unreachable) Unwrap() []error { return []error{e.error, model.ErrUnreachable} }
+func (e unreachable) Unwrap() []error {
+	if sqlite.IsLocked(e.error) {
+		return []error{e.error, model.ErrUnreachable, ErrLocked}
+	}
+	return []error{e.error, model.ErrUnreachable}
+}
+
+// missing makes err an fs.ErrNotExist too. Its text stays the same.
+type missing struct{ error }
+
+func (e missing) Unwrap() []error { return []error{e.error, fs.ErrNotExist} }
 
 // marked makes err a model.ErrUnreachable if it is an outage.
 func marked(outage bool, err error) error {
@@ -73,7 +87,7 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 	if isFile {
 		s, err := sqlite.Open(ctx, path, false)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("there is no file %s: %w", path, &model.SchemaError{})
+			return nil, missing{fmt.Errorf("there is no file %s: %w", path, &model.SchemaError{})}
 		}
 		if err != nil {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))

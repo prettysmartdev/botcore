@@ -1,4 +1,4 @@
-import type { Message, Selector } from "../core/index.js";
+import type { Effect, Message, RuntimeInfo, Selector } from "../core/index.js";
 
 // The schema in plain types, so that nothing above this layer sees a generated
 // one. JSON is text here, as it is on the wire.
@@ -8,14 +8,6 @@ export interface Hello {
   runnerId: string;
   runtimes: RuntimeInfo[];
   maxTurns: number;
-}
-
-export interface RuntimeInfo {
-  name: string;
-  version: string;
-  replay: boolean;
-  steer: boolean;
-  park: boolean;
 }
 
 /** A runner's ownership of a thread. */
@@ -108,8 +100,6 @@ export interface LeaseState {
   /** A turn waits for a thread held between turns. */
   waiting: boolean;
 }
-
-export type Effect = "pure" | "idempotent" | "once";
 
 /** The start of a step: a step whose work the runner does, or one of botcore's. */
 export interface Begin {

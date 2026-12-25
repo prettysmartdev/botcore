@@ -10,6 +10,8 @@ Build:
 
 Test:
 - Lint: `go vet`, TypeScript in strict mode, `buf lint`.
+- From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database that an earlier version left. See [Local Development](localdev.md).
+- Everything that a release builds, for every system, and the container image, which is started. Nothing is published.
 - `make outside`: the published Go modules, packed as a release would, install and build outside of the repository.
 - `buf breaking` against the default branch.
 - The store suite on Postgres and on SQLite.
@@ -25,19 +27,60 @@ Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILUR
 The actions that the pipelines use are pinned to a commit, with the version beside it. A tag can be moved to other code, a commit can't.
 
 Releases:
-- Tagged from the default branch once every pipeline passes. Nothing is tagged yet (planned, #15).
-- The Go modules need three steps, because `sdk` and `server` name the version of `proto` that they need. Until the first release that is a commit on main, and it can lack what a later commit added to `proto`:
+- Tagged from the default branch once every pipeline passes. Nothing is tagged yet.
+- Everything has one version: the binary, the image, the Go modules and the npm packages.
+- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Until the first release these are commits on main, and they can lack what a later commit added:
   1. Tag `proto/vX.Y.Z`.
-  2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/` and in `server/`, each with `GOWORK=off`.
-  3. Tag that commit `sdk/vX.Y.Z` and `server/vX.Y.Z`.
+  2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
+  3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.
+- Then tag the same commit `vX.Y.Z` and push that tag, by itself: GitHub starts nothing if more than three tags come at once. It starts [`release.yml`](../../.github/workflows/release.yml), which does this:
+  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version. If not, nothing is published.
+  2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, packs them as archives with `checksums.txt` (SHA-256), and checks that the one for this machine knows its version and commit. Nothing from npm runs in this job. Another one builds the npm packages and installs them, to see that they work.
+  3. It builds the image for `linux/amd64` and `linux/arm64` into one file, and tries the one for amd64 from that file. Nothing starts the one for arm64, or a binary for macOS, Windows or arm64.
+  4. When all of that has worked, it makes the GitHub release. It is a draft until all files are there.
+  5. It pushes the image from step 3 to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`.
+  6. It builds the npm packages again, with the `checksums.txt` that is public now, and tries them against the public release. Then it publishes `@botcore/sdk` and `@botcore/cli`.
+- What builds has no secret and may write nothing. What publishes takes the files from there, installs nothing and runs only [`tools/release/publish.mjs`](../../tools/release/publish.mjs), with its tests in `make test-release`.
+- Every job of a run can replace the files that another one left for the next. So the job that makes them also hands over their digest, as an output of the job, and the one that publishes compares it.
+- The job that publishes on npm never publishes the packages that it is handed. It reads their files, checks them and packs them again with the writer of this repository, so what npm gets has nothing of the archive that came. For `@botcore/cli`, the files have to be exactly those of the commit, with the checksums of the public release. For `@botcore/sdk`, `package.json`, `README.md` and `LICENSE` have to be those of the commit, and everything else is below `dist/`, without another `package.json` or a `node_modules` there. Both are checked before the first one is published.
+- After each `npm publish`, it gets the version back from npm and compares it with what it made, byte for byte but for the compression. The same decides about a version that is on npm already: if it is the same, an earlier run published it and this one goes on, and if not, the job fails. So a run that is repeated can finish, and a version that somebody else published is never taken for this one.
+- What is still taken on trust:
+  - For `dist/` of `@botcore/sdk`, the TypeScript compiler and the packages in `ts/package-lock.json`, which make it. One that was tampered with could change what is in `dist/`, and that runs in the programs that use the SDK. It can't add an install script, and can't change the binaries, the image or `@botcore/cli`.
+  - For the binaries, Go and its modules, with the checksums in `go.sum`.
+  - For the image, the same, the base image and BuildKit, which are pinned by digest in the [`Dockerfile`](../../Dockerfile) and the [`Makefile`](../../Makefile).
+  - For everything, the pinned actions and what GitHub's machines have installed: Docker, skopeo, `gh`, and Node with npm.
+- `latest`, on GitHub, in the registry of the image and on npm: each step decides it when it publishes, from the GitHub releases that are public at that moment, and not from tags. So a job that is run again days later doesn't take it from a higher version. On npm, a prerelease such as `v0.2.0-rc.1` gets the tag `next`, and a fix to an older version `previous`.
+- One release runs at a time. GitHub lets only one more wait: if a third tag comes, the one that waited is cancelled. Push the next tag when a release is done, or run the cancelled one again.
+- npm makes the first version of a package `latest`, whatever it is told. So a prerelease is refused while `@botcore/sdk` or `@botcore/cli` isn't on npm. The first release is one that everybody may get, such as `v0.1.0`.
+- A fix to an older version, such as `v0.1.1` after `v0.2.0`, can only be released from a commit on main. There is no way yet to release from a branch: the checks refuse a commit that isn't on main, and CI doesn't run for one.
+- To try all of it but the publishing, start the workflow by hand.
+
+If a job of a release fails:
+- Run the failed jobs again. They take what was built before. What is public stays as it is: a GitHub release that is complete and from this commit is accepted, also if its files have other bytes than a new build, as after a fix release of Go. npm gets the checksums of what is public.
+- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again.
+- If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
+
+Go in a release:
+- The binaries take the newest fix release of the version that CI tests with (`1.26.x`).
+- The image takes the one that [`Dockerfile`](../../Dockerfile) names, with its digest. Nothing updates that by itself. Look for a newer one before each release: `docker buildx imagetools inspect golang:1.26` prints the digest, and `docker run --rm golang:1.26 go version` the version. Change both in the `Dockerfile`, in a pull request. `BUILDKIT` in the `Makefile` is the same for the program that builds the image.
+- A release with a new schema version adds the database of the version before it to `tools/localrun/testdata`.
+
+What the owner of the repository sets up once:
+- The environment `release`, in the settings of the repository, before the first tag. Every job that publishes uses it. Allow it only for tags that match `v*`, and add required reviewers if somebody should agree to each release. If it isn't there, GitHub makes one without any protection.
+- In that environment, and not in the repository, the secret `NPM_TOKEN`: a granular access token of npm that may publish in the scope `@botcore`, which has to belong to the project. Without it the npm step says so and is skipped, and everything else is published.
+- Better, later: npm's trusted publishing, where npm trusts this workflow and there is no token to keep. It is set up for each package once that is on npm. The workflow would need a change for it.
+- A rule that lets only maintainers push or delete tags that match `v*`, `proto/v*`, `sdk/v*` and `server/v*`.
+- After the first release, make the package `botcore` on ghcr.io public. GitHub makes it private.
+- The rest uses the token of the workflow itself. Only the job that makes the release can write to the repository, and only the one for the image to its packages. The workflow never runs for a pull request.
 
 Versioning:
 - Semantic versions for the server, each SDK and each bridge.
 - The protocol version is separate. From version 3 on, the server supports the current and the previous one (planned).
 
-Publishing (planned, #15):
-- Server: binaries and a container image.
+Publishing:
+- Server: binaries, a container image, the Go module and the npm package `@botcore/cli`, which fetches the binary.
 - SDKs: Go modules, the npm package `@botcore/sdk` and a Rust crate (planned).
+- Released binaries are not signed, but the checksums are published with them and inside `@botcore/cli`.
 
 Deployment:
 - None from this repository. Users deploy their own. A Helm chart and an operator (planned, #17).

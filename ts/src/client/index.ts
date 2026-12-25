@@ -18,6 +18,18 @@ import "../guard/client.js";
 
 export { BotcoreError, hasCode, isRetryable, isUnreachable, Texts } from "../core/index.js";
 export type { EarlyText, ErrorCode, Event, Grant, Message, Selector, StepText, Update, Verb } from "../core/index.js";
+export type {
+  ConnectedRunner,
+  Effect,
+  RuntimeInfo,
+  StepStatus,
+  StepSummary,
+  ThreadFilter,
+  ThreadStatus,
+  ThreadSummary,
+  TurnStatus,
+  TurnSummary,
+} from "../core/index.js";
 export { Client } from "./client.js";
-export type { Answered, Bot, CallOptions, Config, Input, NewThread, Page, Submitted } from "./client.js";
+export type { Answered, Bot, CallOptions, Config, Input, NewThread, Page, PageOptions, RunnerPage, Submitted, ThreadPage, TurnPage } from "./client.js";
 export type { SubscribeOptions, Subscription } from "./subscribe.js";

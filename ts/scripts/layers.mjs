@@ -27,13 +27,14 @@ const rules = {
   // Stand-ins for botcore, for tests.
   wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"], passesOn: ["core", "runtime"] },
+  testing: {}, // starts the botcore binary for the tests of a program
   openresponsestest: { layers: ["core"] }, // a scripted model endpoint, for tests
   conformance: { packages: ["@botcore/sdk"] }, // the runner for ../conformance
   // Tests that start programs. They use the package as an app would, and the schema.
   e2e: { layers: ["gen"], entries: ["openresponsestest"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
 };
 
-const guarded = ["runtime", "runtimetest", "openresponses", "acp", "client", "bff"];
+const guarded = ["runtime", "runtimetest", "testing", "openresponses", "acp", "client", "bff"];
 
 // Every way to name another module, whatever its quotes: `import`, `import type`, `export … from`,
 // `import()`, also in a type, and `require()`. A match in a comment or a string counts too: it is

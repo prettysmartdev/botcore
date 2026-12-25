@@ -42,3 +42,7 @@ node_modules/
 /tools/outside/outside
 # The database of the README and of `make dev`
 /botcore.db*
+
+# Built by `make dist` and `make npm-packages`, and fetched by @botcore/cli
+/dist/
+/npm/cli/vendor/

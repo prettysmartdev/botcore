@@ -20,13 +20,19 @@ type PostgresQuerier interface {
 
 // MigratePostgres brings the tables in the schema that the connection's
 // search_path selects to Version. It works in one transaction, so a failed
-// migration leaves nothing behind. Several instances may call it at once:
+// migration leaves nothing behind. Only an index that is no longer used goes in
+// another one after that. Several instances may call it at once:
 // one migrates and the others wait and find nothing to do. A database that
 // is newer than Version, or has a layout from before the first migration, is a
 // model.SchemaError and is left alone. It returns the versions that it applied, in
 // order, and none if the tables were at Version already.
 func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
 	var applied []int
+	var left bool // an index that has to go
+	dropOld := func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DROP INDEX IF EXISTS threads_scope_old`)
+		return err
+	}
 	// Read committed, so that what is read after waiting for the lock is
 	// what the instance before us committed.
 	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -67,10 +73,26 @@ func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) 
 			}
 			applied = append(applied, m.version)
 		}
-		return nil
+		if _, err := tx.Exec(ctx, addPageKeyPostgres); err != nil {
+			return err
+		}
+		if found == 0 { // nobody else sees the tables yet
+			return dropOld(tx)
+		}
+		return tx.QueryRow(ctx, `SELECT to_regclass('threads_scope_old') IS NOT NULL`).Scan(&left)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("migrate the database schema: %w", err)
+	}
+	if !left {
+		return applied, nil
+	}
+	// It has nothing locked while it waits, so whoever it waits for can go on. Until
+	// it is done, the index only costs some writing. If this fails, the next call
+	// does it.
+	err = pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{}, func(tx pgx.Tx) error { return dropOld(tx) })
+	if err != nil {
+		return applied, fmt.Errorf("the database schema is migrated, but an index that nobody uses any more is still there; the next migration removes it: %w", err)
 	}
 	return applied, nil
 }

@@ -17,7 +17,7 @@ func Filled(o Options) Options {
 	o.Tree = cmp.Or(o.Tree, model.DefaultTreeLimits)
 	o.AskHoldLimit = cmp.Or(o.AskHoldLimit, 15*time.Minute)
 	o.DeletionRedelivery, o.OutboxRedelivery = cmp.Or(o.DeletionRedelivery, time.Minute), cmp.Or(o.OutboxRedelivery, time.Minute)
-	o.PollInterval = cmp.Or(o.PollInterval, time.Second)
+	o.PollInterval, o.NoRunnerAfter = cmp.Or(o.PollInterval, time.Second), cmp.Or(o.NoRunnerAfter, 10*time.Second)
 	o.Tuning = cmp.Or(o.Tuning, config.Tuned())
 	o.Logger = cmp.Or(o.Logger, slog.New(slog.DiscardHandler))
 	return o

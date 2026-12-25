@@ -76,7 +76,7 @@ func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) 
 	if o.Listen {
 		if i.ln, err = net.Listen("tcp", cfg.Listen); err != nil {
 			app.Close()
-			return nil, fmt.Errorf("can't listen on %s: %w", cfg.Listen, err)
+			return nil, command.CantListen(cfg.Listen, err)
 		}
 		i.srv.MaxHeaderBytes = app.Access.Limits().Header
 	}
@@ -102,12 +102,22 @@ func (i *Instance) configure(cfg config.Config) error {
 	// Its base context is not the one of Run: that would cut every call off in
 	// the middle, commits included, once the instance is told to stop.
 	i.srv = &http.Server{Handler: i.Handler(), Protocols: protocols, TLSConfig: secure,
+		// Without it, the server writes past the log, and into a view in the terminal.
+		ErrorLog: slog.NewLogLogger(i.log.Handler(), slog.LevelWarn),
 		// The frontend limits the body. There is no ReadTimeout, because it would
 		// end the streams too.
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute,
 		// Notice a runner whose host vanished without closing its stream.
 		HTTP2: &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second}}
 	return nil
+}
+
+// Addr is the address that it listens on. Empty without a listener.
+func (i *Instance) Addr() string {
+	if i.ln == nil {
+		return ""
+	}
+	return i.ln.Addr().String()
 }
 
 // Handler takes calls that need a token. It works from Open until Run stops.
@@ -368,3 +378,6 @@ func only(err, target error) bool {
 	}
 	return err == target
 }
+
+// Probe calls the botcore at a URL as a client and as a runner would.
+func Probe(ctx context.Context, url, token string) command.Probed { return rpc.Probe(ctx, url, token) }

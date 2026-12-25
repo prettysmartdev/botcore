@@ -324,6 +324,9 @@ type Credentials struct {
 	Token string
 	// From is the address that the call came from.
 	From string
+	// Origin is what a browser says about the page that makes the call. It is empty
+	// for every other program.
+	Origin string
 	// Grants are the values of the grant header: none, or one that narrows the
 	// call.
 	Grants []string
@@ -339,6 +342,12 @@ type Credentials struct {
 func (a *Access) Identify(ctx context.Context, c Credentials) (Identity, *Error) {
 	if e := checkVersion(c.Version); e != nil {
 		return Identity{}, e
+	}
+	if c.Token == config.DevToken && c.Origin != "" {
+		// Everybody knows this token, and a page of any site can bring the browser of
+		// a developer to call the developer's own machine.
+		return Identity{}, &Error{Code: CodeDenied, Message: "botcore dev takes no calls from browsers",
+			Fix: "have the page call your app's backend, which calls botcore; the SDK's bff package is made for that"}
 	}
 	id, e := a.identify(ctx, c.Token, c.From)
 	if e != nil {
@@ -400,6 +409,9 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	}
 	if !stored {
 		name = "" // who knows what it is
+		if token == config.DevToken {
+			refused.Fix = "this is the token of \"botcore dev\", which no other botcore takes; send one that \"botcore token create\" printed"
+		}
 		return wrong("wrong")
 	}
 	t, err := a.find(ctx, name)

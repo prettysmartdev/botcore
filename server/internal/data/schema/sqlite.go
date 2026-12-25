@@ -54,6 +54,9 @@ func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
 		}
 		applied = append(applied, m.version)
 	}
+	if _, err := tx.ExecContext(ctx, addPageKeySQLite); err != nil {
+		return nil, err
+	}
 	return applied, tx.Commit()
 }
 

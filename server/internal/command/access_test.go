@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -251,6 +252,10 @@ var clientOps = []struct {
 	}},
 	{"list events", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
 		_, _, e := c.ListEvents(ctx, id, thread, 0, 0, nil)
+		return e
+	}},
+	{"list turns", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
+		_, e := c.ListTurns(ctx, id, thread, 0, "")
 		return e
 	}},
 	{"subscribe to a thread", VerbRead, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
@@ -1223,5 +1228,159 @@ func TestWatchEndsWithTheInstance(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Errorf("the stream was ended with %v", context.Cause(ctx))
+	}
+}
+
+// A list shows what the grant covers and nothing else, whatever is asked for.
+func TestListThreadsWithinTheGrant(t *testing.T) {
+	r := newAccessRig(t)
+	c := r.app.Commands
+	eng, below := r.thread("agent", "acme", "eng"), r.thread("agent", "acme", "eng", "u1")
+	others := []string{r.thread("agent", "acme"), r.thread("agent", "acme", "engineering"), r.thread("agent", "other")}
+	_, runner := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	list := func(id Identity, f model.ThreadFilter) (out []string, _ *Error) {
+		t.Helper()
+		for page := ""; ; {
+			got, e := c.ListThreads(t.Context(), id, f, 1, page)
+			if e != nil {
+				return nil, e
+			}
+			for _, s := range got.Threads {
+				out = append(out, s.ID)
+			}
+			if page = got.Next; page == "" {
+				slices.Sort(out)
+				return out, nil
+			}
+		}
+	}
+	for what, id := range map[string]Identity{"nobody": {}, "a runner": r.identify(runner), "a grant without read": r.identify(testToken, "write,decide;acme/eng")} {
+		_, e := list(id, model.ThreadFilter{})
+		code(t, "a list for "+what, e, CodeDenied)
+	}
+	id := r.identify(testToken, "read;acme/eng")
+	mine := []string{eng, below}
+	slices.Sort(mine)
+	for _, tc := range []struct {
+		id   Identity
+		f    model.ThreadFilter
+		want []string
+	}{
+		{id, model.ThreadFilter{}, mine},
+		{id, model.ThreadFilter{Under: model.Scope{"acme", "eng"}, Runtime: "agent", Status: model.ThreadIdle}, mine},
+		{id, model.ThreadFilter{Under: model.Scope{"acme", "eng", "u1"}}, []string{below}},
+		{id, model.ThreadFilter{IDPrefix: eng[:8]}, []string{eng}},
+		{id, model.ThreadFilter{IDPrefix: others[0]}, nil}, // as for one that isn't there
+		{id, model.ThreadFilter{IDPrefix: others[2][:3]}, nil},
+		{r.identify(testToken, "read;other"), model.ThreadFilter{}, others[2:]},
+	} {
+		got, e := list(tc.id, tc.f)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if tc.f.IDPrefix != "" && len(tc.want) == 0 {
+			// Few digits can be those of a thread of the grant too.
+			got = slices.DeleteFunc(got, func(id string) bool { return slices.Contains(mine, id) })
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%+v lists %v; want %v", tc.f, got, tc.want)
+		}
+	}
+	if got, e := list(Local(), model.ThreadFilter{}); e != nil || len(got) != 5 {
+		t.Errorf("an admin sees %v, %v; want all five", got, e)
+	}
+	for _, scope := range []model.Scope{{"acme"}, {"acme", "engineering"}, {"acme", "en"}, {"other"}} {
+		_, e := list(id, model.ThreadFilter{Under: scope})
+		code(t, fmt.Sprintf("a list under %q", scope), e, CodeDenied)
+	}
+
+	// A page token gives nothing away and lets nobody in.
+	first, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "")
+	if e != nil || first.Next == "" {
+		t.Fatalf("%+v, %v; want a page with a next one", first, e)
+	}
+	odd := pagePlace{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: []byte("a"), ID: "00000000-0000-0000-0000-000000000000"}
+	if got, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 100, sealed(t, c, odd)); e != nil || len(got.Threads) != 2 {
+		t.Errorf("a token that names a place outside of the grant gives %+v, %v", got, e)
+	}
+	odd.ID = "x"
+	for what, do := range map[string]func() *Error{
+		"a token for other filters": func() *Error {
+			_, e := c.ListThreads(t.Context(), id, model.ThreadFilter{Runtime: "agent"}, 1, first.Next)
+			return e
+		},
+		"a token of another grant": func() *Error {
+			_, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), model.ThreadFilter{}, 1, first.Next)
+			return e
+		},
+		"a token of the other list": func() *Error { _, e := c.ListRunners(t.Context(), Local(), 1, first.Next); return e },
+		"no token":                  func() *Error { _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "%"); return e },
+		"no id": func() *Error {
+			_, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, sealed(t, c, odd))
+			return e
+		},
+		"a limit below zero": func() *Error { _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, -1, ""); return e },
+		"an empty scope":     func() *Error { _, e := list(id, model.ThreadFilter{Under: model.Scope{}}); return e },
+		"an unknown status":  func() *Error { _, e := list(id, model.ThreadFilter{Status: "done"}); return e },
+		"a zero byte":        func() *Error { _, e := list(id, model.ThreadFilter{Runtime: "a\x00"}); return e },
+	} {
+		code(t, what, do(), CodeInvalid)
+	}
+}
+
+func TestListRunnersNeedsAnAdmin(t *testing.T) {
+	r := newAccessRig(t)
+	r.run()
+	c := r.app.Commands
+	token, secret := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	for what, id := range map[string]Identity{"nobody": {}, "a grant": r.identify(testToken, "read,write,decide;acme"), "a runner": r.identify(secret)} {
+		_, e := c.ListRunners(t.Context(), id, 0, "")
+		code(t, "the runners for "+what, e, CodeDenied)
+	}
+	_, e := c.ListRunners(t.Context(), Local(), -1, "")
+	code(t, "a limit below zero", e, CodeInvalid)
+
+	in, _ := r.work(r.identify(secret), "one", 2, "agent")
+	r.work(Local(), "two", 1, "other", "third") // which can't take the turn below
+	var all []model.ConnectedRunner
+	for deadline := time.Now().Add(15 * time.Second); len(all) < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the list has %+v; want two runners", all)
+		}
+		all = nil
+		for page := ""; ; {
+			got, e := c.ListRunners(t.Context(), Local(), 1, page)
+			if e != nil || len(got.Runners) > 1 {
+				t.Fatal(got, e)
+			}
+			all = append(all, got.Runners...)
+			if page = got.Next; page == "" {
+				break
+			}
+		}
+	}
+	slices.SortFunc(all, func(a, b model.ConnectedRunner) int { return strings.Compare(a.Name, b.Name) })
+	if one := all[0]; one.Name != "one" || one.Token != token || !slices.Equal(one.Tenants, []string{"acme"}) || one.MaxTurns != 2 || one.Protocol != ProtocolVersion || one.Instance == "" {
+		t.Errorf("the runner with a token is %+v", one)
+	}
+	if two := all[1]; two.Name != "two" || two.Token != "" || two.Tenants != nil || len(two.Runtimes) != 2 || two.Runtimes[0] != (model.OfferedRuntime{Name: "other", Version: "v1", Replay: true, Park: true}) {
+		t.Errorf("the runner without one is %+v", two)
+	}
+
+	// A thread names its runner by the id that the runner chose, and not the token.
+	thread := r.thread("agent", "acme")
+	r.submit(thread)
+	r.accept(r.identify(secret), r.got(in).Offer)
+	got, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), model.ThreadFilter{Status: model.ThreadRunning}, 0, "")
+	if e != nil || len(got.Threads) != 1 || got.Threads[0].Owner != "one" || got.Threads[0].LeaseExpired {
+		t.Errorf("the running threads are %+v, %v", got, e)
+	}
+}
+
+func TestOwnName(t *testing.T) {
+	for owner, want := range map[string]string{"": "", "r": "r", "a/b": "a/b", "abcdefghij12/r": "r", "abcdefghij12/a/b": "a/b", "ABCDEFGHIJ12/r": "ABCDEFGHIJ12/r"} {
+		if got := ownName(owner); got != want {
+			t.Errorf("%q is %q; want %q", owner, got, want)
+		}
 	}
 }

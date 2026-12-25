@@ -7,11 +7,12 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // limiter checks each message against the limits before its operation runs. It
@@ -66,6 +67,11 @@ type rule struct {
 // noLimit is for a list that only the size of the request limits.
 const noLimit = math.MaxInt
 
+// maxPageToken is more than any page token has. The longest have a scope or the key
+// of a step, and about 2600 bytes is the most that an index on Postgres takes. In a
+// token they take 16 bytes for 9, and the seal adds 28.
+const maxPageToken = 16 << 10
+
 // fields are the rules, by message and field.
 func (l limiter) fields(name protoreflect.FullName) rule {
 	switch name {
@@ -84,6 +90,9 @@ func (l limiter) fields(name protoreflect.FullName) rule {
 		return rule{bytes: l.LabelValue, key: l.LabelKey, entries: l.Labels}
 	case "botcore.v1.CreateThreadRequest.scope", "botcore.v1.ScopePath.tiers":
 		return rule{entries: l.Tiers}
+	case "botcore.v1.ListThreadsRequest.page_token", "botcore.v1.ListRunnersRequest.page_token",
+		"botcore.v1.ListTurnsRequest.page_token":
+		return rule{bytes: maxPageToken}
 	case "botcore.v1.SpawnSpec.refs", "botcore.v1.CommitStepRequest.refs", "botcore.v1.SaveRefsRequest.refs", "botcore.v1.PutBotRequest.refs":
 		return rule{bytes: model.MaxRefBytes}
 	case "botcore.v1.HeartbeatRequest.leases":

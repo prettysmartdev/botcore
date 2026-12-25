@@ -1,7 +1,7 @@
 import { Bell, BotcoreError, now, onAbort, Scope, timer } from "../core/index.js";
 import { crashed } from "../wire/index.js";
-import type { Conn, Held, Lease, Offer, RuntimeInfo } from "../wire/index.js";
-import type { Log } from "../core/index.js";
+import type { Conn, Held, Lease, Offer } from "../wire/index.js";
+import type { Log, RuntimeInfo } from "../core/index.js";
 
 /**
  * What a hold is doing.
