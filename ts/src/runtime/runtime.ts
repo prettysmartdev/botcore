@@ -61,7 +61,10 @@ export interface Session {
    * Runs one turn. Returning means that the turn is done, and throwing that it failed,
    * except for the errors below. If the runner stood still for too long to keep the
    * thread, or a call on `turn` gave up because botcore couldn't be reached, no failure is
-   * stored: the turn runs again, whatever the error.
+   * stored: the turn runs again, whatever the error. An `AbortSignal.timeout` of the runtime's
+   * own that ends such a call counts too, and any abort with a reason of that name. Work that
+   * blocks the event loop counts as standing still. A turn of a runtime that can't replay fails
+   * all the same.
    *
    * `turn.signal` ends when the turn has to stop, and its reason says why: an error
    * with the code `cancelled` or `lease_lost`, or that the runner is stopping. Throw
@@ -178,7 +181,8 @@ export interface Turn {
    * that failure too, because its work was done.
    *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
-   * began earlier and never reported back.
+   * began earlier and never reported back, or if fn threw after the runner stood still for too
+   * long to keep the thread. Then nothing is stored.
    */
   step<T>(key: string, effect: Effect, fn: StepFunction<T>, options?: CallOptions): Promise<T>;
   /**

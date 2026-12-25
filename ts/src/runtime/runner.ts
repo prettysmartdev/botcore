@@ -322,6 +322,10 @@ class Runner {
     // as nobody else has the thread, and only botcore knows that.
     h.unrely();
     const end = turn.conclude(err);
+    if (turn.dropped) {
+      await this.#handBack(h, session);
+      return { session: undefined, unstarted: "", stay: false };
+    }
     if (!end) return { session, unstarted, stay: false };
     try {
       return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
@@ -409,6 +413,18 @@ class Runner {
     } finally {
       clearTimeout(limit);
     }
+  }
+
+  /**
+   * Closes the instance, if there is one, and gives a thread up whose turn has to run again. The
+   * turn's attempt counts, or one that breaks each time would never end. There is no pause: the
+   * thread may be somebody else's by now, and botcore can't refuse what a pause does. If botcore
+   * isn't told, the lease has to run out.
+   */
+  async #handBack(h: Hold, session: Session | undefined): Promise<void> {
+    h.handedBack(); // from now on, a close that never settles doesn't hold the thread
+    if (session) await this.#close(h, session);
+    await this.#release(h, { refs: {}, release: true, unstarted: "" });
   }
 
   async #release(h: Hold, save: Save): Promise<void> {

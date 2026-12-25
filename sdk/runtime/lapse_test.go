@@ -5,12 +5,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire/wiretest"
 )
 
 // These tests are of the moment after a process has stood still, when the lease is
@@ -26,17 +27,10 @@ func suspended(t *testing.T, d time.Duration) (*hold, *turn) {
 	conn := wire.New(wire.Options{Handler: http.NotFoundHandler(), Token: "secret"})
 	h := newHold(t.Context(), t.Context(), conn, wire.Offer{TTL: lapseTTL}, slog.New(slog.DiscardHandler))
 	t.Cleanup(h.release)
+	h.runtime.Replay = true
 	h.accepted(lapseTTL, time.Now())
-	h.extended = h.extended.Add(-d)
+	h.extended, h.day = h.extended.Add(-d), h.day.Add(-d)
 	return h, newTurn(h, wire.TurnInfo{ID: "turn"})
-}
-
-// asleep moves the time of day of a time back by d, and leaves the clock that timers
-// go by, as if the machine had been suspended for d since then.
-func asleep(at time.Time, d time.Duration) time.Time {
-	// The first field of a Time with both clocks: 33 bits of seconds, 30 of nanoseconds.
-	*(*uint64)(unsafe.Pointer(&at)) -= uint64(d/time.Second) << 30
-	return at
 }
 
 func conclude(h *hold, tn *turn, err error) *wire.End {
@@ -44,16 +38,13 @@ func conclude(h *hold, tn *turn, err error) *wire.End {
 	return tn.conclude(err)
 }
 
-func wantLost(t *testing.T, h *hold, end *wire.End) {
+func wantDropped(t *testing.T, tn *turn, end *wire.End) {
 	t.Helper()
 	if end != nil {
 		t.Errorf("the turn ends as %+v, want it dropped", *end)
 	}
-	if cause := context.Cause(h.owned); !errors.Is(cause, core.ErrLeaseLost) {
-		t.Errorf("the thread ended with %v, want a lost lease", cause)
-	}
-	if h.depart() {
-		t.Error("the thread would be paused and released")
+	if !tn.dropped && !errors.Is(context.Cause(tn.hold.owned), core.ErrLeaseLost) {
+		t.Error("the thread is neither given back nor lost")
 	}
 }
 
@@ -61,12 +52,12 @@ func TestLapsedLease(t *testing.T) {
 	own := errors.New("the model didn't answer")
 	t.Run("a failure is not stored", func(t *testing.T) {
 		h, tn := suspended(t, lapseTTL*2/3)
-		wantLost(t, h, conclude(h, tn, own))
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
 	t.Run("a result that can't be encoded is a failure too", func(t *testing.T) {
 		h, tn := suspended(t, lapseTTL)
 		tn.SetResult(func() {})
-		wantLost(t, h, conclude(h, tn, nil))
+		wantDropped(t, tn, conclude(h, tn, nil))
 	})
 	t.Run("a finished turn is stored", func(t *testing.T) {
 		h, tn := suspended(t, 2*lapseTTL)
@@ -93,24 +84,148 @@ func TestLapsedLease(t *testing.T) {
 		if tn.ctx.Err() == nil {
 			t.Error("the turn goes on")
 		}
-		wantLost(t, h, conclude(h, tn, own))
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
 	t.Run("a heartbeat before the end of the turn", func(t *testing.T) {
 		h, tn := suspended(t, lapseTTL)
 		h.unrely()
 		h.renewed(time.Now())
-		wantLost(t, h, conclude(h, tn, own))
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
-	t.Run("a once step that broke is not stored as failed", func(t *testing.T) {
+	t.Run("a once step that broke has an unknown outcome", func(t *testing.T) {
 		h, tn := suspended(t, lapseTTL)
-		if err := tn.stepFailed(&Step{turn: tn, key: "pay"}, Once, own); err != own {
-			t.Errorf("the step failed with %v, want %v", err, own)
+		for _, cause := range []error{own, context.Canceled} {
+			err := tn.stepFailed(&Step{turn: tn, key: "pay"}, Once, cause)
+			want := `step "pay" broke after its runner had stood still, so its outcome is unknown: ` + cause.Error()
+			if !errors.Is(err, core.ErrOutcomeUnknown) || err.Error() != want {
+				t.Errorf("the step failed with %v, want %s", err, want)
+			}
 		}
-		if err := tn.stepFailed(&Step{turn: tn, key: "pay"}, Once, context.Canceled); err != context.Canceled {
-			t.Errorf("the step failed with %v, want %v", err, context.Canceled)
-		}
-		wantLost(t, h, conclude(h, tn, own))
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
+	t.Run("a runtime that can't replay", func(t *testing.T) {
+		h, tn := suspended(t, lapseTTL)
+		h.runtime.Replay = false
+		tn.unanswered.Store(true)
+		if (&Step{turn: tn}).Interrupted() {
+			t.Error("its step is told that it was interrupted, and nothing would run again")
+		}
+		if end := conclude(h, tn, own); end == nil || end.Status != wire.TurnFailed || end.Error != own.Error() {
+			t.Errorf("the turn ends as %+v, want failed", end)
+		}
+	})
+}
+
+// lapsing is a runtime whose Open or RunTurn fails, both after its machine was
+// suspended. It writes down what happens to it.
+type lapsing struct {
+	h     *hold
+	opens bool
+	calls []string
+}
+
+func (l *lapsing) note(call string) { l.calls = append(l.calls, call) }
+
+func (l *lapsing) fail() error {
+	l.h.mu.Lock()
+	defer l.h.mu.Unlock()
+	l.h.day = l.h.day.Add(-2 * lapseTTL)
+	return errors.New("no box")
+}
+
+func (*lapsing) Name() string               { return "agent" }
+func (*lapsing) Capabilities() Capabilities { return Capabilities{Replay: true} }
+
+func (l *lapsing) Open(context.Context, Thread) (Session, error) {
+	l.note("open")
+	if !l.opens {
+		return nil, l.fail()
+	}
+	return l, nil
+}
+
+func (l *lapsing) RunTurn(context.Context, Turn) error { l.note("run"); return l.fail() }
+func (l *lapsing) Close() error                        { l.note("close"); return nil }
+func (l *lapsing) Pause(context.Context) (map[string]string, error) {
+	l.note("pause")
+	return nil, nil
+}
+
+// The thread of a dropped turn is given back once the instance is closed, without a
+// pause, and as one whose run counts, also if it ended in Open.
+func TestHandBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opens bool
+		want  string
+	}{
+		"open fails": {false, "open save"},
+		"run fails":  {true, "open run close save"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := &lapsing{opens: tc.opens}
+			s := wiretest.InMemory(wiretest.Hooks{SaveRefs: func(wire.Lease, wire.Save) error { rt.note("save"); return nil }})
+			r, err := newRunner(Config{Handler: s.Handler, Token: "secret", Runtimes: []Runtime{rt}, Logger: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newHold(t.Context(), t.Context(), r.conn, wire.Offer{TTL: lapseTTL}, r.log)
+			t.Cleanup(h.release)
+			rt.h, h.runtime = h, wire.RuntimeInfo{Name: "agent", Replay: true}
+			h.accepted(lapseTTL, time.Now())
+			session, next, unstarted, stay := r.turn(h, nil, wire.Assignment{Thread: wire.ThreadInfo{Runtime: "agent"}, Turn: wire.TurnInfo{ID: "turn"}})
+			if session != nil || next != nil || unstarted != "" || stay {
+				t.Errorf("the runner goes on with %v, %v, %q, %v, want nothing", session, next, unstarted, stay)
+			}
+			if got := strings.Join(rt.calls, " "); got != tc.want {
+				t.Errorf("calls = %s, want %s", got, tc.want)
+			}
+			if saves := s.Saves(); len(saves) != 1 || !saves[0].Release || saves[0].Unstarted != "" || saves[0].Refs != nil {
+				t.Errorf("saves = %+v, want one release", saves)
+			}
+		})
+	}
+}
+
+// The timer of the self-stop can run late.
+func TestLateSelfStop(t *testing.T) {
+	t.Run("after the lease was extended", func(t *testing.T) {
+		h, _ := suspended(t, 0)
+		h.expired()
+		if h.owned.Err() != nil {
+			t.Error("the lease stands, and the runner stopped")
+		}
+	})
+	t.Run("after the turn has returned", func(t *testing.T) {
+		h, tn := suspended(t, lapseTTL)
+		h.unrely()
+		h.expired()
+		if end := tn.conclude(nil); h.owned.Err() != nil || end == nil || end.Status != wire.TurnDone {
+			t.Errorf("the turn ends as %+v, want done", end)
+		}
+	})
+	t.Run("the turn can't return in between", func(t *testing.T) {
+		h, _ := suspended(t, lapseTTL)
+		h.log = slog.New(locked{slog.DiscardHandler, t, h})
+		h.expired()
+		if h.owned.Err() == nil {
+			t.Error("the self-stop did nothing")
+		}
+	})
+}
+
+// locked checks that what is logged is logged with the lock of a hold.
+type locked struct {
+	slog.Handler
+	t *testing.T
+	h *hold
+}
+
+func (l locked) Enabled(context.Context, slog.Level) bool {
+	if l.h.mu.TryLock() {
+		l.h.mu.Unlock()
+		l.t.Error("the runner stops the turn without the lock, so the turn can return meanwhile")
+	}
+	return false
 }
 
 // The clock that timers go by can stand still while the machine is suspended.
@@ -118,24 +233,21 @@ func TestLapsedLeaseOnASuspendedMachine(t *testing.T) {
 	own := errors.New("the connection to the model broke")
 	t.Run("a failure is not stored", func(t *testing.T) {
 		h, tn := suspended(t, 0)
-		h.extended = asleep(h.extended, lapseTTL)
-		if d := time.Since(h.extended); d > lapseTTL/2 {
-			t.Fatalf("%v have gone by on the clock of the timers", d)
-		}
-		wantLost(t, h, conclude(h, tn, own))
+		Suspend(tn, lapseTTL)
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
 	t.Run("also after a heartbeat, for this turn", func(t *testing.T) {
 		h, tn := suspended(t, 0)
-		h.extended = asleep(h.extended, lapseTTL)
+		Suspend(tn, lapseTTL)
 		h.renewed(time.Now())
 		if tn.ctx.Err() != nil {
 			t.Error("the turn was stopped because of the time of day")
 		}
-		wantLost(t, h, conclude(h, tn, own))
+		wantDropped(t, tn, conclude(h, tn, own))
 	})
 	t.Run("the next turn can fail", func(t *testing.T) {
-		h, _ := suspended(t, 0)
-		h.extended = asleep(h.extended, lapseTTL)
+		h, tn := suspended(t, 0)
+		Suspend(tn, lapseTTL)
 		h.renewed(time.Now())
 		h.accepted(lapseTTL, time.Now())
 		if end := conclude(h, newTurn(h, wire.TurnInfo{ID: "next"}), own); end == nil || end.Status != wire.TurnFailed {

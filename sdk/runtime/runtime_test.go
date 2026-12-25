@@ -25,6 +25,9 @@ import (
 type agent struct {
 	run     func(ctx context.Context, t runtime.Turn) error
 	openErr error
+	open    func(ctx context.Context) error
+	// forgetful: it can't replay.
+	forgetful bool
 
 	mu             sync.Mutex
 	threads        []runtime.Thread
@@ -34,9 +37,14 @@ type agent struct {
 func (a *agent) Name() string    { return "agent" }
 func (a *agent) Version() string { return "v7" }
 func (a *agent) Capabilities() runtime.Capabilities {
-	return runtime.Capabilities{Replay: true, Park: true}
+	return runtime.Capabilities{Replay: !a.forgetful, Park: true}
 }
-func (a *agent) Open(_ context.Context, th runtime.Thread) (runtime.Session, error) {
+func (a *agent) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	if a.open != nil {
+		if err := a.open(ctx); err != nil {
+			return nil, err
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.threads = append(a.threads, th)
@@ -776,8 +784,8 @@ func TestSelfStop(t *testing.T) {
 }
 
 // A call that gives up without an answer of botcore's is no failure of the turn,
-// whatever the runtime makes of it. The lease stands all the while, and the runner
-// lets it run out: nobody else may have the thread while something could go on here.
+// whatever the runtime makes of it. The runner gives the thread back without a pause,
+// once the instance is closed, and the attempt counts.
 func TestUnansweredCallIsNoFailure(t *testing.T) {
 	step := func(tn runtime.Turn, ctx context.Context, e runtime.Effect, text string) error {
 		_, err := tn.Step(ctx, "work", e, func(_ context.Context, s *runtime.Step) (any, error) {
@@ -826,9 +834,8 @@ func TestUnansweredCallIsNoFailure(t *testing.T) {
 					s.FailNext(tc.method, slices.Repeat([]error{outage.failure}, 1000)...)
 					s.Assign(assignment("turn", longTTL))
 					wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
-					if len(s.Ends()) != 0 || len(s.Saves()) != 0 {
-						t.Errorf("ends %+v and saves %+v, want none", s.Ends(), s.Saves())
-					}
+					wiretest.Wait(t, "the thread to be given back", func() bool { return len(s.Saves()) == 1 })
+					wantDropped(t, s)
 					beats := s.Calls("Heartbeat")
 					time.Sleep(longTTL)
 					if n := s.Calls("Heartbeat"); beats == 0 || n != beats {
@@ -840,6 +847,16 @@ func TestUnansweredCallIsNoFailure(t *testing.T) {
 	}
 }
 
+// wantDropped checks that botcore got a thread back whose turn has to run again, and
+// that the attempt counts.
+func wantDropped(t *testing.T, s *wiretest.Server) {
+	t.Helper()
+	if len(s.Ends()) != 0 {
+		t.Errorf("ends %+v, want none", s.Ends())
+	}
+	equal(t, "saves", s.Saves(), []wire.Save{{Release: true}})
+}
+
 // Failures of calls that say nothing against the turn's own.
 func TestAnsweredCallsAndFailures(t *testing.T) {
 	failed := func(why string) []wire.End {
@@ -849,6 +866,7 @@ func TestAnsweredCallsAndFailures(t *testing.T) {
 		_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
 		return err
 	}
+	unreachable := slices.Repeat([]error{wiretest.ErrUnreachable}, 1000)
 	for _, tc := range []struct {
 		name string
 		fail []error
@@ -861,10 +879,25 @@ func TestAnsweredCallsAndFailures(t *testing.T) {
 		{"an outage that is over in time", slices.Repeat([]error{wiretest.ErrUnreachable}, 10), func(ctx context.Context, tn runtime.Turn) error {
 			return errors.Join(step(ctx, tn), errors.New("a bug of its own"))
 		}, failed("a bug of its own")},
-		{"the runtime did without", slices.Repeat([]error{wiretest.ErrUnreachable}, 1000), func(ctx context.Context, tn runtime.Turn) error {
+		{"the runtime did without", unreachable, func(ctx context.Context, tn runtime.Turn) error {
 			_ = step(ctx, tn)
 			return nil
 		}, []wire.End{{Turn: "turn", Status: wire.TurnDone}}},
+		{"the runtime cancels the call", unreachable, func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithCancel(ctx)
+			defer time.AfterFunc(5*time.Second, cancel).Stop()
+			_ = step(ctx, tn)
+			return errors.New("a bug of its own")
+		}, failed("a bug of its own")},
+		{"its time is up, but not in a call", nil, func(ctx context.Context, tn runtime.Turn) error {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err := tn.Step(ctx, "work", runtime.Pure, func(ctx context.Context, _ *runtime.Step) (any, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+			return err
+		}, failed("context deadline exceeded")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bubble(t, func(t *testing.T) {
@@ -878,6 +911,65 @@ func TestAnsweredCallsAndFailures(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A time limit of the runtime's own can end a call that botcore doesn't answer.
+func TestTimeLimitInAnOutage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		method string
+		call   func(ctx context.Context, tn runtime.Turn) error
+	}{
+		"beginning a step": {"BeginStep", func(ctx context.Context, tn runtime.Turn) error {
+			_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
+			return err
+		}},
+		"reading the history": {"ListEvents", func(ctx context.Context, tn runtime.Turn) error {
+			for _, err := range tn.History(ctx, 0) {
+				return err
+			}
+			return nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				s := wiretest.InMemory(wiretest.Hooks{})
+				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+					ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+					err := tc.call(ctx, tn)
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("the call returned %v", err)
+					}
+					return errors.New("the agent gave up")
+				}}
+				start(t, s, a, warm)
+				s.FailNext(tc.method, slices.Repeat([]error{wiretest.ErrUnreachable}, 1000)...)
+				s.Assign(assignment("turn", longTTL))
+				wiretest.Wait(t, "the thread to be given back", func() bool { return len(s.Saves()) == 1 })
+				wantDropped(t, s)
+			})
+		})
+	}
+}
+
+// Text that botcore gets with a later try leaves no doubt.
+func TestTextThatArrivesLate(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{})
+		a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			_, err := tn.Step(ctx, "work", runtime.Pure, func(ctx context.Context, s *runtime.Step) (any, error) {
+				s.Text("hello")
+				return 1, wire.Sleep(ctx, 45*time.Second)
+			})
+			return errors.Join(err, errors.New("a bug of its own"))
+		}}
+		start(t, s, a)
+		// More than fit into the time of one call.
+		s.FailNext("StreamText", slices.Repeat([]error{wiretest.ErrUnreachable}, 30)...)
+		s.Assign(assignment("turn", 15*time.Second))
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnFailed, Error: "a bug of its own"}})
+	})
 }
 
 // A heartbeat that could not extend the lease is no loss: the next one comes
