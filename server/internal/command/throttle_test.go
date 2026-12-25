@@ -74,7 +74,7 @@ func TestTries(t *testing.T) {
 func TestWrongTokensDontKeepOutRightOnes(t *testing.T) {
 	r := newAccessRig(t)
 	a := newAccess(r.st, testToken, slog.New(slog.DiscardHandler))
-	a.holdBack = time.Hour
+	a.refusalDelay = time.Hour
 	now := time.Now()
 	a.tries.now = func() time.Time { return now }
 	const proxy = "10.0.0.1:1"
@@ -154,7 +154,7 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	r := newAccessRig(t)
 	st := &slow{Store: r.st, unknown: map[string]bool{}, answer: make(chan struct{})}
 	a := newAccess(st, testToken, slog.New(slog.DiscardHandler))
-	a.holdBack = 0
+	a.refusalDelay = 0
 	a.ttl = 0 // a known token is read again each time
 	_, known := r.create(NewToken{Kind: "admin"})
 	_, unseen := r.create(NewToken{Kind: "admin"})
@@ -201,7 +201,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
 	a := newAccess(st, "", slog.New(slog.DiscardHandler))
-	a.holdBack = 0
+	a.refusalDelay = 0
 	id, token := newToken()
 	try := func() *Error {
 		_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})

@@ -879,7 +879,7 @@ func TestTakeoverStaysWithinTheToken(t *testing.T) {
 			if err := f.EndTurn(ctx, head.ID, model.TurnDone, nil, ""); err != nil {
 				return err
 			}
-			return f.Hold(ctx, false)
+			return f.KeepIdle(ctx, false)
 		}); err != nil {
 			t.Fatal(err)
 		}

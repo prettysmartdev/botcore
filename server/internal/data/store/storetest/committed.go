@@ -24,7 +24,7 @@ var announceNothing = map[string]string{
 		PutRunners RemoveRunners ConnectedRunners PurgeRunners`,
 	"Fenced": `Thread HeadTurn Turn CancelledTurns UnstartTurn
 		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children
-		Settled Idle Hold Extend`,
+		Settled Idle KeepIdle Extend`,
 }
 
 // What the store announces after each commit: all that others have to hear of, once

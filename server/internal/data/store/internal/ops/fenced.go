@@ -371,13 +371,13 @@ func (f *Fenced) Idle(ctx context.Context) (idle bool, err error) {
 	return idle, err
 }
 
-var hold = SQL(`UPDATE threads SET idle = TRUE, settle = FALSE,
+var keepIdle = SQL(`UPDATE threads SET idle = TRUE, settle = FALSE,
 		ready_at = CASE WHEN CAST($2 AS boolean) THEN coalesce(CASE WHEN idle THEN ready_at END, {now}) END
 	WHERE id = $1`)
 
-// Hold implements store.Fenced.
-func (f *Fenced) Hold(ctx context.Context, ready bool) error {
-	_, err := do(ctx, f.t, hold, f.thread.ID, ready)
+// KeepIdle implements store.Fenced.
+func (f *Fenced) KeepIdle(ctx context.Context, ready bool) error {
+	_, err := do(ctx, f.t, keepIdle, f.thread.ID, ready)
 	return err
 }
 

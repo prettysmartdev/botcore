@@ -25,7 +25,7 @@ func TestNewChecksOptions(t *testing.T) {
 		"a negative lease":      func(o *turn.Options) { o.LeaseTTL = -1 },
 		"no attempts":           func(o *turn.Options) { o.MaxAttempts = 0 },
 		"no wait":               func(o *turn.Options) { o.WaitRetry = 0 },
-		"no limit for question": func(o *turn.Options) { o.HoldLimit = 0 },
+		"no limit for question": func(o *turn.Options) { o.AskLimit = 0 },
 		"no logger":             func(o *turn.Options) { o.Logger = nil },
 	} {
 		o := testOptions(turn.Options{})

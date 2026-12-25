@@ -280,7 +280,7 @@ func TestRoundTrips(t *testing.T) {
 			if _, err := f.HeadTurn(ctx); err != nil {
 				return err
 			}
-			return f.Hold(ctx, false)
+			return f.KeepIdle(ctx, false)
 		})
 	}
 	cl := claim(children[0])

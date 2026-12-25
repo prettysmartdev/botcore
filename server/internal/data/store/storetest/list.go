@@ -135,7 +135,7 @@ func testListStatus(t *suite) {
 	is("the next one waits", model.ThreadSummary{Status: model.ThreadQueued, Unfinished: 1, Owner: "w2"})
 	t.start(l, second)
 	t.end(l, second, model.TurnFailed)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	is("held idle", model.ThreadSummary{Status: model.ThreadIdle, Owner: "w2"})
 	t.db.Exec(t, `UPDATE threads SET lease_until = $1`, t.db.Time(time.Now().Add(-time.Minute)))
 	is("the lease has run out", model.ThreadSummary{Status: model.ThreadIdle, Owner: "w2", LeaseExpired: true})

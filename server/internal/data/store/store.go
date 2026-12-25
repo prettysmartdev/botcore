@@ -536,11 +536,11 @@ type Fenced interface {
 
 	// Idle reports whether the owner holds the thread idle.
 	Idle(ctx context.Context) (bool, error)
-	// Hold keeps the lease with no turn running: the thread is idle and not
+	// KeepIdle keeps the lease with no turn running: the thread is idle and not
 	// marked for settling. With ready, a turn waits for its owner to accept it,
 	// and has waited since the thread was held idle and ready, if it is already.
 	// Without, the thread has no work until something makes it ready.
-	Hold(ctx context.Context, ready bool) error
+	KeepIdle(ctx context.Context, ready bool) error
 	// Extend has the lease last for ttl from now.
 	Extend(ctx context.Context, ttl time.Duration) error
 	// Release gives the thread up: no owner, no lease, not idle. With

@@ -110,7 +110,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
-		WaitRetry: o.Tuning.WaitRetry, HoldLimit: o.AskHoldLimit, Logger: o.Logger})
+		WaitRetry: o.Tuning.WaitRetry, AskLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}

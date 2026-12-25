@@ -277,8 +277,8 @@ type Access struct {
 	// bootstrap token is empty.
 	streams map[string]int
 	tries   *tries
-	// holdBack is how long a refusal waits if its address had too many.
-	holdBack time.Duration
+	// refusalDelay is how long a refusal waits if its address had too many.
+	refusalDelay time.Duration
 	// looking has room for the reads of unknown ids that may go on at once.
 	looking pace.Places
 	// refused logs the tokens that weren't let in.
@@ -296,7 +296,7 @@ func newAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries(),
-		holdBack: refusalWait, looking: pace.NewPlaces(looksAtOnce)}
+		refusalDelay: refusalWait, looking: pace.NewPlaces(looksAtOnce)}
 	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
@@ -399,7 +399,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	wrong := func(why string) (Identity, *Error) {
 		a.refused.add(from, why, name)
 		if a.tries.wrong(from) {
-			pace.Sleep(ctx, a.holdBack)
+			pace.Sleep(ctx, a.refusalDelay)
 		}
 		return Identity{}, refused
 	}

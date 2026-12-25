@@ -56,7 +56,7 @@ func (t *suite) idle(owner string) model.Lease {
 	t.Helper()
 	l, turn := t.running("acme", owner)
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	return l
 }
 
@@ -85,15 +85,15 @@ func testHold(t *suite) {
 	t.equal(len(t.held("w1")), 0)
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, RunningTurn: turn})
 
-	// A cancel is work too, and Hold clears it.
+	// A cancel is work too, and KeepIdle clears it.
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	turn = t.submit(l.Thread)
 	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 	t.ok(err)
 	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	t.end(l, turn, model.TurnCancelled)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	t.equal(t.peek(l.Thread).Settle, false)
 	t.equal(len(t.held("w1")), 0)
 
@@ -119,8 +119,8 @@ func testOffered(t *suite) {
 	// Between turns.
 	l := t.idle("w1")
 	turn := t.submit(l.Thread)
-	hold := func() { t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, true)) }) }
-	hold()
+	keep := func() { t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, true)) }) }
+	keep()
 	t.equal(idle(l), true)
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true})
 	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
@@ -130,7 +130,7 @@ func testOffered(t *suite) {
 	// It has waited since it was offered first, however often it is offered. For
 	// longer than a lease, nobody waits for it.
 	t.db.Exec(t, `UPDATE threads SET ready_at = $2 WHERE id = $1`, l.Thread, t.db.Time(time.Now().Add(-2*long)))
-	hold()
+	keep()
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true, NotRenewed: true})
 	t.start(l, turn)
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, RunningTurn: turn})
@@ -138,7 +138,7 @@ func testOffered(t *suite) {
 	t.equal([]any{p.Head, p.Accepted, idle(l)}, []any{turn, true, false})
 	t.end(l, turn, model.TurnDone)
 	next := t.submit(l.Thread)
-	hold() // the time counts from now
+	keep() // the time counts from now
 	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true})
 
 	// After a claim, a heartbeat doesn't extend the lease, and accepting does.
@@ -365,7 +365,7 @@ func testChildTurn(t *suite) {
 	q := t.listen()
 	l, turn, ids := t.bareParent("a", "b")
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	q.take()
 
 	t.endChild(ids[0], model.TurnFailed, `{"n":1}`, "it broke")

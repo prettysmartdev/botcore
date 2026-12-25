@@ -21,7 +21,7 @@ const (
 	runtimeName = "agent"
 	waitRetry   = 123 * time.Millisecond
 	maxAttempts = 3
-	holdLimit   = time.Hour
+	askLimit    = time.Hour
 )
 
 // full is a runtime with every capability the engine asks about.
@@ -43,7 +43,7 @@ type rig struct {
 func testOptions(o turn.Options) turn.Options {
 	o.LeaseTTL, o.MaxAttempts = cmp.Or(o.LeaseTTL, time.Minute), cmp.Or(o.MaxAttempts, maxAttempts)
 	o.Tree = cmp.Or(o.Tree, model.DefaultTreeLimits)
-	o.WaitRetry, o.HoldLimit = cmp.Or(o.WaitRetry, waitRetry), cmp.Or(o.HoldLimit, holdLimit)
+	o.WaitRetry, o.AskLimit = cmp.Or(o.WaitRetry, waitRetry), cmp.Or(o.AskLimit, askLimit)
 	o.Logger = cmp.Or(o.Logger, slog.Default())
 	return o
 }

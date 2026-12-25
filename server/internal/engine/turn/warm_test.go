@@ -261,11 +261,11 @@ func TestCancelBehindARunningTurn(t *testing.T) {
 	r.is(r.turns.Settle(r.ctx, model.Lease{Thread: l.Thread, Owner: l.Owner, Epoch: l.Epoch - 1}), model.ErrLeaseLost)
 }
 
-func TestAskFailsAtTheHoldLimit(t *testing.T) {
+func TestAskFailsAtTheLimit(t *testing.T) {
 	r := newRig(t)
 	l, id := r.running(&model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true}})
 	later := func(key string) {
-		r.db.Exec(r, `UPDATE steps SET created_at = $2 WHERE key = $1`, key, r.db.Time(time.Now().Add(-holdLimit-time.Minute)))
+		r.db.Exec(r, `UPDATE steps SET created_at = $2 WHERE key = $1`, key, r.db.Time(time.Now().Add(-askLimit-time.Minute)))
 	}
 	r.equal(r.begin(l, id, "q", ask(`"?"`)), model.Outcome{Wait: waitRetry})
 	r.equal(r.begin(l, id, "answered", ask(`"?"`)), model.Outcome{Wait: waitRetry})

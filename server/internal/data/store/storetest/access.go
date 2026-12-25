@@ -233,7 +233,7 @@ func testEventsHeld(t *suite) {
 		head, err := f.HeadTurn(t.ctx)
 		t.ok(err)
 		t.ok(f.EndTurn(t.ctx, head.ID, model.TurnDone, nil, ""))
-		t.ok(f.Hold(t.ctx, false))
+		t.ok(f.KeepIdle(t.ctx, false))
 	})
 	_, _, err := read(own, parent.Thread, 0, 100)
 	t.ok(err)

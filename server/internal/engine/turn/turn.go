@@ -28,10 +28,10 @@ type Options struct {
 	// WaitRetry is how long a runtime that can't park waits before it asks
 	// again.
 	WaitRetry time.Duration
-	// HoldLimit is how long a question may hold a runtime that can't park.
+	// AskLimit is how long a question may hold a runtime that can't park.
 	// Then the ask fails.
-	HoldLimit time.Duration
-	Logger    *slog.Logger
+	AskLimit time.Duration
+	Logger   *slog.Logger
 }
 
 // Turns runs turns on a store.
@@ -47,7 +47,7 @@ func New(st store.Store, o Options) (*Turns, error) {
 		return nil, fmt.Errorf("the lease TTL and the attempt limit must be positive")
 	}
 	if err := cmp.Or(config.Need("the wait of a runtime that can't park", o.WaitRetry),
-		config.Need("the time that a question may hold a runner", o.HoldLimit)); err != nil {
+		config.Need("the time that a question may hold a runner", o.AskLimit)); err != nil {
 		return nil, err
 	}
 	if o.Logger == nil {
@@ -113,7 +113,7 @@ func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt mod
 		case accepted(head, l):
 			out, err = t.assignment(ctx, f, l, *head, head.Attempts, th.LastSeq)
 		case !waits(head) || head.ID != turnID:
-			next, err = t.hold(ctx, f, l, head)
+			next, err = t.keepIdle(ctx, f, l, head)
 		case !fits(head, rt):
 			unfit = true
 			return f.Release(ctx, true)
@@ -234,11 +234,11 @@ func offer(f store.Fenced, l model.Lease, head *model.Turn, ttl time.Duration) *
 	return &model.Offer{Lease: l, Turn: head.ID, Runtime: f.Thread().Runtime, TTL: ttl}
 }
 
-// hold has the owner hold the thread with no turn running, and offers it the head
+// keepIdle has the owner keep the thread with no turn running, and offers it the head
 // turn, which is not accepted, if that waits.
-func (t *Turns) hold(ctx context.Context, f store.Fenced, l model.Lease, head *model.Turn) (*model.Offer, error) {
+func (t *Turns) keepIdle(ctx context.Context, f store.Fenced, l model.Lease, head *model.Turn) (*model.Offer, error) {
 	ready := waits(head)
-	if err := f.Hold(ctx, ready); err != nil || !ready {
+	if err := f.KeepIdle(ctx, ready); err != nil || !ready {
 		return nil, err
 	}
 	return offer(f, l, head, t.o.LeaseTTL), nil
@@ -423,7 +423,7 @@ func (t *Turns) next(ctx context.Context, f store.Fenced, l model.Lease, rt *mod
 	if err != nil || accepted(head, l) {
 		return nil, err
 	}
-	return t.hold(ctx, f, l, head)
+	return t.keepIdle(ctx, f, l, head)
 }
 
 // Begin records the intent to run a step, or returns what the journal
@@ -538,7 +538,7 @@ func (t *Turns) beginAsk(ctx context.Context, f store.Fenced, l model.Lease, cur
 			return model.Outcome{}, err
 		}
 		if !cur.CanPark {
-			return t.holdAsk(ctx, f, cur, &s)
+			return t.waitForAnswer(ctx, f, cur, &s)
 		}
 		return t.park(ctx, f, cur, "ask", key)
 	}
@@ -550,7 +550,7 @@ func (t *Turns) beginAsk(ctx context.Context, f store.Fenced, l model.Lease, cur
 		return t.park(ctx, f, cur, "ask", key)
 	}
 	if !ok {
-		return t.holdAsk(ctx, f, cur, st)
+		return t.waitForAnswer(ctx, f, cur, st)
 	}
 	st.State, st.Value = model.StepDone, answer
 	if err := f.PutStep(ctx, *st); err != nil {
@@ -563,17 +563,17 @@ func (t *Turns) beginAsk(ctx context.Context, f store.Fenced, l model.Lease, cur
 	return model.Outcome{Done: st}, nil
 }
 
-// holdAsk keeps the runner of a turn that can't park waiting for an answer,
+// waitForAnswer keeps the runner of a turn that can't park waiting for an answer,
 // up to a limit that counts from when the question was first asked.
-func (t *Turns) holdAsk(ctx context.Context, f store.Fenced, cur model.Turn, st *model.Step) (model.Outcome, error) {
+func (t *Turns) waitForAnswer(ctx context.Context, f store.Fenced, cur model.Turn, st *model.Step) (model.Outcome, error) {
 	waited, err := f.StepAge(ctx, cur.ID, st.Key)
 	if err != nil {
 		return model.Outcome{}, err
 	}
-	if waited < t.o.HoldLimit {
+	if waited < t.o.AskLimit {
 		return model.Outcome{Wait: t.o.WaitRetry}, nil
 	}
-	st.State, st.Error = model.StepFailed, fmt.Sprintf("nobody answered within the limit of %s", t.o.HoldLimit)
+	st.State, st.Error = model.StepFailed, fmt.Sprintf("nobody answered within the limit of %s", t.o.AskLimit)
 	if err := f.PutStep(ctx, *st); err != nil {
 		return model.Outcome{}, err
 	}
