@@ -73,7 +73,10 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 | L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` also `proto/` |
 | L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model` |
 | L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`; `cmd/botcore` also `internal/cli` |
-| Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, L0, L1; `bridgetest` also L2 |
+| Test helper | `internal/await` | nothing of botcore's |
+| Suites for drivers | `driver/queuetest`, `driver/bridgetest` | `driver`, `dbtest`, `await`, L0, L1; `bridgetest` also L2 |
+
+`internal/await` is how tests wait: for a condition or a value from a channel, with one deadline that is far longer than anything takes. The tests of every layer and the suites use it, and no other code.
 
 `internal/data/model` holds plain values and is the only part of Layer 0 a frontend may use. No frontend imports another.
 
@@ -171,7 +174,7 @@ A change to the SDK is finished when it exists in every language and the conform
 ## Enforcing the structure
 - `make layers` checks the two tables and the rules in the section above from each package's real imports, tests included, and names the import that broke a rule. For the npm package, where a layer is a directory in `ts/src/`, `ts/scripts/layers.mjs` does the same. CI runs both with the linters.
 - Each SDK has a `runtimetest` (`/runtimetest` in TypeScript), which runs a runtime against a stand-in for botcore, for people who write one. It uses the public API of `runtime`, and nothing but tests may import it.
-- Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`), which only tests may import.
+- Tests follow the same tables. The one exception is a shared suite or helper (`storetest`, `dbtest`, `queuetest`, `bridgetest`, `await`), which only tests may import.
 - Tests of a layer use the real layers below it, on SQLite by default. Only what lies outside botcore is replaced: a scripted model endpoint, a small ACP agent, a fake payment service.
 - A stand-in driver that repeats, delays or loses wakes runs through the queue suite, and a plain table through the bridge suite. They keep the contract honest while there is one built-in queue and no bridge.
 - `proto`, `sdk` and `server` are the Go modules that others use, so their `go.mod` has no `replace` line and names a version of `proto` that can be fetched. In the repository, `go.work` has them built together as they are, so a change to all three is one commit. `make outside` packs the three as a release would, installs the binary and builds a program from the packed modules alone. The other modules stay here and may replace.

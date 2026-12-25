@@ -33,6 +33,8 @@ const (
 	// dbtest gives the tests of every layer a real database.
 	dbtest    = "server/internal/data/dbtest"
 	storetest = "server/internal/data/store/storetest"
+	// await is how the server's tests wait for something.
+	await = "server/internal/await"
 	// The suites for drivers. They are public, so that a module outside can run
 	// them, and stand on the layers that they test a driver with.
 	queuetest  = "server/driver/queuetest"
@@ -57,41 +59,43 @@ const (
 // be given a layer.
 var rules = []rule{
 	{layer: "contract", pkgs: []string{driver}},
+	{layer: "test helper", pkgs: []string{await}},
 	// The store suite sets up the databases it runs on.
-	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest}},
+	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest, await}},
 	{
 		// It counts through a function that it is given, and asks no database.
 		layer: "L0 tenants",
 		pkgs:  []string{"server/internal/data/tenants"},
 		may:   []string{model, "server/internal/data/store"},
+		tests: []string{await},
 	},
-	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
+	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}, tests: []string{await}},
 	// The queue suite runs a queue on a real store.
-	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest}},
+	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},
 	// The bridge suite runs a bridge on whole instances.
-	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest}},
-	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest}},
-	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}},
+	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest, await}},
+	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest, await}},
+	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}, tests: []string{await}},
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
 		may:   []string{driver, model, l2, rpc, schemas},
 		// End-to-end tests build a real server on the layers below.
-		tests: []string{l0, l1, queuetest},
+		tests: []string{l0, l1, queuetest, await},
 	},
 	{
 		layer: "L3 submit",
 		pkgs:  []string{"server/submit"},
 		may:   []string{driver, model, l2},
-		tests: []string{l0},
+		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}, tests: []string{await}},
 	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
 		may:   []string{driver, model, l2, rpc},
-		tests: []string{dbtest, schemas},
+		tests: []string{dbtest, schemas, await},
 	},
 	// The entry points don't get the RPC frontend, so neither can put an instance
 	// together in a way of its own.
@@ -99,13 +103,14 @@ var rules = []rule{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
 		may:   []string{driver, l2, cli, instance},
+		tests: []string{await},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
 		layer: "L4 entry",
 		pkgs:  []string{embedded},
 		may:   []string{driver, l2, instance},
-		tests: []string{schemas},
+		tests: []string{schemas, await},
 	},
 
 	{layer: "S0 core", pkgs: []string{core}},
@@ -170,7 +175,7 @@ var rules = []rule{
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.
