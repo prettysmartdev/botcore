@@ -17,6 +17,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
@@ -272,7 +273,7 @@ type Access struct {
 	// one goroutine looks after all of them until stop. Each new one wakes it.
 	watched map[string]map[*func()]struct{}
 	stop    context.CancelFunc
-	added   chan struct{}
+	added   pace.Nudge
 	// streams counts the calls that last, by their token's id. That of the
 	// bootstrap token is empty.
 	streams map[string]int
@@ -280,7 +281,7 @@ type Access struct {
 	// holdBack is how long a refusal waits if its address had too many.
 	holdBack time.Duration
 	// looking has room for the reads of unknown ids that may go on at once.
-	looking chan struct{}
+	looking pace.Places
 	// refused logs the tokens that weren't let in.
 	refused *refusals
 }
@@ -296,7 +297,7 @@ func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
 	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries(),
-		holdBack: refusalWait, looking: make(chan struct{}, looksAtOnce)}
+		holdBack: refusalWait, looking: pace.NewPlaces(looksAtOnce)}
 	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
@@ -390,10 +391,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	wrong := func(why string) (Identity, *Error) {
 		a.refused.add(from, why, name)
 		if a.tries.wrong(from) {
-			select {
-			case <-time.After(a.holdBack):
-			case <-ctx.Done():
-			}
+			pace.Sleep(ctx, a.holdBack)
 		}
 		return Identity{}, refused
 	}
@@ -431,12 +429,10 @@ func (a *Access) find(ctx context.Context, id string) (model.Token, error) {
 		return t, err
 	}
 	if !known {
-		select {
-		case a.looking <- struct{}{}:
-			defer func() { <-a.looking }()
-		case <-ctx.Done():
-			return model.Token{}, ctx.Err()
+		if err := a.looking.Take(ctx); err != nil {
+			return model.Token{}, err
 		}
+		defer a.looking.Give()
 		// Another call may have found out meanwhile.
 		if t, _, err, done := a.remembered(id); done {
 			return t, err
@@ -501,8 +497,10 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	if len(a.watched) == 0 {
 		var ctx context.Context
 		ctx, a.stop = context.WithCancel(a.life)
-		a.added = make(chan struct{}, 1)
-		go a.lookAfter(ctx, a.added)
+		a.added = pace.NewNudge()
+		go a.lookAfter(ctx, a.added) // which looks at once, when this call is on the list
+	} else {
+		a.added.Poke()
 	}
 	calls := a.watched[token]
 	if calls == nil {
@@ -511,10 +509,6 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	}
 	me := &revoked
 	calls[me] = struct{}{}
-	select {
-	case a.added <- struct{}{}:
-	default:
-	}
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -536,17 +530,9 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 // an answer, nobody knows of a revocation. The calls go on for as long as that
 // lasts, because ending them would turn every outage of the database into one of
 // all runners. The log says so, once when it starts and once when it ends.
-func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
-	t := time.NewTicker(a.ttl)
-	defer t.Stop()
+func (a *Access) lookAfter(ctx context.Context, added pace.Nudge) {
 	var blind time.Time // since when there is no answer
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		case <-added:
-		}
+	pace.Poller{Every: a.ttl, Nudge: added}.Run(ctx, func(ctx context.Context) (bool, error) {
 		a.mu.Lock()
 		ids := slices.Collect(maps.Keys(a.watched))
 		a.mu.Unlock()
@@ -558,7 +544,7 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 				blind = time.Now()
 				a.log.Warn("the tokens of open streams can't be checked: a revoked one goes on until they can", "tokens", len(ids), "err", err.Error())
 			}
-			continue
+			return false, err
 		}
 		if !blind.IsZero() {
 			a.log.Info("the tokens of open streams are checked again", "after", time.Since(blind).Round(time.Millisecond))
@@ -583,7 +569,8 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 		for _, end := range ended {
 			end()
 		}
-	}
+		return false, nil
+	})
 }
 
 // A token is "bct_", its id, "_" and its secret. The id finds the row and is no
