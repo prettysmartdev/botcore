@@ -40,7 +40,7 @@ func newTheme(plain bool) theme {
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
-		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
+		case unicode.Is(unicode.Bidi_Control, r):
 			return -1
 		case unicode.IsControl(r), r == 0x2028, r == 0x2029:
 			return ' '

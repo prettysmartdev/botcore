@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -539,6 +540,26 @@ func TestPanicWhileFollowing(t *testing.T) {
 type panics struct{ Client }
 
 func (panics) Subscribe(client.Selector, client.From) *client.Subscription { panic("oh no") }
+
+func TestClean(t *testing.T) {
+	for r := range rune(unicode.MaxRune + 1) {
+		got := clean("a" + string(r) + "b")
+		switch {
+		case unicode.Is(unicode.Bidi_Control, r):
+			if got != "ab" {
+				t.Errorf("%U, which turns text around, is still there: %q", r, got)
+			}
+		case unicode.IsControl(r), r == 0x2028, r == 0x2029:
+			if got != "a b" {
+				t.Errorf("the control character %U is %q", r, got)
+			}
+		}
+	}
+	// Bytes that are no text: a terminal can take 0x9b for the start of an order.
+	if got := clean("a\x9b31mb"); strings.Contains(got, "\x9b") {
+		t.Errorf("%q", got)
+	}
+}
 
 func TestDeleteTree(t *testing.T) {
 	m := layout(t)
