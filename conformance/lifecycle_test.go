@@ -239,6 +239,48 @@ func TestConformanceStaleRunner(t *testing.T) {
 	}
 }
 
+// Text of a runner that no longer has the lease reaches nobody, also what is sent
+// ahead of being stored.
+func TestConformanceStaleText(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{net: network{work: "stale"}})
+		c := w.client(s, "c", clientOptions{})
+		th := w.thread("root", "script")
+		c.follow("all", nil, op{"selector": op{"tree": th.id}, "start": "beginning"})
+		say := slow("say", "late", 40)
+		say["deaf"] = true
+		turn := th.run(say)
+		w.awaitRun(turn, "say", 1)
+		a.isolate(deceived)
+		w.start(s, "b", options{net: network{work: "fresh"}})
+		if r := w.awaitRun(turn, "say", 2); r.runner != "b" {
+			t.Fatalf("the turn went on on %s", r.runner)
+		}
+		// Only now does a write its first words, which always go ahead. It says all,
+		// before b says anything.
+		w.open("stale")
+		w.open("late")
+		w.until("botcore to refuse the words", func() bool { return a.refusals("early text") > 0 })
+		if n := w.awaitNote(th, "stopped", 1); n.runner != "a" || n.Code != "lease_lost" {
+			t.Errorf("the turn on %s was stopped with %q, want lease_lost on a", n.runner, n.Code)
+		}
+		for _, f := range c.said("all") {
+			if f.Update != nil && (f.Update.Text != nil || f.Update.Step != nil) {
+				t.Errorf("a reader got text of the runner that has lost the thread: %s", encode(f))
+			}
+		}
+		w.open("fresh")
+		th.end(turn, "done")
+		n := c.awaitUpdate("all", "the end", endOfTurn)
+		mine := w.seen("the subscription")
+		mine.updates(c.said("all")[:n])
+		mine.whole(th, turn, "say")
+	})
+}
+
 // An idle instance whose thread went elsewhere can't store the refs of its pause.
 func TestConformanceStalePause(t *testing.T) {
 	t.Parallel()

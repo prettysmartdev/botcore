@@ -1,14 +1,22 @@
 package conformance
 
 import (
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
 // bare is a runtime that can't replay: a turn that a runner has begun and lost
 // fails. So a turn that is done shows that nothing was counted or dropped.
 var bare = runtimeSpec{Kind: "script", Name: "script", Capabilities: capabilities{Steer: true}}
+
+var errAway = coded(connect.CodeUnavailable, botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE)
 
 // wantOnce checks that the turn is done, was started once, as its first attempt,
 // and that the work of its step was done once.
@@ -78,8 +86,166 @@ func TestConformanceNotAccepted(t *testing.T) {
 	})
 }
 
+// botcore stores that a runner has accepted a turn, and is gone with its answer for
+// longer than the offer and the lease last. The runner asks until it has the turn,
+// and runs it.
+func TestConformanceAcceptOutage(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		th := w.thread("root", "script")
+		turn := th.run(work("one"))
+		w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{lose: func(point string) bool {
+			if point != "after AcceptTurn root (turn 1, #1)" {
+				return false
+			}
+			d.process().kill()
+			time.Sleep(2 * shortLease)
+			d.start()
+			return true
+		}}})
+		th.await(turn, "turn.started", 1)
+		w.start(s, "b", options{runtimes: []runtimeSpec{bare}})
+		th.wantOnce(turn, "one")
+	})
+}
+
+// A runner is told to stop while it waits for the answer to its accept, which
+// botcore has stored. It gives the turn back as one that never began, also if that
+// fails for a while inside botcore, and another runner has it.
+func TestConformanceStopWhileAccepting(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: 3 * shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		var lost, saves atomic.Int32
+		var broken atomic.Bool
+		broken.Store(true)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{
+			lose: func(point string) bool {
+				if !strings.HasPrefix(point, "after AcceptTurn ") {
+					return false
+				}
+				lost.Add(1)
+				return true
+			},
+			fail: func(method string) error {
+				if method != "SaveRefs" || !broken.Load() {
+					return nil
+				}
+				saves.Add(1)
+				return coded(connect.CodeInternal, botcorev1.ErrorCode_ERROR_CODE_INTERNAL)
+			},
+		}})
+		th := w.thread("root", "script")
+		turn := th.run(work("one"))
+		w.until("two lost answers", func() bool { return lost.Load() > 1 })
+		if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		w.until("some tries to give the turn back", func() bool { return saves.Load() > 3 })
+		broken.Store(false)
+		if code := a.exit(); code != 0 {
+			t.Errorf("the runner ended with code %d", code)
+		}
+		th.await(turn, "turn.requeued", 1)
+		w.start(s, "b", options{runtimes: []runtimeSpec{bare}})
+		th.end(turn, "done")
+		if runs := w.runs(turn, "one"); len(runs) != 1 || runs[0].runner != "b" {
+			t.Errorf("the work was done as %+v; want once, on b", runs)
+		}
+		if n := len(find(th.events(), turn, "turn.requeued")); n != 1 {
+			t.Errorf("the turn was given back %d times, want once", n)
+		}
+	})
+}
+
+// The notice of a cancel overtakes the answer to the accept. The runtime never
+// hears of the turn.
+func TestConformanceCancelWhileAccepting(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		accepted := make(chan struct{})
+		a := w.start(s, "a", options{net: network{lose: func(point string) bool {
+			if point == "after AcceptTurn root (turn 1, #1)" {
+				close(accepted)
+				select {
+				case <-w.gate("answer"):
+				case <-w.ctx.Done():
+				}
+			}
+			return false
+		}}})
+		th, other := w.thread("root", "script"), w.thread("other", "script")
+		turn := th.run(work("one"))
+		select {
+		case <-accepted:
+		case <-w.ctx.Done():
+			t.Fatal("the turn wasn't accepted")
+		}
+		w.cancel(turn)
+		w.until("the cancel on the stream", func() bool {
+			a.wiring.mu.Lock()
+			defer a.wiring.mu.Unlock()
+			return len(a.cancelled) > 0 && a.cancelled[0] == turn
+		})
+		// The runner reads its stream in order. So when it handles this, it knows of
+		// the cancel.
+		must(call(w.ctx, w.api.Delete, &botcorev1.DeleteRequest{ThreadId: other.id}))(t)
+		w.awaitNote(other, "deleted", 1)
+		w.open("answer")
+		th.end(turn, "cancelled")
+		if notes := w.noted(th, ""); len(notes) != 0 {
+			t.Errorf("the runtime was called for a cancelled turn: %+v", notes)
+		}
+	})
+}
+
+// A runner has one slot, and its turn parks. botcore gives it another turn at
+// once, before the runner knows that the slot is free. It takes that.
+func TestConformanceOfferBeforeTheSlotIsFree(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		w.limit(30 * time.Second)
+		var held atomic.Bool
+		a := w.start(s, "a", options{slots: 1, net: network{lose: func(point string) bool {
+			if strings.HasPrefix(point, "after BeginStep root q ") {
+				held.Store(true)
+				select {
+				case <-w.gate("answer"):
+				case <-w.ctx.Done():
+				}
+			}
+			return false
+		}}})
+		parks, other := w.thread("root", "script"), w.thread("other", "script")
+		turn := parks.run(ask("q"))
+		parks.await(turn, "turn.parked", 1)
+		w.until("the answer to be held back", held.Load)
+		next := other.run(work("one"))
+		other.end(next, "done")
+		w.open("answer")
+		parks.answer(turn, "q", "1")
+		parks.end(turn, "done")
+		for _, p := range a.repeatable() {
+			if strings.HasPrefix(p, "before AcceptTurn other ") {
+				break
+			}
+			if strings.HasPrefix(p, "before SaveRefs other ") {
+				t.Error("the runner gave the turn back first")
+			}
+		}
+	})
+}
+
 // The end of a turn can't be stored for longer than a lease lasts, while the
-// runner's other calls work. The runner keeps the thread and the result, and
+// runner's other calls work, heartbeats too: without them, botcore would take the
+// thread back after a lease. The runner keeps the thread and the result, and
 // stores it when it can.
 func TestConformanceEndTurnLate(t *testing.T) {
 	t.Parallel()
@@ -89,15 +255,15 @@ func TestConformanceEndTurnLate(t *testing.T) {
 		var tries, saves atomic.Int32
 		var away atomic.Bool
 		away.Store(true)
-		w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{away: func(method string) bool {
+		w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{fail: func(method string) error {
 			if method == "SaveRefs" && away.Load() {
 				saves.Add(1)
 			}
 			if method != "EndTurn" || !away.Load() {
-				return false
+				return nil
 			}
 			tries.Add(1)
-			return true
+			return errAway
 		}}})
 		th := w.thread("root", "script")
 		turn := th.run(work("one"))
@@ -132,5 +298,69 @@ func TestConformanceEndTurnOutage(t *testing.T) {
 		time.Sleep(2 * shortLease)
 		d.start()
 		th.wantOnce(turn, "one")
+	})
+}
+
+// A runner is told to stop while it can't store the end of a turn. It doesn't give
+// the thread up before botcore has the result.
+func TestConformanceStopWhileEnding(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		var tries, saves atomic.Int32
+		var away atomic.Bool
+		away.Store(true)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{bare}, net: network{fail: func(method string) error {
+			if !away.Load() {
+				return nil
+			}
+			switch method {
+			case "SaveRefs":
+				saves.Add(1)
+			case "EndTurn":
+				tries.Add(1)
+				return errAway
+			}
+			return nil
+		}}})
+		th := w.thread("root", "script")
+		turn := th.run(work("one"))
+		w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
+		if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(shortLease + shortLease/2)
+		if saves.Load() != 0 {
+			t.Errorf("%d calls of SaveRefs before the end is stored", saves.Load())
+		}
+		away.Store(false)
+		if code := a.exit(); code != 0 {
+			t.Errorf("the runner ended with code %d", code)
+		}
+		th.wantOnce(turn, "one")
+	})
+}
+
+// A runner loses its connection just before a turn ends. The end is stored, and
+// from then on the runner can't count on the thread: it closes the instance
+// without a pause before another runner opens the thread.
+func TestConformanceCutOffAfterATurn(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
+		th := w.thread("root", "script")
+		turn := th.run(work("one"), op{"op": "gate", "gate": "end"})
+		th.await(turn, "worked", 1)
+		a.isolate(cutOff)
+		w.open("end")
+		th.end(turn, "done")
+		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
+		th.end(th.run(work("two")), "done")
+		if got := w.whats(th); got != "open close open" {
+			t.Errorf("the calls were %q; want the first instance closed without a pause, and then the second opened", got)
+		}
 	})
 }
