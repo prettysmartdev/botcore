@@ -213,17 +213,24 @@ func (s *Store) inTxWithin(ctx, waiting context.Context, fn func(*txn) error) er
 	return nil
 }
 
-const outlives = time.Second
+const (
+	// commitOutlives is how long a submit goes on without its caller. If its commit
+	// is cut off, it may have taken effect or not, and nobody could tell the caller
+	// or take it back.
+	commitOutlives = time.Second
+	// aMoment is enough to get a connection that is free. The pool gives none to a
+	// context that has ended.
+	aMoment = 100 * time.Millisecond
+)
 
-// outliving is a context that goes on for a moment after ctx has ended, with the
-// values of ctx. A transaction whose commit is cut off may have taken effect or not,
-// and nobody could tell the caller or take it back.
-func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
+// outliving is a context that goes on for a while after ctx has ended, with the
+// values of ctx.
+func outliving(ctx context.Context, by time.Duration) (context.Context, context.CancelFunc) {
 	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, func() {
 		select {
 		case <-out.Done():
-		case <-time.After(outlives):
+		case <-time.After(by):
 			cancel()
 		}
 	})

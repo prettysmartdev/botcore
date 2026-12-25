@@ -196,7 +196,7 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 			}
 		}()
 	}
-	a, err := admit(ctx, s.pool, thread, in, false)
+	a, err := s.admit(ctx, waiting, thread, in)
 	if err != nil {
 		return own, nil, dbErr(ctx, err)
 	}
@@ -207,7 +207,7 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		return own, nil, ctx.Err()
 	}
 	call := ctx
-	ctx, done := outliving(call)
+	ctx, done := outliving(call, commitOutlives)
 	defer done()
 	args, turn := putArgs(thread, a.scope, in, store.OriginAPI)
 	own = store.Submitted{Origin: store.OriginAPI, Turn: turn, Created: true}
@@ -249,6 +249,24 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		return store.Submitted{}, others, own.Refused
 	}
 	return own, others, nil
+}
+
+// admit is admit for a submit of the API. It waits for a connection until waiting
+// ends, and then a moment longer, in which it gets one that is free.
+func (s *Store) admit(ctx, waiting context.Context, thread string, in store.Submission) (admission, error) {
+	acquiring, done := outliving(waiting, aMoment)
+	defer done()
+	c, err := s.pool.Acquire(acquiring)
+	if err != nil {
+		if ctx.Err() == nil && acquiring.Err() != nil {
+			if err = store.ErrNoConnection; s.pool.Stat().ConstructingConns() > 0 {
+				err = fmt.Errorf("%w: a new connection to the database takes too long", model.ErrUnavailable)
+			}
+		}
+		return admission{}, err
+	}
+	defer c.Release()
+	return admit(ctx, c, thread, in, false)
 }
 
 // tryThread locks the thread $1 if nobody else has it locked or waits for it. It

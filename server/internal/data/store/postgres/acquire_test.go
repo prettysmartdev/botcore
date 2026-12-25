@@ -700,6 +700,63 @@ func TestDeleteLeavesTheParentsTurn(t *testing.T) {
 	ends(t, "the delete", done)
 }
 
+// The read before a submit waits for a connection no longer than the submit, and
+// not after a stop.
+func TestSubmitWithoutAConnectionToRead(t *testing.T) {
+	m := newMovedLog(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	thread := m.threads[0].Thread
+	s, pool, _ := m.small(2)
+	var taken []*pgxpool.Conn
+	for range 2 {
+		c, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken = append(taken, c)
+	}
+	free := sync.OnceFunc(func() {
+		for _, c := range taken {
+			c.Release()
+		}
+	})
+	defer free()
+	submit := func(stopping chan struct{}) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := s.Submit(ctx, thread, store.Submission{Stopping: stopping})
+			done <- err
+		}()
+		return done
+	}
+	s.SetTimeouts(0, 2*time.Second)
+	if err := <-submit(nil); !errors.Is(err, store.ErrNoConnection) {
+		t.Errorf("%v; want that there was no connection", err)
+	}
+	s.SetTimeouts(0, time.Minute)
+	stopping := make(chan struct{})
+	done := submit(stopping)
+	select {
+	case err := <-done:
+		t.Fatalf("%v before the stop", err)
+	case <-time.After(time.Second):
+	}
+	close(stopping)
+	select {
+	case err := <-done:
+		if !errors.Is(err, store.ErrNoConnection) {
+			t.Errorf("at the stop: %v; want that there was no connection", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a submit still waits for a connection after the stop")
+	}
+	free()
+	if err := <-submit(stopping); err != nil {
+		t.Errorf("with a free connection after the stop: %v", err)
+	}
+}
+
 // How many of the pool's connections 50 writes of a runner have while they wait
 // for one thread that somebody else has locked:
 //
