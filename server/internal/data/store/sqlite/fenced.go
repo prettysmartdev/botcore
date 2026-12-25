@@ -31,6 +31,9 @@ func (s *Store) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fen
 	return s.fenced(ctx, l, true, fn)
 }
 
+// busyChildren are the children of the thread $2 in the tree $1 with unfinished turns.
+const busyChildren = `SELECT DISTINCT thread_id FROM turns WHERE root_id = $1 AND parent_id = $2 AND ` + openTurn
+
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(store.Fenced) error) error {
 	return s.inTx(ctx, func(t *txn) error {
 		// The lease's time is not checked: an owner whose lease ran out may
@@ -44,11 +47,14 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree bool, fn func(st
 		if err != nil {
 			return err
 		}
-		var locked func(string) bool
-		if tree { // the write lock is on all
-			locked = func(string) bool { return true }
+		thread := row.Thread()
+		var family func(context.Context) ([]string, error)
+		if tree { // the write lock is on all, so these are just the ones that count
+			family = func(ctx context.Context) ([]string, error) {
+				return t.texts(ctx, busyChildren, thread.RootID, thread.ID)
+			}
 		}
-		return fn(&fenced{ops.NewFenced(t, row.Thread(), locked), t})
+		return fn(&fenced{ops.NewFenced(t, thread, family), t})
 	})
 }
 

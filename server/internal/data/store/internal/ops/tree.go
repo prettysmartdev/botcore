@@ -72,10 +72,12 @@ func (f *Fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 }
 
 var (
-	// A child's result is that of its first turn.
-	childResults = SQL(`SELECT CAST(c.id AS text), t.status, t.result, t.error
+	// ChildResults has the results of the threads $1, and whose children these are. A
+	// child's result is that of its first turn. The parent is no condition here, because
+	// a database could then go through all children that it ever had.
+	ChildResults = SQL(`SELECT CAST(c.id AS text), coalesce(CAST(c.parent_id AS text), ''), t.status, t.result, t.error
 		FROM threads c JOIN turns t ON t.thread_id = c.id
-		WHERE c.id {in $1} AND c.parent_id = $2 AND t.n = (SELECT min(n) FROM turns WHERE thread_id = c.id)`)
+		WHERE c.id {in $1} AND t.n = (SELECT min(n) FROM turns WHERE thread_id = c.id)`)
 	// A child that is gone is in the journal as the outcome of a spawn by the thread.
 	goneChildren = SQL(`SELECT CAST(m.id AS text) FROM ({rows $2}) m
 		WHERE EXISTS (SELECT 1 FROM steps s JOIN turns t ON t.id = s.turn_id
@@ -93,8 +95,12 @@ func (f *Fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 	}
 	found := map[string]model.ChildResult{}
 	var r model.ChildResult
-	if err := each(ctx, f.t, []any{&r.ThreadID, &r.Status, JSON{&r.Result}, &r.Error}, func() { found[r.ThreadID] = r },
-		childResults, ids, f.thread.ID); err != nil {
+	var parent string
+	if err := each(ctx, f.t, []any{&r.ThreadID, &parent, &r.Status, JSON{&r.Result}, &r.Error}, func() {
+		if parent == f.thread.ID {
+			found[r.ThreadID] = r
+		}
+	}, ChildResults, ids); err != nil {
 		return nil, err
 	}
 	missing := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := found[id]; return ok })
@@ -116,27 +122,30 @@ func (f *Fenced) Children(ctx context.Context, ids []string) ([]model.ChildResul
 	return out, nil
 }
 
-// It goes through the unfinished turns below the thread, so a turn that has spawned
-// many costs no more than what is left of them.
-var liveChildren = SQL(`SELECT DISTINCT CAST(c.id AS text) FROM turns u JOIN threads c ON c.id = u.thread_id
-	WHERE u.root_id = $1 AND u.parent_id = $2 AND u.` + OpenTurn + ` AND c.parent_turn_id = $3`)
+// SpawnedBy says which turn has spawned each of the threads $1. That it is a certain
+// one is no condition here, for the reason that ChildResults has.
+var SpawnedBy = SQL(`SELECT CAST(id AS text), coalesce(CAST(parent_turn_id AS text), '') FROM threads WHERE id {in $1}`)
 
-// CancelChildren implements store.Fenced. A child without an unfinished turn needs
-// nothing: its first turn, which reports to the parent, has ended.
+// CancelChildren implements store.Fenced. A child that isn't locked has no unfinished
+// turn and needs nothing: its first turn, which reports to the parent, has ended.
 func (f *Fenced) CancelChildren(ctx context.Context, turn string) error {
-	if f.locked == nil {
+	if f.family == nil {
 		return errors.New("CancelChildren needs FencedTree, which locks the children")
 	}
 	if err := f.Check(ctx, turn); err != nil {
 		return err
 	}
+	locked, err := f.family(ctx)
+	if err != nil {
+		return err
+	}
 	var children []string
-	var id string
-	if err := each(ctx, f.t, []any{&id}, func() {
-		if f.locked(id) {
+	var id, by string
+	if err := each(ctx, f.t, []any{&id, &by}, func() {
+		if by == f.own { // which is the turn, in the database's spelling
 			children = append(children, id)
 		}
-	}, liveChildren, f.thread.RootID, f.thread.ID, turn); err != nil {
+	}, SpawnedBy, locked); err != nil {
 		return err
 	}
 	if _, err := MarkCancelled(ctx, f.t, children, ""); err != nil {
@@ -147,7 +156,7 @@ func (f *Fenced) CancelChildren(ctx context.Context, turn string) error {
 
 // NotifyParent implements store.Fenced.
 func (f *Fenced) NotifyParent(ctx context.Context, turn string) error {
-	if f.locked == nil {
+	if f.family == nil {
 		return errors.New("NotifyParent needs FencedTree, which locks the parent")
 	}
 	ended, err := f.Turn(ctx, turn)

@@ -207,6 +207,10 @@ func TestQueryPlans(t *testing.T) {
 		{rowsQuery, "inbox_waiting", []any{"x", 10, 16}},
 		{rowsQuery, "signals_steer_key", []any{"x", 10, 16}},
 		{foundQuery, "signals_submit_id", []any{`["x"]`}},
+		// A thread can have had many children, so these go by the ids.
+		{dialect.Text(ops.ChildResults), "threads_1 (id=?)", []any{`["x"]`}},
+		{dialect.Text(ops.SpawnedBy), "threads_1 (id=?)", []any{`["x"]`}},
+		{busyChildren, "turns_live (root_id=? AND parent_id=?)", []any{"x", "y"}},
 	} {
 		args, err := bind(&s.clock, tc.query, tc.args)
 		if err != nil {

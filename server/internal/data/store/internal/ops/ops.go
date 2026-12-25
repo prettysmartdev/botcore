@@ -8,8 +8,8 @@
 // operation asks which database it is on.
 //
 // What stays in each store is what differs in kind: the feed and the append to it,
-// how threads are locked and claimed, leases, and the jobs and deletions that are
-// taken from their tables.
+// how threads are locked and claimed, leases, the jobs and deletions that are taken
+// from their tables, and the tokens.
 package ops
 
 import (
