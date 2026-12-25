@@ -1,8 +1,16 @@
 -- What the lists of threads and runners need.
 
+-- First of all this waits for those who write, and has them wait until it is done.
+-- An index alone would let somebody in who has locked a thread and writes it later.
+-- That one would wait for the index, and the next statement here for that one. The
+-- order is that in which botcore writes. Reads go on.
+LOCK TABLE threads IN EXCLUSIVE MODE;
+LOCK TABLE turns IN EXCLUSIVE MODE;
+
 -- A list of a scope goes through its threads in this order. Live reads of a narrow
--- scope still find their threads here. It takes the place of threads_scope at the
--- end: until then, everybody can read threads, and from the DROP on, nobody can.
+-- scope still find their threads here. It takes the place of threads_scope, which
+-- gets another name: to drop it here would shut out everybody who reads, and could
+-- wait for somebody who waits for this. MigratePostgres does that afterwards.
 CREATE INDEX threads_scope_id ON threads (scope text_pattern_ops, id);
 -- A list of the threads of a runtime.
 CREATE INDEX threads_runtime ON threads (runtime, id);
@@ -34,5 +42,5 @@ CREATE TABLE runners (
     seen_at      timestamptz NOT NULL
 ) WITH (fillfactor = 50); -- each row is written again and again
 
-DROP INDEX threads_scope;
+ALTER INDEX threads_scope RENAME TO threads_scope_old;
 ALTER INDEX threads_scope_id RENAME TO threads_scope;

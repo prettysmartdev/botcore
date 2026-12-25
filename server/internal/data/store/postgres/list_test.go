@@ -79,8 +79,84 @@ func TestListPlans(t *testing.T) {
 	read("the runners", 2*page, postgres.RunnersQuery, store.RunnerGone.Microseconds(), "w1", page)
 }
 
-// The migration to version 101 builds its indexes while threads can still be read.
-// It takes what shuts readers out only after that.
+// The migration to version 101 lets readers in while it works, and gets done beside
+// somebody who has read or locked a thread and writes it later. It only waits for
+// that one, however it began.
+func TestListMigrationBesideWriters(t *testing.T) {
+	for what, begins := range map[string]struct {
+		query string
+		waits string // the version to be seen while the migration waits for it
+	}{
+		"has read a thread":   {`SELECT count(*) FROM threads`, "101"},
+		"has locked a thread": {`SELECT id FROM threads FOR UPDATE`, "100"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			db := dbtest.Postgres(t)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range []string{`DROP TABLE runners`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+				`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `DELETE FROM botcore_schema WHERE version > 100`,
+				`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels) SELECT id, id, 'a', 'a/', 'r', '{}' FROM (SELECT gen_random_uuid() AS id) s`} {
+				db.Exec(t, q)
+			}
+			writer, err := db.Pool().Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback(context.Background()) }()
+			if _, err := writer.Exec(ctx, begins.query); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- db.Migrate(ctx) }()
+			for waits := false; !waits; time.Sleep(10 * time.Millisecond) {
+				db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'threads'::regclass), false) FROM pg_locks`)
+				if ctx.Err() != nil {
+					t.Fatal("the migration doesn't wait for it")
+				}
+			}
+			var version string
+			db.Row(t, []any{&version}, `SELECT max(version)::text FROM botcore_schema`)
+			if version != begins.waits {
+				t.Errorf("while it waits, the version is %s; want %s", version, begins.waits)
+			}
+			// The one that it waits for isn't stopped by it.
+			for _, q := range []string{`UPDATE threads SET runtime = 'other'`, `INSERT INTO turns (thread_id, tenant, root_id, n, key, input, status)
+				SELECT id, tenant, root_id, 1, 'k', '[]', 'queued' FROM threads`} {
+				if _, err := writer.Exec(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Check(ctx); err != nil {
+				t.Error(err)
+			}
+			// The old index is gone. One that a migration left goes with the next.
+			for range 2 {
+				var indexes []string
+				db.Row(t, []any{&indexes}, `SELECT array_agg(indexrelid::regclass::text ORDER BY 1) FROM pg_index WHERE indrelid = 'threads'::regclass AND indexrelid::regclass::text LIKE 'threads_scope%'`)
+				if fmt.Sprint(indexes) != "[threads_scope]" {
+					t.Errorf("there are the indexes %v", indexes)
+				}
+				db.Exec(t, `CREATE INDEX threads_scope_old ON threads (scope)`)
+				if err := db.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// Between its first lock and its last statement, the migration to version 101 stops
+// those who write and nobody who reads.
 func TestListMigrationLetsReadersIn(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.Postgres(t)
@@ -91,32 +167,35 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 		`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `DELETE FROM botcore_schema WHERE version > 100`} {
 		db.Exec(t, q)
 	}
-	reader, err := db.Pool().Begin(ctx)
+	// It gets as far as its last index, and waits there for this one.
+	other, err := db.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = reader.Rollback(context.Background()) }()
-	if _, err := reader.Exec(ctx, `SELECT count(*) FROM threads`); err != nil {
+	defer func() { _ = other.Rollback(context.Background()) }()
+	if _, err := other.Exec(ctx, `LOCK TABLE botcore_schema IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- db.Migrate(ctx) }()
-	// It waits for the reader, and has got as far as the last of the indexes.
-	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-		var built, waits bool
-		db.Row(t, []any{&built, &waits}, `SELECT coalesce(bool_or(granted AND relation = 'turns'::regclass AND mode = 'ShareLock'), false),
-			coalesce(bool_or(NOT granted AND relation IN ('threads'::regclass, 'threads_scope'::regclass) AND mode = 'AccessExclusiveLock'), false) FROM pg_locks`)
-		if waits {
-			if !built {
-				t.Error("the migration shuts readers out before it has built its indexes")
-			}
-			break
-		}
+	for began, waits := time.Now(), false; !waits; time.Sleep(10 * time.Millisecond) {
+		db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'botcore_schema'::regclass), false) FROM pg_locks`)
 		if time.Since(began) > 30*time.Second {
-			t.Fatal("the migration doesn't wait for the reader")
+			t.Fatal("the migration doesn't get to its end")
 		}
 	}
-	if err := reader.Commit(ctx); err != nil {
+	var modes []string
+	db.Row(t, []any{&modes}, `SELECT array_agg(DISTINCT mode) FROM pg_locks WHERE relation IN ('threads'::regclass, 'turns'::regclass) AND mode = 'AccessExclusiveLock'`)
+	if len(modes) > 0 {
+		t.Errorf("it has %v", modes)
+	}
+	reading, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var n int
+	if err := db.Pool().QueryRow(reading, `SELECT count(*) FROM threads JOIN turns ON turns.thread_id = threads.id`).Scan(&n); err != nil {
+		t.Errorf("nobody can read: %v", err)
+	}
+	if err := other.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
