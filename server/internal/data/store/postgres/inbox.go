@@ -182,8 +182,11 @@ func (s *Store) SubmitIn(ctx context.Context, tx driver.Tx, thread string, in st
 }
 
 // Submit implements store.Store. If the thread is free, the row is inserted and
-// decided in one transaction, by the function that decides every other row.
+// decided in one transaction, by the function that decides every other row. That
+// commit goes on if the caller goes, so that the row can be withdrawn by its id.
 func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) (own store.Submitted, others []store.Submitted, err error) {
+	waiting, cancel := context.WithTimeout(ctx, store.WaitFor(ctx, time.Now(), s.lockTimeout))
+	defer cancel()
 	a, err := admit(ctx, s.pool, thread, in, false)
 	if err != nil {
 		return own, nil, dbErr(ctx, err)
@@ -191,10 +194,16 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 	if a.first != nil {
 		return *a.first, nil, nil
 	}
+	if ctx.Err() != nil {
+		return own, nil, ctx.Err()
+	}
+	call := ctx
+	ctx, done := outliving(call)
+	defer done()
 	args, turn := putArgs(thread, a.scope, in, store.OriginAPI)
 	own = store.Submitted{Origin: store.OriginAPI, Turn: turn, Created: true}
 	var decided []store.Submitted
-	err = s.inTx(ctx, func(t *txn) error {
+	err = s.inTxWithin(ctx, waiting, func(t *txn) error {
 		var batch pgx.Batch
 		batch.Queue(putQuery, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&own.ID) })
 		var free bool
@@ -208,12 +217,16 @@ func (s *Store) Submit(ctx context.Context, thread string, in store.Submission) 
 		own.Turn.ID = own.ID
 		if !free {
 			// Whoever has the thread may be deleting it. Then the mover finds out.
-			return checkThread(ctx, t, thread)
+			err = checkThread(ctx, t, thread)
+		} else {
+			decided, err = s.moveRows(ctx, t, thread, store.MoveRows)
 		}
-		decided, err = s.moveRows(ctx, t, thread, store.MoveRows)
-		return err
+		return cmp.Or(err, call.Err()) // nobody to answer: nothing is stored
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrNoConnection) && call.Err() != nil {
+			err = call.Err()
+		}
 		return store.Submitted{}, nil, err
 	}
 	for _, d := range decided {

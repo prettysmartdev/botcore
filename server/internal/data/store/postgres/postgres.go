@@ -200,12 +200,34 @@ func (t *txn) resume(ctx context.Context, thread string) error {
 // inTx runs fn in one transaction and sends its wakes after the commit. fn must
 // not wait for a thread's lock: what needs one goes through acquire.
 func (s *Store) inTx(ctx context.Context, fn func(*txn) error) error {
-	t, err := s.run(ctx, ctx, callersWrite, s.begins.plain, fn)
+	return s.inTxWithin(ctx, ctx, fn)
+}
+
+// inTxWithin is inTx for a transaction that waits for its place until waiting ends.
+func (s *Store) inTxWithin(ctx, waiting context.Context, fn func(*txn) error) error {
+	t, err := s.run(ctx, waiting, callersWrite, s.begins.plain, fn)
 	if err != nil {
 		return dbErr(ctx, err)
 	}
 	s.send(ctx, t)
 	return nil
+}
+
+const outlives = time.Second
+
+// outliving is a context that goes on for a moment after ctx has ended, with the
+// values of ctx. A transaction whose commit is cut off may have taken effect or not,
+// and nobody could tell the caller or take it back.
+func outliving(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		select {
+		case <-out.Done():
+		case <-time.After(outlives):
+			cancel()
+		}
+	})
+	return out, func() { stop(); cancel() }
 }
 
 // run runs fn in a transaction when there is a place for one. It waits for the

@@ -379,6 +379,65 @@ func TestLastResortKeepsTheTime(t *testing.T) {
 	}
 }
 
+// A caller that goes while its submit is being committed leaves nothing that nobody
+// knows of: the store says which row it is, so that it can be withdrawn.
+func TestSubmitWhoseCallerGoes(t *testing.T) {
+	m := newMovedLog(t)
+	s, _, name := m.small(4)
+	thread := m.threads[0].Thread
+	// A commit that waits for the test, and that can't be cancelled, like one that
+	// is being written.
+	m.db.Exec(t, `CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		BEGIN PERFORM pg_advisory_xact_lock(4711, 1); EXCEPTION WHEN query_canceled THEN NULL; END; RETURN NULL; END $$`)
+	m.db.Exec(t, `CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON inbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()`)
+	unlock := m.lock(thread) // so that the row waits
+	defer unlock()
+	commit, _ := open(t, m.db.Pool(), `SELECT pg_advisory_xact_lock(4711, 1)`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type answer struct {
+		own store.Submitted
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() { own, _, err := s.Submit(ctx, thread, store.Submission{}); done <- answer{own, err} }()
+	until(t, "the submit is being committed", func() bool { return waiters(t, m.db, name) == 1 })
+	cancel()
+	if err := commit.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.own.ID == "" {
+		t.Fatalf("got %+v, %v; want the row", got.own, got.err)
+	}
+	if gone, err := s.Withdraw(t.Context(), got.own.ID); err != nil || !gone {
+		t.Errorf("withdrawn %v, %v", gone, err)
+	}
+}
+
+// A submit that doesn't get to the database is over in time, and says that it stored
+// nothing.
+func TestSubmitWithoutAPlace(t *testing.T) {
+	m := newMovedLog(t)
+	s, _, _ := m.small(2)
+	s.SetTimeouts(0, 2*time.Second)
+	free := make(chan struct{})
+	holds, other := make(chan struct{}), make(chan error, 1)
+	go func() {
+		other <- s.Fenced(t.Context(), m.threads[1], func(store.Fenced) error { close(holds); <-free; return nil })
+	}()
+	<-holds
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, _, err := s.Submit(ctx, m.threads[0].Thread, store.Submission{}); !errors.Is(err, store.ErrNoConnection) {
+		t.Errorf("%v; want that there was no connection", err)
+	}
+	close(free)
+	if err := <-other; err != nil {
+		t.Error(err)
+	}
+}
+
 // How many of the pool's connections 50 writes of a runner have while they wait
 // for one thread that somebody else has locked:
 //
