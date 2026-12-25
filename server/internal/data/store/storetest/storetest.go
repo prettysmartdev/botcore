@@ -92,6 +92,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SteerRow", testSteerRow},
 		{"InboxLongKey", testLongKeyInInbox},
 		{"InboxRepeat", testRepeatInInbox},
+		{"InboxRepeatBesideRow", testRepeatBesideRow},
 		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},

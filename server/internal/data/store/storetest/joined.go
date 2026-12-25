@@ -570,6 +570,24 @@ func testRepeatInInbox(t *suite) {
 	t.equal(left, 0)
 }
 
+// A key can have both a turn and a row that waits, of an app that didn't see the
+// turn. Whoever submits it again gets the turn, and adds no row.
+func testRepeatBesideRow(t *suite) {
+	thread := t.thread("acme")
+	in := store.Submission{Key: "k"}
+	first := t.send(thread, in).Turn.ID
+	// SQLite can't have two transactions open at once, so the row is put there.
+	row := "00000000-0000-4000-8000-00000000000c"
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+		SELECT $1, id, tenant, scope, 'k', '[]', 'queue', 'app', created_at FROM threads WHERE id = $2`, row, thread)
+	for _, got := range []store.Submitted{t.send(thread, in), t.submitIn(thread, in, nil)} {
+		t.equal([]any{got.ID, got.Created, got.Steered, got.Turn.ID}, []any{"", false, false, first})
+	}
+	moved := t.move(thread)
+	t.equal(len(moved), 1)
+	t.equal([]any{moved[0].ID, moved[0].Created, moved[0].Turn.ID, t.turns(thread)}, []any{row, false, first, 1})
+}
+
 // The id of a repeat of steer input leads to the input, also after that became a
 // turn of its own because the running turn didn't take it.
 func testRepeatedSteer(t *suite) {
