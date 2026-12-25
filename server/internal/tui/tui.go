@@ -23,6 +23,7 @@ type Client interface {
 	ListThreads(ctx context.Context, f client.ThreadFilter, o client.PageOptions) (client.ThreadPage, error)
 	ListRunners(ctx context.Context, o client.PageOptions) (client.RunnerPage, error)
 	Events(ctx context.Context, th core.ThreadID, after int64, limit int) (client.Page, error)
+	ListTurns(ctx context.Context, th core.ThreadID, o client.PageOptions) (client.TurnPage, error)
 	Subscribe(sel client.Selector, from client.From) *client.Subscription
 	Submit(ctx context.Context, th core.ThreadID, in client.Input) (client.Submitted, error)
 	Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (client.Answered, error)

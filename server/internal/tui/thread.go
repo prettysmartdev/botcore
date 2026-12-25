@@ -36,6 +36,7 @@ type thread struct {
 	events []core.Event // without gaps
 	texts  client.Texts
 	turns  []*turn
+	list   listing
 	read   bool // the end of the log has come
 	live   bool
 	err    error
@@ -46,6 +47,7 @@ type thread struct {
 	older   bool // older events were asked for
 	asking  bool // about was asked for
 	changed bool // about may have
+	stepped bool // the steps may have
 	when    time.Time
 
 	// The lines of the events, one for each, for rawWidth columns.
@@ -56,6 +58,7 @@ type thread struct {
 type turn struct {
 	id      core.TurnID
 	status  string // running, parked, queued, or how it ended
+	told    bool   // an event said so
 	waits   string // what a parked one waits for
 	attempt int
 	input   []core.Message
@@ -166,6 +169,7 @@ func (t *thread) add(e core.Event) {
 	if own && len(e.Data) > 0 {
 		_ = json.Unmarshal(e.Data, &d) // what isn't as expected shows as nothing
 	}
+	of.told = of.told || kind == "turn"
 	switch e.Type {
 	case "turn.started":
 		of.status, of.attempt = "running", d.Attempt
@@ -306,7 +310,8 @@ func (m *Model) openThread(about client.ThreadSummary) tea.Cmd {
 	ctx, stop := context.WithCancel(m.ctx)
 	t := &thread{id: about.ID, view: m.opened, about: about, known: true, stop: stop, from: m.follow(ctx, about.ID), when: m.now()}
 	m.open = t
-	return receive(t.view, t.from)
+	t.changed = true
+	return tea.Batch(receive(t.view, t.from), m.askAbout())
 }
 
 func (m *Model) closeThread() {
@@ -328,11 +333,14 @@ func (m *Model) gotLive(msg liveMsg) tea.Cmd {
 		case l.page != nil:
 			t.err, t.read = nil, true
 			t.begin(l.page.Events)
+			t.changed = true
 		default:
 			t.err = nil
 			t.take(l.update)
 			if e := l.update.Event; e != nil && (strings.HasPrefix(e.Type, "turn.") || strings.HasPrefix(e.Type, "question") || e.Type == "answer") {
 				t.changed = true
+			} else if e != nil && e.StepKey != "" {
+				t.stepped = true
 			}
 		}
 	}
@@ -347,18 +355,26 @@ type aboutMsg struct {
 	view  int
 	found []client.ThreadSummary
 	err   error
+	turns []client.TurnSummary
+	// noTurns is why there are none.
+	noTurns error
 }
 
-// askAbout asks for the open thread's status, once something has changed.
+// askAbout asks for the open thread's status and its turns, once something has changed.
 func (m *Model) askAbout() tea.Cmd {
 	t := m.open
 	if t == nil || t.asking || t.over || !t.changed {
 		return nil
 	}
-	t.asking, t.changed = true, false
+	t.asking, t.changed, t.stepped = true, false, false
+	turns := m.seekTurns()
 	return m.call(func(ctx context.Context) tea.Msg {
 		p, err := m.client.ListThreads(ctx, client.ThreadFilter{IDPrefix: string(t.id)}, client.PageOptions{Limit: 1})
-		return aboutMsg{view: t.view, found: p.Threads, err: err}
+		out := aboutMsg{view: t.view, found: p.Threads, err: err}
+		if err == nil {
+			out.turns, out.noTurns = turns(ctx)
+		}
+		return out
 	})
 }
 
@@ -371,6 +387,13 @@ func (m *Model) gotAbout(msg aboutMsg) tea.Cmd {
 	if msg.err == nil && len(msg.found) == 1 {
 		t.about, t.known = msg.found[0], true
 		m.look(t.about)
+	}
+	// Without the list, as from a botcore that is too old for it, the events still
+	// show.
+	if msg.err == nil && msg.noTurns == nil {
+		t.listed(msg.turns)
+	} else {
+		t.list.sought = nil
 	}
 	return m.askAbout()
 }
@@ -442,7 +465,7 @@ func (m *Model) threadLines(w int) []string {
 		lines = append(lines, look.bad.Render("This thread is deleted."))
 	case !t.read:
 		return append(lines, look.dim.Render("reading the log"))
-	case len(t.events) == 0 && len(t.turns) == 0:
+	case len(t.events) == 0 && len(t.turns) == 0 && (t.raw || len(t.waiting()) == 0):
 		return append(lines, look.dim.Render("Nothing has happened yet."))
 	case t.first() > 1:
 		lines = append(lines, look.dim.Render(fmt.Sprintf("%d older events, go up to read them", t.first()-1)))
@@ -462,7 +485,7 @@ func (m *Model) threadLines(w int) []string {
 		}
 		lines = append(lines, one.lines...)
 	}
-	return lines
+	return append(lines, m.waitingLines(w)...)
 }
 
 func (m *Model) eventLine(e core.Event, w int) string {
@@ -475,7 +498,12 @@ func (m *Model) eventLine(e core.Event, w int) string {
 }
 
 func (m *Model) turnLines(o *turn, w int) []string {
-	look := m.theme
+	t, look := m.open, m.theme
+	listed := t.list.turns[o.id]
+	status := o.status
+	if !o.told && listed.Status != "" {
+		status = string(listed.Status)
+	}
 	add := func(out []string, look style, indent, text string) []string {
 		for _, l := range wrap(text, w-len(indent)) {
 			out = append(out, indent+look.Render(l))
@@ -484,7 +512,7 @@ func (m *Model) turnLines(o *turn, w int) []string {
 	}
 	plain := style(nil)
 	state := look.dim
-	switch o.status {
+	switch status {
 	case "running":
 		state = look.good
 	case "parked":
@@ -492,12 +520,9 @@ func (m *Model) turnLines(o *turn, w int) []string {
 	case "failed":
 		state = look.bad
 	}
-	head := look.bold.Render("turn "+short(string(o.id))) + "  " + state.Render(clean(o.status))
-	if o.status == "parked" && o.waits != "" {
+	head := look.bold.Render("turn "+short(string(o.id))) + "  " + state.Render(clean(status)) + attempts(max(o.attempt, listed.Attempts))
+	if status == "parked" && o.waits != "" {
 		head += "  waits " + o.waits
-	}
-	if o.attempt > 1 {
-		head += fmt.Sprintf("  attempt %d", o.attempt)
 	}
 	if !o.began.IsZero() {
 		head += look.dim.Render("  " + o.began.Local().Format(time.DateTime))
@@ -509,15 +534,8 @@ func (m *Model) turnLines(o *turn, w int) []string {
 	for _, in := range o.input {
 		out = add(out, plain, "  ", in.Role+": "+in.Text)
 	}
-	for _, s := range o.steps {
-		line := "  step " + clean(s.key)
-		if s.attempt > 1 {
-			line += fmt.Sprintf("  attempt %d", s.attempt)
-		}
-		if s.unknown {
-			line += "  " + look.bad.Render("outcome unknown")
-		}
-		out = append(out, look.busy.Render(line))
+	for _, s := range t.stepsOf(o) {
+		out = append(out, s.about(look))
 		if text := s.text.Text; text != "" {
 			if from := len(text) - shownText; from > 0 || s.text.Offset > 0 {
 				if from > 0 {
@@ -532,6 +550,9 @@ func (m *Model) turnLines(o *turn, w int) []string {
 		for _, e := range s.events {
 			out = append(out, "    "+look.dim.Render(clean(e.Type)+" "+inline(e.Data)))
 		}
+	}
+	if listed.MoreSteps != "" {
+		out = append(out, "  "+look.dim.Render("… more steps than the view reads"))
 	}
 	for _, q := range o.asks {
 		line, how := "asks "+clean(q.key)+": "+q.words(), look.warn

@@ -629,6 +629,9 @@ func TestAnySize(t *testing.T) {
 	stopped := func(m *Model) {
 		m.open = &thread{id: "t1", stop: func() {}, about: m.threads.rows[3], known: true, read: true}
 		m.open.begin(events(3))
+		m.open.listed([]client.TurnSummary{{ID: "a-turn-that-waits", Status: client.TurnQueued, Created: m.now()},
+			{ID: "turn-2", Status: client.TurnRunning, MoreSteps: "more", Steps: []client.StepSummary{{Key: strings.Repeat("日本", 30), Effect: client.Once, Status: client.StepRunning}}}})
+		m.choose(1)
 	}
 	for name, set := range map[string]func(*Model){
 		"threads": func(*Model) {},

@@ -233,7 +233,7 @@ func (m *Model) due() tea.Cmd {
 	if r := &m.runners; !r.waiting && now.Sub(r.when) >= every {
 		cmds = append(cmds, m.loadRunners())
 	}
-	if t := m.open; t != nil && now.Sub(t.when) >= refresh {
+	if t := m.open; t != nil && (t.stepped || now.Sub(t.when) >= refresh) {
 		t.changed = true
 		cmds = append(cmds, m.askAbout())
 	}
@@ -421,14 +421,17 @@ func (m *Model) keyInThread(name string) tea.Cmd {
 		m.closeThread()
 		return m.loadThreads()
 	case "e":
-		t.raw, t.place = !t.raw, scroll{}
+		t.raw, t.place, t.list.chosen = !t.raw, scroll{}, ""
 	case "c":
-		of := t.current()
-		if of == nil {
-			m.say("No turn runs. C cancels those that wait.")
-			return nil
+		return m.cancelOne()
+	case "n":
+		if !t.raw {
+			m.choose(1)
 		}
-		return m.act("cancelled the turn "+short(string(of.id)), func(ctx context.Context) error { return m.client.CancelTurn(ctx, of.id) })
+	case "p":
+		if !t.raw {
+			m.choose(-1)
+		}
 	case "a":
 		of, q := t.asked()
 		if q == nil {
@@ -694,7 +697,7 @@ func (m *Model) keys() string {
 		if m.open.raw {
 			more = "e turns"
 		}
-		out := "esc back  i input  c cancel  a answer  d delete  " + more + "  ? help  " + quit
+		out := "esc back  i input  c cancel  a answer  n p waiting turn  d delete  " + more + "  ? help  " + quit
 		if m.open.place.away {
 			return "G to the end  " + out
 		}
@@ -759,6 +762,7 @@ func (m *Model) helpLines(w int) []string {
 		"",
 		"For the open one:",
 		"  c  cancel the turn that runs   a  answer its question",
+		"  n p  choose one of the turns that wait, which c then cancels",
 		"  e  its events in place of its turns   esc  back",
 		"",
 		"q, ctrl+c   quit" + map[bool]string{true: ", which stops botcore. Turns go on after the next start"}[m.log != nil],
