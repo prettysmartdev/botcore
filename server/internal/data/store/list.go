@@ -30,9 +30,8 @@ type ThreadPage struct {
 }
 
 // ThreadWalk is the order in which a list goes through the threads. Each one has
-// an index. The scope is always checked by the query of the walk, so a place
-// never names a thread outside of it. ListThreads checks all else on what the walk
-// finds.
+// an index. The query of the walk says which threads are in the scope, so that no
+// others are read. ListThreads checks all else on what the walk finds.
 type ThreadWalk int
 
 const (
@@ -47,6 +46,14 @@ const (
 	// WalkRuntime is by id, within one runtime: threads_runtime.
 	WalkRuntime
 )
+
+// WalkedThread is a thread that a walk came by.
+type WalkedThread struct {
+	ThreadPlace
+	// Outside says that it is not in the filter's scope. The walk counts it, because
+	// it had to look at it.
+	Outside bool
+}
 
 // Walk picks the walk that finds the fewest threads that don't fit.
 func (f ThreadFilter) Walk() ThreadWalk {
@@ -67,7 +74,7 @@ func (f ThreadFilter) Walk() ThreadWalk {
 
 // exact reports whether all that the walk finds fits.
 func (f ThreadFilter) exact(w ThreadWalk) bool {
-	return f.Status == "" && (f.Runtime == "" || w == WalkRuntime) && (f.IDPrefix == "" || w == WalkIDs)
+	return f.Status == "" && (len(f.Under) == 0 || w == WalkScope) && (f.Runtime == "" || w == WalkRuntime) && (f.IDPrefix == "" || w == WalkIDs)
 }
 
 func (f ThreadFilter) fits(s model.ThreadSummary) bool {
@@ -75,15 +82,17 @@ func (f ThreadFilter) fits(s model.ThreadSummary) bool {
 		(f.Status == "" || f.Status == s.Status) && strings.HasPrefix(s.ID, strings.ToLower(f.IDPrefix))
 }
 
+const lowestID = "00000000-0000-0000-0000-000000000000"
+
 // IDRange returns the first and the last id that could begin with the prefix. False
 // if none can.
 func (f ThreadFilter) IDRange() (from, to string, ok bool) {
-	const lowest, highest = "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	const highest = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 	p := strings.ToLower(f.IDPrefix)
-	if len(p) > len(lowest) {
+	if len(p) > len(lowestID) {
 		return "", "", false
 	}
-	from, to = p+lowest[len(p):], p+highest[len(p):]
+	from, to = p+lowestID[len(p):], p+highest[len(p):]
 	return from, to, model.IsID(from)
 }
 
@@ -91,10 +100,14 @@ func (f ThreadFilter) IDRange() (from, to string, ok bool) {
 // takes a bounded time, and can end with fewer threads than there is room for.
 const threadLooks = 1000
 
-// ListThreads makes a page of a list. walk returns up to n places after the given
-// one, in order, and read the summaries of the threads that are still there.
+// threadReads is how many threads one query reads. It doesn't depend on the size of
+// the page: a small page can look at as many threads as a large one.
+const threadReads = 250
+
+// ListThreads makes a page of a list. walk returns the n threads that come after
+// a place in its order, or all if there are fewer, and read the summaries of the threads that are still there.
 func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
-	walk func(w ThreadWalk, after ThreadPlace, n int) ([]ThreadPlace, error),
+	walk func(w ThreadWalk, after ThreadPlace, n int) ([]WalkedThread, error),
 	read func(ids []string) ([]model.ThreadSummary, error),
 ) (page ThreadPage, err error) {
 	if _, _, ok := f.IDRange(); !ok || limit < 1 {
@@ -104,18 +117,26 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 	if !f.exact(w) {
 		looks = max(looks, threadLooks)
 	}
-	places, err := walk(w, after, looks)
+	walked, err := walk(w, after, looks)
 	if err != nil {
 		return page, err
 	}
-	more := len(places) == looks
+	if len(walked) == looks {
+		last := walked[looks-1]
+		if last.Outside {
+			last.ThreadPlace = short(after, walked)
+		}
+		page.Next = &last.ThreadPlace
+	}
 	// A thread with several turns is there several times in a row.
-	places = slices.Compact(places)
-	for len(places) > 0 {
-		some := places[:min(limit, len(places))]
+	walked = slices.Compact(walked)
+	inside := slices.DeleteFunc(walked, func(t WalkedThread) bool { return t.Outside })
+	for len(inside) > 0 {
+		some := inside[:min(threadReads, len(inside))]
+		inside = inside[len(some):]
 		ids := make([]string, len(some))
-		for i, p := range some {
-			ids[i] = p.ID
+		for i, t := range some {
+			ids[i] = t.ID
 		}
 		found, err := read(ids)
 		if err != nil {
@@ -125,20 +146,44 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 		for _, s := range found {
 			byID[s.ID] = s
 		}
-		for i, p := range some {
-			if s, ok := byID[p.ID]; ok && f.fits(s) {
+		for i, t := range some {
+			if s, ok := byID[t.ID]; ok && f.fits(s) {
 				page.Threads = append(page.Threads, s)
 			}
-			if rest := len(places) - i - 1; len(page.Threads) == limit && (rest > 0 || more) {
-				page.Next = &p
+			if len(page.Threads) == limit {
+				if page.Next != nil || i < len(some)-1 || len(inside) > 0 {
+					page.Next = &t.ThreadPlace
+				}
 				return page, nil
 			}
 		}
-		if places = places[len(some):]; len(places) == 0 && more {
-			page.Next = &some[len(some)-1]
-		}
 	}
 	return page, nil
+}
+
+// short is the place to go on from if the walk ended at a thread outside of the
+// scope. The caller gets the place and must not learn that thread's id. So it is an
+// id before that, of which only the first digits are right, and after all that the
+// caller has seen. What lies between is outside, and the next page looks at it
+// again.
+func short(after ThreadPlace, walked []WalkedThread) ThreadPlace {
+	last, seen := walked[len(walked)-1].ThreadPlace, ""
+	if after.Key == last.Key {
+		seen = after.ID
+	}
+	for _, t := range walked {
+		if !t.Outside {
+			seen = t.ID
+		}
+	}
+	n := 0
+	for n < len(seen) && seen[n] == last.ID[n] {
+		n++
+	}
+	// One more digit is enough to be after what was seen. Three more leave little to
+	// look at again.
+	n = min(n+4, len(last.ID))
+	return ThreadPlace{Key: last.Key, ID: last.ID[:n] + lowestID[n:]}
 }
 
 // RunnerGone is after how long without a refresh a runner is no longer listed.

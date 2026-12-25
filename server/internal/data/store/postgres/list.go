@@ -14,8 +14,8 @@ import (
 
 // ListThreads implements store.Store.
 func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
-	return store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.ThreadPlace, error) {
-		var out []store.ThreadPlace
+	return store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.WalkedThread, error) {
+		var out []store.WalkedThread
 		// The first query of two goes on within a scope, and the second with the
 		// scopes after it.
 		for _, q := range walkQueries(f, w, after, n) {
@@ -23,9 +23,9 @@ func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after sto
 			if err != nil {
 				return nil, dbErr(ctx, err)
 			}
-			found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p store.ThreadPlace, err error) {
-				err = row.Scan(&p.Key, &p.ID)
-				return p, err
+			found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (t store.WalkedThread, err error) {
+				err = row.Scan(&t.Key, &t.ID, &t.Outside)
+				return t, err
 			})
 			if err != nil {
 				return nil, dbErr(ctx, err)
@@ -49,8 +49,10 @@ func (q *query) arg(v any) string {
 	return fmt.Sprintf("$%d", len(q.args))
 }
 
-// walkQueries are what a walk asks, one after the other. Each reads the places
-// after the given one from an index, in its order. A column has its table's name, or
+// walkQueries are what a walk asks, one after the other. Each reads the threads
+// after a place from an index, in its order. The last column says whether a thread is
+// outside of the scope. Such a thread counts towards n: to pass over it in the query
+// would let one query read all threads there are. A column has its table's name, or
 // ORDER BY would take the text of the same name that the query returns.
 func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) []query {
 	var q query
@@ -61,12 +63,6 @@ func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPla
 		}
 		where = append(where, fmt.Sprintf(format, args...))
 	}
-	scoped := func() {
-		if len(f.Under) > 0 {
-			from, to := f.Under.PathRange()
-			and("threads.scope ~>=~ %s::text AND threads.scope ~<~ %s::text", from, to)
-		}
-	}
 	build := func(cols, from, order string) query {
 		out := q
 		out.sql = `SELECT ` + cols + ` FROM ` + from + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + order + ` LIMIT ` + out.arg(n)
@@ -76,27 +72,30 @@ func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPla
 	case store.WalkTurns:
 		and("turns.status = %s::text", string(f.Status))
 		where = append(where, "turns."+openTurn)
-		from := "turns"
-		if len(f.Under) > 1 {
-			from = "turns JOIN threads ON threads.id = turns.thread_id"
-			scoped()
-		}
-		if len(f.Under) > 0 {
-			and("turns.tenant = %s::text", f.Under.Tenant())
+		if len(f.Under) == 0 {
 			if after.ID != "" {
-				and("turns.thread_id > %s::uuid", after.ID)
+				and("(turns.tenant, turns.thread_id) > (%s::text, %s::uuid)", after.Key, after.ID)
 			}
-			return []query{build("turns.tenant, turns.thread_id::text", from, "turns.thread_id")}
+			return []query{build("turns.tenant, turns.thread_id::text, false", "turns", "turns.tenant, turns.thread_id")}
 		}
+		and("turns.tenant = %s::text", f.Under.Tenant())
 		if after.ID != "" {
-			and("(turns.tenant, turns.thread_id) > (%s::text, %s::uuid)", after.Key, after.ID)
+			and("turns.thread_id > %s::uuid", after.ID)
 		}
-		return []query{build("turns.tenant, turns.thread_id::text", from, "turns.tenant, turns.thread_id")}
+		inner := build("turns.tenant, turns.thread_id", "turns", "turns.thread_id")
+		if len(f.Under) == 1 {
+			return []query{build("turns.tenant, turns.thread_id::text, false", "turns", "turns.thread_id")}
+		}
+		from, to := f.Under.PathRange()
+		inner.sql = `SELECT walked.tenant, walked.thread_id::text, NOT coalesce(
+			(SELECT scope ~>=~ ` + inner.arg(from) + `::text AND scope ~<~ ` + inner.arg(to) + `::text FROM threads WHERE id = walked.thread_id), false)
+			FROM (` + inner.sql + `) walked ORDER BY walked.thread_id`
+		return []query{inner}
 	case store.WalkScope:
-		const cols, order = "threads.scope, threads.id::text", "threads.scope USING ~<~, threads.id"
+		const cols, order = "threads.scope, threads.id::text, false", "threads.scope USING ~<~, threads.id"
 		from, to := f.Under.PathRange()
 		if after.ID == "" || after.Key < from {
-			scoped()
+			and("threads.scope ~>=~ %s::text AND threads.scope ~<~ %s::text", from, to)
 			return []query{build(cols, "threads", order)}
 		}
 		if after.Key >= to {
@@ -112,12 +111,16 @@ func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPla
 	default:
 		from, to, _ := f.IDRange()
 		and("threads.id >= %s::uuid AND threads.id <= %s::uuid", from, to)
-		scoped()
 	}
 	if after.ID != "" {
 		and("threads.id > %s::uuid", after.ID)
 	}
-	return []query{build("''::text, threads.id::text", "threads", "threads.id")}
+	outside := "false"
+	if w == store.WalkIDs && len(f.Under) > 0 {
+		from, to := f.Under.PathRange()
+		outside = fmt.Sprintf("NOT (threads.scope ~>=~ %s::text AND threads.scope ~<~ %s::text)", q.arg(from), q.arg(to))
+	}
+	return []query{build("''::text, threads.id::text, "+outside, "threads", "threads.id")}
 }
 
 // summaryQuery reads the threads $1. Each part finds its rows through an index. The

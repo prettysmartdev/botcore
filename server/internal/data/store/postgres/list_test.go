@@ -1,8 +1,10 @@
 package postgres_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -54,8 +56,9 @@ func TestListPlans(t *testing.T) {
 		{store.ThreadFilter{Runtime: "r1"}, page},
 		{store.ThreadFilter{Status: model.ThreadQueued}, page},
 		{store.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"t1"}}, page},
-		// All that the tenant has unfinished, at most.
-		{store.ThreadFilter{Status: model.ThreadQueued, Under: narrow}, threads * turns / 2},
+		// The threads outside of the scope count too.
+		{store.ThreadFilter{Status: model.ThreadQueued, Under: narrow}, page},
+		{store.ThreadFilter{IDPrefix: "0000", Under: narrow}, page},
 	} {
 		for _, after := range []store.ThreadPlace{{}, {Key: scope, ID: id}, {Key: "t1", ID: id}} {
 			queries, args := postgres.WalkQueries(tc.f, after, page)
@@ -74,4 +77,52 @@ func TestListPlans(t *testing.T) {
 	read("the turns", page*page, postgres.TurnsQuery, id, 990, 0, page, "k1", page)
 	read("the turns, of which no more", page, postgres.TurnsQuery, id, 990, 990, page, "k1", page)
 	read("the runners", 2*page, postgres.RunnersQuery, store.RunnerGone.Microseconds(), "w1", page)
+}
+
+// The migration to version 101 builds its indexes while threads can still be read.
+// It takes what shuts readers out only after that.
+func TestListMigrationLetsReadersIn(t *testing.T) {
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE runners`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`, `DROP INDEX turns_status`,
+		`CREATE INDEX threads_scope ON threads (scope text_pattern_ops)`, `DELETE FROM botcore_schema WHERE version > 100`} {
+		db.Exec(t, q)
+	}
+	reader, err := db.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback(context.Background()) }()
+	if _, err := reader.Exec(ctx, `SELECT count(*) FROM threads`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- db.Migrate(ctx) }()
+	// It waits for the reader, and has got as far as the last of the indexes.
+	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		var built, waits bool
+		db.Row(t, []any{&built, &waits}, `SELECT coalesce(bool_or(granted AND relation = 'turns'::regclass AND mode = 'ShareLock'), false),
+			coalesce(bool_or(NOT granted AND relation IN ('threads'::regclass, 'threads_scope'::regclass) AND mode = 'AccessExclusiveLock'), false) FROM pg_locks`)
+		if waits {
+			if !built {
+				t.Error("the migration shuts readers out before it has built its indexes")
+			}
+			break
+		}
+		if time.Since(began) > 30*time.Second {
+			t.Fatal("the migration doesn't wait for the reader")
+		}
+	}
+	if err := reader.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Check(ctx); err != nil {
+		t.Error(err)
+	}
 }

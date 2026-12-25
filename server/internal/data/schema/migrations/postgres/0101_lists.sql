@@ -1,9 +1,9 @@
 -- What the lists of threads and runners need.
 
 -- A list of a scope goes through its threads in this order. Live reads of a narrow
--- scope still find their threads here.
-DROP INDEX threads_scope;
-CREATE INDEX threads_scope ON threads (scope text_pattern_ops, id);
+-- scope still find their threads here. It takes the place of threads_scope at the
+-- end: until then, everybody can read threads, and from the DROP on, nobody can.
+CREATE INDEX threads_scope_id ON threads (scope text_pattern_ops, id);
 -- A list of the threads of a runtime.
 CREATE INDEX threads_runtime ON threads (runtime, id);
 -- A list of the threads that are queued, running or parked.
@@ -33,3 +33,6 @@ CREATE TABLE runners (
     connected_at timestamptz NOT NULL,
     seen_at      timestamptz NOT NULL
 ) WITH (fillfactor = 50); -- each row is written again and again
+
+DROP INDEX threads_scope;
+ALTER INDEX threads_scope_id RENAME TO threads_scope;

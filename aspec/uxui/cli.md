@@ -37,7 +37,7 @@ Help:
 It is the same instance as that of `serve`, with a database, a port and a token that nobody has to choose.
 - `DIR` is `.botcore` by default. It holds `dev.db` (SQLite), `dev.env`, `dev.lock` and a `.gitignore` that keeps the directory out of git.
 - Every start brings the database to this version. If the tables are newer, or from before the first release, it stops and names `--reset`, which deletes the SQLite file.
-- `--postgres URL` uses that database instead. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`.
+- `--postgres URL` uses that database instead. The start migrates it like any other, so don't name one that an older botcore still uses: that one can't go back. `--reset` doesn't work with it, because the database can hold more than botcore's tables. The URL shows up in process lists, so leave a password to `PGPASSWORD` or `~/.pgpass`.
 - It listens on `127.0.0.1`. The port is the one in `--port`, else the one that the project had last, else the first free one from 8080 on. Another host needs `--listen`, and one that other machines can reach also `--unsafe-listen`.
 - The token is `botcore-dev-token-not-a-secret`, an admin token. No other botcore takes it. [`security.md`](../architecture/security.md) has more.
 - It prints the URL, the token, where the data is, and the two lines `BOTCORE_URL=…` and `BOTCORE_TOKEN=…`, which are also in `DIR/dev.env`. With `--json`, stdout gets one line of JSON with `pid`, `url`, `token`, `database` and `env_file` once it serves, and the log is in JSON.

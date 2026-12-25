@@ -13,35 +13,33 @@ import (
 
 // ListThreads implements store.Store.
 func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
-	page, err := store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.ThreadPlace, error) {
+	page, err := store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.WalkedThread, error) {
 		query, args := walkQuery(f, w, after, n)
-		var out []store.ThreadPlace
-		var p store.ThreadPlace
-		err := s.reader().each(ctx, []any{&p.Key, &p.ID}, func() { out = append(out, p) }, query, args...)
+		var out []store.WalkedThread
+		var t store.WalkedThread
+		err := s.reader().each(ctx, []any{&t.Key, &t.ID, &t.Outside}, func() { out = append(out, t) }, query, args...)
 		return out, err
 	}, func(ids []string) ([]model.ThreadSummary, error) { return s.reader().summaries(ctx, ids) })
 	return page, dbErr(ctx, err)
 }
 
-// walkQuery is what a walk asks. It reads the places after the given one from an
-// index, in its order.
+// walkQuery is what a walk asks. It reads the threads after a place from an index,
+// in its order. The last column says whether a thread is outside of the scope. Such a
+// thread counts towards n: to pass over it in the query would let one query read all
+// threads there are.
 func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) (string, []any) {
 	var args []any
 	var where []string
-	and := func(format string, with ...any) {
+	bound := func(format string, with ...any) string {
 		names := make([]any, len(with))
 		for i, a := range with {
 			args = append(args, a)
 			names[i] = fmt.Sprintf("$%d", len(args))
 		}
-		where = append(where, fmt.Sprintf(format, names...))
+		return fmt.Sprintf(format, names...)
 	}
-	scoped := func() {
-		if len(f.Under) > 0 {
-			from, to := f.Under.PathRange()
-			and("threads.scope >= %s AND threads.scope < %s", from, to)
-		}
-	}
+	and := func(format string, with ...any) { where = append(where, bound(format, with...)) }
+	outside := "0"
 	cols, from, order := "'', id", "threads", "id"
 	switch w {
 	case store.WalkTurns:
@@ -52,15 +50,17 @@ func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace
 			and("turns.tenant = %s", f.Under.Tenant())
 		}
 		if len(f.Under) > 1 {
-			from += " CROSS JOIN threads ON threads.id = turns.thread_id"
-			scoped()
+			// SQLite takes this for each row that it returns, and there are n of them.
+			first, end := f.Under.PathRange()
+			outside = bound("NOT coalesce((SELECT scope >= %s AND scope < %s FROM threads WHERE id = turns.thread_id), 0)", first, end)
 		}
 		if after.ID != "" {
 			and("(turns.tenant, turns.thread_id) > (%s, %s)", after.Key, after.ID)
 		}
 	case store.WalkScope:
 		cols, order = "scope, id", "scope, id"
-		scoped()
+		first, end := f.Under.PathRange()
+		and("scope >= %s AND scope < %s", first, end)
 		if after.ID != "" {
 			and("(scope, id) > (%s, %s)", after.Key, after.ID)
 		}
@@ -75,10 +75,13 @@ func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace
 		if after.ID != "" {
 			and("id > %s", after.ID)
 		}
-		scoped()
+		if len(f.Under) > 0 {
+			first, end := f.Under.PathRange()
+			outside = bound("NOT (scope >= %s AND scope < %s)", first, end)
+		}
 	}
 	args = append(args, n)
-	return fmt.Sprintf(`SELECT %s FROM %s WHERE %s ORDER BY %s LIMIT $%d`, cols, from, strings.Join(where, " AND "), order, len(args)), args
+	return fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s ORDER BY %s LIMIT $%d`, cols, outside, from, strings.Join(where, " AND "), order, len(args)), args
 }
 
 // headOf is a column of the head turn of a row of threads.

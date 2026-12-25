@@ -247,6 +247,24 @@ func testListSparse(t *suite) {
 	}
 	t.submit(th)
 	t.equal(idsOf(t.list(store.ThreadFilter{Status: model.ThreadQueued}, 10)), []string{th})
+
+	// Threads outside of the scope count as looks too.
+	inside := t.threadIn("acme", "eng")
+	t.submit(inside)
+	t.db.Exec(t, `INSERT INTO turns (id, thread_id, tenant, root_id, n, key, input, status, created_at)
+		SELECT id, id, tenant, root_id, 1, 'k', '[]', 'queued', created_at FROM threads WHERE runtime = 'other'`)
+	for _, f := range []store.ThreadFilter{{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, {IDPrefix: "00000000", Under: model.Scope{"acme", "eng"}}} {
+		pages, found := 0, []string(nil)
+		for after := (&store.ThreadPlace{}); after != nil; pages++ {
+			page, err := t.s.ListThreads(t.ctx, f, *after, 10)
+			t.ok(err)
+			found = append(found, idsOf(page.Threads)...)
+			after = page.Next
+		}
+		if pages < 3 || pages > 6 || f.Status != "" && !slices.Equal(found, []string{inside}) || f.Status == "" && len(found) != 0 {
+			t.Errorf("%+v: %v on %d pages; want 1000 looks each", f, found, pages)
+		}
+	}
 }
 
 func (t *suite) connected(limit int) (out []model.ConnectedRunner) {
