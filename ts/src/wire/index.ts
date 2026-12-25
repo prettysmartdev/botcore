@@ -22,7 +22,7 @@ import {
   moment,
   now,
   readerDelay,
-  Scope,
+  Lifetime,
   sleep,
   timer,
   TransportError,
@@ -163,7 +163,7 @@ export class Conn {
    * signal ends. It always ends with an error.
    */
   async work(signal: AbortSignal, hello: t.Hello, on: t.Notices): Promise<never> {
-    const stream = new Scope(signal);
+    const stream = new Lifetime(signal);
     const quiet = () => timer(() => stream.end(new TransportError("the work stream went silent")), silenceLimit);
     let silence = quiet();
     try {
@@ -208,10 +208,10 @@ export class Conn {
 
   /** Renews leases. It keeps trying for about as long as limit. */
   async heartbeat(signal: AbortSignal, limit: number, runnerId: string, leases: t.Lease[]): Promise<t.LeaseState[]> {
-    const scope = new Scope(signal);
-    const deadline = timer(() => scope.end(new TransportError("the heartbeat took too long")), limit);
+    const lifetime = new Lifetime(signal);
+    const deadline = timer(() => lifetime.end(new TransportError("the heartbeat took too long")), limit);
     try {
-      const res = await repeat(scope.signal, limit, this.#runtime.heartbeat, {
+      const res = await repeat(lifetime.signal, limit, this.#runtime.heartbeat, {
         runnerId,
         leases: leases.map(toLease),
       });
@@ -224,7 +224,7 @@ export class Conn {
       }));
     } finally {
       clearTimeout(deadline);
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   }
 
@@ -363,7 +363,7 @@ export class Conn {
   /** One connection of a subscription. If it breaks, that is a TransportError. */
   async *#follow(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
     signal.throwIfAborted();
-    const stream = new Scope(signal);
+    const stream = new Lifetime(signal);
     const quiet = () => timer(() => stream.end(new TransportError("the subscription went silent")), silenceLimit);
     let silence = quiet();
     const start = beginning && !cursor ? SubscribeStart.BEGINNING : SubscribeStart.NOW;

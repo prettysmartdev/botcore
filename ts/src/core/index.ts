@@ -32,8 +32,8 @@ export type {
 export { quote } from "./quote.js";
 export { defaultLogger, Log } from "./log.js";
 export type { Logger } from "./log.js";
-export { backoff, Bell, duration, moment, now, onAbort, readerDelay, Scope, sleep, timer } from "./scope.js";
-export type { Moment } from "./scope.js";
+export { backoff, Bell, duration, moment, now, onAbort, readerDelay, Lifetime, sleep, timer } from "./lifetime.js";
+export type { Moment } from "./lifetime.js";
 
 /** One piece of input to a turn. */
 export interface Message {

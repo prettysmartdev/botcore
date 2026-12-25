@@ -1,4 +1,4 @@
-import { Bell, BotcoreError, moment, onAbort, Scope, timer } from "../core/index.js";
+import { Bell, BotcoreError, moment, onAbort, Lifetime, timer } from "../core/index.js";
 import { crashed } from "../wire/index.js";
 import type { Conn, Held, Lease, Offer } from "../wire/index.js";
 import type { Log, Moment, RuntimeInfo } from "../core/index.js";
@@ -42,9 +42,9 @@ export class Hold implements Room {
    * Lasts until the thread is lost or given up. Finished work is stored under it, so that
    * a cancel or a stopping runner doesn't throw it away.
    */
-  readonly owned: Scope;
+  readonly owned: Lifetime;
   /** Ends with owned, or earlier when the runner stops. Turns run under it. */
-  readonly work: Scope;
+  readonly work: Lifetime;
   /** Settles when the instance is closed. */
   readonly closed: Promise<void>;
   /** The same of the hold this runner had on the thread earlier, if any. */
@@ -57,7 +57,7 @@ export class Hold implements Room {
   /** Rings when an idle hold has something to look at. */
   readonly news = new Bell();
 
-  #turn: { id: string; scope: Scope } | undefined;
+  #turn: { id: string; lifetime: Lifetime } | undefined;
   // A turn that is being accepted, and the same if a notice says that it was cancelled: that can
   // overtake the answer.
   #accepting = "";
@@ -84,8 +84,8 @@ export class Hold implements Room {
     this.runtime = runtime;
     this.calls = conn.held(o.lease, o.ttl);
     this.log = log;
-    this.owned = new Scope(grace);
-    this.work = new Scope(this.owned.signal);
+    this.owned = new Lifetime(grace);
+    this.work = new Lifetime(this.owned.signal);
     this.closed = new Promise((resolve) => (this.#setClosed = resolve));
     this.#undo = onAbort(running, () => {
       if (running.reason === crashed) this.loseLease();
@@ -200,9 +200,9 @@ export class Hold implements Room {
     this.#cancelled = "";
   }
 
-  setTurn(id: string, scope: Scope): void {
-    this.#turn = { id, scope };
-    if (id === this.#cancelled) scope.end(cancelled());
+  setTurn(id: string, lifetime: Lifetime): void {
+    this.#turn = { id, lifetime };
+    if (id === this.#cancelled) lifetime.end(cancelled());
     this.setAccepting("");
   }
 
@@ -210,13 +210,13 @@ export class Hold implements Room {
   cancelTurn(id: string): void {
     if (!id) return;
     if (id === this.#accepting) this.#cancelled = id;
-    else if (id === this.#turn?.id) this.#turn.scope.end(cancelled());
+    else if (id === this.#turn?.id) this.#turn.lifetime.end(cancelled());
   }
 
   /** Notes that botcore parked the turn and released the lease. */
   park(): void {
     this.phase = "gone";
-    this.#turn?.scope.end(new BotcoreError("parked", "the turn is parked"));
+    this.#turn?.lifetime.end(new BotcoreError("parked", "the turn is parked"));
   }
 
   /** Notes that the lease is not to be renewed any more. */

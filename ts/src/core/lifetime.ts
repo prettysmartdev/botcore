@@ -23,7 +23,7 @@ export function onAbort(signal: AbortSignal, fn: () => void): () => boolean {
 }
 
 /** A signal that ends when it is told to, or with the first of its parents. */
-export class Scope {
+export class Lifetime {
   readonly #controller = new AbortController();
   readonly #undo: (() => boolean)[] = [];
   readonly signal: AbortSignal = this.#controller.signal;
@@ -40,7 +40,7 @@ export class Scope {
     return this.signal.aborted;
   }
 
-  /** Ends the scope. Only the first reason counts. */
+  /** Ends the lifetime. Only the first reason counts. */
   end(reason: unknown): void {
     if (this.ended) return;
     this.#detach();

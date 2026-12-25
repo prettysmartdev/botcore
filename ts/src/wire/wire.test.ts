@@ -3,7 +3,7 @@ import * as http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { after, test } from "node:test";
 
-import { Bell, BotcoreError, hasCode, Scope, sleep, TransportError } from "../core/index.js";
+import { Bell, BotcoreError, hasCode, Lifetime, sleep, TransportError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
 import { plain, Server, state, unreachable } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
@@ -60,7 +60,7 @@ const notices = (change: Partial<t.Notices>): t.Notices => ({
 
 test("every request has the headers", async () => {
   const { s, c } = await dial();
-  const stop = new Scope();
+  const stop = new Lifetime();
   const reason = new Error("enough");
   await assert.rejects(c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, notices({ opened: () => stop.end(reason) })), reason);
   await c.heartbeat(never, 1000, "r", []);
@@ -96,9 +96,9 @@ test("repeating has a limit", async () => {
 test("the caller's signal ends a call and the waiting between two", async () => {
   const c = new Conn({ url: "http://127.0.0.1:1", token: "" });
   const reason = new BotcoreError("cancelled");
-  const scope = new Scope();
-  setTimeout(() => scope.end(reason), 30);
-  await assert.rejects(c.deletionDone(scope.signal, "r", 1n, "a"), reason);
+  const lifetime = new Lifetime();
+  setTimeout(() => lifetime.end(reason), 30);
+  await assert.rejects(c.deletionDone(lifetime.signal, "r", 1n, "a"), reason);
 });
 
 /** A server that treats the first connection as told, and answers the second well. */
@@ -149,7 +149,7 @@ test("notices arrive in order", async () => {
   s.cancel("th", "turn");
   s.send({ wake: "th" });
   s.send({ deleted: deletion });
-  const stop = new Scope();
+  const stop = new Lifetime();
   const got: unknown[] = [];
   await assert.rejects(
     c.work(stop.signal, { runnerId: "r", runtimes: [], maxTurns: 1 }, {
@@ -217,14 +217,14 @@ test("text that isn't valid Unicode doesn't stop a turn from ending", async () =
   assert.deepEqual(s.ends, [{ turn: "t", status: "failed", error: "bad \ufffd text" }]);
 });
 
-test("a scope ends with its first parent, for the first reason", () => {
-  const [a, b] = [new Scope(), new Scope()];
-  const child = new Scope(a.signal, b.signal, undefined);
+test("a lifetime ends with its first parent, for the first reason", () => {
+  const [a, b] = [new Lifetime(), new Lifetime()];
+  const child = new Lifetime(a.signal, b.signal, undefined);
   b.end("b");
   a.end("a");
   child.end("c");
   assert.equal(child.signal.reason, "b");
-  assert.equal(new Scope(a.signal, b.signal).signal.reason, "a");
+  assert.equal(new Lifetime(a.signal, b.signal).signal.reason, "a");
 });
 
 test("sleep and bell", async () => {

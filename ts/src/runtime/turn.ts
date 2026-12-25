@@ -9,7 +9,7 @@ import {
   hasCode,
   isPassing,
   quote,
-  Scope,
+  Lifetime,
   shortError,
   sleep,
   toError,
@@ -29,7 +29,7 @@ export class TurnRun implements Turn {
   readonly id: string;
   readonly log: Log;
   // Ends when the turn has to stop.
-  readonly #scope: Scope;
+  readonly #lifetime: Lifetime;
   readonly #hold: Hold;
   readonly #input: Message[];
   /** The steps that ran here. */
@@ -48,12 +48,12 @@ export class TurnRun implements Turn {
     this.#input = info.input;
     this.#hold = hold;
     this.log = hold.log.with({ turn: info.id });
-    this.#scope = new Scope(hold.work.signal);
-    hold.setTurn(info.id, this.#scope);
+    this.#lifetime = new Lifetime(hold.work.signal);
+    hold.setTurn(info.id, this.#lifetime);
   }
 
   get signal(): AbortSignal {
-    return this.#scope.signal;
+    return this.#lifetime.signal;
   }
 
   get input(): Message[] {
@@ -81,7 +81,7 @@ export class TurnRun implements Turn {
     const reason: unknown = this.signal.reason;
     // Whatever the turn left running has to stop too.
     this.#over = true;
-    this.#scope.end(new Error("the turn is over"));
+    this.#lifetime.end(new Error("the turn is over"));
 
     if (hasCode(reason, "parked") || hasCode(err, "parked")) {
       this.log.debug("turn parked");
@@ -155,13 +155,13 @@ export class TurnRun implements Turn {
   }
 
   async *history(after = 0, options?: CallOptions): AsyncGenerator<Event, void, undefined> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
       for (;;) {
-        scope.signal.throwIfAborted();
-        const page = this.call((calls) => calls.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage));
+        lifetime.signal.throwIfAborted();
+        const page = this.call((calls) => calls.listEvents(lifetime.signal, this.#hold.lease.thread, after, historyPage));
         const { events, lastSeq } = await page.catch((err: unknown) => {
-          this.#limited(scope.signal, err);
+          this.#limited(lifetime.signal, err);
           throw err;
         });
         for (const e of events) {
@@ -171,13 +171,13 @@ export class TurnRun implements Turn {
         if (events.length === 0 || after >= lastSeq) return;
       }
     } finally {
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   }
 
-  /** Returns a scope that ends when the caller says so, or when the turn has to stop. */
-  #bind(options: CallOptions | undefined): Scope {
-    return new Scope(this.signal, options?.signal);
+  /** Returns a lifetime that ends when the caller says so, or when the turn has to stop. */
+  #bind(options: CallOptions | undefined): Lifetime {
+    return new Lifetime(this.signal, options?.signal);
   }
 
   /**
@@ -245,15 +245,15 @@ export class TurnRun implements Turn {
    * to wait. It returns the stored JSON, decoded.
    */
   async #await(key: string, step: Begin["step"], options: CallOptions | undefined): Promise<unknown> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
       for (let again = false; ; again = true) {
-        const o = await this.#begin(scope.signal, key, step, { again });
+        const o = await this.#begin(lifetime.signal, key, step, { again });
         if (o.decision !== "wait") return decode(this.#settle(key, o));
-        await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, scope.signal);
+        await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, lifetime.signal);
       }
     } finally {
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   }
 
@@ -304,11 +304,11 @@ export class TurnRun implements Turn {
   }
 
   async #step(key: string, effect: Effect, fn: StepFunction<unknown>, options: CallOptions | undefined): Promise<unknown> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
-      return decode(await this.#runStep(scope.signal, key, effect, fn));
+      return decode(await this.#runStep(lifetime.signal, key, effect, fn));
     } finally {
-      scope.end(new Error("the step is over"));
+      lifetime.end(new Error("the step is over"));
     }
   }
 

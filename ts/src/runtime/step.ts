@@ -5,7 +5,7 @@ import {
   hasCode,
   now,
   quote,
-  Scope,
+  Lifetime,
   sleep,
   storableText,
   toError,
@@ -89,7 +89,7 @@ export class StepRun implements Step {
   #stopped = false;
   #failure: unknown; // the first event or job that couldn't be encoded
   #text = "";
-  #sender: { scope: Scope; done: Promise<void> } | undefined;
+  #sender: { lifetime: Lifetime; done: Promise<void> } | undefined;
   #piece = ""; // taken from #text, and not known to be stored
   #offset = 0; // where #piece starts, in bytes
   #early = 0; // how much of #piece went to live readers
@@ -139,8 +139,8 @@ export class StepRun implements Step {
     if (this.#stopped || chunk === "") return;
     this.#text += chunk;
     if (!this.#sender) {
-      const scope = new Scope(this.#turn.signal);
-      this.#sender = { scope, done: this.#sendText(scope.signal) };
+      const lifetime = new Lifetime(this.#turn.signal);
+      this.#sender = { lifetime, done: this.#sendText(lifetime.signal) };
     }
   }
 
@@ -184,7 +184,7 @@ export class StepRun implements Step {
    */
   async stop(): Promise<void> {
     this.#stopped = true;
-    this.#sender?.scope.end(new Error("the step is over"));
+    this.#sender?.lifetime.end(new Error("the step is over"));
     await this.#sender?.done;
   }
 

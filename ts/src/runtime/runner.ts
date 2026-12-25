@@ -12,7 +12,7 @@ import {
   now,
   onAbort,
   quote,
-  Scope,
+  Lifetime,
   shortError,
   sleep,
   timer,
@@ -107,9 +107,9 @@ class Runner {
   readonly #pauseTimeout: number;
 
   // Ends when the runner stops.
-  readonly #running = new Scope();
+  readonly #running = new Lifetime();
   // Outlives #running, for giving the threads up.
-  readonly #grace = new Scope();
+  readonly #grace = new Lifetime();
   // When #grace ends, once the runner stops.
   #stopBy = Infinity;
   readonly #tasks = new Set<Promise<void>>();
@@ -446,18 +446,18 @@ class Runner {
   /** Returns the refs of a paused instance, or none if it can't be paused. */
   async #pause(h: Hold, session: Session | undefined, until: number): Promise<Record<string, string>> {
     if (!session?.pause) return {};
-    const scope = new Scope(h.owned.signal);
-    const limit = timer(() => scope.end(new Error("the time to pause is over")), until - now());
+    const lifetime = new Lifetime(h.owned.signal);
+    const limit = timer(() => lifetime.end(new Error("the time to pause is over")), until - now());
     let refs: Record<string, string> = {};
     const err = await guard(async () => {
-      scope.signal.throwIfAborted();
-      refs = { ...(await session.pause!(scope.signal)) };
+      lifetime.signal.throwIfAborted();
+      refs = { ...(await session.pause!(lifetime.signal)) };
       for (const [key, value] of Object.entries(refs)) {
         if (typeof value !== "string") throw invalid(`the value of ref ${JSON.stringify(key)} is not a string`);
       }
     });
     clearTimeout(limit);
-    scope.end(new Error("the pause is over"));
+    lifetime.end(new Error("the pause is over"));
     if (!err) return refs;
     h.log.warn("pausing the instance failed, so its refs stay as they were", { error: err });
     return {};
@@ -475,19 +475,19 @@ class Runner {
 
     // The instance outlives the turn and, for its pause, the runner's own signal. But the
     // turn's end also ends an open that is still going on.
-    const scope = new Scope(h.owned.signal);
-    const cut = () => scope.end(turn.signal.reason);
+    const lifetime = new Lifetime(h.owned.signal);
+    const cut = () => lifetime.end(turn.signal.reason);
     turn.signal.addEventListener("abort", cut);
     if (turn.signal.aborted) cut();
     const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch));
     let session: Session | undefined;
     const err = await guard(async () => {
-      session = await rt.open(th, scope.signal);
+      session = await rt.open(th, lifetime.signal);
       if (!session) throw new Error("the runtime returned no session");
     });
     turn.signal.removeEventListener("abort", cut);
     if (err) {
-      scope.end(err);
+      lifetime.end(err);
       throw new Error(`opening the instance: ${errorText(err)}`, { cause: err });
     }
     if (turn.signal.aborted) {
@@ -504,7 +504,7 @@ class Runner {
    */
   async #awaitClosed(signal: AbortSignal, closed: Promise<void> | undefined, log: Log): Promise<void> {
     if (!closed) return;
-    const limit = new Scope(signal);
+    const limit = new Lifetime(signal);
     const late = sleep(this.#pauseTimeout, limit.signal).then(
       () => log.warn("an earlier instance of the thread is still not closed, carrying on without waiting"),
       () => {},
