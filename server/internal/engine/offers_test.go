@@ -190,22 +190,29 @@ func TestStartWaitsForRunners(t *testing.T) {
 	}
 	db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, th.ID, db.Time(time.Now().Add(-time.Hour)))
 
-	e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: 2 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
+	gate := &unsettled{Store: db.Store}
+	e, err := engine.New(gate, engine.Filled(engine.Options{LeaseTTL: longMoment, SweepInterval: 20 * time.Millisecond, Workers: 2,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	began := time.Now()
 	go func() { done <- e.Run(ctx) }()
 	r := &rig{T: t, ctx: ctx, db: db, st: db.Store, e: e}
-	rn := r.connect("r1", "agent", "v1", 5)
 	_, fresh := r.submit("agent")
-	if a := rn.assignment(); a.Turn.ID != fresh { // nobody waits for this one
+	came := time.Now()
+	rn := r.connect("r1", "agent", "v1", 5)
+	a := rn.assignment()
+	if a.Turn.ID != fresh { // nobody waits for this one
 		t.Fatalf("got turn %s; want %s", a.Turn.ID, fresh)
 	}
-	if o := rn.offer(); o.Turn != sent.Turn.ID || time.Since(began) < 2*time.Second {
-		t.Fatalf("got turn %s after %s; want %s after a lease's time", o.Turn, time.Since(began), sent.Turn.ID)
+	rn.finish(a)
+	await.Until(r, "the runner to have been here for long enough", func() bool { return time.Since(came) > longMoment })
+	r.barrier()
+	rn.idle()
+	gate.back.Store(true)
+	if o := rn.offer(); o.Turn != sent.Turn.ID {
+		t.Fatalf("got turn %s; want %s", o.Turn, sent.Turn.ID)
 	}
 }
 
