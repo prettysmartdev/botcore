@@ -223,7 +223,7 @@ func alter(t *testing.T, file, statement string) {
 func TestDevSchema(t *testing.T) {
 	for name, tc := range map[string]struct{ change, says string }{
 		"newer": {`INSERT INTO botcore_schema (version, applied_at) VALUES (99999, 0)`, "at least as new"},
-		"older": {`UPDATE botcore_schema SET version = 11`, "--reset"},
+		"older": {`DELETE FROM botcore_schema; INSERT INTO botcore_schema (version, applied_at) VALUES (11, 0)`, "--reset"},
 	} {
 		dir := filepath.Join(t.TempDir(), "dev")
 		p, _ := dev(t, dir)
@@ -388,9 +388,11 @@ func TestDoctor(t *testing.T) {
 func TestVersion(t *testing.T) {
 	for _, args := range [][]string{{"version", "--json"}, {"--version", "--json"}} {
 		// It is asked for where nothing else works, so a wrong variable doesn't matter.
-		p := start(t, map[string]string{"BOTCORE_NOPE": "1"}, func(e *cli.Env) { e.Build = command.BuildOf("v1.2.3", "abc", nil) }, args...)
+		build := command.BuildOf("v1.2.3", "abc", nil)
+		p := start(t, map[string]string{"BOTCORE_NOPE": "1"}, func(e *cli.Env) { e.Build = build }, args...)
 		exit := p.wait(t)
-		if want := `{"version":"v1.2.3","commit":"abc","schema_version":100,"protocol_version":2}`; exit != 0 || strings.Join(strings.Fields(p.out.String()), "") != want {
+		want := fmt.Sprintf(`{"version":"v1.2.3","commit":"abc","schema_version":%d,"protocol_version":%s}`, build.Schema, build.Protocol)
+		if exit != 0 || strings.Join(strings.Fields(p.out.String()), "") != want {
 			t.Errorf("%q: exit %d, %s%s", args, exit, p.out.String(), p.log.String())
 		}
 	}

@@ -27,7 +27,7 @@ import { pack } from "../release/pack.mjs";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const windows = process.platform === "win32";
 const exe = windows ? ".exe" : "";
-const old = { file: "schema-100.db.gz", thread: "e13b4978-9425-4801-92c1-cd07cb6c9a98" };
+const old = { schema: 100, file: "schema-100.db.gz", thread: "e13b4978-9425-4801-92c1-cd07cb6c9a98" };
 
 const { values, positionals } = parseArgs({ options: { binary: { type: "string" } }, allowPositionals: true });
 const parts = positionals.length > 0 ? positionals : ["go", "npm", "upgrade"];
@@ -210,15 +210,32 @@ async function upgrade(binary) {
   const project = join(work, "old-app");
   mkdirSync(join(project, ".botcore"), { recursive: true });
   writeFileSync(join(project, ".botcore", "dev.db"), gunzipSync(readFileSync(new URL(`testdata/${old.file}`, import.meta.url))));
+  const schema = JSON.parse(run(project, binary, ["version", "--json"])).schema_version;
+  assert.ok(schema > old.schema, `testdata/${old.file} is not older than this botcore, whose schema is ${schema}`);
+  const check = () => {
+    const { stdout } = spawnSync(binary, ["doctor", "--json"], { cwd: project, env: clean, encoding: "utf8", timeout: 60_000 });
+    return JSON.parse(stdout).checks.find((c) => c.name === "schema");
+  };
+  const refused = check();
+  assert.equal(refused.status, "failed", refused.message);
+  assert.match(refused.message, new RegExp(`\\b${old.schema}\\b.*\\b${schema}\\b`));
   const { program: botcore, values: env } = await dev(project, binary, ["dev"]);
-  const said = async () => {
-    const answer = await fetch(`${env.BOTCORE_URL}/botcore.v1.ClientService/ListEvents`, {
+  assert.deepEqual([check().status, check().message.includes(` ${schema},`)], ["ok", true]);
+  const call = async (method, body) => {
+    const answer = await fetch(`${env.BOTCORE_URL}/botcore.v1.ClientService/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Botcore-Protocol-Version": "2", Authorization: `Bearer ${env.BOTCORE_TOKEN}` },
-      body: JSON.stringify({ threadId: old.thread }),
+      body: JSON.stringify(body),
     });
-    const body = await answer.json();
-    assert.equal(answer.status, 200, JSON.stringify(body));
+    const got = await answer.json();
+    assert.equal(answer.status, 200, JSON.stringify(got));
+    return got;
+  };
+  // The lists need what version 101 adds.
+  assert.deepEqual((await call("ListThreads", {})).threads.map((t) => t.id), [old.thread]);
+  await call("ListRunners", {});
+  const said = async () => {
+    const body = await call("ListEvents", { threadId: old.thread });
     const texts = body.events.filter((e) => e.type === "step.text").map((e) => JSON.parse(Buffer.from(e.data, "base64")).text);
     return { text: texts.join(""), ends: body.events.filter((e) => e.type === "turn.ended").length };
   };
