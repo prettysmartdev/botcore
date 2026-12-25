@@ -13,9 +13,9 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 
 import { backoff, BotcoreError, decodeJSON, formatGrant, hasCode, now, readerDelay, Scope, sleep, timer } from "../core/index.js";
 import type { Event, Grant, Update } from "../core/index.js";
-import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart } from "../gen/botcore/v1/client_pb.js";
+import { AnswerRefusal, ClientService, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
-import type { Bot, ListEventsResponse, SelectorSchema, SubscribeResponse } from "../gen/botcore/v1/client_pb.js";
+import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary } from "../gen/botcore/v1/client_pb.js";
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect, isPassing, isRetryable, TransportError } from "./errors.js";
@@ -60,6 +60,13 @@ export const crashed = new Error("the runner crashed");
 type Unary<I, O> = (request: I, options?: CallOptions) => Promise<O>;
 
 const effects = { pure: pb.Effect.PURE, idempotent: pb.Effect.IDEMPOTENT, once: pb.Effect.ONCE };
+const threadStatuses: Partial<Record<string, ThreadStatus>> = {
+  idle: ThreadStatus.IDLE,
+  queued: ThreadStatus.QUEUED,
+  running: ThreadStatus.RUNNING,
+  parked: ThreadStatus.PARKED,
+} satisfies Record<t.ThreadStatus, ThreadStatus>;
+
 const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
   [AnswerRefusal.ANSWERED]: "answered",
   [AnswerRefusal.EXPIRED]: "expired",
@@ -261,6 +268,27 @@ export class Conn {
   /** Reads a version of a bot, or the newest one if version is 0. */
   async getBot(signal: AbortSignal, name: string, version: number): Promise<t.Bot> {
     return fromBot((await this.#repeat(signal, this.#client.getBot, { name, version: int32(version, "version") })).bot);
+  }
+
+  /** Reads one page of a list of threads, and the token of the next page. A limit of 0 leaves the size to botcore. */
+  async listThreads(signal: AbortSignal, f: t.ThreadFilter, limit: number, page: string): Promise<{ threads: t.ThreadSummary[]; next: string }> {
+    const status = f.status ? threadStatuses[f.status] : ThreadStatus.UNSPECIFIED;
+    if (status === undefined) throw new BotcoreError("invalid", `there is no thread status ${JSON.stringify(f.status)}`);
+    const res = await this.#repeat(signal, this.#client.listThreads, {
+      ...(f.under && { under: { tiers: f.under } }),
+      runtime: f.runtime ?? "",
+      status,
+      idPrefix: f.idPrefix ?? "",
+      limit: int32(limit, "limit"),
+      pageToken: page,
+    });
+    return { threads: res.threads.map(fromSummary), next: res.nextPageToken };
+  }
+
+  /** Reads one page of the list of runners, and the token of the next page. */
+  async listRunners(signal: AbortSignal, limit: number, page: string): Promise<{ runners: t.ConnectedRunner[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listRunners, { limit: int32(limit, "limit"), pageToken: page });
+    return { runners: res.runners.map(fromRunner), next: res.nextPageToken };
   }
 
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
@@ -643,6 +671,31 @@ function fromUpdate({ cursor, message }: SubscribeResponse): Update | undefined 
 
 function fromBot(b: Bot | undefined): t.Bot {
   return { name: b?.name ?? "", version: b?.version ?? 0, runtime: b?.runtime ?? "", refs: b?.refs ?? {} };
+}
+
+function fromSummary(s: ThreadSummary): t.ThreadSummary {
+  const status = (Object.keys(threadStatuses) as t.ThreadStatus[]).find((name) => threadStatuses[name] === s.status) ?? "";
+  const { id, scope, runtime, bot, botVersion, unfinishedTurns, runtimeVersion, questionOpen, runnerId: runner, leaseExpired } = s;
+  return {
+    id, scope, runtime, bot, botVersion, status, unfinishedTurns, runtimeVersion, questionOpen, runner, leaseExpired,
+    created: fromTimestamp(s.createdAt),
+    active: fromTimestamp(s.activeAt),
+  };
+}
+
+function fromRunner(r: ConnectedRunner): t.ConnectedRunner {
+  return {
+    id: r.id,
+    token: r.tokenId,
+    runtimes: r.runtimes.map(({ name, version, capabilities: c }) => ({ name, version, replay: !!c?.replay, steer: !!c?.steer, park: !!c?.park })),
+    tenants: r.tenants,
+    maxThreads: r.maxThreads,
+    heldThreads: r.heldThreads,
+    connected: fromTimestamp(r.connectedAt),
+    seen: fromTimestamp(r.seenAt),
+    instance: r.instanceId,
+    protocol: r.protocolVersion,
+  };
 }
 
 function fromDuration(d: Duration | undefined): number {

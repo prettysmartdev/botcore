@@ -67,6 +67,10 @@ type command struct {
 	Session  string            `json:"session"`
 	Login    *said             `json:"login"`
 	Times    int               `json:"times"`
+	Under    []string          `json:"under"`
+	Status   string            `json:"status"`
+	IDPrefix string            `json:"id_prefix"`
+	Page     string            `json:"page"`
 }
 
 type selector struct {
@@ -363,6 +367,8 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 	case "put_bot":
 		b, created, err := cl.PutBot(ctx, client.NewBot{Name: c.Name, Runtime: c.Runtime, Refs: c.Refs})
 		return toBot(b, &created), err
+	case "list_threads", "all_threads", "list_runners", "all_runners":
+		return list(ctx, cl, c)
 	case "get_bot":
 		b, err := cl.GetBot(ctx, c.Name, c.Version)
 		return toBot(b, nil), err

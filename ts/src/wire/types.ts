@@ -231,6 +231,84 @@ export interface Bot {
   refs: Record<string, string>;
 }
 
+/** What a thread is doing. */
+export type ThreadStatus =
+  /** It has no unfinished turn. */
+  | "idle"
+  /** A turn waits for a runner, and none is running or parked. */
+  | "queued"
+  /** A runner has accepted a turn that has not ended. */
+  | "running"
+  /** A turn waits for an answer or for children, and holds no runner. */
+  | "parked";
+
+/** Which threads to list: those that fit every field that is set. */
+export interface ThreadFilter {
+  /**
+   * A scope: the threads at it or below it. It must lie within the grant, or the call fails with
+   * the code "denied". Without it, all threads that the grant covers.
+   */
+  under?: string[] | undefined;
+  runtime?: string | undefined;
+  status?: ThreadStatus | undefined;
+  /** The start of the thread's id, or all of it. */
+  idPrefix?: string | undefined;
+}
+
+/** A thread as a list shows it. */
+export interface ThreadSummary {
+  id: string;
+  scope: string[];
+  runtime: string;
+  /** The bot that the thread started from, and its version. Empty and 0 without one. */
+  bot: string;
+  botVersion: number;
+  /** Empty if botcore has one that this version doesn't know. */
+  status: ThreadStatus | "";
+  /** How many turns are queued, running or parked. */
+  unfinishedTurns: number;
+  /**
+   * The version of the runtime that started the turn that is running or parked, or the queued one
+   * that is next. Only that version can go on with it. Empty if it never started.
+   */
+  runtimeVersion: string;
+  /** An answer to a question of the turn would be accepted. */
+  questionOpen: boolean;
+  /** The id of the runner that has the thread's lease, also between turns. Empty if none has. */
+  runner: string;
+  /** The lease of `runner` has run out, and nobody has taken the thread since. */
+  leaseExpired: boolean;
+  created: Date;
+  /**
+   * When the last event was stored or the last unfinished turn was submitted, whichever is later.
+   * For a thread that had neither, it is `created`.
+   */
+  active: Date;
+}
+
+/** A runner that is connected to botcore. */
+export interface ConnectedRunner {
+  /** The runner's own. It is unique only among the runners of one token. */
+  id: string;
+  /** The id of the token that it connected with. Empty for one without a stored token, such as BOTCORE_TOKEN. */
+  token: string;
+  runtimes: RuntimeInfo[];
+  /** The tenants whose threads it may have. Empty means all. */
+  tenants: string[];
+  /** How many threads it holds at once at most. */
+  maxThreads: number;
+  /** How many it holds now, idle ones included. */
+  heldThreads: number;
+  /** When the connection began. */
+  connected: Date;
+  /** When its instance last wrote it down. */
+  seen: Date;
+  /** The botcore instance that it is connected to. An instance has a new id after each start. */
+  instance: string;
+  /** The protocol version that it speaks. */
+  protocol: string;
+}
+
 /**
  * Which threads a subscription covers. It is a rule and not a list: a thread that is created
  * later is covered at once.

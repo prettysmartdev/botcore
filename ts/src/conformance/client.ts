@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { Bff, nodeHandler } from "@botcore/sdk/bff";
 import type { Login } from "@botcore/sdk/bff";
 import { BotcoreError, Client, isRetryable, isUnreachable, Texts } from "@botcore/sdk/client";
-import type { ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, Update } from "@botcore/sdk/client";
+import type { ConnectedRunner, ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, ThreadStatus, ThreadSummary, Update } from "@botcore/sdk/client";
 
 /** The JSON in CONFORMANCE_CONFIG. */
 interface Config {
@@ -58,6 +58,35 @@ function update(u: Update, step: StepText | undefined) {
   if (u.type === "text") return { ...shown, text: text(u.text) };
   return shown;
 }
+
+/** What the list ops take. */
+interface Listed {
+  under?: string[];
+  runtime?: string;
+  status?: ThreadStatus;
+  id_prefix?: string;
+  limit?: number;
+  page?: string;
+}
+
+const listedThread = ({ botVersion, unfinishedTurns, runtimeVersion, questionOpen, leaseExpired, created, active, ...t }: ThreadSummary) => ({
+  ...t,
+  bot_version: botVersion,
+  unfinished_turns: unfinishedTurns,
+  runtime_version: runtimeVersion,
+  question_open: questionOpen,
+  lease_expired: leaseExpired,
+  created: created.toISOString(),
+  active: active.toISOString(),
+});
+
+const listedRunner = ({ maxThreads, heldThreads, connected, seen, ...r }: ConnectedRunner) => ({
+  ...r,
+  max_threads: maxThreads,
+  held_threads: heldThreads,
+  connected: connected.toISOString(),
+  seen: seen.toISOString(),
+});
 
 /** What a browser says about its login: a grant, an error, or the name of a session. */
 type Said = Partial<Grant> & { error?: { code?: ErrorCode; message: string }; session?: string };
@@ -136,6 +165,24 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
   async put_bot(client, bot: { name: string; runtime: string; refs?: Record<string, string> }) {
     const { bot: stored, created } = await client.putBot(bot);
     return { ...stored, created };
+  },
+  async list_threads(client, { under, runtime, status, id_prefix, limit = 0, page = "" }: Listed) {
+    const list = await client.listThreads({ under, runtime, status, idPrefix: id_prefix }, { limit, page });
+    return { threads: list.threads.map(listedThread), next: list.next };
+  },
+  async all_threads(client, { under, runtime, status, id_prefix }: Listed) {
+    const ids: string[] = [];
+    for await (const { id } of client.allThreads({ under, runtime, status, idPrefix: id_prefix })) ids.push(id);
+    return ids;
+  },
+  async list_runners(client, { limit = 0, page = "" }: { limit?: number; page?: string }) {
+    const list = await client.listRunners({ limit, page });
+    return { runners: list.runners.map(listedRunner), next: list.next };
+  },
+  async all_runners(client) {
+    const ids: string[] = [];
+    for await (const { id } of client.allRunners()) ids.push(id);
+    return ids;
   },
   get_bot: (client, { name, version = 0 }: { name: string; version?: number }) => client.getBot(name, { version }),
   subscribe(client, { sub, selector: s, cursor, start }: { sub: string; selector: Selected; cursor?: string; start?: "now" | "beginning" }) {
