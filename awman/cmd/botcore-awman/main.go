@@ -26,6 +26,7 @@ import (
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/runner"
+	"github.com/prettysmartdev/botcore/awman/internal/single"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -103,6 +104,23 @@ func serve(ctx context.Context, file string, errs io.Writer, env func(string) st
 		return err
 	}
 	log.Info("awman answers", "version", status.Version, "max_jobs", status.MaxJobs)
+	socket, err := api.Socket()
+	if err != nil {
+		return err
+	}
+	release, err := single.Lock(socket)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// Before any work is taken: what an earlier runner left running has no
+	// owner, and would act beside the turns to come.
+	cleaning, done := context.WithTimeout(ctx, time.Minute)
+	_, err = runner.Clean(cleaning, api, runner.Options{Logger: log})
+	done()
+	if err != nil {
+		return fmt.Errorf("stopping what an earlier runner left behind: %w", err)
+	}
 	log.Warn("this awman has no owner leases: if this runner dies during a turn, the turn's sandbox runs on until it ends or a runner on this machine has the thread again")
 
 	runtimes := make([]runtime.Runtime, len(cfg.Runtimes))

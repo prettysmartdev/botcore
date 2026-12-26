@@ -19,6 +19,7 @@ type Client struct {
 	// limit is callLimit, and silence the longest wait for the next byte of an
 	// event stream. Tests shorten them.
 	limit, silence time.Duration
+	find           func() (string, error)
 }
 
 var _ API = (*Client)(nil)
@@ -35,8 +36,12 @@ func Dial(socket string) (*Client, error) {
 	if _, err := find(); err != nil {
 		return nil, err
 	}
-	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit}, nil
+	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit, find: find}, nil
 }
+
+// Socket is the path of the daemon's socket as it is now. A daemon that
+// starts again can use another one.
+func (c *Client) Socket() (string, error) { return c.find() }
 
 // Close lets go of the connections that the client keeps for the next call.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
