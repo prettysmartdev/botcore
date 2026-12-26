@@ -98,7 +98,7 @@ func TestLapsedLease(t *testing.T) {
 	t.Run("a once step that broke has an unknown outcome", func(t *testing.T) {
 		h, tn := suspended(t, lapseTTL)
 		for _, cause := range []error{own, context.Canceled} {
-			err := tn.stepFailed(&Step{turn: tn, key: "pay"}, Once, cause)
+			err := tn.stepFailed(&Step{turn: tn, key: "pay", once: true}, cause)
 			want := `step "pay" broke after its runner had stood still, so its outcome is unknown: ` + cause.Error()
 			if !errors.Is(err, core.ErrOutcomeUnknown) || err.Error() != want {
 				t.Errorf("the step failed with %v, want %s", err, want)

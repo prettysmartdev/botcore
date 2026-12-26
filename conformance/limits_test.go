@@ -75,7 +75,8 @@ func TestConformanceSizeLimits(t *testing.T) {
 
 // botcore refuses the last text of a step. The step isn't stored then, and a once step
 // is stored as failed, because its work was done. Whoever asks for it hears the same:
-// the run that did the work, the same turn later on, and a runner that takes over.
+// the run that did the work, the same turn later on, and a runner that takes over. If
+// the runner dies before it is stored, nobody knows the outcome.
 func TestConformanceTextRefused(t *testing.T) {
 	t.Parallel()
 	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_MAX_TEXT_BYTES=20"}})
@@ -84,8 +85,9 @@ func TestConformanceTextRefused(t *testing.T) {
 			"events": []op{{"type": "paid"}}, "refs": op{"receipt": effect}, "jobs": []op{{"queue": "mail", "data": effect}}}
 	}
 	eachSDK(t, func(t *testing.T, s sdk) {
-		// The runner is killed right after the outcome of the once step is stored, and at the end.
-		for _, kill := range []string{"", "after CommitStep root once (turn 1, #1)", "before EndTurn root (turn 1, #1)"} {
+		// The runner is killed right before and after the outcome of the once step is stored, and at the end.
+		const unknown = "before CommitStep root once (turn 1, #1)"
+		for _, kill := range []string{"", unknown, "after CommitStep root once (turn 1, #1)", "before EndTurn root (turn 1, #1)"} {
 			t.Run(cmp.Or(kill, "no kill"), func(t *testing.T) {
 				w := d.world(t)
 				a := w.start(s, "a", options{net: network{killAt: kill}})
@@ -106,9 +108,12 @@ func TestConformanceTextRefused(t *testing.T) {
 				if n := len(w.runs(turn, "once")); n != 1 {
 					t.Errorf("the work of the once step was done %d times", n)
 				}
-				if kill == "" {
+				switch {
+				case kill == "":
 					w.check("text-refused", whole)
-				} else if !*update {
+				case kill == unknown:
+					w.check("text-refused-unknown", outcome)
+				case !*update:
 					w.compare("text-refused", outcome)
 				}
 			})

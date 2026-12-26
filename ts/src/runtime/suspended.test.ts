@@ -14,6 +14,7 @@ import { unreachable } from "../wiretest/index.js";
 import type { Method } from "../wiretest/index.js";
 import { Box, clock, Gate, longTTL, on, silent, start, untilStopped, warm } from "./harness.test.js";
 import { Hold } from "./hold.js";
+import { StepError } from "./index.js";
 import type { Effect, Runtime, Turn } from "./index.js";
 import { TurnRun } from "./turn.js";
 
@@ -35,7 +36,7 @@ type Run = (turn: Turn, reached: () => void) => Promise<unknown>;
  * Runs a turn and stops the process for ms when run calls reached, or when the call named by hang
  * has arrived, which gets no answer. It returns what botcore was sent.
  */
-async function stopped(t: TestContext, ms: number, run: Run, hang?: "begin" | "commit") {
+async function stopped(t: TestContext, ms: number, run: Run, hang?: "begin" | "commit" | "text") {
   const { pass, suspend } = clock(t);
   const reached = new Gate();
   const box = new Box({ run: async (turn) => void (await run(turn, () => reached.open())) });
@@ -71,6 +72,16 @@ test("a runner that stood still for longer than its lease", async (t) => {
       const { ends, saves, commits } = await stopped(t, 40_000, run, hang);
       assert.deepEqual({ ends, saves }, { ends: [], saves: [dropped] });
       if (!hang) assert.deepEqual(commits, [], "the step was stored as failed");
+    });
+  }
+  // Only botcore's answer ends such a call, or the self-stop.
+  for (const [what, hang] of [["is stored", "commit"], ["has its last text stored", "text"]] as const) {
+    await t.test(`while a once step ${what}`, async (t) => {
+      let got: unknown;
+      const run = (turn: Turn) => step(turn, "once", "paid").catch((err: unknown) => ((got = err), own()));
+      const { ends, commits } = await stopped(t, 40_000, run, hang);
+      assert.deepEqual({ ends, commits }, { ends: [], commits: [] });
+      assert.ok(got !== undefined && !(got instanceof StepError), String(got));
     });
   }
   await t.test("and the turn is done", async (t) => {
@@ -182,7 +193,6 @@ test("a call that gives up without an answer of botcore's is no failure of the t
   const calls: [string, Method, (turn: Turn) => Promise<unknown>][] = [
     ["beginning a step", "beginStep", (turn) => step(turn)],
     ["storing a step", "commitStep", (turn) => step(turn)],
-    ["storing a once step", "commitStep", (turn) => step(turn, "once")],
     ["storing text", "streamText", (turn) => step(turn, "idempotent", "hello")],
     ["asking", "beginStep", (turn) => turn.ask("q", { text: "Go on?" })],
     ["reading the history", "listEvents", async (turn) => {
@@ -324,6 +334,33 @@ test("a once step that breaks on a machine that was suspended", async (t) => {
       assert.ok(got.length === 2 && got.every((err) => hasCode(err, "outcome_unknown")), String(got));
       assert.match(String(got[0]), /step "pay" broke after its runner had stood still, so its outcome is unknown: .*own/);
       assert.deepEqual([s.ends, s.commits], [[{ turn: "turn", status: "done" }], []]);
+    });
+  }
+});
+
+// If botcore takes the text, the thread is still this runner's, and the step is stored. Otherwise no
+// failure is, as for any other that comes to light then.
+test("a machine that was suspended during the last text of a once step", async (t) => {
+  for (const refused of [false, true]) {
+    await t.test(refused ? "refused" : "stored", async (t) => {
+      const { pass } = clock(t);
+      let day = Date.now();
+      t.mock.method(Date, "now", () => day);
+      let got: unknown;
+      const box = new Box({ run: async (turn) => void (await step(turn, "once", "paid").catch((err: unknown) => ((got = err), own()))) });
+      const text = () => {
+        day += 2 * longTTL;
+        if (refused) throw new BotcoreError("invalid");
+      };
+      const { s, stop } = await start(box, { text });
+      s.assign(on("th", 4, "turn"));
+      await pass("the thread to be given up", () => s.saves.length > 0);
+      assert.deepEqual(s.commits.map((c) => c.result), refused ? [] : [{ value: "1" }]);
+      assert.deepEqual(s.ends, refused ? [] : [{ turn: "turn", status: "done" }]);
+      assert.equal(hasCode(got, "outcome_unknown"), refused);
+      let over = false;
+      void stop().finally(() => (over = true));
+      await pass("the runner to stop", () => over);
     });
   }
 });

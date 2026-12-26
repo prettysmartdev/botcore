@@ -101,6 +101,8 @@ export class StepRun implements Step {
     readonly key: string,
     readonly attempt: number,
     readonly signal: AbortSignal,
+    /** Whether the work must not be done again. */
+    readonly once: boolean,
   ) {
     this.#turn = turn;
     this.idempotencyKey = `${turn.id}/${key}`;
@@ -191,13 +193,13 @@ export class StepRun implements Step {
 
   /**
    * Stores the text collected so far. After an error it sends the same piece again, with what came
-   * since: botcore leaves out what it has stored. Only one call runs at a time: the sender's, or
-   * after stop the turn's.
+   * since: botcore leaves out what it has stored. all says that this is the last of it. Only one call
+   * runs at a time: the sender's, or after stop the turn's.
    */
   async flush(signal: AbortSignal, all: boolean): Promise<void> {
     this.#piece += this.#takeText(all);
     if (!this.#piece) return;
-    const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece);
+    const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece, all && this.once);
     // Before the end, the piece is sent again, and only the last try counts.
     await this.#turn.call(this.context, send, all);
     this.#offset += Buffer.byteLength(this.#piece);

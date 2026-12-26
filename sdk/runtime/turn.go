@@ -470,12 +470,12 @@ func (t *turn) runStep(ctx context.Context, span wire.Span, key string, e Effect
 		return nil, true, outcomeUnknown(key)
 	}
 	span.Set(wire.Attrs{Attempt: o.Attempt})
-	value, err = t.work(ctx, &Step{turn: t, key: key, attempt: o.Attempt, span: span}, e, fn)
+	value, err = t.work(ctx, &Step{turn: t, key: key, attempt: o.Attempt, once: e == Once, span: span}, fn)
 	return value, false, err
 }
 
 // work does the work of a step, and stores what came of it.
-func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.RawMessage, error) {
+func (t *turn) work(ctx context.Context, s *Step, fn StepFunc) (json.RawMessage, error) {
 	key := s.key
 	defer s.stop() // also when fn panics
 	v, err := fn(ctx, s)
@@ -483,34 +483,53 @@ func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.R
 	if err != nil {
 		// The guard is for the methods of the error. A panic of fn itself goes on to
 		// whoever called Step.
-		return nil, t.stepFailed(s, e, guard(t.log, func() error { return err }))
+		return nil, t.stepFailed(s, guard(t.log, func() error { return err }))
 	}
 
 	// From here on the work is done, so it is stored even if the turn was
-	// cancelled or the runner began to stop meanwhile. If a Once step can't store
-	// all that came of it, a rerun has to hear that, and not that nobody knows. It
-	// must not hear of a success either, when this run was told of a failure.
+	// cancelled or the runner began to stop meanwhile. A Once step is stored as failed
+	// only if what came of it can never be stored, so that a rerun hears that. Whatever
+	// passes is waited for, and what this run is told is what every rerun hears.
 	value, err := s.encode(v)
 	if err != nil {
-		if e != Once {
+		if !s.once {
 			return nil, err
 		}
 		return nil, t.storeFailure(s, true, err)
 	}
 	if err := s.flush(s.span.In(t.hold.owned), true); err != nil {
-		if e != Once || errors.Is(err, core.ErrLeaseLost) {
-			return nil, fmt.Errorf("storing the text of step %q: %w", key, err)
-		}
-		return nil, t.storeFailure(s, false, notStored(err))
-	}
-	if err := t.commit(s, wire.Result{Value: value}); err != nil {
-		if e == Once && errors.Is(err, core.ErrInvalid) {
+		switch {
+		case s.once && errors.Is(err, core.ErrInvalid):
 			// botcore said no, so asking again won't help.
 			return nil, t.storeFailure(s, false, notStored(err))
+		case s.once && errors.Is(err, core.ErrInternal):
+			// botcore can't store this text, and that lasts. The result counts for more:
+			// without it, nobody would know that the work was done.
+			t.log.Error("a step is stored without the last of its text", "step", key, "error", err)
+		default:
+			return nil, t.unstored(s, fmt.Errorf("storing the text of step %q: %w", key, err))
 		}
-		return nil, fmt.Errorf("storing the result of step %q: %w", key, err)
+	}
+	if err := t.commit(s, wire.Result{Value: value}); err != nil {
+		if s.once && errors.Is(err, core.ErrInvalid) {
+			return nil, t.storeFailure(s, false, notStored(err))
+		}
+		return nil, t.unstored(s, fmt.Errorf("storing the result of step %q: %w", key, err))
 	}
 	return value, nil
+}
+
+// unstored is the error of a step whose work is done and whose outcome isn't known to be
+// stored. For a Once step it says what a rerun hears: that the outcome is unknown. If the
+// turn is over for this runner, the error says that instead.
+func (t *turn) unstored(s *Step, err error) error {
+	if !s.once || errors.Is(err, core.ErrLeaseLost) || errors.Is(err, core.ErrParked) || t.hold.owned.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", &core.Error{
+		Code:    core.CodeOutcomeUnknown,
+		Message: fmt.Sprintf("the outcome of step %q could not be stored, so it is unknown", s.key),
+	}, err)
 }
 
 func notStored(err error) error {
@@ -532,7 +551,7 @@ func (t *turn) setBegun(key string) (again bool) {
 	return again
 }
 
-func (t *turn) stepFailed(s *Step, e Effect, err error) error {
+func (t *turn) stepFailed(s *Step, err error) error {
 	if t.ctx.Err() != nil {
 		// The work was probably cut short. Whether it took effect isn't known,
 		// so nothing is stored that says it failed.
@@ -541,15 +560,8 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 		}
 		return err
 	}
-	if e != Once {
+	if !s.once {
 		return err
-	}
-	if t.lapsed() {
-		// It was cut short too, in its own way. A rerun hears the same.
-		return &core.Error{
-			Code:    core.CodeOutcomeUnknown,
-			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
-		}
 	}
 	return t.storeFailure(s, true, err)
 }
@@ -557,6 +569,13 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 // storeFailure stores that a Once step failed, so that every rerun gets the
 // same error, and returns that error. withText stores the rest of its text first.
 func (t *turn) storeFailure(s *Step, withText bool, err error) error {
+	if t.lapsed() {
+		// It may have been cut short, in its own way. A rerun hears the same.
+		return &core.Error{
+			Code:    core.CodeOutcomeUnknown,
+			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
+		}
+	}
 	if withText {
 		if ferr := s.flush(s.span.In(t.hold.owned), true); ferr != nil {
 			t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
@@ -569,7 +588,7 @@ func (t *turn) storeFailure(s *Step, withText bool, err error) error {
 		cerr = t.commit(s, wire.Result{Failed: true, Error: message})
 	}
 	if cerr != nil {
-		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
+		return t.unstored(s, fmt.Errorf("step %q failed (%s), and storing that failed: %w", s.key, message, cerr))
 	}
 	return &StepError{Key: s.key, Message: message}
 }
@@ -581,5 +600,5 @@ func (t *turn) commit(s *Step, r wire.Result) error {
 	if !r.Failed {
 		c.Events, c.Refs, c.Outbox = s.events, s.refs, s.jobs
 	}
-	return t.check(t.hold.calls.CommitStep(s.span.In(t.hold.owned), c))
+	return t.check(t.hold.calls.CommitStep(s.span.In(t.hold.owned), c, s.once))
 }

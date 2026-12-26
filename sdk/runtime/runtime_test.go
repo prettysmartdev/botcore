@@ -453,17 +453,26 @@ func TestOtherFailuresAreNotStored(t *testing.T) {
 // botcore answers "run" again under the same lease, because the first answer
 // may have been lost. That must not run a Once step twice.
 func TestOnceStepNeverRunsTwiceInATurn(t *testing.T) {
-	hooks := wiretest.Hooks{Commit: func(wire.Commit) error { return core.ErrInternal }}
-	runTurn(t, hooks, func(ctx context.Context, tn runtime.Turn) error {
-		calls := 0
-		fn := func(context.Context, *runtime.Step) (any, error) { calls++; return 1, nil }
-		if _, err := tn.Step(ctx, "pay", runtime.Once, fn); !errors.Is(err, core.ErrInternal) {
-			t.Errorf("first: got %v", err)
-		}
-		if _, err := tn.Step(ctx, "pay", runtime.Once, fn); !errors.Is(err, core.ErrOutcomeUnknown) || calls != 1 {
-			t.Errorf("second: got %v after %d calls", err, calls)
-		}
-		return nil
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{Commit: func(wire.Commit) error { return core.ErrInternal }})
+		a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			// Both times the work was done and nobody knows what is stored.
+			for key, own := range map[string]error{"pay": nil, "break": errors.New("card declined")} {
+				calls := 0
+				for range 2 {
+					_, err := tn.Step(ctx, key, runtime.Once, func(context.Context, *runtime.Step) (any, error) { calls++; return 1, own })
+					if !errors.Is(err, core.ErrOutcomeUnknown) || calls != 1 {
+						t.Errorf("%s: got %v after %d calls", key, err, calls)
+					}
+				}
+			}
+			return nil
+		}}
+		start(t, s, a)
+		s.Assign(assignment("turn", longTTL))
+		time.Sleep(5 * time.Minute) // botcore gets a minute for each, to recover
+		wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+		wantDone(t, s)
 	})
 }
 
@@ -800,7 +809,6 @@ func TestUnansweredCallIsNoFailure(t *testing.T) {
 	}{
 		{"beginning a step", "BeginStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Pure, "") }},
 		{"storing a step", "CommitStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Pure, "") }},
-		{"storing a once step", "CommitStep", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Once, "") }},
 		{"storing text", "StreamText", func(ctx context.Context, tn runtime.Turn) error { return step(tn, ctx, runtime.Idempotent, "hello") }},
 		{"asking", "BeginStep", func(ctx context.Context, tn runtime.Turn) error {
 			_, err := tn.Ask(ctx, "q", runtime.Question{Text: "Go on?"})

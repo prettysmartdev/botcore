@@ -102,7 +102,7 @@ func TestRepeatIsBounded(t *testing.T) {
 	c := wire.New(wire.Options{URL: "http://127.0.0.1:1"})
 	h := c.Held(wire.Lease{}, 300*time.Millisecond)
 	start := time.Now()
-	err := h.CommitStep(t.Context(), wire.Commit{})
+	err := h.CommitStep(t.Context(), wire.Commit{}, false)
 	if !wire.IsTransport(err) {
 		t.Errorf("got %v", err)
 	}
@@ -112,7 +112,7 @@ func TestRepeatIsBounded(t *testing.T) {
 
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(core.ErrCancelled)
-	if err := h.CommitStep(ctx, wire.Commit{}); !errors.Is(err, core.ErrCancelled) {
+	if err := h.CommitStep(ctx, wire.Commit{}, false); !errors.Is(err, core.ErrCancelled) {
 		t.Errorf("after ctx ended: got %v, want its cause", err)
 	}
 }

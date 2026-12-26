@@ -2,8 +2,10 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,55 +17,192 @@ import (
 
 // What a step returns is what is stored of it.
 
-// If the text of a step can't be stored, the step isn't either. A Once step has
-// done its work, so that is what it stores and what every run gets: never a
+// paid is the result of a step that adds one of everything.
+func paid(calls *int) runtime.StepFunc {
+	return func(_ context.Context, s *runtime.Step) (any, error) {
+		*calls++
+		s.Text("hello")
+		s.Emit("paid", "", 1)
+		s.SetRef("a", "b")
+		s.Send("mail", "", 1)
+		return "paid", nil
+	}
+}
+
+func paidCommit() wire.Commit {
+	return wire.Commit{
+		Turn: "turn", Key: "pay", Result: wire.Result{Value: json.RawMessage(`"paid"`)},
+		Events: []wire.NewEvent{{Type: "paid", Data: json.RawMessage("1")}}, Refs: map[string]string{"a": "b"},
+		Outbox: []wire.Job{{Queue: "mail", Data: json.RawMessage("1")}},
+	}
+}
+
+// If botcore refuses the text of a step, the step isn't stored either. A Once step
+// has done its work, so that is what it stores and what every run gets: never a
 // failure now and a success on a rerun.
-func TestTextThatIsNotStored(t *testing.T) {
-	for name, refusal := range map[string]error{
-		"refused":     &core.Error{Code: core.CodeInvalid, Message: "too much text"},
-		"a fault":     &core.Error{Code: core.CodeInternal, Message: "too much text"},
-		"unavailable": &core.Error{Code: core.CodeUnavailable, Message: "too much text"},
+func TestTextThatIsRefused(t *testing.T) {
+	refusal := &core.Error{Code: core.CodeInvalid, Message: "too much text"}
+	const failure = "the work was done, but what came of it can't be stored: too much text"
+	s := wiretest.New(t, wiretest.Hooks{Text: func(wiretest.Text) error { return refusal }})
+	a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+		calls := 0
+		for key, e := range map[string]runtime.Effect{"pure": runtime.Pure, "idempotent": runtime.Idempotent} {
+			if _, err := tn.Step(ctx, key, e, paid(&calls)); !errors.Is(err, refusal) {
+				t.Errorf("the %s step returned %v", key, err)
+			}
+		}
+		calls = 0
+		for range 2 {
+			var se *runtime.StepError
+			if _, err := tn.Step(ctx, "pay", runtime.Once, paid(&calls)); !errors.As(err, &se) || se.Message != failure {
+				t.Errorf("the once step returned %v", err)
+			}
+		}
+		if calls != 1 {
+			t.Errorf("the work of the once step was done %d times", calls)
+		}
+		return nil
+	}}
+	start(t, s, a)
+	s.Assign(assignment("turn", longTTL))
+	wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+	equal(t, "commits", s.Commits(), []wire.Commit{{Turn: "turn", Key: "pay", Result: wire.Result{Failed: true, Error: failure}}})
+	wantDone(t, s)
+}
+
+// Whatever passes is waited for once the work of a Once step is done, for longer than
+// a lease lasts too. A fault that doesn't pass costs the text and not the result.
+func TestFaultAfterAOnceStep(t *testing.T) {
+	fault := func(err error, n int) []error { return slices.Repeat([]error{err}, n) }
+	for _, tc := range []struct {
+		name, method string
+		faults       []error
+		texts        int
+	}{
+		{"one fault, text", "StreamText", fault(core.ErrInternal, 1), 1},
+		{"one fault, result", "CommitStep", fault(core.ErrInternal, 1), 1},
+		{"unavailable for a while, text", "StreamText", fault(core.ErrUnavailable, 30), 1},
+		{"unavailable for a while, result", "CommitStep", fault(core.ErrUnavailable, 30), 1},
+		{"no answer for a while, text", "StreamText", fault(wiretest.ErrUnreachable, 30), 1},
+		{"no answer for a while, result", "CommitStep", fault(wiretest.ErrUnreachable, 30), 1},
+		{"a lasting fault, text", "StreamText", fault(core.ErrInternal, 10_000), 0},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			bubble(t, func(t *testing.T) {
 				s := wiretest.InMemory(wiretest.Hooks{})
-				s.FailNext("StreamText", slices.Repeat([]error{refusal}, 10_000)...)
+				s.FailNext(tc.method, tc.faults...)
 				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
 					calls := 0
-					step := func(key string, e runtime.Effect) error {
-						_, err := tn.Step(ctx, key, e, func(_ context.Context, s *runtime.Step) (any, error) {
-							calls++
-							s.Text("hello")
-							s.Emit("paid", "", 1)
-							s.SetRef("a", "b")
-							s.Send("mail", "", 1)
-							return "paid", nil
-						})
-						return err
-					}
-					for key, e := range map[string]runtime.Effect{"pure": runtime.Pure, "idempotent": runtime.Idempotent} {
-						if err := step(key, e); !errors.Is(err, refusal) {
-							t.Errorf("the %s step returned %v", key, err)
-						}
-					}
-					calls = 0
 					for range 2 {
-						var se *runtime.StepError
-						if err := step("once", runtime.Once); !errors.As(err, &se) || se.Message != "the work was done, but what came of it can't be stored: too much text" {
-							t.Errorf("the once step returned %v", err)
+						if v, err := tn.Step(ctx, "pay", runtime.Once, paid(&calls)); err != nil || string(v) != `"paid"` {
+							t.Errorf("the step returned %s, %v", v, err)
 						}
 					}
 					if calls != 1 {
-						t.Errorf("the work of the once step was done %d times", calls)
+						t.Errorf("the work was done %d times", calls)
 					}
 					return nil
 				}}
 				start(t, s, a)
 				s.Assign(assignment("turn", 10*time.Second))
+				time.Sleep(3 * time.Minute)
 				wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
-				equal(t, "commits", s.Commits(), []wire.Commit{{Turn: "turn", Key: "once", Result: wire.Result{
-					Failed: true, Error: "the work was done, but what came of it can't be stored: too much text",
-				}}})
+				equal(t, "commits", s.Commits(), []wire.Commit{paidCommit()})
+				if n := len(s.Texts()); n != tc.texts {
+					t.Errorf("%d pieces of text were stored, want %d", n, tc.texts)
+				}
+				wantDone(t, s)
+			})
+		})
+	}
+}
+
+// botcore has stored the result, and its answers get lost for longer than a lease lasts.
+func TestStoredWithoutAnAnswer(t *testing.T) {
+	for name, own := range map[string]error{"a result": nil, "a failure": errors.New("card declined")} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				var stored []wire.Commit
+				s := wiretest.InMemory(wiretest.Hooks{Commit: func(c wire.Commit) error {
+					if stored = append(stored, c); len(stored) <= 30 {
+						return wiretest.ErrUnreachable
+					}
+					return nil
+				}})
+				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+					v, err := tn.Step(ctx, "pay", runtime.Once, func(context.Context, *runtime.Step) (any, error) { return "paid", own })
+					var se *runtime.StepError
+					if failed := errors.As(err, &se); failed != (own != nil) || !failed && (err != nil || string(v) != `"paid"`) {
+						t.Errorf("the step returned %s, %v", v, err)
+					}
+					return nil
+				}}
+				start(t, s, a)
+				s.Assign(assignment("turn", 10*time.Second))
+				time.Sleep(3 * time.Minute)
+				wiretest.Wait(t, "the instance to close", func() bool { return a.closed.Load() == 1 })
+				if len(stored) != 31 || stored[0].Result.Failed != (own != nil) {
+					t.Errorf("botcore got %d commits, the first %+v", len(stored), stored[0])
+				}
+				wantDone(t, s)
+			})
+		})
+	}
+}
+
+// The failure of a step can't be stored, and is a part of the turn's error then. That is
+// stored too, so the address of botcore must not be in it.
+func TestFailureThatIsNotStoredHasNoAddress(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		s := wiretest.InMemory(wiretest.Hooks{Commit: func(wire.Commit) error { return core.ErrInternal }})
+		a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+			_, err := tn.Step(ctx, "pay", runtime.Once, func(context.Context, *runtime.Step) (any, error) {
+				return nil, &wire.TransportError{Err: errors.New("dial tcp 10.1.2.3:8443: connection refused")}
+			})
+			if !errors.Is(err, core.ErrOutcomeUnknown) {
+				t.Errorf("the step returned %v, want an unknown outcome", err)
+			}
+			return err
+		}}
+		start(t, s, a)
+		s.Assign(assignment("turn", 10*time.Second))
+		time.Sleep(3 * time.Minute)
+		wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+		if end := s.Ends()[0]; strings.Contains(end.Error, "10.1.2.3") || !strings.Contains(end.Error, wire.Unreached) {
+			t.Errorf("the turn ends as %+v, want %q in the place of the address", end, wire.Unreached)
+		}
+	})
+}
+
+// The machine was suspended while the last text was on its way. If botcore takes the
+// text, the thread is still this runner's, and the step is stored. Otherwise no failure
+// is, as for any other that comes to light then.
+func TestSuspendedDuringTheLastText(t *testing.T) {
+	for name, answer := range map[string]error{"stored": nil, "refused": core.ErrInvalid} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				var suspend func()
+				s := wiretest.InMemory(wiretest.Hooks{Text: func(wiretest.Text) error { suspend(); return answer }})
+				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+					suspend = func() { runtime.Suspend(tn, 2*longTTL) }
+					calls := 0
+					_, err := tn.Step(ctx, "pay", runtime.Once, paid(&calls))
+					if answer != nil && !errors.Is(err, core.ErrOutcomeUnknown) {
+						t.Errorf("the step returned %v, want an unknown outcome", err)
+					}
+					return err
+				}}
+				start(t, s, a)
+				s.Assign(assignment("turn", longTTL))
+				wiretest.Wait(t, "the thread to be given up", func() bool { return len(s.Saves()) == 1 })
+				if answer != nil {
+					if len(s.Commits()) != 0 {
+						t.Errorf("stored %+v", s.Commits())
+					}
+					wantDropped(t, s)
+					return
+				}
+				equal(t, "commits", s.Commits(), []wire.Commit{paidCommit()})
 				wantDone(t, s)
 			})
 		})

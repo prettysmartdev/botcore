@@ -582,9 +582,15 @@ export class Held {
     }
   }
 
-  /** Stores a step's result, events, refs and jobs together. */
-  async commitStep(signal: AbortSignal, c: t.Commit): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.commitStep, {
+  /**
+   * Stores a step's result, events, refs and jobs together. botcore stores only the first outcome of
+   * a step, and answers a repeat of it with a success.
+   *
+   * With insisting, it is repeated until botcore gives a definite answer or the signal ends: for work
+   * that must not be done again.
+   */
+  async commitStep(signal: AbortSignal, c: t.Commit, insisting: boolean): Promise<void> {
+    await (insisting ? insist : repeat)(signal, this.#limit, this.#calls.commitStep, {
       lease: this.#lease,
       turnId: c.turn,
       key: c.key,
@@ -600,9 +606,12 @@ export class Held {
     }, this.#for);
   }
 
-  /** Stores a piece of a step's text. offset is where it starts in the step's text, in bytes. */
-  async streamText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.streamText, {
+  /**
+   * Stores a piece of a step's text. offset is where it starts in the step's text, in bytes.
+   * insisting is as for commitStep.
+   */
+  async streamText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string, insisting: boolean): Promise<void> {
+    await (insisting ? insist : repeat)(signal, this.#limit, this.#calls.streamText, {
       lease: this.#lease,
       turnId: turn,
       stepKey: key,

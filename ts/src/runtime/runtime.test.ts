@@ -292,14 +292,27 @@ test("other failures are not stored", async () => {
 
 // botcore answers "run" again under the same lease, because the first answer may have been
 // lost. That must not run a once step twice.
-test("a once step never runs twice in a turn", async () => {
-  const s = await runTurn({ commit: () => Promise.reject(new BotcoreError("internal")) }, async (turn) => {
-    let calls = 0;
-    await assert.rejects(turn.step("pay", "once", () => ++calls), code("internal"));
-    await assert.rejects(turn.step("pay", "once", () => ++calls), code("outcome_unknown"));
-    assert.equal(calls, 1);
+test("a once step never runs twice in a turn", async (t) => {
+  const { pass } = clock(t);
+  const box = new Box({
+    run: async (turn) => {
+      // Both times the work was done and nobody knows what is stored.
+      for (const key of ["pay", "break"]) {
+        let calls = 0;
+        const work = () => {
+          calls++;
+          if (key === "break") throw new Error("card declined");
+        };
+        for (let i = 0; i < 2; i++) await assert.rejects(turn.step(key, "once", work), code("outcome_unknown"));
+        assert.equal(calls, 1);
+      }
+    },
   });
+  const { s, stop } = await start(box, { commit: () => Promise.reject(new BotcoreError("internal")) });
+  s.assign(on("th", 4, "turn"));
+  await pass("the instance to close", () => box.calls.includes("close th")); // botcore gets a minute for each, to recover
   assert.deepEqual(s.ends, [done]);
+  await stop();
 });
 
 test("the answer to a commit is lost", async () => {

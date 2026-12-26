@@ -29,6 +29,7 @@ type Step struct {
 	turn    *turn
 	key     string
 	attempt int
+	once    bool // the work must not be done again
 	span    wire.Span
 
 	mu       sync.Mutex
@@ -194,7 +195,8 @@ func (s *Step) stop() {
 }
 
 // flush stores the text collected so far. After an error it sends the same piece
-// again, with what came since: botcore leaves out what it has stored.
+// again, with what came since: botcore leaves out what it has stored. all says that this
+// is the last of it.
 func (s *Step) flush(ctx context.Context, all bool) error {
 	s.sending.Lock()
 	defer s.sending.Unlock()
@@ -202,7 +204,7 @@ func (s *Step) flush(ctx context.Context, all bool) error {
 	if s.piece == "" {
 		return nil
 	}
-	err := s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)
+	err := s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece, all && s.once)
 	if err != nil && !all && wire.IsPassing(err) {
 		return err // the piece is sent again, and only the last try counts
 	}

@@ -3,47 +3,132 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError } from "../core/index.js";
-import { Box, clock, done, longTTL, on, start, untilStopped } from "./harness.test.js";
+import { BotcoreError, hasCode, TransportError } from "../core/index.js";
+import type { Commit } from "../wire/index.js";
+import { unreachable } from "../wiretest/index.js";
+import type { Method } from "../wiretest/index.js";
+import { Box, clock, done, longTTL, on, runTurn, start, untilStopped } from "./harness.test.js";
 import { StepError } from "./index.js";
-import type { Effect } from "./index.js";
+import type { Step } from "./index.js";
 
-// If the text of a step can't be stored, the step isn't either. A once step has done its work, so
-// that is what it stores and what every run gets: never a failure now and a success on a rerun.
-for (const code of ["invalid", "internal", "unavailable"] as const) {
-  test(`the text of a step is not stored: ${code}`, async (t) => {
-    const { pass } = clock(t);
-    const refusal = new BotcoreError(code, "too much text");
-    const detail = "the work was done, but what came of it can't be stored: too much text";
-    let calls = 0;
-    const box = new Box({
-      run: async (turn) => {
-        const step = (effect: Effect) =>
-          turn.step(effect, effect, (step) => {
-            calls++;
-            step.text("hello");
-            step.emit("paid", "", 1);
-            step.setRef("a", "b");
-            step.send("mail", "", 1);
-            return "paid";
-          });
-        for (const effect of ["pure", "idempotent"] as const) {
-          await assert.rejects(step(effect), { message: `storing the text of step "${effect}": too much text` });
-        }
-        calls = 0;
-        for (let i = 0; i < 2; i++) await assert.rejects(step("once"), { name: "StepError", detail });
-        assert.equal(calls, 1);
-      },
-    });
-    const { s, stop } = await start(box);
-    s.failNext("streamText", ...Array.from({ length: 10_000 }, () => refusal));
-    s.assign(on("th", 4, "turn", longTTL / 6));
-    await pass("the instance to close", () => box.calls.includes("close th"));
-    assert.deepEqual(s.commits, [{ turn: "turn", key: "once", result: { error: detail }, events: [], refs: {}, outbox: [] }]);
-    assert.deepEqual(s.ends, [done]);
-    await stop();
-  });
+/** What a step adds that adds one of everything. */
+function paid(step: Step): string {
+  step.text("hello");
+  step.emit("paid", "", 1);
+  step.setRef("a", "b");
+  step.send("mail", "", 1);
+  return "paid";
 }
+
+const commit = {
+  turn: "turn", key: "pay", result: { value: `"paid"` },
+  events: [{ type: "paid", id: "", data: "1" }], refs: { a: "b" }, outbox: [{ queue: "mail", kind: "", data: "1" }],
+};
+
+// If botcore refuses the text of a step, the step isn't stored either. A once step has done its work,
+// so that is what it stores and what every run gets: never a failure now and a success on a rerun.
+test("the text of a step is refused", async () => {
+  const detail = "the work was done, but what came of it can't be stored: too much text";
+  const s = await runTurn({ text: () => Promise.reject(new BotcoreError("invalid", "too much text")) }, async (turn) => {
+    for (const effect of ["pure", "idempotent"] as const) {
+      await assert.rejects(turn.step(effect, effect, paid), { message: `storing the text of step "${effect}": too much text` });
+    }
+    let calls = 0;
+    const pay = () => turn.step("pay", "once", (step) => (calls++, paid(step)));
+    for (let i = 0; i < 2; i++) await assert.rejects(pay(), { name: "StepError", detail });
+    assert.equal(calls, 1);
+  });
+  assert.deepEqual(s.commits, [{ turn: "turn", key: "pay", result: { error: detail }, events: [], refs: {}, outbox: [] }]);
+  assert.deepEqual(s.ends, [done]);
+});
+
+// Whatever passes is waited for once the work of a once step is done, for longer than a lease lasts
+// too. A fault that doesn't pass costs the text and not the result.
+test("a fault after the work of a once step", async (t) => {
+  const internal = new BotcoreError("internal");
+  const cases: [string, Method, Error, number, number][] = [
+    ["one fault, text", "streamText", internal, 1, 1],
+    ["one fault, result", "commitStep", internal, 1, 1],
+    ["unavailable for a while, text", "streamText", new BotcoreError("unavailable"), 30, 1],
+    ["unavailable for a while, result", "commitStep", new BotcoreError("unavailable"), 30, 1],
+    ["no answer for a while, text", "streamText", unreachable, 30, 1],
+    ["no answer for a while, result", "commitStep", unreachable, 30, 1],
+    ["a lasting fault, text", "streamText", internal, 10_000, 0],
+  ];
+  for (const [name, method, fault, times, texts] of cases) {
+    await t.test(name, async (t) => {
+      const { pass } = clock(t);
+      let calls = 0;
+      const got: unknown[] = [];
+      const box = new Box({
+        run: async (turn) => {
+          for (let i = 0; i < 2; i++) {
+            got.push(await turn.step("pay", "once", (step) => (calls++, paid(step))).catch((err: unknown) => err));
+          }
+        },
+      });
+      const { s, stop } = await start(box);
+      s.failNext(method, ...Array<Error>(times).fill(fault));
+      s.assign(on("th", 4, "turn", longTTL / 6));
+      await pass("the instance to close", () => box.calls.includes("close th"));
+      assert.deepEqual([got, calls], [["paid", "paid"], 1]);
+      assert.deepEqual(s.commits, [commit]);
+      assert.equal(s.texts.length, texts);
+      assert.deepEqual(s.ends, [done]);
+      await stop();
+    });
+  }
+});
+
+// botcore has stored the result, and its answers get lost for longer than a lease lasts.
+test("a stored once step without an answer", async (t) => {
+  for (const [name, fails] of [["a result", false], ["a failure", true]] as const) {
+    await t.test(name, async (t) => {
+      const { pass } = clock(t);
+      const stored: Commit[] = [];
+      let got: unknown;
+      const pay = () => {
+        if (fails) throw new Error("card declined");
+        return "paid";
+      };
+      const box = new Box({ run: async (turn) => void (got = await turn.step("pay", "once", pay).catch((err: unknown) => err)) });
+      const { s, stop } = await start(box, {
+        commit: (c) => {
+          if (stored.push(c) <= 30) throw unreachable;
+        },
+      });
+      s.assign(on("th", 4, "turn", longTTL / 6));
+      await pass("the instance to close", () => box.calls.includes("close th"));
+      assert.equal(stored.length, 31);
+      assert.equal("error" in stored[0]!.result, fails);
+      if (fails) assert.ok(got instanceof StepError, String(got));
+      else assert.equal(got, "paid");
+      assert.deepEqual(s.ends, [done]);
+      await stop();
+    });
+  }
+});
+
+// The failure of a step can't be stored, and is a part of the turn's error then. That is stored too, so
+// the address of botcore must not be in it.
+test("a failure that can't be stored has no address in it", async (t) => {
+  const { pass } = clock(t);
+  let got: unknown;
+  const box = new Box({
+    run: async (turn) => {
+      const fail = () => Promise.reject(new TransportError("connect ECONNREFUSED 10.1.2.3:8443"));
+      await turn.step("pay", "once", fail).catch((err: unknown) => (got = err));
+      throw got;
+    },
+  });
+  const { s, stop } = await start(box, { commit: () => Promise.reject(new BotcoreError("internal")) });
+  s.assign(on("th", 4, "turn"));
+  await pass("the turn to end", () => s.ends.length > 0);
+  assert.ok(hasCode(got, "outcome_unknown"), String(got));
+  const error = s.ends[0]!.error ?? "";
+  assert.ok(error.includes("can't reach botcore") && !error.includes("10.1.2.3"), error);
+  await stop();
+});
 
 // The work is known to be done, so a rerun hears the same and not that nobody knows.
 test("the result of a once step can't be encoded, and the turn has to stop meanwhile", async () => {
