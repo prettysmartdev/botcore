@@ -4,7 +4,8 @@
 // program has no settings for them, and it ends when its standard input does.
 //
 // Usage: runner CONFIG, with BOTCORE_TOKEN and optionally KILLTEST_POLL,
-// KILLTEST_SETTLE, KILLTEST_CANCEL_WAIT and KILLTEST_DAEMON_WAIT.
+// KILLTEST_SETTLE, KILLTEST_CANCEL_WAIT, KILLTEST_STOP_WAIT,
+// KILLTEST_SNAPSHOT_WAIT and KILLTEST_DAEMON_WAIT.
 package main
 
 import (
@@ -89,7 +90,8 @@ func options(log *slog.Logger) (runner.Options, error) {
 	o := runner.Options{Logger: log}
 	for name, into := range map[string]*time.Duration{
 		"KILLTEST_POLL": &o.Poll, "KILLTEST_SETTLE": &o.Settle,
-		"KILLTEST_CANCEL_WAIT": &o.CancelWait, "KILLTEST_DAEMON_WAIT": &o.DaemonWait,
+		"KILLTEST_CANCEL_WAIT": &o.CancelWait, "KILLTEST_STOP_WAIT": &o.StopWait,
+		"KILLTEST_SNAPSHOT_WAIT": &o.SnapshotWait, "KILLTEST_DAEMON_WAIT": &o.DaemonWait,
 	} {
 		v := os.Getenv(name)
 		if v == "" {

@@ -10,7 +10,7 @@ saw. The in-process counterpart is in `awman/internal/runner`.
 |---|---|
 | botcore | The real server binary, built from `server/cmd/botcore`, on SQLite, with a lease of 2 or 3 seconds |
 | Runner | The real packages, put together by `cmd/runner` as `cmd/botcore-awman` does. Only the times differ, because the product has no settings for them |
-| awman | **A stand-in**: `cmd/fakeawman` serves `internal/daemon/daemontest` on a Unix socket |
+| awman | **A stand-in**: `cmd/fakeawman` serves `internal/daemon/daemontest` on a Unix socket. In the snapshot tests, the test's own process does |
 | Sandbox | **A stand-in**: `cmd/fakeagent` in a process group of its own, which follows the script in its prompt. Parallel calls are processes of their own in that group. It takes 150 ms to stop one that is cancelled |
 | The outside world | A ledger inside the test process. It writes down every action that arrives before it answers, and no other process can read or change it |
 | The network | Real, over loopback. The tests that cut it put a small TCP proxy between the runner and botcore |
@@ -39,15 +39,58 @@ Every test ends with one more turn on the thread, unless it says otherwise, and 
 | `TestRunnerCleansUp` | The same if the thread gets no other turn. The old agent is dead when the new runner connects |
 | `TestSecondRunnerIsRefused` | A second runner beside the same daemon ends with an error and stops nothing |
 
+## Snapshots
+
+A turn that did not end well leaves its files in a snapshot of awman's, whose id is in the thread's
+ref `awman.snapshot`. The tests in `snapshot_test.go` hold the runner to what that promises. For them, the
+stand-in for awman runs in the test's process, so that the test can look into its store at any moment. Its
+machines share one store. The runner and the agents are processes as before.
+
+Each runner talks to awman and to botcore through a gate (`gate_test.go`), an HTTP proxy that knows the
+requests by name. A test can kill the runner exactly when one arrives, before anybody has read it, or when
+it is answered, before the runner hears of it. After each request that can change a ref or a snapshot,
+the test compares the two:
+
+- The ref names a snapshot that awman has stored for the thread, or nothing.
+- A new session starts from the ref's snapshot, or from the branch if there is none, and its first agent
+  finds exactly those files.
+- After a turn that ended well, the ref is empty, and awman has nothing stored if the runner lived.
+- After any other turn whose runner lived, the ref leads to the files as the turn left them. For a cancelled
+  turn, that is so once the runner has given the thread up or the next turn has started.
+- A turn that ended well without a push, in a clone from a snapshot, counts as such a turn.
+- No id of a snapshot is in the log.
+
+| Test | What happens |
+|---|---|
+| `TestKillAroundSnapshot` | The runner dies on either side of each write around a snapshot, and the thread goes on beside the same awman or on another machine |
+| `TestKillAroundCloneFromSnapshot` | It dies as it asks for a clone from the snapshot |
+| `TestMoveWithSnapshot` | The machine or the session is gone after a turn that ended in one of seven ways |
+| `TestMoveBack` | The thread returns to a machine that has an older session of it |
+| `TestLostSnapshot` | The snapshot is gone, so the turn fails and no agent starts |
+| `TestSnapshotNotStored` | awman can't store one, is too late, or dies while it is pending |
+| `TestLostSnapshotAnswer` | awman does its work and its answer gets lost |
+| `TestLateRequestOfOldOwner` | A request reaches awman after another runner took the thread over |
+| `TestKillWhileDeleting` | The runner dies as it removes the snapshots of a deleted thread |
+| `TestCancelWhileSnapshotIsTaken`, `TestCancelBeforeGoodEndIsStored`, `TestSessionClosedAfterCancel`, `TestCancelledFirstTurnAfterMove` | Nobody dies, and a cancel or a closed session comes between a turn and the store of where its files are |
+| `TestSnapshotsRandomly` | Five turns that end in different ways, with random kills and moves |
+
+`TestReleasedSnapshotIsNamedAgain` shows what is wrong and not settled yet, and is skipped: awman can name a
+snapshot again that it has removed. If that happens in a round of `TestSnapshotsRandomly`, the round logs
+it and ends. This runs the test, and it fails:
+
+```sh
+BOTCORE_AWMAN_KILL_KNOWN=1 go test -race -count=1 -v -run TestReleasedSnapshotIsNamedAgain ./killtest
+```
+
 ## How to run them
 
 ```sh
 cd awman
-go test -race -count=1 ./killtest                                             # under a minute
+go test -race -count=1 ./killtest                                             # a minute or two
 BOTCORE_AWMAN_KILL_ROUNDS=200 go test -race -count=1 -timeout 1h ./killtest   # longer
 ```
 
-`BOTCORE_AWMAN_KILL_ROUNDS` is how often each of the two random tests runs, 8 by default.
+`BOTCORE_AWMAN_KILL_ROUNDS` is how often each of the three random tests runs, 8 by default.
 Each round logs its seed. To run one again:
 
 ```sh
@@ -63,8 +106,11 @@ The tests need `go` and the module in `server/`, and Linux or macOS. Without `se
 
 - Anything about a real awman daemon or a real container. The stand-in behaves as we read awman 0.15 to
   behave, and a process group is much easier to kill than a container.
-- What happens when the awman daemon dies. Nothing here kills it. Its rules after a restart are
-  only modelled in the process of the tests in `awman/internal/runner`.
+- Much about an awman daemon that dies. Two of the snapshot tests restart the stand-in inside of their own
+  process, which is a model of awman's rules and kills no process. More of that is in the tests of
+  `awman/internal/runner`.
+- Real files in a real snapshot. The stand-in's snapshot is one text with the names and contents of a
+  clone's files, and a pushed branch is another. It knows no Git history, so a push that would be refused is not.
 - That an agent stops soon after its runner dies. It goes on until a runner starts beside the
   same daemon. If the thread moves to another machine meanwhile, both agents work.
 - A runner that is frozen instead of dead, a machine that loses power, or a full disk.
