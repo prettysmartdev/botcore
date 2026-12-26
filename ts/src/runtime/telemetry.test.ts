@@ -338,7 +338,7 @@ test("a step in the context of another turn", async () => {
   const box = new Box({
     async run(turn) {
       if (turn.id === tn) await (await job.promise)().finally(finished.resolve);
-      else job.resolve(() => turn.step("step", "pure", () => turn.step("below", "pure", fine)));
+      else job.resolve(() => turn.step("step", "pure", () => turn.step("below", "once", fine)));
       await finished.promise;
     },
   });
@@ -348,7 +348,9 @@ test("a step in the context of another turn", async () => {
   await box.closed(th);
   await box.closed(threadId(2));
   await stop();
-  const [step, below] = m.spans("step") as [ReadableSpan, ReadableSpan];
+  // By their effects: both can begin in the same millisecond, which leaves their order open.
+  const [step, below] = ["pure", "once"].map((e) => m.spans("step").find((x) => x.attributes["botcore.step.effect"] === e)!) as [ReadableSpan, ReadableSpan];
+  assert.equal(m.spans("step").length, 2);
   const own = m.spans("turn").find((x) => x.attributes["botcore.turn.id"] === turnId(2))!;
   assert.equal(step.parentSpanContext!.spanId, own.spanContext().spanId);
   assert.equal(below.parentSpanContext!.spanId, step.spanContext().spanId);
