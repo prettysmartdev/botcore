@@ -16,21 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/devdir"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
-	"github.com/prettysmartdev/botcore/server/internal/engine"
-)
-
-// DevToken is the admin token of "botcore dev", and of no other botcore.
-const DevToken = config.DevToken
-
-// DevDir is where "botcore dev" keeps its files unless it is told otherwise.
-const DevDir = devdir.Default
-
-// What the log says about the life of a turn, for a frontend that shows it.
-const (
-	LogTurnStarted = engine.LogTurnStarted
-	LogTurnParked  = engine.LogTurnParked
-	LogTurnEnded   = engine.LogTurnEnded
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 // firstPort is the lowest port that "botcore dev" takes by itself, and portsOf how
@@ -42,7 +28,7 @@ const (
 
 // DevOptions are what "botcore dev" is told.
 type DevOptions struct {
-	// Dir holds what belongs to the project. Empty means DevDir.
+	// Dir holds what belongs to the project. Empty means config.DevDir.
 	Dir string
 	// Port is 0 for one that is free.
 	Port int
@@ -73,7 +59,7 @@ type DevInfo struct {
 // choose.
 type Dev struct {
 	o      DevOptions
-	cfg    Config
+	cfg    config.Config
 	unused []string
 	dir    *devdir.Dir
 	log    *slog.Logger
@@ -83,7 +69,7 @@ type Dev struct {
 // are ErrConfig.
 func NewDev(o DevOptions, getenv func(string) string, log *slog.Logger) (*Dev, error) {
 	if o.Dir == "" {
-		o.Dir = DevDir
+		o.Dir = config.DevDir
 	}
 	if o.Port < 0 || o.Port > 65535 {
 		return nil, config.Invalid(fmt.Errorf("--port: %d is no port", o.Port))
@@ -183,7 +169,7 @@ func (d *Dev) prepare(ctx context.Context) error {
 		return d.advise(err)
 	}
 	if len(applied) > 0 {
-		d.log.Info("the database now has the tables of this botcore", "schema", schema.Version)
+		d.log.Info("the database now has the tables of this botcore", "schema", model.SchemaVersion)
 	}
 	return nil
 }
@@ -191,12 +177,12 @@ func (d *Dev) prepare(ctx context.Context) error {
 // advise says what helps against tables that can't be brought to this version. A
 // developer's database can simply be thrown away.
 func (d *Dev) advise(err error) error {
-	var version *SchemaError
+	var version *model.SchemaError
 	if d.o.Postgres != "" || !errors.As(err, &version) {
 		return withFix(err)
 	}
 	e := &Error{Code: CodeUnsupportedVersion, Message: version.Error(), Fix: "start with --reset, which deletes " + devdir.Database(d.o.Dir) + " with all its threads"}
-	if errors.Is(err, ErrSchemaTooNew) {
+	if errors.Is(err, model.ErrSchemaTooNew) {
 		e.Fix = "use a botcore that is at least as new as the one that ran here last, or " + e.Fix
 	}
 	return e
@@ -205,7 +191,7 @@ func (d *Dev) advise(err error) error {
 // Open calls open with the configuration of the instance until one gets its port:
 // the one that was asked for, else the one that this project had last, else the
 // first that is free from its usual one on.
-func (d *Dev) Open(open func(Config) error) error {
+func (d *Dev) Open(open func(config.Config) error) error {
 	ports := []int{d.o.Port}
 	if d.o.Port == 0 {
 		ports = portsFor(d.dir.Real(), d.dir.Port())
@@ -288,8 +274,8 @@ func (d *Dev) Serving(addr string) (DevInfo, error) {
 		return DevInfo{}, err
 	}
 	url := "http://" + net.JoinHostPort(reachable(d.o.Listen), p)
-	info := DevInfo{PID: d.dir.PID(), URL: url, Token: DevToken, Database: d.dir.Database(), EnvFile: d.dir.EnvFile(),
-		Env: []string{"BOTCORE_URL=" + url, "BOTCORE_TOKEN=" + DevToken}}
+	info := DevInfo{PID: d.dir.PID(), URL: url, Token: config.DevToken, Database: d.dir.Database(), EnvFile: d.dir.EnvFile(),
+		Env: []string{"BOTCORE_URL=" + url, "BOTCORE_TOKEN=" + config.DevToken}}
 	if d.o.Postgres != "" {
 		info.Database = "the Postgres database that --postgres names"
 	}

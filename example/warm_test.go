@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // The second turn of a thread runs on the instance that ran the first, also when
@@ -202,7 +203,7 @@ func (e *env) netRunner(id string, net http.RoundTripper, caps runtime.Capabilit
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, runtime.Config{
-			URL: e.urls[0], Token: token, RunnerID: id, HTTPClient: &http.Client{Transport: net},
+			URL: e.urls[0], Token: e.token, RunnerID: id, HTTPClient: &http.Client{Transport: net},
 			Runtimes: []runtime.Runtime{&probe.Runtime{ID: "probe", Caps: caps, Dir: e.dir, Runner: id}},
 		})
 	}()
@@ -458,12 +459,10 @@ func TestAnswersGetLost(t *testing.T) {
 			net.lose(method)
 			second := submit(ctx, t, c, th, "say two")
 			time.Sleep(ttl * 3 / 2)
+			testkit.Until(ctx, t, "several answers to get lost", func() bool { return net.losses() >= 2 })
 			net.lose("")
 			evs, _ := wantEnd(ctx, t, c, th, second, "done")
 			wantOneRun(t, e, evs, th, second)
-			if n := net.losses(); n < 2 {
-				t.Errorf("%d answers got lost, want several", n)
-			}
 		})
 	}
 }

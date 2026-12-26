@@ -33,6 +33,11 @@ WITH_SQLITE        := env -u BOTCORE_TEST_DATABASE_URL -u BOTCORE_TEST_REQUIRE_D
 # Extra flags for `go test`, for example GOTESTFLAGS=-race.
 GOTESTFLAGS ?=
 
+# How long the tests of one package may take. The store suite on SQLite with the race
+# detector takes several minutes on a busy machine. A test that is stuck ends sooner:
+# each has a limit of its own.
+TEST_TIMEOUT ?= 20m
+
 # The tests in example/ that kill processes. test-failure and
 # test-failure-sqlite run these; test-db and test skip them.
 FAILURE_TESTS   ?= Chaos|Failure
@@ -64,7 +69,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers outside vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers outside observability vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -134,11 +139,19 @@ outside:
 	$(call each_module,GOWORK=off go mod tidy -diff)
 	@cd tools/outside && go run . -root ../..
 
+# Whether the dashboard and the alerts in deploy/observability ask for what botcore
+# has. This module isn't in go.work, so that the parts of Prometheus that it uses don't
+# change the versions that botcore is built with here.
+observability: export GOWORK = off
+observability:
+	cd tools/observability && test -z "$$(gofmt -l .)" && go mod tidy -diff && go vet ./... && go test -count=1 $(GOTESTFLAGS) ./...
+
 # Known vulnerabilities in what the modules call, Go's own packages included, so
 # the result also depends on the version of Go. It asks vuln.go.dev.
+vuln: MODULES += tools/observability
 vuln:
 	GOTOOLCHAIN=auto go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	$(call each_module,govulncheck ./...)
+	$(call each_module,if [ "$$m" = tools/observability ]; then export GOWORK=off; fi && govulncheck ./...)
 
 ## Tests
 
@@ -156,13 +169,13 @@ test-real: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
 # Everything except the failure tests and the conformance suite, on SQLite. The
 # tests of ts/ that need a botcore are in test-db.
 test: $(NPM_INSTALLED)
-	$(call each_module,$(SKIP_SLOW) && $(WITH_SQLITE) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
+	$(call each_module,$(SKIP_SLOW) && $(WITH_SQLITE) go test -timeout $(TEST_TIMEOUT) $(GOTESTFLAGS) $${skip:+-skip "$$skip"} ./...)
 	@echo "== ts" && cd ts && $(WITH_SQLITE) npm test --silent
 
 # The same on Postgres. The SQLite store's own tests run here too, and the tests
 # of ts/ that start bin/botcore.
 test-db: $(NEEDS_POSTGRES) botcore $(NPM_INSTALLED)
-	$(call each_module,$(SKIP_SLOW) && $(WITH_DB) go test $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
+	$(call each_module,$(SKIP_SLOW) && $(WITH_DB) go test -timeout $(TEST_TIMEOUT) $(GOTESTFLAGS) $${skip:+-skip "$$skip"} -count=1 ./...)
 	@echo "== ts" && cd ts && $(WITH_DB) npm test --silent
 
 # The failure tests: botcore and runner processes killed at random.
@@ -187,7 +200,7 @@ LOAD_TURNS ?= 1000
 test-load: $(NEEDS_POSTGRES)
 	cd example && BOTCORE_TEST_LOAD_TURNS=$(LOAD_TURNS) $(WITH_DB) go test . -run '^TestLiveLatency$$' -v -count=1 -timeout 10m
 
-test-all: test test-db test-failure test-failure-sqlite conformance conformance-sqlite
+test-all: observability test test-db test-failure test-failure-sqlite conformance conformance-sqlite
 
 # A throwaway Postgres for local tests. It has no volume, so its data goes with
 # it. The check uses TCP because the image's temporary set-up server listens only

@@ -7,7 +7,7 @@ import * as http from "node:http";
 import { after, before, describe, test } from "node:test";
 
 import { SubmitMode } from "../gen/botcore/v1/client_pb.js";
-import { ended, listen, skip, text, token, user, World } from "./harness.js";
+import { ended, listen, skip, text, user, World } from "./harness.js";
 
 const world = new World();
 const runtime = `ts-${world.id}`;
@@ -36,7 +36,7 @@ const control = http.createServer((req, res) => {
 
 const times = (what: string) => told.filter((t) => t === what).length;
 
-function startRunner(secret = token): ChildProcess {
+function startRunner(secret = world.token): ChildProcess {
   return world.script("runner.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: secret, RUNTIME: runtime, TEST_URL: controlUrl });
 }
 
@@ -52,13 +52,21 @@ describe("a real botcore", { skip }, () => {
     control.close();
   });
 
-  test("a botcore of its own, also if another one has the address", async (t) => {
+  test("a botcore of its own: one whose address is taken doesn't start", async (t) => {
     const other = new World();
     t.after(() => other.stop());
-    await other.start(new URL(world.url).host);
-    assert.notEqual(other.url, world.url);
-    const th = await other.thread("nobody");
-    assert.equal((await other.db.query("SELECT id FROM threads WHERE id = $1", [th])).rowCount, 1);
+    await assert.rejects(other.start({ address: new URL(world.url).host }), /address already in use/);
+    const th = await world.thread("nobody");
+    assert.equal((await world.db.query("SELECT id FROM threads WHERE id = $1", [th])).rowCount, 1);
+  });
+
+  test("a token of its own", async (t) => {
+    const other = new World();
+    t.after(() => other.stop());
+    await other.start();
+    const stranger = startRunner(other.token);
+    await until("botcore to refuse the stranger", () => stranger.exitCode ?? undefined);
+    assert.equal(stranger.exitCode, 1);
   });
 
   test("a turn whose runner is killed twice", async () => {

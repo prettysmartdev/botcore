@@ -17,7 +17,7 @@ import (
 )
 
 // ListThreads implements store.Store.
-func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
+func (s *Store) ListThreads(ctx context.Context, f model.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
 	return store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.WalkedThread, error) {
 		var out []store.WalkedThread
 		// The first query of two goes on within a scope, and the second with the
@@ -71,7 +71,7 @@ func (q *query) arg(v any) string {
 // outside of the scope. Such a thread counts towards n: to pass over it in the query
 // would let one query read all threads there are. A column has its table's name, or
 // ORDER BY would take the text of the same name that the query returns.
-func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) []query {
+func walkQueries(f model.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) []query {
 	var q query
 	var where []string
 	and := func(format string, args ...any) {
@@ -134,7 +134,7 @@ func walkQueries(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPla
 	case store.WalkRuntime:
 		and("threads.runtime = %s::text", f.Runtime)
 	default:
-		from, to, _ := f.IDRange()
+		from, to, _ := store.IDRange(f)
 		and("threads.id >= %s::uuid AND threads.id <= %s::uuid", from, to)
 	}
 	if after.ID != "" {

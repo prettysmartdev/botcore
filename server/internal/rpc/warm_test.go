@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/proto"
 )
@@ -95,7 +96,7 @@ func said(text string) []*botcorev1.Message {
 // turns, asks for the next one, steers, hears of a child in a new turn,
 // gives the thread up with refs, and is told when the thread is deleted.
 func TestWarmThreadOverTheWire(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	caps := &botcorev1.Capabilities{Steer: true}
 	work := s.work(t, "r1", caps)
 
@@ -244,7 +245,7 @@ func TestWarmThreadOverTheWire(t *testing.T) {
 // A turn that is handed back before it began is given out again, though its
 // runtime can't replay.
 func TestUnstartedTurnOverTheWire(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
 		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
 	turn := call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
@@ -266,7 +267,7 @@ func TestUnstartedTurnOverTheWire(t *testing.T) {
 // The answer to AcceptTurn gets lost, or comes after the turn was cancelled or
 // had ended.
 func TestAcceptOverTheWire(t *testing.T) {
-	s := newServer(t, command.Config{LeaseTTL: time.Minute}, command.AppOptions{})
+	s := newServer(t, config.Config{LeaseTTL: time.Minute}, command.AppOptions{})
 	caps := &botcorev1.Capabilities{}
 	work := s.work(t, "r1", caps)
 	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
@@ -316,7 +317,7 @@ func TestAcceptOverTheWire(t *testing.T) {
 // what the runner has read. It runs elsewhere long before the offers run out,
 // though the runtime can't replay. An accepted turn stays.
 func TestOffersOfABrokenStreamGoElsewhere(t *testing.T) {
-	s := newServer(t, command.Config{LeaseTTL: time.Hour}, command.AppOptions{})
+	s := newServer(t, config.Config{LeaseTTL: time.Hour}, command.AppOptions{})
 	const threads = 24
 	caps := &botcorev1.Capabilities{}
 	req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: threads,

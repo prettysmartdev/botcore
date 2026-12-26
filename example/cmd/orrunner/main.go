@@ -23,6 +23,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/prettysmartdev/botcore/example/orphan"
+
 	"github.com/prettysmartdev/botcore/example/fakes"
 	"github.com/prettysmartdev/botcore/sdk/openresponses"
 	"github.com/prettysmartdev/botcore/sdk/openresponses/openresponsestest"
@@ -30,6 +32,7 @@ import (
 )
 
 func main() {
+	orphan.Watch()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if err := run(log); err != nil {
 		log.Error("runner stopped", "err", err)

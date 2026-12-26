@@ -34,6 +34,9 @@ ts/dist/
 # npm packages
 node_modules/
 
+# Go commands write it when they use the workspace. Each module's go.sum counts.
+/go.work.sum
+
 # Built by `go build` in tools/
 /tools/layers/layers
 /tools/outside/outside

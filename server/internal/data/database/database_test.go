@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -23,9 +22,9 @@ func TestMigrateAndOpen(t *testing.T) {
 	for name, empty := range map[string]func(testing.TB) *dbtest.DB{"SQLite": dbtest.SQLite, "Postgres": dbtest.Postgres} {
 		t.Run(name, func(t *testing.T) {
 			ctx, url := t.Context(), empty(t).URL
-			var wrong *schema.VersionError
+			var wrong *model.SchemaError
 			if _, err := database.Open(ctx, url, database.Options{}); !errors.As(err, &wrong) || wrong.Found != 0 {
-				t.Fatalf("opening an empty database: %v; want a VersionError for version 0", err)
+				t.Fatalf("opening an empty database: %v; want a SchemaError for version 0", err)
 			}
 			applied, err := database.Migrate(ctx, url)
 			if n := len(applied); err != nil || n == 0 || applied[n-1] != schema.Version {
@@ -60,9 +59,9 @@ func TestSQLiteFile(t *testing.T) {
 	ctx := t.Context()
 	abs := filepath.Join(t.TempDir(), "x.db")
 	for url, file := range map[string]string{"sqlite:rel.db": "rel.db", "sqlite:" + abs: abs, "sqlite://" + abs + "2": abs + "2"} {
-		var wrong *schema.VersionError
+		var wrong *model.SchemaError
 		if _, err := database.Open(ctx, url, database.Options{}); !errors.As(err, &wrong) || !strings.Contains(err.Error(), file) {
-			t.Errorf("%s before it exists: %v; want a VersionError that names the file", url, err)
+			t.Errorf("%s before it exists: %v; want a SchemaError that names the file", url, err)
 		}
 		if _, err := os.Stat(file); err == nil {
 			t.Errorf("opening %s created the file", url)
@@ -109,12 +108,12 @@ func TestWhyThereIsNoConnection(t *testing.T) {
 		url  string
 		want error
 	}{
-		"database": {name.String(), config.ErrInvalid},
-		"user":     {user.String(), config.ErrInvalid},
-		"port":     {port.String(), database.ErrUnreachable},
+		"database": {name.String(), model.ErrConfig},
+		"user":     {user.String(), model.ErrConfig},
+		"port":     {port.String(), model.ErrUnreachable},
 	} {
 		_, err := database.Open(t.Context(), tc.url, database.Options{})
-		if errors.Is(err, config.ErrInvalid) != (tc.want == config.ErrInvalid) || !errors.Is(err, tc.want) {
+		if errors.Is(err, model.ErrConfig) != (tc.want == model.ErrConfig) || !errors.Is(err, tc.want) {
 			t.Errorf("another %s: %v; want it to be %q", what, err, tc.want)
 		}
 	}
@@ -123,9 +122,9 @@ func TestWhyThereIsNoConnection(t *testing.T) {
 // A standby can be promoted while a program waits. A server that is too old
 // stays so, however often it is asked.
 func TestServersThatBotcoreRefuses(t *testing.T) {
-	for why, want := range map[error]error{postgres.ErrStandby: database.ErrUnreachable, postgres.ErrOldServer: config.ErrInvalid} {
+	for why, want := range map[error]error{postgres.ErrStandby: model.ErrUnreachable, postgres.ErrOldServer: model.ErrConfig} {
 		err := database.Refused(t.Context(), fmt.Errorf("connecting: %w", &model.FixError{Err: why, Fix: "do this"}))
-		for _, kind := range []error{database.ErrUnreachable, config.ErrInvalid} {
+		for _, kind := range []error{model.ErrUnreachable, model.ErrConfig} {
 			if errors.Is(err, kind) != (kind == want) {
 				t.Errorf("%v: errors.Is %q is %v", err, kind, kind != want)
 			}

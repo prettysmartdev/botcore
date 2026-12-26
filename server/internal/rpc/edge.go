@@ -14,6 +14,8 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // edge stands before the services. It lets a caller in by the headers alone and
@@ -22,7 +24,7 @@ import (
 type edge struct {
 	next   http.Handler
 	access *command.Access
-	limits command.Limits
+	limits config.Limits
 	errs   *connect.ErrorWriter
 }
 
@@ -46,7 +48,8 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The handler's request is a copy. Go 1.26's net/http looks at the body of
 	// its own one to tell how much of it is left, and can't with another in there:
 	// it would wait for the rest before it answers, and keep the connection after.
-	let := r.WithContext(context.WithValue(r.Context(), callerKey{}, id))
+	ctx := telemetry.FromHeaders(context.WithValue(r.Context(), callerKey{}, id), r.Header)
+	let := r.WithContext(ctx)
 	if r.Body != nil && r.Body != http.NoBody {
 		let.Body = b
 	}

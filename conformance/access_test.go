@@ -33,7 +33,7 @@ func TestConformanceRunnerToken(t *testing.T) {
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		script, other := w.runtime("script"), w.runtime("other")
-		a := w.start(s, "a", options{token: d.token(t, "runner", "--runtime", script, "--tenant", "acme")})
+		a := w.start(s, "a", options{token: d.newToken(t, "runner", "--runtime", script, "--tenant", "acme")})
 
 		elsewhere := func(o op) op {
 			c := op{"op": "spawn", "key": "elsewhere", "runtime": "other", "script": []op{work("far")}}
@@ -104,8 +104,8 @@ func TestConformanceRunnerToken(t *testing.T) {
 		a.terminate()
 
 		// The same script under a token that lists the runtime.
-		b := w.start(s, "b", options{token: d.token(t, "runner", "--runtime", script, "--tenant", "acme", "--spawn", other)})
-		c := w.start(s, "c", options{token: d.token(t, "runner", "--runtime", other, "--tenant", "acme"),
+		b := w.start(s, "b", options{token: d.newToken(t, "runner", "--runtime", script, "--tenant", "acme", "--spawn", other)})
+		c := w.start(s, "c", options{token: d.newToken(t, "runner", "--runtime", other, "--tenant", "acme"),
 			runtimes: []runtimeSpec{{Kind: "script", Name: "other", Capabilities: allCaps}}})
 		root.end(root.run(elsewhere(nil), join()), "done")
 		b.terminate()

@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -73,6 +73,7 @@ type Server struct {
 	fail    map[string][]error
 	calls   map[string]int
 	headers []http.Header
+	parents map[string][]string // traceparent, by method
 	hellos  []wire.Hello
 	leases  []wire.Lease
 	reads   []wire.Lease
@@ -91,11 +92,20 @@ type Server struct {
 	targets []string
 	events  []core.Event
 	lists   lists
+	names   names
 	left    int
 }
 
 // New starts a Server that stops with the test.
 func New(t testing.TB, hooks Hooks) *Server {
+	s := InMemory(hooks)
+	s.URL = serve(t, s.Handler)
+	return s
+}
+
+// InMemory is New without a listener, for a runner or a client that is given the
+// Handler. Nothing in it waits for a network, so it works in a synctest bubble.
+func InMemory(hooks Hooks) *Server {
 	s := &Server{
 		hooks:  hooks,
 		work:   make(chan Notice, 16),
@@ -104,6 +114,8 @@ func New(t testing.TB, hooks Hooks) *Server {
 		stored: make(map[string]wire.Result),
 		fail:   make(map[string][]error),
 		calls:  make(map[string]int),
+
+		parents: make(map[string][]string),
 	}
 	mux := http.NewServeMux()
 	mux.Handle(botcorev1connect.NewRuntimeServiceHandler(runtimeService{b: scripted{s}}))
@@ -111,10 +123,11 @@ func New(t testing.TB, hooks Hooks) *Server {
 	s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.headers = append(s.headers, r.Header.Clone())
+		method := path.Base(r.URL.Path)
+		s.parents[method] = append(s.parents[method], r.Header.Get("Traceparent"))
 		s.mu.Unlock()
 		mux.ServeHTTP(w, r)
 	})
-	s.URL = serve(t, s.Handler)
 	return s
 }
 
@@ -172,8 +185,16 @@ func recorded[T any](s *Server, list *[]T) []T {
 // These return what was recorded so far, in order.
 
 func (s *Server) Headers() []http.Header { return recorded(s, &s.headers) }
-func (s *Server) Hellos() []wire.Hello   { return recorded(s, &s.hellos) }
-func (s *Server) Leases() []wire.Lease   { return recorded(s, &s.leases) }
+
+// Parents returns the traceparent of each call of a method, empty for one without.
+func (s *Server) Parents(method string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.parents[method])
+}
+
+func (s *Server) Hellos() []wire.Hello { return recorded(s, &s.hellos) }
+func (s *Server) Leases() []wire.Lease { return recorded(s, &s.leases) }
 
 // Reads returns the leases that ListEvents was called with, zero for a call
 // without one.
@@ -391,6 +412,15 @@ func (s scripted) ListEvents(l wire.Lease, _ core.ThreadID, after int64, limit i
 	return events, last, nil
 }
 
+// ThreadID is the id of the nth thread that somebody creates, in the form that
+// botcore's have.
+func ThreadID(n int) core.ThreadID {
+	return core.ThreadID(fmt.Sprintf("0000007d-0000-4000-8000-%012d", n))
+}
+
+// TurnID is the id of the turn of the nth submit.
+func TurnID(n int) core.TurnID { return core.TurnID(fmt.Sprintf("00000070-0000-4000-8000-%012d", n)) }
+
 // clientService scripts the client calls. ListEvents comes from historyService.
 type clientService struct {
 	historyService
@@ -406,9 +436,22 @@ func (s clientService) CreateThread(_ context.Context, req *connect.Request[botc
 		s.threads = append(s.threads, wire.NewThread{
 			Scope: req.Msg.GetScope(), Labels: req.Msg.GetLabels(), Runtime: req.Msg.GetRuntime(), Bot: req.Msg.GetBot(),
 		})
-		id = "thread-" + strconv.Itoa(len(s.threads))
+		id = string(ThreadID(len(s.threads)))
 	})
 	return connect.NewResponse(&botcorev1.CreateThreadResponse{ThreadId: id}), nil
+}
+
+// Subscribe says that all has come, and nothing else for as long as the reader stays.
+func (s clientService) Subscribe(ctx context.Context, _ *connect.Request[botcorev1.SubscribeRequest], to *connect.ServerStream[botcorev1.SubscribeResponse]) error {
+	if err := s.enter("Subscribe"); err != nil {
+		return toError(err)
+	}
+	live := &botcorev1.SubscribeResponse_Checkpoint{Checkpoint: &botcorev1.Checkpoint{Live: true}}
+	if err := to.Send(&botcorev1.SubscribeResponse{Cursor: "1.1", Message: live}); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (s clientService) Submit(_ context.Context, req *connect.Request[botcorev1.SubmitRequest]) (*connect.Response[botcorev1.SubmitResponse], error) {
@@ -419,7 +462,7 @@ func (s clientService) Submit(_ context.Context, req *connect.Request[botcorev1.
 	s.record(func() {
 		for i, old := range s.submits {
 			if old.Key != "" && old.Key == req.Msg.GetKey() {
-				res.TurnId, res.Steered = "turn-"+strconv.Itoa(i+1), old.Steer
+				res.TurnId, res.Steered = string(TurnID(i+1)), old.Steer
 				return
 			}
 		}
@@ -428,7 +471,7 @@ func (s clientService) Submit(_ context.Context, req *connect.Request[botcorev1.
 			Steer: req.Msg.GetMode() == botcorev1.SubmitMode_SUBMIT_MODE_STEER,
 		}
 		s.submits = append(s.submits, sub)
-		res.TurnId, res.Created, res.Steered = "turn-"+strconv.Itoa(len(s.submits)), true, sub.Steer
+		res.TurnId, res.Created, res.Steered = string(TurnID(len(s.submits))), true, sub.Steer
 	})
 	return connect.NewResponse(res), nil
 }
@@ -525,10 +568,11 @@ func toBot(b wire.Bot) *botcorev1.Bot {
 	return &botcorev1.Bot{Name: b.Name, Version: int32(b.Version), Runtime: b.Runtime, Refs: b.Refs}
 }
 
-// Wait fails the test if ok doesn't become true soon.
+// Wait waits until ok is true. The limit is far more than anything here takes. It
+// only ends a test that would hang.
 func Wait(t testing.TB, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

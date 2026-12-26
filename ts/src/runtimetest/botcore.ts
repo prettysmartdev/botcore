@@ -1,5 +1,6 @@
 import { BotcoreError, decodeExactJSON, decodeJSON, duration, encodeJSON } from "../core/index.js";
 import type { ErrorCode, Event, Message } from "../core/index.js";
+import type * as core from "../core/index.js";
 import type { Child, Effect, Question } from "../runtime/index.js";
 import type * as t from "../wire/index.js";
 import { Queue, state } from "../wiretest/index.js";
@@ -62,7 +63,7 @@ interface Runner {
   id: string;
   notices: Queue<Notice>;
   /** Set once it has dialled in. */
-  runtime?: t.RuntimeInfo;
+  runtime?: core.RuntimeInfo;
   /** It gets no more work. */
   retired: boolean;
   /** Its calls are refused. */
@@ -76,7 +77,7 @@ interface TurnState {
   /** The epoch it started under last. */
   epoch: bigint;
   /** The runtime that started the turn last. */
-  runtime: t.RuntimeInfo;
+  runtime: core.RuntimeInfo;
   attempts: number;
   cancelled: boolean;
   /** What a parked turn waits for has arrived. */
@@ -267,7 +268,7 @@ export class Botcore implements Backend {
     );
   }
 
-  #start(turn: TurnState, runtime: t.RuntimeInfo): void {
+  #start(turn: TurnState, runtime: core.RuntimeInfo): void {
     turn.status = "running";
     turn.epoch = this.#epoch;
     turn.runtime = runtime;
@@ -624,7 +625,7 @@ export class Botcore implements Backend {
     });
   }
 
-  async nextTurn(l: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+  async nextTurn(l: t.Lease, runtime: core.RuntimeInfo): Promise<t.Offer | undefined> {
     return this.#fenced(l, () => this.#next(runtime.replay));
   }
 

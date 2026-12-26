@@ -12,6 +12,8 @@ import (
 	"syscall"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // View is what a view of a running botcore gets.
@@ -38,7 +40,7 @@ func dev(ctx context.Context, e Env, args []string) int {
 	// The lines about turns are at the debug level.
 	var h slog.Handler = &devLog{out: out}
 	if asJSON {
-		h = slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})
+		h = telemetry.LogHandler(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	log := slog.New(h)
 	d, err := command.NewDev(o, e.Getenv, log)
@@ -76,7 +78,7 @@ func dev(ctx context.Context, e Env, args []string) int {
 	}
 	defer d.Close()
 	var i Instance
-	if err := d.Open(func(cfg command.Config) (err error) {
+	if err := d.Open(func(cfg config.Config) (err error) {
 		i, err = e.Open(ctx, cfg, log)
 		return err
 	}); err != nil {

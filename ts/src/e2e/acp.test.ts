@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { inRepository, required, skip, text, token, World } from "./harness.js";
+import { inRepository, required, skip, text, World } from "./harness.js";
 
 const temp = mkdtempSync(join(tmpdir(), "botcore-ts-acp-"));
 const agent = join(temp, "testagent");
@@ -52,7 +52,7 @@ class Stage {
 
   run(): void {
     const env = {
-      BOTCORE_URL: this.world.url, BOTCORE_TOKEN: token,
+      BOTCORE_URL: this.world.url, BOTCORE_TOKEN: this.world.token,
       EXAMPLE_ACP_COMMAND: this.#command, EXAMPLE_ACP_ROOT: this.#root, EXAMPLE_ACP_SHARED: this.#shared,
     };
     this.#runner = this.#go ? this.world.program(goRunner, [], env) : this.world.script("acprunner.js", env);

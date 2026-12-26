@@ -2805,6 +2805,359 @@ func (x *StepSummary) GetBeganAt() *timestamppb.Timestamp {
 	return nil
 }
 
+type ListTenantsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// At most this many. 0 means the server's default.
+	Limit int32 `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
+	// The next_page_token of the page before, with the same ids. Empty for the first
+	// page.
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Only the tenants with these identifiers, at most 100. Empty means all. One that
+	// leads to no name, or to one outside of the grant, is left out of the answer, and
+	// is no error.
+	Ids           []string `protobuf:"bytes,3,rep,name=ids,proto3" json:"ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTenantsRequest) Reset() {
+	*x = ListTenantsRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTenantsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTenantsRequest) ProtoMessage() {}
+
+func (x *ListTenantsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTenantsRequest.ProtoReflect.Descriptor instead.
+func (*ListTenantsRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *ListTenantsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListTenantsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListTenantsRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+type ListTenantsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// In the order of the names, byte by byte.
+	Tenants []*Tenant `protobuf:"bytes,1,rep,name=tenants,proto3" json:"tenants,omitempty"`
+	// Empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTenantsResponse) Reset() {
+	*x = ListTenantsResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTenantsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTenantsResponse) ProtoMessage() {}
+
+func (x *ListTenantsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTenantsResponse.ProtoReflect.Descriptor instead.
+func (*ListTenantsResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *ListTenantsResponse) GetTenants() []*Tenant {
+	if x != nil {
+		return x.Tenants
+	}
+	return nil
+}
+
+func (x *ListTenantsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// Tenant is the first tier of the scope of a thread. A tenant is listed once it has
+// had a thread, also after that was deleted.
+type Tenant struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The value of the label tenant_id in the metrics and of the attribute
+	// botcore.tenant.id in the traces, such as "t_lmqmuyzth33n". It is a keyed hash of
+	// the name, which is the same in all of an installation.
+	Id            string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Tenant) Reset() {
+	*x = Tenant{}
+	mi := &file_botcore_v1_client_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Tenant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Tenant) ProtoMessage() {}
+
+func (x *Tenant) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Tenant.ProtoReflect.Descriptor instead.
+func (*Tenant) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *Tenant) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Tenant) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type ListRuntimesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// At most this many. 0 means the server's default.
+	Limit int32 `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
+	// The next_page_token of the page before, with the same ids. Empty for the first
+	// page.
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Only the runtimes with these identifiers, at most 100. Empty means all. One that
+	// leads to no name, or to one that no thread of the grant's tenant has or had, is
+	// left out of the answer, and is no error.
+	Ids           []string `protobuf:"bytes,3,rep,name=ids,proto3" json:"ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRuntimesRequest) Reset() {
+	*x = ListRuntimesRequest{}
+	mi := &file_botcore_v1_client_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRuntimesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRuntimesRequest) ProtoMessage() {}
+
+func (x *ListRuntimesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRuntimesRequest.ProtoReflect.Descriptor instead.
+func (*ListRuntimesRequest) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *ListRuntimesRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListRuntimesRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListRuntimesRequest) GetIds() []string {
+	if x != nil {
+		return x.Ids
+	}
+	return nil
+}
+
+type ListRuntimesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// In the order of the names, byte by byte.
+	Runtimes []*Runtime `protobuf:"bytes,1,rep,name=runtimes,proto3" json:"runtimes,omitempty"`
+	// Empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRuntimesResponse) Reset() {
+	*x = ListRuntimesResponse{}
+	mi := &file_botcore_v1_client_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRuntimesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRuntimesResponse) ProtoMessage() {}
+
+func (x *ListRuntimesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRuntimesResponse.ProtoReflect.Descriptor instead.
+func (*ListRuntimesResponse) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *ListRuntimesResponse) GetRuntimes() []*Runtime {
+	if x != nil {
+		return x.Runtimes
+	}
+	return nil
+}
+
+func (x *ListRuntimesResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+// Runtime is one that a thread was created with. It is listed once there was such a
+// thread, also after that was deleted, and whether or not a runner has ever had it.
+type Runtime struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The value of the label runtime_id in the metrics and of the attribute
+	// botcore.runtime.id in the traces, such as "r_txkeqhiinajd".
+	Id            string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Runtime) Reset() {
+	*x = Runtime{}
+	mi := &file_botcore_v1_client_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Runtime) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Runtime) ProtoMessage() {}
+
+func (x *Runtime) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_client_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Runtime.ProtoReflect.Descriptor instead.
+func (*Runtime) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_client_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *Runtime) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Runtime) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 var File_botcore_v1_client_proto protoreflect.FileDescriptor
 
 const file_botcore_v1_client_proto_rawDesc = "" +
@@ -2992,7 +3345,29 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x06effect\x18\x02 \x01(\x0e2\x12.botcore.v1.EffectR\x06effect\x12.\n" +
 	"\x06status\x18\x03 \x01(\x0e2\x16.botcore.v1.StepStatusR\x06status\x12\x1a\n" +
 	"\battempts\x18\x04 \x01(\x05R\battempts\x125\n" +
-	"\bbegan_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\abeganAt*W\n" +
+	"\bbegan_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\abeganAt\"[\n" +
+	"\x12ListTenantsRequest\x12\x14\n" +
+	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x10\n" +
+	"\x03ids\x18\x03 \x03(\tR\x03ids\"k\n" +
+	"\x13ListTenantsResponse\x12,\n" +
+	"\atenants\x18\x01 \x03(\v2\x12.botcore.v1.TenantR\atenants\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\",\n" +
+	"\x06Tenant\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\\\n" +
+	"\x13ListRuntimesRequest\x12\x14\n" +
+	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x10\n" +
+	"\x03ids\x18\x03 \x03(\tR\x03ids\"o\n" +
+	"\x14ListRuntimesResponse\x12/\n" +
+	"\bruntimes\x18\x01 \x03(\v2\x13.botcore.v1.RuntimeR\bruntimes\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"-\n" +
+	"\aRuntime\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name*W\n" +
 	"\n" +
 	"SubmitMode\x12\x1b\n" +
 	"\x17SUBMIT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
@@ -3020,7 +3395,7 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\x10STEP_STATUS_DONE\x10\x02\x12\x16\n" +
 	"\x12STEP_STATUS_FAILED\x10\x03\x12\x17\n" +
 	"\x13STEP_STATUS_UNKNOWN\x10\x04\x12\x1a\n" +
-	"\x16STEP_STATUS_UNFINISHED\x10\x052\xeb\x06\n" +
+	"\x16STEP_STATUS_UNFINISHED\x10\x052\x8e\b\n" +
 	"\rClientService\x12Q\n" +
 	"\fCreateThread\x12\x1f.botcore.v1.CreateThreadRequest\x1a .botcore.v1.CreateThreadResponse\x12?\n" +
 	"\x06Submit\x12\x19.botcore.v1.SubmitRequest\x1a\x1a.botcore.v1.SubmitResponse\x12?\n" +
@@ -3034,7 +3409,9 @@ const file_botcore_v1_client_proto_rawDesc = "" +
 	"\tSubscribe\x12\x1c.botcore.v1.SubscribeRequest\x1a\x1d.botcore.v1.SubscribeResponse0\x01\x12N\n" +
 	"\vListThreads\x12\x1e.botcore.v1.ListThreadsRequest\x1a\x1f.botcore.v1.ListThreadsResponse\x12N\n" +
 	"\vListRunners\x12\x1e.botcore.v1.ListRunnersRequest\x1a\x1f.botcore.v1.ListRunnersResponse\x12H\n" +
-	"\tListTurns\x12\x1c.botcore.v1.ListTurnsRequest\x1a\x1d.botcore.v1.ListTurnsResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
+	"\tListTurns\x12\x1c.botcore.v1.ListTurnsRequest\x1a\x1d.botcore.v1.ListTurnsResponse\x12N\n" +
+	"\vListTenants\x12\x1e.botcore.v1.ListTenantsRequest\x1a\x1f.botcore.v1.ListTenantsResponse\x12Q\n" +
+	"\fListRuntimes\x12\x1f.botcore.v1.ListRuntimesRequest\x1a .botcore.v1.ListRuntimesResponseBBZ@github.com/prettysmartdev/botcore/proto/gen/botcore/v1;botcorev1b\x06proto3"
 
 var (
 	file_botcore_v1_client_proto_rawDescOnce sync.Once
@@ -3049,7 +3426,7 @@ func file_botcore_v1_client_proto_rawDescGZIP() []byte {
 }
 
 var file_botcore_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_botcore_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
 var file_botcore_v1_client_proto_goTypes = []any{
 	(SubmitMode)(0),               // 0: botcore.v1.SubmitMode
 	(AnswerRefusal)(0),            // 1: botcore.v1.AnswerRefusal
@@ -3091,26 +3468,32 @@ var file_botcore_v1_client_proto_goTypes = []any{
 	(*ListTurnsResponse)(nil),     // 37: botcore.v1.ListTurnsResponse
 	(*TurnSummary)(nil),           // 38: botcore.v1.TurnSummary
 	(*StepSummary)(nil),           // 39: botcore.v1.StepSummary
-	nil,                           // 40: botcore.v1.CreateThreadRequest.LabelsEntry
-	nil,                           // 41: botcore.v1.Bot.RefsEntry
-	nil,                           // 42: botcore.v1.PutBotRequest.RefsEntry
-	(*Message)(nil),               // 43: botcore.v1.Message
-	(*Lease)(nil),                 // 44: botcore.v1.Lease
-	(*Event)(nil),                 // 45: botcore.v1.Event
-	(*timestamppb.Timestamp)(nil), // 46: google.protobuf.Timestamp
-	(*RuntimeInfo)(nil),           // 47: botcore.v1.RuntimeInfo
-	(TurnStatus)(0),               // 48: botcore.v1.TurnStatus
-	(Effect)(0),                   // 49: botcore.v1.Effect
+	(*ListTenantsRequest)(nil),    // 40: botcore.v1.ListTenantsRequest
+	(*ListTenantsResponse)(nil),   // 41: botcore.v1.ListTenantsResponse
+	(*Tenant)(nil),                // 42: botcore.v1.Tenant
+	(*ListRuntimesRequest)(nil),   // 43: botcore.v1.ListRuntimesRequest
+	(*ListRuntimesResponse)(nil),  // 44: botcore.v1.ListRuntimesResponse
+	(*Runtime)(nil),               // 45: botcore.v1.Runtime
+	nil,                           // 46: botcore.v1.CreateThreadRequest.LabelsEntry
+	nil,                           // 47: botcore.v1.Bot.RefsEntry
+	nil,                           // 48: botcore.v1.PutBotRequest.RefsEntry
+	(*Message)(nil),               // 49: botcore.v1.Message
+	(*Lease)(nil),                 // 50: botcore.v1.Lease
+	(*Event)(nil),                 // 51: botcore.v1.Event
+	(*timestamppb.Timestamp)(nil), // 52: google.protobuf.Timestamp
+	(*RuntimeInfo)(nil),           // 53: botcore.v1.RuntimeInfo
+	(TurnStatus)(0),               // 54: botcore.v1.TurnStatus
+	(Effect)(0),                   // 55: botcore.v1.Effect
 }
 var file_botcore_v1_client_proto_depIdxs = []int32{
-	40, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
-	43, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
+	46, // 0: botcore.v1.CreateThreadRequest.labels:type_name -> botcore.v1.CreateThreadRequest.LabelsEntry
+	49, // 1: botcore.v1.SubmitRequest.input:type_name -> botcore.v1.Message
 	0,  // 2: botcore.v1.SubmitRequest.mode:type_name -> botcore.v1.SubmitMode
 	1,  // 3: botcore.v1.AnswerResponse.refusal:type_name -> botcore.v1.AnswerRefusal
-	44, // 4: botcore.v1.ListEventsRequest.lease:type_name -> botcore.v1.Lease
-	45, // 5: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
-	41, // 6: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
-	42, // 7: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
+	50, // 4: botcore.v1.ListEventsRequest.lease:type_name -> botcore.v1.Lease
+	51, // 5: botcore.v1.ListEventsResponse.events:type_name -> botcore.v1.Event
+	47, // 6: botcore.v1.Bot.refs:type_name -> botcore.v1.Bot.RefsEntry
+	48, // 7: botcore.v1.PutBotRequest.refs:type_name -> botcore.v1.PutBotRequest.RefsEntry
 	17, // 8: botcore.v1.PutBotResponse.bot:type_name -> botcore.v1.Bot
 	17, // 9: botcore.v1.GetBotResponse.bot:type_name -> botcore.v1.Bot
 	23, // 10: botcore.v1.Selector.under:type_name -> botcore.v1.ScopePath
@@ -3118,7 +3501,7 @@ var file_botcore_v1_client_proto_depIdxs = []int32{
 	22, // 12: botcore.v1.AnyOf.selectors:type_name -> botcore.v1.Selector
 	22, // 13: botcore.v1.SubscribeRequest.selector:type_name -> botcore.v1.Selector
 	2,  // 14: botcore.v1.SubscribeRequest.start:type_name -> botcore.v1.SubscribeStart
-	45, // 15: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
+	51, // 15: botcore.v1.SubscribeResponse.event:type_name -> botcore.v1.Event
 	27, // 16: botcore.v1.SubscribeResponse.early_text:type_name -> botcore.v1.EarlyText
 	28, // 17: botcore.v1.SubscribeResponse.checkpoint:type_name -> botcore.v1.Checkpoint
 	29, // 18: botcore.v1.SubscribeResponse.reload:type_name -> botcore.v1.Reload
@@ -3126,50 +3509,56 @@ var file_botcore_v1_client_proto_depIdxs = []int32{
 	3,  // 20: botcore.v1.ListThreadsRequest.status:type_name -> botcore.v1.ThreadStatus
 	32, // 21: botcore.v1.ListThreadsResponse.threads:type_name -> botcore.v1.ThreadSummary
 	3,  // 22: botcore.v1.ThreadSummary.status:type_name -> botcore.v1.ThreadStatus
-	46, // 23: botcore.v1.ThreadSummary.created_at:type_name -> google.protobuf.Timestamp
-	46, // 24: botcore.v1.ThreadSummary.active_at:type_name -> google.protobuf.Timestamp
+	52, // 23: botcore.v1.ThreadSummary.created_at:type_name -> google.protobuf.Timestamp
+	52, // 24: botcore.v1.ThreadSummary.active_at:type_name -> google.protobuf.Timestamp
 	35, // 25: botcore.v1.ListRunnersResponse.runners:type_name -> botcore.v1.ConnectedRunner
-	47, // 26: botcore.v1.ConnectedRunner.runtimes:type_name -> botcore.v1.RuntimeInfo
-	46, // 27: botcore.v1.ConnectedRunner.connected_at:type_name -> google.protobuf.Timestamp
-	46, // 28: botcore.v1.ConnectedRunner.seen_at:type_name -> google.protobuf.Timestamp
+	53, // 26: botcore.v1.ConnectedRunner.runtimes:type_name -> botcore.v1.RuntimeInfo
+	52, // 27: botcore.v1.ConnectedRunner.connected_at:type_name -> google.protobuf.Timestamp
+	52, // 28: botcore.v1.ConnectedRunner.seen_at:type_name -> google.protobuf.Timestamp
 	38, // 29: botcore.v1.ListTurnsResponse.turns:type_name -> botcore.v1.TurnSummary
-	48, // 30: botcore.v1.TurnSummary.status:type_name -> botcore.v1.TurnStatus
-	46, // 31: botcore.v1.TurnSummary.created_at:type_name -> google.protobuf.Timestamp
-	46, // 32: botcore.v1.TurnSummary.started_at:type_name -> google.protobuf.Timestamp
-	46, // 33: botcore.v1.TurnSummary.ended_at:type_name -> google.protobuf.Timestamp
+	54, // 30: botcore.v1.TurnSummary.status:type_name -> botcore.v1.TurnStatus
+	52, // 31: botcore.v1.TurnSummary.created_at:type_name -> google.protobuf.Timestamp
+	52, // 32: botcore.v1.TurnSummary.started_at:type_name -> google.protobuf.Timestamp
+	52, // 33: botcore.v1.TurnSummary.ended_at:type_name -> google.protobuf.Timestamp
 	39, // 34: botcore.v1.TurnSummary.steps:type_name -> botcore.v1.StepSummary
-	49, // 35: botcore.v1.StepSummary.effect:type_name -> botcore.v1.Effect
+	55, // 35: botcore.v1.StepSummary.effect:type_name -> botcore.v1.Effect
 	4,  // 36: botcore.v1.StepSummary.status:type_name -> botcore.v1.StepStatus
-	46, // 37: botcore.v1.StepSummary.began_at:type_name -> google.protobuf.Timestamp
-	5,  // 38: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
-	7,  // 39: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
-	9,  // 40: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
-	11, // 41: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
-	13, // 42: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
-	15, // 43: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
-	18, // 44: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
-	20, // 45: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
-	25, // 46: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
-	30, // 47: botcore.v1.ClientService.ListThreads:input_type -> botcore.v1.ListThreadsRequest
-	33, // 48: botcore.v1.ClientService.ListRunners:input_type -> botcore.v1.ListRunnersRequest
-	36, // 49: botcore.v1.ClientService.ListTurns:input_type -> botcore.v1.ListTurnsRequest
-	6,  // 50: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
-	8,  // 51: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
-	10, // 52: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
-	12, // 53: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
-	14, // 54: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
-	16, // 55: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
-	19, // 56: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
-	21, // 57: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
-	26, // 58: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
-	31, // 59: botcore.v1.ClientService.ListThreads:output_type -> botcore.v1.ListThreadsResponse
-	34, // 60: botcore.v1.ClientService.ListRunners:output_type -> botcore.v1.ListRunnersResponse
-	37, // 61: botcore.v1.ClientService.ListTurns:output_type -> botcore.v1.ListTurnsResponse
-	50, // [50:62] is the sub-list for method output_type
-	38, // [38:50] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	52, // 37: botcore.v1.StepSummary.began_at:type_name -> google.protobuf.Timestamp
+	42, // 38: botcore.v1.ListTenantsResponse.tenants:type_name -> botcore.v1.Tenant
+	45, // 39: botcore.v1.ListRuntimesResponse.runtimes:type_name -> botcore.v1.Runtime
+	5,  // 40: botcore.v1.ClientService.CreateThread:input_type -> botcore.v1.CreateThreadRequest
+	7,  // 41: botcore.v1.ClientService.Submit:input_type -> botcore.v1.SubmitRequest
+	9,  // 42: botcore.v1.ClientService.Answer:input_type -> botcore.v1.AnswerRequest
+	11, // 43: botcore.v1.ClientService.Cancel:input_type -> botcore.v1.CancelRequest
+	13, // 44: botcore.v1.ClientService.Delete:input_type -> botcore.v1.DeleteRequest
+	15, // 45: botcore.v1.ClientService.ListEvents:input_type -> botcore.v1.ListEventsRequest
+	18, // 46: botcore.v1.ClientService.PutBot:input_type -> botcore.v1.PutBotRequest
+	20, // 47: botcore.v1.ClientService.GetBot:input_type -> botcore.v1.GetBotRequest
+	25, // 48: botcore.v1.ClientService.Subscribe:input_type -> botcore.v1.SubscribeRequest
+	30, // 49: botcore.v1.ClientService.ListThreads:input_type -> botcore.v1.ListThreadsRequest
+	33, // 50: botcore.v1.ClientService.ListRunners:input_type -> botcore.v1.ListRunnersRequest
+	36, // 51: botcore.v1.ClientService.ListTurns:input_type -> botcore.v1.ListTurnsRequest
+	40, // 52: botcore.v1.ClientService.ListTenants:input_type -> botcore.v1.ListTenantsRequest
+	43, // 53: botcore.v1.ClientService.ListRuntimes:input_type -> botcore.v1.ListRuntimesRequest
+	6,  // 54: botcore.v1.ClientService.CreateThread:output_type -> botcore.v1.CreateThreadResponse
+	8,  // 55: botcore.v1.ClientService.Submit:output_type -> botcore.v1.SubmitResponse
+	10, // 56: botcore.v1.ClientService.Answer:output_type -> botcore.v1.AnswerResponse
+	12, // 57: botcore.v1.ClientService.Cancel:output_type -> botcore.v1.CancelResponse
+	14, // 58: botcore.v1.ClientService.Delete:output_type -> botcore.v1.DeleteResponse
+	16, // 59: botcore.v1.ClientService.ListEvents:output_type -> botcore.v1.ListEventsResponse
+	19, // 60: botcore.v1.ClientService.PutBot:output_type -> botcore.v1.PutBotResponse
+	21, // 61: botcore.v1.ClientService.GetBot:output_type -> botcore.v1.GetBotResponse
+	26, // 62: botcore.v1.ClientService.Subscribe:output_type -> botcore.v1.SubscribeResponse
+	31, // 63: botcore.v1.ClientService.ListThreads:output_type -> botcore.v1.ListThreadsResponse
+	34, // 64: botcore.v1.ClientService.ListRunners:output_type -> botcore.v1.ListRunnersResponse
+	37, // 65: botcore.v1.ClientService.ListTurns:output_type -> botcore.v1.ListTurnsResponse
+	41, // 66: botcore.v1.ClientService.ListTenants:output_type -> botcore.v1.ListTenantsResponse
+	44, // 67: botcore.v1.ClientService.ListRuntimes:output_type -> botcore.v1.ListRuntimesResponse
+	54, // [54:68] is the sub-list for method output_type
+	40, // [40:54] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_client_proto_init() }
@@ -3206,7 +3595,7 @@ func file_botcore_v1_client_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_client_proto_rawDesc), len(file_botcore_v1_client_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   38,
+			NumMessages:   44,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

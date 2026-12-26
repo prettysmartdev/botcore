@@ -53,7 +53,7 @@ func TestConformanceRefsStayHidden(t *testing.T) {
 		second := two.run(step("before", "pure", ""), step("once", "once", "never"))
 		one.await(first, "step.text", 1)
 		two.await(second, "step.text", 2)
-		a.kill()
+		a.Kill()
 		w.start(s, "b", options{})
 		one.await(first, "step.retried", 1)
 		one.steer("[]")

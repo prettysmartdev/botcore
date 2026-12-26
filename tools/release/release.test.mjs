@@ -74,6 +74,15 @@ test("a binary that doesn't know its version is found", () => {
   assert.throws(() => checkStamp(`{"version":"v0.1.0"}`, "v0.1.0", undefined), /its commit/);
 });
 
+// As a dependency, a program with another version of it would get two copies, and the SDK would not
+// see the providers that the program sets. trytelemetry.mjs installs the package to see that.
+test("the program and the SDK share the API of OpenTelemetry", () => {
+  const { dependencies, peerDependencies, peerDependenciesMeta } = JSON.parse(expected("sdk", "0.1.0", {}).get("package.json"));
+  assert.ok(peerDependencies["@opentelemetry/api"]);
+  assert.equal(dependencies["@opentelemetry/api"], undefined);
+  assert.equal(peerDependenciesMeta, undefined);
+});
+
 const dir = mkdtempSync(join(tmpdir(), "botcore-release-test-"));
 after(() => rmSync(dir, { recursive: true }));
 const commit = "c".repeat(40);
@@ -200,6 +209,7 @@ test("a step that comes after a higher release doesn't take latest from it", () 
   assert.deepEqual(state.images, { "0.2.0": "other", latest: "other", "0.1.5": commit });
   assert.equal(state.npm["@botcore/cli"]["0.1.5"], "previous");
   // Neither a prerelease nor a draft is one that everybody gets.
+  state.releases.push(public_("v0.2.1"));
   at("v0.2.1").image("image.tar");
   assert.equal(state.images.latest, commit);
   state.releases.push(public_("v0.4.0-rc.1", { files }));
@@ -236,16 +246,28 @@ test("a question that fails is not a no", () => {
   const files = built("asked", `botcore of ${commit}`);
   for (const [broken, step, from] of [[/--slurp/, "github", files], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", packed("0.1.0", files)],
     [/release download/, "npm", "x"], [/npm view/, "before"]]) {
-    const { did, at } = world(empty({ broken, releases: step === "npm" ? [public_("v0.1.0", { files })] : [] }));
+    const { did, at } = world(empty({ broken, releases: step === "npm" || step === "image" ? [public_("v0.1.0", { files })] : [] }));
     assert.throws(() => at("v0.1.0")[step](from), /503/);
     assert.ok(!did.some((l) => l.includes("latest") || l.startsWith("npm") || l.startsWith("gh")), did.join("\n"));
   }
 });
 
 test("an image of the version from another commit is refused", () => {
-  const { did, at } = world(empty({ images: { "0.1.0": "other" } }));
+  const { did, at } = world(empty({ images: { "0.1.0": "other" }, releases: [public_("v0.1.0")] }));
   assert.throws(() => at("v0.1.0").image("x"), /from the commit other/);
   assert.deepEqual(did, []);
+});
+
+// A job that is run again days later doesn't run the checks at the beginning again.
+test("without its public release a version gets no image, and latest stays", () => {
+  const others = [public_("v0.0.9"), public_("v0.1.0-rc.1")];
+  for (const releases of [others, [...others, public_("v0.1.0", { draft: true })]]) {
+    for (const images of [{}, { "0.1.0": commit }]) {
+      const { did, at } = world(empty({ releases, images }));
+      assert.throws(() => at("v0.1.0").image("x"), /release v0\.1\.0 isn't public/);
+      assert.deepEqual(did, []);
+    }
+  }
 });
 
 test("a prerelease can't be the first version on npm", () => {

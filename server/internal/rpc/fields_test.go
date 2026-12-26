@@ -8,12 +8,13 @@ import (
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func TestFieldLimits(t *testing.T) {
-	l := limiter{command.Limits{Input: 20, Result: 21, Event: 22, Outbox: 23, Text: 24, Name: 25, LabelKey: 5, LabelValue: 6,
+	l := limiter{config.Limits{Input: 20, Result: 21, Event: 22, Outbox: 23, Text: 24, Name: 25, LabelKey: 5, LabelValue: 6,
 		Tiers: 2, Labels: 2, Items: 3}}
 	long := func(n int) string { return strings.Repeat("x", n) }
 	said := func(texts ...string) (out []*botcorev1.Message) {
@@ -64,6 +65,8 @@ func TestFieldLimits(t *testing.T) {
 			&botcorev1.CommitStepRequest{Outbox: []*botcorev1.OutboxJob{{Data: make([]byte, 24)}}}},
 		{"page_token", maxPageToken, &botcorev1.ListThreadsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListThreadsRequest{PageToken: long(maxPageToken + 1)}},
 		{"page_token", maxPageToken, &botcorev1.ListTurnsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListTurnsRequest{PageToken: long(maxPageToken + 1)}},
+		{"page_token", maxPageToken, &botcorev1.ListTenantsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListTenantsRequest{PageToken: long(maxPageToken + 1)}},
+		{"page_token", maxPageToken, &botcorev1.ListRuntimesRequest{PageToken: long(maxPageToken)}, &botcorev1.ListRuntimesRequest{PageToken: long(maxPageToken + 1)}},
 		{"under.tiers", 2, &botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{"a"}}}, &botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{"a", "b", "c"}}}},
 		{"text", 24, &botcorev1.StreamTextRequest{Text: long(24)}, &botcorev1.StreamTextRequest{Text: long(25)}},
 		{"result", 21, &botcorev1.EndTurnRequest{Result: make([]byte, 21)}, &botcorev1.EndTurnRequest{Result: make([]byte, 22)}},
@@ -88,7 +91,7 @@ func TestFieldLimits(t *testing.T) {
 // bytes in a message are data of somebody's, for which a name's limit is a
 // wrong one. So each such field has a rule.
 func TestDataHasRules(t *testing.T) {
-	l := limiter{command.Limits{}.OrDefault()}
+	l := limiter{config.Limits{}.OrDefault()}
 	var seen []protoreflect.FullName
 	var visit func(m protoreflect.MessageDescriptor)
 	visit = func(m protoreflect.MessageDescriptor) {

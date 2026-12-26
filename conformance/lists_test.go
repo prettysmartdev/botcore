@@ -139,7 +139,7 @@ func TestConformanceListRunners(t *testing.T) {
 	eachClient(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		c := w.client(s, "c", clientOptions{})
-		secret := d.token(t, "runner", "--runtime", w.runtime("script"), "--tenant", "acme")
+		secret := d.newToken(t, "runner", "--runtime", w.runtime("script"), "--tenant", "acme")
 		a := w.start(s, "a", options{slots: 3, token: secret})
 		b := w.start(s, "b", options{runtimes: []runtimeSpec{{Kind: "script", Name: "other", Version: "v7", Capabilities: capabilities{Replay: true}}}})
 		one, two := w.runtime(a.id), w.runtime(b.id)

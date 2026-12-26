@@ -3,9 +3,11 @@ package feed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
-	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/await"
 )
 
 // Places go to the tenants in turn, up to each one's most, and none is lost.
@@ -16,12 +18,7 @@ func TestTurns(t *testing.T) {
 		t.Helper()
 		var have []string
 		for range names {
-			select {
-			case n := <-got:
-				have = append(have, n)
-			case <-time.After(30 * time.Second):
-				t.Fatalf("%q got places; want %q", have, names)
-			}
+			have = append(have, await.Get(t, fmt.Sprintf("the next of %q after %q", names, have), got))
 		}
 		if slices.Sort(have); !slices.Equal(have, names) || len(got) > 0 {
 			t.Fatalf("%q got places, and %d more; want %q", have, len(got), names)
@@ -29,17 +26,11 @@ func TestTurns(t *testing.T) {
 	}
 	waits := func(tenant string, n int) {
 		t.Helper()
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		await.Until(t, fmt.Sprintf("%d of %s to wait", n, tenant), func() bool {
 			ts.mu.Lock()
-			have := len(ts.waiting[tenant])
-			ts.mu.Unlock()
-			if have == n {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d of %s wait; want %d", have, tenant, n)
-			}
-		}
+			defer ts.mu.Unlock()
+			return len(ts.waiting[tenant]) == n
+		})
 	}
 	join := func(ctx context.Context, tenant string, n int) {
 		for range n {

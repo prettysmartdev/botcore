@@ -80,7 +80,7 @@ func (s *clientServer) Answer(ctx context.Context, req *connect.Request[botcorev
 func (s *clientServer) Cancel(ctx context.Context, req *connect.Request[botcorev1.CancelRequest]) (*connect.Response[botcorev1.CancelResponse], error) {
 	id := caller(ctx)
 	m := req.Msg
-	target := command.CancelTarget{Turn: m.GetTurnId(), Thread: m.GetThreadId(), Tree: m.GetTreeId()}
+	target := model.CancelTarget{Turn: m.GetTurnId(), Thread: m.GetThreadId(), Tree: m.GetTreeId()}
 	if cerr := s.cmds.Cancel(ctx, id, target); cerr != nil {
 		return nil, toConnect(cerr)
 	}

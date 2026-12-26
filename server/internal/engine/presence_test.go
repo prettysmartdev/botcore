@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -26,7 +27,7 @@ func (r *rig) listed() (out []string) {
 
 func (r *rig) lists(what string, want ...string) {
 	r.Helper()
-	r.eventually(what, func() bool { return slices.Equal(r.listed(), want) })
+	await.Until(r, what, func() bool { return slices.Equal(r.listed(), want) })
 }
 
 func TestRunnersAreListed(t *testing.T) {
@@ -46,7 +47,7 @@ func TestRunnersAreListed(t *testing.T) {
 	// The runner dials in again before botcore sees that the old stream is dead.
 	again := r.connect("a", "echo", "v3", 2)
 	a.remove()
-	r.eventually("the new connection", func() bool {
+	await.Until(r, "the new connection", func() bool {
 		all, err := r.db.Store.ConnectedRunners(r.ctx, "", 100)
 		r.ok(err)
 		return len(all) == 1 && all[0].Runtimes[0].Version == "v3"
@@ -75,7 +76,7 @@ func TestRunnersOfAllInstancesAreListed(t *testing.T) {
 		a.ok(err)
 		return len(all) == 2 && all[0].Runtimes[0].Version == "v2"
 	}
-	a.eventually("the runner at its new instance", moved)
+	await.Until(a, "the runner at its new instance", moved)
 	first.remove()
 	third := a.connect("c", "echo", "v1", 1) // written after the old connection was taken out
 	a.lists("a third one", "a", "b", "c")
@@ -118,7 +119,7 @@ func TestPresenceIsBesideTheWork(t *testing.T) {
 				return st
 			})
 			w := r.connect("w", "echo", "v1", 1)
-			r.eventually("a try to write it down", func() bool { return st.tries.Load() > 0 })
+			await.Until(r, "a try to write it down", func() bool { return st.tries.Load() > 0 })
 			for range 3 {
 				r.submit("echo")
 				w.finish(w.assignment())

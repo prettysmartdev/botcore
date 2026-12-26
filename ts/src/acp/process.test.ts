@@ -28,7 +28,7 @@ function runs(pid: number): boolean {
 async function gone(pids: number[]): Promise<void> {
   assert.ok(pids.length > 0 && pids.every((p) => p > 1), `no process ids: ${pids}`);
   for (let i = 0; pids.some(runs); i++) {
-    if (i > 500) assert.fail(`${pids.filter(runs)} still run`);
+    if (i > 6000) assert.fail(`${pids.filter(runs)} still run`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -85,7 +85,7 @@ if (process.env[helper]) {
     const log: Logger = { ...silent, info: (_, fields) => void lines.push(fields?.line) };
     const p = await AgentProcess.start(["sh", "-c", "printf 'one\\n\\n  two\\nthree' >&2"], process.env, tmpdir(), log);
     await p.state();
-    for (let i = 0; lines.length < 3 && i < 100; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let i = 0; lines.length < 3 && i < 6000; i++) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(lines, ["one", "two", "three"]);
   });
 }

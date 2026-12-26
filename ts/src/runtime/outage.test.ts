@@ -3,39 +3,13 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { TestContext } from "node:test";
 
 import { BotcoreError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
 import { state, unreachable } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
-import { Box, Gate, longTTL, on, start, untilStopped, warm } from "./harness.test.js";
+import { Box, clock, Gate, longTTL, on, start, untilStopped, warm } from "./harness.test.js";
 import type { Logger } from "./index.js";
-
-/**
- * Replaces the clock and the timers. pass lets time go by in small steps until ok returns true, and
- * returns how much that took. In between the calls over the network get their turn.
- */
-function clock(t: TestContext) {
-  let time = performance.now();
-  t.mock.method(performance, "now", () => time);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const settle = async () => {
-    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
-  };
-  const pass = async (what: string, ok: () => boolean): Promise<number> => {
-    const from = time;
-    for (let steps = 0; !ok(); steps++) {
-      if (steps === 20_000) throw new Error(`waited in vain for ${what}`);
-      time += 50;
-      t.mock.timers.tick(50);
-      await settle();
-    }
-    return time - from;
-  };
-  const wait = (ms: number) => ((until) => pass("the time to go by", () => time >= until))(time + ms);
-  return { pass, wait };
-}
 
 function logs() {
   const errors: { message: string; turn: unknown }[] = [];

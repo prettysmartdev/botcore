@@ -24,6 +24,9 @@ type sdk struct {
 	// Client is the command line of the program with the client and BFF parts,
 	// if the SDK has them.
 	Client []string `json:"client"`
+	// Telemetry is the name that the SDK gives the instrumentation scope of its spans
+	// and metrics: its own, as each language names it.
+	Telemetry string `json:"telemetry"`
 }
 
 // programs are the things the suite starts. They are built once per test run.

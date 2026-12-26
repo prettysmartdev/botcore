@@ -1,5 +1,5 @@
 import type { Grant } from "../client/index.js";
-import { onAbort, Scope, sleep, timer } from "../core/index.js";
+import { onAbort, Lifetime, sleep, timer } from "../core/index.js";
 import type { Logger } from "../core/index.js";
 
 /**
@@ -119,17 +119,17 @@ export async function watch(stream: OpenStream, signal: AbortSignal, { ask, was,
   const again = async (): Promise<Login | undefined> => {
     // A function that takes no notice of its signal goes on, and there is no second one beside it.
     if (busy) throw new Error("bff: the login function is still busy with an earlier check");
-    const scope = new Scope(signal);
-    const limit = timer(() => scope.end(new Error("bff: the login function took too long")), Math.min(loginTimeout, every));
+    const lifetime = new Lifetime(signal);
+    const limit = timer(() => lifetime.end(new Error("bff: the login function took too long")), Math.min(loginTimeout, every));
     try {
       return await new Promise((resolve, reject) => {
-        onAbort(scope.signal, () => reject(scope.signal.reason));
+        onAbort(lifetime.signal, () => reject(lifetime.signal.reason));
         busy = true;
-        ask(scope.signal).finally(() => (busy = false)).then(resolve, reject);
+        ask(lifetime.signal).finally(() => (busy = false)).then(resolve, reject);
       });
     } finally {
       clearTimeout(limit);
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   };
   // Streams that began together, such as after a restart, are spread this way.

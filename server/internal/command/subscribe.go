@@ -9,9 +9,22 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
 )
 
-// EventSink takes what a subscriber gets. The frontend that holds the
-// subscriber's stream implements it.
-type EventSink = feed.Sink
+// EventSink takes what a subscriber gets. The frontend that holds the subscriber's
+// stream implements it. A call may block for as long as the subscriber is slow. An
+// error ends the subscription.
+type EventSink interface {
+	// Event is a stored event. cursor is the subscriber's place after it.
+	Event(e model.Event, cursor model.Cursor) error
+	// Text is text that isn't stored yet, and may be missing.
+	Text(t model.EarlyText) error
+	// Checkpoint only moves the cursor. live says that the subscriber has
+	// everything that was stored so far. It is false while that isn't known,
+	// because the store can't be read or a transaction holds events back.
+	Checkpoint(cursor model.Cursor, live bool) error
+	// Reload says that the subscriber's cursor means nothing any more. What
+	// follows is after the new one.
+	Reload(cursor model.Cursor) error
+}
 
 // SubscribeFrom says where a subscription begins: after Cursor, or without one
 // with what is stored from now on, or with Beginning at the first event.

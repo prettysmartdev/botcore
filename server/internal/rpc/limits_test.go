@@ -20,6 +20,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // post sends a request as it is, with a body of which the size may be unknown.
@@ -63,7 +64,7 @@ func never(t *testing.T) io.ReadCloser {
 
 // A request that is refused for its headers is refused before its body comes.
 func TestHeadersAreCheckedFirst(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Request: 10000}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Request: 10000}}, command.AppOptions{})
 	for _, procedure := range []string{botcorev1connect.ClientServiceCreateThreadProcedure, botcorev1connect.RuntimeServiceCommitStepProcedure} {
 		if status, answer := s.post(t, "wrong", procedure, "application/json", never(t), 300<<10); status != http.StatusUnauthorized {
 			t.Errorf("%s with a wrong token: %d %s", procedure, status, answer)
@@ -81,7 +82,7 @@ func TestHeadersAreCheckedFirst(t *testing.T) {
 
 // A handler that doesn't want a body, here for its type, answers without it too.
 func TestAnswerWithoutTheBody(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Request: 1 << 20}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Request: 1 << 20}}, command.AppOptions{})
 	if status, answer := s.post(t, token, botcorev1connect.ClientServiceCreateThreadProcedure, "text/plain", never(t), 300<<10); status != http.StatusUnsupportedMediaType {
 		t.Errorf("%d %s", status, answer)
 	}
@@ -89,7 +90,7 @@ func TestAnswerWithoutTheBody(t *testing.T) {
 
 // However a request is sent, no more than the limit is read or unpacked.
 func TestRequestLimit(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Request: 10000}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Request: 10000}}, command.AppOptions{})
 	create := func(runtime string, o ...connect.ClientOption) error {
 		o = append(o, with(http.Header{"Authorization": {"Bearer " + token}}))
 		_, err := botcorev1connect.NewClientServiceClient(http.DefaultClient, s.url, o...).CreateThread(t.Context(),
@@ -127,7 +128,7 @@ func TestRequestLimit(t *testing.T) {
 // after it has sent everything. A reset would look like a botcore that can't be
 // reached, and the caller would send it all again.
 func TestRefusalIsReadAfterTheBody(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Request: 10000}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Request: 10000}}, command.AppOptions{})
 	create, work := botcorev1connect.ClientServiceCreateThreadProcedure, botcorev1connect.RuntimeServiceWorkProcedure
 	const size = 20 << 20
 	part := bytes.Repeat([]byte("x"), 64<<10)
@@ -191,7 +192,7 @@ func TestRefusalIsReadAfterTheBody(t *testing.T) {
 // A caller that never stops sending gets the answer while it sends, and is cut
 // off after a while.
 func TestRefusalHasAnEnd(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Request: 10000}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Request: 10000}}, command.AppOptions{})
 	for _, length := range []string{"Content-Length: 1000000000000", "Transfer-Encoding: chunked"} {
 		conn := s.dial(t)
 		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: botcore\r\nAuthorization: Bearer %s\r\nBotcore-Protocol-Version: %s\r\nContent-Type: application/json\r\n%s\r\n\r\n",
@@ -246,7 +247,7 @@ func whole(t *testing.T, conn net.Conn) string {
 
 // The limits on fields hold for calls and for streams.
 func TestFieldLimitsOverTheWire(t *testing.T) {
-	s := newServer(t, command.Config{Limits: command.Limits{Tiers: 2, Event: 10}}, command.AppOptions{})
+	s := newServer(t, config.Config{Limits: config.Limits{Tiers: 2, Event: 10}}, command.AppOptions{})
 	refused := func(err error, field string) {
 		t.Helper()
 		if err == nil || errorCode(t, err) != botcorev1.ErrorCode_ERROR_CODE_INVALID || !strings.Contains(err.Error(), field) {
@@ -269,7 +270,7 @@ func TestRequestTime(t *testing.T) {
 	defer two.CloseIdleConnections()
 	for name, hc := range map[string]*http.Client{"HTTP/1.1": http.DefaultClient, "HTTP/2": {Transport: two}} {
 		t.Run(name, func(t *testing.T) {
-			s := newServer(t, command.Config{Limits: command.Limits{RequestTime: time.Second}}, command.AppOptions{})
+			s := newServer(t, config.Config{Limits: config.Limits{RequestTime: time.Second}}, command.AppOptions{})
 			s.http = hc
 			s.client = botcorev1connect.NewClientServiceClient(hc, s.url, with(http.Header{"Authorization": {"Bearer " + token}}))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)

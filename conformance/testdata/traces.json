@@ -1,0 +1,64 @@
+{
+  "child": [
+    [
+      "step internal below=\"turn\" state=\"\" flags=101 {\"botcore.attempt\":1,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.step.effect\":\"once\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"\" flags=101 {\"botcore.attempt\":1,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"failed\",\"botcore.step.effect\":\"pure\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\",\"error.type\":\"other\"} failed=other",
+      "turn internal below=\"submit\" state=\"\" flags=301 {\"botcore.attempt\":1,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"failed\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\",\"error.type\":\"other\"} failed=other"
+    ]
+  ],
+  "client": [
+    [
+      "client.answer client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.outcome\":\"accepted\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "client.cancel client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.turn.id\":\"<id>\"}",
+      "client.create client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.thread.id\":\"<id>\"}",
+      "client.list_runtimes client below=\"\" state=\"conformance=begun\" flags=101 {}",
+      "client.list_tenants client below=\"\" state=\"conformance=begun\" flags=101 {}",
+      "client.submit client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.outcome\":\"queued\",\"botcore.submit.mode\":\"queue\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "client.submit client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.submit.mode\":\"queue\",\"botcore.thread.id\":\"<id>\",\"error.type\":\"not_found\"} failed=not_found",
+      "client.subscribe client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.attempt\":1,\"botcore.thread.id\":\"<id>\"}",
+      "client.subscribe client below=\"\" state=\"conformance=begun\" flags=101 {\"botcore.attempt\":2,\"botcore.thread.id\":\"<id>\"}"
+    ]
+  ],
+  "metrics": [
+    [
+      "botcore_sdk_stream_restarts_total counter {restart} \"How often the connection of a subscription broke.\" {}"
+    ],
+    [
+      "botcore_sdk_reconnects_total counter {reconnect} \"How often the runner's connection to botcore broke.\" {}",
+      "botcore_sdk_threads_held up-down counter {thread} \"Threads that the runner holds, those between turns included.\" {}",
+      "botcore_sdk_threads_max up-down counter {thread} \"Threads that the runner holds at most.\" {}",
+      "botcore_sdk_turns_total counter {turn} \"Runs of turns that ended on the runner, by how they did.\" {\"runtime_id\":\"<id>\",\"status\":\"done\"}",
+      "botcore_sdk_turns_total counter {turn} \"Runs of turns that ended on the runner, by how they did.\" {\"runtime_id\":\"<id>\",\"status\":\"failed\"}",
+      "botcore_sdk_turns_total counter {turn} \"Runs of turns that ended on the runner, by how they did.\" {\"runtime_id\":\"<id>\",\"status\":\"parked\"}"
+    ]
+  ],
+  "root": [
+    [
+      "ask internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "join internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "spawn internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "steer internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"failed\",\"botcore.step.effect\":\"once\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\",\"error.type\":\"other\"} failed=other",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"replayed\",\"botcore.step.effect\":\"idempotent\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"replayed\",\"botcore.step.effect\":\"pure\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "turn internal below=\"submit\" state=\"conformance=begun\" flags=301 {\"botcore.attempt\":1,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}"
+    ],
+    [
+      "ask internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "join internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"parked\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "spawn internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "steer internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"failed\",\"botcore.step.effect\":\"once\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\",\"error.type\":\"other\"} failed=other",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"replayed\",\"botcore.step.effect\":\"idempotent\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"replayed\",\"botcore.step.effect\":\"pure\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "turn internal below=\"submit\" state=\"conformance=begun\" flags=301 {\"botcore.attempt\":1,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"parked\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}"
+    ],
+    [
+      "ask internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"parked\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.attempt\":2,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"done\",\"botcore.step.effect\":\"pure\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"failed\",\"botcore.step.effect\":\"once\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\",\"error.type\":\"other\"} failed=other",
+      "step internal below=\"turn\" state=\"conformance=begun\" flags=101 {\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"replayed\",\"botcore.step.effect\":\"idempotent\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}",
+      "turn internal below=\"submit\" state=\"conformance=begun\" flags=301 {\"botcore.attempt\":2,\"botcore.runtime.id\":\"<id>\",\"botcore.status\":\"parked\",\"botcore.tenant.id\":\"<id>\",\"botcore.thread.id\":\"<id>\",\"botcore.turn.id\":\"<id>\"}"
+    ]
+  ]
+}

@@ -23,8 +23,6 @@ type api struct {
 	botcorev1connect.ClientServiceClient
 }
 
-func newAPI(url, version string) api { return apiOf(url, version, token) }
-
 // apiOf is the client service for the holder of a token.
 func apiOf(url, version, token string) api {
 	headers := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
