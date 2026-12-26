@@ -110,20 +110,21 @@ func (t *turn) conclude(err error) *wire.End {
 		return nil
 	case err == nil:
 		t.mu.Lock()
-		defer t.mu.Unlock()
+		result, hasResult, jobs, jobErr := t.result, t.hasResult, t.jobs, t.jobErr
+		t.mu.Unlock()
 		end.Status, t.status = wire.TurnDone, wire.StatusDone
-		if t.hasResult {
-			end.Result, err = json.Marshal(t.result)
+		if hasResult {
+			end.Result, err = encode(t.log, result)
 		}
 		if err != nil {
 			err = fmt.Errorf("encoding the turn's result: %w", err)
 		}
-		if err = errors.Join(err, t.jobErr); err != nil {
+		if err = errors.Join(err, jobErr); err != nil {
 			end.Status, end.Result, end.Error = wire.TurnFailed, nil, err.Error()
 			t.status, t.failure = wire.StatusFailed, err
 			break
 		}
-		end.Outbox = t.jobs
+		end.Outbox = jobs
 	case errors.Is(cause, core.ErrCancelled):
 		end.Status, t.status = wire.TurnCancelled, wire.StatusCancelled
 	case stopped:
@@ -180,7 +181,7 @@ func (t *turn) SetResult(v any) {
 }
 
 func (t *turn) Send(queue, kind string, data any) {
-	j, err := newJob(queue, kind, data)
+	j, err := newJob(t.log, queue, kind, data)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err != nil {
@@ -480,7 +481,9 @@ func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.R
 		value, err = s.encode(v)
 	}
 	if err != nil {
-		return nil, t.stepFailed(s, e, err)
+		// The guard is for the methods of the error. A panic of fn itself goes on to
+		// whoever called Step.
+		return nil, t.stepFailed(s, e, guard(t.log, func() error { return err }))
 	}
 
 	// From here on the work is done, so it is stored even if the turn was

@@ -61,16 +61,22 @@ func TestTurnWithTools(t *testing.T) {
 	}
 }
 
+// broken is a value whose encoding panics.
+type broken struct{}
+
+func (broken) MarshalJSON() ([]byte, error) { panic("no such field") }
+
 // A call that can't be run, or whose tool fails, is reported to the model.
 func TestCallsWithoutAResult(t *testing.T) {
 	srv, r := serve(t, ort.Rounds(
-		ort.Reply{Calls: []ort.Call{{Name: "nope"}, {Name: "echo", Arguments: `{"a`}, {Name: "fails"}, {Name: "strange"}, {Name: "nul"}}},
+		ort.Reply{Calls: []ort.Call{{Name: "nope"}, {Name: "echo", Arguments: `{"a`}, {Name: "fails"}, {Name: "strange"}, {Name: "broken"}, {Name: "nul"}}},
 		ort.Reply{Text: "ok"},
 	), func(c *Config) {
 		c.Tools = []Tool{
 			{Name: "echo", Effect: runtime.Pure, Func: echo},
 			{Name: "fails", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return nil, errors.New("card declined") }},
 			{Name: "strange", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return func() {}, nil }},
+			{Name: "broken", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return broken{}, nil }},
 			{Name: "nul", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return "a\x00b", nil }},
 		}
 	})
@@ -79,7 +85,8 @@ func TestCallsWithoutAResult(t *testing.T) {
 	got := srv.Requests()[1].Outputs()
 	want := []string{
 		`There is no tool named "nope".`, "The arguments are not valid JSON, so the tool did not run.",
-		"The tool failed: card declined", "The tool ran, but its result can't be shown: json: unsupported type: func()", "a\uFFFDb",
+		"The tool failed: card declined", "The tool ran, but its result can't be shown: json: unsupported type: func()",
+		"The tool ran, but its result can't be shown: panic: no such field", "a\uFFFDb",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("outputs = %q, want %q", got, want)

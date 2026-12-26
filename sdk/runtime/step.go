@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -66,7 +67,7 @@ func (s *Step) Interrupted() bool { return s.turn.ctx.Err() != nil || s.turn.lap
 // result, or not at all. id is the runtime's own id for the event and may be
 // empty. If data can't be encoded as JSON, the step fails.
 func (s *Step) Emit(typ, id string, data any) {
-	raw, err := json.Marshal(data)
+	raw, err := encode(s.turn.log, data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -102,7 +103,7 @@ func (s *Step) SetRef(key, value string) {
 // same id. kind is for queues whose workers go by it, and may be empty. If data
 // can't be encoded as JSON, the step fails.
 func (s *Step) Send(queue, kind string, data any) {
-	j, err := newJob(queue, kind, data)
+	j, err := newJob(s.turn.log, queue, kind, data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -117,8 +118,8 @@ func (s *Step) Send(queue, kind string, data any) {
 	s.jobs = append(s.jobs, j)
 }
 
-func newJob(queue, kind string, data any) (wire.Job, error) {
-	raw, err := json.Marshal(data)
+func newJob(log *slog.Logger, queue, kind string, data any) (wire.Job, error) {
+	raw, err := encode(log, data)
 	if err != nil {
 		return wire.Job{}, fmt.Errorf("encoding a job for queue %q: %w", queue, err)
 	}
@@ -239,11 +240,12 @@ func (s *Step) takeText(all bool) string {
 // that couldn't be.
 func (s *Step) encode(v any) (json.RawMessage, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return nil, s.err
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	raw, err := json.Marshal(v)
+	raw, err := encode(s.turn.log, v)
 	if err != nil {
 		return nil, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("encoding the result of step %q: %v", s.key, err)}
 	}

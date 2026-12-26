@@ -118,8 +118,7 @@ export class StepRun implements Step {
       // Encoded now, so that a later change to data doesn't count.
       this.events.push({ type, id, data: encodeJSON(data) });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.#failure ??= new Error(`encoding event ${quote(type)}: ${message}`, { cause: err });
+      this.#failure ??= new Error(`encoding event ${quote(type)}: ${toError(err).message}`, { cause: err });
     }
   }
 

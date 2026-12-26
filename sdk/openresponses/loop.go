@@ -276,15 +276,30 @@ func encodeOutput(v any) (toolResult, error) {
 	if s, ok := v.(string); ok {
 		return toolResult{Output: clean(s)}, nil
 	}
+	text, wrong := plainJSON(v)
+	if wrong != "" {
+		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + wrong), Error: true}, nil
+	}
+	return toolResult{Output: text}, nil
+}
+
+// plainJSON encodes a tool's value, or says what is wrong with it. Its methods are
+// the tool's code, and can panic.
+func plainJSON(v any) (text, wrong string) {
+	defer func() {
+		if p := recover(); p != nil {
+			text, wrong = "", fmt.Sprintf("panic: %v", p)
+		}
+	}()
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	// The model reads this text, and the SDK of another language writes the same:
 	// only what JSON itself asks for is escaped.
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + err.Error()), Error: true}, nil
+		return "", err.Error()
 	}
-	return toolResult{Output: lineSeparators.Replace(strings.TrimSuffix(b.String(), "\n"))}, nil
+	return lineSeparators.Replace(strings.TrimSuffix(b.String(), "\n")), ""
 }
 
 // lineSeparators takes back the two escapes that an Encoder can't be told to

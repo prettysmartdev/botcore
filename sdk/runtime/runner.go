@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -673,8 +674,8 @@ func (r *runner) end(ctx context.Context, h *hold, end *wire.End) (*wire.Offer, 
 	return next, err
 }
 
-// guard calls fn and turns a panic into an error, so that one turn can't take
-// down the others.
+// guard calls fn, which is the runtime's code, and turns a panic into an error, so
+// that one turn can't take down the others.
 func guard(log *slog.Logger, fn func() error) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -682,5 +683,21 @@ func guard(log *slog.Logger, fn func() error) (err error) {
 			err = fmt.Errorf("panic: %v", p)
 		}
 	}()
-	return fn()
+	if err = fn(); err != nil {
+		// The methods of the error are the runtime's code too, and break on a nil
+		// pointer, for example. Whoever gets it calls them without a guard.
+		_ = err.Error()
+		_ = errors.Is(err, core.ErrParked)
+		_ = wire.IsTransport(err)
+	}
+	return err
+}
+
+// encode is json.Marshal for a value of the runtime's, whose methods can panic.
+func encode(log *slog.Logger, v any) (raw json.RawMessage, err error) {
+	err = guard(log, func() (err error) {
+		raw, err = json.Marshal(v)
+		return err
+	})
+	return raw, err
 }
