@@ -634,7 +634,7 @@ test("a thread was deleted", async (t) => {
     s.send(notice(7n, "th"));
     await until("the confirmation", () => s.confirmed.length === 1);
     assert.deepEqual(s.confirmed, ["7/a"]);
-    assert.deepEqual(got, { id: "th", scope: ["acme"], refs, lastSeq: 0, epoch: 0 });
+    assert.deepEqual(got, { id: "th", scope: ["acme"], refs, lastSeq: 0, epoch: 0, leaseTtl: 0 });
   });
   await t.test("held", async () => {
     const box = new Box();

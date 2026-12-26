@@ -31,10 +31,11 @@ type Deleter interface {
 }
 
 type Thread struct {
-  ID      core.ThreadID
-  Refs    map[string]Ref // the bot's refs, overlaid with the thread's
-  LastSeq int64          // where the log ends now
-  Epoch   int64          // rises with each owner; for sandboxes
+  ID       core.ThreadID
+  Refs     map[string]Ref // the bot's refs, overlaid with the thread's
+  LastSeq  int64          // where the log ends now
+  Epoch    int64          // rises with each owner; for sandboxes
+  LeaseTTL time.Duration  // how long botcore's lease lasts if it isn't renewed
 }
 
 // Turn is all a runtime can touch. Every call carries the lease.
@@ -66,6 +67,7 @@ func (s *Step) Interrupted() bool                   // the work may have broken 
 - An error of `RunTurn` or `Open` fails the turn for good only if the runner can tell that it is the turn's own. If the runner stood still for too long to keep its lease, or if a call of the turn gave up because botcore couldn't be reached for as long as a lease lasts, the runner drops the turn, and it runs again. That costs an attempt, and a turn that had its last one fails with botcore's message, while the runtime's error is only in the runner's log. With a short time limit of the runtime's own on its calls, a slow botcore can use up all attempts within seconds. A turn of a runtime that can't replay fails with the runtime's error. A `once` step whose function failed after the runner stood still gives `outcome_unknown`, now and on a rerun. A runtime doesn't have to tell these cases apart, and can wrap or replace the errors it gets. Only a function of a step that makes a result of a failure, such as "the tool failed", has to ask `Interrupted` first (`interrupted` in TypeScript), and return the error if it is true. See "No failure without a lease" in [`design.md`](../architecture/design.md).
 - `Spawn` fails with `denied` if the runner's token names the child's runtime neither as one that it runs nor with `--spawn`. The runtime can handle that and go on. If it doesn't, the turn fails with it. In a test, `Spawns` of `runtimetest.Config` (`spawns` in TypeScript) lists what may be spawned, and the stand-in refuses the rest in the same way.
 - `Spawn` fails with `limit_exceeded` if the tree is at one of its limits. The runtime can handle that and go on. The refusal is part of the turn's journal: a rerun gets it again under the same key, even if there is room by then, so the turn takes the same way as before. To try again later in the turn, spawn with a new key.
+- `LeaseTTL` (`leaseTtl` in TypeScript, in milliseconds) is the lease length that botcore gave when the runner accepted the turn that `Open` is for. 0 means unknown, and in `Deleted` it is always 0.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:

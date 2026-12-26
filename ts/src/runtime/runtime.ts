@@ -41,8 +41,8 @@ export interface Runtime {
    * refs, so the runtime can clean up what it owns. It runs on any runner that offers
    * the runtime, and can run more than once for the same thread: botcore repeats the
    * notice until one call succeeds. If the runner still had an instance of the thread,
-   * it was closed first. `thread.lastSeq` and `thread.epoch` are 0. The signal ends
-   * when the runner stops.
+   * it was closed first. `thread.lastSeq`, `thread.epoch` and `thread.leaseTtl`
+   * are 0. The signal ends when the runner stops.
    */
   deleted?(thread: Thread, signal: AbortSignal): Promise<void> | void;
 }
@@ -121,6 +121,11 @@ export interface Thread {
    * can use it to refuse an older owner.
    */
   epoch: number;
+  /**
+   * How long botcore's lease on the thread lasts if the runner doesn't renew it, in
+   * milliseconds. The runner does so by itself. 0 means unknown.
+   */
+  leaseTtl: number;
 }
 
 /** An opaque value a runtime saved, and the log position it was committed at. */

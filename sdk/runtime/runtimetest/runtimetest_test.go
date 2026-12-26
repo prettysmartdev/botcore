@@ -90,6 +90,26 @@ func TestInstancesAndRefs(t *testing.T) {
 	}
 }
 
+// opener is a runtime that notes the thread each instance is opened for.
+type opener struct {
+	runtime.Runtime
+	threads chan runtime.Thread
+}
+
+func (o *opener) Open(ctx context.Context, th runtime.Thread) (runtime.Session, error) {
+	o.threads <- th
+	return o.Runtime.Open(ctx, th)
+}
+
+func TestOpenSeesTheLeaseLength(t *testing.T) {
+	o := &opener{&counter{}, make(chan runtime.Thread, 1)}
+	th := runtimetest.Start(t, o, runtimetest.Config{})
+	wantDone(t, th.Wait(th.Submit("go")))
+	if got := (<-o.threads).LeaseTTL; got != 5*time.Second {
+		t.Errorf("the lease lasts %v, want 5s", got)
+	}
+}
+
 func TestIdleTimeout(t *testing.T) {
 	c := &counter{}
 	th := runtimetest.Start(t, c, runtimetest.Config{IdleTimeout: -1})
