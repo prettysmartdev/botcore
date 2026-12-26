@@ -54,12 +54,14 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
 }
 
-function works(...args) {
+/** The answer of a git command that ends with 0 for yes and 1 for no. With anything else it couldn't tell. */
+function yes(...args) {
   try {
     git(...args);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err.status === 1) return false;
+    throw err;
   }
 }
 
@@ -68,11 +70,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   versionOf(tag);
   if (values.form) process.exit();
   const all = git("tag", "--list").split("\n");
-  const differs = ["proto", "sdk"].filter((m) => all.includes(`${m}/${tag}`) && !works("diff", "--quiet", `${m}/${tag}`, "HEAD", "--", m));
+  const differs = ["proto", "sdk"].filter((m) => all.includes(`${m}/${tag}`) && !yes("diff", "--quiet", `${m}/${tag}`, "HEAD", "--", m));
   const found = problems(tag, {
     files: { sdk: readFileSync("sdk/go.mod", "utf8"), server: readFileSync("server/go.mod", "utf8") },
     tagged: { all, same: git("tag", "--points-at", "HEAD").split("\n"), differs },
-    onMain: works("merge-base", "--is-ancestor", "HEAD", "origin/main"),
+    onMain: yes("merge-base", "--is-ancestor", "HEAD", "origin/main"),
   });
   if (found.length > 0) {
     for (const problem of found) console.error(`release: ${problem}`);

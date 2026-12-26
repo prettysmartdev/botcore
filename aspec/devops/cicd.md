@@ -59,6 +59,7 @@ Releases:
 If a job of a release fails:
 - Run the failed jobs again. They take what was built before. What is public stays as it is: a GitHub release that is complete and from this commit is accepted, also if its files have other bytes than a new build, as after a fix release of Go. npm gets the checksums of what is public.
 - GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again.
+- A draft is deleted and made again only if a file is missing in it or isn't right. If it can't be fetched, the job fails and the draft stays.
 - If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
 
 Go in a release:

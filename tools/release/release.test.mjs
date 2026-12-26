@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -111,9 +112,13 @@ function world(state) {
   const run = (command, ...args) => {
     const line = [command, ...args].join(" ");
     if (state.broken?.test(line)) return bad("HTTP 503: try again");
-    if (command === "gh" && args.includes("--slurp")) return good(JSON.stringify([state.releases, []]));
+    if (command === "gh" && args.includes("--slurp")) {
+      const asset = (name) => ({ name, state: state.uploading === name ? "starter" : "uploaded" });
+      return good(JSON.stringify([state.releases.map(({ files, ...r }) => ({ ...r, assets: files ? readdirSync(files).map(asset) : [] })), []]));
+    }
     if (command === "gh" && args[1] === "download") {
       const { files } = of(args[2])[0];
+      if (!files) return bad("no assets to download");
       if (args.includes("--pattern")) cpSync(join(files, "checksums.txt"), join(args.at(-1), "checksums.txt"));
       else cpSync(files, args.at(-1), { recursive: true });
       return good();
@@ -234,22 +239,60 @@ test("a complete draft is published, and any other is made again", () => {
   whole.at("v0.1.0").github(files);
   assert.equal(whole.did.length, 1);
   assert.match(whole.did[0], /--draft=false --latest=true$/);
+  // Of another commit, with a file that isn't there completely, with one missing, and with none.
+  const again = (draft, more) => {
+    const { state, at } = world(empty({ releases: [public_("v0.1.0", { draft: true, files: draft })], ...more }));
+    at("v0.1.0").github(files);
+    assert.deepEqual(state.releases.map((r) => [r.draft, r.files]), [[false, files]]);
+  };
+  again(built("draft-moved", `botcore of ${"d".repeat(40)}`));
+  again(theirs, { uploading: archives[0] });
   rmSync(join(theirs, archives[0]));
-  const half = world(empty({ releases: [public_("v0.1.0", { draft: true, files: theirs })] }));
-  half.at("v0.1.0").github(files);
-  assert.deepEqual(half.state.releases.map((r) => [r.draft, r.files]), [[false, files]]);
+  again(theirs);
+  again(undefined);
   const two = world(empty({ releases: [1, 2].map((id) => ({ ...public_("v0.1.0"), id, draft: true })) }));
   assert.throws(() => two.at("v0.1.0").github(files), /2 drafts/);
 });
 
 test("a question that fails is not a no", () => {
   const files = built("asked", `botcore of ${commit}`);
-  for (const [broken, step, from] of [[/--slurp/, "github", files], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", packed("0.1.0", files)],
+  const draft = [public_("v0.1.0", { draft: true, files })];
+  const there = [public_("v0.1.0", { files })];
+  for (const [broken, step, from, releases = step === "npm" || step === "image" ? there : []] of [[/--slurp/, "github", files], [/release download/, "github", files, draft],
+    [/release download/, "github", files, there], [/skopeo inspect/, "image", "x"], [/--slurp/, "image", "x"], [/npm view/, "npm", packed("0.1.0", files)],
     [/release download/, "npm", "x"], [/npm view/, "before"]]) {
-    const { did, at } = world(empty({ broken, releases: step === "npm" || step === "image" ? [public_("v0.1.0", { files })] : [] }));
+    const { state, did, at } = world(empty({ broken, releases }));
     assert.throws(() => at("v0.1.0")[step](from), /503/);
+    assert.equal(state.releases, releases, "nothing is deleted");
     assert.ok(!did.some((l) => l.includes("latest") || l.startsWith("npm") || l.startsWith("gh")), did.join("\n"));
   }
+});
+
+test("git that can't answer doesn't say no", () => {
+  const clone = mkdtempSync(join(dir, "clone-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: clone, stdio: "pipe" });
+  git("init", "--quiet");
+  for (const module of ["sdk", "server"]) {
+    mkdirSync(join(clone, module));
+    writeFileSync(join(clone, module, "go.mod"), "");
+  }
+  git("add", ".");
+  git("commit", "--quiet", "--message", "one");
+  const said = () => {
+    try {
+      execFileSync(process.execPath, [fileURLToPath(new URL("tag.mjs", import.meta.url)), "v0.1.0"], { cwd: clone, stdio: "pipe" });
+    } catch (err) {
+      return err.stderr.toString();
+    }
+  };
+  // Without origin/main it can't know whether the commit is there.
+  assert.match(said(), /origin\/main/);
+  assert.doesNotMatch(said(), /not on main/);
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.match(said(), /there is no tag proto\/v0\.1\.0/);
+  assert.doesNotMatch(said(), /not on main/);
+  git("commit", "--quiet", "--allow-empty", "--message", "two");
+  assert.match(said(), /the commit is not on main/);
 });
 
 test("an image of the version from another commit is refused", () => {

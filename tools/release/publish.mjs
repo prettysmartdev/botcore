@@ -23,7 +23,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
-import { unpack } from "../../npm/cli/lib/binary.js";
+import { archives, unpack } from "../../npm/cli/lib/binary.js";
 import { complete, parseSums, publishable } from "./npm.mjs";
 import { isLatest, versionOf } from "./tag.mjs";
 
@@ -93,6 +93,16 @@ export function publisher({ version, commit, repository, token, run = start, wai
     return `@botcore/${name} isn't on npm yet, and npm makes the first version of a package \`latest\`, whatever it is told. Release one that everybody may get first, such as v0.1.0`;
   };
 
+  /**
+   * What GitHub says that a draft lacks, if anything. A download can't tell: gh fails for a release
+   * without files as it does without a network.
+   */
+  const unfinished = ({ assets }) => {
+    const there = assets.filter((a) => a.state === "uploaded").map((a) => a.name);
+    const missing = ["checksums.txt", ...archives].filter((name) => !there.includes(name));
+    return missing.length > 0 ? new Error(`it has no ${missing.join(", ")}`) : undefined;
+  };
+
   /** The files of this version's release, in a directory of their own that use gets. */
   const downloaded = (use, ...only) => {
     const dir = mkdtempSync(join(tmpdir(), "botcore-release-"));
@@ -130,8 +140,9 @@ export function publisher({ version, commit, repository, token, run = start, wai
       if (mine.length > 1) throw new Error(`there are ${mine.length} drafts for ${version}. Delete all but one`);
       if (mine.length === 1) {
         // An earlier run got this far, or somebody deleted the tag of a public release, which makes
-        // it a draft. Its files may be known by their checksums, so they stay if they are right.
-        const wrong = attempt(() => downloaded((there) => checkFiles(there, commit)));
+        // it a draft. Its files may be known by their checksums, so they stay if they are right. Only
+        // a look at them says that they aren't: if they can't be fetched, this job fails.
+        const wrong = unfinished(mine[0]) ?? downloaded((there) => attempt(() => checkFiles(there, commit)));
         if (!wrong) {
           say(`There is a complete draft for ${version}.`);
         } else {
