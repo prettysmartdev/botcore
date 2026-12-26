@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"time"
 )
 
 // API is what the runner asks of awman. Every call is one request to the
@@ -48,6 +49,18 @@ type API interface {
 	// an error. A caller that got an error can call again with the cursor of
 	// the last event it saw.
 	Events(ctx context.Context, id string, after string) iter.Seq2[Event, error]
+
+	// TakeSnapshot saves a session's files as they are now, also while a
+	// command runs. If nothing changed since the last snapshot, it returns that
+	// one again. The session must have been created with a SnapshotKey.
+	TakeSnapshot(ctx context.Context, session string, t TakeSnapshot) (Snapshot, error)
+	// SnapshotState asks for the state and waits up to wait for a final one
+	// (0 to 30 s).
+	SnapshotState(ctx context.Context, session, id string, wait time.Duration) (Snapshot, error)
+	// ReleaseSnapshots removes the snapshots of a repository and key that are
+	// older than keep. An empty keep means that none is needed. One that was
+	// taken with a higher epoch always stays.
+	ReleaseSnapshots(ctx context.Context, repo, key string, epoch uint64, keep string) (removed, failed int, err error)
 }
 
 // Status is what the daemon says about itself.
@@ -57,6 +70,8 @@ type Status struct {
 	// MaxJobs is how many commands awman runs at once for callers like this:
 	// the lower of the daemon's limit and that of its worker feature.
 	MaxJobs int
+	// Snapshots says that awman can take snapshots. The runner can do without.
+	Snapshots bool
 }
 
 // The capabilities that the runner can't do without.
@@ -92,6 +107,12 @@ type NewSession struct {
 	// ended well.
 	Push   bool
 	Labels map[string]string
+	// SnapshotKey is what the session's snapshots are kept under, in its
+	// repository. Without one, the session has no snapshots.
+	SnapshotKey string
+	// SnapshotFrom is the snapshot that the session starts from, or empty. It
+	// can't be used together with Base.
+	SnapshotFrom string
 }
 
 // The states of a session's setup that the runner tells apart. Any other value
@@ -109,7 +130,12 @@ type Session struct {
 	// Setup is SetupReady, SetupFailed or a state on the way there, and
 	// SetupError says why it failed.
 	Setup, SetupError string
-	Labels            map[string]string
+	// SetupCode is awman's code for why the setup failed, such as
+	// snapshot_not_found, or empty.
+	SetupCode string
+	Labels    map[string]string
+	// SnapshotKey is the one that the session was created with.
+	SnapshotKey string
 }
 
 // NewCommand describes a prompt to run.
@@ -224,6 +250,41 @@ type Event struct {
 	Activity string
 	Text     string
 	Stderr   bool
+}
+
+// The states of a snapshot. The last two are final.
+const (
+	// SnapshotPending: the files are saved on this machine only.
+	SnapshotPending = "pending"
+	// SnapshotStored: another machine can start from it.
+	SnapshotStored = "stored"
+	SnapshotFailed = "failed"
+)
+
+// Snapshot is what a session's files were at one moment.
+type Snapshot struct {
+	// ID can be compared with another one. What is in it is awman's own.
+	ID string
+	// State is SnapshotPending, SnapshotStored or SnapshotFailed.
+	State string
+	// Changed is false if the session already had this snapshot, because
+	// nothing had changed since. Only TakeSnapshot sets it.
+	Changed bool
+	// FailureCode and FailureMessage are awman's, and empty unless it failed.
+	FailureCode, FailureMessage string
+}
+
+// TakeSnapshot says how to take a snapshot.
+type TakeSnapshot struct {
+	// Epoch counts the holders of the key. awman refuses one that is lower than
+	// what it has seen.
+	Epoch uint64
+	// Wait has the call return when the state is final. Otherwise it returns
+	// once the files are saved on this machine.
+	Wait bool
+	// Stored is the newest snapshot of the key that the caller has safely
+	// noted, or empty. awman removes the older ones.
+	Stored string
 }
 
 // Error is a refusal by awman.

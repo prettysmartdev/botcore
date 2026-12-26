@@ -69,6 +69,9 @@ func (d *Daemon) routes(life int) http.Handler {
 	handle("POST /v1/worker/sessions", d.createSession)
 	handle("GET /v1/worker/sessions/{id}", d.getSession)
 	handle("DELETE /v1/worker/sessions/{id}", d.closeSession)
+	handle("POST /v1/worker/sessions/{id}/snapshots", d.takeSnapshot)
+	handle("GET /v1/worker/sessions/{id}/snapshots/{snapshot}", d.getSnapshot)
+	handle("POST /v1/worker/snapshots/release", d.releaseSnapshots)
 	handle("GET /v1/worker/commands", d.listCommands)
 	handle("POST /v1/worker/commands", d.createCommand)
 	handle("GET /v1/worker/commands/{id}", d.getCommand)
@@ -131,7 +134,7 @@ func (d *Daemon) getStatus(*http.Request) (int, any) {
 			queued++
 		}
 	}
-	return 200, map[string]any{
+	out := map[string]any{
 		"status": "ok", "version": Version, "protocol": map[string]int{"api": 1, "frontend": 1},
 		"capabilities": append([]string{"typed_ids", "list_pages"}, daemon.Needed...),
 		"features": map[string]any{"worker": map[string]any{
@@ -140,6 +143,11 @@ func (d *Daemon) getStatus(*http.Request) (int, any) {
 		// The whole daemon has a limit of its own, which here is no lower.
 		"max_concurrent_jobs": max(d.maxJobs, DefaultMaxJobs),
 	}
+	if !d.snapshotsOff {
+		out["capabilities"] = append(out["capabilities"].([]string), "workspace_snapshots")
+		out["snapshots"] = map[string]any{"method": method, "readable": []string{method}}
+	}
+	return 200, out
 }
 
 func (s *session) record() map[string]any {
@@ -155,7 +163,18 @@ func (s *session) record() map[string]any {
 		out["closed_at"] = s.closed
 	}
 	if s.setupError != "" {
-		out["setup_error"] = map[string]any{"stage": s.setupStage, "message": s.setupError}
+		failure := map[string]any{"stage": s.setupStage, "message": s.setupError}
+		if s.setupCode != "" {
+			failure["code"] = s.setupCode
+		}
+		out["setup_error"] = failure
+	}
+	if s.snapshotKey != "" {
+		asked := map[string]any{"key": s.snapshotKey}
+		if s.snapshotFrom != "" {
+			asked["from"] = s.snapshotFrom
+		}
+		out["snapshots"] = asked
 	}
 	return out
 }
@@ -275,6 +294,11 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 		Base   string            `json:"base_ref"`
 		Push   bool              `json:"push"`
 		Labels map[string]string `json:"labels"`
+		// Snapshots is nil for a session without them.
+		Snapshots *struct {
+			Key  string  `json:"key"`
+			From *string `json:"from"`
+		} `json:"snapshots"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
@@ -299,10 +323,15 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 	if s.labels == nil {
 		s.labels = map[string]string{}
 	}
+	if in.Snapshots != nil && !d.snapshotsOff {
+		if status, refusal := s.enableSnapshots(in.Snapshots.Key, in.Snapshots.From); status != 0 {
+			return status, refusal
+		}
+	}
 	d.sessions = append(d.sessions, s)
 	created := s.record()
 	if d.setup == nil {
-		s.setup = daemon.SetupReady
+		d.fetch(s)
 		return 201, created
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -318,9 +347,10 @@ func (d *Daemon) createSession(r *http.Request) (int, any) {
 		if d.life != life || s.status != active {
 			return
 		}
-		s.setup = daemon.SetupReady
 		if err != nil {
 			s.setup, s.setupError, s.setupStage = daemon.SetupFailed, err.Error(), "clone"
+		} else {
+			d.fetch(s)
 		}
 		d.dispatch()
 		d.notify()
