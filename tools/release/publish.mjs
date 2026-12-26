@@ -118,9 +118,10 @@ export function publisher({ version, commit, repository, token, run = start, wai
     before() {
       const found = ["sdk", "cli"].map((name) => {
         const versions = onNPM(name);
-        // Its checksums would be those of other files.
-        if (name === "cli" && versions.includes(number) && !released()) {
-          return `@botcore/cli ${number} is on npm, but the release that it fetches from isn't public. Take a new version`;
+        // An earlier run publishes there only once the release is public. If it did, the npm step
+        // compares what is there.
+        if (versions.includes(number) && !released()) {
+          return `@botcore/${name} ${number} is on npm, but the release ${version} isn't public. Take a new version, unless an earlier run published it: aspec/devops/cicd.md says what to do then`;
         }
         return version.includes("-") ? refusal(name, versions, "next") : undefined;
       });

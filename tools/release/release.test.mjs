@@ -324,9 +324,18 @@ test("a prerelease can't be the first version on npm", () => {
 });
 
 test("a version that is on npm without its release is used up", () => {
-  const npm = { "@botcore/sdk": { "0.1.0": "latest" }, "@botcore/cli": { "0.1.0": "latest" } };
-  assert.throws(() => world(empty({ npm })).at("v0.1.0").before(), /Take a new version/);
-  world(empty({ npm, releases: [public_("v0.1.0")] })).at("v0.1.0").before();
+  for (const taken of [["sdk"], ["cli"], ["sdk", "cli"]]) {
+    // Both have an older version, which doesn't matter.
+    const npm = Object.fromEntries(["sdk", "cli"].map((name) => [`@botcore/${name}`, { "0.0.9": "latest", ...(taken.includes(name) && { "0.1.0": "latest" }) }]));
+    for (const releases of [[], [public_("v0.0.9")], [public_("v0.1.0", { draft: true })]]) {
+      assert.throws(() => world(empty({ npm, releases })).at("v0.1.0").before(), (err) => {
+        assert.deepEqual(err.message.split("\n").map((line) => /^@botcore\/(\w+) 0\.1\.0 is on npm, .*Take a new version/.exec(line)?.[1]), taken);
+        return true;
+      });
+    }
+    world(empty({ npm, releases: [public_("v0.1.0")] })).at("v0.1.0").before();
+    world(empty({ npm })).at("v0.1.1").before();
+  }
 });
 
 test("without a token for npm only npm is left out", () => {

@@ -35,7 +35,7 @@ Releases:
   2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
   3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.
 - Then tag the same commit `vX.Y.Z` and push that tag, by itself: GitHub starts nothing if more than three tags come at once. It starts [`release.yml`](../../.github/workflows/release.yml), which does this:
-  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version. If not, nothing is published.
+  1. It checks that the commit is on main, that CI has passed for it there, that the tags of the Go modules are there, that `sdk` and `server` require this version of the others, that `proto/` and `sdk/` are what their tags have, and that npm can take the version: neither `@botcore/sdk` nor `@botcore/cli` has it already, unless this GitHub release is public. If not, nothing is published.
   2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, packs them as archives with `checksums.txt` (SHA-256), and checks that the one for this machine knows its version and commit. Nothing from npm runs in this job. Another one builds the npm packages and installs them, to see that they work.
   3. It builds the image for `linux/amd64` and `linux/arm64` into one file, and tries the one for amd64 from that file. Nothing starts the one for arm64, or a binary for macOS, Windows or arm64.
   4. When all of that has worked, it makes the GitHub release. It is a draft until all files are there.
@@ -58,7 +58,7 @@ Releases:
 
 If a job of a release fails:
 - Run the failed jobs again. They take what was built before. What is public stays as it is: a GitHub release that is complete and from this commit is accepted, also if its files have other bytes than a new build, as after a fix release of Go. npm gets the checksums of what is public.
-- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again.
+- GitHub allows that for 30 days. After that, delete the tag `vX.Y.Z` and push it again for the same commit. That can turn the public release into a draft, and the new run then publishes that same draft again. If the earlier run got as far as npm, the first job refuses the version, because it is on npm and its release isn't public. Then publish the draft by hand on GitHub and run the job again. Do that only if it was this release that put the version on npm.
 - A draft is deleted and made again only if a file is missing in it or isn't right. If it can't be fetched, the job fails and the draft stays.
 - If the release can't be finished, take a new version. Never move a tag of a version that was public: Go's proxy and npm keep what they have seen.
 
