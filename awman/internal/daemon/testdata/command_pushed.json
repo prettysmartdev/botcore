@@ -1,0 +1,123 @@
+{
+  "credential_updates": {
+    "execution_id": "exe_931fa861c20247ed995a3b2641005711",
+    "revision": 3,
+    "slots": []
+  },
+  "automation": {
+    "execution_id": "exe_931fa861c20247ed995a3b2641005711",
+    "provider": "claude",
+    "provider_version": null,
+    "native_session_id": "11111111-2222-3333-4444-555555555555",
+    "automation_mode": "require_full",
+    "minimum_status_support": "full",
+    "state": "ended",
+    "revision": 3,
+    "active_turn_id": null,
+    "native_start_mode": "default",
+    "workspace_access": "read_write",
+    "status_support": "full",
+    "status_source": "native",
+    "status_reason": null,
+    "capabilities": {
+      "agent": "claude",
+      "runtime": "docker",
+      "provider_version": null,
+      "image_digest": null,
+      "minimum_version": null,
+      "version_warning": null,
+      "evidence": "declaration",
+      "native_plan": {
+        "interactive": true,
+        "headless": true,
+        "acp": false,
+        "kind": "plan"
+      },
+      "headless_turns": {
+        "supported": true,
+        "reason": null
+      },
+      "terminal_turns": {
+        "supported": null,
+        "status_support": null,
+        "sources": [
+          "native"
+        ],
+        "reason": "established at startup from the execution's own lifecycle records"
+      },
+      "native_resume": {
+        "interactive": true,
+        "headless": true,
+        "reason": null
+      },
+      "settings_profiles": true,
+      "credential_updates": {
+        "routes": []
+      }
+    }
+  },
+  "allow_remote_input": false,
+  "listener": "local",
+  "trace_parent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "id": "cmd_31dd68913a2e4357b65af98bb5ca275e",
+  "attempt": 1,
+  "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+  "subcommand": "exec prompt",
+  "args": [
+    "--agent=claude",
+    "--model=sonnet",
+    "--settings-profile=t3",
+    "--automation=require_full",
+    "--",
+    "--yolo\n--foo"
+  ],
+  "status": "done",
+  "exit_code": 0,
+  "started_at": "2026-12-25T19:19:01.798Z",
+  "finished_at": "2026-12-25T19:19:04.727Z",
+  "log_path": "/home/awman/.awman/api/sessions/ses_506d463bb77d43b08a091dcc1514ff68/commands/cmd_31dd68913a2e4357b65af98bb5ca275e/output.log",
+  "queued_at": "2026-12-25T19:19:01.729Z",
+  "worker_id": "worker-7002ac54-a2bb-4fa4-bbd2-84f0f4b4e924",
+  "result": {
+    "automation": {
+      "cleanup_status": "complete",
+      "completion_verified": true,
+      "execution_id": "exe_931fa861c20247ed995a3b2641005711",
+      "last_turn_id": "turn_9cd18821367540378970140ed6e30ec9",
+      "native_session_id": "11111111-2222-3333-4444-555555555555",
+      "native_start_mode": "default",
+      "output_status": "complete",
+      "status_support": "full",
+      "workspace_access": "read_write"
+    },
+    "exit_code": 0,
+    "final_message": "all done",
+    "git": {
+      "base_sha": "18d01bc5bef85c4067649d1491b66face0630c3d",
+      "branch": "botcore/t3",
+      "changed_files": [],
+      "changed_files_truncated": false,
+      "dirty": false,
+      "head_sha": "18d01bc5bef85c4067649d1491b66face0630c3d"
+    },
+    "outcome": "done",
+    "outputs": {
+      "bytes": 0,
+      "files": 0
+    },
+    "pushed": {
+      "remote": "origin",
+      "branch": "botcore/t3",
+      "sha": "9f2c1d5e7a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d"
+    }
+  },
+  "labels": {
+    "botcore/turn": "1"
+  },
+  "origin": {
+    "kind": "push",
+    "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+    "command_id": "cmd_31dd68913a2e4357b65af98bb5ca275e"
+  },
+  "outputs_mounted": false
+}

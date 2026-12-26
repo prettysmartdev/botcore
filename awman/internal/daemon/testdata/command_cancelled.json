@@ -1,0 +1,124 @@
+{
+  "credential_updates": {
+    "execution_id": "exe_3b4e43e862df48169844523a5da89ebc",
+    "revision": 3,
+    "slots": []
+  },
+  "automation": {
+    "execution_id": "exe_3b4e43e862df48169844523a5da89ebc",
+    "provider": "claude",
+    "provider_version": null,
+    "native_session_id": "11111111-2222-3333-4444-555555555555",
+    "automation_mode": "require_full",
+    "minimum_status_support": "full",
+    "state": "ended",
+    "revision": 3,
+    "active_turn_id": null,
+    "native_start_mode": "default",
+    "workspace_access": "read_write",
+    "status_support": "full",
+    "status_source": "native",
+    "status_reason": null,
+    "capabilities": {
+      "agent": "claude",
+      "runtime": "docker",
+      "provider_version": null,
+      "image_digest": null,
+      "minimum_version": null,
+      "version_warning": null,
+      "evidence": "declaration",
+      "native_plan": {
+        "interactive": true,
+        "headless": true,
+        "acp": false,
+        "kind": "plan"
+      },
+      "headless_turns": {
+        "supported": true,
+        "reason": null
+      },
+      "terminal_turns": {
+        "supported": null,
+        "status_support": null,
+        "sources": [
+          "native"
+        ],
+        "reason": "established at startup from the execution's own lifecycle records"
+      },
+      "native_resume": {
+        "interactive": true,
+        "headless": true,
+        "reason": null
+      },
+      "settings_profiles": true,
+      "credential_updates": {
+        "routes": []
+      }
+    }
+  },
+  "allow_remote_input": false,
+  "listener": "local",
+  "trace_parent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "id": "cmd_1093bcf6d5d4485f85f111f1585291c9",
+  "attempt": 1,
+  "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+  "subcommand": "exec prompt",
+  "args": [
+    "--agent=claude",
+    "--settings-profile=t3",
+    "--automation=require_full",
+    "--",
+    "a"
+  ],
+  "status": "cancelled",
+  "exit_code": 130,
+  "started_at": "2026-12-25T19:19:49.928Z",
+  "finished_at": "2026-12-25T19:19:54.744Z",
+  "log_path": "/home/awman/.awman/api/sessions/ses_506d463bb77d43b08a091dcc1514ff68/commands/cmd_1093bcf6d5d4485f85f111f1585291c9/output.log",
+  "queued_at": "2026-12-25T19:19:49.876Z",
+  "worker_id": "worker-b263acda-a345-48d7-be67-4d4ea8ab76de",
+  "result": {
+    "automation": {
+      "cleanup_status": "complete",
+      "completion_verified": false,
+      "execution_id": "exe_3b4e43e862df48169844523a5da89ebc",
+      "last_turn_id": "turn_8c85437cb36b43f2a4e4377b77dee0d9",
+      "native_session_id": "11111111-2222-3333-4444-555555555555",
+      "native_start_mode": "default",
+      "output_status": "complete",
+      "status_support": "full",
+      "workspace_access": "read_write"
+    },
+    "cancelled_at": "2026-12-25T19:19:53.889943914+00:00",
+    "error": "cancelled",
+    "exit_code": 130,
+    "failure": {
+      "code": "cancelled",
+      "message": "cancelled",
+      "stage": "step"
+    },
+    "git": {
+      "base_sha": "18d01bc5bef85c4067649d1491b66face0630c3d",
+      "branch": "botcore/t3",
+      "changed_files": [],
+      "changed_files_truncated": false,
+      "dirty": false,
+      "head_sha": "18d01bc5bef85c4067649d1491b66face0630c3d"
+    },
+    "outcome": "cancelled",
+    "outputs": {
+      "bytes": 0,
+      "files": 0
+    }
+  },
+  "labels": {
+    "botcore/turn": "1"
+  },
+  "cancel_requested_at": "2026-12-25T19:19:53.889Z",
+  "origin": {
+    "kind": "push",
+    "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+    "command_id": "cmd_1093bcf6d5d4485f85f111f1585291c9"
+  },
+  "outputs_mounted": false
+}
