@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
@@ -29,6 +30,9 @@ func (f *fixture) writes(prompt, files string, end error) {
 	f.agent(prompt, func(_ context.Context, run *daemontest.Run) error {
 		if err := run.Write(files); err != nil {
 			return err
+		}
+		if end == nil {
+			run.Commit("c0ffee42") // awman pushes it
 		}
 		return end
 	})
@@ -74,6 +78,11 @@ func TestFailedTurnKeepsItsFiles(t *testing.T) {
 	if second := f.wantSnapshot("v2"); second == first {
 		t.Error("the snapshot is still the first one")
 	}
+	// With each request the runner names the one that botcore has, so awman
+	// keeps no more than that one and the new one.
+	f.writes("two again", "v2b", errors.New("the agent gave up"))
+	f.fails("two again", "failed in awman")
+	f.wantSnapshot("v2b")
 
 	f.writes("three", "v3", nil)
 	f.must("three")
@@ -147,6 +156,7 @@ func TestNewCloneStartsFromTheSnapshot(t *testing.T) {
 		if got := f.d.Files(run.Session); got != "v1" {
 			t.Errorf("the new clone has the files %q, want those of the snapshot", got)
 		}
+		run.Commit("c0ffee42")
 		return nil
 	})
 	f.must("two")
@@ -248,4 +258,191 @@ func TestDeletedThreadHasNoSnapshots(t *testing.T) {
 	f.wantSnapshot("v1")
 	f.Delete()
 	f.until("the snapshots to go", func() bool { return len(f.stored()) == 0 })
+}
+
+// own makes a session for the thread before the runner does, as an earlier
+// runner would have, and returns its id.
+func own(t *testing.T, p *process, key string) string {
+	t.Helper()
+	s, err := p.CreateSession(t.Context(), "key", daemon.NewSession{
+		Repo: testRepo, Branch: "botcore/" + thread, Push: true, Labels: map[string]string{LabelThread: thread}, SnapshotKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.ID
+}
+
+// A session is named in the thread's refs before the agent can change its
+// files. Otherwise a crash in its first turn would leave a session that
+// counts as older, and the next runner would close it with the newest files.
+func TestNewSessionIsNamedBeforeItsFirstCommand(t *testing.T) {
+	var p *process
+	f := start(t, setup{
+		refs: map[string]string{RefSession: "ses_of_another_machine"},
+		o:    Options{CancelWait: 30 * time.Millisecond},
+		api:  func(_ *fixture, q *process) { p = q },
+	})
+	f.o.CancelWait = 5 * time.Second
+	var first string
+	f.agent("one", func(ctx context.Context, run *daemontest.Run) error {
+		first = run.Session
+		if err := run.Write("precious"); err != nil {
+			return err
+		}
+		if err := f.act(run, "one"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	turn := f.Submit("one")
+	f.untilDone("one")
+	f.crash(p)
+	if n, err := Clean(t.Context(), f.d.Client(), f.o); err != nil || n != 1 {
+		t.Fatalf("Clean = %d, %v", n, err)
+	}
+	f.fresh()
+	f.failed(turn, "lost its runner")
+	f.agent("two", func(_ context.Context, run *daemontest.Run) error {
+		if got := f.d.Files(run.Session); run.Session != first || got != "precious" {
+			t.Errorf("the next turn ran in %s with the files %q, want the first turn's session and files", run.Session, got)
+		}
+		return nil
+	})
+	f.must("two")
+}
+
+// A cancelled turn's snapshot is not in the refs yet when the thread's
+// session has to be made anew. The new clone starts from it all the same.
+func TestRepairStartsFromTheNewestSnapshot(t *testing.T) {
+	f := start(t, setup{})
+	f.writes("one", "v0", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	f.wantSnapshot("v0")
+	f.agent("two", func(ctx context.Context, run *daemontest.Run) error {
+		if err := run.Write("v1"); err != nil {
+			return err
+		}
+		if err := f.act(run, "two"); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	turn := f.Submit("two")
+	f.untilDone("two")
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
+	f.until("the runner to be done with the turn", func() bool {
+		all := f.stored()
+		return len(all) > 0 && all[len(all)-1].Files == "v1"
+	})
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.agent("three", func(_ context.Context, run *daemontest.Run) error {
+		if got := f.d.Files(run.Session); got != "v1" {
+			t.Errorf("the new clone has the files %q, want v1", got)
+		}
+		return errors.New("the agent gave up")
+	})
+	f.fails("three", "failed in awman")
+	// Nothing changed, so awman may answer with the one it started from.
+	id := f.Refs()[RefSnapshot].Value
+	for _, snap := range f.stored() {
+		if snap.ID == id && snap.Files == "v1" {
+			return
+		}
+	}
+	t.Errorf("the ref is %q and awman has %+v, want a snapshot with the files v1", id, f.stored())
+}
+
+// A session from before awman had snapshots has none. A failed turn in it
+// leaves the thread's snapshot ref alone: it does not say that the branch has
+// everything.
+func TestSessionWithoutSnapshotsKeepsTheRef(t *testing.T) {
+	const kept = "git-refs.1.kept"
+	refs := map[string]string{RefSnapshot: kept}
+	f := start(t, setup{refs: refs, api: func(_ *fixture, p *process) { refs[RefSession] = own(t, p, "") }})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	if got := f.Refs()[RefSnapshot].Value; got != kept {
+		t.Errorf("the ref is %q, want it left at %q", got, kept)
+	}
+}
+
+// A thread whose files are in a snapshot does not start from the branch on a
+// machine whose awman has no snapshots.
+func TestSnapshotOnAMachineWithoutThem(t *testing.T) {
+	f := start(t, setup{
+		refs: map[string]string{RefSnapshot: "git-refs.1.kept"},
+		api:  func(f *fixture, _ *process) { f.d.SnapshotsOff(true) },
+	})
+	turn := f.fails("one", "has no snapshots")
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Failed))
+	f.wantStarts("one", 0)
+	f.wantSessions(0)
+}
+
+// An id that awman can't read fails the turn as well.
+func TestSnapshotIdIsRefused(t *testing.T) {
+	f := start(t, setup{refs: map[string]string{RefSnapshot: "nonsense"}})
+	turn := f.fails("one", "(snapshot_invalid)")
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Failed))
+	f.wantStarts("one", 0)
+}
+
+// A snapshot that awman doesn't get stored in time is not stored in botcore,
+// and the turn ends all the same.
+func TestSnapshotStaysPending(t *testing.T) {
+	f := start(t, setup{o: Options{SnapshotWait: 200 * time.Millisecond}})
+	f.d.HoldSnapshots(true)
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	began := time.Now()
+	f.fails("one", "failed in awman")
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the turn took %v to end", took)
+	}
+	if id, ok := f.Refs()[RefSnapshot]; ok && id.Value != "" {
+		t.Errorf("a snapshot that is not stored is in the ref: %q", id.Value)
+	}
+	if !strings.Contains(f.log.String(), "did not store a snapshot of the thread's files in time") {
+		t.Error("the runner didn't log that the snapshot was not stored")
+	}
+}
+
+// A turn that pushes nothing in a clone whose files are in a snapshot keeps a
+// snapshot: nothing says that the work is on the branch.
+func TestTurnWithoutAPushKeepsTheSnapshot(t *testing.T) {
+	f := start(t, setup{})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	f.wantSnapshot("v1")
+	f.must("two") // it changes nothing and pushes nothing
+	f.wantSnapshot("v1")
+}
+
+// Opening a thread tells awman which snapshot its refs hold, so what an
+// earlier owner left behind goes.
+func TestOpenReleasesOlderSnapshots(t *testing.T) {
+	refs := map[string]string{}
+	f := start(t, setup{refs: refs, api: func(f *fixture, p *process) {
+		// What an earlier owner left behind, and no ref names.
+		session := own(t, p, thread)
+		refs[RefSession] = session
+		f.d.SetFiles(session, "left")
+		left, err := p.API.TakeSnapshot(t.Context(), session, daemon.TakeSnapshot{Epoch: 0, Wait: true})
+		if err != nil || left.State != daemon.SnapshotStored {
+			t.Fatalf("the leftover: %+v, %v", left, err)
+		}
+	}})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	// The thread's refs held no snapshot when it was opened, so the leftover
+	// went then, and only this turn's is there.
+	kept := f.Refs()[RefSnapshot].Value
+	if got := f.stored(); len(got) != 1 || got[0].ID != kept || got[0].Files != "v1" {
+		t.Errorf("awman has %+v and the ref is %q, want only this turn's snapshot", got, kept)
+	}
 }

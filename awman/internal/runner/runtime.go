@@ -80,6 +80,9 @@ type Options struct {
 	// that it could not cancel because awman was away, after the turn is over.
 	// The default is an hour.
 	Chase time.Duration
+	// SnapshotWait is how long the runner waits for awman to store a snapshot
+	// of a turn's files. The default is 20 seconds.
+	SnapshotWait time.Duration
 	// DaemonWait is for how long the awman daemon may be away during a turn
 	// before the turn fails. The default is 30 seconds.
 	DaemonWait time.Duration
@@ -97,6 +100,7 @@ func (o Options) withDefaults() Options {
 	def(&o.Settle, time.Second)
 	def(&o.CancelWait, 8*time.Second)
 	def(&o.StopWait, 20*time.Second)
+	def(&o.SnapshotWait, 20*time.Second)
 	def(&o.Chase, time.Hour)
 	def(&o.DaemonWait, 30*time.Second)
 	if o.Logger == nil {
@@ -258,9 +262,13 @@ func (r *Runtime) attach(ctx context.Context, s *session) error {
 	}
 	if snapshots {
 		req.SnapshotKey = string(th.ID)
-		if s.snapshot != "" {
-			req.SnapshotFrom, req.Base = s.snapshot, ""
+		if from := s.target(); from != "" {
+			req.SnapshotFrom, req.Base = from, ""
 		}
+	} else if s.target() != "" {
+		// The branch doesn't have what the snapshot has, and the clone never
+		// starts from other files by itself.
+		return errors.New("the thread's files are in a snapshot, and the awman on this machine has no snapshots")
 	}
 	id, err := r.create(ctx, th, req, log)
 	if err != nil {
@@ -274,15 +282,21 @@ func (r *Runtime) attach(ctx context.Context, s *session) error {
 // has answered once: awman doesn't change while the runner works beside it.
 func (r *Runtime) capable(ctx context.Context) (bool, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.snapshots == nil {
-		st, err := r.api.Status(ctx)
-		if err != nil {
-			return false, err
-		}
-		r.snapshots = &st.Snapshots
+	known := r.snapshots
+	r.mu.Unlock()
+	if known != nil {
+		return *known, nil
 	}
-	return *r.snapshots, nil
+	// Not under the lock: awman can take its time, and each thread waits
+	// only for its own request.
+	st, err := r.api.Status(ctx)
+	if err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	r.snapshots = &st.Snapshots
+	r.mu.Unlock()
+	return st.Snapshots, nil
 }
 
 // find returns the thread's session on this machine that is ready, or "" if
@@ -441,8 +455,13 @@ func (r *Runtime) Deleted(ctx context.Context, th runtime.Thread) error {
 	// It works on a machine that never had the session, and botcore asks
 	// again until it worked.
 	on, err := r.capable(ctx)
-	if repo := th.Refs[RefRepo].Value; err == nil && on && repo != "" {
-		_, _, err = r.api.ReleaseSnapshots(ctx, repo, string(th.ID), everyEpoch, "")
+	// Only for a repository that this runtime may work on, as in Open.
+	if repo := th.Refs[RefRepo].Value; err == nil && on && repo != "" && r.cfg.Allows(repo) {
+		var failed int
+		_, failed, err = r.api.ReleaseSnapshots(ctx, repo, string(th.ID), everyEpoch, "")
+		if err == nil && failed > 0 {
+			return fmt.Errorf("awman could not remove %d of the deleted thread's snapshots", failed)
+		}
 	}
 	return clean(err)
 }

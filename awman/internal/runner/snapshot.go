@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -39,18 +40,30 @@ const everyEpoch = 1<<53 - 1
 // epoch is the thread's epoch as awman takes it.
 func (s *session) epoch() uint64 { return uint64(max(s.thread.Epoch, 0)) }
 
-// take has awman store a snapshot of the session's files and returns its id.
-// The id is empty if the session has no snapshots. The command has to have
-// ended: a sandbox that still runs changes the files.
-func (s *session) take(ctx context.Context) (string, error) {
-	if !s.snapshots {
-		return "", nil
+// target is what RefSnapshot should say: the snapshot that has the session's
+// files as far as they are not on the branch, or empty.
+func (s *session) target() string {
+	if s.want != nil {
+		return *s.want
 	}
+	return s.snapshot
+}
+
+// take has awman store a snapshot of the session's files and returns its id.
+// ok is false if the session has no snapshots. The command has to have ended:
+// a sandbox that still runs changes the files. It has a time of its own, since
+// the turn's may be over, and does nothing for a runner that lost the thread.
+func (s *session) take(turn context.Context) (id string, ok bool, err error) {
+	if !s.snapshots || errors.Is(context.Cause(turn), core.ErrLeaseLost) {
+		return "", false, nil
+	}
+	ctx, done := context.WithTimeout(context.WithoutCancel(turn), s.rt.o.SnapshotWait)
+	defer done()
 	// Named as kept is only what botcore has stored.
 	snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: s.epoch(), Wait: true, Stored: s.snapshot})
 	if daemon.Code(err) == noSnapshots {
 		s.snapshots = false
-		return "", nil
+		return "", false, nil
 	}
 	for err == nil && snap.State == daemon.SnapshotPending {
 		// awman answers when the time is over, whatever the state.
@@ -61,64 +74,88 @@ func (s *session) take(ctx context.Context) (string, error) {
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return "", fmt.Errorf("awman did not store a snapshot of the thread's files in time")
+		return "", true, errors.New("awman did not store a snapshot of the thread's files in time")
 	case err != nil:
-		return "", fmt.Errorf("asking awman for a snapshot of the thread's files: %w", clean(err))
+		return "", true, fmt.Errorf("asking awman for a snapshot of the thread's files: %w", clean(err))
 	case snap.State != daemon.SnapshotStored:
 		s.log.Error("awman could not store a snapshot", "code", snap.FailureCode, "error", snap.FailureMessage)
-		return "", fmt.Errorf("awman could not store a snapshot of the thread's files (%s)", code(snap.FailureCode))
+		return "", true, fmt.Errorf("awman could not store a snapshot of the thread's files (%s)", code(snap.FailureCode))
 	}
-	return snap.ID, nil
+	return snap.ID, true, nil
+}
+
+// snap takes a snapshot and wants the thread's ref to name it. If there is
+// none to be had, the ref stays where it is: what was safe before still is.
+func (s *session) snap(turn context.Context, log *slog.Logger) {
+	id, ok, err := s.take(turn)
+	switch {
+	case err != nil:
+		log.Error("the turn's files are only on this machine", "error", err)
+	case ok:
+		s.want = &id
+	}
 }
 
 // keep takes a snapshot for a turn that is over without an end of its own:
-// it was cancelled, or it failed in the runner. The id goes into the thread's
-// ref in the same write as a step that says so, or, for a cancelled turn that
-// can store no step, when the thread is paused or its next turn starts. It
-// changes nothing about how the turn ends, and does nothing once the thread
-// is lost, since nothing can be stored then.
-func (s *session) keep(ctx context.Context, t runtime.Turn, late *after) {
-	if !s.snapshots || errors.Is(context.Cause(ctx), core.ErrLeaseLost) {
+// it was cancelled, or it failed in the runner. A cancelled turn can store no
+// step, so what the refs should say is then stored when the thread is paused
+// or with its next turn. It changes nothing about how the turn ends.
+func (s *session) keep(ctx context.Context, t runtime.Turn) {
+	s.snap(ctx, s.log.With("turn", t.ID()))
+	if ctx.Err() != nil || !s.dirty() {
 		return
 	}
-	id, err := s.take(late.context())
-	if err != nil || id == "" {
-		if err != nil {
-			s.log.Error("the turn's files are only on this machine", "turn", t.ID(), "error", err)
-		}
-		return
-	}
-	s.taken = id
-	if ctx.Err() != nil {
-		// A cancelled turn stores no step. The id is stored when the thread is
-		// paused, or with the start of its next turn.
-		return
-	}
-	_, err = t.Step(ctx, "awman/snapshot", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
-		s.point(st, id)
+	var confirm func()
+	_, err := t.Step(ctx, "awman/snapshot", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		confirm = s.point(st)
 		return nil, nil
 	})
 	if err != nil {
-		s.log.Error("could not store the id of the snapshot of the turn's files; it is stored when the thread rests", "turn", t.ID(), "error", err)
+		s.log.Error("could not store where the turn's files are; it is stored when the thread rests", "turn", t.ID(), "error", err)
 		return
 	}
-	s.pointed(id)
-	s.taken = ""
+	confirm()
+}
+
+// dirty reports whether the thread's refs don't say where its files are.
+func (s *session) dirty() bool { return s.target() != s.snapshot || s.id != s.last }
+
+// sync stores where the thread's files are, if the refs don't say so.
+func (s *session) sync(ctx context.Context, t runtime.Turn) error {
+	if !s.dirty() {
+		return nil
+	}
+	var confirm func()
+	_, err := t.Step(ctx, "awman/files", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		confirm = s.point(st)
+		return nil, nil
+	})
+	if err != nil {
+		return err
+	}
+	if confirm != nil {
+		confirm()
+	}
+	return nil
 }
 
 // point puts the snapshot and the session into the thread's refs, within a
-// step. An empty id says that the thread's branch has all there is.
-func (s *session) point(st *runtime.Step, id string) {
-	if id != s.snapshot {
-		st.SetRef(RefSnapshot, id)
+// step, and returns what to call once the step is stored.
+func (s *session) point(st *runtime.Step) (stored func()) {
+	target, id := s.target(), s.id
+	if target != s.snapshot {
+		st.SetRef(RefSnapshot, target)
 	}
-	if s.id != s.last {
-		st.SetRef(RefSession, s.id)
+	if id != s.last {
+		st.SetRef(RefSession, id)
+	}
+	return func() {
+		s.snapshot, s.last = target, id
+		if s.want != nil && *s.want == target {
+			s.want = nil
+		}
 	}
 }
-
-// pointed takes note that the step with point is stored.
-func (s *session) pointed(id string) { s.snapshot, s.last = id, s.id }
 
 // release tells awman which of the thread's snapshots is still needed: keep,
 // or none if it is empty. awman removes the others, and never one of a later

@@ -36,9 +36,10 @@ type session struct {
 	// snapshot is the id in the thread's ref RefSnapshot, and last the session
 	// in RefSession, both as botcore has them stored.
 	snapshot, last string
-	// taken is a snapshot of a turn that could store nothing when it ended,
-	// because it was cancelled. Pause stores it, or the next turn's start.
-	taken string
+	// want is what RefSnapshot should say and doesn't yet: a turn could not
+	// store it when it ended. Empty says that the branch has all there is. It
+	// is stored with the next step that can be, or by Pause.
+	want *string
 }
 
 // errRerun says that awman started a command a second time.
@@ -98,6 +99,11 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	if err := s.repair(ctx); err != nil {
 		return err
 	}
+	// The refs name this session and its files before the agent can change
+	// them: a session that the refs don't name counts as older.
+	if err := s.sync(ctx, t); err != nil {
+		return err
+	}
 	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
@@ -105,7 +111,7 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	for try := 1; ; try++ {
 		end, recovered, err := s.command(ctx, t, late, rec, prompt, try)
 		if err != nil {
-			s.keep(ctx, t, late)
+			s.keep(ctx, t)
 			return err
 		}
 		log := s.log.With("turn", t.ID(), "command", end.ID)
@@ -213,7 +219,6 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	// Once: if this step began and never ended, and the turn ever ran again, it
 	// would fail here instead of giving the agent the same prompt twice. If the
 	// step had ended, the check after it does the same.
-	taken := s.taken
 	_, err = t.Step(ctx, start, runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		// The request is not dropped when the turn has to stop: awman may have
 		// read it by then, and would run a command that nobody knows of. So the
@@ -239,10 +244,6 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		}
 		cmd = c
 		st.Emit(EventStart, "", Start{Agent: s.rt.cfg.Agent, Conversation: recovered, Stream: StreamText})
-		if taken != "" {
-			// The files are as that snapshot has them, until the agent starts.
-			s.point(st, taken)
-		}
 		return nil, nil
 	})
 	if err != nil {
@@ -259,10 +260,6 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		// The step did not run: botcore answered with what it stored of an
 		// earlier run of this turn. That run had its command.
 		return end, recovered, errors.New("this turn was started before and had its command then; it is not started again")
-	}
-	if taken != "" {
-		s.pointed(taken)
-		s.taken = ""
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
 
@@ -346,17 +343,18 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	}
 	// A turn that ends well has its work on the thread's branch, and needs no
 	// snapshot. Any other gets one, since its files are only on this machine.
-	snapshot := ""
-	if outcome != nil {
-		id, err := s.take(ctx)
-		if err != nil {
-			log.Error("the turn's files are only on this machine", "error", err)
-			id = s.snapshot // what was safe before still is
-		}
-		snapshot = id
+	// A turn that pushed nothing in a clone that came from a snapshot is not
+	// known to have that work on the branch, so it keeps a snapshot too.
+	well := outcome == nil && (res.Pushed || s.target() == "")
+	if well {
+		none := ""
+		s.want = &none
+	} else {
+		s.snap(ctx, log)
 	}
+	var confirm func()
 	_, err := t.Step(ctx, "awman/end", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
-		s.point(st, snapshot)
+		confirm = s.point(st)
 		if res.Message != "" {
 			st.Emit(EventMessage, "", Text{res.Message})
 		}
@@ -373,17 +371,15 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	s.conversation = conv
 	s.pushed = s.pushed || res.Pushed
 	if err != nil {
-		if snapshot != s.snapshot {
-			// The snapshot is taken, and nothing says so yet. Pause stores
-			// its id, or the next turn's start.
-			s.taken = snapshot
-		}
+		// What the refs should say stays wanted. Pause stores it, or the
+		// next turn.
 		return err
 	}
 	s.stored = conv
-	s.pointed(snapshot)
-	s.taken = ""
-	if outcome == nil {
+	if confirm != nil {
+		confirm()
+	}
+	if well {
 		// A thread that rests after finished work has no snapshot.
 		s.release(ctx, "")
 	}
@@ -426,11 +422,11 @@ func (s *session) Pause(context.Context) (map[string]string, error) {
 	if s.conversation != s.stored {
 		refs[RefConversation] = s.ref(s.conversation)
 	}
-	if s.taken != "" {
-		refs[RefSnapshot] = s.taken
-		if s.id != s.last {
-			refs[RefSession] = s.id
-		}
+	if tgt := s.target(); tgt != s.snapshot {
+		refs[RefSnapshot] = tgt
+	}
+	if s.id != s.last {
+		refs[RefSession] = s.id
 	}
 	if len(refs) == 0 {
 		return nil, nil
