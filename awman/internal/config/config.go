@@ -185,8 +185,8 @@ func CheckRepo(repo string) error {
 		return errors.New("it starts with a dash")
 	case strings.ContainsFunc(repo, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
 		return errors.New("it holds a space or a control character")
-	case strings.ContainsAny(repo, "?#\\"):
-		return errors.New("it holds one of ? # \\")
+	case strings.ContainsAny(repo, "?#\\%"):
+		return errors.New("it holds one of ? # \\ %")
 	}
 	rest := repo
 	if i := strings.Index(repo, "://"); i >= 0 {
