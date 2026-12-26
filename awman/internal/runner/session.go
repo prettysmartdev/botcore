@@ -46,17 +46,25 @@ var conversationRefused = map[string]bool{
 }
 
 // after gives the context for what is left to do when a turn is over and its
-// own context may be too: stopping the command. It lasts for CancelWait from
-// its first use.
+// own context may be too: stopping the command. It lasts from its first use:
+// for CancelWait if the runner has lost the thread by then, since another
+// runner may be about to take it, and for StopWait otherwise.
 type after struct {
-	wait time.Duration
+	turn context.Context
+	o    Options
 	once sync.Once
 	ctx  context.Context
 	end  context.CancelFunc
 }
 
 func (a *after) context() context.Context {
-	a.once.Do(func() { a.ctx, a.end = context.WithTimeout(context.Background(), a.wait) })
+	a.once.Do(func() {
+		wait := a.o.StopWait
+		if errors.Is(context.Cause(a.turn), core.ErrLeaseLost) {
+			wait = a.o.CancelWait
+		}
+		a.ctx, a.end = context.WithTimeout(context.Background(), wait)
+	})
 	return a.ctx
 }
 
@@ -82,7 +90,7 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	if err := s.repair(ctx); err != nil {
 		return err
 	}
-	late := &after{wait: s.rt.o.CancelWait}
+	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
 	for try := 1; ; try++ {
@@ -178,7 +186,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		switch {
 		case cmd.ID != "":
 			// The command runs, and botcore doesn't know. Nobody would follow it.
-			s.stop(late.context(), cmd.ID)
+			s.stop(late.context(), t.ID(), cmd.ID)
 		case unknown:
 			s.sweep(late.context(), t.ID())
 		}
@@ -211,14 +219,14 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	lost := <-followed
 	switch {
 	case ctx.Err() != nil:
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		return end, recovered, context.Cause(ctx)
 	case failed != nil:
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		return end, recovered, failed
 	case lost != nil:
 		log.Error("lost the command", "error", lost)
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		if errors.Is(lost, errRerun) {
 			return end, recovered, errRerun
 		}
@@ -227,7 +235,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 
 	end, err = s.ended(ctx, cmd.ID)
 	if err != nil {
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		if ctx.Err() != nil {
 			return end, recovered, context.Cause(ctx)
 		}
@@ -450,13 +458,14 @@ func (s *session) sweep(ctx context.Context, turn core.TurnID) {
 		left, err := s.rt.api.Unfinished(ctx, s.id)
 		for _, c := range left {
 			if c.Labels[LabelTurn] == string(turn) {
-				s.stop(ctx, c.ID)
+				s.stop(ctx, turn, c.ID)
 				return
 			}
 		}
 		if sleep(ctx, s.rt.o.Poll) != nil {
 			if err != nil {
-				s.log.Error("could not find out whether awman has the turn's command; if it has, the next turn stops it", "error", err)
+				s.log.Error("could not find out whether awman has the turn's command; the runner goes on looking for it", "error", err)
+				s.rt.chase(s.id, turn, "", s.log)
 			}
 			return
 		}
@@ -490,15 +499,22 @@ func (s *session) ended(ctx context.Context, id string) (daemon.Command, error) 
 // stop cancels a command and waits until awman says that it has ended, for as
 // long as ctx lasts. What it can't stop, the next turn or the next owner
 // stops in quiet.
-func (s *session) stop(ctx context.Context, id string) {
+func (s *session) stop(ctx context.Context, turn core.TurnID, id string) {
 	log := s.log.With("command", id)
 	for {
 		err := s.rt.api.Cancel(ctx, id)
 		if err == nil || daemon.NotFound(err) {
 			break
 		}
-		if daemon.Code(err) != "" || sleep(ctx, s.rt.o.Poll) != nil {
+		if daemon.Code(err) != "" {
 			log.Error("could not cancel the command; its sandbox may still run", "error", err)
+			return
+		}
+		if sleep(ctx, s.rt.o.Poll) != nil {
+			// awman is away. It still has the command, and can start it or go
+			// on with it when it is back.
+			log.Error("could not cancel the command, since awman is away; the runner goes on trying", "error", err)
+			s.rt.chase(s.id, turn, id, log)
 			return
 		}
 	}

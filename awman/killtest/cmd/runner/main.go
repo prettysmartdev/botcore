@@ -101,5 +101,8 @@ func options(log *slog.Logger) (runner.Options, error) {
 		}
 		*into = d
 	}
+	if o.StopWait == 0 {
+		o.StopWait = o.CancelWait
+	}
 	return o, nil
 }

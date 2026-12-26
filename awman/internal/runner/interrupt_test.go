@@ -506,3 +506,59 @@ func TestStoringTheEndFails(t *testing.T) {
 	f.wantStarts("one", 1)
 	f.want(t, "one", "two")
 }
+
+// awman gives an agent time to stop before it kills the sandbox. A runner that
+// still holds the thread, because a client cancelled the turn, waits for that,
+// longer than it could if it had lost the thread.
+func TestCancelWaitsForASlowStop(t *testing.T) {
+	f := start(t, setup{o: Options{CancelWait: 20 * time.Millisecond, StopWait: 5 * time.Second}})
+	f.d.SlowCancel(300 * time.Millisecond)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
+	f.wantNothingAlive()
+	if strings.Contains(f.log.String(), "its sandbox may still run") {
+		t.Error("the runner gave up on the sandbox")
+	}
+}
+
+// A command that awman had not started when it went away is still its to
+// start when it is back, after the turn has failed. The runner goes on
+// cancelling it, so that it never starts.
+func TestQueuedCommandIsCancelledOnceAwmanIsBack(t *testing.T) {
+	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond}})
+	f.d.HoldLaunch(true)
+	turn := f.Submit("one")
+	f.WaitEvent(turn, EventStart)
+	f.d.Kill()
+	f.failed(turn, "the awman daemon did not answer")
+	f.d.Restart()
+	f.until("the command to be cancelled", func() bool { return f.commandOf("one").Status == daemon.Cancelled })
+	f.d.HoldLaunch(false)
+	f.wantStarts("one", 0)
+	f.wantNothingAlive()
+	if !strings.Contains(f.log.String(), "after awman came back") {
+		t.Error("the runner didn't log that it cancelled the command")
+	}
+}
+
+// The conversation of a first turn that was cut off is in no ref. awman has
+// it once the command has ended, and the thread's next owner takes it from
+// there.
+func TestConversationOfAnInterruptedFirstTurn(t *testing.T) {
+	f, p := startCrashable(t)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.crash(p)
+	// What a starting runner does: it stops what the dead one left.
+	if n, err := Clean(t.Context(), f.d.Client(), f.o); err != nil || n != 1 {
+		t.Fatalf("Clean = %d, %v", n, err)
+	}
+	f.fresh()
+	f.failed(turn, "lost its runner")
+	f.acts("two")
+	f.wantConversation(f.must("two"), Resumed)
+}

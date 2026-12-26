@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -83,5 +84,58 @@ func TestCleanAtStart(t *testing.T) {
 	d.Kill()
 	if _, err := Clean(ctx, api, o); err == nil {
 		t.Error("Clean said nothing of a daemon that is away")
+	}
+}
+
+// awman gives each agent time to stop. All are told to stop before any is
+// waited for, so that many of them take no longer than one.
+func TestCleanStopsAllAtOnce(t *testing.T) {
+	const each, n = 300 * time.Millisecond, 6
+	d := daemontest.Start(t)
+	d.MaxJobs(n)
+	d.SlowCancel(each)
+	api := d.Client()
+	ctx := t.Context()
+	started := make(chan struct{}, n)
+	d.Agent(func(ctx context.Context, _ *daemontest.Run) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	for i := range n {
+		key := fmt.Sprint("s", i)
+		s, err := api.CreateSession(ctx, key, daemon.NewSession{
+			Repo: "https://example.com/a/b", Branch: "b-" + key, Labels: map[string]string{LabelThread: "thread-" + key},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			got, err := api.Session(ctx, s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Setup == daemon.SetupReady {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := api.Submit(ctx, key, daemon.NewCommand{Session: s.ID, Agent: "claude", Prompt: key, Profile: "p-" + key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range n {
+		<-started
+	}
+	began := time.Now()
+	got, err := Clean(ctx, api, Options{Poll: 2 * time.Millisecond})
+	if err != nil || got != n {
+		t.Fatalf("Clean = %d, %v, want %d commands stopped", got, err, n)
+	}
+	if took := time.Since(began); took > n*each/2 {
+		t.Errorf("Clean took %v for %d commands that each take %v to stop", took, n, each)
+	}
+	if alive := d.Alive(); len(alive) != 0 {
+		t.Errorf("alive after the clean-up: %v", alive)
 	}
 }

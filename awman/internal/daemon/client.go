@@ -138,6 +138,29 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return err
 }
 
+// Newest returns the command that was submitted to a session last. awman
+// lists the newest first.
+func (c *Client) Newest(ctx context.Context, session string) (Command, bool, error) {
+	if session == "" {
+		return Command{}, false, errors.New("no session given")
+	}
+	var p page[wireCommand]
+	q := url.Values{"session_id": {session}, "limit": {"1"}}
+	if _, err := c.call(ctx, request{method: "GET", path: "/worker/commands", query: q}, &p); err != nil {
+		return Command{}, false, err
+	}
+	if len(p.Items) == 0 {
+		return Command{}, false, nil
+	}
+	id := p.Items[0].command().ID
+	if id == "" {
+		return Command{}, false, errNoID
+	}
+	// The command itself, since it has the whole result.
+	cmd, err := c.Command(ctx, id)
+	return cmd, err == nil, err
+}
+
 // Unfinished lists a session's queued and running commands.
 func (c *Client) Unfinished(ctx context.Context, session string) ([]Command, error) {
 	if session == "" {

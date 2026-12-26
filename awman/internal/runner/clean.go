@@ -21,28 +21,43 @@ func Clean(ctx context.Context, api daemon.API, o Options) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("asking awman for its sessions: %w", err)
 	}
-	rt := &Runtime{api: api, o: o, log: o.Logger}
-	var stopped int
+	// All are told to stop before any is waited for: awman gives an agent time
+	// to stop, and one after the other that adds up to more than a start may
+	// take.
+	var left []daemon.Command
 	for _, found := range sessions {
-		thread, ok := found.Labels[LabelThread]
-		if !ok || found.Closing {
+		if _, ok := found.Labels[LabelThread]; !ok || found.Closing {
 			continue
 		}
-		s := &session{rt: rt, id: found.ID, log: o.Logger.With("thread", thread, "session", found.ID)}
-		left, err := api.Unfinished(ctx, found.ID)
+		list, err := api.Unfinished(ctx, found.ID)
 		if err != nil {
-			return stopped, fmt.Errorf("asking awman what still runs: %w", err)
+			return 0, fmt.Errorf("asking awman what still runs: %w", clean(err))
 		}
-		if len(left) == 0 {
+		for _, c := range list {
+			o.Logger.Warn("stopping a command that an earlier runner left behind", "session", found.ID, "command", c.ID, "status", c.Status)
+			if err := api.Cancel(ctx, c.ID); err != nil && !daemon.NotFound(err) {
+				return 0, fmt.Errorf("stopping a command that an earlier runner left behind: %w", clean(err))
+			}
+			left = append(left, c)
+		}
+	}
+	s := &session{rt: &Runtime{api: api, o: o, log: o.Logger}, log: o.Logger}
+	for _, c := range left {
+		end, err := s.ended(ctx, c.ID)
+		switch {
+		case daemon.NotFound(err):
 			continue
+		case ctx.Err() != nil:
+			return 0, fmt.Errorf("%d commands that an earlier runner left behind were told to stop, and awman did not end them all in time: %w", len(left), context.Cause(ctx))
+		case err != nil:
+			return 0, fmt.Errorf("waiting for a command that an earlier runner left behind: %w", clean(err))
 		}
-		if err := s.quiet(ctx); err != nil {
-			return stopped, err
+		if end.Result == nil || end.Result.Sandbox != daemon.SandboxGone {
+			o.Logger.Warn("the command has ended, but awman did not confirm that its sandbox is gone", "command", c.ID)
 		}
-		stopped += len(left)
 	}
-	if stopped > 0 {
-		o.Logger.Log(ctx, slog.LevelWarn, "stopped commands that an earlier runner left behind", "commands", stopped)
+	if len(left) > 0 {
+		o.Logger.Log(ctx, slog.LevelWarn, "stopped commands that an earlier runner left behind", "commands", len(left))
 	}
-	return stopped, nil
+	return len(left), nil
 }

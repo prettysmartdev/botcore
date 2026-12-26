@@ -18,6 +18,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -58,10 +59,19 @@ type Options struct {
 	// Settle is how long what the agent did waits before it is stored. The
 	// default is one second, so a crash costs about that much of the log.
 	Settle time.Duration
-	// CancelWait is how long the runner waits for awman to stop a command. The
-	// default is 8 seconds: a turn is told to stop when a third of botcore's
-	// lease is left, and that is 10 seconds of the default 30.
+	// CancelWait is how long the runner waits for awman to stop a command when
+	// it has lost the thread. The default is 8 seconds: a turn is told to stop
+	// when a third of botcore's lease is left, and that is 10 seconds of the
+	// default 30.
 	CancelWait time.Duration
+	// StopWait is how long it waits when it still holds the thread: a client
+	// cancelled the turn, or the turn failed. awman gives an agent time to
+	// stop before it kills the sandbox, so the default is 20 seconds.
+	StopWait time.Duration
+	// Chase is for how long the runner goes on trying to cancel a command
+	// that it could not cancel because awman was away, after the turn is over.
+	// The default is an hour.
+	Chase time.Duration
 	// DaemonWait is for how long the awman daemon may be away during a turn
 	// before the turn fails. The default is 30 seconds.
 	DaemonWait time.Duration
@@ -78,6 +88,8 @@ func (o Options) withDefaults() Options {
 	def(&o.Poll, 500*time.Millisecond)
 	def(&o.Settle, time.Second)
 	def(&o.CancelWait, 8*time.Second)
+	def(&o.StopWait, 20*time.Second)
+	def(&o.Chase, time.Hour)
 	def(&o.DaemonWait, 30*time.Second)
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -144,6 +156,21 @@ func (r *Runtime) Open(ctx context.Context, th runtime.Thread) (runtime.Session,
 		s.stored = conv
 		if s.conversation == "" {
 			s.conversation = conv
+		}
+	}
+	if s.conversation == "" {
+		// A turn that was cut off before its end could store nothing, and
+		// awman has the conversation since the command ended. Without it, the
+		// agent would forget all that it did in the clone.
+		last, ok, err := r.api.Newest(ctx, id)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
+			}
+			return nil, fmt.Errorf("asking awman for the session's last command: %w", clean(err))
+		}
+		if ok && last.Result != nil {
+			s.conversation = last.Result.Conversation
 		}
 	}
 	return s, nil
@@ -364,4 +391,55 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
+}
+
+// chase goes on trying to cancel a command that could not be cancelled because
+// awman was away, so that it can't start, or run on, once awman is back. id is
+// the command, or empty if nobody knows whether awman has one for the turn: it
+// is then looked for by the turn's label, once. It touches no other command,
+// since the thread can have another owner by now.
+func (r *Runtime) chase(session string, turn core.TurnID, id string, log *slog.Logger) {
+	go func() {
+		ctx, done := context.WithTimeout(context.Background(), r.o.Chase)
+		defer done()
+		wait := r.o.Poll
+		for {
+			err := r.cancelLeft(ctx, session, turn, id)
+			if err == nil {
+				log.Warn("cancelled the turn's command after awman came back", "command", id)
+				return
+			}
+			if daemon.Code(err) != "" || errors.Is(err, errNothingLeft) {
+				return
+			}
+			if sleep(ctx, wait) != nil {
+				log.Error("gave up cancelling the turn's command; if awman has it, the thread's next turn stops it", "command", id, "error", err)
+				return
+			}
+			wait = min(wait*2, 5*time.Second)
+		}
+	}()
+}
+
+var errNothingLeft = errors.New("awman has no command of the turn")
+
+func (r *Runtime) cancelLeft(ctx context.Context, session string, turn core.TurnID, id string) error {
+	if id == "" {
+		left, err := r.api.Unfinished(ctx, session)
+		if err != nil {
+			return err
+		}
+		for _, c := range left {
+			if c.Labels[LabelTurn] == string(turn) {
+				id = c.ID
+			}
+		}
+		if id == "" {
+			return errNothingLeft
+		}
+	}
+	if err := r.api.Cancel(ctx, id); err != nil && !daemon.NotFound(err) {
+		return err
+	}
+	return nil
 }
