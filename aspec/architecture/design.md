@@ -365,6 +365,7 @@ type Bridge interface {
   // Receive takes the jobs of a queue and calls fn for each, in a transaction
   // where the queue shares the store's database, else with a nil tx.
   // If fn fails, the same job comes again with the same ID.
+  // It returns once every call of fn has returned.
   Receive(ctx context.Context, queue string, fn OnJob) error
   // Send queues a job for the app's workers. It is called from the outbox,
   // and again with the same ID until it returns nil once.

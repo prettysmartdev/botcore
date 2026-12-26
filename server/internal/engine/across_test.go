@@ -112,6 +112,7 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 			if err := <-done; err != nil {
 				t.Errorf("Run: %v", err)
 			}
+			e.Close()
 		})
 		return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, st
 	}
@@ -265,8 +266,9 @@ func (r *rig) follow(sel model.Selector) (*sink, <-chan error) {
 	r.Helper()
 	s, done := &sink{}, make(chan error, 1)
 	ctx, cancel := context.WithCancel(r.ctx)
-	go func() { done <- r.e.Feed.Follow(ctx, sel, feed.Start{}, s) }()
-	r.Cleanup(cancel)
+	ended := make(chan struct{})
+	go func() { defer close(ended); done <- r.e.Feed.Follow(ctx, sel, feed.Start{}, s) }()
+	r.Cleanup(func() { cancel(); <-ended })
 	await.Until(r, "the reader to be live", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.live })
 	return s, done
 }

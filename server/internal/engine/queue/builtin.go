@@ -104,12 +104,20 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 		defer places.Give()
 		return next(ctx, w)
 	}
+	// Also a driver that returns too early leaves no look behind.
+	looks := pace.NewTasks()
+	defer looks.Close()
+	fromDriver := func(ctx context.Context, w driver.Wake) error {
+		err := errors.New("the queue has stopped")
+		looks.Do(func() { err = limited(ctx, w) })
+		return err
+	}
 	running, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
 	wg.Go(func() { q.sweep(running, n, limited) })
-	err := d.Run(running, n, limited)
+	err := d.Run(running, n, fromDriver)
 	if err == nil && ctx.Err() == nil {
 		err = errors.New("it returned before it was told to stop")
 	}

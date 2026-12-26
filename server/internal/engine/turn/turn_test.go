@@ -211,6 +211,7 @@ func TestEarlyText(t *testing.T) {
 	// Another instance, which hears of nothing that this one does.
 	other, err := turn.New(r.db.Store, testOptions(turn.Options{}))
 	r.ok(err)
+	defer other.Close()
 	instances := []*turn.Turns{r.turns, other}
 	early := func(offset int64, attempt int) {
 		t.Helper()
@@ -280,6 +281,7 @@ func TestEarlyTextInBatches(t *testing.T) {
 	g := &gated{Store: r.st, asked: make(chan int, 100), pass: make(chan struct{}, 100)}
 	turns, err := turn.New(g, testOptions(turn.Options{}))
 	r.ok(err)
+	defer turns.Close()
 	l, id := r.running(full)
 	r.begin(l, id, "k", effect(model.EffectPure))
 	stale := l

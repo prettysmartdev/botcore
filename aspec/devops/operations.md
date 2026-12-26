@@ -114,7 +114,7 @@ Stopping:
   4. Submits that wait for their thread are taken back and answered as unavailable at once. The other calls that are open have 3 seconds to finish. Those that are left are cut off, and the SDKs repeat them.
   5. It waits for the engine and for the bridges. A bridge that doesn't return when it is told to holds the end up, without a limit.
   6. It tells the other instances what the last calls have done, and gives that a second at most. If it fails, they find it a little later by themselves.
-  7. The database closes.
+  7. It ends the reads that calls shared, such as the one that looks for revoked tokens, waits for them, and closes the database.
 - That takes a few milliseconds if no call hangs, and seldom more than 7 seconds. Give it 10 or more before a SIGKILL. A kill loses nothing that was stored.
 - It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed. A SQLite file that can't be closed, because something still reads or writes it, is such a failure: the log says so, and the `-wal` and `-shm` files may stay. Nothing committed is lost, and the next start takes them up.
 - Runners go on with their turns meanwhile, if another instance answers before their leases run out.

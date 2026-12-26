@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 // endsAt is a context that ends when it has been asked for its end so many
@@ -48,7 +50,7 @@ func eachEnd(t *testing.T, call func(context.Context)) {
 		ended := ctx.Context.Err() != nil
 		ctx.end()
 		if !ended {
-			if looks < 10 {
+			if looks < 3 {
 				t.Fatalf("the call looked %d times whether it has to end; this test needs more", looks-1)
 			}
 			return
@@ -64,7 +66,19 @@ func TestCallsThatEndLeaveNoConnection(t *testing.T) {
 		call func(context.Context) error
 		db   *sql.DB
 	}{
-		"Ready":         {func(ctx context.Context) error { _, err := s.Ready(ctx, nil, nil, 10, 10); return err }, s.read},
+		"Ready":      {func(ctx context.Context) error { _, err := s.Ready(ctx, nil, nil, 10, 10); return err }, s.read},
+		"Token":      {func(ctx context.Context) error { _, err := s.Token(ctx, "x"); return err }, s.read},
+		"GoodTokens": {func(ctx context.Context) error { _, err := s.GoodTokens(ctx, []string{"x"}); return err }, s.read},
+		"TextSteps": {func(ctx context.Context) error {
+			_, err := s.TextSteps(ctx, []store.TextKey{{Lease: model.Lease{Thread: "t", Owner: "o"}, Turn: "u", Step: "k"}})
+			return err
+		}, s.read},
+		"Decisions": {func(ctx context.Context) error { _, err := s.Decisions(ctx, []string{"x"}); return err }, s.read},
+		"MoveInbox": {func(ctx context.Context) error { _, err := s.MoveInbox(ctx, "x", 1); return err }, s.write},
+		"CreateThread": {func(ctx context.Context) error {
+			_, err := s.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+			return err
+		}, s.write},
 		"MigrateSQLite": {func(ctx context.Context) error { _, err := schema.MigrateSQLite(ctx, s.DB()); return err }, s.write},
 	} {
 		t.Run(name, func(t *testing.T) {

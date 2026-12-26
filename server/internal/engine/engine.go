@@ -95,7 +95,8 @@ type Engine struct {
 // ownerPrefix begins the name under which an instance owns threads.
 const ownerPrefix = "botcore/"
 
-// New checks the options and connects the parts. Nothing runs until Run.
+// New checks the options and connects the parts. Nothing runs until Run or a call.
+// Close has to follow.
 func New(st store.Store, o Options) (*Engine, error) {
 	if o.Workers < 1 {
 		return nil, fmt.Errorf("the number of workers must be at least 1")
@@ -182,6 +183,13 @@ func (e *Engine) Run(ctx context.Context) error {
 func (e *Engine) Flush(ctx context.Context) {
 	e.in.Settle(ctx)
 	e.bus.Flush(ctx)
+}
+
+// Close returns when nothing goes on for calls that have ended. The caller closes the
+// store after it. No call may be open any more, and Run has to have returned.
+func (e *Engine) Close() {
+	e.in.Close()
+	e.Turns.Close()
 }
 
 // Connect registers a runner until the returned function is called, and

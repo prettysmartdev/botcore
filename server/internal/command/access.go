@@ -260,8 +260,8 @@ type Access struct {
 	bootstrap []byte
 	limits    config.Limits
 	log       *slog.Logger
-	// life is the instance's. No goroutine of Access outlasts it.
-	life context.Context
+	// beside has the goroutine that looks after watched. It is the instance's.
+	beside *pace.Tasks
 
 	ttl    time.Duration
 	mu     sync.Mutex
@@ -293,7 +293,7 @@ type cached struct {
 // newAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
 func newAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
+	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, beside: pace.NewTasks(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries(),
 		refusalDelay: refusalWait, looking: pace.NewPlaces(looksAtOnce)}
@@ -506,10 +506,15 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.watched) == 0 {
-		var ctx context.Context
-		ctx, a.stop = context.WithCancel(a.life)
-		a.added = pace.NewNudge()
-		go a.lookAfter(ctx, a.added) // which looks at once, when this call is on the list
+		ctx, stop := context.WithCancel(context.Background())
+		added := pace.NewNudge()
+		a.stop, a.added = stop, added
+		// It looks at once, when this call is on the list. After the end of the
+		// instance nobody does.
+		a.beside.Go(func(life context.Context) {
+			defer context.AfterFunc(life, stop)()
+			a.lookAfter(ctx, added)
+		})
 	} else {
 		a.added.Poke()
 	}

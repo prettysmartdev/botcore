@@ -329,7 +329,9 @@ func (r *rig) follow(sel model.Selector, start feed.Start) *sink {
 func (r *rig) followWith(sel model.Selector, start feed.Start, s *sink) *sink {
 	ctx, cancel := context.WithCancel(r.Context())
 	s.stop = cancel
-	go func() { s.done <- r.feed.Follow(ctx, sel, start, s) }()
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.done <- r.feed.Follow(ctx, sel, start, s) }()
+	r.Cleanup(func() { cancel(); <-ended })
 	return s
 }
 

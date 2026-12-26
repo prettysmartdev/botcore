@@ -114,24 +114,34 @@ func outboxTargets(all []BridgeOptions) []outbox.Target {
 	return out
 }
 
+// errBridgesStopped is for a job that comes after the end. It comes again.
+var errBridgesStopped = fmt.Errorf("%w: botcore has stopped", model.ErrUnavailable)
+
 func (b *bridges) run(ctx context.Context) {
+	// Also a bridge that returns too early leaves no job behind that is being stored.
+	jobs := pace.NewTasks()
+	defer jobs.Close()
 	var wg sync.WaitGroup
 	for i, o := range b.all {
 		for _, q := range o.Receive {
-			wg.Go(func() { b.receive(ctx, b.ids[i], o.Bridge, q) })
+			wg.Go(func() { b.receive(ctx, jobs, b.ids[i], o.Bridge, q) })
 		}
 	}
 	wg.Wait()
 }
 
-func (b *bridges) receive(ctx context.Context, id Identity, from driver.Bridge, queue string) {
+func (b *bridges) receive(ctx context.Context, jobs *pace.Tasks, id Identity, from driver.Bridge, queue string) {
 	name := from.Info().Name
 	for ctx.Err() == nil {
 		err := pace.Caught(b.log, "receiving jobs", func() error {
 			return from.Receive(ctx, queue, func(ctx context.Context, tx driver.Tx, j driver.Job) error {
 				// The bridge may call this from anywhere.
-				return pace.Caught(b.log, "submitting a job", func() error { return b.submit(ctx, id, tx, name, queue, j) },
-					"bridge", name, "queue", queue, "job", j.ID)
+				err := errBridgesStopped
+				jobs.Do(func() {
+					err = pace.Caught(b.log, "submitting a job", func() error { return b.submit(ctx, id, tx, name, queue, j) },
+						"bridge", name, "queue", queue, "job", j.ID)
+				})
+				return err
 			})
 		}, "bridge", name, "queue", queue)
 		if ctx.Err() != nil {

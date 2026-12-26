@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -69,7 +70,11 @@ func TestOneLineForALostDatabase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		<-done
+		closeApp(t, app)
+	}()
 	for n := 1; n <= 2; n++ {
 		st.out.Store(true)
 		from := st.fail.Load()
@@ -91,9 +96,9 @@ func TestOneLineForALostDatabase(t *testing.T) {
 // error, and so is everything else.
 func TestOtherLinesAreNotHeldBack(t *testing.T) {
 	st, out := &unplugged{Store: dbtest.Open(t).Store}, &output{}
-	life, end := context.WithCancel(t.Context())
-	defer end()
-	log := watchOutages(life, st, out.log().With("a", 1)).With("b", 2)
+	beside := pace.NewTasks()
+	defer beside.Close()
+	log := watchOutages(beside, st, out.log().With("a", 1)).With("b", 2)
 	log.Error("another error", "err", errors.New("oops"))
 	if s := out.String(); !strings.Contains(s, `msg="another error" a=1 b=2 err=oops`) {
 		t.Errorf("the log is %s", s)
@@ -103,7 +108,7 @@ func TestOtherLinesAreNotHeldBack(t *testing.T) {
 	if !strings.Contains(s, "a=1 b=2 err=") || strings.Contains(s, "the database is") {
 		t.Errorf("the log is\n%s", s)
 	}
-	end()
+	beside.Close()
 	log.Warn("after the end", slog.Any("err", store.ErrLocked))
 	if s := out.String(); !strings.Contains(s, "after the end") {
 		t.Errorf("the log is\n%s", s)
@@ -127,7 +132,9 @@ func TestMistakeIsNoAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		away := func() error { return model.ErrUnavailable }
 		st, out := &scripted{next: []func() error{away, func() error { panic("a mistake of the test") }, away, func() error { return nil }}}, &output{}
-		watchOutages(t.Context(), st, out.log()).Error("a call", "err", model.ErrUnavailable)
+		beside := pace.NewTasks()
+		defer beside.Close()
+		watchOutages(beside, st, out.log()).Error("a call", "err", model.ErrUnavailable)
 		time.Sleep(2500 * time.Millisecond)
 		synctest.Wait()
 		if s := out.String(); !strings.Contains(s, "the database is lost") || strings.Contains(s, "the database is back") {

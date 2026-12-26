@@ -279,6 +279,7 @@ func testApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeApp(t, app) })
 	return app
 }
 

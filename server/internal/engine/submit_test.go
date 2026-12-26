@@ -46,7 +46,7 @@ func small(t *testing.T, conns int32) (*rig, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
+	t.Cleanup(func() { cancel(); e.Close() })
 	return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, pool
 }
 

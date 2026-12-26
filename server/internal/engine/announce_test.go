@@ -235,6 +235,7 @@ func TestAnnouncements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(e.Close)
 	does := func(what, want string, do func() error) {
 		t.Helper()
 		if err := do(); err != nil {
@@ -431,6 +432,7 @@ func TestMistakeInOnePartOfAnAnnouncement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(e.Close)
 	st.announce(t.Context(), store.Committed{Wakes: []driver.Wake{{Thread: "a"}, {Thread: "b"}}, Events: true, Deleted: true})
 	if !slices.Equal(q.woken, []string{"b"}) {
 		t.Errorf("woken: %q; want b", q.woken)

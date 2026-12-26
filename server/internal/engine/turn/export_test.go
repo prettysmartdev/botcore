@@ -22,6 +22,6 @@ const MostWaiting = checksAtOnce
 // EarlyChecks are the checks of early text alone, with a store that only answers
 // them.
 func EarlyChecks(ask func(context.Context, []store.TextKey) ([]store.TextState, error)) (check func(context.Context, store.TextKey) (store.TextState, error), waiting func() int) {
-	c := &checks{ask: ask, log: slog.New(slog.DiscardHandler)}
+	c := newChecks(ask, slog.New(slog.DiscardHandler))
 	return c.check, c.length
 }

@@ -61,6 +61,7 @@ func TestBridgeStartsAgainWhateverTheSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeApp(t, app) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); app.bridges.run(ctx) }()

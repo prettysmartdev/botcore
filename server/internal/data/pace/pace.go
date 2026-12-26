@@ -1,7 +1,7 @@
 // Package pace has the waiting that loops do: a nudge that says "look now", a
 // pause that a context ends, waits that grow while something fails, a limited
-// number of places, and a loop made of these. It knows no database, and logs
-// nothing but a mistake in what it runs.
+// number of places, a loop made of these, and the tasks that go on beside the calls
+// to an owner. It knows no database, and logs nothing but a mistake in what it runs.
 package pace
 
 import (

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -72,7 +73,9 @@ func TestHowOftenTheCommandLayerLooks(t *testing.T) {
 	t.Run("whether the database is back", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := &timed{began: time.Now(), unwell: 3}
-			log := watchOutages(t.Context(), s, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			beside := pace.NewTasks()
+			defer beside.Close()
+			log := watchOutages(beside, s, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			log.Error("a call failed", "err", model.ErrUnavailable)
 			time.Sleep(time.Minute)
 			s.want(t, "it asked", 0, 1000, 2000, 3000)

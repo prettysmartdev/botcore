@@ -63,6 +63,7 @@ func newRigWith(t *testing.T, limits model.TreeLimits) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(turns.Close)
 	return &rig{T: t, ctx: ctx, db: db, st: db.Store, turns: turns}
 }
 

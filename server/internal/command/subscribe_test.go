@@ -137,7 +137,7 @@ func TestSubscribeEndsWithItsToken(t *testing.T) {
 	follow := func(id Identity, sel model.Selector) chan *Error {
 		sink := noSink{started: make(chan struct{}, 1)}
 		done := make(chan *Error, 1)
-		go func() { done <- r.app.Commands.Subscribe(t.Context(), id, sel, SubscribeFrom{}, sink) }()
+		r.calls.Go(func() { done <- r.app.Commands.Subscribe(t.Context(), id, sel, SubscribeFrom{}, sink) })
 		select {
 		case <-sink.started:
 		case e := <-done:
@@ -201,9 +201,9 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 		t.Fatal(e)
 	}
 	sink := textSink{noSink{}, make(chan struct{}, 1), make(chan model.EarlyText, 100)}
-	go func() {
+	r.calls.Go(func() {
 		_ = c.Subscribe(ctx, Local(), model.Selector{Under: model.Scope{"other"}}, SubscribeFrom{}, sink)
-	}()
+	})
 	await.Get(t, "the subscriber to be live", sink.live)
 	early := func(id Identity, l model.Lease, offset int64, text string) *Error {
 		_, e := c.StreamText(ctx, id, l, a.Turn.ID, "k", offset, text, true)

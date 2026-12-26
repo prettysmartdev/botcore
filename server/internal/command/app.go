@@ -14,6 +14,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -46,7 +47,7 @@ type App struct {
 	eng      *engine.Engine
 	bridges  *bridges
 	log      *slog.Logger
-	end      context.CancelFunc // of what goes on beside the calls
+	beside   *pace.Tasks        // what goes on beside the calls, but for the engine's
 	db       *database.Database // nil if the caller opened the store
 }
 
@@ -62,22 +63,23 @@ type AppOptions struct {
 	Logger   *slog.Logger
 }
 
-// NewApp checks the configuration and connects the parts on a store.
+// NewApp checks the configuration and connects the parts on a store. The caller
+// closes the App before the store.
 func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	life, end := context.WithCancel(context.Background())
+	beside := pace.NewTasks()
 	made := false
 	defer func() {
 		if !made {
-			end()
+			beside.Close()
 		}
 	}()
-	o.Logger = watchOutages(life, st, o.Logger)
+	o.Logger = watchOutages(beside, st, o.Logger)
 	access := newAccess(st, cfg.Token, o.Logger)
 	access.limits = cfg.Limits.OrDefault()
-	access.life = life
+	access.beside = beside
 	if o.TokenTTL > 0 {
 		access.ttl = o.TokenTTL
 	}
@@ -103,7 +105,7 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
 	made = true
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, end: end}, nil
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
@@ -162,19 +164,22 @@ func versionFix(e *model.SchemaError) string {
 	return "run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it"
 }
 
-// Close closes the database that OpenApp opened. No operation may be
-// running, and Run has to have returned if it was called.
+// Close waits until nothing goes on beside the calls, and then closes the database
+// that OpenApp opened. No operation may be running, and Run has to have returned
+// if it was called.
 func (a *App) Close() error {
-	a.end()
+	a.beside.Close()
+	a.eng.Close()
 	if a.db == nil {
 		return nil
 	}
 	return a.db.Close()
 }
 
-// Run works until ctx ends. After that, nothing goes on in the background.
+// Run works until ctx ends. After that, nothing goes on in the background but what
+// calls that are open still have there. Close ends that too.
 func (a *App) Run(ctx context.Context) error {
-	defer a.end()
+	defer a.beside.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()

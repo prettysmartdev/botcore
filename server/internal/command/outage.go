@@ -21,10 +21,10 @@ import (
 // lock, and the line is logged after all. If it doesn't, one line says so, the
 // others are dropped, and another line says when it is back.
 type outage struct {
-	st    store.Store
-	log   *slog.Logger    // the one that the lines go to
-	life  context.Context // the instance's
-	retry time.Duration
+	st     store.Store
+	log    *slog.Logger // the one that the lines go to
+	beside *pace.Tasks  // the instance's, which have the goroutine that asks
+	retry  time.Duration
 
 	mu     sync.Mutex
 	asking bool
@@ -44,9 +44,10 @@ const heldLines = 100
 // askTimeout is how long the database may take to answer.
 const askTimeout = 5 * time.Second
 
-// watchOutages returns a logger that writes to log.
-func watchOutages(life context.Context, st store.Store, log *slog.Logger) *slog.Logger {
-	o := &outage{st: st, log: log, life: life, retry: time.Second}
+// watchOutages returns a logger that writes to log. It holds nothing back once
+// beside have ended.
+func watchOutages(beside *pace.Tasks, st store.Store, log *slog.Logger) *slog.Logger {
+	o := &outage{st: st, log: log, beside: beside, retry: time.Second}
 	return slog.New(outageHandler{log.Handler(), o})
 }
 
@@ -54,12 +55,14 @@ func watchOutages(life context.Context, st store.Store, log *slog.Logger) *slog.
 func (o *outage) takes(to slog.Handler, r slog.Record) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.life.Err() != nil {
+	if o.beside.Ended() {
 		return false
 	}
 	if !o.asking {
+		if !o.beside.Go(o.ask) {
+			return false
+		}
 		o.asking = true
-		go o.ask()
 	}
 	if o.lost || len(o.held) == heldLines {
 		o.drops++
@@ -74,17 +77,17 @@ func noAnswer(err error) bool {
 	return errors.Is(err, model.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, pace.ErrCaught)
 }
 
-// ask asks the database until it answers.
-func (o *outage) ask() {
+// ask asks the database until it answers or life ends.
+func (o *outage) ask(life context.Context) {
 	began := time.Now()
 	for {
-		ctx, cancel := context.WithTimeout(o.life, askTimeout)
+		ctx, cancel := context.WithTimeout(life, askTimeout)
 		err := pace.Caught(o.log, "asking the database whether it is there", func() error {
 			_, err := o.st.Token(ctx, "") // no token has this id, so nothing is found
 			return err
 		})
 		cancel()
-		if o.life.Err() != nil || err == nil || !noAnswer(err) {
+		if life.Err() != nil || err == nil || !noAnswer(err) {
 			break
 		}
 		o.mu.Lock()
@@ -95,14 +98,14 @@ func (o *outage) ask() {
 			o.log.Error("the database is lost: calls fail and turns wait until it is back", "err", err)
 		}
 		o.mu.Unlock()
-		pace.Sleep(o.life, o.retry)
+		pace.Sleep(life, o.retry)
 	}
 	o.mu.Lock()
 	held, drops, lost := o.held, o.drops, o.lost
 	o.held, o.drops, o.lost, o.asking = nil, 0, false, false
 	o.mu.Unlock()
 	if lost {
-		if o.life.Err() == nil {
+		if life.Err() == nil {
 			o.log.Info("the database is back", "after", time.Since(began).Round(time.Millisecond), "dropped_lines", drops)
 		}
 		return
