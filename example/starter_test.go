@@ -1,65 +1,78 @@
 package example_test
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // devBotcore is a "botcore dev" of a project.
 type devBotcore struct {
+	*testkit.Process
 	URL, Token string
-	cmd        *exec.Cmd
-	log        string
 }
 
 func startDev(t *testing.T, project string, args ...string) *devBotcore {
 	t.Helper()
 	botcore, _ := binaries(t)
-	d := &devBotcore{log: filepath.Join(t.TempDir(), "dev.log")}
-	log := must(os.Create(d.log))(t)
-	defer log.Close()
-	d.cmd = exec.Command(botcore, append([]string{"dev"}, args...)...)
-	d.cmd.Dir, d.cmd.Stderr = project, log
+	cmd := exec.Command(botcore, append([]string{"dev"}, args...)...)
+	cmd.Dir = project
 	// The default is that of "botcore serve", and the tests that kill something would
 	// wait for it.
-	d.cmd.Env = append(os.Environ(), "BOTCORE_LEASE_TTL=4s")
-	out := must(d.cmd.StdoutPipe())(t)
-	if err := d.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = d.cmd.Process.Kill()
-		_ = d.cmd.Wait()
-		if t.Failed() {
-			t.Logf("botcore dev:\n%s", d.said(t))
+	cmd.Env = append(os.Environ(), "BOTCORE_LEASE_TTL=4s")
+	out := filepath.Join(t.TempDir(), "out")
+	stdout := must(os.Create(out))(t)
+	defer stdout.Close()
+	cmd.Stdout = stdout
+	d := &devBotcore{Process: startLogged(t, "botcore dev", cmd)}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	testkit.Until(ctx, t, "botcore dev to say where it is", func() bool {
+		select {
+		case <-d.Dead():
+			t.Fatalf("botcore dev has ended:\n%s", d.Said())
+		default:
 		}
+		for line := range strings.Lines(string(must(os.ReadFile(out))(t))) {
+			line, whole := strings.CutSuffix(line, "\n")
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "BOTCORE_URL="); ok && whole {
+				d.URL = v
+			}
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "BOTCORE_TOKEN="); ok && whole {
+				d.Token = v
+			}
+		}
+		return d.URL != "" && d.Token != ""
 	})
-	lines := bufio.NewScanner(out)
-	for lines.Scan() {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(lines.Text()), "BOTCORE_URL="); ok {
-			d.URL = v
-		}
-		if v, ok := strings.CutPrefix(strings.TrimSpace(lines.Text()), "BOTCORE_TOKEN="); ok {
-			d.Token = v
-			return d
-		}
-	}
-	t.Fatalf("botcore dev has ended:\n%s", d.said(t))
-	return nil
+	return d
 }
 
-func (d *devBotcore) said(t *testing.T) string { return string(must(os.ReadFile(d.log))(t)) }
+// startLogged starts a program that ends with the test at the latest, and shows
+// what it said if the test fails.
+func startLogged(t *testing.T, name string, cmd *exec.Cmd) *testkit.Process {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "log")
+	p := must(testkit.Start(cmd, log))(t)
+	t.Cleanup(func() {
+		p.Kill()
+		if t.Failed() {
+			t.Log(name)
+			testkit.ShowLog(t, log)
+		}
+	})
+	return p
+}
 
 // The files that "botcore init" writes compile, and work with a "botcore dev" in the
 // same directory. The modules are the ones of this repository, not released ones.
@@ -96,104 +109,70 @@ func TestStarter(t *testing.T) {
 	}
 
 	d := startDev(t, project, "--no-tui")
+	run := func(args ...string) *testkit.Process {
+		t.Helper()
+		return startLogged(t, "starter "+args[0], command(starter, args...))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
 	// The client comes first. The log says what is missing.
-	asked := command(starter, "client", "good morning")
-	var reply bytes.Buffer
-	asked.Stdout, asked.Stderr = &reply, &reply
-	if err := asked.Start(); err != nil {
-		t.Fatal(err)
+	asked := run("client", "good morning")
+	testkit.Until(ctx, t, "the log to say that there is no runner", func() bool {
+		return strings.Contains(d.Said(), "no runner that is connected here serves its runtime  runtime=echo")
+	})
+	runner := run("runner")
+	if !asked.Wait(time.Minute) {
+		t.Fatal("the client got no reply")
 	}
-	for began := time.Now(); !strings.Contains(d.said(t), "no runner that is connected here serves its runtime  runtime=echo"); time.Sleep(50 * time.Millisecond) {
-		if time.Since(began) > 20*time.Second {
-			t.Fatal("nothing says that there is no runner")
-		}
-	}
-	runner := command(starter, "runner")
-	if err := runner.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- asked.Wait() }()
-	select {
-	case err := <-ended:
-		if err != nil || reply.String() != "You said: good morning \n{\"status\":\"done\"}\n" {
-			t.Errorf("the client says %q, %v", reply.String(), err)
-		}
-	case <-time.After(30 * time.Second):
-		_ = asked.Process.Kill()
-		t.Error("the client got no reply")
+	if asked.Code() != 0 || asked.Said() != "You said: good morning \n{\"status\":\"done\"}\n" {
+		t.Errorf("the client says %q and ends with %d", asked.Said(), asked.Code())
 	}
 
 	// The usual day: the runner is killed in the middle of a reply and started again.
 	long := strings.TrimSpace(strings.Repeat("word ", 60)) // three seconds
-	asked = command(starter, "client", long)
-	reply.Reset()
-	asked.Stdout, asked.Stderr = &reply, &reply
-	if err := asked.Start(); err != nil {
-		t.Fatal(err)
-	}
-	starts := func() int { return strings.Count(d.said(t), "turn started") }
+	asked = run("client", long)
 	until := func(n int) time.Duration {
 		t.Helper()
 		began := time.Now()
-		for ; starts() < n; time.Sleep(20 * time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatalf("%d turns have started; want %d", starts(), n)
-			}
-		}
+		testkit.Until(ctx, t, fmt.Sprintf("start %d of a turn", n), func() bool { return strings.Count(d.Said(), "turn started") >= n })
 		return time.Since(began)
 	}
 	until(2)
-	if err := runner.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = runner.Wait()
-	runner = command(starter, "runner")
-	if err := runner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	runner.Kill()
+	runner = run("runner")
 	took := until(3)
 	t.Logf("the new runner had the turn after %s", took)
 	if took > 15*time.Second {
 		t.Errorf("the new runner waited %s for the turn", took)
 	}
-	if err := asked.Wait(); err != nil || !strings.HasSuffix(reply.String(), "You said: "+long+" \n{\"status\":\"done\"}\n") {
-		t.Errorf("after the restart, the client says %q, %v", reply.String(), err)
+	if !asked.Wait(time.Minute) {
+		t.Fatal("the client got no reply after the restart")
+	}
+	if asked.Code() != 0 || !strings.HasSuffix(asked.Said(), "You said: "+long+" \n{\"status\":\"done\"}\n") {
+		t.Errorf("after the restart, the client says %q and ends with %d", asked.Said(), asked.Code())
 	}
 
 	// It stops when it is asked to, also in the middle of a reply, and the next runner
 	// goes on with that.
 	long = strings.TrimSpace(strings.Repeat("word ", 300)) // fifteen seconds
-	asked = command(starter, "client", long)
-	asked.Stdout, asked.Stderr = nil, nil
-	if err := asked.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = asked.Process.Kill(); _ = asked.Wait() }()
+	run("client", long)
 	until(4)
-	asking := time.Now()
-	if err := runner.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
+	interrupt := func(limit time.Duration) {
+		t.Helper()
+		runner.Signal(syscall.SIGINT)
+		if !runner.Wait(limit) {
+			t.Fatalf("the runner goes on for %s after it was asked to stop", limit)
+		}
+		if runner.Code() != 0 {
+			t.Errorf("the runner stops with %d", runner.Code())
+		}
 	}
-	if err := runner.Wait(); err != nil {
-		t.Errorf("the runner stops with %v", err)
-	}
-	if took := time.Since(asking); took > 10*time.Second {
-		t.Errorf("the runner took %s to stop", took)
-	}
-	runner = command(starter, "runner")
-	if err := runner.Start(); err != nil {
-		t.Fatal(err)
-	}
+	interrupt(10 * time.Second)
+	runner = run("runner")
 	t.Logf("after a clean stop, the next runner had the turn after %s", until(5))
-	if err := runner.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.Wait(); err != nil {
-		t.Errorf("the second runner stops with %v", err)
-	}
+	interrupt(time.Minute)
 	for _, want := range []string{"turn started   echo  thread ", "turn done      echo  thread "} {
-		if !strings.Contains(d.said(t), want) {
+		if !strings.Contains(d.Said(), want) {
 			t.Errorf("the log has no %q", want)
 		}
 	}
@@ -204,7 +183,7 @@ func TestDevRestarts(t *testing.T) {
 	project := t.TempDir()
 	// One that no other botcore dev looks for. While this one is down, another test
 	// could take it otherwise, and the runner and the client would go there.
-	_, port, _ := strings.Cut(freeAddr(t), ":")
+	_, port, _ := strings.Cut(testkit.Reserve(t).String(), ":")
 	d := startDev(t, project, "--no-tui", "--port", port)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -240,10 +219,7 @@ func TestDevRestarts(t *testing.T) {
 
 	// As if the machine went down: nobody has time to clean up.
 	url := d.URL
-	if err := d.cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = d.cmd.Wait()
+	d.Kill()
 	stopFirst()
 	d = startDev(t, project, "--no-tui", "--port", port)
 	if d.URL != url {
@@ -264,7 +240,7 @@ func TestDevRestarts(t *testing.T) {
 
 // The same on a Postgres database, whose tables it makes.
 func TestDevPostgres(t *testing.T) {
-	dsn := newDatabase(t)
+	dsn := testkit.Database(t, "example")
 	if !strings.HasPrefix(dsn, "postgres") {
 		t.Skip("BOTCORE_TEST_DATABASE_URL is not set")
 	}

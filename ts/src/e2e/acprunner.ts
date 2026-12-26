@@ -17,6 +17,8 @@ import type { Workspace } from "@botcore/sdk/acp";
 import { run } from "@botcore/sdk/runtime";
 import type { Runtime } from "@botcore/sdk/runtime";
 
+import "./orphan.js";
+
 const { BOTCORE_URL = "", BOTCORE_TOKEN = "", ...rest } = process.env;
 const { EXAMPLE_ACP_COMMAND = "", EXAMPLE_ACP_ROOT = "", EXAMPLE_ACP_SHARED: shared, EXAMPLE_ACP_HOST: host } = rest;
 

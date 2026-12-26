@@ -6,6 +6,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // turnsQuery reads up to $4 turns of the thread $1 with the numbers $2 down to $3
@@ -33,7 +34,7 @@ const turnsQuery = `SELECT u.id::text, u.n, u.status, u.attempts, u.runtime_vers
 // steps are of the same moment.
 func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPlace, limit, steps int) (page store.TurnPage, err error) {
 	if !isID(thread) {
-		return page, notFound("thread", thread)
+		return page, ops.NotFound("thread", thread)
 	}
 	newest, oldest := after.Span()
 	rows, err := s.pool.Query(ctx, turnsQuery, thread, newest, oldest, limit+1, after.Step, steps+1, store.KeyBytes)
@@ -78,7 +79,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 		return page, dbErr(ctx, err)
 	}
 	if !there {
-		return page, notFound("thread", thread)
+		return page, ops.NotFound("thread", thread)
 	}
 	return store.PageOfTurns(found, limit, steps), nil
 }

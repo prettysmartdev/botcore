@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // app is the backend of a front end. Its users log in with their name as the
@@ -221,7 +222,7 @@ func TestBFFReloadMidReply(t *testing.T) {
 
 	first := &page{t: t, api: api, thread: th}
 	drop := first.connect(ctx)
-	until(ctx, t, "the page to be live", first.is(func() bool { return first.live }))
+	testkit.Until(ctx, t, "the page to be live", first.is(func() bool { return first.live }))
 	if status, body := ask(ctx, t, "ann", "POST", api+"/threads/"+string(th)+"/submit", `{"text":"talk"}`); status != http.StatusOK {
 		t.Fatalf("submit: %d %s", status, body)
 	}
@@ -242,7 +243,7 @@ func TestBFFReloadMidReply(t *testing.T) {
 	for range 4 {
 		say(5)
 		// The page has early text that isn't stored, or it is just being stored.
-		until(ctx, t, "the reply so far", first.is(func() bool { return first.text == reply.String() }))
+		testkit.Until(ctx, t, "the reply so far", first.is(func() bool { return first.text == reply.String() }))
 		say(3)
 		drop()
 		saved := first.lastID
@@ -254,11 +255,11 @@ func TestBFFReloadMidReply(t *testing.T) {
 		pages = append(pages, anew)
 	}
 	for i, p := range pages {
-		until(ctx, t, fmt.Sprintf("page %d to have the reply so far", i), p.is(func() bool { return p.text == reply.String() }))
+		testkit.Until(ctx, t, fmt.Sprintf("page %d to have the reply so far", i), p.is(func() bool { return p.text == reply.String() }))
 	}
 	stop()
 	for i, p := range pages {
-		until(ctx, t, fmt.Sprintf("the turn to end on page %d", i), p.is(func() bool { return p.ended }))
+		testkit.Until(ctx, t, fmt.Sprintf("the turn to end on page %d", i), p.is(func() bool { return p.ended }))
 	}
 
 	log := must(readLog(ctx, c, th))(t)

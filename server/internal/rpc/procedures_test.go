@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -14,7 +15,7 @@ import (
 // Every procedure in the schema refuses a call without a token, whatever it is.
 // The list is the schema's own, so a new procedure is in it.
 func TestEveryProcedureNeedsAToken(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	n := 0
 	for _, file := range []protoreflect.FileDescriptor{botcorev1.File_botcore_v1_runtime_proto, botcorev1.File_botcore_v1_client_proto} {
 		for i := range file.Services().Len() {

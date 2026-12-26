@@ -16,13 +16,14 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/server"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // databases runs a test on SQLite, and on Postgres if there is one.
 func databases(t *testing.T, test func(t *testing.T, url string)) {
-	t.Run("sqlite", func(t *testing.T) { test(t, sqliteDatabase(t)) })
+	t.Run("sqlite", func(t *testing.T) { test(t, testkit.SQLite(t, "")) })
 	if os.Getenv("BOTCORE_TEST_DATABASE_URL") != "" {
-		t.Run("postgres", func(t *testing.T) { test(t, newDatabase(t)) })
+		t.Run("postgres", func(t *testing.T) { test(t, testkit.Database(t, "example")) })
 	}
 }
 
@@ -192,7 +193,7 @@ func TestFailureEmbeddedRestart(t *testing.T) {
 	th, turns := newThread(ctx, t, c, "order", "order-1")
 	waitType(ctx, t, c, th, "turn.parked")
 	e.botcores[0].kill()
-	eventually(ctx, t, "the restart", func() bool {
+	testkit.Until(ctx, t, "the restart", func() bool {
 		e.botcores[0].mu.Lock()
 		defer e.botcores[0].mu.Unlock()
 		return e.botcores[0].starts > 1

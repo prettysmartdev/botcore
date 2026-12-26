@@ -32,8 +32,8 @@ type agent struct {
 
 	mu       sync.Mutex
 	session  sdk.SessionId
-	in       *inbox // where updates go, or nil while there is no prompt
-	replayed int    // pieces of conversation seen while loading
+	in       *arrivals // where updates go, or nil while there is no prompt
+	replayed int       // pieces of conversation seen while loading
 }
 
 // launch starts the agent and agrees on the protocol with it. ctx bounds only
@@ -184,10 +184,10 @@ func (a *agent) setSession(id string) {
 }
 
 // prompt sends one prompt and returns at once. Everything the agent sends
-// arrives in the inbox, and an itemDone comes last. That one always comes, at
+// is put in the arrivals, and an itemDone comes last. That one always comes, at
 // the latest when the process has ended.
-func (a *agent) prompt(blocks []string) *inbox {
-	in := newInbox()
+func (a *agent) prompt(blocks []string) *arrivals {
+	in := newArrivals()
 	a.mu.Lock()
 	a.in = in
 	id := a.session

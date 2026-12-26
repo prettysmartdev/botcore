@@ -2,6 +2,7 @@ package rpc_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -9,7 +10,9 @@ import (
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // sentJobs is a bridge that hands on what it is sent.
@@ -26,7 +29,7 @@ func (b sentJobs) Send(_ context.Context, queue string, j driver.Job) error {
 // repeat of either call adds none.
 func TestJobsOverTheWire(t *testing.T) {
 	sent := make(sentJobs, 10)
-	s := newServer(t, command.Config{SweepInterval: time.Hour},
+	s := newServer(t, config.Config{SweepInterval: time.Hour},
 		command.AppOptions{Bridges: []command.BridgeOptions{{Bridge: sent, Send: []string{"mail", "log"}}}})
 	work := s.work(t, "r1", &botcorev1.Capabilities{Replay: true})
 	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
@@ -38,12 +41,7 @@ func TestJobsOverTheWire(t *testing.T) {
 		t.Helper()
 		var got []string
 		for range want {
-			select {
-			case j := <-sent:
-				got = append(got, j)
-			case <-time.After(15 * time.Second):
-				t.Fatalf("got only the jobs %q; want %q", got, want)
-			}
+			got = append(got, await.Get(t, fmt.Sprintf("the rest of the jobs %q after %q", want, got), sent))
 		}
 		if slices.Sort(got); !slices.Equal(got, want) {
 			t.Fatalf("got the jobs %q; want %q", got, want)

@@ -13,13 +13,12 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // sent tells when a runner is offered a turn.
-type sent chan *turn.Offer
+type sent chan *model.Offer
 
-func (s sent) Send(_ context.Context, w dispatch.Work) error {
+func (s sent) Send(_ context.Context, w model.Work) error {
 	if w.Offer != nil {
 		s <- w.Offer
 	}
@@ -36,17 +35,18 @@ func BenchmarkAppsSubmit(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			db := dbtest.Open(b)
 			ctx, cancel := context.WithCancel(context.Background())
-			e, err := engine.New(db.Store, engine.Options{LeaseTTL: time.Minute, SweepInterval: time.Second, Workers: 4,
-				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+			e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: time.Minute, SweepInterval: time.Second, Workers: 4,
+				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 			if err != nil {
 				b.Fatal(err)
 			}
+			b.Cleanup(e.Close)
 			done := make(chan error, 1)
 			go func() { done <- e.Run(ctx) }()
 			defer func() { cancel(); <-done }()
 			got := make(sent, 1)
 			defer e.Connect(ctx, &dispatch.Runner{ID: "w", MaxTurns: 1, Conn: got, Drop: func() {},
-				Runtimes: map[string]turn.Runtime{"r": {Caps: model.Capabilities{Replay: true}}}})()
+				Runtimes: map[string]model.RuntimeInfo{"r": {Caps: model.Capabilities{Replay: true}}}})()
 			var took []time.Duration
 			for range b.N {
 				th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
@@ -65,7 +65,7 @@ func BenchmarkAppsSubmit(b *testing.B) {
 				committed := time.Now()
 				o := <-got
 				took = append(took, time.Since(committed))
-				if _, _, err := e.Accept(ctx, o.Lease, o.Turn, turn.Runtime{}); err != nil {
+				if _, _, err := e.Accept(ctx, o.Lease, o.Turn, model.RuntimeInfo{}); err != nil {
 					b.Fatal(err)
 				}
 				if _, err := e.Turns.End(ctx, o.Lease, o.Turn, model.TurnDone, nil, "", nil); err != nil {

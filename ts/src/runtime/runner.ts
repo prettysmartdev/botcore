@@ -1,9 +1,26 @@
 import { randomUUID } from "node:crypto";
 
-import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, shortError, toError } from "../core/index.js";
-import type { Logger } from "../core/index.js";
-import { backoff, Bell, checkURL, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
-import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, Offer, Ref, RuntimeInfo, Save } from "../wire/index.js";
+import {
+  backoff,
+  Bell,
+  BotcoreError,
+  defaultLogger,
+  errorText,
+  hasCode,
+  Log,
+  moment,
+  now,
+  onAbort,
+  quote,
+  Lifetime,
+  shortError,
+  sleep,
+  timer,
+  toError,
+} from "../core/index.js";
+import type { Logger, RuntimeInfo } from "../core/index.js";
+import { checkURL, Conn, crashed, untraced, within } from "../wire/index.js";
+import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, MeterProvider, Offer, Ref, Save, TracerProvider } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
@@ -52,6 +69,23 @@ export interface Config {
   runnerId?: string;
   /** Where the runner logs. By default it writes to stderr. */
   logger?: Logger;
+  /**
+   * Makes the runner's spans. The default is the global one of OpenTelemetry, which records nothing
+   * until the program sets another.
+   *
+   * Each run of a turn is a span "turn", in the trace of whoever submitted the turn, with a span
+   * below it for each step. The turn's span is the active one while `runTurn` runs, and the step's
+   * while a step's function does. So the spans of a model client that is instrumented are below the
+   * step that called it. That takes a context manager, which the SDK of OpenTelemetry for Node sets.
+   * No input, output or text of an error is in the runner's spans. aspec/devops/operations.md in the
+   * repository lists them all.
+   *
+   * Nothing that a provider does changes what becomes of a turn, and one that throws is as if there
+   * were none. But one that blocks holds up the whole process, so use one that sends in batches.
+   */
+  tracerProvider?: TracerProvider | undefined;
+  /** Makes the runner's metrics. The default is the global one of OpenTelemetry. */
+  meterProvider?: MeterProvider | undefined;
 }
 
 /**
@@ -75,7 +109,10 @@ export interface Config {
  * ```
  */
 export async function run(config: Config): Promise<void> {
-  await new Runner(config).run(config.signal);
+  const runner = new Runner(config);
+  // The program may have started the runner in a span of its own, which none of the runner's work
+  // belongs to.
+  await within(untraced(), () => runner.run(config.signal));
 }
 
 const invalid = (message: string) => new BotcoreError("invalid", message);
@@ -90,9 +127,9 @@ class Runner {
   readonly #pauseTimeout: number;
 
   // Ends when the runner stops.
-  readonly #running = new Scope();
+  readonly #running = new Lifetime();
   // Outlives #running, for giving the threads up.
-  readonly #grace = new Scope();
+  readonly #grace = new Lifetime();
   // When #grace ends, once the runner stops.
   #stopBy = Infinity;
   readonly #tasks = new Set<Promise<void>>();
@@ -128,13 +165,14 @@ class Runner {
       const { replay = false, steer = false, park = false } = rt.capabilities ?? {};
       this.#hello.runtimes.push({ name: rt.name, version: rt.version ?? "", replay, steer, park });
     }
-    this.#conn = new Conn({ url, token });
+    this.#conn = new Conn({ url, token, tracerProvider: config.tracerProvider, meterProvider: config.meterProvider });
   }
 
   async run(signal: AbortSignal | undefined): Promise<void> {
     const stop = () => this.#running.end(signal?.reason === crashed ? crashed : new Error("the runner is stopping"));
     const undo = signal && onAbort(signal, stop);
     const beating = this.#heartbeats(this.#grace.signal);
+    this.#conn.telemetry.threadsMax(this.#hello.maxTurns);
     try {
       await this.#connect(this.#running.signal);
     } finally {
@@ -147,6 +185,7 @@ class Runner {
       // The leases are renewed until the last thread is given up.
       this.#grace.end(new Error("the runner has stopped"));
       await beating;
+      this.#conn.telemetry.threadsMax(-this.#hello.maxTurns);
       this.#conn.close();
     }
   }
@@ -154,9 +193,13 @@ class Runner {
   /** Keeps a work stream open until the signal ends. */
   async #connect(signal: AbortSignal): Promise<void> {
     for (let attempt = 0; !signal.aborted; attempt++) {
+      let opened = false;
       try {
         await this.#conn.work(signal, this.#hello, {
-          opened: () => (attempt = 0),
+          opened: () => {
+            attempt = 0;
+            opened = true;
+          },
           offer: (o) => this.#offered(o),
           cancel: (thread, turn) => this.#held.get(thread)?.cancelTurn(turn),
           wake: (thread) => this.#held.get(thread)?.woke(),
@@ -167,6 +210,7 @@ class Runner {
         if (hasCode(err, "denied") || hasCode(err, "unsupported_version") || hasCode(err, "invalid")) {
           throw new Error(`botcore refused the runner: ${errorText(toError(err))}`, { cause: err });
         }
+        if (opened) this.#conn.telemetry.reconnect();
         this.#log.warn("connection to botcore broke, reconnecting", { error: err });
         await sleep(backoff(attempt, minReconnect, maxReconnect), signal).catch(() => {});
       }
@@ -206,6 +250,7 @@ class Runner {
       h.before = old.closed;
     }
     this.#held.set(o.lease.thread, h);
+    this.#conn.telemetry.threadsHeld(1);
     this.#newLease.ring();
     this.#makeRoom();
     if (!runtime) {
@@ -216,6 +261,7 @@ class Runner {
         await this.#serve(h, runtime && o);
       } finally {
         h.release();
+        this.#conn.telemetry.threadsHeld(-1);
         if (this.#held.get(h.lease.thread) === h) this.#held.delete(h.lease.thread);
       }
     });
@@ -292,23 +338,41 @@ class Runner {
     session: Session | undefined,
     a: Assignment,
   ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
-    const turn = new TurnRun(h, a.turn);
+    const turn = new TurnRun(h, this.#conn.telemetry, a);
+    try {
+      return await this.#runTurn(h, session, turn, a);
+    } finally {
+      turn.finish();
+    }
+  }
+
+  async #runTurn(
+    h: Hold,
+    session: Session | undefined,
+    turn: TurnRun,
+    a: Assignment,
+  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
     let unstarted = a.turn.id;
     const err = await guard(async () => {
       turn.signal.throwIfAborted(); // a cancel can come before the turn does
       session ??= await this.#open(h, turn, a);
       turn.signal.throwIfAborted();
       unstarted = "";
-      await session.runTurn(turn);
+      await turn.within(() => session!.runTurn(turn));
     });
     // From here on nothing runs. A result can still be stored after the lease has run out, as long
     // as nobody else has the thread, and only botcore knows that.
     h.unrely();
     const end = turn.conclude(err);
+    if (turn.dropped) {
+      await this.#handBack(h, session);
+      return { session: undefined, unstarted: "", stay: false };
+    }
     if (!end) return { session, unstarted, stay: false };
     try {
-      return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
+      return { session, offer: await this.#end(h, turn, end), unstarted: "", stay: true };
     } catch (err) {
+      turn.unconfirmed(err);
       if (hasCode(err, "lease_lost") || hasCode(h.owned.signal.reason, "lease_lost")) {
         h.loseLease();
         turn.log.warn("the thread was lost before the end of the turn was stored", { error: err });
@@ -394,6 +458,18 @@ class Runner {
     }
   }
 
+  /**
+   * Closes the instance, if there is one, and gives a thread up whose turn has to run again. The
+   * turn's attempt counts, or one that breaks each time would never end. There is no pause: the
+   * thread may be somebody else's by now, and botcore can't refuse what a pause does. If botcore
+   * isn't told, the lease has to run out.
+   */
+  async #handBack(h: Hold, session: Session | undefined): Promise<void> {
+    h.handedBack(); // from now on, a close that never settles doesn't hold the thread
+    if (session) await this.#close(h, session);
+    await this.#release(h, { refs: {}, release: true, unstarted: "" });
+  }
+
   async #release(h: Hold, save: Save): Promise<void> {
     try {
       try {
@@ -413,18 +489,18 @@ class Runner {
   /** Returns the refs of a paused instance, or none if it can't be paused. */
   async #pause(h: Hold, session: Session | undefined, until: number): Promise<Record<string, string>> {
     if (!session?.pause) return {};
-    const scope = new Scope(h.owned.signal);
-    const limit = timer(() => scope.end(new Error("the time to pause is over")), until - now());
+    const lifetime = new Lifetime(h.owned.signal);
+    const limit = timer(() => lifetime.end(new Error("the time to pause is over")), until - now());
     let refs: Record<string, string> = {};
     const err = await guard(async () => {
-      scope.signal.throwIfAborted();
-      refs = { ...(await session.pause!(scope.signal)) };
+      lifetime.signal.throwIfAborted();
+      refs = { ...(await session.pause!(lifetime.signal)) };
       for (const [key, value] of Object.entries(refs)) {
         if (typeof value !== "string") throw invalid(`the value of ref ${JSON.stringify(key)} is not a string`);
       }
     });
     clearTimeout(limit);
-    scope.end(new Error("the pause is over"));
+    lifetime.end(new Error("the pause is over"));
     if (!err) return refs;
     h.log.warn("pausing the instance failed, so its refs stay as they were", { error: err });
     return {};
@@ -442,19 +518,19 @@ class Runner {
 
     // The instance outlives the turn and, for its pause, the runner's own signal. But the
     // turn's end also ends an open that is still going on.
-    const scope = new Scope(h.owned.signal);
-    const cut = () => scope.end(turn.signal.reason);
+    const lifetime = new Lifetime(h.owned.signal);
+    const cut = () => lifetime.end(turn.signal.reason);
     turn.signal.addEventListener("abort", cut);
     if (turn.signal.aborted) cut();
-    const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch));
+    const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch), a.ttl);
     let session: Session | undefined;
     const err = await guard(async () => {
-      session = await rt.open(th, scope.signal);
+      session = await rt.open(th, lifetime.signal);
       if (!session) throw new Error("the runtime returned no session");
     });
     turn.signal.removeEventListener("abort", cut);
     if (err) {
-      scope.end(err);
+      lifetime.end(err);
       throw new Error(`opening the instance: ${errorText(err)}`, { cause: err });
     }
     if (turn.signal.aborted) {
@@ -471,7 +547,7 @@ class Runner {
    */
   async #awaitClosed(signal: AbortSignal, closed: Promise<void> | undefined, log: Log): Promise<void> {
     if (!closed) return;
-    const limit = new Scope(signal);
+    const limit = new Lifetime(signal);
     const late = sleep(this.#pauseTimeout, limit.signal).then(
       () => log.warn("an earlier instance of the thread is still not closed, carrying on without waiting"),
       () => {},
@@ -502,7 +578,7 @@ class Runner {
         const err = await guard(async () => {
           if (!rt.deleted) return;
           signal.throwIfAborted();
-          await rt.deleted(toThread(d.thread, d.scope, d.refs, 0, 0), signal);
+          await rt.deleted(toThread(d.thread, d.scope, d.refs, 0, 0, 0), signal);
         });
         if (err) {
           log.warn("cleaning up after a deleted thread failed, botcore will ask again", { error: err });
@@ -521,16 +597,19 @@ class Runner {
   }
 
   /** Ends a turn and returns the offer of the next one, if there is one. */
-  async #end(h: Hold, end: End): Promise<Offer | undefined> {
+  async #end(h: Hold, turn: TurnRun, end: End): Promise<Offer | undefined> {
+    const calls = h.calls.under(turn.context);
     try {
-      return await h.calls.endTurn(h.owned.signal, end);
+      return await calls.endTurn(h.owned.signal, end);
     } catch (err) {
       if (!hasCode(err, "invalid") || end.status === "cancelled") throw err;
       // botcore won't store this result, one of the jobs or the error, for example because of a
       // zero character or its size. The turn can still end, with the reason. Otherwise it would
       // run again, only to end the same way.
       const why = end.status === "done" ? `storing the turn's result: ${errorText(toError(err))}` : (end.error ?? "");
-      return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
+      const offer = await calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
+      turn.refused(err);
+      return offer;
     }
   }
 
@@ -567,7 +646,7 @@ class Runner {
    * here relies on.
    */
   async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<boolean> {
-    const sent = now();
+    const sent = moment();
     let states: Map<string, LeaseState>;
     try {
       const leases = holds.map((h) => h.lease);
@@ -609,8 +688,8 @@ function outOfTime(): Error {
   return new Error("the runner ran out of time to give the thread up");
 }
 
-function toThread(id: string, scope: string[], refs: Record<string, Ref>, lastSeq: number, epoch: number): Thread {
-  return { id, scope, refs, lastSeq, epoch };
+function toThread(id: string, scope: string[], refs: Record<string, Ref>, lastSeq: number, epoch: number, leaseTtl: number): Thread {
+  return { id, scope, refs, lastSeq, epoch, leaseTtl };
 }
 
 /** Calls the runtime's code and returns what it throws, if it does. */

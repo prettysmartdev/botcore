@@ -2,6 +2,8 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +26,10 @@ const option = (name) => args[args.indexOf(name) + 1];
 const url = "http://127.0.0.1:" + option("--port");
 const home = option("--dir");
 function serve(then) {
-  http.createServer((_, res) => res.end(JSON.stringify(args))).listen(option("--port"), "127.0.0.1", then)
+  http.createServer((req, res) => {
+    if (req.url === "/die") res.once("close", () => { console.error("out of luck"); process.exit(7); });
+    res.end(JSON.stringify(args));
+  }).listen(option("--port"), "127.0.0.1", then)
     .on("error", () => { console.error("the port is taken"); process.exit(1); });
 }
 const env = () => fs.writeFileSync(path.join(home, "dev.env"), "# for a runner\\r\\nBOTCORE_URL=" + url + "\\r\\nBOTCORE_TOKEN=a-token\\r\\n");
@@ -34,6 +39,14 @@ ${then}`);
 
 const normal = `process.stdin.on("end", () => process.exit()).resume();
 env(); serve(() => console.error(JSON.stringify({ msg: "botcore is serving" })));`;
+/** What a program runs before it starts a botcore, to have the process as `child`. */
+const catchChild = `let child;
+(await import("node:diagnostics_channel")).subscribe("child_process", (m) => (child = m.process));`;
+/** Has it die, and waits until this process knows that. */
+const die = `await fetch(botcore.url + "/die").catch(() => {});
+child.ref();
+if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));`;
+
 const ask = async (url: string) => (await (await fetch(url)).json()) as string[];
 
 test("it starts and stops one, and removes its directory", async () => {
@@ -97,7 +110,7 @@ test("it says why there is none", async () => {
   await assert.rejects(startBotcore({ binary: join(dir, "nothing") }), /there is no .*nothing/);
   await assert.rejects(startBotcore({ binary: "no-such-botcore" }), /ENOENT/);
   const slow = fake("slow", `console.log("still at it"); setInterval(() => {}, 1000);`);
-  await assert.rejects(startBotcore({ binary: slow, timeout: 1000 }), /not start in time\nstill at it/);
+  await assert.rejects(startBotcore({ binary: slow, timeout: 5000 }), /not start in time\nstill at it/);
 });
 
 test("it takes another port if somebody was faster", async () => {
@@ -170,6 +183,7 @@ test("the end of the test process signals only a botcore that still runs", { ski
   const signalled = async (binary: string, wait: string) => {
     const program = `
       const { startBotcore } = await import(${module});
+      ${catchChild}
       const botcore = await startBotcore({ binary: ${JSON.stringify(binary)} });
       ${wait}
       const signals = [], kill = process.kill;
@@ -181,15 +195,19 @@ test("the end of the test process signals only a botcore that still runs", { ski
   };
   const [one, ...others] = await signalled(fake("lives", normal), "");
   assert.ok(one![0] < 0 && one![1] === "SIGKILL" && others.length === 0);
-  const dies = fake("dies-early", `${normal}\nsetTimeout(() => process.exit(7), 300);`);
   // stop would say so too, but this is a test that forgot it.
-  assert.deepEqual(await signalled(dies, `while (await fetch(botcore.url).then(() => true, () => false));
-      await new Promise((resolve) => setTimeout(resolve, 500));`), []);
+  assert.deepEqual(await signalled(fake("dies-early", normal), die), []);
 });
 
 test("stop says if it had ended by itself", async () => {
-  const botcore = await startBotcore({ binary: fake("dies", `${normal}\nsetTimeout(() => { console.error("out of luck"); process.exit(7); }, 300);`) });
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const started: ChildProcess[] = [];
+  const catches = (m: unknown) => started.push((m as { process: ChildProcess }).process);
+  subscribe("child_process", catches);
+  const botcore = await startBotcore({ binary: fake("dies", normal) }).finally(() => unsubscribe("child_process", catches));
+  const child = started.at(-1)!;
+  await fetch(`${botcore.url}/die`).catch(() => {});
+  child.ref();
+  if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
   await assert.rejects(botcore.stop(), /ended by itself, with the exit code 7\n[^]*out of luck/);
 });
 

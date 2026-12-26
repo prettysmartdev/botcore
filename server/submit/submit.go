@@ -157,6 +157,7 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -183,15 +184,20 @@ type Options struct {
 	Schema string
 	// Logger gets the details of internal errors. Nil means slog.Default().
 	Logger *slog.Logger
+	// TracerProvider gets a span for each submit, below the one in the context if
+	// that has one. The spans of the turn are below it, also those that botcore's
+	// instances and the runner make. Nil means that there is no such span, and that
+	// those of the turn are below the one in the context.
+	TracerProvider trace.TracerProvider
 }
 
 // Submitter submits turns. It is safe for concurrent use.
-type Submitter struct{ op *command.Joined }
+type Submitter struct{ op *command.InAppTx }
 
 // New checks the options. It doesn't touch the database: the first Submit
 // checks that botcore's tables have the version this package was built for.
 func New(o Options) (*Submitter, error) {
-	op, err := command.NewJoined(command.JoinedOptions(o))
+	op, err := command.NewInAppTx(command.InAppTxOptions(o))
 	if err != nil {
 		return nil, err
 	}
@@ -243,19 +249,19 @@ type Result struct {
 }
 
 // Postgres is a transaction on Postgres for Submit and Turn.
-func Postgres(tx pgx.Tx) driver.Tx { return joined{tx} }
+func Postgres(tx pgx.Tx) driver.Tx { return appTx{tx} }
 
 // SQLite is a transaction on SQLite for Submit and Turn.
 func SQLite(tx *sql.Tx) driver.Tx {
 	if tx == nil {
-		return joined{}
+		return appTx{}
 	}
-	return joined{tx}
+	return appTx{tx}
 }
 
-type joined struct{ tx any }
+type appTx struct{ tx any }
 
-func (j joined) Driver() any { return j.tx }
+func (a appTx) Driver() any { return a.tx }
 
 // Submit adds a turn to a thread once tx is committed. Its errors are of the type *Error.
 func (s *Submitter) Submit(ctx context.Context, tx driver.Tx, in Input) (Result, error) {

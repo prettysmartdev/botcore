@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,44 +11,41 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
-// Config is the resolved configuration.
-type Config = config.Config
-
-// ResolveConfig reads the settings from flags and the environment.
-func ResolveConfig(args []string, getenv func(string) string) (Config, []string, error) {
-	return config.Resolve(args, getenv)
-}
-
-// CheckEnviron refuses an environment, in the form of os.Environ, with a
-// BOTCORE_ variable that is no setting, or a setting that is empty.
-func CheckEnviron(environ []string) error { return config.CheckEnviron(environ) }
-
-// What is wrong when botcore can't start, for errors.Is.
+// What is wrong when botcore can't start, for errors.Is. The values are in model,
+// which the entry points don't import.
 var (
 	// ErrNotMigrated: botcore's tables are not there, or older than this build.
-	ErrNotMigrated = schema.ErrNotMigrated
+	ErrNotMigrated = model.ErrNotMigrated
 	// ErrSchemaTooNew: botcore's tables are newer than this build.
-	ErrSchemaTooNew = schema.ErrNewer
+	ErrSchemaTooNew = model.ErrSchemaTooNew
 	// ErrOldLayout: botcore's tables are from before its first release.
-	ErrOldLayout = schema.ErrOldLayout
+	ErrOldLayout = model.ErrOldLayout
 	// ErrUnreachable: the database could not be reached or opened.
-	ErrUnreachable = database.ErrUnreachable
+	ErrUnreachable = model.ErrUnreachable
 	// ErrConfig: a setting or an option is wrong.
-	ErrConfig = config.ErrInvalid
+	ErrConfig = model.ErrConfig
 )
+
+// Invalid makes err an ErrConfig. Its text stays the same.
+func Invalid(err error) error { return config.Invalid(err) }
 
 // SchemaError has the version of the tables that ErrNotMigrated, ErrSchemaTooNew
 // and ErrOldLayout are about.
-type SchemaError = schema.VersionError
+type SchemaError = model.SchemaError
 
 // App is one botcore instance without a frontend: the operations, the
 // access check and the engine behind them.
@@ -57,8 +55,10 @@ type App struct {
 	eng      *engine.Engine
 	bridges  *bridges
 	log      *slog.Logger
-	end      context.CancelFunc // of what goes on beside the calls
+	beside   *pace.Tasks        // what goes on beside the calls, but for the engine's
 	db       *database.Database // nil if the caller opened the store
+	metrics  *telemetry.Metrics
+	unwatch  func() // stops reading db for the metrics
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
@@ -71,24 +71,34 @@ type AppOptions struct {
 	// default.
 	TokenTTL time.Duration
 	Logger   *slog.Logger
+	// TracerProvider and MeterProvider get the spans and the metrics. Nil means that
+	// there are none, and costs nothing. Whoever made them shuts them down, after
+	// Close.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
+	// MetricsInterval is how often the database is asked for the metrics that come
+	// from it. 0 means the default.
+	MetricsInterval time.Duration
 }
 
-// NewApp checks the configuration and connects the parts on a store.
-func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
+// NewApp checks the configuration and connects the parts on a store. The caller
+// closes the App before the store.
+func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	life, end := context.WithCancel(context.Background())
+	beside := pace.NewTasks()
 	made := false
 	defer func() {
 		if !made {
-			end()
+			beside.Close()
 		}
 	}()
-	o.Logger = watchOutages(life, st, o.Logger)
-	access := NewAccess(st, cfg.Token, o.Logger)
+	// Also for a program that embeds botcore and brings a logger of its own.
+	o.Logger = watchOutages(beside, st, slog.New(telemetry.LogHandler(o.Logger.Handler())))
+	access := newAccess(st, cfg.Token, o.Logger)
 	access.limits = cfg.Limits.OrDefault()
-	access.life = life
+	access.beside = beside
 	if o.TokenTTL > 0 {
 		access.ttl = o.TokenTTL
 	}
@@ -96,50 +106,75 @@ func NewApp(st store.Store, cfg Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	install := &installation{st: st}
+	metrics, tracer, err := observers(context.Background(), install, cfg, o)
+	if err != nil {
+		return nil, err
+	}
+	access.metrics = metrics
 	st.SetLimits(cfg.MaxQueued)
+	tuning := config.Tuned()
+	tuning.MetricsInterval = cmp.Or(o.MetricsInterval, tuning.MetricsInterval)
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
 		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
-		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Logger: o.Logger,
+		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Tuning: tuning, Logger: o.Logger,
+		Metrics: metrics, Tracer: tracer,
 	})
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := New(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, Logger: o.Logger})
+	cmds, err := newCommands(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger,
+		tracer: tracer, metrics: metrics, installation: install})
 	if err != nil {
 		return nil, err
 	}
-	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: cfg.SweepInterval, log: o.Logger}
+	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
 	made = true
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, end: end}, nil
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics, unwatch: func() {}}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
 // refuses a schema version it doesn't know. The caller closes the App.
-func OpenApp(ctx context.Context, cfg Config, o AppOptions) (*App, error) {
+func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error) {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	app, err := NewApp(db.Store, cfg, o)
 	if err != nil {
-		db.Close()
+		_ = db.Close()
+		if errors.Is(err, errInstallationKey) {
+			return nil, err
+		}
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
-	app.db = db
-	if _, err := app.Commands.sealer.get(ctx); err != nil {
-		app.Close()
-		return nil, fmt.Errorf("read the key of the page tokens: %w", err)
+	unwatch, err := app.metrics.ObservePools(func() []telemetry.Pool {
+		var out []telemetry.Pool
+		for _, p := range db.Pools() {
+			out = append(out, telemetry.Pool(p))
+		}
+		return out
+	})
+	if err != nil {
+		_ = app.Close()
+		_ = db.Close()
+		return nil, err
 	}
-	if cfg.Token != "" && cfg.Token != DevToken { // that one is for a trial anyway
+	app.unwatch, app.db = unwatch, db
+	if _, err := app.Commands.install.get(ctx); err != nil {
+		_ = app.Close()
+		return nil, fmt.Errorf("read the key of the installation: %w", err)
+	}
+	if cfg.Token != "" && cfg.Token != config.DevToken { // that one is for a trial anyway
 		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
 	}
 	return app, nil
 }
 
-func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
+func openDatabase(ctx context.Context, cfg config.Config) (*database.Database, error) {
 	if err := checkDatabase(cfg); err != nil {
 		return nil, err
 	}
@@ -147,13 +182,13 @@ func openDatabase(ctx context.Context, cfg Config) (*database.Database, error) {
 	return db, withFix(err)
 }
 
-// withFix adds what to do about it to a VersionError, and to an error about a file
+// withFix adds what to do about it to a SchemaError, and to an error about a file
 // that is locked.
 func withFix(err error) error {
 	if errors.Is(err, database.ErrLocked) {
 		return fmt.Errorf("%w; another program has the SQLite file locked: close it, such as a database browser with a change that isn't saved", err)
 	}
-	var version *schema.VersionError
+	var version *model.SchemaError
 	if !errors.As(err, &version) {
 		return err
 	}
@@ -162,28 +197,33 @@ func withFix(err error) error {
 
 // versionFix is what to do about tables of another version. If they are newer, or
 // from before the first release, "botcore migrate" alone would only fail.
-func versionFix(e *schema.VersionError) string {
+func versionFix(e *model.SchemaError) string {
 	switch {
-	case errors.Is(e, schema.ErrNewer):
+	case errors.Is(e, model.ErrSchemaTooNew):
 		return "use a botcore that is at least as new as the one that migrated the database, because a schema never goes back"
-	case errors.Is(e, schema.ErrOldLayout):
+	case errors.Is(e, model.ErrOldLayout):
 		return "use a new, empty database or Postgres schema, or drop botcore's tables and run \"botcore migrate\""
 	}
 	return "run \"botcore migrate\" with this version of botcore, or server.Migrate in a program that embeds it"
 }
 
-// Close closes the database that OpenApp opened. No operation may be
-// running, and Run has to have returned if it was called.
-func (a *App) Close() {
-	a.end()
-	if a.db != nil {
-		a.db.Close()
+// Close waits until nothing goes on beside the calls, and then closes the database
+// that OpenApp opened. No operation may be running, and Run has to have returned
+// if it was called.
+func (a *App) Close() error {
+	a.beside.Close()
+	a.eng.Close()
+	a.unwatch()
+	if a.db == nil {
+		return nil
 	}
+	return a.db.Close()
 }
 
-// Run works until ctx ends. After that, nothing goes on in the background.
+// Run works until ctx ends. After that, nothing goes on in the background but what
+// calls that are open still have there. Close ends that too.
 func (a *App) Run(ctx context.Context) error {
-	defer a.end()
+	defer a.beside.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -196,8 +236,28 @@ func (a *App) Run(ctx context.Context) error {
 // time between the end of Run and Close.
 func (a *App) Flush(ctx context.Context) { a.eng.Flush(ctx) }
 
+// Ready reports whether this instance can take calls and work: the database answers
+// and has the right tables, and the bus is connected or has been given up for looking
+// at the database. If not, reason is one of a few texts that anybody may see, and err
+// has the detail for the log, if there is more. It takes as long as ctx lets it.
+func (a *App) Ready(ctx context.Context) (reason string, err error) {
+	if a.db != nil {
+		// It runs beside the calls. A mistake in the question is no answer.
+		err := pace.Caught(a.log, "asking the database whether it is ready", func() error { return a.db.Check(ctx) })
+		if errors.As(err, new(*model.SchemaError)) {
+			return "the database has another version of botcore's tables", err
+		} else if err != nil {
+			return "the database does not answer", err
+		}
+	}
+	if !a.eng.Connected() {
+		return "botcore is not connected to its other instances yet", nil
+	}
+	return "", nil
+}
+
 // checkDatabase refuses a configuration that names no database.
-func checkDatabase(cfg Config) error {
+func checkDatabase(cfg config.Config) error {
 	if cfg.DatabaseURL == "" {
 		return config.Invalid(errors.New("no database: set BOTCORE_DATABASE_URL to a Postgres URL, or to a SQLite file such as sqlite:botcore.db"))
 	}
@@ -206,7 +266,7 @@ func checkDatabase(cfg Config) error {
 
 // Migrate brings botcore's own tables to this version, and says to out what it
 // did.
-func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
+func Migrate(ctx context.Context, cfg config.Config, out io.Writer) error {
 	if err := checkDatabase(cfg); err != nil {
 		return err
 	}
@@ -227,12 +287,12 @@ func Migrate(ctx context.Context, cfg Config, out io.Writer) error {
 
 // RaiseGeneration makes every cursor that readers have an old one. It works on
 // the database itself, whether instances run or not.
-func RaiseGeneration(ctx context.Context, cfg Config, out io.Writer) error {
+func RaiseGeneration(ctx context.Context, cfg config.Config, out io.Writer) error {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }() // what this did is committed
 	generation, err := db.Store.RaiseGeneration(ctx)
 	var fix *model.FixError
 	if errors.As(err, &fix) {
@@ -277,7 +337,7 @@ func Catalogue() []CLICommand {
 	return []CLICommand{
 		{Name: "serve", Flags: true, Help: "run an instance"},
 		{Name: "dev", NoDatabase: true, Help: "run a botcore for the project in this directory, with everything it needs", Options: []CLIOption{
-			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + DevDir + " in this directory"},
+			{"dir", "DIR", "where the database and the settings for runners and clients go; by default " + config.DevDir + " in this directory"},
 			{"port", "PORT", "the port to listen on; by default the one that the project had last, or else a free one from " + strconv.Itoa(firstPort) + " to " + strconv.Itoa(firstPort+portsOf-1)},
 			{"reset", "", "delete the project's SQLite file first, with all its threads"},
 			{"postgres", "URL", "use this Postgres database instead of the SQLite file, and bring its tables to this version"},
@@ -298,7 +358,7 @@ func Catalogue() []CLICommand {
 		}},
 		{Name: "doctor", Help: "check the database, the clock, the port and whether a runner and a client can connect, and say what to change", Options: []CLIOption{
 			{"url", "URL", "the botcore to check, with the token in BOTCORE_TOKEN; by default BOTCORE_URL, or else the one of botcore dev"},
-			{"dir", "DIR", "the directory of botcore dev; by default " + DevDir + " in this directory"},
+			{"dir", "DIR", "the directory of botcore dev; by default " + config.DevDir + " in this directory"},
 			{"json", "", "print the result as JSON"},
 		}},
 		{Name: "version", NoDatabase: true, Help: "print the version, the commit, and the versions of the schema and of the protocol", Options: []CLIOption{
@@ -311,6 +371,8 @@ func Catalogue() []CLICommand {
 			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
+		{Name: "tenants", Takes: "[ID...] [--json]", Help: "list the tenants with their identifiers in the metrics, or those behind the given ones"},
+		{Name: "runtimes", Takes: "[ID...] [--json]", Help: "list the runtimes with their identifiers in the metrics, or those behind the given ones"},
 		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},
 		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}

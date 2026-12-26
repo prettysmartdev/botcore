@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -29,7 +30,17 @@ type Options struct {
 	// Listen makes it listen on the address in the configuration, with the
 	// certificate there. Without it, the program serves the handler itself.
 	Listen bool
+	// Metrics answers /metrics. Without it there is no such path. It is only served
+	// with Listen.
+	Metrics http.Handler
+	// Finish sends what is left of the telemetry when the instance stops. It is the
+	// last that Run does, and has to return when its context ends. If Open fails, it
+	// isn't called.
+	Finish func(context.Context)
 }
+
+// finishWithin is how long Finish may take.
+const finishWithin = 2 * time.Second
 
 // Instance is one botcore. Run must be called, because it also closes what Open
 // opened.
@@ -40,12 +51,22 @@ type Instance struct {
 	calls calls
 	ran   atomic.Bool
 	// close closes the database.
-	close func()
+	close func() error
 	grace time.Duration // stopTimeout
+	// answerWithin and cutAfter are the constants of these names.
+	answerWithin, cutAfter time.Duration
 
 	srv    *http.Server // nil without a listener
 	ln     net.Listener
 	secure bool
+	// ops is the server for the paths that need no token, if they have an address of
+	// their own.
+	ops   *http.Server
+	opsLn net.Listener
+
+	health  *health
+	metrics http.Handler          // nil for none
+	finish  func(context.Context) // never nil
 
 	// endStreams ends the calls that last. cut ends every call.
 	endStreams context.CancelFunc
@@ -57,11 +78,16 @@ type Instance struct {
 
 // Open opens the database, connects the parts and, if it is to listen, takes the
 // address. If one of these fails, nothing stays open.
-func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error) {
+func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) {
 	if o.App.Logger == nil {
 		o.App.Logger = slog.Default()
 	}
-	i := &Instance{log: o.App.Logger, grace: stopTimeout, calls: calls{none: make(chan struct{})}}
+	i := &Instance{log: o.App.Logger, grace: stopTimeout, answerWithin: answerWithin, cutAfter: cutAfter, calls: calls{none: make(chan struct{})}, metrics: o.Metrics, finish: o.Finish}
+	if i.finish == nil {
+		i.finish = func(context.Context) {}
+	}
+	// It asks no one before Run.
+	i.health = newHealth(func(ctx context.Context) (string, error) { return i.app.Ready(ctx) }, i.log)
 	if o.Listen {
 		if err := i.configure(cfg); err != nil {
 			return nil, err
@@ -74,8 +100,15 @@ func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error)
 	i.app, i.close = app, app.Close
 	if o.Listen {
 		if i.ln, err = net.Listen("tcp", cfg.Listen); err != nil {
-			app.Close()
+			_ = app.Close()
 			return nil, command.CantListen(cfg.Listen, err)
+		}
+		if i.ops != nil {
+			if i.opsLn, err = net.Listen("tcp", cfg.OpsListen); err != nil {
+				_ = i.ln.Close()
+				_ = app.Close()
+				return nil, fmt.Errorf("can't listen on %s: %w; BOTCORE_OPS_LISTEN has to be an address that is free", cfg.OpsListen, err)
+			}
 		}
 		i.srv.MaxHeaderBytes = app.Access.Limits().Header
 	}
@@ -88,7 +121,7 @@ func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error)
 
 // configure makes the HTTP server: HTTP/1.1 and HTTP/2 on one port, with TLS if
 // there is a certificate, else without, for a proxy in front that ends it.
-func (i *Instance) configure(cfg command.Config) error {
+func (i *Instance) configure(cfg config.Config) error {
 	secure, err := cfg.TLS()
 	if err != nil {
 		return err
@@ -100,9 +133,18 @@ func (i *Instance) configure(cfg command.Config) error {
 	i.secure = secure != nil
 	// Its base context is not the one of Run: that would cut every call off in
 	// the middle, commits included, once the instance is told to stop.
-	i.srv = &http.Server{Handler: i.Handler(), Protocols: protocols, TLSConfig: secure,
+	api := i.Handler()
+	errorLog := slog.NewLogLogger(i.log.Handler(), slog.LevelWarn)
+	if cfg.OpsListen == "" {
+		api = i.withOps(api)
+	} else {
+		// Whoever asks here is a stranger, and has nothing to send.
+		i.ops = &http.Server{Handler: i.withOps(http.NotFoundHandler()), ErrorLog: errorLog, MaxHeaderBytes: 16 << 10,
+			ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 3 * time.Minute}
+	}
+	i.srv = &http.Server{Handler: api, Protocols: protocols, TLSConfig: secure, ConnContext: withConn,
 		// Without it, the server writes past the log, and into a view in the terminal.
-		ErrorLog: slog.NewLogLogger(i.log.Handler(), slog.LevelWarn),
+		ErrorLog: errorLog,
 		// The frontend limits the body. There is no ReadTimeout, because it would
 		// end the streams too.
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 3 * time.Minute,
@@ -117,6 +159,15 @@ func (i *Instance) Addr() string {
 		return ""
 	}
 	return i.ln.Addr().String()
+}
+
+// OpsAddr is the address of the health endpoints and the metrics, if they have one of
+// their own.
+func (i *Instance) OpsAddr() string {
+	if i.opsLn == nil {
+		return ""
+	}
+	return i.opsLn.Addr().String()
 }
 
 // Handler takes calls that need a token. It works from Open until Run stops.
@@ -184,6 +235,9 @@ func (i *Instance) Run(ctx context.Context) error {
 		i.warnWithoutToken(ctx)
 		about = append(about, "listen", i.ln.Addr().String(), "tls", i.secure)
 	}
+	if i.ops != nil {
+		about = append(about, "ops_listen", i.OpsAddr())
+	}
 	i.log.Info("botcore is serving", about...)
 
 	working, stopWork := context.WithCancel(ctx)
@@ -202,18 +256,30 @@ func (i *Instance) Run(ctx context.Context) error {
 		}
 		return i.listen()
 	})
+	ops := start(func() error {
+		if i.ops == nil {
+			<-working.Done()
+			return nil
+		}
+		return served(i.opsLn, i.ops.Serve(i.opsLn))
+	})
+	i.health.serving()
 	select {
 	case <-ctx.Done():
 	case <-engine.done:
 	case <-listener.done:
+	case <-ops.done:
 	}
 	asked, began := ctx.Err() != nil, time.Now()
-	if err := errors.Join(listener.failure(), engine.failure()); err != nil {
+	if err := errors.Join(listener.failure(), ops.failure(), engine.failure()); err != nil {
 		i.log.Error("botcore is stopping, because a part of it failed", "calls_have", i.grace, "err", err)
 	} else {
 		i.log.Info("botcore is stopping", "calls_have", i.grace)
 	}
 
+	// Whoever sends calls here hears first that it should stop. This waits for
+	// nothing: a check that runs is broken off.
+	i.health.stop()
 	// No new claims. Submits that wait for their threads end with the engine: their
 	// calls withdraw them and answer, so they take nothing of the time that calls
 	// have, and the database is there for that.
@@ -224,9 +290,21 @@ func (i *Instance) Run(ctx context.Context) error {
 	<-listener.done
 	<-engine.done // and the bridges
 	i.flush()
-	i.close()
+	closing := i.close()
+	if closing != nil {
+		closing = fmt.Errorf("closing the database: %w", closing)
+		i.log.Error("the database didn't close as it should", "err", closing)
+	}
+	// What the stop did is in it too.
+	last, cancel := context.WithTimeout(context.Background(), finishWithin)
+	i.finish(last)
+	cancel()
+	if i.ops != nil {
+		_ = i.ops.Close() // up to here it says that botcore is stopping
+	}
+	<-ops.done
 	i.log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
-	return errors.Join(listener.err, engine.err, unfinished)
+	return errors.Join(listener.err, ops.err, engine.err, unfinished, closing)
 }
 
 // flush lets the other instances know of what the last calls committed, submits
@@ -245,10 +323,15 @@ func (i *Instance) listen() error {
 	} else {
 		err = i.srv.Serve(i.ln)
 	}
+	return served(i.ln, err)
+}
+
+// served is the error of a server that has ended.
+func served(ln net.Listener, err error) error {
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil // Shutdown did it
+		return nil // Shutdown or Close did it
 	}
-	return fmt.Errorf("listening on %s: %w", i.ln.Addr(), err)
+	return fmt.Errorf("listening on %s: %w", ln.Addr(), err)
 }
 
 // finishCalls closes the listener, gives the calls that are open a moment and

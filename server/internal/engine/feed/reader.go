@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Why a reader leaves the live feed, besides its end.
@@ -19,7 +21,7 @@ var (
 // reader is one subscription while it is live. The feed's lock guards it.
 type reader struct {
 	sel    model.Selector
-	signal chan struct{}
+	signal pace.Nudge
 	mark   uint64
 	after  model.Position // what the reader has already when it joins
 	queue  []*item
@@ -36,6 +38,8 @@ type reader struct {
 	// of the early text at hand are still there. It gets that text when they are.
 	textless bool
 	left     error // why it isn't live any more
+	joined   time.Time
+	dropped  int // steps whose text it didn't get because it was behind
 }
 
 func (r *reader) push(it *item, most int) {
@@ -48,13 +52,13 @@ func (r *reader) push(it *item, most int) {
 	}
 	r.queue = append(r.queue, it)
 	r.bytes += len(it.Data)
-	poke(r.signal)
+	r.signal.Poke()
 }
 
 func (r *reader) pushText(s *step) {
 	if r.left == nil {
 		r.dirty[s] = struct{}{}
-		poke(r.signal)
+		r.signal.Poke()
 	}
 }
 
@@ -62,8 +66,9 @@ func (r *reader) pushText(s *step) {
 // is behind is dropped: it reads it again from the database.
 func (r *reader) leave(why error) {
 	if r.left == nil {
+		r.dropped = len(r.dirty)
 		r.left, r.queue, r.dirty = why, nil, nil
-		poke(r.signal)
+		r.signal.Poke()
 	}
 }
 
@@ -88,6 +93,8 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 		return err
 	}
 	sink = &discreet{Sink: sink, own: at.At}
+	f.count.all.Add(1)
+	defer f.count.all.Add(-1)
 	if known {
 		err = sink.Checkpoint(at, false)
 	} else {
@@ -103,6 +110,7 @@ func (f *Feed) Follow(ctx context.Context, sel model.Selector, start Start, sink
 		}
 		switch {
 		case errors.Is(err, errBehind):
+			f.fellBehind(ctx, r)
 		case errors.Is(err, errReload):
 			p, err := f.head(ctx, tenant)
 			if err != nil {
@@ -185,6 +193,7 @@ func (f *Feed) read(ctx context.Context, tenant string, fn func(context.Context)
 	defer f.turns.give(tenant)
 	ctx, cancel := store.Within(ctx)
 	defer cancel()
+	f.o.Metrics.FeedRead(ctx, telemetry.ReadSingle)
 	return fn(ctx)
 }
 
@@ -236,7 +245,10 @@ func (f *Feed) catchUp(ctx context.Context, tenant string, sel model.Selector, a
 			return r, err
 		}
 		var p store.Page
+		_, span := f.o.Tracer.Background(ctx, telemetry.SpanFeedCatchUp, telemetry.Attrs{Tenant: tenant})
 		if err := f.read(ctx, tenant, func(ctx context.Context) (err error) {
+			err = pace.ErrCaught // what it is if the store panics
+			defer func() { read(span, p, err) }()
 			p, err = f.noted(ctx, func() (store.Page, error) { return f.st.Feed(ctx, sel, at.At, f.o.Page) })
 			return err
 		}); err != nil {
@@ -283,20 +295,20 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 		f.active, f.generation, f.from, f.to, f.recent = true, at.Generation, at.At, at.At, nil
 		f.deletes, f.confirmed = -1, time.Time{} // not known yet
 		f.since = time.Now()
-		poke(f.started)
+		f.started.Poke()
 	}
 	if f.generation != at.Generation {
 		if f.generation > at.Generation {
 			return nil, errReload
 		}
 		// The feed is about to find out. This reader waits for that.
-		poke(f.news)
+		f.news.Poke()
 	}
 	fresh := f.fresh()
 	if at.At.Before(f.from) || !fresh && !caughtUp {
 		return nil, nil
 	}
-	r := &reader{sel: sel, signal: make(chan struct{}, 1), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
+	r := &reader{joined: time.Now(), sel: sel, signal: pace.NewNudge(), after: at.At, waits: true, dirty: map[*step]struct{}{}, has: map[stepKey]stored{}}
 	for _, it := range f.recent {
 		if at.At.Before(it.At) && r.covers(it.ThreadID, it.Root, it.Scope) {
 			r.queue = append(r.queue, it)
@@ -313,7 +325,7 @@ func (f *Feed) join(sel model.Selector, at model.Cursor, caughtUp bool) (*reader
 	if r.textless = !fresh; fresh {
 		f.offerTexts(r)
 	}
-	poke(r.signal)
+	r.signal.Poke()
 	return r, nil
 }
 
@@ -325,7 +337,7 @@ func (f *Feed) offerTexts(r *reader) {
 	for _, s := range f.texts {
 		if len(s.buf) > 0 && r.covers(s.thread, s.root, s.scope) {
 			r.dirty[s] = struct{}{}
-			poke(r.signal)
+			r.signal.Poke()
 		}
 	}
 }
@@ -341,6 +353,8 @@ func (r *reader) covers(thread, root string, scope model.Scope) bool {
 
 // live sends a reader what the feed gives it until it leaves.
 func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink) error {
+	f.count.live.Add(1)
+	defer f.count.live.Add(-1)
 	defer func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -372,6 +386,7 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 			if err := sink.Event(it.Event, *at); err != nil {
 				return err
 			}
+			f.delivered(ctx, r, it)
 		}
 		if left != nil {
 			return left
@@ -403,7 +418,7 @@ func (f *Feed) live(ctx context.Context, r *reader, at *model.Cursor, sink Sink)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-r.signal:
+		case <-r.signal.C():
 		case <-soon.C:
 		case <-quiet.C:
 			tick = true

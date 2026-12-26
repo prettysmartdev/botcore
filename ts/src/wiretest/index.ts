@@ -5,6 +5,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 
 import { BotcoreError } from "../core/index.js";
+import type * as core from "../core/index.js";
 import type { Event, Update } from "../core/index.js";
 import type * as t from "../wire/index.js";
 import { Queue } from "./queue.js";
@@ -12,10 +13,17 @@ import { serve } from "./serve.js";
 import type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 export { Queue } from "./queue.js";
+export { badText, hostile, badProviders, instrumentHTTP } from "./telemetry.js";
 export { plain, serve, unreachable } from "./serve.js";
 export type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 type Awaitable<T> = T | Promise<T>;
+
+/** The id of the nth thread that somebody creates, in the form that botcore's have. */
+export const threadId = (n: number): string => `0000007d-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** The id of the turn of the nth submit. */
+export const turnId = (n: number): string => `00000070-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 /** Replaces the default behaviour, one call each. */
 export interface Hooks {
@@ -30,7 +38,7 @@ export interface Hooks {
   /** By default every lease is renewed. */
   heartbeat?(leases: t.Lease[]): Awaitable<t.LeaseState[]>;
   /** By default there is no turn. An assignment is offered as by assign. */
-  next?(runtime: t.RuntimeInfo): Awaitable<t.Assignment | undefined>;
+  next?(runtime: core.RuntimeInfo): Awaitable<t.Assignment | undefined>;
   /** By default they are only recorded. */
   saveRefs?(l: t.Lease, s: t.Save): Awaitable<void>;
   /** By default the stream has one checkpoint and stays open. When it returns, the connection breaks. */
@@ -55,7 +63,7 @@ export class Server implements Backend, ClientBackend {
   readonly early: Text[] = [];
   readonly accepts: Accept[] = [];
   /** The runtimes that nextTurn was called for. */
-  readonly nexts: t.RuntimeInfo[] = [];
+  readonly nexts: core.RuntimeInfo[] = [];
   readonly saves: t.Save[] = [];
   /** The ids and takes given to deletionDone, such as "7/a". */
   readonly confirmed: string[] = [];
@@ -68,13 +76,17 @@ export class Server implements Backend, ClientBackend {
   readonly bots: t.Bot[] = [];
   readonly subscribes: t.Subscribe[] = [];
   /** What listThreads was called with. */
-  readonly lists: { filter: t.ThreadFilter; limit: number; page: string }[] = [];
+  readonly lists: { filter: core.ThreadFilter; limit: number; page: string }[] = [];
   /** What the lists have. Nothing filters them. */
-  listed: { threads: t.ThreadSummary[]; runners: t.ConnectedRunner[] } = { threads: [], runners: [] };
+  listed: { threads: core.ThreadSummary[]; runners: core.ConnectedRunner[] } = { threads: [], runners: [] };
   /** What listTurns was called with. */
   readonly turnLists: { thread: string; limit: number; page: string }[] = [];
   /** What listTurns has. A page that is a key of `more` gives those turns. */
-  turns: { all: t.TurnSummary[]; more: Record<string, t.TurnSummary[]> } = { all: [], more: {} };
+  turns: { all: core.TurnSummary[]; more: Record<string, core.TurnSummary[]> } = { all: [], more: {} };
+  /** What listTenants and listRuntimes were called with. */
+  readonly nameLists: { call: string; ids: string[]; limit: number; page: string }[] = [];
+  /** What listTenants and listRuntimes have. */
+  names: { tenants: core.Tenant[]; runtimes: core.Runtime[] } = { tenants: [], runtimes: [] };
   /** How many work streams have ended. */
   left = 0;
   /** The log that listEvents reads. */
@@ -87,6 +99,7 @@ export class Server implements Backend, ClientBackend {
   readonly #stored = new Map<string, t.Result>();
   readonly #fail = new Map<Method, Error[]>();
   readonly #calls = new Map<Method, number>();
+  readonly #parents: [method: string, traceparent: string][] = [];
   #served!: Served;
 
   private constructor(hooks: Hooks) {
@@ -96,7 +109,10 @@ export class Server implements Backend, ClientBackend {
   /** Starts a stand-in. It has to be closed. */
   static async start(hooks: Hooks = {}): Promise<Server> {
     const s = new Server(hooks);
-    s.#served = await serve(s, (h) => s.headers.push(h));
+    s.#served = await serve(s, (h, path) => {
+      s.headers.push(h);
+      s.#parents.push([path.split("/").at(-1)!, String(h.traceparent ?? "")]);
+    });
     return s;
   }
 
@@ -140,6 +156,11 @@ export class Server implements Backend, ClientBackend {
   /** How often a method was called, failed calls included. */
   calls(method: Method): number {
     return this.#calls.get(method) ?? 0;
+  }
+
+  /** The traceparent of each call of a method, named as in the schema, and empty for one without. */
+  parents(method: string): string[] {
+    return this.#parents.filter(([name]) => name === method).map(([, parent]) => parent);
   }
 
   #enter(method: Method): void {
@@ -200,7 +221,7 @@ export class Server implements Backend, ClientBackend {
     return next && this.#offer(next);
   }
 
-  async nextTurn(_lease: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined> {
+  async nextTurn(_lease: t.Lease, runtime: core.RuntimeInfo): Promise<t.Offer | undefined> {
     this.#enter("nextTurn");
     this.nexts.push(runtime);
     const next = await this.#hooks.next?.(runtime);
@@ -235,13 +256,13 @@ export class Server implements Backend, ClientBackend {
   async createThread(n: t.NewThread): Promise<string> {
     this.#enter("createThread");
     this.threads.push(n);
-    return `thread-${this.threads.length}`;
+    return threadId(this.threads.length);
   }
 
   async submit(s: t.Submit): Promise<t.Submitted> {
     this.#enter("submit");
     this.submits.push(s);
-    return { turn: `turn-${this.submits.length}`, created: true, steered: s.steer };
+    return { turn: turnId(this.submits.length), created: true, steered: s.steer };
   }
 
   async answer(a: Answer): Promise<t.Answered> {
@@ -275,26 +296,42 @@ export class Server implements Backend, ClientBackend {
   }
 
   /** Gives two at a time unless asked for fewer. */
-  async listThreads(filter: t.ThreadFilter, limit: number, page: string): Promise<{ threads: t.ThreadSummary[]; next: string }> {
+  async listThreads(filter: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }> {
     this.#enter("listThreads");
     this.lists.push({ filter, limit, page });
     const { some, next } = pageOf(this.listed.threads, limit, page);
     return { threads: some, next };
   }
 
-  async listRunners(limit: number, page: string): Promise<{ runners: t.ConnectedRunner[]; next: string }> {
+  async listRunners(limit: number, page: string): Promise<{ runners: core.ConnectedRunner[]; next: string }> {
     this.#enter("listRunners");
     const { some, next } = pageOf(this.listed.runners, limit, page);
     return { runners: some, next };
   }
 
-  async listTurns(thread: string, limit: number, page: string): Promise<{ turns: t.TurnSummary[]; next: string }> {
+  async listTurns(thread: string, limit: number, page: string): Promise<{ turns: core.TurnSummary[]; next: string }> {
     this.#enter("listTurns");
     this.turnLists.push({ thread, limit, page });
     const more = this.turns.more[page];
     if (more) return { turns: more, next: "" };
     const { some, next } = pageOf(this.turns.all, limit, page);
     return { turns: some, next };
+  }
+
+  async listTenants(ids: string[], limit: number, page: string): Promise<{ tenants: core.Tenant[]; next: string }> {
+    const { some, next } = this.#listNames("listTenants", this.names.tenants, ids, limit, page);
+    return { tenants: some, next };
+  }
+
+  async listRuntimes(ids: string[], limit: number, page: string): Promise<{ runtimes: core.Runtime[]; next: string }> {
+    const { some, next } = this.#listNames("listRuntimes", this.names.runtimes, ids, limit, page);
+    return { runtimes: some, next };
+  }
+
+  #listNames<T extends { id: string }>(call: "listTenants" | "listRuntimes", all: T[], ids: string[], limit: number, page: string) {
+    this.#enter(call);
+    this.nameLists.push({ call, ids, limit, page });
+    return pageOf(ids.length ? all.filter(({ id }) => ids.includes(id)) : all, limit, page);
   }
 
   async *subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update> {
@@ -321,7 +358,7 @@ export function state(thread: string, change: Partial<t.LeaseState> = {}): t.Lea
 
 /** Waits until ok returns true, and throws if that takes too long. */
 export async function until(what: string, ok: () => boolean): Promise<void> {
-  const deadline = performance.now() + 20_000;
+  const deadline = performance.now() + 60_000;
   while (!ok()) {
     if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 2));

@@ -12,15 +12,26 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 func TestNewChecksOptions(t *testing.T) {
-	for _, o := range []turn.Options{{}, {LeaseTTL: time.Second}, {MaxAttempts: 1}, {LeaseTTL: -1, MaxAttempts: 1}} {
+	for name, change := range map[string]func(*turn.Options){
+		"nothing":               func(o *turn.Options) { *o = turn.Options{} },
+		"no lease":              func(o *turn.Options) { o.LeaseTTL = 0 },
+		"a negative lease":      func(o *turn.Options) { o.LeaseTTL = -1 },
+		"no attempts":           func(o *turn.Options) { o.MaxAttempts = 0 },
+		"no wait":               func(o *turn.Options) { o.WaitRetry = 0 },
+		"no limit for question": func(o *turn.Options) { o.AskLimit = 0 },
+		"no logger":             func(o *turn.Options) { o.Logger = nil },
+	} {
+		o := testOptions(turn.Options{})
+		change(&o)
 		if _, err := turn.New(nil, o); err == nil {
-			t.Errorf("New accepted %+v", o)
+			t.Errorf("New accepted options with %s", name)
 		}
 	}
 }
@@ -93,12 +104,12 @@ func TestCommitIsAllOrNothing(t *testing.T) {
 		map[string]string{"big": strings.Repeat("x", model.MaxRefBytes+1)}, nil)
 	r.is(err, model.ErrInvalid)
 	r.log(l.Thread, model.EventTurnStarted)
-	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), turn.Outcome{Run: 1})
+	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), model.Outcome{Run: 1})
 }
 
 func TestCommitRefusesBadInput(t *testing.T) {
 	r := newRig(t)
-	l, id := r.running(&turn.Runtime{Version: "v1"})
+	l, id := r.running(&model.RuntimeInfo{Version: "v1"})
 	r.begin(l, id, "k", effect(model.EffectPure))
 	r.begin(l, id, "q", ask(`"?"`))
 	refuse := func(what, key, value string, events ...model.NewEvent) {
@@ -116,7 +127,7 @@ func TestCommitRefusesBadInput(t *testing.T) {
 	refuse("a step that never began", "never", `1`)
 	refuse("a value for a question", "q", `"my own answer"`)
 	r.log(l.Thread, model.EventTurnStarted, model.EventQuestion)
-	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), turn.Outcome{Run: 1})
+	r.equal(r.begin(l, id, "k", effect(model.EffectPure)), model.Outcome{Run: 1})
 
 	// Names that only look like botcore's own are the runtime's.
 	_, err := r.turns.Commit(r.ctx, l, id, "k", json.RawMessage(`1`), nil, []model.NewEvent{{Type: "turning"}, {Type: "questions"}}, nil, nil)
@@ -177,7 +188,7 @@ func TestText(t *testing.T) {
 	// The runner runs the step again: its text starts over, and says so.
 	again := effect(model.EffectPure)
 	again.Rerun = true
-	r.equal(r.begin(l, id, "k", again), turn.Outcome{Run: 2})
+	r.equal(r.begin(l, id, "k", again), model.Outcome{Run: 2})
 	_, err = r.turns.Text(r.ctx, l, id, "k", 0, "hi")
 	r.ok(err)
 	evs = r.log(l.Thread, model.EventTurnStarted, model.EventStepText, model.EventStepText, model.EventStepText,
@@ -198,8 +209,9 @@ func TestEarlyText(t *testing.T) {
 	r.begin(l, id, "k", effect(model.EffectPure))
 	before := len(r.events(l.Thread))
 	// Another instance, which hears of nothing that this one does.
-	other, err := turn.New(r.db.Store, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	other, err := turn.New(r.db.Store, testOptions(turn.Options{}))
 	r.ok(err)
+	defer other.Close()
 	instances := []*turn.Turns{r.turns, other}
 	early := func(offset int64, attempt int) {
 		t.Helper()
@@ -267,8 +279,9 @@ func (g *gated) TextSteps(ctx context.Context, keys []store.TextKey) ([]store.Te
 func TestEarlyTextInBatches(t *testing.T) {
 	r := newRig(t)
 	g := &gated{Store: r.st, asked: make(chan int, 100), pass: make(chan struct{}, 100)}
-	turns, err := turn.New(g, turn.Options{LeaseTTL: time.Minute, MaxAttempts: maxAttempts, Tree: model.DefaultTreeLimits, WaitRetry: waitRetry, HoldLimit: holdLimit})
+	turns, err := turn.New(g, testOptions(turn.Options{}))
 	r.ok(err)
+	defer turns.Close()
 	l, id := r.running(full)
 	r.begin(l, id, "k", effect(model.EffectPure))
 	stale := l
@@ -292,11 +305,7 @@ func TestEarlyTextInBatches(t *testing.T) {
 	cancel()
 	piece(gone, l) // it waits no longer than its caller
 	r.is(<-answers, context.Canceled)
-	for deadline := time.Now().Add(30 * time.Second); turns.EarlyWaiting() < many; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d pieces wait", turns.EarlyWaiting())
-		}
-	}
+	await.Until(t, "all pieces to wait", func() bool { return turns.EarlyWaiting() >= many })
 	g.pass <- struct{}{}
 	r.ok(<-answers)
 	r.equal(<-g.asked, many) // without the one that nobody waits for
@@ -458,7 +467,7 @@ func TestAttemptLimitWithoutARunner(t *testing.T) {
 
 func TestLostRunnerWithoutReplay(t *testing.T) {
 	r := newRig(t)
-	rt := &turn.Runtime{Version: "v1", Caps: model.Capabilities{Park: true}}
+	rt := &model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Park: true}}
 	l, first := r.running(rt)
 	second := r.submit(l.Thread)
 	l = r.lose(l.Thread, "r2")
@@ -473,7 +482,7 @@ func TestLostRunnerWithoutReplay(t *testing.T) {
 
 func TestVersionMismatch(t *testing.T) {
 	r := newRig(t)
-	v2 := &turn.Runtime{Version: "v2", Caps: full.Caps}
+	v2 := &model.RuntimeInfo{Version: "v2", Caps: full.Caps}
 	l, id := r.running(full)
 	r.settle(r.lose(l.Thread, "r2"), v2)
 	r.free(l.Thread, true)
@@ -573,7 +582,7 @@ func TestEndCancelsChildrenAndWakesParent(t *testing.T) {
 	r.equal(r.turnState(leafTurn), turnState{Status: model.TurnRunning, Attempts: 1, Cancel: true})
 	states, err := r.turns.Renew(r.ctx, []model.Lease{leaf}) // how the leaf's runner hears it
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: running, CancelledTurn: leafTurn, RunningTurn: leafTurn}})
+	r.equal(states, []model.LeaseState{{Thread: running, CancelledTurn: leafTurn, RunningTurn: leafTurn}})
 
 	r.settle(r.claim(queued, "engine"), nil)
 	r.log(queued, model.EventTurnEnded)
@@ -609,7 +618,7 @@ func TestEndOffersTheNextTurn(t *testing.T) {
 	for range 2 { // the answer to the first call was lost
 		o, err := r.turns.End(r.ctx, l, first, model.TurnDone, json.RawMessage(`{"r":1}`), "", nil)
 		r.ok(err)
-		r.equal(o, &turn.Offer{Lease: l, Turn: third, Runtime: runtimeName, TTL: time.Minute})
+		r.equal(o, &model.Offer{Lease: l, Turn: third, Runtime: runtimeName, TTL: time.Minute})
 		r.equal(r.turnState(third), turnState{Status: model.TurnQueued})
 		r.equal(r.state(l.Thread), threadState{Owned: true, Idle: true, Ready: true})
 		r.log(l.Thread, model.EventTurnStarted, model.EventTurnEnded, model.EventTurnEnded)
@@ -627,7 +636,7 @@ func TestEndOffersTheNextTurn(t *testing.T) {
 	r.equal(r.turnState(second), cancelled)
 
 	// It has the runtime's abilities: it can park.
-	r.equal(r.begin(l, third, "q", ask(`"?"`)), turn.Outcome{Parked: true})
+	r.equal(r.begin(l, third, "q", ask(`"?"`)), model.Outcome{Parked: true})
 }
 
 func TestEndHoldsTheThread(t *testing.T) {
@@ -668,5 +677,23 @@ func TestEndExtendsTheLease(t *testing.T) {
 	r.ok(err)
 	if p, err := r.st.Peek(r.ctx, l.Thread); err != nil || p.LeaseExpired || next == nil {
 		t.Fatalf("the thread is %+v, %v, and the offer %+v; want a whole lease", p, err, next)
+	}
+}
+
+// A check that fails by a mistake loses the pieces that it was about, and no more.
+func TestMistakeInACheckOfEarlyText(t *testing.T) {
+	wrong := true
+	check, _ := turn.EarlyChecks(func(_ context.Context, keys []store.TextKey) ([]store.TextState, error) {
+		if wrong {
+			wrong = false
+			panic("a mistake of the test")
+		}
+		return make([]store.TextState, len(keys)), nil
+	})
+	if _, err := check(t.Context(), store.TextKey{}); err == nil {
+		t.Error("the check with the mistake let its piece pass")
+	}
+	if _, err := check(t.Context(), store.TextKey{}); err != nil {
+		t.Errorf("the next check: %v", err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -58,6 +59,14 @@ type Config struct {
 	// server ends it, and DBLockTimeout how long one may wait for a lock.
 	DBIdleTimeout time.Duration
 	DBLockTimeout time.Duration
+	// OpsListen is where the health endpoints and the metrics are. Empty means at
+	// Listen.
+	OpsListen string
+	// NoTenantLabels leaves the tenant out of the metrics.
+	NoTenantLabels bool
+	// TraceBackground is the share of the work besides turns that gets a span, from
+	// 0 to 1.
+	TraceBackground float64
 }
 
 // The defaults of MaxQueued and MaxTenantTurns. A program that submits in its
@@ -118,7 +127,7 @@ func Settings() []Setting {
 			Help: "how long a runner's lease lasts without a heartbeat",
 			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},
 		{Name: "sweep-interval", Env: "BOTCORE_SWEEP_INTERVAL", Default: "1s",
-			Help: "how often to look for ready threads without being woken",
+			Help: "how often to look for ready threads, deletions and jobs without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.SweepInterval }, 10*time.Millisecond)},
 		{Name: "workers", Env: "BOTCORE_WORKERS", Default: "8",
 			Help: "how many threads this instance looks at in parallel",
@@ -177,6 +186,31 @@ func Settings() []Setting {
 		{Name: "tenant-catch-ups", Env: "BOTCORE_TENANT_CATCH_UPS",
 			Help: "how many of these may be for one tenant; by default half",
 			set:  positive(func(c *Config) *int { return &c.TenantCatchUps })},
+		{Name: "ops-listen", Env: "BOTCORE_OPS_LISTEN",
+			Help: "address for /livez, /readyz and /metrics, which need no token; by default they are at the address of listen, and with this only here",
+			set:  func(c *Config, v string) error { c.OpsListen = v; return nil }},
+		{Name: "metrics-tenant-labels", Env: "BOTCORE_METRICS_TENANT_LABELS", Default: "true",
+			Help: "whether metrics have a label for the tenant; false is for very many tenants",
+			set: func(c *Config, v string) error {
+				if v != "true" && v != "false" {
+					return errors.New("must be true or false")
+				}
+				c.NoTenantLabels = v == "false"
+				return nil
+			}},
+		{Name: "trace-background-ratio", Env: "BOTCORE_TRACE_BACKGROUND_RATIO", Default: "0.01",
+			Help: "the share of the work besides turns that is traced, from 0 to 1, if traces are exported",
+			set: func(c *Config, v string) error {
+				r, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					return err
+				}
+				if !(r >= 0 && r <= 1) { // which NaN isn't either
+					return errors.New("must be from 0 to 1")
+				}
+				c.TraceBackground = r
+				return nil
+			}},
 	}, limitSettings()...)
 }
 
@@ -208,15 +242,12 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 	}
 }
 
-// ErrInvalid is what every error about the configuration is, for errors.Is.
-var ErrInvalid = errors.New("bad configuration")
-
-// Invalid makes err an ErrInvalid. Its text stays the same.
+// Invalid makes err a model.ErrConfig. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }
 
 type invalid struct{ error }
 
-func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
 // TLS reads the certificate and its key. It is nil if there is none.
 func (c Config) TLS() (*tls.Config, error) {
@@ -232,7 +263,7 @@ func (c Config) TLS() (*tls.Config, error) {
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
+// that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	c, rest, err := resolve(args, getenv)
 	if err == nil {
@@ -248,6 +279,10 @@ func Resolve(args []string, getenv func(string) string) (Config, []string, error
 func (c Config) check() error {
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return errors.New("TLS needs both BOTCORE_TLS_CERT and BOTCORE_TLS_KEY, and only one of them is set")
+	}
+	// With port 0, each gets another one.
+	if c.OpsListen != "" && c.OpsListen == c.Listen && !strings.HasSuffix(c.Listen, ":0") {
+		return errors.New("BOTCORE_OPS_LISTEN and BOTCORE_LISTEN are the same address; leave BOTCORE_OPS_LISTEN out to have both there")
 	}
 	return nil
 }

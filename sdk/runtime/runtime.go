@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
@@ -54,7 +55,17 @@ type Runtime interface {
 // it opens another, unless Close takes longer than Config.PauseTimeout.
 type Session interface {
 	// RunTurn runs one turn. Returning nil means that the turn is done, and
-	// any other error than those below that it failed.
+	// any other error than those below that it failed. If the runner stood still
+	// for too long to keep the thread, or a call on t gave up because botcore
+	// couldn't be reached, no failure is stored: the turn runs again, whatever the
+	// error. A time limit of the runtime's own that ends such a call counts too: a
+	// deadline, or a cancel whose cause is a context.DeadlineExceeded. If the limit
+	// is over before the call, or the cancel has another cause, that is the turn's
+	// own failure. A turn of a runtime that can't replay fails all the same.
+	//
+	// It is better to wait for the turn's steps before returning. If the turn runs
+	// again, it does so at once, and the function of a Pure or Idempotent step that
+	// goes on after its ctx has ended can overlap with the next run of it.
 	//
 	// ctx ends when the turn has to stop, and context.Cause says why:
 	// core.ErrCancelled, core.ErrLeaseLost, or that the runner is stopping.
@@ -92,8 +103,8 @@ type Pauser interface {
 // runtime can clean up what it owns. It runs on any runner that offers the
 // runtime, and can run more than once for the same thread: botcore repeats
 // the notice until one call returns nil. If the runner still had an instance of
-// the thread, it was closed first. th.LastSeq and th.Epoch are zero. ctx ends
-// when the runner stops.
+// the thread, it was closed first. th.LastSeq, th.Epoch and th.LeaseTTL are
+// zero. ctx ends when the runner stops.
 type Deleter interface {
 	Deleted(ctx context.Context, th Thread) error
 }
@@ -109,6 +120,9 @@ type Thread struct {
 	// Epoch rises with each owner of the thread. Something outside botcore,
 	// such as a sandbox, can use it to refuse an older owner.
 	Epoch int64
+	// LeaseTTL is how long botcore's lease on the thread lasts if the runner
+	// doesn't renew it. The runner does so by itself. Zero means unknown.
+	LeaseTTL time.Duration
 }
 
 // Ref is an opaque value a runtime saved with SetRef, and the log position it
@@ -164,7 +178,8 @@ type Turn interface {
 	// fails. A Once step stores that failure too, because its work was done.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
-	// began earlier and never reported back.
+	// began earlier and never reported back, or if fn failed after the runner
+	// stood still for too long to keep the thread. Then nothing is stored.
 	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
 	// Ask puts a question to the thread's clients and returns the answer. It
 	// returns core.ErrParked if the turn stops to wait for it: return that from

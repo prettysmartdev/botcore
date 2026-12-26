@@ -24,12 +24,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prettysmartdev/botcore/example/orphan"
+
 	"github.com/prettysmartdev/botcore/sdk/acp"
 	"github.com/prettysmartdev/botcore/sdk/acp/realagent"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 func main() {
+	orphan.Watch()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
 		log.Error("runner stopped", "err", err)

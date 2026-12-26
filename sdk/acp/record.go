@@ -28,7 +28,7 @@ import (
 type recorder struct {
 	ctx     context.Context // the turn's, or one that ends earlier
 	t       runtime.Turn
-	in      *inbox
+	in      *arrivals
 	session string // stored as RefPrompted at the end, unless it is empty
 	settle  time.Duration
 
@@ -45,7 +45,7 @@ type recorder struct {
 	askErr error // why a question got no answer
 }
 
-func newRecorder(ctx context.Context, t runtime.Turn, in *inbox, session string, settle time.Duration) *recorder {
+func newRecorder(ctx context.Context, t runtime.Turn, in *arrivals, session string, settle time.Duration) *recorder {
 	r := &recorder{ctx: ctx, t: t, in: in, session: session, settle: settle, tools: make(map[string]ToolCall)}
 	r.asking, r.stop = context.WithCancel(ctx)
 	return r

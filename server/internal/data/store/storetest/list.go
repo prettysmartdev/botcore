@@ -18,7 +18,7 @@ import (
 
 // list reads a list to its end, a page of the given size at a time. No thread may
 // be in it twice, and no page may have more than asked for.
-func (t *suite) list(f store.ThreadFilter, limit int) (out []model.ThreadSummary) {
+func (t *suite) list(f model.ThreadFilter, limit int) (out []model.ThreadSummary) {
 	t.Helper()
 	seen := map[string]bool{}
 	var after store.ThreadPlace
@@ -47,7 +47,7 @@ func (t *suite) list(f store.ThreadFilter, limit int) (out []model.ThreadSummary
 
 func (t *suite) summary(thread string) model.ThreadSummary {
 	t.Helper()
-	found := t.list(store.ThreadFilter{IDPrefix: thread}, 10)
+	found := t.list(model.ThreadFilter{IDPrefix: thread}, 10)
 	if len(found) != 1 || found[0].ID != thread {
 		t.Fatalf("the list for the id %s has %+v", thread, found)
 	}
@@ -84,7 +84,7 @@ func testListStatus(t *suite) {
 		}
 		// The filter goes by the same status.
 		for _, s := range []model.ThreadStatus{model.ThreadIdle, model.ThreadQueued, model.ThreadRunning, model.ThreadParked} {
-			for _, f := range []store.ThreadFilter{{Status: s}, {Status: s, Under: model.Scope{"acme"}}, {Status: s, Under: th.Scope}, {Status: s, IDPrefix: id[:6]}} {
+			for _, f := range []model.ThreadFilter{{Status: s}, {Status: s, Under: model.Scope{"acme"}}, {Status: s, Under: th.Scope}, {Status: s, IDPrefix: id[:6]}} {
 				if n := len(t.list(f, 10)); (n == 1) != (s == want.Status) {
 					t.Fatalf("%s: the list for %+v has %d threads", what, f, n)
 				}
@@ -119,7 +119,7 @@ func testListStatus(t *suite) {
 		t.ok(f.Release(t.ctx, false))
 	})
 	is("parked", model.ThreadSummary{Status: model.ThreadParked, Unfinished: 2, RuntimeVersion: "v1", QuestionOpen: true})
-	refused, err := t.s.Answer(t.ctx, id, first, "q", json.RawMessage(`1`))
+	refused, _, err := t.s.Answer(t.ctx, id, first, "q", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerRefusal(""))
 	is("answered", model.ThreadSummary{Status: model.ThreadParked, Unfinished: 2, RuntimeVersion: "v1"})
@@ -135,13 +135,13 @@ func testListStatus(t *suite) {
 	is("the next one waits", model.ThreadSummary{Status: model.ThreadQueued, Unfinished: 1, Owner: "w2"})
 	t.start(l, second)
 	t.end(l, second, model.TurnFailed)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	is("held idle", model.ThreadSummary{Status: model.ThreadIdle, Owner: "w2"})
 	t.db.Exec(t, `UPDATE threads SET lease_until = $1`, t.db.Time(time.Now().Add(-time.Minute)))
 	is("the lease has run out", model.ThreadSummary{Status: model.ThreadIdle, Owner: "w2", LeaseExpired: true})
 
 	t.ok(t.s.Delete(t.ctx, id, false))
-	t.equal(len(t.list(store.ThreadFilter{}, 10)), 0)
+	t.equal(len(t.list(model.ThreadFilter{}, 10)), 0)
 }
 
 // Every filter gives the threads that fit, with pages of any size.
@@ -184,7 +184,7 @@ func testListFilters(t *suite) {
 		for _, runtime := range []string{"", "r1", "r3"} {
 			for _, status := range []model.ThreadStatus{"", model.ThreadIdle, model.ThreadQueued, model.ThreadRunning, model.ThreadParked} {
 				for _, prefix := range []string{"", all[0].id[:1], strings.ToUpper(all[9].id[:4]), all[17].id[:9], all[26].id} {
-					f := store.ThreadFilter{Under: under, Runtime: runtime, Status: status, IDPrefix: prefix}
+					f := model.ThreadFilter{Under: under, Runtime: runtime, Status: status, IDPrefix: prefix}
 					want := []string{}
 					for _, m := range all {
 						if (under == nil || under.Contains(m.scope)) && (runtime == "" || runtime == m.runtime) &&
@@ -203,13 +203,13 @@ func testListFilters(t *suite) {
 		}
 	}
 	for _, prefix := range []string{"%", "acme", "abcd-", all[0].id + "0", "\x00", "\xff"} {
-		page, err := t.s.ListThreads(t.ctx, store.ThreadFilter{IDPrefix: prefix}, store.ThreadPlace{}, 10)
+		page, err := t.s.ListThreads(t.ctx, model.ThreadFilter{IDPrefix: prefix}, store.ThreadPlace{}, 10)
 		if err != nil || len(page.Threads) != 0 || page.Next != nil {
 			t.Errorf("the prefix %q: %+v, %v; want an empty list", prefix, page, err)
 		}
 	}
 	// A place from elsewhere doesn't lead out of the scope.
-	for _, f := range []store.ThreadFilter{{Under: model.Scope{"acme", "eng"}}, {Under: model.Scope{"acme", "eng"}, Status: model.ThreadQueued}} {
+	for _, f := range []model.ThreadFilter{{Under: model.Scope{"acme", "eng"}}, {Under: model.Scope{"acme", "eng"}, Status: model.ThreadQueued}} {
 		for _, key := range []string{"", "acme", "acme/", "b/", "acme%"} {
 			page, err := t.s.ListThreads(t.ctx, f, store.ThreadPlace{Key: key, ID: unknownID}, 100)
 			t.ok(err)
@@ -235,7 +235,7 @@ func testListSparse(t *suite) {
 	}
 	t.db.Exec(t, `INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, created_at)
 		`+id+` SELECT `+column+`, `+column+`, 'acme', 'acme/', 'other', '{}', $2 FROM g`, many, t.db.Time(time.Now()))
-	for _, f := range []store.ThreadFilter{{Under: model.Scope{"acme"}, Runtime: "r1"}, {Under: model.Scope{"acme"}, IDPrefix: th[:3]}} {
+	for _, f := range []model.ThreadFilter{{Under: model.Scope{"acme"}, Runtime: "r1"}, {Under: model.Scope{"acme"}, IDPrefix: th[:3]}} {
 		pages, found := 0, 0
 		for after := (&store.ThreadPlace{}); after != nil; pages++ {
 			page, err := t.s.ListThreads(t.ctx, f, *after, 10)
@@ -248,14 +248,14 @@ func testListSparse(t *suite) {
 		}
 	}
 	t.submit(th)
-	t.equal(idsOf(t.list(store.ThreadFilter{Status: model.ThreadQueued}, 10)), []string{th})
+	t.equal(idsOf(t.list(model.ThreadFilter{Status: model.ThreadQueued}, 10)), []string{th})
 
 	// Threads outside of the scope count as looks too.
 	inside := t.threadIn("acme", "eng")
 	t.submit(inside)
 	t.db.Exec(t, `INSERT INTO turns (id, thread_id, tenant, root_id, n, key, input, status, created_at)
 		SELECT id, id, tenant, root_id, 1, 'k', '[]', 'queued', created_at FROM threads WHERE runtime = 'other'`)
-	for _, f := range []store.ThreadFilter{{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, {IDPrefix: "00000000", Under: model.Scope{"acme", "eng"}}} {
+	for _, f := range []model.ThreadFilter{{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, {IDPrefix: "00000000", Under: model.Scope{"acme", "eng"}}} {
 		pages, found := 0, []string(nil)
 		for after := (&store.ThreadPlace{}); after != nil; pages++ {
 			page, err := t.s.ListThreads(t.ctx, f, *after, 10)
@@ -281,7 +281,7 @@ func testListSparse(t *suite) {
 	t.db.Exec(t, `INSERT INTO turns (id, thread_id, tenant, root_id, n, key, input, status, created_at)
 		`+numbers+` SELECT `+newID+`, turns.thread_id, turns.tenant, turns.root_id, i, 'k' || i, '[]', 'queued', turns.created_at
 		FROM g, turns WHERE turns.thread_id = `+"$2"+` AND turns.n = 1`, many, outside)
-	page, err := t.s.ListThreads(t.ctx, store.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, store.ThreadPlace{}, 10)
+	page, err := t.s.ListThreads(t.ctx, model.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"acme", "eng"}}, store.ThreadPlace{}, 10)
 	t.ok(err)
 	t.equal(idsOf(page.Threads), []string{inside})
 	if page.Next != nil {
@@ -403,17 +403,19 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	undo := []string{`DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
-		`CREATE INDEX threads_scope ON threads (scope)`, `DELETE FROM botcore_schema WHERE version > 100`}
+	// This build can't create one once the tables are older.
+	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	undo := []string{undoNames(db), `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
+		`CREATE INDEX threads_scope ON threads (scope)`, `ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
+		`ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`}
 	if db.Pool() != nil {
 		undo = append(undo, `DROP INDEX turns_status`)
 	}
 	for _, q := range undo {
 		db.Exec(t, q)
-	}
-	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if err := db.Check(ctx); err == nil || !strings.Contains(err.Error(), "version 100") {
 		t.Fatalf("Check before the migration: %v; want one that names version 100", err)
@@ -426,12 +428,18 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	}
 	var version int
 	db.Row(t, []any{&version}, `SELECT max(version) FROM botcore_schema`)
-	page, err := db.Store.ListThreads(ctx, store.ThreadFilter{Under: model.Scope{"acme"}}, store.ThreadPlace{}, 10)
+	page, err := db.Store.ListThreads(ctx, model.ThreadFilter{Under: model.Scope{"acme"}}, store.ThreadPlace{}, 10)
 	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != th.ID || version != schema.Version {
 		t.Errorf("at version %d the list has %+v, %v", version, page, err)
 	}
 	if err := db.Store.PutRunners(ctx, []store.RunnerSeen{{ConnectedRunner: model.ConnectedRunner{Owner: "a", Conn: "c"}}}); err != nil {
 		t.Error(err)
+	}
+	for kind, name := range map[model.NameKind]string{model.NameTenant: "acme", model.NameRuntime: "r"} {
+		names, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind}, "", 10)
+		if err != nil || len(names) != 1 || names[0].Name != name {
+			t.Errorf("the names of the kind %s are %v, %v", kind, names, err)
+		}
 	}
 }
 

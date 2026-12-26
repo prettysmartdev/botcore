@@ -1,10 +1,12 @@
 package feed_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -25,6 +29,7 @@ type spy struct {
 	feeds, running, most atomic.Int64
 	broken               atomic.Bool
 	failed               atomic.Int64 // reads for all readers
+	waited               atomic.Int64 // reads for all readers that found an older transaction open
 	threads              atomic.Bool  // only looking for threads fails
 	held                 atomic.Bool  // reads wait in hold, which is set before
 	hold                 func(model.Selector)
@@ -42,6 +47,9 @@ func (s *spy) Tail(ctx context.Context, after model.Position, limit int) (store.
 	if s.broken.Load() {
 		s.failed.Add(1)
 		return store.Page{}, model.ErrUnavailable
+	}
+	if err == nil && p.Waiting() {
+		s.waited.Add(1)
 	}
 	return p, err
 }
@@ -71,6 +79,35 @@ type rig struct {
 	mu     sync.Mutex
 }
 
+// testOptions sets what a test leaves out to what botcore uses.
+func testOptions(o feed.Options) feed.Options {
+	tuned := config.Tuned()
+	o.Poll, o.Checkpoint = cmp.Or(o.Poll, time.Second), cmp.Or(o.Checkpoint, tuned.FeedCheckpoint)
+	o.Page, o.Recent, o.Queue = cmp.Or(o.Page, tuned.FeedPage), cmp.Or(o.Recent, tuned.FeedRecent), cmp.Or(o.Queue, tuned.FeedQueue)
+	o.Logger = cmp.Or(o.Logger, slog.Default())
+	return o
+}
+
+// The feed has no value of its own, but for how many readers may catch up at once.
+func TestNewChecksOptions(t *testing.T) {
+	st := dbtest.Open(t).Store
+	for name, without := range map[string]func(*feed.Options){
+		"":                 func(*feed.Options) {},
+		"a poll interval":  func(o *feed.Options) { o.Poll = 0 },
+		"a checkpoint":     func(o *feed.Options) { o.Checkpoint = 0 },
+		"a page":           func(o *feed.Options) { o.Page = 0 },
+		"what is kept":     func(o *feed.Options) { o.Recent = 0 },
+		"a reader's queue": func(o *feed.Options) { o.Queue = 0 },
+		"a logger":         func(o *feed.Options) { o.Logger = nil },
+	} {
+		o := testOptions(feed.Options{})
+		without(&o)
+		if _, err := feed.New(st, o); (err == nil) != (name == "") {
+			t.Errorf("New with options without %q: %v", name, err)
+		}
+	}
+}
+
 func newRig(t *testing.T, o feed.Options) *rig {
 	db := dbtest.Open(t)
 	if err := db.Migrate(t.Context()); err != nil {
@@ -92,7 +129,9 @@ func (r *rig) run(o feed.Options) {
 	if o.Poll == 0 {
 		o.Poll = 20 * time.Millisecond
 	}
-	r.feed = feed.New(r.st, o)
+	var err error
+	r.feed, err = feed.New(r.st, testOptions(o))
+	r.ok(err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.feed.Run(ctx); close(done) }()
@@ -290,32 +329,36 @@ func (r *rig) follow(sel model.Selector, start feed.Start) *sink {
 func (r *rig) followWith(sel model.Selector, start feed.Start, s *sink) *sink {
 	ctx, cancel := context.WithCancel(r.Context())
 	s.stop = cancel
-	go func() { s.done <- r.feed.Follow(ctx, sel, start, s) }()
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.done <- r.feed.Follow(ctx, sel, start, s) }()
+	r.Cleanup(func() { cancel(); <-ended })
 	return s
 }
 
 // until waits for something about a reader.
 func (r *rig) until(s *sink, what string, ok func() bool) {
 	r.Helper()
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+	defer func() {
+		if r.Failed() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			r.Logf("%s: events %.300v, %d reloads, cursor %s", what, s.got, s.reloads, s.cursor)
+		}
+	}()
+	await.Until(r, what, func() bool {
 		s.mu.Lock()
-		yes, wrong, state := ok(), s.wrong, fmt.Sprintf("events %.300v, %d reloads, cursor %s", s.got, s.reloads, s.cursor)
+		yes, wrong := ok(), s.wrong
 		s.mu.Unlock()
 		if len(wrong) > 0 {
 			r.Fatal(wrong)
 		}
-		if yes {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.Fatalf("%s: %s", what, state)
-		}
-	}
+		return yes
+	})
 }
 
 func (r *rig) events(s *sink, want ...string) {
 	r.Helper()
-	r.until(s, fmt.Sprintf("want events %.300v", want), func() bool { return len(s.got) >= len(want) })
+	r.until(s, fmt.Sprintf("events %.300v", want), func() bool { return len(s.got) >= len(want) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !slices.Equal(s.got, want) {
@@ -325,18 +368,13 @@ func (r *rig) events(s *sink, want ...string) {
 
 func (r *rig) live(s *sink) {
 	r.Helper()
-	r.until(s, "the reader doesn't become live", func() bool { return s.live > 0 })
+	r.until(s, "the reader to be live", func() bool { return s.live > 0 })
 }
 
 func (r *rig) ends(s *sink, want error) {
 	r.Helper()
-	select {
-	case err := <-s.done:
-		if !errors.Is(err, want) {
-			r.Fatalf("the subscription ended with %v; want %v", err, want)
-		}
-	case <-time.After(30 * time.Second):
-		r.Fatal("the subscription doesn't end")
+	if err := await.Get(r, "the subscription to end", s.done); !errors.Is(err, want) {
+		r.Fatalf("the subscription ended with %v; want %v", err, want)
 	}
 }
 
@@ -380,7 +418,7 @@ func TestStartAndResume(t *testing.T) {
 	before, lives := all.cursor, all.live
 	all.mu.Unlock()
 	r.add(b, ev("z"))
-	r.until(all, "the cursor stands still", func() bool { return before.At.Before(all.cursor.At) && all.live > lives+1 })
+	r.until(all, "the cursor to move", func() bool { return before.At.Before(all.cursor.At) && all.live > lives+1 })
 }
 
 func TestSelectorsOfReaders(t *testing.T) {
@@ -415,7 +453,7 @@ func TestReload(t *testing.T) {
 	// One that is live hears of it, one that comes back too, and both go on.
 	back := r.follow(acme, old)
 	for _, s := range []*sink{s, back} {
-		r.until(s, "no reload", func() bool { return s.reloads > 0 && s.cursor.Generation > old.Cursor.Generation })
+		r.until(s, "a reload", func() bool { return s.reloads > 0 && s.cursor.Generation > old.Cursor.Generation })
 	}
 	r.add(a, ev("2"))
 	r.events(s, "1", "2")
@@ -425,7 +463,7 @@ func TestReload(t *testing.T) {
 	future := *back.place().Cursor
 	future.At = model.Position{N: future.At.N + 1_000_000_000}
 	lost := r.follow(acme, feed.Start{Cursor: &future})
-	r.until(lost, "no reload", func() bool { return lost.reloads == 1 })
+	r.until(lost, "a reload", func() bool { return lost.reloads == 1 })
 }
 
 // A database that shows that it was restored makes every reader start over, at
@@ -485,27 +523,22 @@ func TestDeletedThreadIsForgotten(t *testing.T) {
 	r.add(stays, ev("stays"))
 	for i, on := range rigs {
 		s := readers[i]
-		on.until(s, "events are missing", func() bool { return len(s.got) == 2 })
+		on.until(s, "all events", func() bool { return len(s.got) == 2 })
 		on.early(gone, "k", 1, 0, "hi")
 		on.early(stays, "k", 1, 0, "hi")
-		on.until(s, "text is missing", func() bool { return s.texts[gone+"k"] == "hi" && s.texts[stays+"k"] == "hi" })
+		on.until(s, "the text", func() bool { return s.texts[gone+"k"] == "hi" && s.texts[stays+"k"] == "hi" })
 	}
 	r.ok(r.db.Store.Delete(t.Context(), gone, false))
 	r.feed.Heard(bus.Deleted)
 	for i, on := range rigs {
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		await.Until(t, fmt.Sprintf("instance %d to have only what stays", i), func() bool {
 			on.early(gone, "k", 1, 2, "!") // its runner hasn't heard yet
 			s := on.follow(acme, before[i])
-			on.until(s, "text is missing", func() bool { return s.texts[stays+"k"] == "hi" })
+			on.until(s, "the text", func() bool { return s.texts[stays+"k"] == "hi" })
 			s.stop()
 			on.ends(s, context.Canceled)
-			if len(s.got) == 1 && s.got[0] == "stays" && s.texts[gone+"k"] == "" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("instance %d still has events %v and text %q", i, s.got, s.texts[gone+"k"])
-			}
-		}
+			return len(s.got) == 1 && s.got[0] == "stays" && s.texts[gone+"k"] == ""
+		})
 	}
 }
 
@@ -526,7 +559,7 @@ func TestEarlyTextThatWasOvertaken(t *testing.T) {
 			EarlyText: model.EarlyText{Thread: a, Turn: turn, Step: step, Attempt: 1, Text: "text"}})
 	}
 	piece(time.Now(), "known")
-	r.until(s, "text is missing", func() bool { return s.texts[a+"known"] == "text" })
+	r.until(s, "the text", func() bool { return s.texts[a+"known"] == "text" })
 	r.addTurn(a, turn, ev(model.EventTurnEnded))
 	r.events(s, model.EventTurnEnded)
 	piece(time.Now(), "known")
@@ -541,7 +574,7 @@ func TestEarlyTextThatWasOvertaken(t *testing.T) {
 		r.ok(err)
 		return p.Deletes
 	}()
-	r.until(s, "the delete is not noticed", func() bool { return r.feed.Deletes() == deletes })
+	r.until(s, "the delete to be noticed", func() bool { return r.feed.Deletes() == deletes })
 	r.arrived(at, gone, "gone", 1, 0, "late")
 
 	// Text that comes in time still gets through, to those who are here and to
@@ -549,7 +582,7 @@ func TestEarlyTextThatWasOvertaken(t *testing.T) {
 	r.early(b, "k", 1, 0, "in time")
 	joined := r.follow(acme, feed.Start{})
 	for _, s := range []*sink{s, joined} {
-		r.until(s, "text is missing", func() bool { return s.texts[b+"k"] == "in time" })
+		r.until(s, "the text", func() bool { return s.texts[b+"k"] == "in time" })
 		s.mu.Lock()
 		for k, text := range s.texts {
 			if text != "" && k != b+"k" && (s == joined || k != a+"known") {
@@ -573,7 +606,7 @@ func TestEarlyText(t *testing.T) {
 	r.live(s)
 	text := func(s *sink, want string) {
 		t.Helper()
-		r.until(s, "want text "+want, func() bool { return s.texts[k] == want })
+		r.until(s, "text "+want, func() bool { return s.texts[k] == want })
 	}
 	r.early(a, "k", 1, 0, "Hel")
 	text(s, "Hel")
@@ -630,7 +663,7 @@ func TestSlowReader(t *testing.T) {
 		k := a + "k"
 		all.WriteString(word)
 		full := all.String()
-		r.until(fast, "the slow reader holds up the fast one", func() bool { return fast.texts[k] == full })
+		r.until(fast, "the fast reader, which the slow one must not hold up", func() bool { return fast.texts[k] == full })
 		r.storeText(a, "k", 1, int64(all.Len()-len(word)), word)
 		want = append(want, model.EventStepText)
 	}
@@ -658,7 +691,7 @@ func TestManyReadersComeBack(t *testing.T) {
 	for i := range 40 {
 		r.add(a, ev(fmt.Sprint(i)))
 	}
-	r.until(keep, "events are missing", func() bool { return len(keep.got) == 40 })
+	r.until(keep, "all events", func() bool { return len(keep.got) == 40 })
 	recent := keep.place()
 	reads := r.st.feeds.Load()
 	comeBack := func(from feed.Start, n, want int) {
@@ -669,7 +702,7 @@ func TestManyReadersComeBack(t *testing.T) {
 		}
 		for _, s := range readers {
 			r.live(s)
-			r.until(s, "events are missing", func() bool { return len(s.got) == want })
+			r.until(s, "all events", func() bool { return len(s.got) == want })
 			s.stop()
 		}
 	}
@@ -681,7 +714,7 @@ func TestManyReadersComeBack(t *testing.T) {
 	for i := range 60 {
 		r.add(a, ev(fmt.Sprint(i)))
 	}
-	r.until(keep, "events are missing", func() bool { return len(keep.got) == 100 })
+	r.until(keep, "all events", func() bool { return len(keep.got) == 100 })
 	comeBack(start, 100, 100)
 	if most := r.st.most.Load(); most > 3 {
 		t.Errorf("%d reads at once; want at most 3", most)
@@ -705,10 +738,10 @@ func TestTenantsTakeTurns(t *testing.T) {
 	for range 50 {
 		many = append(many, r.follow(acme, feed.Start{Beginning: true}))
 	}
-	r.until(many[0], "nobody reads", func() bool { return r.st.running.Load() > 0 })
+	r.until(many[0], "somebody to read", func() bool { return r.st.running.Load() > 0 })
 	b := r.follow(model.Selector{Under: model.Scope{"other"}}, feed.Start{Beginning: true})
 	r.live(b)
-	r.until(b, "events are missing", func() bool { return len(b.got) == 1 })
+	r.until(b, "all events", func() bool { return len(b.got) == 1 })
 	close(release)
 	for _, s := range many {
 		r.live(s)
@@ -724,7 +757,7 @@ func TestDatabaseOutage(t *testing.T) {
 	r.live(s)
 	r.st.broken.Store(true)
 	r.add(a, ev("1"))
-	time.Sleep(100 * time.Millisecond)
+	r.fails()
 	r.events(s)
 	r.st.broken.Store(false)
 	r.events(s, "1")
@@ -744,8 +777,7 @@ func TestOutageServesNothingFromMemory(t *testing.T) {
 	r.st.broken.Store(true)
 	r.ok(r.db.Store.Delete(t.Context(), gone, false))
 	r.feed.Heard(bus.Deleted)
-	n := r.st.failed.Load()
-	r.until(keep, "nothing reads the log", func() bool { return r.st.failed.Load() > n+1 })
+	r.fails()
 	back := r.follow(acme, before)
 	r.ends(back, model.ErrUnavailable)
 	if len(back.got) > 0 {
@@ -775,6 +807,13 @@ func TestOutageServesNothingFromMemory(t *testing.T) {
 	r.events(back, "stays")
 }
 
+// fails waits until two more reads of the log have failed.
+func (r *rig) fails() {
+	r.Helper()
+	n := r.st.failed.Load()
+	await.Until(r, "two reads to fail", func() bool { return r.st.failed.Load() >= n+2 })
+}
+
 // checkpoint waits for a checkpoint that comes after the call, and wants it to say
 // live, or not to.
 func (r *rig) checkpoint(s *sink, live bool) {
@@ -782,7 +821,7 @@ func (r *rig) checkpoint(s *sink, live bool) {
 	s.mu.Lock()
 	n := len(s.checks)
 	s.mu.Unlock()
-	r.until(s, "no checkpoint", func() bool { return len(s.checks) > n+1 })
+	r.until(s, "a checkpoint", func() bool { return len(s.checks) > n+1 })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if got := s.checks[n+1]; got != live {
@@ -798,12 +837,12 @@ func TestLiveIsTrue(t *testing.T) {
 	r.live(s)
 	r.checkpoint(s, true)
 	r.st.broken.Store(true)
-	time.Sleep(100 * time.Millisecond)
+	r.fails()
 	r.checkpoint(s, false)
 	r.checkpoint(s, false)
 	n := s.lives()
 	r.st.broken.Store(false)
-	r.until(s, "it isn't live again", func() bool { return s.live > n })
+	r.until(s, "it to be live again", func() bool { return s.live > n })
 
 	if r.db.Pool() == nil {
 		return // no transaction holds others back
@@ -823,7 +862,8 @@ func TestLiveIsTrue(t *testing.T) {
 	}()
 	<-began
 	r.add(b, ev("stored"))
-	time.Sleep(100 * time.Millisecond)
+	waited := r.st.waited.Load()
+	await.Until(t, "two reads that find the transaction open", func() bool { return r.st.waited.Load() >= waited+2 })
 	r.checkpoint(s, false)
 	late := r.follow(acme, feed.Start{}) // it isn't told either
 	r.checkpoint(late, false)
@@ -831,7 +871,7 @@ func TestLiveIsTrue(t *testing.T) {
 	close(end)
 	r.ok(<-done)
 	r.events(s, "held", "stored")
-	r.until(s, "it isn't live again", func() bool { return s.live > n })
+	r.until(s, "it to be live again", func() bool { return s.live > n })
 	r.live(late)
 }
 

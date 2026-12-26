@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/conformance/runners/go/telemetry"
 	"github.com/prettysmartdev/botcore/sdk/bff"
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -30,6 +31,7 @@ type config struct {
 	MaxStreamAgeMS int    `json:"max_stream_age_ms"`
 	LoginRecheckMS int    `json:"login_recheck_ms"`
 	MaxStreams     int    `json:"max_streams_per_login"`
+	telemetry.Config
 }
 
 type grant struct {
@@ -71,6 +73,7 @@ type command struct {
 	Status   string            `json:"status"`
 	IDPrefix string            `json:"id_prefix"`
 	Page     string            `json:"page"`
+	IDs      []string          `json:"ids"`
 }
 
 type selector struct {
@@ -149,7 +152,12 @@ func run() error {
 	if err := json.Unmarshal([]byte(os.Getenv("CONFORMANCE_CONFIG")), &cfg); err != nil {
 		return fmt.Errorf("reading CONFORMANCE_CONFIG: %w", err)
 	}
-	root := client.New(client.Config{URL: cfg.BotcoreURL, Token: cfg.Token})
+	tracers, meters, flush, err := cfg.Config.Start()
+	if err != nil {
+		return err
+	}
+	defer flush()
+	root := client.New(client.Config{URL: cfg.BotcoreURL, Token: cfg.Token, TracerProvider: tracers, MeterProvider: meters})
 	p := &program{root: root, following: map[string]context.CancelFunc{}, sessions: map[string]*session{}}
 	recheck := time.Duration(cfg.LoginRecheckMS) * time.Millisecond
 	if recheck == 0 {
@@ -371,6 +379,8 @@ func (p *program) do(cl *client.Client, c command) (any, error) {
 		return list(ctx, cl, c)
 	case "list_turns", "all_turns":
 		return listTurns(ctx, cl, c)
+	case "list_tenants", "all_tenants", "list_runtimes", "all_runtimes":
+		return listNames(ctx, cl, c)
 	case "get_bot":
 		b, err := cl.GetBot(ctx, c.Name, c.Version)
 		return toBot(b, nil), err

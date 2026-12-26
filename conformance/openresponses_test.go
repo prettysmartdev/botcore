@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // agent is the Open Responses runtime. The suite is its model and its tools: pay
@@ -90,7 +89,7 @@ func playAgent(w *world, s, next sdk, rt runtimeSpec, n network) *runner {
 	var once sync.Once
 	successor := func() bool {
 		select {
-		case <-first.dead:
+		case <-first.Dead():
 			once.Do(func() { w.start(next, "b", options{runtimes: []runtimeSpec{rt}}) })
 			return true
 		default:
@@ -120,7 +119,7 @@ func playAgent(w *world, s, next sdk, rt runtimeSpec, n network) *runner {
 // called twice: if its outcome is unknown, the tool is asked.
 func TestConformanceOpenResponses(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 3 * time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		shop := w.shop()

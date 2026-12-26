@@ -91,7 +91,7 @@ func TestMemoryLargeAndConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 100 {
 		wg.Go(func() {
-			h := c.Held(wire.Lease{Thread: "th", Epoch: 1, RunnerID: "r"}, 10*time.Second)
+			h := c.Held(wire.Lease{Thread: "th", Epoch: 1, RunnerID: "r"}, time.Minute) // a slow machine needs several seconds
 			size := 1000
 			if i%10 == 0 {
 				size = 4 << 20

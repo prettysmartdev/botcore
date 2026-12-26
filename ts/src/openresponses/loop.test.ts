@@ -194,6 +194,32 @@ test("a tool that is cut short by the end of the turn has no result to store", a
   assert.deepEqual(ofType(th, "tool.result"), []);
 });
 
+// The tool may only have broken because the machine was suspended.
+test("a tool that breaks after the runner stood still has no result either", async (t) => {
+  for (const [effect, runs, output] of [["once", 1, "looked up"], ["idempotent", 2, "paid"]] as const) {
+    await t.test(effect, async (t) => {
+      let [ran, day] = [0, 0];
+      const now = Date.now.bind(Date);
+      t.mock.method(Date, "now", () => now() + day);
+      const { endpoint, agent } = await serve(t, rounds({ calls: [{ name: "pay" }] }, { text: "ok" }), {
+        tools: [{
+          name: "pay",
+          effect,
+          run: () => {
+            if (++ran > 1) return "paid";
+            day += 3_600_000;
+            throw new Error("connection reset");
+          },
+          unknown: () => "looked up",
+        }],
+      });
+      await run(await start(t, agent), "go", "done");
+      assert.deepEqual([ran, endpoint.requests.at(-1)?.outputs()], [runs, [output]]);
+      noProblems(endpoint);
+    });
+  }
+});
+
 /** The runtime with a call of at around each call on its turns, which is where a test makes the runner die. */
 function boundary(agent: Runtime, at: (signal: AbortSignal, point: string) => Promise<void>): Runtime {
   const around = async <T>(turn: Turn, key: string, call: () => Promise<T>): Promise<T> => {

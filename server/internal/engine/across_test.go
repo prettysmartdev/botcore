@@ -13,13 +13,12 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // looks is a store that counts the looks that the bus can cause, and whose
@@ -100,8 +99,8 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 	}
 	on := func(db *dbtest.DB) (*rig, *looks) {
 		st := &looks{Store: db.Store}
-		e, err := engine.New(st, engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
-			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+		e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, SweepInterval: time.Hour, PollInterval: time.Hour, Workers: 4,
+			MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,12 +112,13 @@ func two(t *testing.T) (a, b *rig, onB *looks) {
 			if err := <-done; err != nil {
 				t.Errorf("Run: %v", err)
 			}
+			e.Close()
 		})
 		return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, st
 	}
 	a, _ = on(db)
 	b, onB = on(db.Another(t))
-	a.eventually("both to listen", func() bool {
+	await.Until(a, "both to listen", func() bool {
 		var n int
 		db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name = 'botcore_' || md5(current_schema()) || '/listen' AND query ILIKE 'LISTEN%'`)
 		return n == 2
@@ -143,7 +143,7 @@ func TestCancelReachesARunnerElsewhere(t *testing.T) {
 		thread, id := a.submit("agent")
 		rn.assignment()
 		a.muted(broken) // what can't be sent is sent later
-		a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Thread: thread}))
+		a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Thread: thread}))
 		rn.cancelOf(id)
 	}
 }
@@ -156,7 +156,7 @@ func TestCancelPassesADeadStream(t *testing.T) {
 	rn := b.connect("r1", "agent", "v1", 1)
 	thread, id := a.submit("agent")
 	rn.assignment()
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Thread: thread}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Thread: thread}))
 	rn.cancelOf(id)
 }
 
@@ -167,7 +167,7 @@ func TestCancelDropsABrokenStream(t *testing.T) {
 	thread, _ := r.submit("agent")
 	rn.assignment()
 	rn.broken.Store(true)
-	r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Thread: thread}))
+	r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Thread: thread}))
 	if rn.dropped.Load() != 1 || r.e.Runners.ByID("r1") != nil {
 		t.Errorf("the stream was dropped %d times", rn.dropped.Load())
 	}
@@ -211,7 +211,7 @@ func TestFreedSlotIsKnownElsewhere(t *testing.T) {
 	}
 	seen := onB.ready.Load()
 	_, waits := a.submit("agent")
-	a.eventually("the other engine to look at what waits", func() bool { return onB.ready.Load() > seen })
+	await.Until(a, "the other engine to look at what waits", func() bool { return onB.ready.Load() > seen })
 	rn.idle()
 	_, err = a.e.Turns.SaveRefs(a.ctx, first.Lease, nil, true, "")
 	a.ok(err)
@@ -266,9 +266,10 @@ func (r *rig) follow(sel model.Selector) (*sink, <-chan error) {
 	r.Helper()
 	s, done := &sink{}, make(chan error, 1)
 	ctx, cancel := context.WithCancel(r.ctx)
-	go func() { done <- r.e.Feed.Follow(ctx, sel, feed.Start{}, s) }()
-	r.Cleanup(cancel)
-	r.eventually("the reader to be live", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.live })
+	ended := make(chan struct{})
+	go func() { defer close(ended); done <- r.e.Feed.Follow(ctx, sel, feed.Start{}, s) }()
+	r.Cleanup(func() { cancel(); <-ended })
+	await.Until(r, "the reader to be live", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.live })
 	return s, done
 }
 
@@ -277,11 +278,8 @@ func TestDeleteEndsAReaderElsewhere(t *testing.T) {
 	thread, _ := a.submit("nobody has this one")
 	_, done := b.follow(model.Selector{Thread: thread})
 	a.ok(a.e.Delete(a.ctx, thread, false))
-	select {
-	case err := <-done:
-		a.eventually("the right reason", func() bool { return errors.Is(err, model.ErrNotFound) })
-	case <-time.After(30 * time.Second):
-		t.Fatal("the subscription goes on")
+	if err := await.Get(t, "the subscription to end", done); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("it ended with %v; want ErrNotFound", err)
 	}
 }
 
@@ -340,22 +338,18 @@ func TestSubmitDecidedElsewhere(t *testing.T) {
 			d, err := a.e.Submit(a.ctx, thread, store.Submission{Key: "k"})
 			got <- answer{d, err}
 		}()
-		a.eventually("the submit to wait", func() bool { return a.st.(*looks).decisions.Load() > 0 })
+		await.Until(a, "the submit to wait", func() bool { return a.st.(*looks).decisions.Load() > 0 })
 		return nil
 	}))
-	select {
-	case d := <-got:
-		if d.err != nil || !d.Created || d.Turn.Status != model.TurnQueued {
-			t.Fatalf("got %+v, %v; want a new turn", d.Submitted, d.err)
-		}
-		rn := b.connect("r1", "agent", "v1", 1)
-		if of := rn.assignment(); of.Turn.ID != d.Turn.ID {
-			t.Errorf("turn %s runs; want %s", of.Turn.ID, d.Turn.ID)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the submit goes on waiting")
+	d := await.Get(t, "the submit to be decided", got)
+	if d.err != nil || !d.Created || d.Turn.Status != model.TurnQueued {
+		t.Fatalf("got %+v, %v; want a new turn", d.Submitted, d.err)
 	}
-	a.eventually("the notice that submits were decided", said("i"))
+	rn := b.connect("r1", "agent", "v1", 1)
+	if of := rn.assignment(); of.Turn.ID != d.Turn.ID {
+		t.Errorf("turn %s runs; want %s", of.Turn.ID, d.Turn.ID)
+	}
+	await.Until(a, "the notice that submits were decided", said("i"))
 }
 
 // Text that a runner of one instance sends early is for the readers there. Those
@@ -371,17 +365,17 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 	rn := b.connect("a runner with a name", "agent", "v1", 1)
 	thread, id := a.submit("agent")
 	l := rn.assignment().Lease
-	_, err := b.e.Turns.Begin(b.ctx, l, id, "k", turn.Spec{Effect: model.EffectPure})
+	_, err := b.e.Turns.Begin(b.ctx, l, id, "k", model.StepSpec{Effect: model.EffectPure}, nil)
 	b.ok(err)
 	b.ok(b.e.EarlyText(b.ctx, l, id, "k", 0, "secret"))
-	b.eventually("the text at the same instance", func() bool { here.mu.Lock(); defer here.mu.Unlock(); return len(here.text) == 1 })
+	await.Until(b, "the text at the same instance", func() bool { here.mu.Lock(); defer here.mu.Unlock(); return len(here.text) == 1 })
 	_, err = b.e.Turns.Text(b.ctx, l, id, "k", 0, "secret words")
 	b.ok(err)
 	stored := func(s *sink) func() bool {
 		return func() bool { got := s.types(); return len(got) > 0 && got[len(got)-1] == model.EventStepText }
 	}
-	a.eventually("the stored text at the other instance", stored(there))
-	b.eventually("the stored text at the same instance", stored(here))
+	await.Until(a, "the stored text at the other instance", stored(there))
+	await.Until(b, "the stored text at the same instance", stored(here))
 	there.mu.Lock()
 	if len(there.text) > 0 {
 		t.Errorf("the reader at the other instance got %+v", there.text)
@@ -391,12 +385,12 @@ func TestNoticesHoldNoIDs(t *testing.T) {
 		t.Errorf("the stored text is %q, %v", text.Text, err)
 	}
 	there.mu.Unlock()
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Turn: id}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Turn: id}))
 	rn.cancelOf(id)
 	a.e.SlotFreed(a.ctx, l.Owner)
 	a.ok(a.e.Delete(a.ctx, thread, true))
 	for _, letter := range []string{"s", "w", "d", "c", "f"} {
-		a.eventually("a notice of the kind "+letter, said(letter))
+		await.Until(a, "a notice of the kind "+letter, said(letter))
 	}
 }
 
@@ -409,7 +403,7 @@ func TestForgedNotices(t *testing.T) {
 	rn := b.connect("r1", "agent", "v1", 1)
 	thread, id := a.submit("agent")
 	rn.assignment()
-	b.eventually("the reader to see the turn start", func() bool { return len(reader.types()) == 1 })
+	await.Until(b, "the reader to see the turn start", func() bool { return len(reader.types()) == 1 })
 	send := func(payloads string, args ...any) {
 		t.Helper()
 		if _, err := a.db.Pool().Exec(a.ctx, `SELECT count(pg_notify('botcore_' || md5(current_schema()), p)) FROM (`+payloads+`) f (p)`, args...); err != nil {
@@ -433,7 +427,7 @@ func TestForgedNotices(t *testing.T) {
 	for time.Since(began) < 3*time.Second {
 		send(`SELECT ` + letters + ` || ':swdcfi' FROM generate_series(1, 2000) n`)
 	}
-	b.eventually("the looks", func() bool { return onB.cancelled.Load() > before[3] })
+	await.Until(b, "the looks", func() bool { return onB.cancelled.Load() > before[3] })
 	// Each kind causes a look every 25 ms at most, after the first few. Two kinds
 	// each make an engine read the log and look for ready threads.
 	for i, by := range []int64{2, 2, 1, 1} {
@@ -450,16 +444,16 @@ func TestForgedNotices(t *testing.T) {
 	reader.mu.Unlock()
 
 	// What is true gets through as before, and once however often it is told.
-	a.ok(a.e.Cancel(a.ctx, store.CancelTarget{Turn: id}))
+	a.ok(a.e.Cancel(a.ctx, model.CancelTarget{Turn: id}))
 	rn.cancelOf(id)
 	for range 5 {
 		seen := onB.cancelled.Load()
 		send(`VALUES ('AAAAAAAAAAAA:c')`)
-		b.eventually("another look", func() bool { return onB.cancelled.Load() > seen })
+		await.Until(b, "another look", func() bool { return onB.cancelled.Load() > seen })
 	}
 	rn.idle()
 	// A stream that is new hasn't heard it.
-	again := &runner{rig: b, id: rn.id, work: make(chan dispatch.Work, 100)}
+	again := &runner{rig: b, id: rn.id, work: make(chan model.Work, 100)}
 	b.attach(again, "agent", "v1", 1)
 	send(`VALUES ('AAAAAAAAAAAA:c')`)
 	again.cancelOf(id)
@@ -475,7 +469,7 @@ func TestTextOfAStaleRunnerIsNotPassedOn(t *testing.T) {
 	l := rn.assignment().Lease
 	begin := func(l model.Lease) {
 		t.Helper()
-		_, err := r.e.Turns.Begin(r.ctx, l, id, "k", turn.Spec{Effect: model.EffectPure})
+		_, err := r.e.Turns.Begin(r.ctx, l, id, "k", model.StepSpec{Effect: model.EffectPure}, nil)
 		r.ok(err)
 	}
 	begin(l)
@@ -489,7 +483,7 @@ func TestTextOfAStaleRunnerIsNotPassedOn(t *testing.T) {
 	}
 	begin(taken)
 	r.ok(r.e.EarlyText(r.ctx, taken, id, "k", 0, "two"))
-	r.eventually("the new owner's text", func() bool {
+	await.Until(r, "the new owner's text", func() bool {
 		reader.mu.Lock()
 		defer reader.mu.Unlock()
 		return len(reader.text) > 0 && reader.text[len(reader.text)-1].Text == "two"

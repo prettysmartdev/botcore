@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
@@ -49,27 +50,24 @@ func (e *Engine) writePresence(ctx context.Context) {
 }
 
 func (p *presence) run(ctx context.Context) {
-	tick := time.NewTicker(p.refresh)
-	defer tick.Stop()
-	all := true
-	for ctx.Err() == nil {
-		p.report(ctx, p.write(ctx, all))
-		select {
-		case <-ctx.Done():
-		case <-p.e.joined:
-			// Only what has changed, unless the last write failed.
-			all = p.failing
-		case <-tick.C:
-			all = true
-		}
-	}
+	began, last := time.Now(), -1
+	pace.Poller{Every: p.refresh, Nudge: p.e.joined, Log: p.e.log, Doing: "writing down the connected runners"}.Run(ctx, func(ctx context.Context) (bool, error) {
+		// All with the first look of each period, which a tick begins. In between only
+		// what has changed, unless the last write failed.
+		period := int(time.Since(began) / p.refresh)
+		all := period != last || p.failing
+		last = period
+		err := pace.Caught(p.e.log, "writing down the connected runners", func() error { return p.write(ctx, all) })
+		p.report(ctx, err)
+		return false, err
+	})
 	// What can't be deleted now ages out.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), presenceLeave)
 	defer cancel()
 	for rn := range p.conns {
 		p.leave(rn)
 	}
-	_ = p.remove(ctx)
+	_ = pace.Caught(p.e.log, "deleting the connected runners", func() error { return p.remove(ctx) })
 }
 
 // report says once that it doesn't work, and once that it does again.

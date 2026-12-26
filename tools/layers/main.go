@@ -4,8 +4,11 @@
 //
 // Usage: layers -root <repository> <module directory>...
 //
-// It reads the imports `go list` reports, so files that a build constraint
-// excludes on this platform are not checked.
+// It also checks what a package shows to those that import it, where its rule says
+// so: a layer that hands on a type of a lower one is as good as an import of that.
+//
+// It reads the files and imports `go list` reports, so files that a build
+// constraint excludes on this platform are not checked.
 package main
 
 import (
@@ -29,24 +32,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	var packages int
-	var problems []string
-	for _, module := range flag.Args() {
-		dir := filepath.Join(*repo, module)
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); errors.Is(err, os.ErrNotExist) {
-			fmt.Printf("layers: %s is not there, skipped\n", module)
-			continue
-		}
-		pkgs, unreadable, err := list(dir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "layers: %s: %v\n", module, err)
-			os.Exit(2)
-		}
-		packages += len(pkgs)
-		for _, p := range pkgs {
-			problems = append(problems, check(p)...)
-		}
-		problems = append(problems, unreadable...)
+	packages, problems, err := run(*repo, flag.Args())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "layers:", err)
+		os.Exit(2)
 	}
 	for _, p := range problems {
 		fmt.Fprintln(os.Stderr, "layers:", p)
@@ -57,10 +46,46 @@ func main() {
 	fmt.Printf("layers: %d packages follow the rules\n", packages)
 }
 
+// run checks the modules, which are directories in repo. It returns how many
+// packages they have, and what breaks the rules.
+func run(repo string, modules []string) (packages int, problems []string, err error) {
+	for _, module := range modules {
+		dir := filepath.Join(repo, module)
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); errors.Is(err, os.ErrNotExist) {
+			fmt.Printf("layers: %s is not there, skipped\n", module)
+			continue
+		}
+		pkgs, unreadable, err := list(dir)
+		if err != nil {
+			return 0, nil, fmt.Errorf("%s: %w", module, err)
+		}
+		packages += len(pkgs)
+		names := map[string]string{}
+		for _, p := range pkgs {
+			if p.name != "" {
+				names[p.path] = p.name
+			}
+		}
+		for _, p := range pkgs {
+			problems = append(problems, check(p)...)
+			shows, err := checkShows(p, names)
+			if err != nil {
+				return 0, nil, fmt.Errorf("%s: %w", module, err)
+			}
+			problems = append(problems, shows...)
+		}
+		problems = append(problems, unreadable...)
+	}
+	return packages, problems, nil
+}
+
 // listed is the part of `go list -json` output that matters here.
 type listed struct {
 	ImportPath string
-	ForTest    string // set on the variants -test adds
+	Dir        string
+	Name       string
+	GoFiles    []string // without the test files
+	ForTest    string   // set on the variants -test adds
 	Imports    []string
 	Error      *struct{ Err string }
 }
@@ -70,7 +95,7 @@ type listed struct {
 func list(dir string) ([]pkg, []string, error) {
 	// -e reports a broken package instead of stopping at it, so an import that
 	// breaks both Go's rules and ours is still named by ours.
-	cmd := exec.Command("go", "list", "-e", "-test", "-json=ImportPath,ForTest,Imports,Error", "./...")
+	cmd := exec.Command("go", "list", "-e", "-test", "-json=ImportPath,Dir,Name,GoFiles,ForTest,Imports,Error", "./...")
 	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
@@ -108,7 +133,7 @@ func parse(r io.Reader) ([]pkg, []string, error) {
 			// The generated main imports only the package and its tests.
 		default:
 			order = append(order, l.ImportPath)
-			byPath[l.ImportPath] = &pkg{path: l.ImportPath, imports: l.Imports}
+			byPath[l.ImportPath] = &pkg{path: l.ImportPath, dir: l.Dir, name: l.Name, files: l.GoFiles, imports: l.Imports}
 		}
 	}
 

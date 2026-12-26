@@ -3,12 +3,14 @@
     "dir": "runners/go",
     "build": ["go", "build", "-o", "{bin}/", ".", "./client"],
     "run": ["{bin}/go"],
-    "client": ["{bin}/client"]
+    "client": ["{bin}/client"],
+    "telemetry": "github.com/prettysmartdev/botcore/sdk"
   },
   "ts": {
     "dir": "../ts",
     "build": ["npm", "run", "--silent", "build"],
     "run": ["node", "--enable-source-maps", "dist/conformance/main.js"],
-    "client": ["node", "--enable-source-maps", "dist/conformance/client.js"]
+    "client": ["node", "--enable-source-maps", "dist/conformance/client.js"],
+    "telemetry": "@botcore/sdk"
   }
 }

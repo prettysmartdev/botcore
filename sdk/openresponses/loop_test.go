@@ -258,6 +258,22 @@ func TestToolStoppedWithTheTurn(t *testing.T) {
 	}
 }
 
+type interrupted bool
+
+func (i interrupted) Interrupted() bool { return bool(i) }
+
+// A tool that broke because the runner stood still has none either, whatever its error.
+func TestInterruptedTool(t *testing.T) {
+	for _, err := range []error{errors.New("connection reset"), core.ErrOutcomeUnknown} {
+		if res, got := failedTool(t.Context(), interrupted(true), err); got != err || res != (toolResult{}) {
+			t.Errorf("%v becomes the result %+v and the error %v, want the error alone", err, res, got)
+		}
+		if res, got := failedTool(t.Context(), interrupted(false), err); got != nil || res.Output == "" {
+			t.Errorf("%v becomes the result %+v and the error %v, want a result", err, res, got)
+		}
+	}
+}
+
 // boundary is a runtime that calls at around each call on its turns. at is where
 // a test makes the runner die.
 type boundary struct {

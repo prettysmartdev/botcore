@@ -12,12 +12,15 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/prettysmartdev/botcore/example/orphan"
+
 	"github.com/prettysmartdev/botcore/example/agent"
 	"github.com/prettysmartdev/botcore/example/fakes"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 func main() {
+	orphan.Watch()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	svc := &fakes.Client{URL: os.Getenv("EXAMPLE_SERVICES_URL")}
 	hooks := agent.CrashHooks(os.Getenv, log)

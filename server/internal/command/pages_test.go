@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -30,14 +31,14 @@ func TestPageTokensAreSealed(t *testing.T) {
 	id := r.identify(testToken, "read;acme/eng")
 	thread := r.thread("agent", "acme", "eng")
 	r.thread("agent", "acme", "eng")
-	page, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, "")
+	page, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "")
 	if e != nil || page.Next == "" {
 		t.Fatal(page, e)
 	}
 	bad := notAPage()
 	refused := func(what, token string) {
 		t.Helper()
-		if _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, token); e == nil || *e != *bad {
+		if _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, token); e == nil || *e != *bad {
 			t.Errorf("%s: %v; want %v", what, e, bad)
 		}
 		if _, e := c.ListTurns(t.Context(), id, thread, 1, token); e == nil || *e != *bad {
@@ -59,7 +60,7 @@ func TestPageTokensAreSealed(t *testing.T) {
 	for i := range len(raw) * 8 {
 		other := bytes.Clone(raw)
 		other[i/8] ^= 1 << (i % 8)
-		if _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, base.EncodeToString(other)); e == nil || *e != *bad {
+		if _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, base.EncodeToString(other)); e == nil || *e != *bad {
 			t.Fatalf("with bit %d changed: %v", i, e)
 		}
 	}
@@ -82,14 +83,14 @@ func TestPageTokensAreSealed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer again.Close()
-	if next, e := again.Commands.ListThreads(t.Context(), id, ThreadFilter{}, 1, page.Next); e != nil || len(next.Threads) != 1 || next.Threads[0].ID == page.Threads[0].ID {
+	if next, e := again.Commands.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, page.Next); e != nil || len(next.Threads) != 1 || next.Threads[0].ID == page.Threads[0].ID {
 		t.Errorf("at another instance the next page is %+v, %v", next, e)
 	}
 }
 
-func (r *accessRig) cfg(t *testing.T) Config {
+func (r *accessRig) cfg(t *testing.T) config.Config {
 	t.Helper()
-	cfg, _, err := ResolveConfig(nil, func(k string) string { return map[string]string{"BOTCORE_TOKEN": testToken}[k] })
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_TOKEN": testToken}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestNobodyChoosesThePlace(t *testing.T) {
 		`+numbers+` SELECT `+column+`, `+column+`, tenant, scope, runtime, labels, created_at FROM g, threads WHERE threads.id = $1`, outside)
 	r.db.Exec(t, `INSERT INTO turns (id, thread_id, tenant, root_id, n, key, input, status, created_at)
 		SELECT id, id, tenant, root_id, 1, 'k', '[]', 'queued', created_at FROM threads`)
-	id, f := r.identify(testToken, "read;acme/eng"), ThreadFilter{Status: model.ThreadQueued}
+	id, f := r.identify(testToken, "read;acme/eng"), model.ThreadFilter{Status: model.ThreadQueued}
 	first, e := c.ListThreads(t.Context(), id, f, 1, "")
 	if e != nil || len(first.Threads) != 0 || first.Next == "" {
 		t.Fatalf("%+v, %v; want an empty page and that more follow", first, e)
@@ -131,15 +132,15 @@ func TestNobodyChoosesThePlace(t *testing.T) {
 // A database at this version that has no key gets one, by a start and by a migration,
 // and keeps it.
 func TestPageKeyComesIntoBeing(t *testing.T) {
-	for what, bring := range map[string]func(Config) error{
-		"a start": func(cfg Config) error {
+	for what, bring := range map[string]func(config.Config) error{
+		"a start": func(cfg config.Config) error {
 			app, err := OpenApp(t.Context(), cfg, AppOptions{Logger: slog.New(slog.DiscardHandler)})
 			if err == nil {
 				app.Close()
 			}
 			return err
 		},
-		"a migration": func(cfg Config) error { return Migrate(t.Context(), cfg, io.Discard) },
+		"a migration": func(cfg config.Config) error { return Migrate(t.Context(), cfg, io.Discard) },
 	} {
 		db := dbtest.Open(t)
 		cfg := (&accessRig{}).cfg(t)

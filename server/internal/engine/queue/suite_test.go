@@ -76,7 +76,7 @@ func TestDriverThatStopsIsAnError(t *testing.T) {
 	for _, end := range []error{nil, errors.New("no connection")} {
 		d := &recorder{info: driver.QueueInfo{Name: "brittle"}, stop: make(chan error, 1)}
 		d.stop <- end
-		err := queue.New(&source{}, queue.Options{Driver: d}).Run(t.Context(), 1, nothing)
+		err := build(t, &source{}, queue.Options{Driver: d}).Run(t.Context(), 1, nothing)
 		if err == nil || !strings.Contains(err.Error(), "brittle") || !errors.Is(err, end) && end != nil {
 			t.Errorf("Run after the driver ended with %v: %v; want an error that names the driver", end, err)
 		}
