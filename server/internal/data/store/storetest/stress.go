@@ -37,6 +37,8 @@ func runStress(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"StressLockOrder", stressLockOrder},
 		{"StressSpawnAgainstCancel", stressSpawnCancel},
 		{"StressTreeLimit", stressTreeLimit},
+		{"StressOwnThread", stressOwnThread},
+		{"StressOwnThreadDelete", stressOwnThreadDelete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(context.Background())
@@ -437,4 +439,71 @@ func stressShared(t *suite) {
 		}
 		return nil
 	})
+}
+
+// How often a write meets a delete of its own thread: in so many rounds, for each of
+// so many children at once, with so many tries.
+const ownRounds, ownChildren, ownTries = 150, 4, 3
+
+// ownThread calls fn at once for each try with each of a few new children, which w2
+// has claimed. other is a store of a second instance. It returns the number of
+// children.
+func ownThread(t *suite, fn func(other store.Store, l model.Lease, try int) error) int {
+	other, rounds := t.db.Another(t).Store, ownRounds
+	if !t.concurrent() {
+		rounds /= 10 // the writes come one after the other, whatever this does
+	}
+	for range rounds {
+		t.progress()
+		var leases []model.Lease
+		for range ownChildren {
+			// Each has a parent of its own, so that they don't wait for each other.
+			parent, turn := t.running("acme", "w1")
+			leases = append(leases, t.claim(t.spawn(parent, turn, "k").ID, "w2", long))
+		}
+		t.parallel(ownChildren*ownTries, func(i int) error {
+			return fn(other, leases[i%ownChildren], i/ownChildren)
+		})
+	}
+	return rounds * ownChildren
+}
+
+// stressOwnThread has one instance write to a child and its parent while another
+// deletes the child. The write has the child, or its lease is lost.
+func stressOwnThread(t *suite) {
+	ownThread(t, func(other store.Store, l model.Lease, try int) error {
+		if try == 0 {
+			return other.Delete(t.ctx, l.Thread, false)
+		}
+		err := t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
+			if got := f.Thread().ID; got != l.Thread {
+				return fmt.Errorf("the write has the thread %q; want %q", got, l.Thread)
+			}
+			_, err := f.Append(t.ctx, "", "", model.NewEvent{Type: "note"})
+			return err
+		})
+		if errors.Is(err, model.ErrLeaseLost) {
+			return nil
+		}
+		return err
+	})
+}
+
+// stressOwnThreadDelete has two instances delete the same child. One call does, and
+// the others find nothing.
+func stressOwnThreadDelete(t *suite) {
+	var deleted atomic.Int32
+	children := ownThread(t, func(other store.Store, l model.Lease, try int) error {
+		s := t.s
+		if try%2 == 0 {
+			s = other
+		}
+		err := s.Delete(t.ctx, l.Thread, try == 1)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		deleted.Add(1)
+		return err
+	})
+	t.equal(int(deleted.Load()), children)
 }

@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -40,8 +39,7 @@ const family = `SELECT id FROM threads WHERE id = $1
 // fenced is Fenced, and with a list of threads to lock it is FencedTree.
 func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(store.Fenced) error) error {
 	w := want{rank: runnersWrite, line: l.Thread, begin: s.begins.appending, list: tree, parent: tree != "", lease: &l}
-	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
-		thread := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == l.Thread })]
+	return s.acquire(ctx, w, func(t *txn, own *model.Thread, held []model.Thread) error {
 		var locked func(context.Context) ([]string, error)
 		if tree != "" {
 			locked = func(context.Context) (ids []string, _ error) {
@@ -51,7 +49,7 @@ func (s *Store) fenced(ctx context.Context, l model.Lease, tree string, fn func(
 				return ids, nil
 			}
 		}
-		return fn(&fenced{ops.NewFenced(t, thread, locked), t})
+		return fn(&fenced{ops.NewFenced(t, *own, locked), t})
 	})
 }
 
