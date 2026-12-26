@@ -13,10 +13,17 @@ import { serve } from "./serve.js";
 import type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 export { Queue } from "./queue.js";
+export { badText, hostile, badProviders, instrumentHTTP } from "./telemetry.js";
 export { plain, serve, unreachable } from "./serve.js";
 export type { Accept, Answer, Backend, ClientBackend, Notice, Served, Text } from "./serve.js";
 
 type Awaitable<T> = T | Promise<T>;
+
+/** The id of the nth thread that somebody creates, in the form that botcore's have. */
+export const threadId = (n: number): string => `0000007d-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** The id of the turn of the nth submit. */
+export const turnId = (n: number): string => `00000070-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 /** Replaces the default behaviour, one call each. */
 export interface Hooks {
@@ -76,6 +83,10 @@ export class Server implements Backend, ClientBackend {
   readonly turnLists: { thread: string; limit: number; page: string }[] = [];
   /** What listTurns has. A page that is a key of `more` gives those turns. */
   turns: { all: core.TurnSummary[]; more: Record<string, core.TurnSummary[]> } = { all: [], more: {} };
+  /** What listTenants and listRuntimes were called with. */
+  readonly nameLists: { call: string; ids: string[]; limit: number; page: string }[] = [];
+  /** What listTenants and listRuntimes have. */
+  names: { tenants: core.Tenant[]; runtimes: core.Runtime[] } = { tenants: [], runtimes: [] };
   /** How many work streams have ended. */
   left = 0;
   /** The log that listEvents reads. */
@@ -88,6 +99,7 @@ export class Server implements Backend, ClientBackend {
   readonly #stored = new Map<string, t.Result>();
   readonly #fail = new Map<Method, Error[]>();
   readonly #calls = new Map<Method, number>();
+  readonly #parents: [method: string, traceparent: string][] = [];
   #served!: Served;
 
   private constructor(hooks: Hooks) {
@@ -97,7 +109,10 @@ export class Server implements Backend, ClientBackend {
   /** Starts a stand-in. It has to be closed. */
   static async start(hooks: Hooks = {}): Promise<Server> {
     const s = new Server(hooks);
-    s.#served = await serve(s, (h) => s.headers.push(h));
+    s.#served = await serve(s, (h, path) => {
+      s.headers.push(h);
+      s.#parents.push([path.split("/").at(-1)!, String(h.traceparent ?? "")]);
+    });
     return s;
   }
 
@@ -141,6 +156,11 @@ export class Server implements Backend, ClientBackend {
   /** How often a method was called, failed calls included. */
   calls(method: Method): number {
     return this.#calls.get(method) ?? 0;
+  }
+
+  /** The traceparent of each call of a method, named as in the schema, and empty for one without. */
+  parents(method: string): string[] {
+    return this.#parents.filter(([name]) => name === method).map(([, parent]) => parent);
   }
 
   #enter(method: Method): void {
@@ -236,13 +256,13 @@ export class Server implements Backend, ClientBackend {
   async createThread(n: t.NewThread): Promise<string> {
     this.#enter("createThread");
     this.threads.push(n);
-    return `thread-${this.threads.length}`;
+    return threadId(this.threads.length);
   }
 
   async submit(s: t.Submit): Promise<t.Submitted> {
     this.#enter("submit");
     this.submits.push(s);
-    return { turn: `turn-${this.submits.length}`, created: true, steered: s.steer };
+    return { turn: turnId(this.submits.length), created: true, steered: s.steer };
   }
 
   async answer(a: Answer): Promise<t.Answered> {
@@ -296,6 +316,22 @@ export class Server implements Backend, ClientBackend {
     if (more) return { turns: more, next: "" };
     const { some, next } = pageOf(this.turns.all, limit, page);
     return { turns: some, next };
+  }
+
+  async listTenants(ids: string[], limit: number, page: string): Promise<{ tenants: core.Tenant[]; next: string }> {
+    const { some, next } = this.#listNames("listTenants", this.names.tenants, ids, limit, page);
+    return { tenants: some, next };
+  }
+
+  async listRuntimes(ids: string[], limit: number, page: string): Promise<{ runtimes: core.Runtime[]; next: string }> {
+    const { some, next } = this.#listNames("listRuntimes", this.names.runtimes, ids, limit, page);
+    return { runtimes: some, next };
+  }
+
+  #listNames<T extends { id: string }>(call: "listTenants" | "listRuntimes", all: T[], ids: string[], limit: number, page: string) {
+    this.#enter(call);
+    this.nameLists.push({ call, ids, limit, page });
+    return pageOf(ids.length ? all.filter(({ id }) => ids.includes(id)) : all, limit, page);
   }
 
   async *subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update> {

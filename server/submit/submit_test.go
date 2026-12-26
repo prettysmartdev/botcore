@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	_ "modernc.org/sqlite"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -455,6 +457,38 @@ func TestTurnNeedsTheGrant(t *testing.T) {
 			a.ok(err)
 		} else {
 			a.code(tc.g.String(), err, tc.want)
+		}
+	}
+}
+
+// The trace of the program goes on in the turn, with a span for the submit or
+// without one.
+func TestTrace(t *testing.T) {
+	db := dbtest.Open(t)
+	spans := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	for _, o := range []submit.Options{{TracerProvider: provider}, {}} {
+		a := newApp(t, db, o)
+		thread := a.thread()
+		ctx, request := provider.Tracer("the program").Start(t.Context(), "request")
+		tx, commit, _ := a.begin()
+		sent, err := a.s.Submit(ctx, tx, hello(thread, ""))
+		a.ok(err)
+		a.ok(commit())
+		request.End()
+		a.queue(thread)
+		var stored string
+		db.Row(t, []any{&stored}, `SELECT trace_context FROM turns WHERE id = $1`, sent.Turn)
+		below := request.SpanContext().SpanID()
+		if o.TracerProvider != nil {
+			first := spans.Ended()[0]
+			if first.Name() != "submit" || first.Parent().SpanID() != below {
+				t.Errorf("the first span is %s below %v", first.Name(), first.Parent())
+			}
+			below = first.SpanContext().SpanID()
+		}
+		if want := "00-" + request.SpanContext().TraceID().String() + "-" + below.String() + "-01"; stored != want {
+			t.Errorf("the turn has %q; want %q", stored, want)
 		}
 	}
 }

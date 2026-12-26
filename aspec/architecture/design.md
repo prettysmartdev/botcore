@@ -86,10 +86,10 @@ Description and Scope:
 | Table | Holds |
 |---|---|
 | `threads` | Scope, labels, parent, root, bot version, last event number, epoch, owner, lease, whether the owner holds it idle |
-| `turns` | The queue: tenant, the root and the parent of the thread, input, status, attempts, key against double submits |
-| `inbox` | Every submit, until it is a turn, with the id that the turn will have, whether it may steer, and where it comes from: a call of the API or an app's own transaction |
+| `turns` | The queue: tenant, the root and the parent of the thread, input, status, attempts, key against double submits, and the context of its trace |
+| `inbox` | Every submit, until it is a turn, with the id that the turn will have, whether it may steer, where it comes from, a call of the API or an app's own transaction, and the context of its trace |
 | `steps` | Each turn's journal: key, effect, result |
-| `signals` | Cancel, steer, answers, a child finishing |
+| `signals` | Cancel, steer, answers, a child finishing. Steer has the context of its trace too, because it becomes a turn if no step takes it |
 | `deletions` | Deleted threads whose runtime has not confirmed its clean-up |
 | `events` | The log, numbered per thread, and with a position in feed order. On SQLite that is a row id in commit order, which is never used again. |
 | `feed` | One row: the store generation, what the history of the database was when it began, and the number of deletes |
@@ -97,7 +97,9 @@ Description and Scope:
 | `outbox` | Jobs for the app's queues, stored with the commit that causes them and sent after it. They outlive their thread. |
 | `tokens` | Service, runner and admin tokens: a hash, what each allows, when it was revoked |
 | `runners` | The runners that are connected to any instance, only for the list of them |
-| `installation` | One row with the key of the page tokens, see below |
+| `installation` | One row with the key of the installation, for the page tokens and the identifiers of names, see below |
+| `known_names` | The name of every tenant and of every runtime that has or had a thread, with its identifier in the metrics |
+| `known_runtimes` | The runtimes that a thread of each tenant has or had. A grant may list these |
 
 - **Fencing.** A write updates `threads` where id, epoch and owner match, and gets its event numbers from the same statement. No row back means the lease is gone, and the whole transaction rolls back.
 - **One writer per log.** Only the lease holder appends to a thread's events. A submit, cancel or answer writes to `turns` or `signals`, never to `events`.
@@ -137,6 +139,10 @@ Description and Scope:
 - **Page tokens.** A token is the place where a list goes on, with a hash of the filters, the grant's scope or the thread, sealed by AES-256-GCM with a random nonce. So a caller can't read it, change it or make one up. The place has to stay secret and be botcore's choice: whether more follows a place tells how many threads come after it, those outside of the scope included, and a caller who could choose places would find their ids that way.
   - The key belongs to the installation. It is 32 random bytes from the database itself, in the table `installation`, which has one row. Version 101 makes it. An instance reads it when it starts and keeps it in memory. All instances share it, so a token works at each of them and after a restart. A restored or copied database has the same key.
   - If a database at version 101 has no key, `botcore migrate`, `botcore dev` and the start of an instance make one, under the lock of the migrations. Only builds from before the first release left such databases behind.
+- **Names of tenants and runtimes.** A trigger on `threads` stores the names of the tenant and the runtime of each new thread in `known_names`, if they aren't there. So both are there or neither, whatever becomes of the transaction, and whatever version of botcore began it. In the same way it stores the runtime with its tenant in `known_runtimes`. It looks in both tables each time. On Postgres that is a function with fixed statements, so that a connection makes their plans once. It makes a thread take about a seventh longer to create ([`operations.md`](../devops/operations.md) has the numbers).
+  - On Postgres it comes at the very end of the transaction. If two transactions bring the same new name at once, the second one waits only while the first one commits. It has to wait: if it passed over the name and the first one were rolled back, nobody would store it. All store the tenant first and then the runtime, so they can't end in a deadlock.
+  - The identifier comes with the name, in the same transaction. It is made from the name and the key of the installation, as `model.NameIDs` does for the metrics. On Postgres the trigger makes it, with a function that a test compares with `model.NameIDs`. SQLite has no SHA-256, so there the store adds it to what the trigger stored. A name is without one only if the key was lost at that moment, or if an instance of an older version stored it on SQLite. Whoever asks for names by identifiers first makes those that are missing. `botcore migrate` does the same, and makes all anew if the key is another one.
+  - An index has the identifiers. It isn't unique: two names with one identifier are very unlikely, and then both are listed and neither gets into the way of a new thread. On Postgres it doesn't have the name beside the identifier, because an entry of an index can only be so long, and any name that a thread can have must fit.
 - **Lists of a thread's turns.** A page goes along the unique index on the thread and the turn's number, from the newest turn down, and reads the steps of each turn by the primary key of `steps`. It has at most 100 turns with 100 steps each and about 1 MiB of step keys, and is one statement, so a turn and its steps are of the same moment. What became of a step is not stored as such: it follows from the step's state and effect and from the status of its turn, by one rule for both stores. Postgres doesn't send the keys that are beyond the 1 MiB, although it reads them, 26 MB at the most. SQLite stops reading at the turn after that.
 - **Connected runners.** Each instance writes its own runners to `runners`: when one connects, every 10 seconds, and it deletes the row when one leaves. A row that wasn't written for 30 seconds by the database's clock isn't listed, and is deleted later. This is done beside all other work. No turn, claim or connection waits for it, and a write that fails is logged once and made up for by the next.
   - A row names its connection, so an instance that is slow to notice that a runner left doesn't delete the row of the runner's new connection.

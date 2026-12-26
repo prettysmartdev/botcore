@@ -8,6 +8,17 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
+// NameFilter says which names to list: those that fit all that is set.
+type NameFilter struct {
+	Kind model.NameKind // always set
+	Name string
+	// Tenant leaves only the runtimes that a thread of this tenant has or had. It is for
+	// runtimes only.
+	Tenant string
+	// IDs are identifiers. An unknown one, or one of the other kind, finds nothing.
+	IDs []string
+}
+
 // ThreadPlace is where a list of threads goes on. The zero value is the start.
 type ThreadPlace struct {
 	Key string // what the walk is ordered by before the id, if anything

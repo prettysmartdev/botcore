@@ -284,7 +284,7 @@ func TestAskFailsAtTheLimit(t *testing.T) {
 		}
 	}
 	check()
-	refused, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`)) // nobody would read it
+	refused, _, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`)) // nobody would read it
 	r.ok(err)
 	r.equal(refused, model.AnswerExpired)
 	check()
@@ -323,7 +323,7 @@ func TestCancelWhileAnAskHoldsTheRunner(t *testing.T) {
 	r.equal(states, []model.LeaseState{{Thread: l.Thread, CancelledTurn: id, RunningTurn: id}})
 	r.end(l, id, model.TurnCancelled)
 	r.held(l)
-	refused, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
+	refused, _, err := r.st.Answer(r.ctx, l.Thread, id, "q", json.RawMessage(`1`))
 	r.ok(err)
 	r.equal(refused, model.AnswerTurnEnded)
 	_, err = r.turns.Begin(r.ctx, l, id, "q", ask(`"?"`), nil)

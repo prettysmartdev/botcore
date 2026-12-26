@@ -70,7 +70,7 @@ func TestTUIWithoutATerminal(t *testing.T) {
 
 // serve is what "botcore serve" does with an instance.
 func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	i, err := open(ctx, cfg, log)
+	i, err := new(binary).open(ctx, cfg, log)
 	if err != nil {
 		return err
 	}

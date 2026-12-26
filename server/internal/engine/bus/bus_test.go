@@ -445,3 +445,34 @@ func TestPostgresComesBack(t *testing.T) {
 		works()
 	}
 }
+
+// The state says whether the others are heard, and when that isn't known yet.
+func TestState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWire()
+		b := newNotify(w, func(Kind, bool) {}, slog.New(slog.DiscardHandler))
+		is := func(when string, want State) {
+			t.Helper()
+			synctest.Wait()
+			if got := b.State(); got != want {
+				t.Errorf("%s: %d; want %d", when, got, want)
+			}
+		}
+		is("before Run", Starting)
+		w.set(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); b.Run(ctx) }()
+		is("without a connection", Polling)
+		w.set(false)
+		time.Sleep(2 * retryMost)
+		is("with one", Listening)
+		w.set(true)
+		is("without one again", Polling)
+		cancel()
+		<-done
+	})
+	if (&memory{}).State() != Listening || (poll{}).State() != Polling {
+		t.Error("the other buses say something else than what they do")
+	}
+}

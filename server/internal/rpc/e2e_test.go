@@ -32,6 +32,8 @@ type server struct {
 	http    *http.Client
 	runtime botcorev1connect.RuntimeServiceClient
 	client  botcorev1connect.ClientServiceClient
+	// stop ends the instance before the test does.
+	stop func()
 }
 
 func newServer(t *testing.T, cfg config.Config, o command.AppOptions) *server {
@@ -58,7 +60,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 	if err != nil {
 		t.Fatal(err)
 	}
-	url := serveApp(t, app)
+	url, stop := startApp(t, app)
 	auth := connect.WithInterceptors(versioned{}, connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			req.Header().Set("Authorization", "Bearer "+token)
@@ -67,6 +69,7 @@ func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOp
 	}))
 	return &server{
 		url:     url,
+		stop:    stop,
 		http:    http.DefaultClient,
 		runtime: botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, url, auth),
 		client:  botcorev1connect.NewClientServiceClient(http.DefaultClient, url, auth),
@@ -112,6 +115,13 @@ func (c versionedConn) Send(m any) error {
 // serveApp runs the instance and returns its URL.
 func serveApp(t *testing.T, app *command.App) string {
 	t.Helper()
+	url, _ := startApp(t, app)
+	return url
+}
+
+// startApp is serveApp with the way to end the instance early.
+func startApp(t *testing.T, app *command.App) (string, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
@@ -128,7 +138,7 @@ func serveApp(t *testing.T, app *command.App) string {
 	hs.Config.Protocols.SetHTTP1(true)
 	hs.Config.Protocols.SetUnencryptedHTTP2(true)
 	hs.Start()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		hs.CloseClientConnections()
 		hs.Close()
@@ -138,7 +148,8 @@ func serveApp(t *testing.T, app *command.App) string {
 			t.Error(err)
 		}
 	})
-	return hs.URL
+	t.Cleanup(stop)
+	return hs.URL, stop
 }
 
 // runner is the smallest runner: each turn is one pure step and an end.

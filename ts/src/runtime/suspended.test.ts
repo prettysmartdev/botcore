@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+
 import { BotcoreError, hasCode, Log, moment, sleep } from "../core/index.js";
 import { Conn } from "../wire/index.js";
 import type { End, Offer, Outcome, Save } from "../wire/index.js";
@@ -89,19 +91,33 @@ function suspendable(t: TestContext) {
   const running = new AbortController().signal;
   const offer: Offer = { lease: { thread: "th", epoch: 4n, runnerId: "r1" }, ttl: longTTL, turn: "turn", runtime: "agent" };
   const runtime = { name: "agent", version: "", replay: true, steer: true, park: true };
-  const h = new Hold(running, running, new Conn({ url: "http://127.0.0.1:1", token: "secret" }), offer, runtime, new Log(silent));
+  const spans = new InMemorySpanExporter();
+  const tracerProvider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: spans })] });
+  const conn = new Conn({ url: "http://127.0.0.1:1", token: "secret", tracerProvider });
+  const h = new Hold(running, running, conn, offer, runtime, new Log(silent));
   t.after(() => h.release());
   h.accepted(moment(), longTTL);
-  return { h, sleep: (ms: number, seen = true) => ((day += ms), void (up += seen ? ms : 1)) };
+  return { h, conn, spans, sleep: (ms: number, seen = true) => ((day += ms), void (up += seen ? ms : 1)) };
 }
 
 test("a cancelled turn ends as such, also past the lease", async (t) => {
-  const { h, sleep } = suspendable(t);
-  const turn = new TurnRun(h, { id: "turn", input: [] });
+  const { h, conn, sleep } = suspendable(t);
+  const turn = new TurnRun(h, conn.telemetry, on("th", 4, "turn"));
   sleep(longTTL);
   h.unrely();
   h.cancelTurn("turn");
   assert.deepEqual(turn.conclude(new Error("the model didn't answer")), { turn: "turn", status: "cancelled" });
+});
+
+test("for the telemetry, a turn that runs again was lost and didn't fail", (t) => {
+  const { h, conn, spans, sleep } = suspendable(t);
+  const turn = new TurnRun(h, conn.telemetry, on("th", 4, "turn"));
+  sleep(longTTL);
+  h.unrely();
+  assert.equal(turn.conclude(new Error("the model didn't answer")), undefined);
+  assert.ok(turn.dropped);
+  turn.finish();
+  assert.deepEqual(spans.getFinishedSpans().map((s) => s.attributes["botcore.status"]), ["lost"]);
 });
 
 test("a heartbeat that works after the process stood still", async (t) => {

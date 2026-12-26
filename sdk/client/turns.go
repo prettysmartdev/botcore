@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
 
 // TurnStatus is what a turn is doing, or how it ended.
@@ -106,7 +107,9 @@ type TurnPage struct {
 // ListTurns reads a page of a thread's turns, the newest first, with their steps. It
 // needs the verb read. Botcore gives 20 turns for a limit of 0, and 100 at most,
 // each with up to 100 steps. AllTurns goes through all of both.
-func (c *Client) ListTurns(ctx context.Context, th core.ThreadID, o PageOptions) (TurnPage, error) {
+func (c *Client) ListTurns(ctx context.Context, th core.ThreadID, o PageOptions) (_ TurnPage, err error) {
+	ctx, span := c.call(ctx, wire.SpanListTurns, wire.Attrs{Thread: th})
+	defer span.EndCall(ctx, &err)
 	turns, next, err := c.conn.ListTurns(ctx, th, o.Limit, o.Page)
 	page := TurnPage{Next: next}
 	for _, t := range turns {
@@ -128,7 +131,11 @@ func (c *Client) AllTurns(ctx context.Context, th core.ThreadID) iter.Seq2[TurnS
 			p, err := c.ListTurns(ctx, th, PageOptions{Page: page})
 			return p.Turns, p.Next, err
 		}) {
+			seen := seenPages{}
 			for err == nil && t.MoreSteps != "" {
+				if err = seen.add(t.MoreSteps); err != nil {
+					break
+				}
 				var rest TurnPage
 				if rest, err = c.ListTurns(ctx, th, PageOptions{Page: t.MoreSteps}); err == nil {
 					t.MoreSteps = ""

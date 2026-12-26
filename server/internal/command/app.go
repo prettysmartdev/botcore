@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
@@ -18,6 +22,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // What is wrong when botcore can't start, for errors.Is. The values are in model,
@@ -35,6 +40,9 @@ var (
 	ErrConfig = model.ErrConfig
 )
 
+// Invalid makes err an ErrConfig. Its text stays the same.
+func Invalid(err error) error { return config.Invalid(err) }
+
 // SchemaError has the version of the tables that ErrNotMigrated, ErrSchemaTooNew
 // and ErrOldLayout are about.
 type SchemaError = model.SchemaError
@@ -49,6 +57,8 @@ type App struct {
 	log      *slog.Logger
 	beside   *pace.Tasks        // what goes on beside the calls, but for the engine's
 	db       *database.Database // nil if the caller opened the store
+	metrics  *telemetry.Metrics
+	unwatch  func() // stops reading db for the metrics
 }
 
 // AppOptions adjust an App. They are for drivers and tests.
@@ -61,6 +71,14 @@ type AppOptions struct {
 	// default.
 	TokenTTL time.Duration
 	Logger   *slog.Logger
+	// TracerProvider and MeterProvider get the spans and the metrics. Nil means that
+	// there are none, and costs nothing. Whoever made them shuts them down, after
+	// Close.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
+	// MetricsInterval is how often the database is asked for the metrics that come
+	// from it. 0 means the default.
+	MetricsInterval time.Duration
 }
 
 // NewApp checks the configuration and connects the parts on a store. The caller
@@ -76,7 +94,8 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 			beside.Close()
 		}
 	}()
-	o.Logger = watchOutages(beside, st, o.Logger)
+	// Also for a program that embeds botcore and brings a logger of its own.
+	o.Logger = watchOutages(beside, st, slog.New(telemetry.LogHandler(o.Logger.Handler())))
 	access := newAccess(st, cfg.Token, o.Logger)
 	access.limits = cfg.Limits.OrDefault()
 	access.beside = beside
@@ -87,25 +106,34 @@ func NewApp(st store.Store, cfg config.Config, o AppOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	install := &installation{st: st}
+	metrics, tracer, err := observers(context.Background(), install, cfg, o)
+	if err != nil {
+		return nil, err
+	}
+	access.metrics = metrics
 	st.SetLimits(cfg.MaxQueued)
 	tuning := config.Tuned()
+	tuning.MetricsInterval = cmp.Or(o.MetricsInterval, tuning.MetricsInterval)
 	eng, err := engine.New(st, engine.Options{
 		LeaseTTL: cfg.LeaseTTL, SweepInterval: cfg.SweepInterval, Workers: cfg.Workers,
 		MaxAttempts: cfg.MaxAttempts, Tree: cfg.Tree, AskHoldLimit: cfg.AskHoldLimit,
 		DeletionRedelivery: cfg.DeletionRedelivery, Queue: o.Queue, Outbox: outboxTargets(o.Bridges),
 		OutboxRedelivery: cfg.OutboxRedelivery, Bus: cfg.Bus, PollInterval: cfg.PollInterval,
 		CatchUps: cfg.CatchUps, TenantCatchUps: cfg.TenantCatchUps, NoRunnerAfter: cfg.NoRunnerAfter, Tuning: tuning, Logger: o.Logger,
+		Metrics: metrics, Tracer: tracer,
 	})
 	if err != nil {
 		return nil, err
 	}
-	cmds, err := newCommands(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger})
+	cmds, err := newCommands(st, eng, Options{MaxQueued: cfg.MaxQueued, MaxTenant: cfg.MaxTenantTurns, PageSize: tuning.EventPage, Logger: o.Logger,
+		tracer: tracer, metrics: metrics, installation: install})
 	if err != nil {
 		return nil, err
 	}
 	in := &bridges{cmds: cmds, all: o.Bridges, ids: ids, retry: tuning.BridgeRetry, log: o.Logger}
 	made = true
-	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside}, nil
+	return &App{Commands: cmds, Access: access, eng: eng, bridges: in, log: o.Logger, beside: beside, metrics: metrics, unwatch: func() {}}, nil
 }
 
 // OpenApp opens the configured database and connects an App to it. It
@@ -118,12 +146,27 @@ func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error)
 	app, err := NewApp(db.Store, cfg, o)
 	if err != nil {
 		_ = db.Close()
+		if errors.Is(err, errInstallationKey) {
+			return nil, err
+		}
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
-	app.db = db
-	if _, err := app.Commands.sealer.get(ctx); err != nil {
+	unwatch, err := app.metrics.ObservePools(func() []telemetry.Pool {
+		var out []telemetry.Pool
+		for _, p := range db.Pools() {
+			out = append(out, telemetry.Pool(p))
+		}
+		return out
+	})
+	if err != nil {
 		_ = app.Close()
-		return nil, fmt.Errorf("read the key of the page tokens: %w", err)
+		_ = db.Close()
+		return nil, err
+	}
+	app.unwatch, app.db = unwatch, db
+	if _, err := app.Commands.install.get(ctx); err != nil {
+		_ = app.Close()
+		return nil, fmt.Errorf("read the key of the installation: %w", err)
 	}
 	if cfg.Token != "" && cfg.Token != config.DevToken { // that one is for a trial anyway
 		app.log.Warn("BOTCORE_TOKEN is set: a token that may do everything, and that nobody can revoke; for more than a trial, use \"botcore token create\" and unset it")
@@ -170,6 +213,7 @@ func versionFix(e *model.SchemaError) string {
 func (a *App) Close() error {
 	a.beside.Close()
 	a.eng.Close()
+	a.unwatch()
 	if a.db == nil {
 		return nil
 	}
@@ -191,6 +235,26 @@ func (a *App) Run(ctx context.Context) error {
 // Flush tells the other instances what the last calls have done. It is for the
 // time between the end of Run and Close.
 func (a *App) Flush(ctx context.Context) { a.eng.Flush(ctx) }
+
+// Ready reports whether this instance can take calls and work: the database answers
+// and has the right tables, and the bus is connected or has been given up for looking
+// at the database. If not, reason is one of a few texts that anybody may see, and err
+// has the detail for the log, if there is more. It takes as long as ctx lets it.
+func (a *App) Ready(ctx context.Context) (reason string, err error) {
+	if a.db != nil {
+		// It runs beside the calls. A mistake in the question is no answer.
+		err := pace.Caught(a.log, "asking the database whether it is ready", func() error { return a.db.Check(ctx) })
+		if errors.As(err, new(*model.SchemaError)) {
+			return "the database has another version of botcore's tables", err
+		} else if err != nil {
+			return "the database does not answer", err
+		}
+	}
+	if !a.eng.Connected() {
+		return "botcore is not connected to its other instances yet", nil
+	}
+	return "", nil
+}
 
 // checkDatabase refuses a configuration that names no database.
 func checkDatabase(cfg config.Config) error {
@@ -307,6 +371,8 @@ func Catalogue() []CLICommand {
 			Help: "create a token and print it, once; --runtime, --tenant and --spawn can be repeated, and --spawn names other runtimes that the runner's turns may start children on"},
 		{Name: "token list", Takes: "[--json]", Help: "list the tokens, also the revoked ones"},
 		{Name: "token revoke", Takes: "ID [--json]", Help: "end a token; every instance refuses it within 5 seconds"},
+		{Name: "tenants", Takes: "[ID...] [--json]", Help: "list the tenants with their identifiers in the metrics, or those behind the given ones"},
+		{Name: "runtimes", Takes: "[ID...] [--json]", Help: "list the runtimes with their identifiers in the metrics, or those behind the given ones"},
 		{Name: "generation", Group: true, Help: "the store generation, which tells live readers whether their place still counts"},
 		{Name: "generation raise", Help: "after a restore or a move of the database: make live readers load everything again"},
 	}

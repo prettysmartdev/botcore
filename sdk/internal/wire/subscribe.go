@@ -95,10 +95,10 @@ func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool)
 		return c.err
 	}
 	begun, first := time.Now(), true
-	for try := 0; ; try++ {
-		more := true
-		err := c.subscribe(ctx, s, func(u Update) bool {
-			first, try = false, -1
+	for try, connection := 0, 1; ; try, connection = try+1, connection+1 {
+		more, opened := true, false
+		err := c.subscribe(ctx, s, connection, func(u Update) bool {
+			first, opened, try = false, true, -1
 			if u.Cursor != "" {
 				s.Cursor, s.Beginning = u.Cursor, false
 			}
@@ -113,13 +113,26 @@ func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool)
 		case !IsRetryable(err), first && (!IsPassing(err) || time.Since(begun) > clientRetryFor):
 			return err
 		}
+		if opened {
+			c.o.telemetry.restart()
+		}
 		if err := Sleep(ctx, ReaderDelay(max(try, 0), rand.Float64)); err != nil {
 			return err
 		}
 	}
 }
 
-func (c *Conn) subscribe(ctx context.Context, sub Subscribe, fn func(Update) bool) error {
+// subscribe makes one connection, the first being number 1, and follows it until it
+// breaks. Its span ends when the first message is there: a stream can last for days,
+// and a span shouldn't.
+func (c *Conn) subscribe(ctx context.Context, sub Subscribe, connection int, fn func(Update) bool) (err error) {
+	ctx, span := c.o.telemetry.Call(ctx, SpanSubscribe, Attrs{Thread: sub.Selector.Thread, Attempt: connection})
+	connecting := true
+	defer func() {
+		if connecting {
+			span.EndCall(ctx, &err)
+		}
+	}()
 	req := &botcorev1.SubscribeRequest{Selector: sub.Selector.proto(), Cursor: sub.Cursor, Start: botcorev1.SubscribeStart_SUBSCRIBE_START_NOW}
 	if sub.Beginning {
 		req.Start = botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING
@@ -142,6 +155,10 @@ func (c *Conn) subscribe(ctx context.Context, sub Subscribe, fn func(Update) boo
 	}()
 	for s.Receive() {
 		silence.Stop() // the time that fn takes doesn't count
+		if connecting {
+			connecting = false
+			span.EndCall(ctx, &err)
+		}
 		u, ok := fromUpdate(s.Msg())
 		if ok && !fn(u) {
 			return nil

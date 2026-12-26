@@ -44,15 +44,9 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		want = 1
 	}
 	misused := func(err error) int { return misused(e, name, err) }
-	// The argument can stand before the flags and after them.
-	var pos []string
-	for rest := args; len(rest) > 0; {
-		if err := fs.Parse(rest); err != nil {
-			return misused(err)
-		}
-		if rest = fs.Args(); len(rest) > 0 {
-			pos, rest = append(pos, rest[0]), rest[1:]
-		}
+	pos, err := parseMixed(fs, args)
+	if err != nil {
+		return misused(err)
 	}
 	if len(pos) > want {
 		// Not what it is: it may be a token.

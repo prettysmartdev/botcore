@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
@@ -62,6 +65,22 @@ type Config struct {
 	HTTPClient *http.Client
 	// Logger is optional. The default is slog.Default().
 	Logger *slog.Logger
+	// TracerProvider makes the runner's spans, and MeterProvider its metrics. Both
+	// are optional. The default is the global ones of OpenTelemetry, which record
+	// nothing until the program sets others.
+	//
+	// Each run of a turn is a span "turn", in the trace of whoever submitted the turn,
+	// with a span below it for each step. The context that RunTurn gets has the turn's
+	// span, and that of a StepFunc the step's. So the spans of a model client that is
+	// instrumented are below the step that called it. No input, output or text of an
+	// error is in the runner's spans. aspec/devops/operations.md in the repository
+	// lists them all.
+	//
+	// Nothing that a provider does changes what becomes of a turn, and one that panics
+	// is as if there were none. But one that sends each span at once holds up the turn,
+	// so use one that sends in batches.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
 }
 
 // Run connects to botcore and runs the turns it sends, until ctx ends. It
@@ -130,7 +149,8 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, invalid("PauseTimeout is negative")
 	}
 	r := &runner{
-		conn:     wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler}),
+		conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler,
+			TracerProvider: cfg.TracerProvider, MeterProvider: cfg.MeterProvider}),
 		log:      cfg.Logger,
 		hello:    wire.Hello{RunnerID: cfg.RunnerID, MaxTurns: cfg.MaxThreads},
 		runtimes: make(map[string]Runtime, len(cfg.Runtimes)),
@@ -168,11 +188,16 @@ func newRunner(cfg Config) (*runner, error) {
 }
 
 func (r *runner) run(ctx context.Context) error {
-	ctx, stop := context.WithCancel(ctx)
+	// The program may have started the runner in a span of its own, which none of
+	// the runner's work belongs to.
+	ctx, stop := context.WithCancel(wire.Untraced(ctx))
 	grace, endGrace := context.WithCancelCause(context.WithoutCancel(ctx))
 	r.grace = grace
 	var beating sync.WaitGroup
 	beating.Go(func() { r.heartbeats(grace) })
+	tel := r.conn.Telemetry()
+	tel.ThreadsMax(r.hello.MaxTurns)
+	defer tel.ThreadsMax(-r.hello.MaxTurns)
 	defer func() {
 		stop()
 		r.mu.Lock()
@@ -187,8 +212,9 @@ func (r *runner) run(ctx context.Context) error {
 	}()
 
 	for try := 0; ; try++ {
+		opened := false
 		err := r.conn.Work(ctx, r.hello, wire.Notices{
-			Opened:  func() { try = 0 },
+			Opened:  func() { try, opened = 0, true },
 			Offer:   func(o wire.Offer) { r.offered(ctx, o) },
 			Cancel:  r.cancelled,
 			Wake:    r.woken,
@@ -199,6 +225,9 @@ func (r *runner) run(ctx context.Context) error {
 		}
 		if errors.Is(err, core.ErrDenied) || errors.Is(err, core.ErrUnsupportedVersion) || errors.Is(err, core.ErrInvalid) {
 			return fmt.Errorf("botcore refused the runner: %w", err)
+		}
+		if opened {
+			tel.Reconnect()
 		}
 		r.log.Warn("connection to botcore broke, reconnecting", "error", err)
 		if wire.Sleep(ctx, wire.Backoff(try, minReconnect, maxReconnect)) != nil {
@@ -235,6 +264,7 @@ func (r *runner) offered(ctx context.Context, o wire.Offer) {
 	}
 	r.held[o.Lease.Thread] = h
 	r.mu.Unlock()
+	r.conn.Telemetry().ThreadsHeld(1)
 
 	select {
 	case r.taken <- struct{}{}:
@@ -249,6 +279,7 @@ func (r *runner) offered(ctx context.Context, o wire.Offer) {
 
 func (r *runner) drop(h *hold) {
 	h.release()
+	r.conn.Telemetry().ThreadsHeld(-1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.held[h.lease.Thread] == h {
@@ -325,7 +356,8 @@ func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.O
 // stay here without one. unstarted is this turn's id if the runner stopped
 // before RunTurn was called for it.
 func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Offer, unstarted core.TurnID, stay bool) {
-	t := newTurn(h, a.Turn)
+	t := newTurn(h, r.conn.Telemetry(), a)
+	defer t.finish()
 	err := context.Cause(t.ctx) // a cancel can come before the turn does
 	if err == nil && s == nil {
 		s, err = r.open(h, t, a)
@@ -349,9 +381,16 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	if end == nil {
 		return s, nil, unstarted, false
 	}
-	next, err = r.end(h, *end)
+	next, err = r.end(t.span.In(h.owned), h, end)
+	t.unconfirmed(err)
 	switch {
 	case err == nil:
+		if end.Status == wire.TurnFailed {
+			t.status = wire.StatusFailed
+			if t.failure == nil {
+				t.failure = core.ErrInvalid // it was done, and botcore refused the result
+			}
+		}
 		return s, next, "", true
 	case errors.Is(err, core.ErrLeaseLost):
 		t.log.Warn("the thread was lost before the turn's end was stored")
@@ -616,9 +655,10 @@ func (r *runner) deleted(ctx context.Context, d wire.Deletion) {
 	})
 }
 
-// end stores the end of a turn. That can take as long as botcore is away.
-func (r *runner) end(h *hold, end wire.End) (*wire.Offer, error) {
-	next, err := h.calls.EndTurn(h.owned, end)
+// end stores the end of a turn. That can take as long as botcore is away. If
+// botcore refuses it and stores a failure instead, that is what end is then.
+func (r *runner) end(ctx context.Context, h *hold, end *wire.End) (*wire.Offer, error) {
+	next, err := h.calls.EndTurn(ctx, *end)
 	if errors.Is(err, core.ErrInvalid) && end.Status != wire.TurnCancelled {
 		// botcore won't store this result, one of the jobs or the error, for example
 		// because of a zero character or its size. The turn can still end, with the
@@ -627,7 +667,8 @@ func (r *runner) end(h *hold, end wire.End) (*wire.Offer, error) {
 		if end.Status == wire.TurnDone {
 			why = "storing the turn's result: " + err.Error()
 		}
-		next, err = h.calls.EndTurn(h.owned, wire.End{Turn: end.Turn, Status: wire.TurnFailed, Error: wire.ShortError(why)})
+		*end = wire.End{Turn: end.Turn, Status: wire.TurnFailed, Error: wire.ShortError(why)}
+		next, err = h.calls.EndTurn(ctx, *end)
 	}
 	return next, err
 }

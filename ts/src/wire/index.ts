@@ -35,10 +35,14 @@ import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, Subscrib
 import type * as pbc from "../gen/botcore/v1/common_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { fromConnect } from "./errors.js";
+import { Telemetry, traceHeaders, untraced, within } from "./telemetry.js";
+import type { Context, MeterProvider, TracerProvider } from "./telemetry.js";
 import type * as t from "./types.js";
 import { checkURL } from "./url.js";
 
 export { checkURL };
+export { aborted, active, ofTurn, untraced, within } from "./telemetry.js";
+export type { Attrs, CallSpan, Context, Fate, MeterProvider, Span, StepSpan, Telemetry, TracerProvider } from "./telemetry.js";
 export type * from "./types.js";
 
 /** The version of the schema this SDK speaks. */
@@ -107,19 +111,68 @@ const refusals: Partial<Record<AnswerRefusal, t.Answered["refusal"]>> = {
 };
 const statuses = { done: TurnStatus.DONE, failed: TurnStatus.FAILED, cancelled: TurnStatus.CANCELLED };
 
+/** What a call is for: the context with its span, and the headers that go with it. */
+interface For {
+  /** Without one, the call belongs to no span. */
+  context?: Context;
+  headers: Record<string, string>;
+}
+
+const nothing: For = { headers: {} };
+
+/**
+ * Begins a call. The span that it is for is the active one meanwhile. An instrumentation of HTTP makes
+ * its own span below that, and names it in the header instead.
+ */
+const send = <T>(of: For, call: () => T): T => within(of.context ?? untraced(), call);
+
+/** Opens a stream for the span and gives its messages. */
+async function* receive<T>(of: For, open: () => AsyncIterable<T>): AsyncGenerator<T, void> {
+  const from = send(of, () => open()[Symbol.asyncIterator]());
+  let ended = false;
+  try {
+    for (;;) {
+      const next = await send(of, () => from.next()).catch((err: unknown) => {
+        ended = true;
+        throw err;
+      });
+      if (next.done) {
+        ended = true;
+        return;
+      }
+      yield next.value;
+    }
+  } finally {
+    if (!ended) await from.return?.();
+  }
+}
+
 const bytes = (json: string) => new TextEncoder().encode(json);
 const text = (json: Uint8Array) => new TextDecoder().decode(json);
+
+export interface ConnOptions {
+  url: string;
+  token: string;
+  grant?: Grant | undefined;
+  /** Without them, it is the global ones of OpenTelemetry. */
+  tracerProvider?: TracerProvider | undefined;
+  meterProvider?: MeterProvider | undefined;
+}
 
 /** Makes calls to one botcore. It doesn't connect until the first call. */
 export class Conn {
   readonly #agent: http.Agent;
   readonly #runtime: Client<typeof pb.RuntimeService>;
   readonly #client: Client<typeof ClientService>;
-  readonly #grant: Record<string, string>;
+  /** Of a client's calls. The headers have the grant too. */
+  readonly #for: For;
+  /** Records what the user of the Conn does. */
+  readonly telemetry: Telemetry;
 
-  /** With share, it uses the connections of that Conn, and only the grant counts. */
-  constructor(options: { url: string; token: string; grant?: Grant | undefined }, share?: Conn) {
-    this.#grant = options.grant ? { [grantHeader]: formatGrant(options.grant) } : {};
+  /** With share, it uses the connections of that Conn, and only the grant and what the calls are for count. */
+  constructor(options: ConnOptions, share?: Conn, own = nothing) {
+    this.#for = options.grant ? { ...own, headers: { ...own.headers, [grantHeader]: formatGrant(options.grant) } } : own;
+    this.telemetry = share?.telemetry ?? new Telemetry(options.tracerProvider, options.meterProvider);
     if (share) {
       this.#agent = share.#agent;
       this.#runtime = share.#runtime;
@@ -153,6 +206,11 @@ export class Conn {
     return new Conn({ url: "", token: "", grant }, this);
   }
 
+  /** Returns a Conn whose client calls are for the span in a context. It shares the connections of this one. */
+  under(ctx: Context): Conn {
+    return new Conn({ url: "", token: "" }, this, { context: ctx, headers: { ...this.#for.headers, ...traceHeaders(ctx) } });
+  }
+
   /** Closes the connections. Calls that are still open fail. */
   close(): void {
     this.#agent.destroy();
@@ -167,7 +225,7 @@ export class Conn {
     const quiet = () => timer(() => stream.end(new TransportError("the work stream went silent")), silenceLimit);
     let silence = quiet();
     try {
-      const messages = this.#runtime.work(
+      const open = () => this.#runtime.work(
         {
           runnerId: hello.runnerId,
           maxTurns: hello.maxTurns,
@@ -176,9 +234,10 @@ export class Conn {
         { signal: stream.signal },
       );
       let first = true;
-      for await (const { message } of messages) {
+      for await (const { message } of receive(nothing, open)) {
         clearTimeout(silence);
         silence = quiet();
+        this.telemetry.refresh();
         if (first) on.opened();
         first = false;
         switch (message.case) {
@@ -241,7 +300,7 @@ export class Conn {
     // Without this, a call under a signal that has ended might still be sent.
     signal.throwIfAborted();
     try {
-      return await call(request, { signal, headers: this.#grant });
+      return await send(this.#for, () => call(request, { signal, headers: this.#for.headers }));
     } catch (err) {
       throw fromConnect(signal, err);
     }
@@ -249,11 +308,12 @@ export class Conn {
 
   /** Makes a client call that is safe to repeat. */
   #repeat<I, O>(signal: AbortSignal, call: Unary<I, O>, request: I): Promise<O> {
-    return repeat(signal, clientRetryFor, call, request, this.#grant);
+    return repeat(signal, clientRetryFor, call, request, this.#for);
   }
 
   /** Makes a thread. It isn't repeated: a second call would make a second thread. */
   async createThread(signal: AbortSignal, { scope, labels, runtime, bot }: t.NewThread): Promise<string> {
+    checkScope(scope);
     if (runtime && bot) throw new BotcoreError("invalid", "a thread takes a runtime or a bot, not both");
     const agent = bot ? { case: "bot" as const, value: bot } : runtime ? { case: "runtime" as const, value: runtime } : { case: undefined };
     return (await this.#once(signal, this.#client.createThread, { scope, labels, agent })).threadId;
@@ -305,6 +365,7 @@ export class Conn {
 
   /** Reads one page of a list of threads, and the token of the next page. A limit of 0 leaves the size to botcore. */
   async listThreads(signal: AbortSignal, f: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }> {
+    if (f.under !== undefined) checkScope(f.under);
     const status = f.status ? threadStatuses[f.status] : ThreadStatus.UNSPECIFIED;
     if (status === undefined) throw new BotcoreError("invalid", `there is no thread status ${JSON.stringify(f.status)}`);
     const res = await this.#repeat(signal, this.#client.listThreads, {
@@ -330,6 +391,18 @@ export class Conn {
     return { turns: res.turns.map(fromTurn), next: res.nextPageToken };
   }
 
+  /** Reads one page of the list of tenants, and the token of the next page. */
+  async listTenants(signal: AbortSignal, { ids = [] }: core.NameFilter, limit: number, page: string): Promise<{ tenants: core.Tenant[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listTenants, { ids, limit: int32(limit, "limit"), pageToken: page });
+    return { tenants: res.tenants.map(({ id, name }) => ({ id, name })), next: res.nextPageToken };
+  }
+
+  /** Reads one page of the list of runtimes, and the token of the next page. */
+  async listRuntimes(signal: AbortSignal, { ids = [] }: core.NameFilter, limit: number, page: string): Promise<{ runtimes: core.Runtime[]; next: string }> {
+    const res = await this.#repeat(signal, this.#client.listRuntimes, { ids, limit: int32(limit, "limit"), pageToken: page });
+    return { runtimes: res.runtimes.map(({ id, name }) => ({ id, name })), next: res.nextPageToken };
+  }
+
   /** Reads one page of a thread's log, and says where the log ends. A limit of 0 leaves the size of the page to botcore. */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
     return fromPage(await this.#repeat(signal, this.#client.listEvents, toPage(thread, after, limit)));
@@ -340,15 +413,17 @@ export class Conn {
    * the connection breaks, or botcore is unavailable or busy when it connects again, it goes on
    * from the last cursor, for as long as it takes. Only if the very first connection can't be
    * made, it gives up after a few seconds, or at once if botcore is busy. The reader can take its
-   * time.
+   * time. ctx has the span that the calls are for, if any.
    */
-  async *subscribe(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
+  async *subscribe(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe, ctx: Context): AsyncGenerator<Update, never> {
     const begun = now();
     let first = true;
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0, connection = 1; ; attempt++, connection++) {
+      let opened = false;
       try {
-        for await (const u of this.#follow(signal, { selector, cursor, beginning })) {
+        for await (const u of this.#connect(signal, { selector, cursor, beginning }, ctx, connection)) {
           first = false;
+          opened = true;
           attempt = -1;
           if (u.type !== "text") cursor = u.cursor;
           yield u;
@@ -356,11 +431,39 @@ export class Conn {
       } catch (err) {
         if (!isRetryable(err) || (first && (!isPassing(err) || now() - begun > clientRetryFor))) throw err;
       }
+      if (opened) this.telemetry.restart();
       await sleep(readerDelay(Math.max(attempt, 0)), signal);
     }
   }
 
-  /** One connection of a subscription. If it breaks, that is a TransportError. */
+  /**
+   * One connection of a subscription, the first being number 1. Its span ends when the first message
+   * is there: a stream can last for days, and a span shouldn't.
+   */
+  async *#connect(signal: AbortSignal, s: t.Subscribe, ctx: Context, connection: number): AsyncGenerator<Update, void> {
+    const { selector: of } = s;
+    const span = this.telemetry.call(ctx, "client.subscribe", {
+      ...("thread" in of && { thread: of.thread }), attempt: connection,
+    });
+    let connecting = true;
+    try {
+      for await (const u of this.under(span.context).#follow(signal, s)) {
+        if (connecting) {
+          connecting = false;
+          span.endCall();
+        }
+        yield u;
+      }
+    } catch (err) {
+      if (connecting) span.failCall(signal, err);
+      connecting = false;
+      throw err;
+    } finally {
+      if (connecting) span.endCall();
+    }
+  }
+
+  /** The messages of one connection. If it breaks, that is a TransportError. */
   async *#follow(signal: AbortSignal, { selector, cursor, beginning }: t.Subscribe): AsyncGenerator<Update, never> {
     signal.throwIfAborted();
     const stream = new Lifetime(signal);
@@ -368,7 +471,7 @@ export class Conn {
     let silence = quiet();
     const start = beginning && !cursor ? SubscribeStart.BEGINNING : SubscribeStart.NOW;
     const request = { selector: toSelector(selector), cursor, start };
-    const messages = this.#client.subscribe(request, { signal: stream.signal, headers: this.#grant })[Symbol.asyncIterator]();
+    const messages = receive(this.#for, () => this.#client.subscribe(request, { signal: stream.signal, headers: this.#for.headers }));
     try {
       for (;;) {
         let next;
@@ -391,7 +494,7 @@ export class Conn {
 
   /** Returns the calls for one lease, which lasts ttl milliseconds. */
   held(lease: t.Lease, ttl: number): Held {
-    return new Held(this.#runtime, this.#client, lease, ttl);
+    return new Held(this.#runtime, this.#client, toLease(lease), ttl);
   }
 }
 
@@ -404,13 +507,23 @@ export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
   readonly #client: Client<typeof ClientService>;
   readonly #lease: ReturnType<typeof toLease>;
+  readonly #for: For;
   #limit: number;
 
-  constructor(calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: t.Lease, ttl: number) {
+  constructor(
+    calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: ReturnType<typeof toLease>, ttl: number,
+    own = nothing,
+  ) {
     this.#calls = calls;
     this.#client = client;
-    this.#lease = toLease(lease);
+    this.#lease = lease;
     this.#limit = ttl;
+    this.#for = own;
+  }
+
+  /** Returns the same calls for the span in a context. */
+  under(ctx: Context): Held {
+    return new Held(this.#calls, this.#client, this.#lease, this.#limit, { context: ctx, headers: traceHeaders(ctx) });
   }
 
   /** Notes how long the lease lasts from now on. The lease of an offer is shorter than that of a turn. */
@@ -450,7 +563,7 @@ export class Held {
       key,
       step: toStep(step),
       rerun,
-    });
+    }, this.#for);
     switch (outcome.case) {
       case "run":
         return { decision: "run", attempt: outcome.value.attempt };
@@ -484,7 +597,7 @@ export class Held {
       events: c.events.map((e) => ({ type: e.type, id: e.id, data: bytes(e.data) })),
       refs: c.refs,
       outbox: toOutbox(c.outbox),
-    });
+    }, this.#for);
   }
 
   /** Stores a piece of a step's text. offset is where it starts in the step's text, in bytes. */
@@ -495,7 +608,7 @@ export class Held {
       stepKey: key,
       offset: BigInt(offset),
       text: piece,
-    });
+    }, this.#for);
   }
 
   /** Sends a piece of a step's text to live readers without storing it. It is tried once. */
@@ -503,7 +616,7 @@ export class Held {
     signal.throwIfAborted();
     try {
       const request = { lease: this.#lease, turnId: turn, stepKey: key, offset: BigInt(offset), text: piece, early: true };
-      await this.#calls.streamText(request, { signal });
+      await send(this.#for, () => this.#calls.streamText(request, { signal, headers: this.#for.headers }));
     } catch (err) {
       throw fromConnect(signal, err);
     }
@@ -525,7 +638,7 @@ export class Held {
       error: (e.error ?? "").toWellFormed(),
       outbox: toOutbox(e.outbox),
     };
-    const { offer } = await insist(signal, this.#limit, this.#calls.endTurn, request);
+    const { offer } = await insist(signal, this.#limit, this.#calls.endTurn, request, this.#for);
     return offer && fromOffer(offer);
   }
 
@@ -563,7 +676,7 @@ export class Held {
    */
   async listEvents(signal: AbortSignal, thread: string, after: number, limit: number): Promise<{ events: Event[]; lastSeq: number }> {
     const request = { ...toPage(thread, after, limit), lease: this.#lease };
-    return fromPage(await repeat(signal, this.#limit, this.#client.listEvents, request));
+    return fromPage(await repeat(signal, this.#limit, this.#client.listEvents, request, this.#for));
   }
 }
 
@@ -572,14 +685,14 @@ export class Held {
  * botcore is unavailable, for about as long as limit, and gives up early when the signal ends.
  */
 async function repeat<I, O>(
-  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, headers: Record<string, string> = {},
+  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, of = nothing,
 ): Promise<O> {
   const deadline = now() + limit;
   for (let attempt = 0; ; attempt++) {
     // Without this, a call under a signal that has ended might still be sent.
     signal.throwIfAborted();
     try {
-      return await call(request, { signal, headers, timeoutMs: attemptFor(limit) });
+      return await send(of, () => call(request, { signal, headers: of.headers, timeoutMs: attemptFor(limit) }));
     } catch (thrown) {
       // Judged by the caller's signal: the end of one attempt is a reason to try
       // again, and the end of the signal isn't.
@@ -602,12 +715,14 @@ function attemptFor(limit: number): number {
  * unavailable or busy is none. An internal error counts as definite when nothing else came for a
  * minute: a lasting fault in botcore must not hold the caller for good.
  */
-async function insist<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O>, request: I): Promise<O> {
+async function insist<I, O>(
+  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, of = nothing,
+): Promise<O> {
   let broken: number | undefined; // since when there were only internal errors
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
-      return await call(request, { signal, timeoutMs: attemptFor(limit) });
+      return await send(of, () => call(request, { signal, headers: of.headers, timeoutMs: attemptFor(limit) }));
     } catch (thrown) {
       const err = fromConnect(signal, thrown);
       if (signal.aborted) throw err;
@@ -616,6 +731,13 @@ async function insist<I, O>(signal: AbortSignal, limit: number, call: Unary<I, O
       else if (now() - (broken ??= now()) >= internalFor) throw err;
     }
     await sleep(backoff(attempt, minBackoff, maxBackoff), signal);
+  }
+}
+
+/** Without types it is easy to give a single name, which would be taken for a list of its letters. */
+function checkScope(scope: readonly string[]): void {
+  if (!Array.isArray(scope) || !scope.every((tier) => typeof tier === "string")) {
+    throw new BotcoreError("invalid", "a scope has to be a list of names, such as [\"acme\"]");
   }
 }
 
@@ -687,6 +809,7 @@ function fromTimestamp(t: Timestamp | undefined): Date {
 function toSelector(s: Selector): MessageInitShape<typeof SelectorSchema> {
   if ("thread" in s) return { rule: { case: "threadId", value: s.thread } };
   if ("tree" in s) return { rule: { case: "treeId", value: s.tree } };
+  if ("under" in s) checkScope(s.under);
   if ("under" in s) return { rule: { case: "under", value: { tiers: s.under } } };
   if ("anyOf" in s) return { rule: { case: "anyOf", value: { selectors: s.anyOf.map(toSelector) } } };
   return {}; // which botcore refuses
@@ -777,6 +900,13 @@ function fromAssignment(a: pb.Assignment): t.Assignment {
       refs: fromRefs(a.thread?.refs ?? {}),
       lastSeq: Number(a.thread?.lastSeq ?? 0),
     },
-    turn: { id: a.turn?.id ?? "", input: (a.turn?.input ?? []).map((m) => ({ role: m.role, text: m.text })) },
+    turn: {
+      id: a.turn?.id ?? "",
+      input: (a.turn?.input ?? []).map((m) => ({ role: m.role, text: m.text })),
+      ...(a.turn?.attempt && { attempt: a.turn.attempt }),
+      ...(a.turn?.trace && { trace: { parent: a.turn.trace.traceparent, state: a.turn.trace.tracestate } }),
+      ...(a.turn?.runtimeId && { runtimeId: a.turn.runtimeId }),
+      ...(a.turn?.tenantId && { tenantId: a.turn.tenantId }),
+    },
   };
 }

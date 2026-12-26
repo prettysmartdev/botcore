@@ -1,6 +1,7 @@
 import { BotcoreError, encodeJSON } from "../core/index.js";
-import type { ConnectedRunner, Event, Grant, Message, Selector, ThreadFilter, ThreadSummary, TurnSummary } from "../core/index.js";
-import { Conn } from "../wire/index.js";
+import type { ConnectedRunner, Event, Grant, Message, NameFilter, Runtime, Selector, Tenant, ThreadFilter, ThreadSummary, TurnSummary } from "../core/index.js";
+import { active, Conn } from "../wire/index.js";
+import type { Attrs, CallSpan, MeterProvider, TracerProvider } from "../wire/index.js";
 import { never, Subscription } from "./subscribe.js";
 import type { SubscribeOptions } from "./subscribe.js";
 
@@ -15,6 +16,22 @@ export interface Config {
    * See {@link Client.withGrant}.
    */
   grant?: Grant | undefined;
+  /**
+   * Makes the client's spans. The default is the global one of OpenTelemetry, which records nothing
+   * until the program sets another.
+   *
+   * Each call is a short span, such as "client.submit", below the one that is active. botcore gets to
+   * know it, so a turn is in the trace of the code that submitted it. That works without a provider
+   * too: then botcore gets the active span itself. Which one is active is up to the context manager
+   * that the program has set, as the SDK of OpenTelemetry for Node does. No input or text of an error
+   * is in the client's spans. aspec/devops/operations.md in the repository lists them all.
+   *
+   * A provider that throws is as if there were none. One that blocks holds up the whole process, so
+   * use one that sends in batches.
+   */
+  tracerProvider?: TracerProvider | undefined;
+  /** Makes the client's metrics. The default is the global one of OpenTelemetry. */
+  meterProvider?: MeterProvider | undefined;
 }
 
 export interface CallOptions {
@@ -53,6 +70,20 @@ export interface RunnerPage {
 /** A part of the list of a thread's turns. */
 export interface TurnPage {
   turns: TurnSummary[];
+  /** What to read the next page with. Empty on the last page. */
+  next: string;
+}
+
+/** A part of the list of tenants. */
+export interface TenantPage {
+  tenants: Tenant[];
+  /** What to read the next page with. Empty on the last page. */
+  next: string;
+}
+
+/** A part of the list of runtimes. */
+export interface RuntimePage {
+  runtimes: Runtime[];
   /** What to read the next page with. Empty on the last page. */
   next: string;
 }
@@ -188,9 +219,26 @@ export class Client {
     this.#conn.close();
   }
 
+  /**
+   * Makes a call in a span of its own. done says more about it, once botcore has answered.
+   */
+  async #call<T>(name: CallSpan, about: Attrs, signal: AbortSignal, fn: (conn: Conn) => Promise<T>, done?: (answer: T) => Attrs): Promise<T> {
+    const span = this.#conn.telemetry.call(active(), name, about);
+    let answer: T;
+    try {
+      answer = await fn(this.#conn.under(span.context));
+    } catch (err) {
+      span.failCall(signal, err);
+      throw err;
+    }
+    if (done) span.set(done(answer));
+    span.endCall();
+    return answer;
+  }
+
   /** Makes a thread and returns its id. */
   create({ scope, labels = {}, runtime = "", bot = "" }: NewThread, { signal = never }: CallOptions = {}): Promise<string> {
-    return this.#conn.createThread(signal, { scope, labels, runtime, bot });
+    return this.#call("client.create", {}, signal, (conn) => conn.createThread(signal, { scope, labels, runtime, bot }), (thread) => ({ thread }));
   }
 
   /**
@@ -208,12 +256,10 @@ export class Client {
   async submit(thread: string, input: string | Input, { signal = never }: CallOptions = {}): Promise<Submitted> {
     const { text = "", messages = [], key = "", mode = "queue" } = typeof input === "string" ? { text: input } : input;
     if (mode !== "queue" && mode !== "steer") throw new BotcoreError("invalid", `there is no submit mode ${JSON.stringify(mode)}`);
-    return this.#conn.submit(signal, {
-      thread,
-      input: text ? [...messages, { role: "user", text }] : messages,
-      key,
-      steer: mode === "steer",
-    });
+    const request = { thread, input: text ? [...messages, { role: "user", text }] : messages, key, steer: mode === "steer" };
+    return this.#call("client.submit", { thread, mode }, signal, (conn) => conn.submit(signal, request), ({ turn, created, steered }) => ({
+      turn, outcome: !created ? "repeated" : steered ? "steered" : "queued",
+    }));
   }
 
   /**
@@ -222,32 +268,35 @@ export class Client {
    * error: see what it returns.
    */
   async answer(thread: string, turn: string, key: string, answer: unknown, { signal = never }: CallOptions = {}): Promise<Answered> {
-    return this.#conn.answer(signal, thread, turn, key, encodeJSON(answer));
+    const json = encodeJSON(answer);
+    return this.#call("client.answer", { thread, turn }, signal, (conn) => conn.answer(signal, thread, turn, key, json), ({ accepted, refusal = "" }) => ({
+      outcome: accepted ? "accepted" : refusal,
+    }));
   }
 
   /** Cancels one turn. */
   cancelTurn(turn: string, { signal = never }: CallOptions = {}): Promise<void> {
-    return this.#conn.cancel(signal, "turnId", turn);
+    return this.#call("client.cancel", { turn }, signal, (conn) => conn.cancel(signal, "turnId", turn));
   }
 
   /** Cancels every unfinished turn of a thread. */
   cancelThread(thread: string, { signal = never }: CallOptions = {}): Promise<void> {
-    return this.#conn.cancel(signal, "threadId", thread);
+    return this.#call("client.cancel", { thread }, signal, (conn) => conn.cancel(signal, "threadId", thread));
   }
 
   /** Cancels every unfinished turn of a thread and of all threads below it. */
   cancelTree(root: string, { signal = never }: CallOptions = {}): Promise<void> {
-    return this.#conn.cancel(signal, "treeId", root);
+    return this.#call("client.cancel", { thread: root }, signal, (conn) => conn.cancel(signal, "treeId", root));
   }
 
   /** Deletes a thread with its log. It fails with `has_children` if the thread has children: use `deleteTree` for those. */
   delete(thread: string, { signal = never }: CallOptions = {}): Promise<void> {
-    return this.#conn.delete(signal, thread, false);
+    return this.#call("client.delete", { thread }, signal, (conn) => conn.delete(signal, thread, false));
   }
 
   /** Deletes a thread and every thread below it. */
   deleteTree(root: string, { signal = never }: CallOptions = {}): Promise<void> {
-    return this.#conn.delete(signal, root, true);
+    return this.#call("client.delete", { thread: root }, signal, (conn) => conn.delete(signal, root, true));
   }
 
   /**
@@ -255,7 +304,7 @@ export class Client {
    * the start, and as many as botcore gives by default.
    */
   events(thread: string, { after = 0, limit = 0, signal = never }: CallOptions & { after?: number; limit?: number } = {}): Promise<Page> {
-    return this.#conn.listEvents(signal, thread, after, limit);
+    return this.#call("client.events", { thread }, signal, (conn) => conn.listEvents(signal, thread, after, limit));
   }
 
   /**
@@ -288,12 +337,12 @@ export class Client {
     { name, runtime, refs = {} }: { name: string; runtime: string; refs?: Record<string, string> },
     { signal = never }: CallOptions = {},
   ): Promise<{ bot: Bot; created: boolean }> {
-    return this.#conn.putBot(signal, { name, runtime, refs });
+    return this.#call("client.put_bot", {}, signal, (conn) => conn.putBot(signal, { name, runtime, refs }));
   }
 
   /** Reads one version of a bot, or the newest. */
   getBot(name: string, { version = 0, signal = never }: CallOptions & { version?: number } = {}): Promise<Bot> {
-    return this.#conn.getBot(signal, name, version);
+    return this.#call("client.get_bot", {}, signal, (conn) => conn.getBot(signal, name, version));
   }
 
   /**
@@ -302,7 +351,7 @@ export class Client {
    * listed once. {@link Client.allThreads} goes through all pages.
    */
   listThreads(filter: ThreadFilter = {}, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<ThreadPage> {
-    return this.#conn.listThreads(signal, filter, limit, page);
+    return this.#call("client.list_threads", {}, signal, (conn) => conn.listThreads(signal, filter, limit, page));
   }
 
   /** Goes through all threads that fit the filter, and reads a page whenever it needs one. */
@@ -320,7 +369,7 @@ export class Client {
    * pages.
    */
   listRunners({ limit = 0, page = "", signal = never }: PageOptions = {}): Promise<RunnerPage> {
-    return this.#conn.listRunners(signal, limit, page);
+    return this.#call("client.list_runners", {}, signal, (conn) => conn.listRunners(signal, limit, page));
   }
 
   /** Goes through all runners, and reads a page whenever it needs one. */
@@ -337,7 +386,7 @@ export class Client {
    * {@link Client.allTurns} goes through all of both.
    */
   listTurns(thread: string, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<TurnPage> {
-    return this.#conn.listTurns(signal, thread, limit, page);
+    return this.#call("client.list_turns", { thread }, signal, (conn) => conn.listTurns(signal, thread, limit, page));
   }
 
   /**
@@ -350,7 +399,9 @@ export class Client {
       const { turns, next } = await read(page);
       return { found: turns, next };
     })) {
+      const seen = new Pages();
       while (turn.moreSteps) {
+        seen.add(turn.moreSteps);
         const [more] = (await read(turn.moreSteps)).turns;
         turn.steps.push(...(more?.steps ?? []));
         turn.moreSteps = more?.moreSteps ?? "";
@@ -358,14 +409,60 @@ export class Client {
       yield turn;
     }
   }
+
+  /**
+   * Reads a page of the tenants that have or had a thread, by name. It needs the verb "read". An
+   * admin token gets all of them, and a grant only the tenant of its scope.
+   * {@link Client.allTenants} goes through all pages.
+   */
+  listTenants(filter: NameFilter = {}, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<TenantPage> {
+    return this.#call("client.list_tenants", {}, signal, (conn) => conn.listTenants(signal, filter, limit, page));
+  }
+
+  /** Goes through all tenants that fit the filter, and reads a page whenever it needs one. */
+  allTenants(filter: NameFilter = {}, { signal }: CallOptions = {}): AsyncGenerator<Tenant, void> {
+    return all(async (page) => {
+      const { tenants, next } = await this.listTenants(filter, { page, signal });
+      return { found: tenants, next };
+    });
+  }
+
+  /**
+   * Reads a page of the runtimes that have or had a thread, by name. It needs the verb "read". An
+   * admin token gets all of them, and a grant only those that a thread of its tenant has or had.
+   * {@link Client.allRuntimes} goes through all pages.
+   */
+  listRuntimes(filter: NameFilter = {}, { limit = 0, page = "", signal = never }: PageOptions = {}): Promise<RuntimePage> {
+    return this.#call("client.list_runtimes", {}, signal, (conn) => conn.listRuntimes(signal, filter, limit, page));
+  }
+
+  /** Goes through all runtimes that fit the filter, and reads a page whenever it needs one. */
+  allRuntimes(filter: NameFilter = {}, { signal }: CallOptions = {}): AsyncGenerator<Runtime, void> {
+    return all(async (page) => {
+      const { runtimes, next } = await this.listRuntimes(filter, { page, signal });
+      return { found: runtimes, next };
+    });
+  }
 }
 
 /** Goes through the pages of a list. */
 async function* all<T>(read: (page: string) => Promise<{ found: T[]; next: string }>): AsyncGenerator<T, void> {
-  let page = "";
-  do {
+  const seen = new Pages();
+  for (let page = ""; ; ) {
     const { found, next } = await read(page);
     yield* found;
+    if (!next) return;
+    seen.add(next);
     page = next;
-  } while (page);
+  }
+}
+
+/** The pages that somebody has read of a list. botcore never names one twice. If it did, reading on would never end. */
+class Pages {
+  readonly #seen = new Set<string>();
+
+  add(page: string): void {
+    if (this.#seen.has(page)) throw new BotcoreError("internal", "botcore named a page of the list again that was read already");
+    this.#seen.add(page);
+  }
 }

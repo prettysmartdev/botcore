@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Store is what this package needs of the store.
@@ -45,6 +46,10 @@ type Options struct {
 	// so that however many there are, the others don't wait for them.
 	Threads, Rows, Workers int
 	Logger                 *slog.Logger
+	// Metrics is off if it is nil.
+	Metrics *telemetry.Metrics
+	// Tracer too.
+	Tracer *telemetry.Tracer
 }
 
 const (
@@ -202,14 +207,23 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 // many there were.
 func (b *Inbox) move(ctx context.Context, thread string) (n int, err error) {
 	err = pace.Caught(b.o.Logger, "moving submits to the queue", func() error {
-		asking, cancel := store.Within(ctx)
-		defer cancel()
-		moved, err := b.st.MoveInbox(asking, thread, b.o.Rows)
+		moved, err := b.moveRows(ctx, thread)
 		n = len(moved)
-		b.decided(moved)
+		b.decided(ctx, moved)
+		b.locked(ctx, err)
 		return err
 	}, "thread", thread)
 	return n, err
+}
+
+// moveRows is the write of move, under its span.
+func (b *Inbox) moveRows(ctx context.Context, thread string) (moved []store.Submitted, err error) {
+	span := b.moving(ctx, thread)
+	err = pace.ErrCaught // what it is if the store panics
+	defer func() { b.moved(span, moved, err) }()
+	asking, cancel := store.Within(ctx)
+	defer cancel()
+	return b.st.MoveInbox(asking, thread, b.o.Rows)
 }
 
 // due returns the threads that were left out for long enough, the longest first,

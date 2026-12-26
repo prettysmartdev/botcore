@@ -344,7 +344,7 @@ func (s *Store) HeldBy(ctx context.Context, owners []string) (map[string]int, er
 
 // CancelledOf implements store.Store.
 func (s *Store) CancelledOf(ctx context.Context, owners []string) ([]store.RunningTurn, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.id::text, u.id::text, t.owner FROM threads t JOIN turns u ON u.thread_id = t.id
+	rows, err := s.pool.Query(ctx, `SELECT t.id::text, u.id::text, t.owner, coalesce(u.trace_context, '') FROM threads t JOIN turns u ON u.thread_id = t.id
 		WHERE t.owner = ANY ($1::text[]) AND u.status = 'running' AND u.epoch = t.epoch AND u.cancel_requested`, owners)
 	if err != nil {
 		return nil, dbErr(ctx, err)

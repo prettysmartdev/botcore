@@ -20,9 +20,12 @@ export type { Grant, Verb } from "./grant.js";
 export type {
   ConnectedRunner,
   Effect,
+  NameFilter,
+  Runtime,
   RuntimeInfo,
   StepStatus,
   StepSummary,
+  Tenant,
   ThreadFilter,
   ThreadStatus,
   ThreadSummary,
@@ -32,6 +35,7 @@ export type {
 export { quote } from "./quote.js";
 export { defaultLogger, Log } from "./log.js";
 export type { Logger } from "./log.js";
+export { parseTraceparent } from "./trace.js";
 export { backoff, Bell, duration, moment, now, onAbort, readerDelay, Lifetime, sleep, timer } from "./lifetime.js";
 export type { Moment } from "./lifetime.js";
 

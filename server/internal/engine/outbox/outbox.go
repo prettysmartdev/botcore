@@ -27,6 +27,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Store is what the outbox needs of the store.
@@ -61,6 +62,10 @@ type Options struct {
 	// with each further one, up to RetryMost.
 	Retry, RetryMost time.Duration
 	Logger           *slog.Logger
+	// Tracer is off if it is nil.
+	Tracer *telemetry.Tracer
+	// Metrics is off if it is nil.
+	Metrics *telemetry.Metrics
 }
 
 // storeTimeout is how long the store has to take jobs, or for the last word on one,
@@ -170,15 +175,19 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 			b.giveBack(ctx, jobs[i:])
 			break
 		}
-		err := pace.Caught(b.o.Logger, "sending a job", func() error { return b.send(ctx, limit, t, e) },
+		sending, span := b.o.Tracer.Background(ctx, telemetry.SpanOutboxSend, telemetry.Attrs{Thread: e.Thread, Turn: e.Turn, Attempt: e.Attempts})
+		err := pace.Caught(b.o.Logger, "sending a job", func() error { return b.send(sending, limit, t, e) },
 			"bridge", t.Name, "queue", e.Queue, "job", e.ID)
+		sent(span, err)
 		if err == nil {
+			b.o.Metrics.OutboxSent(ctx, telemetry.SendAccepted)
 			continue
 		}
 		if ctx.Err() != nil {
 			_ = b.retry(ctx, e, 0)
 			continue
 		}
+		b.o.Metrics.OutboxSent(ctx, telemetry.SendFailed)
 		wait := b.wait(e.Attempts)
 		b.o.Logger.Warn("outbox: a job was not accepted and is sent again", "bridge", t.Name, "queue", e.Queue, "job", e.ID,
 			"attempt", e.Attempts, "again_in", wait, "err", err)
@@ -202,6 +211,16 @@ func (b *Outbox) pokeAt(queue string, due []time.Time) {
 		time.AfterFunc(time.Until(due[n-1]), func() { b.poke(queue) })
 		due = due[n:]
 	}
+}
+
+// sent ends the span of a job.
+func sent(span telemetry.Span, err error) {
+	a := telemetry.Attrs{Outcome: "accepted"}
+	if err != nil {
+		a = telemetry.Attrs{Outcome: "again", Error: "not_accepted"}
+	}
+	span.Set(a)
+	span.End()
 }
 
 // settling is a context for the short writes that say who has a job. They

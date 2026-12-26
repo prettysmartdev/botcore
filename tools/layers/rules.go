@@ -36,6 +36,9 @@ const (
 	model  = "server/internal/data/model"
 	config = "server/internal/data/config"
 	l0     = "server/internal/data/..."
+	// telemetry names the metrics and the spans. It knows no other package, so every
+	// layer above the data may record.
+	telemetry = "server/internal/telemetry"
 	// dbtest gives the tests of every layer a real database.
 	dbtest    = "server/internal/data/dbtest"
 	storetest = "server/internal/data/store/storetest"
@@ -94,13 +97,16 @@ var rules = []rule{
 	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},
 	// The bridge suite runs a bridge on whole instances.
 	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest, await}},
-	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest, await}},
+	{layer: "L0 telemetry", pkgs: []string{telemetry}},
+	// Only tests, which run turns with telemetry and without.
+	{layer: "L2 telemetry cost", pkgs: []string{telemetry + "/cost"}, tests: []string{l0, l1, l2, dbtest, telemetry, await}},
+	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1, telemetry}, tests: []string{queuetest, await}},
 	{
 		// The layers above import it and not the ones below, so it shows them no
 		// type of those but plain values and the settings.
 		layer: "L2 command",
 		pkgs:  []string{l2},
-		may:   []string{driver, l0, l1, l2},
+		may:   []string{driver, l0, l1, l2, telemetry},
 		tests: []string{await},
 		shows: []string{driver, model, config},
 		// NewApp takes a store that is open. The bridge suite and the tests of the
@@ -111,7 +117,7 @@ var rules = []rule{
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
-		may:   []string{driver, model, config, l2, rpc, schemas},
+		may:   []string{driver, model, config, l2, rpc, schemas, telemetry},
 		// End-to-end tests build a real server on the layers below.
 		tests: []string{l0, l1, queuetest, await},
 	},
@@ -121,7 +127,7 @@ var rules = []rule{
 		may:   []string{driver, model, l2},
 		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, config, l2, cli}, tests: []string{await}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, config, l2, cli, telemetry}, tests: []string{await}},
 	{
 		// The view in a terminal is a client like any other. Its tests give it a
 		// botcore and a runner.
@@ -204,11 +210,13 @@ var rules = []rule{
 		tests: []string{runtimetest},
 	},
 	{
-		// Its tests script a botcore for the client.
+		// Its tests script a botcore for the client. It needs wire only for the trace
+		// of a request, because only that calls what a program has of OpenTelemetry.
 		layer: "S3 bff",
 		pkgs:  []string{"sdk/bff/..."},
-		may:   []string{core, "sdk/client", "sdk/bff/..."},
+		may:   []string{core, wire, "sdk/client", "sdk/bff/..."},
 		tests: []string{schemas},
+		shows: []string{core, "sdk/client", "sdk/bff/..."},
 	},
 
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},

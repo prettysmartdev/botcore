@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Source lists threads to look at. The store implements it.
@@ -49,6 +50,8 @@ type Options struct {
 	// Driver carries the wakes for threads. Without one, the queue does.
 	Driver driver.Queue
 	Logger *slog.Logger
+	// Tracer is off if it is nil.
+	Tracer *telemetry.Tracer
 }
 
 // Builtin is the built-in queue.
@@ -138,6 +141,7 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 		if q.opts.Paused != nil {
 			more = min(q.opts.Paused(), q.opts.Batch)
 		}
+		_, span := q.opts.Tracer.Background(ctx, telemetry.SpanSweep, telemetry.Attrs{})
 		asking, cancel := store.Within(ctx)
 		var wakes []driver.Wake
 		err := pace.Caught(q.opts.Logger, "listing ready threads", func() (err error) {
@@ -145,6 +149,8 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 			return err
 		})
 		cancel()
+		span.Set(telemetry.Attrs{Count: len(wakes)})
+		failed(span, err)
 		if q.opts.Asked != nil {
 			q.opts.Asked(err)
 		}
@@ -166,4 +172,12 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 		wg.Wait()
 		return false, err
 	})
+}
+
+// failed ends the span of a look.
+func failed(span telemetry.Span, err error) {
+	if err != nil {
+		span.Fail("unavailable")
+	}
+	span.End()
 }
