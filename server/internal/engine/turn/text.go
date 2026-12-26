@@ -3,12 +3,14 @@ package turn
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -106,6 +108,7 @@ var (
 // waits is asked about next, and some always get through.
 type checks struct {
 	ask func(context.Context, []store.TextKey) ([]store.TextState, error)
+	log *slog.Logger
 
 	mu      sync.Mutex
 	running bool
@@ -173,7 +176,8 @@ func (c *checks) run() {
 			keys[i] = p.key
 		}
 		ctx, cancel := context.WithTimeoutCause(context.Background(), checkWithin, errNoCheck)
-		states, err := c.ask(ctx, keys)
+		var states []store.TextState
+		err := pace.Caught(c.log, "checking early text", func() (err error) { states, err = c.ask(ctx, keys); return err })
 		cancel()
 		if err == nil {
 			for i, p := range batch {

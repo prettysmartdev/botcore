@@ -40,6 +40,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"BadValues", testBadValues},
 		{"StaleOwnerCannotWrite", testStaleOwner},
 		{"FencedRollsBack", testRollback},
+		{"MistakeHoldsNothing", testMistake},
 		{"FailedStatementRollsBack", testFailedStatement},
 		{"RefusedWriteRollsBack", testRefusedWrite},
 		{"Claim", testClaim},
@@ -657,6 +658,26 @@ func testStaleOwner(t *suite) {
 	t.is(t.s.Fenced(t.ctx, model.Lease{Thread: thread, Epoch: now.Epoch}, nil), model.ErrLeaseLost)
 	t.ok(t.s.Delete(t.ctx, thread, false))
 	t.is(t.s.Fenced(t.ctx, now, nil), model.ErrLeaseLost)
+}
+
+// A write that panics stores nothing, and leaves no lock and no connection behind.
+func testMistake(t *suite) {
+	parent, turn := t.running("acme", "w1")
+	l := t.claim(t.spawn(parent, turn, "k").ID, "w2", long)
+	for range 20 { // more than there are connections
+		for _, write := range []func(context.Context, model.Lease, func(store.Fenced) error) error{t.s.Fenced, t.s.FencedTree} {
+			func() {
+				defer func() { t.equal(recover(), "a mistake of the test") }()
+				_ = write(t.ctx, l, func(f store.Fenced) error {
+					_, err := f.Append(t.ctx, "", "", model.NewEvent{Type: "x"})
+					t.ok(err)
+					panic("a mistake of the test")
+				})
+			}()
+		}
+	}
+	t.fencedTree(l, func(f store.Fenced) { t.equal(f.Thread().LastSeq, int64(0)) })
+	t.ok(t.s.Delete(t.ctx, l.Thread, false))
 }
 
 func testRollback(t *suite) {

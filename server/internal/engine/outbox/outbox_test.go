@@ -452,3 +452,35 @@ func TestDeathWhileSending(t *testing.T) {
 		t.Fatalf("the queue has %d jobs; want 2", stored)
 	}
 }
+
+// A bridge that fails by a mistake is treated as one that didn't accept the job:
+// the others of the batch are sent, and that one again.
+func TestMistakeInOneJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, log := &memory{}, &strings.Builder{}
+		m.add("q", "a", "b")
+		var sent []string
+		mistakes := 0
+		b, err := outbox.New(m, testOptions(outbox.Options{Retry: time.Second, Logger: slog.New(slog.NewTextHandler(log, nil)),
+			Targets: []outbox.Target{{Name: "x", Queues: []string{"q"}, Send: func(_ context.Context, _ string, j driver.Job) error {
+				if j.ID == "a" && mistakes == 0 {
+					mistakes++
+					panic("a mistake of the test")
+				}
+				sent = append(sent, j.ID)
+				return nil
+			}}}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		b.Run(ctx)
+		if want := []string{"b", "a"}; !slices.Equal(sent, want) {
+			t.Errorf("sent %v; want %v", sent, want)
+		}
+		if n := strings.Count(log.String(), "a mistake in botcore was caught"); n != 1 || !strings.Contains(log.String(), "job=a") {
+			t.Errorf("the log says %q; want one line about the mistake, with the job", log)
+		}
+	})
+}

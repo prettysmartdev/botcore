@@ -127,9 +127,13 @@ func (b *bridges) run(ctx context.Context) {
 func (b *bridges) receive(ctx context.Context, id Identity, from driver.Bridge, queue string) {
 	name := from.Info().Name
 	for ctx.Err() == nil {
-		err := from.Receive(ctx, queue, func(ctx context.Context, tx driver.Tx, j driver.Job) error {
-			return b.submit(ctx, id, tx, name, queue, j)
-		})
+		err := pace.Caught(b.log, "receiving jobs", func() error {
+			return from.Receive(ctx, queue, func(ctx context.Context, tx driver.Tx, j driver.Job) error {
+				// The bridge may call this from anywhere.
+				return pace.Caught(b.log, "submitting a job", func() error { return b.submit(ctx, id, tx, name, queue, j) },
+					"bridge", name, "queue", queue, "job", j.ID)
+			})
+		}, "bridge", name, "queue", queue)
 		if ctx.Err() != nil {
 			return
 		}

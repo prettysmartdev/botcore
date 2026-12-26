@@ -75,14 +75,17 @@ func (b *notify) Run(ctx context.Context) {
 func (b *notify) listen(ctx context.Context) {
 	for attempt := 0; ctx.Err() == nil; attempt++ {
 		var since time.Time
-		err := b.n.Listen(ctx, func() {
-			since = time.Now()
-			if attempt > 0 {
-				b.log.Info("bus: listening again")
-			}
-			// Anything may have happened meanwhile.
-			b.h(all, false)
-		}, b.receive)
+		listen := func() error {
+			return b.n.Listen(ctx, func() {
+				since = time.Now()
+				if attempt > 0 {
+					b.log.Info("bus: listening again")
+				}
+				// Anything may have happened meanwhile.
+				b.h(all, false)
+			}, b.receive)
+		}
+		err := pace.Caught(b.log, "listening to other instances", listen)
 		if ctx.Err() != nil {
 			return
 		}
@@ -137,7 +140,7 @@ func (b *notify) send(ctx context.Context) {
 		if k == 0 {
 			continue
 		}
-		err := func() (err error) {
+		err := pace.Caught(b.log, "telling other instances", func() (err error) {
 			if s == nil {
 				if s, err = b.n.Sender(ctx); err != nil {
 					s = nil
@@ -147,7 +150,7 @@ func (b *notify) send(ctx context.Context) {
 			sending, cancel := context.WithTimeout(ctx, sendWithin)
 			defer cancel()
 			return s.Send(sending, encode(b.me, k))
-		}()
+		})
 		if err == nil {
 			attempt = 0
 			pace.Sleep(ctx, sendGap)

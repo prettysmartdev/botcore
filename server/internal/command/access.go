@@ -543,7 +543,7 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 // all runners. The log says so, once when it starts and once when it ends.
 func (a *Access) lookAfter(ctx context.Context, added pace.Nudge) {
 	var blind time.Time // since when there is no answer
-	pace.Poller{Every: a.ttl, Nudge: added}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Every: a.ttl, Nudge: added, Log: a.log, Doing: "checking the tokens of open streams"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		a.mu.Lock()
 		ids := slices.Collect(maps.Keys(a.watched))
 		a.mu.Unlock()

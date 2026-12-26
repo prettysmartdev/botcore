@@ -677,3 +677,21 @@ func TestEndExtendsTheLease(t *testing.T) {
 		t.Fatalf("the thread is %+v, %v, and the offer %+v; want a whole lease", p, err, next)
 	}
 }
+
+// A check that fails by a mistake loses the pieces that it was about, and no more.
+func TestMistakeInACheckOfEarlyText(t *testing.T) {
+	wrong := true
+	check, _ := turn.EarlyChecks(func(_ context.Context, keys []store.TextKey) ([]store.TextState, error) {
+		if wrong {
+			wrong = false
+			panic("a mistake of the test")
+		}
+		return make([]store.TextState, len(keys)), nil
+	})
+	if _, err := check(t.Context(), store.TextKey{}); err == nil {
+		t.Error("the check with the mistake let its piece pass")
+	}
+	if _, err := check(t.Context(), store.TextKey{}); err != nil {
+		t.Errorf("the next check: %v", err)
+	}
+}

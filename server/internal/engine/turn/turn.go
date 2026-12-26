@@ -53,7 +53,7 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.Logger == nil {
 		return nil, errors.New("the turns need a logger")
 	}
-	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
+	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps, log: o.Logger}}, nil
 }
 
 // OfferFor is how long the lease of a claim lasts at most. Accepting the turn

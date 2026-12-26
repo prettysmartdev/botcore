@@ -51,13 +51,13 @@ func (e *Engine) writePresence(ctx context.Context) {
 
 func (p *presence) run(ctx context.Context) {
 	began, last := time.Now(), -1
-	pace.Poller{Every: p.refresh, Nudge: p.e.joined}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Every: p.refresh, Nudge: p.e.joined, Log: p.e.log, Doing: "writing down the connected runners"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		// All with the first look of each period, which a tick begins. In between only
 		// what has changed, unless the last write failed.
 		period := int(time.Since(began) / p.refresh)
 		all := period != last || p.failing
 		last = period
-		err := p.write(ctx, all)
+		err := pace.Caught(p.e.log, "writing down the connected runners", func() error { return p.write(ctx, all) })
 		p.report(ctx, err)
 		return false, err
 	})
@@ -67,7 +67,7 @@ func (p *presence) run(ctx context.Context) {
 	for rn := range p.conns {
 		p.leave(rn)
 	}
-	_ = p.remove(ctx)
+	_ = pace.Caught(p.e.log, "deleting the connected runners", func() error { return p.remove(ctx) })
 }
 
 // report says once that it doesn't work, and once that it does again.

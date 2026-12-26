@@ -28,6 +28,7 @@ type restorable struct {
 	notes   int                   // calls of NoteHistory
 	raises  int
 	hold    chan struct{} // if set, NoteHistory waits for it
+	wrong   int           // how many calls of Tail still panic
 }
 
 func (s *restorable) read(real func() (store.Page, error)) (store.Page, error) {
@@ -41,6 +42,15 @@ func (s *restorable) read(real func() (store.Page, error)) (store.Page, error) {
 }
 
 func (s *restorable) Tail(ctx context.Context, after model.Position, limit int) (store.Page, error) {
+	s.mu.Lock()
+	wrong := s.wrong > 0
+	if wrong {
+		s.wrong--
+	}
+	s.mu.Unlock()
+	if wrong {
+		panic("a mistake of the test")
+	}
 	return s.read(func() (store.Page, error) { return s.Store.Tail(ctx, after, limit) })
 }
 
@@ -205,5 +215,26 @@ func TestUntrackedHistoryIsLogged(t *testing.T) {
 		if n := log.count("doesn't tell"); n != 0 != untracked || n > 1 {
 			t.Errorf("untracked %v: %d lines", untracked, n)
 		}
+	}
+}
+
+// After a read that failed by a mistake, nobody knows what the readers got of it. So
+// they start over, and miss nothing.
+func TestMistakeInARead(t *testing.T) {
+	st := &restorable{}
+	r, log := newRestorable(t, st)
+	a := r.thread("acme")
+	r.add(a, ev("1"))
+	s := r.follow(acme, feed.Start{Beginning: true})
+	r.events(s, "1")
+	r.live(s)
+	st.mu.Lock()
+	st.wrong = 1
+	st.mu.Unlock()
+	r.until(s, "a reload", func() bool { return s.reloads > 0 })
+	r.add(a, ev("2"))
+	r.events(s, "1", "2")
+	if n := log.count("a mistake in botcore was caught"); n != 1 {
+		t.Errorf("%d lines in the log about the mistake; want 1", n)
 	}
 }

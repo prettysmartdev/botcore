@@ -292,6 +292,7 @@ func TestOnAThrowawayQueue(t *testing.T) {
 				"DeletionComesAgainUntilConfirmed":    TestDeletionComesAgainUntilConfirmed,
 				"TurnsRunInOrder":                     TestTurnsRunInOrder,
 				"DelayedThreadWaits":                  TestDelayedThreadWaits,
+				"MistakeEndsOneLook":                  TestMistakeEndsOneLook,
 			} {
 				t.Run(name, func(t *testing.T) {
 					modes.Store(t, m)

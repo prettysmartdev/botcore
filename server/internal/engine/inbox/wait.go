@@ -270,7 +270,7 @@ func (b *Inbox) decide() {
 		}
 		if now.Sub(polled) >= every {
 			soon = false
-			b.ask(ids)
+			_ = pace.Caught(b.o.Logger, "asking for decisions", func() error { b.ask(ids); return nil })
 			polled = time.Now()
 			continue // without those that are decided
 		}
@@ -337,19 +337,16 @@ func (b *Inbox) try(due []*try) (others bool) {
 	for range min(b.o.Workers, len(due)) {
 		wg.Go(func() {
 			for t := range next {
-				asking, cancel := store.Within(b.waits.life)
-				moved, err := b.st.MoveInbox(asking, t.thread, b.o.Rows)
-				cancel()
-				b.decided(moved)
-				if len(moved) > 0 {
+				moved, err := b.move(b.waits.life, t.thread)
+				if moved > 0 {
 					t.failed = 0
 				}
 				t.failed++
 				t.due = time.Now().Add(tryAgain.After(t.failed))
-				if len(moved) == b.o.Rows {
+				if moved == b.o.Rows {
 					t.due = time.Now() // there may be more
 				}
-				if err == nil && len(moved) == 0 {
+				if err == nil && moved == 0 {
 					mu.Lock()
 					others = true
 					mu.Unlock()

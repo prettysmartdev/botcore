@@ -83,10 +83,14 @@ func (q *Builtin) Wake(ctx context.Context, w driver.Wake) error {
 // Run looks for ready threads when woken and at every sweep interval, and
 // calls next for each on at most n goroutines, until ctx ends. A thread
 // whose next failed is still ready, so the following look delivers it
-// again. With another driver, both together make at most n calls at once, and it
+// again, also if next panicked. With another driver, both together make at most n calls at once, and it
 // is an error if that one stops before ctx ends.
 func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 	n = max(n, 1)
+	look := next
+	next = func(ctx context.Context, w driver.Wake) error {
+		return pace.Caught(q.opts.Logger, "looking at a thread", func() error { return look(ctx, w) }, "thread", w.Thread)
+	}
 	d := q.opts.Driver
 	if d == nil {
 		q.sweep(ctx, n, next)
@@ -117,9 +121,13 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 
 func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 	places := pace.NewPlaces(n)
-	pace.Poller{Every: q.opts.Sweep, Nudge: q.nudge}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Every: q.opts.Sweep, Nudge: q.nudge, Log: q.opts.Logger, Doing: "looking for ready threads"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		asking, cancel := store.Within(ctx)
-		wakes, err := q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
+		var wakes []driver.Wake
+		err := pace.Caught(q.opts.Logger, "listing ready threads", func() (err error) {
+			wakes, err = q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
+			return err
+		})
 		cancel()
 		if q.opts.Asked != nil {
 			q.opts.Asked(err)

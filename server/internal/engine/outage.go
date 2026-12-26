@@ -99,7 +99,7 @@ func (o *outage) watch(ctx context.Context, ask func(context.Context) error) {
 	o.mu.Lock()
 	o.unsettled = time.Now()
 	o.mu.Unlock()
-	pace.Poller{Every: o.pause()}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Every: o.pause(), Log: o.log, Doing: "watching the database"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		o.mu.Lock()
 		if o.stoodStillLocked() {
 			o.beginLocked(time.Time{})
@@ -108,7 +108,7 @@ func (o *outage) watch(ctx context.Context, ask func(context.Context) error) {
 		o.mu.Unlock()
 
 		began := time.Now()
-		err := ask(ctx)
+		err := pace.Caught(o.log, "asking the database whether it is there", func() error { return ask(ctx) })
 		if ctx.Err() != nil {
 			return false, nil
 		}

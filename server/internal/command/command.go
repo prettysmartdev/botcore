@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
@@ -256,7 +257,15 @@ type RunnerHello struct {
 // Work registers a connected runner until ctx ends or its token is revoked.
 // Offers, cancels, wakes and deletions go to conn. A runner token gets only
 // those of the tenants it names, and may offer only the runtimes it names.
-func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn RunnerConn) *Error {
+func (c *Commands) Work(ctx context.Context, id Identity, h RunnerHello, conn RunnerConn) (e *Error) {
+	// It runs beside the call, where nothing else would catch it.
+	if err := pace.Caught(c.log, "serving a runner's stream", func() error { e = c.work(ctx, id, h, conn); return nil }); err != nil {
+		return c.fail(ctx, "work", err)
+	}
+	return e
+}
+
+func (c *Commands) work(ctx context.Context, id Identity, h RunnerHello, conn RunnerConn) *Error {
 	if e := id.runs(); e != nil {
 		return e
 	}

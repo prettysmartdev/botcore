@@ -20,6 +20,13 @@ func (s *Store) SetTries(d time.Duration) { s.treeTries = d }
 // Missed returns how many tries to lock threads did not get them.
 func (s *Store) Missed() int64 { return s.missed.Load() }
 
+// LastResort reports whether a write has the place for waiting in Postgres.
+func (s *Store) LastResort() bool {
+	s.last.mu.Lock()
+	defer s.last.mu.Unlock()
+	return s.last.taken
+}
+
 // Waiting returns how many writes want threads or have them.
 func (s *Store) Waiting() (n int) {
 	s.lines.mu.Lock()

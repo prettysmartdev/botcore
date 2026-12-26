@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,5 +116,30 @@ func TestCheckBridges(t *testing.T) {
 		if build(all...) == nil {
 			t.Errorf("NewApp accepted a bridge with %s", name)
 		}
+	}
+}
+
+// clumsy is a bridge that panics each time that it is told to receive.
+type clumsy struct{ brittle }
+
+func (c clumsy) Receive(ctx context.Context, queue string, on driver.OnJob) error {
+	_ = c.brittle.Receive(ctx, queue, on)
+	panic("a mistake of the test")
+}
+
+func TestMistakeInABridge(t *testing.T) {
+	calls, log := make(brittle), &strings.Builder{}
+	b := &bridges{all: []BridgeOptions{{Bridge: clumsy{calls}, Receive: []string{"in"}}}, ids: []Identity{Local()}, retry: time.Millisecond,
+		log: slog.New(slog.NewTextHandler(log, nil))}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); b.run(ctx) }()
+	for range 3 {
+		await.Get(t, "Receive to be called again", calls)
+	}
+	cancel()
+	<-done
+	if !strings.Contains(log.String(), "a mistake in botcore was caught") || !strings.Contains(log.String(), "queue=in") {
+		t.Errorf("the log says %q; want the mistake, with the queue", log)
 	}
 }

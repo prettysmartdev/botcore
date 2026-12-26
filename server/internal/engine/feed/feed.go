@@ -147,6 +147,10 @@ type Feed struct {
 	// step that isn't known here, is dropped.
 	since  time.Time
 	serial uint64
+
+	// halfway says that a read of the next page didn't get to its end. Only follow
+	// uses it.
+	halfway bool
 }
 
 // item is an event, read once for all readers.
@@ -245,7 +249,11 @@ func (f *Feed) follow(ctx context.Context) {
 		if !f.wanted() {
 			return
 		}
-		p, err := f.next(ctx)
+		var p store.Page
+		err := pace.Caught(f.log, "reading the log for all readers", func() (err error) { p, err = f.next(ctx); return err })
+		if f.halfway {
+			f.doubt()
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -323,7 +331,11 @@ func (f *Feed) noted(ctx context.Context, read func() (store.Page, error)) (stor
 func (f *Feed) askHistory(ctx context.Context) {
 	for ctx.Err() == nil {
 		asking, cancel := store.Within(ctx)
-		_, tracked, err := f.st.History(asking)
+		var tracked bool
+		err := pace.Caught(f.log, "asking whether the database can show a restore", func() (err error) {
+			_, tracked, err = f.st.History(asking)
+			return err
+		})
 		cancel()
 		if err != nil {
 			pace.Sleep(ctx, f.o.Checkpoint) // the reads of the log say what is wrong
@@ -362,6 +374,20 @@ func (f *Feed) wanted() bool {
 // next reads the next page, gives it to the readers, and lets go of threads
 // that were deleted.
 func (f *Feed) next(ctx context.Context) (store.Page, error) {
+	if f.halfway {
+		// Nobody knows which readers have the events of that read, so they all start
+		// over.
+		if err := f.reload(ctx); err != nil {
+			return store.Page{}, err
+		}
+	}
+	f.halfway = true
+	p, err := f.nextWhole(ctx)
+	f.halfway = false
+	return p, err
+}
+
+func (f *Feed) nextWhole(ctx context.Context) (store.Page, error) {
 	began := time.Now()
 	p, err := f.advance(ctx, began)
 	if err != nil || p.Generation == 0 {
@@ -424,12 +450,18 @@ func (f *Feed) current(goal **model.Position) bool {
 	return !f.to.Before(**goal)
 }
 
-// forget drops what is kept of threads that are gone, and what waits for a
-// reader. deletes is the store's count from before, as the read said that began
-// at began.
-func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error {
-	kept := map[string]bool{}
+// locked runs fn with f locked.
+func (f *Feed) locked(fn func()) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+// threadsKept has the threads that something is kept of, or waits for a reader.
+func (f *Feed) threadsKept() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kept := map[string]bool{}
 	for _, it := range f.recent {
 		kept[it.ThreadID] = true
 	}
@@ -441,7 +473,14 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 			kept[it.ThreadID] = true
 		}
 	})
-	f.mu.Unlock()
+	return kept
+}
+
+// forget drops what is kept of threads that are gone, and what waits for a
+// reader. deletes is the store's count from before, as the read said that began
+// at began.
+func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error {
+	kept := f.threadsKept()
 	gone, err := f.missing(ctx, slices.Collect(maps.Keys(kept)))
 	if err != nil {
 		return err
@@ -586,19 +625,18 @@ func newItem(e store.Fed) *item {
 
 // watchDeleted ends the subscriptions that name a thread that is gone.
 func (f *Feed) watchDeleted(ctx context.Context) {
-	pace.Poller{Every: f.o.Checkpoint, Nudge: f.deleted}.Run(ctx, func(ctx context.Context) (bool, error) {
-		f.mu.Lock()
-		ids := f.readers.named()
-		f.mu.Unlock()
+	pace.Poller{Every: f.o.Checkpoint, Nudge: f.deleted, Log: f.log, Doing: "looking for deleted threads"}.Run(ctx, func(ctx context.Context) (bool, error) {
+		var ids []string
+		f.locked(func() { ids = f.readers.named() })
 		gone, err := f.missing(ctx, ids)
 		if err != nil && ctx.Err() == nil {
 			f.failed("feed: looking for deleted threads", err)
 		}
-		f.mu.Lock()
-		for _, id := range gone {
-			f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
-		}
-		f.mu.Unlock()
+		f.locked(func() {
+			for _, id := range gone {
+				f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
+			}
+		})
 		pace.Sleep(ctx, 10*readGap) // deletions come in crowds
 		return false, err
 	})

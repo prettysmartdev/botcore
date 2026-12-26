@@ -74,7 +74,10 @@ func (o *outage) ask() {
 	began := time.Now()
 	for {
 		ctx, cancel := context.WithTimeout(o.life, askTimeout)
-		_, err := o.st.Token(ctx, "") // no token has this id, so nothing is found
+		err := pace.Caught(o.log, "asking the database whether it is there", func() error {
+			_, err := o.st.Token(ctx, "") // no token has this id, so nothing is found
+			return err
+		})
 		cancel()
 		if o.life.Err() != nil || err == nil || !errors.Is(err, model.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
 			break

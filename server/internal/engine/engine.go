@@ -223,7 +223,7 @@ func (e *Engine) nudgeDeletions() { e.deletions.Poke() }
 // deliver sends deletions to runners when nudged and at every sweep
 // interval.
 func (e *Engine) deliver(ctx context.Context) {
-	pace.Poller{Every: e.o.SweepInterval, Nudge: e.deletions}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+	pace.Poller{Every: e.o.SweepInterval, Nudge: e.deletions, Log: e.log, Doing: "delivering deletions"}.Run(ctx, func(ctx context.Context) (more bool, err error) {
 		more, err = e.sendDeletions(ctx)
 		if err != nil && ctx.Err() == nil {
 			e.log.Error("engine: delivering deletions", "err", err)
@@ -477,7 +477,13 @@ func (e *Engine) takers(p store.Peeked, runners []*dispatch.Runner) []*dispatch.
 // claimFor claims a thread for a runner if the runner has a free slot, or if the
 // thread takes one of its slots already: a turn that it accepted and lost.
 // Nil means it has none, or the thread is not claimable.
-func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (*model.Lease, error) {
+func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (l *model.Lease, err error) {
+	// It is caught here, so that look treats it as a claim that failed.
+	err = pace.Caught(e.log, "claiming a thread", func() error { l, err = e.claimLocked(ctx, rn, thread, p); return err }, "thread", thread)
+	return l, err
+}
+
+func (e *Engine) claimLocked(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (*model.Lease, error) {
 	rn.Claiming.Lock()
 	defer rn.Claiming.Unlock()
 	held, err := within(ctx, func(ctx context.Context) (int, error) { return e.st.Held(ctx, rn.ID) })
@@ -501,8 +507,13 @@ func (e *Engine) claim(ctx context.Context, thread, owner string) (*model.Lease,
 	})
 }
 
-func (e *Engine) offer(ctx context.Context, l model.Lease, rt *model.RuntimeInfo) (*model.Offer, error) {
-	return within(ctx, func(ctx context.Context) (*model.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+func (e *Engine) offer(ctx context.Context, l model.Lease, rt *model.RuntimeInfo) (of *model.Offer, err error) {
+	// It is caught here, so that look gives the thread back.
+	err = pace.Caught(e.log, "offering a turn", func() (err error) {
+		of, err = within(ctx, func(ctx context.Context) (*model.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+		return err
+	}, "thread", l.Thread)
+	return of, err
 }
 
 // Accept starts a turn for the runner that it was offered to.

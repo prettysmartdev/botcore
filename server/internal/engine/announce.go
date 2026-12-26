@@ -117,7 +117,7 @@ func (e *Engine) watchCancels(ctx context.Context) {
 	// Whom it told, and over which connection. Anyone can wake this as often as
 	// they like, and a stream full of the same cancel has no room for turns.
 	told := map[store.RunningTurn]*dispatch.Runner{}
-	pace.Poller{Nudge: e.cancels}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Nudge: e.cancels, Log: e.log, Doing: "looking for cancelled turns"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		runners := map[string]*dispatch.Runner{}
 		for _, rn := range e.Runners.All() {
 			runners[rn.ID] = rn
