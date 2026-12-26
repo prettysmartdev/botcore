@@ -44,8 +44,6 @@ type session struct {
 	// could not store a snapshot of them, or empty. unsaved is the same as
 	// botcore has it stored, in RefUnsaved.
 	only, unsaved string
-	// gone says that such a session is no more, and nobody was told yet.
-	gone bool
 
 	// tidying is the newest clean-up of snapshots, or nil. Only the goroutine
 	// of the thread's turns reads and sets it.
@@ -114,9 +112,12 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	if err := s.sync(ctx, t); err != nil {
 		return err
 	}
-	if s.gone {
-		// Once: the turn after this one goes on.
-		s.gone = false
+	if s.only != "" && s.only != s.id {
+		// The clone that alone had files of an earlier turn is not this one.
+		// The ref goes with the next write, which is after this turn has
+		// failed: the turn after this one goes on. If the runner dies in
+		// between, the next turn says it once more, and never nobody does.
+		s.only = ""
 		return errLost
 	}
 	late := &after{turn: ctx, o: s.rt.o}

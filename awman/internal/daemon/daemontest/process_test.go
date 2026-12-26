@@ -198,3 +198,59 @@ func TestCloneFromASnapshotThatTheBranchHolds(t *testing.T) {
 		t.Errorf("the push of the new clone: %s", cmd.Status)
 	}
 }
+
+// What awman knows about a branch and a session's snapshots, as awman has it.
+func TestBranchComesAfterSnapshots(t *testing.T) {
+	d, _ := shellDaemon(t)
+	c := d.Client()
+	clone := func(from string) string {
+		s, err := c.CreateSession(t.Context(), newID("key"), daemon.NewSession{
+			Repo: repo, Branch: "b", Push: true, SnapshotKey: "k", SnapshotFrom: from,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	run := func(session, script string) {
+		t.Helper()
+		if cmd := ended(t, c, submit(t, c, session, "p", script)); cmd.Status != daemon.Done {
+			t.Fatalf("the command is %s", cmd.Status)
+		}
+	}
+	snap := func(session string) daemon.Snapshot {
+		t.Helper()
+		s, err := c.TakeSnapshot(t.Context(), session, daemon.TakeSnapshot{Wait: true})
+		if err != nil || s.State != daemon.SnapshotStored {
+			t.Fatalf("the snapshot: %+v, %v", s, err)
+		}
+		return s
+	}
+	const pushed, undone = `{\"a\":1}`, `{\"a\":1,\"b\":2}`
+	first := clone("")
+	run(first, `echo '{"files":"`+pushed+`"}'; echo '{"commit":"c0ffee"}'`)
+	// A failed turn adds a file, and the next one undoes it and has nothing
+	// new to push.
+	ended(t, c, submit(t, c, first, "p", `echo '{"files":"`+undone+`"}'; exit 1`))
+	failed := snap(first)
+	run(first, `echo '{"files":"`+pushed+`"}'`)
+	if got := d.Files(clone(failed.ID)); got != `{"a":1}` {
+		t.Errorf("after a turn with nothing new to push, a clone from the older snapshot has %q, want the branch", got)
+	}
+	// The same files again after that push: a new snapshot, not the old one.
+	ended(t, c, submit(t, c, first, "p", `echo '{"files":"`+undone+`"}'; exit 1`))
+	again := snap(first)
+	if !again.Changed || again.ID == failed.ID {
+		t.Errorf("the snapshot after a push is %+v, want a new one", again)
+	}
+	if got := d.Files(clone(again.ID)); got != `{"a":1,"b":2}` {
+		t.Errorf("a clone from it has %q, want the files of the last turn", got)
+	}
+	// Somebody else pushes on top. The branch still comes after the first
+	// snapshot, so a clone from it has the branch as it is.
+	other := clone("")
+	run(other, `echo '{"files":"{\"a\":1,\"c\":3}"}'; echo '{"commit":"c0ffee3"}'`)
+	if got := d.Files(clone(failed.ID)); got != `{"a":1,"c":3}` {
+		t.Errorf("with somebody else's push on top, a clone from the older snapshot has %q, want the branch as it is", got)
+	}
+}

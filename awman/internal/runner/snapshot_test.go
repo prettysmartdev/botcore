@@ -582,9 +582,6 @@ func TestFilesNeverSaved(t *testing.T) {
 	three := f.fails("three", "never saved outside the machine")
 	f.wantNoLeak(three, f.end(three, runtimetest.Failed))
 	f.wantStarts("three", 0)
-	if got := f.Refs()[RefUnsaved].Value; got != "" {
-		t.Errorf("the ref of the unsaved files is still %q", got)
-	}
 	f.agent("four", func(_ context.Context, run *daemontest.Run) error {
 		if got := f.d.Files(run.Session); got != "v1" {
 			t.Errorf("the turn goes on from the files %q, want the older ones", got)
@@ -593,6 +590,36 @@ func TestFilesNeverSaved(t *testing.T) {
 		return nil
 	})
 	f.must("four")
+	// Cleared only now, after a turn has said it.
+	if got := f.Refs()[RefUnsaved].Value; got != "" {
+		t.Errorf("the ref of the unsaved files is still %q", got)
+	}
+}
+
+// The first turn in the new clone ends before the runner gets as far as
+// saying that files were lost, and the runner restarts. The next turn still
+// says it: the thread's refs remember it, not the runner.
+func TestLostFilesAreSaidAfterARestart(t *testing.T) {
+	f := start(t, setup{})
+	f.d.MissFiles("vendor/private", "sparse_checkout")
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	f.d.MissFiles("", "")
+	if err := f.d.Client().CloseSession(t.Context(), f.wantSessions(1)[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.Stop()
+	f.fresh()
+	f.fails(strings.Repeat("x", daemon.MaxPrompt+1), "awman takes")
+	f.Stop()
+	f.fresh()
+	three := f.fails("three", "never saved outside the machine")
+	f.wantNoLeak(three, f.end(three, runtimetest.Failed))
+	f.wantStarts("three", 0)
+	f.must("four")
+	if got := f.Refs()[RefUnsaved].Value; got != "" {
+		t.Errorf("the ref of the unsaved files is still %q", got)
+	}
 }
 
 // The files that awman could not store are still in the clone when the next

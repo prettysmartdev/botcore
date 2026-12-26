@@ -75,7 +75,11 @@ func (s *store) pushed(b branch, files string, after []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.branches[b] = files
-	s.holds[b] = map[string]bool{}
+	// Whoever pushes on top takes nothing away from what the branch came
+	// after.
+	if s.holds[b] == nil {
+		s.holds[b] = map[string]bool{}
+	}
 	for _, id := range after {
 		s.holds[b][id] = true
 	}
@@ -528,6 +532,12 @@ func (d *Daemon) takeSnapshot(r *http.Request) (int, any) {
 		// One that was released is never named again.
 		_, there := d.store.find(s.repo, n.ID)
 		changed = !there
+	}
+	// After a push of awman's own, the next snapshot is a new one, whatever
+	// the files are.
+	changed = changed || s.pushedSince
+	if changed {
+		s.pushedSince = false
 	}
 	var out map[string]any
 	if changed {

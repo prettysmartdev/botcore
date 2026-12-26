@@ -52,7 +52,9 @@ const (
 	RefSession = "awman.session"
 	// RefUnsaved is the awman session that alone has files of the thread: a
 	// turn left them there, and awman could not store a snapshot of them. It
-	// is empty once a snapshot is stored or the work is pushed.
+	// is empty once a snapshot is stored or the work is pushed. If the thread
+	// works in another session while it is set, the files are lost; the ref is
+	// cleared only after a turn has failed to say so.
 	RefUnsaved = "awman.unsaved"
 )
 
@@ -284,10 +286,6 @@ func (r *Runtime) attach(ctx context.Context, s *session) error {
 		return err
 	}
 	s.id, s.snapshots = id, snapshots
-	if s.only != "" {
-		// The clone that alone had files of an earlier turn is not this one.
-		s.only, s.gone = "", true
-	}
 	return nil
 }
 

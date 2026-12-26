@@ -97,7 +97,9 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 	return snap.ID, true, nil
 }
 
-// errLost is how a turn fails, once, after files of the thread were lost.
+// errLost is how a turn fails after files of the thread were lost: the first
+// turn that gets as far as its agent in another clone than the one that had
+// them. It is said once, or twice if the runner dies right after.
 var errLost = errors.New("files of an earlier turn were never saved outside the machine that it ran on, and that clone is gone; the thread's next turn goes on from older files")
 
 // snap takes a snapshot and wants the thread's ref to name it. If there is

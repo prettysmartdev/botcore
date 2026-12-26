@@ -3,7 +3,6 @@
 package killtest
 
 import (
-	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -456,28 +455,38 @@ func TestLostSnapshotAnswer(t *testing.T) {
 // that turn, and then goes on from what the older snapshot has. The runner on
 // the first machine is killed after it stored the turn's end, or it stays.
 func TestUnsavedFilesAfterAMove(t *testing.T) {
-	for _, killed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("killed=%t", killed), func(t *testing.T) {
+	for _, killed := range []string{"nobody", "the first runner, after the end is stored", "the next runner, after the refs are stored"} {
+		t.Run(killed, func(t *testing.T) {
 			t.Parallel()
+			first := strings.HasPrefix(killed, "the first")
 			s := newSnaps(t, lease)
 			h := s.addHost()
 			one, id := s.failed(s.newThread(), "one")
 			h.d.FailSnapshots("push_failed")
 			kill, dead := h.kills()
-			if killed {
+			if first {
 				h.botcore.on(answered, commit+stepEnd, kill)
 			}
 			two := s.submit(one.thread, work("two", fails, "one"))
-			if killed {
+			if first {
 				s.recv("the kill", dead)
-			}
-			if !killed {
+			} else {
 				s.end(two)
 			}
 			s.wantRef(one.thread, id)
 			h.gone()
-			s.addHost()
+			next := s.addHost()
 			s.end(two) // by itself, or as lost by the next runner
+			if strings.HasPrefix(killed, "the next") {
+				// The runner dies between the refs of the new clone and the
+				// turn's end. The thread's refs still know what is to be said.
+				kill, dead := next.kills()
+				next.botcore.on(answered, commit+stepFiles, kill)
+				early := s.submit(one.thread, work("early", good, "one"))
+				s.recv("the kill", dead)
+				s.start(next.runner)
+				s.wantEnd(early, "failed", lost)
+			}
 			three := s.submit(one.thread, work("three", good, "one"))
 			s.wantEnd(three, "failed", "never saved outside the machine")
 			if _, ran := s.ran(three); ran {

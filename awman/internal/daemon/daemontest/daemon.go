@@ -103,6 +103,7 @@ type session struct {
 
 	files                     string // what the clone holds
 	remote                    string // what its branch held on the remote when the clone last had it
+	pushedSince               bool   // awman pushed, or had nothing new to push, since the last snapshot
 	snapshotKey, snapshotFrom string
 	// epoch is the highest lease epoch that the session has seen.
 	epoch uint64
