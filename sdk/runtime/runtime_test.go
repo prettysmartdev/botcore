@@ -168,7 +168,7 @@ func TestAssignmentReachesTheRuntime(t *testing.T) {
 
 	equal(t, "ends", s.Ends(), []wire.End{{Turn: "turn", Status: wire.TurnDone, Result: json.RawMessage(`{"n":1}`)}})
 	equal(t, "thread", a.threads, []runtime.Thread{{
-		ID: "th", Scope: core.Scope{"acme"}, LastSeq: 9, Epoch: 4,
+		ID: "th", Scope: core.Scope{"acme"}, LastSeq: 9, Epoch: 4, LeaseTTL: longTTL,
 		Refs: map[string]runtime.Ref{"box": {Value: "b1", Seq: 5}},
 	}})
 	equal(t, "hello", s.Hellos(), []wire.Hello{{

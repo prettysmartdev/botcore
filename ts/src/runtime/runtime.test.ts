@@ -26,7 +26,8 @@ test("an assignment reaches the runtime", async () => {
   s.assign(on("th", 4, "turn"));
   await box.closed();
   assert.deepEqual(s.ends, [{ ...done, result: `{"n":1}` }]);
-  assert.deepEqual(thread, { id: "th", scope: ["acme"], lastSeq: 9, epoch: 4, refs: { box: { value: "b1", seq: 5 } } });
+  const refs = { box: { value: "b1", seq: 5 } };
+  assert.deepEqual(thread, { id: "th", scope: ["acme"], lastSeq: 9, epoch: 4, leaseTtl: longTTL, refs });
   assert.equal(turn?.id, "turn");
   assert.deepEqual(turn?.input, [{ role: "user", text: "hi" }]);
   assert.deepEqual(s.hellos, [

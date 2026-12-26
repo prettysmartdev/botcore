@@ -479,7 +479,7 @@ class Runner {
     const cut = () => lifetime.end(turn.signal.reason);
     turn.signal.addEventListener("abort", cut);
     if (turn.signal.aborted) cut();
-    const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch));
+    const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch), a.ttl);
     let session: Session | undefined;
     const err = await guard(async () => {
       session = await rt.open(th, lifetime.signal);
@@ -535,7 +535,7 @@ class Runner {
         const err = await guard(async () => {
           if (!rt.deleted) return;
           signal.throwIfAborted();
-          await rt.deleted(toThread(d.thread, d.scope, d.refs, 0, 0), signal);
+          await rt.deleted(toThread(d.thread, d.scope, d.refs, 0, 0, 0), signal);
         });
         if (err) {
           log.warn("cleaning up after a deleted thread failed, botcore will ask again", { error: err });
@@ -642,8 +642,8 @@ function outOfTime(): Error {
   return new Error("the runner ran out of time to give the thread up");
 }
 
-function toThread(id: string, scope: string[], refs: Record<string, Ref>, lastSeq: number, epoch: number): Thread {
-  return { id, scope, refs, lastSeq, epoch };
+function toThread(id: string, scope: string[], refs: Record<string, Ref>, lastSeq: number, epoch: number, leaseTtl: number): Thread {
+  return { id, scope, refs, lastSeq, epoch, leaseTtl };
 }
 
 /** Calls the runtime's code and returns what it throws, if it does. */

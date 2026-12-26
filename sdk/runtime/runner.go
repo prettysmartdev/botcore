@@ -521,7 +521,7 @@ func (r *runner) open(h *hold, t *turn, a wire.Assignment) (Session, error) {
 	ctx, cancel := context.WithCancelCause(h.owned)
 	settle := context.AfterFunc(t.ctx, func() { cancel(context.Cause(t.ctx)) })
 	th := toThread(a.Thread.ID, a.Thread.Scope, a.Thread.Refs)
-	th.LastSeq, th.Epoch = a.Thread.LastSeq, a.Lease.Epoch
+	th.LastSeq, th.Epoch, th.LeaseTTL = a.Thread.LastSeq, a.Lease.Epoch, a.TTL
 	var s Session
 	err := guard(h.log, func() (err error) {
 		s, err = rt.Open(ctx, th)

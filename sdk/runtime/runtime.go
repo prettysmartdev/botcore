@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"iter"
+	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
@@ -102,8 +103,8 @@ type Pauser interface {
 // runtime can clean up what it owns. It runs on any runner that offers the
 // runtime, and can run more than once for the same thread: botcore repeats
 // the notice until one call returns nil. If the runner still had an instance of
-// the thread, it was closed first. th.LastSeq and th.Epoch are zero. ctx ends
-// when the runner stops.
+// the thread, it was closed first. th.LastSeq, th.Epoch and th.LeaseTTL are
+// zero. ctx ends when the runner stops.
 type Deleter interface {
 	Deleted(ctx context.Context, th Thread) error
 }
@@ -119,6 +120,9 @@ type Thread struct {
 	// Epoch rises with each owner of the thread. Something outside botcore,
 	// such as a sandbox, can use it to refuse an older owner.
 	Epoch int64
+	// LeaseTTL is how long botcore's lease on the thread lasts if the runner
+	// doesn't renew it. The runner does so by itself. Zero means unknown.
+	LeaseTTL time.Duration
 }
 
 // Ref is an opaque value a runtime saved with SetRef, and the log position it
