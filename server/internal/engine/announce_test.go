@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -435,5 +437,24 @@ func TestMistakeInOnePartOfAnAnnouncement(t *testing.T) {
 	}
 	if got := st.told(t, e); got != "stored deleted" {
 		t.Errorf("the others were told of %q; want what was stored and deleted", got)
+	}
+}
+
+// A runner whose connection broke off by a mistake isn't on the list.
+func TestMistakeInConnect(t *testing.T) {
+	e, err := New(dbtest.Open(t).Store, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.q = nil // which Connect needs once the runner is on the list
+	err = pace.Caught(e.log, "connecting", func() error {
+		e.Connect(t.Context(), &dispatch.Runner{ID: "r"})
+		return nil
+	})
+	if !errors.Is(err, pace.ErrCaught) {
+		t.Fatalf("Connect returned %v; the test needs a mistake", err)
+	}
+	if ids := e.Runners.IDs(); len(ids) != 0 {
+		t.Errorf("on the list: %q; want nobody", ids)
 	}
 }

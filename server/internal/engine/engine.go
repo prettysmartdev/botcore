@@ -188,6 +188,11 @@ func (e *Engine) Flush(ctx context.Context) {
 // looks for what waits for it.
 func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func()) {
 	leave := e.Runners.Add(rn)
+	defer func() {
+		if remove == nil {
+			leave() // it broke off, and nobody else could
+		}
+	}()
 	e.Nudge(ctx)
 	e.nudgeDeletions()
 	e.joined.Poke()
@@ -397,22 +402,34 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			}
 			// The runner knows nothing of it, so the thread goes back. If that
 			// fails too, the lease runs out soon, and nobody is to blame.
-			e.offers.failed(w.Thread, rn.ID)
+			e.offers.goesBack(w.Thread, rn.ID)
 			_, back := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Turns.Withdraw(ctx, *lease) })
 			return errors.Join(err, back)
 		}
+		handed := true
 		if of != nil {
 			e.offers.made(of)
-			if err := rn.Conn.Send(ctx, model.Work{Offer: of}); err != nil {
-				// The runner never saw the offer, so the thread goes back. The
-				// runner goes first, or it would be offered the turn again.
-				e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
-				e.Runners.Drop(rn)
+			err := pace.Caught(e.log, "sending an offer", func() error { return rn.Conn.Send(ctx, model.Work{Offer: of}) },
+				"runner", rn.ID, "thread", w.Thread)
+			if err != nil {
+				if errors.Is(err, pace.ErrCaught) {
+					// It says nothing about the runner.
+					e.offers.goesBack(w.Thread, rn.ID)
+					handed = false
+				} else {
+					// The runner never saw the offer, so the thread goes back. The
+					// runner goes first, or it would be offered the turn again.
+					e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+					e.Runners.Drop(rn)
+				}
 				// If this fails, the lease runs out soon.
 				if _, err := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Withdraw(ctx, *lease) }); err != nil {
 					return err
 				}
 			}
+		}
+		if handed {
+			e.offers.handedOver(w.Thread)
 		}
 		// More may be ready now.
 		e.Nudge(ctx)
