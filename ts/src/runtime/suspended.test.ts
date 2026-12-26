@@ -358,6 +358,7 @@ test("a machine that was suspended during the last text of a once step", async (
       assert.deepEqual(s.commits.map((c) => c.result), refused ? [] : [{ value: "1" }]);
       assert.deepEqual(s.ends, refused ? [] : [{ turn: "turn", status: "done" }]);
       assert.equal(hasCode(got, "outcome_unknown"), refused);
+      if (refused) assert.match((got as Error).message, /^the work of step "work" was done, but its runner had stood still/);
       let over = false;
       void stop().finally(() => (over = true));
       await pass("the runner to stop", () => over);

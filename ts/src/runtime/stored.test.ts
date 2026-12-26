@@ -7,9 +7,9 @@ import { BotcoreError, hasCode, TransportError } from "../core/index.js";
 import type { Commit } from "../wire/index.js";
 import { unreachable } from "../wiretest/index.js";
 import type { Method } from "../wiretest/index.js";
-import { Box, clock, done, longTTL, on, runTurn, start, untilStopped } from "./harness.test.js";
+import { Box, clock, done, longTTL, on, runTurn, silent, start, untilStopped } from "./harness.test.js";
 import { StepError } from "./index.js";
-import type { Step } from "./index.js";
+import type { Logger, Step } from "./index.js";
 
 /** What a step adds that adds one of everything. */
 function paid(step: Step): string {
@@ -54,6 +54,8 @@ test("a fault after the work of a once step", async (t) => {
     ["no answer for a while, text", "streamText", unreachable, 30, 1],
     ["no answer for a while, result", "commitStep", unreachable, 30, 1],
     ["a lasting fault, text", "streamText", internal, 10_000, 0],
+    ["unavailable for good, text", "streamText", new BotcoreError("unavailable"), 10_000, 0],
+    ["no answer for good, text", "streamText", unreachable, 10_000, 0],
   ];
   for (const [name, method, fault, times, texts] of cases) {
     await t.test(name, async (t) => {
@@ -76,6 +78,45 @@ test("a fault after the work of a once step", async (t) => {
       assert.equal(s.texts.length, texts);
       assert.deepEqual(s.ends, [done]);
       await stop();
+    });
+  }
+});
+
+// While the turn has to stop, the last text gets a few seconds and not a minute: the result has to be
+// stored before the runner gives up. The runner says what is missing.
+test("the last text of a once step while the turn stops", async (t) => {
+  for (const [name, stops, hangs] of [
+    ["cancelled", false, false], ["cancelled, and the call hangs", false, true],
+    ["the runner stops", true, false], ["the runner stops, and the call hangs", true, true],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const { pass, wait } = clock(t);
+      let got: unknown;
+      const box = new Box({
+        run: async (turn) => {
+          got = await turn.step("pay", "once", paid).catch((err: unknown) => err);
+          if (!stops) turn.signal.throwIfAborted();
+        },
+      });
+      const errors: string[] = [];
+      const logger: Logger = { ...silent, error: (message) => void errors.push(message) };
+      const text = () => (hangs ? new Promise<void>(() => {}) : Promise.reject(new BotcoreError("unavailable")));
+      const { s, stop } = await start(box, { text }, { logger });
+      s.assign(on("th", 4, "turn"));
+      await pass("the text to be sent", () => s.calls("streamText") > 0);
+      await wait(10_000); // it goes on for that long, as nothing has to stop
+      assert.deepEqual(s.commits, []);
+      let over = false;
+      if (stops) void stop().finally(() => (over = true));
+      else s.cancel("th", "turn");
+      const took = await pass("the end of the turn", () => s.ends.length > 0);
+      assert.ok(took >= 4_000 && took <= 8_000, `the end came after ${took} ms, want about 5 s`);
+      assert.equal(got, "paid");
+      assert.deepEqual(s.commits, [commit]);
+      assert.deepEqual(s.ends, [{ turn: "turn", status: stops ? "done" : "cancelled" }]);
+      assert.deepEqual(errors, ["a step is stored without the last of its text"]);
+      if (!stops) void stop().finally(() => (over = true));
+      await pass("the runner to stop", () => over);
     });
   }
 });

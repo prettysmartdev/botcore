@@ -253,6 +253,7 @@ func (r *runner) offered(ctx context.Context, o wire.Offer) {
 		return
 	}
 	h := newHold(ctx, r.grace, r.conn, o, log)
+	h.rush = r.margin()
 	if old != nil {
 		// A newer epoch means that the older one is over.
 		old.lose(core.ErrLeaseLost)
@@ -277,6 +278,9 @@ func (r *runner) offered(ctx context.Context, o wire.Offer) {
 		r.serve(h, o)
 	})
 }
+
+// margin is what is kept of PauseTimeout for what must still be stored at the end.
+func (r *runner) margin() time.Duration { return min(5*time.Second, r.pauseTimeout/5) }
 
 func (r *runner) drop(h *hold) {
 	h.release()
@@ -484,7 +488,7 @@ func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 
 	// The rest of the time is for storing the refs.
 	h.rely()
-	refs := r.pause(h, s, until.Add(-min(5*time.Second, r.pauseTimeout/5)))
+	refs := r.pause(h, s, until.Add(-r.margin()))
 	if h.owned.Err() != nil {
 		h.log.Warn("the thread was lost before it could be given up", "error", context.Cause(h.owned))
 		return

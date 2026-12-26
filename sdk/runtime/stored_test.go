@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +88,8 @@ func TestFaultAfterAOnceStep(t *testing.T) {
 		{"no answer for a while, text", "StreamText", fault(wiretest.ErrUnreachable, 30), 1},
 		{"no answer for a while, result", "CommitStep", fault(wiretest.ErrUnreachable, 30), 1},
 		{"a lasting fault, text", "StreamText", fault(core.ErrInternal, 10_000), 0},
+		{"unavailable for good, text", "StreamText", fault(core.ErrUnavailable, 10_000), 0},
+		{"no answer for good, text", "StreamText", fault(wiretest.ErrUnreachable, 10_000), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bubble(t, func(t *testing.T) {
@@ -116,6 +120,92 @@ func TestFaultAfterAOnceStep(t *testing.T) {
 		})
 	}
 }
+
+// While the turn has to stop, the last text gets a few seconds and not a minute: the
+// result has to be stored before the runner gives up. The runner says what is missing.
+func TestLastTextWhileTheTurnStops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stops  bool // the runner does, and otherwise the turn is cancelled
+		hangs  bool // the call for the text has no answer at all
+		status wire.Status
+	}{
+		"cancelled": {false, false, wire.TurnCancelled}, "cancelled, and the call hangs": {false, true, wire.TurnCancelled},
+		"the runner stops": {true, false, wire.TurnDone}, "the runner stops, and the call hangs": {true, true, wire.TurnDone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				over, sending := make(chan struct{}), make(chan struct{})
+				defer close(over)
+				first := sync.OnceFunc(func() { close(sending) })
+				s := wiretest.InMemory(wiretest.Hooks{Text: func(wiretest.Text) error {
+					first()
+					if tc.hangs {
+						<-over
+					}
+					return core.ErrUnavailable
+				}})
+				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+					calls := 0
+					v, err := tn.Step(ctx, "pay", runtime.Once, paid(&calls))
+					if err != nil || string(v) != `"paid"` {
+						t.Errorf("the step returned %s, %v", v, err)
+					}
+					if tc.stops {
+						return nil
+					}
+					return ctx.Err()
+				}}
+				log := &entries{}
+				stop := start(t, s, a, func(c *runtime.Config) { c.Logger = slog.New(log) })
+				s.Assign(assignment("turn", longTTL))
+				<-sending
+				time.Sleep(10 * time.Second) // it goes on for that long, as nothing has to stop
+				if len(s.Commits()) != 0 {
+					t.Error("the step was stored without its text at once")
+				}
+				begun := time.Now()
+				if tc.stops {
+					stop()
+				} else {
+					s.Cancel("th", "turn")
+				}
+				wiretest.Wait(t, "the end of the turn", func() bool { return len(s.Ends()) == 1 })
+				if took := time.Since(begun); took < 4*time.Second || took > 8*time.Second {
+					t.Errorf("the end came after %v, want about 5s", took)
+				}
+				equal(t, "commits", s.Commits(), []wire.Commit{paidCommit()})
+				if got := s.Ends()[0].Status; got != tc.status {
+					t.Errorf("the turn ended as %v, want %v", got, tc.status)
+				}
+				if !log.has(slog.LevelError, "a step is stored without the last of its text") {
+					t.Error("the runner's log doesn't say that text is missing")
+				}
+			})
+		})
+	}
+}
+
+// entries is a log that keeps what is written to it.
+type entries struct {
+	mu  sync.Mutex
+	all []slog.Record
+}
+
+func (l *entries) has(level slog.Level, message string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.all, func(r slog.Record) bool { return r.Level == level && r.Message == message })
+}
+
+func (l *entries) Enabled(context.Context, slog.Level) bool { return true }
+func (l *entries) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all = append(l.all, r)
+	return nil
+}
+func (l *entries) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *entries) WithGroup(string) slog.Handler      { return l }
 
 // botcore has stored the result, and its answers get lost for longer than a lease lasts.
 func TestStoredWithoutAnAnswer(t *testing.T) {
@@ -187,8 +277,8 @@ func TestSuspendedDuringTheLastText(t *testing.T) {
 					suspend = func() { runtime.Suspend(tn, 2*longTTL) }
 					calls := 0
 					_, err := tn.Step(ctx, "pay", runtime.Once, paid(&calls))
-					if answer != nil && !errors.Is(err, core.ErrOutcomeUnknown) {
-						t.Errorf("the step returned %v, want an unknown outcome", err)
+					if answer != nil && (!errors.Is(err, core.ErrOutcomeUnknown) || !strings.HasPrefix(err.Error(), `the work of step "pay" was done, but `)) {
+						t.Errorf("the step returned %v, want an unknown outcome of work that was done", err)
 					}
 					return err
 				}}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -214,6 +215,28 @@ func (s *Step) flush(ctx context.Context, all bool) error {
 	s.offset += int64(len(s.piece))
 	s.piece, s.early = "", 0
 	return nil
+}
+
+// lastTextFor bounds the last text of a Once step, whose result waits for it.
+const lastTextFor = time.Minute
+
+// errTextLate ends the last text of a Once step.
+var errTextLate = errors.New("botcore took too long to store the text")
+
+// flushLast stores the last of the text. For a Once step it gives a passing fault some
+// time, but not for ever, as the result counts for more. If the turn has to stop, the time
+// is short: the runner may be about to end, and the result has to be stored before that.
+func (s *Step) flushLast() error {
+	owned := s.span.In(s.turn.hold.owned)
+	if !s.once {
+		return s.flush(owned, true)
+	}
+	ctx, end := context.WithCancelCause(owned)
+	defer end(nil)
+	late := func() { end(errTextLate) }
+	defer time.AfterFunc(lastTextFor, late).Stop()
+	defer context.AfterFunc(s.turn.ctx, func() { time.AfterFunc(s.turn.hold.rush, late) })()
+	return s.flush(ctx, true)
 }
 
 // takeText removes and returns the collected text. Unless all is set, it leaves

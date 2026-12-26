@@ -78,11 +78,20 @@ export class Hold implements Room {
   #setClosed!: () => void;
 
   /** running ends when the runner stops, and grace when it can't wait any longer for its instances. */
-  constructor(running: AbortSignal, grace: AbortSignal, conn: Conn, o: Offer, runtime: RuntimeInfo, log: Log) {
+  constructor(
+    running: AbortSignal,
+    grace: AbortSignal,
+    conn: Conn,
+    o: Offer,
+    runtime: RuntimeInfo,
+    log: Log,
+    /** How long the last text of a step may take once its turn has to stop. */
+    readonly rush = 5_000,
+  ) {
     this.lease = o.lease;
     this.ttl = o.ttl;
     this.runtime = runtime;
-    this.calls = conn.held(o.lease, o.ttl);
+    this.calls = conn.held(o.lease, o.ttl, log);
     this.log = log;
     this.owned = new Lifetime(grace);
     this.work = new Lifetime(this.owned.signal);

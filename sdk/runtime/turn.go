@@ -499,15 +499,15 @@ func (t *turn) work(ctx context.Context, s *Step, fn StepFunc) (json.RawMessage,
 		if !s.once {
 			return nil, err
 		}
-		return nil, t.storeFailure(s, true, err)
+		return nil, t.notStored(s, true, err)
 	}
-	if err := s.flush(s.span.In(t.hold.owned), true); err != nil {
+	if err := s.flushLast(); err != nil {
 		switch {
 		case s.once && errors.Is(err, core.ErrInvalid):
 			// botcore said no, so asking again won't help.
-			return nil, t.storeFailure(s, false, notStored(err))
-		case s.once && errors.Is(err, core.ErrInternal):
-			// botcore can't store this text, and that lasts. The result counts for more:
+			return nil, t.notStored(s, false, refused(err))
+		case s.once && (errors.Is(err, core.ErrInternal) || errors.Is(err, errTextLate)):
+			// botcore can't store this text, or not in time. The result counts for more:
 			// without it, nobody would know that the work was done.
 			t.log.Error("a step is stored without the last of its text", "step", key, "error", err)
 		default:
@@ -516,7 +516,7 @@ func (t *turn) work(ctx context.Context, s *Step, fn StepFunc) (json.RawMessage,
 	}
 	if err := t.commit(s, wire.Result{Value: value}); err != nil {
 		if s.once && errors.Is(err, core.ErrInvalid) {
-			return nil, t.storeFailure(s, false, notStored(err))
+			return nil, t.notStored(s, false, refused(err))
 		}
 		return nil, t.unstored(s, fmt.Errorf("storing the result of step %q: %w", key, err))
 	}
@@ -536,7 +536,8 @@ func (t *turn) unstored(s *Step, err error) error {
 	}, err)
 }
 
-func notStored(err error) error {
+// refused is the failure of a step of which botcore refuses what came of it.
+func refused(err error) error {
 	return fmt.Errorf("the work was done, but what came of it can't be stored: %w", err)
 }
 
@@ -567,21 +568,34 @@ func (t *turn) stepFailed(s *Step, err error) error {
 	if !s.once {
 		return err
 	}
-	return t.storeFailure(s, true, err)
-}
-
-// storeFailure stores that a Once step failed, so that every rerun gets the
-// same error, and returns that error. withText stores the rest of its text first.
-func (t *turn) storeFailure(s *Step, withText bool, err error) error {
 	if t.lapsed() {
-		// It may have been cut short, in its own way. A rerun hears the same.
+		// It was cut short too, in its own way. A rerun hears the same.
 		return &core.Error{
 			Code:    core.CodeOutcomeUnknown,
 			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
 		}
 	}
+	return t.storeFailure(s, true, err)
+}
+
+// notStored stores the failure of a Once step whose work was done, because what came of
+// it can't be stored. withText is as for storeFailure.
+func (t *turn) notStored(s *Step, withText bool, err error) error {
+	if t.lapsed() {
+		// No failure is stored then. A rerun hears no more than that nobody knows.
+		return &core.Error{
+			Code:    core.CodeOutcomeUnknown,
+			Message: fmt.Sprintf("the work of step %q was done, but its runner had stood still and could not store the outcome: %v", s.key, err),
+		}
+	}
+	return t.storeFailure(s, withText, err)
+}
+
+// storeFailure stores that a Once step failed, so that every rerun gets the
+// same error, and returns that error. withText stores the rest of its text first.
+func (t *turn) storeFailure(s *Step, withText bool, err error) error {
 	if withText {
-		if ferr := s.flush(s.span.In(t.hold.owned), true); ferr != nil {
+		if ferr := s.flushLast(); ferr != nil {
 			t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
 		}
 	}

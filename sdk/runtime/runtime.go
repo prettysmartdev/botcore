@@ -176,10 +176,11 @@ type Turn interface {
 	// botcore can't store everything that JSON allows: a string must not have
 	// a zero character. If it refuses what fn returned or added, text included,
 	// or if that can't be encoded, the step fails. A Once step stores that failure
-	// too, because its work was done. Once that work is done, Step waits for as long
-	// as botcore can't be reached and the turn keeps its thread. If botcore can't
-	// store the text because of a lasting fault of its own, the step is stored
-	// without the end of its text.
+	// too, because its work was done. Once that work is done, Step waits until botcore
+	// has stored the outcome or refused it, or the thread is lost, also if ctx ends
+	// or the turn is cancelled. The text waits for a minute at most, and for a few
+	// seconds if the turn has to stop. After that the step is stored without the end
+	// of its text.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
 	// began earlier and never reported back, or if fn failed after the runner

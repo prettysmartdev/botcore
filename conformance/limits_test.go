@@ -4,7 +4,12 @@ import (
 	"cmp"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+
+	"connectrpc.com/connect"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
 
 // What is over a limit of botcore is refused with the same error in every SDK. A
@@ -118,6 +123,58 @@ func TestConformanceTextRefused(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// A fault that passes makes no failure of a once step whose work is done, and what is
+// repeated after a lost answer is stored once.
+func TestConformanceFaultThatPasses(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		var mu sync.Mutex
+		failed, lost := map[string]int{}, map[string]int{}
+		count := func(n map[string]int, what string, most int) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if n[what] >= most {
+				return false
+			}
+			n[what]++
+			return true
+		}
+		w.start(s, "a", options{net: network{
+			// Early text is a StreamText too, and is tried once. So some are for the last text.
+			fail: func(method string) error {
+				if most := map[string]int{"StreamText": 4, "CommitStep": 2}[method]; count(failed, method, most) {
+					return coded(connect.CodeInternal, botcorev1.ErrorCode_ERROR_CODE_INTERNAL)
+				}
+				return nil
+			},
+			lose: func(point string) bool {
+				for _, method := range []string{"StreamText", "CommitStep"} {
+					if strings.HasPrefix(point, "after "+method+" root pay ") {
+						return count(lost, method, 3)
+					}
+				}
+				return false
+			},
+		}})
+		th := w.thread("root", "script")
+		pay := op{"op": "step", "key": "pay", "effect": "once", "text": []string{"paid in full"}, "value": "paid", "as": "pay", "catch": true,
+			"events": []op{{"type": "payment", "data": 42}}, "refs": op{"receipt": "r-1"}, "jobs": []op{{"queue": "mail", "data": "paid"}}}
+		turn := th.run(pay)
+		th.end(turn, "done")
+		if n := len(w.runs(turn, "pay")); n != 1 {
+			t.Errorf("the work of the once step was done %d times", n)
+		}
+		mu.Lock()
+		if lost["StreamText"] != 3 || lost["CommitStep"] != 3 || failed["CommitStep"] != 2 {
+			t.Errorf("failed %v and lost %v, which tests too little", failed, lost)
+		}
+		mu.Unlock()
+		w.check("fault-that-passes", whole)
 	})
 }
 

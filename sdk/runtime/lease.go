@@ -34,6 +34,8 @@ type hold struct {
 	runtime wire.RuntimeInfo
 	calls   *wire.Held
 	log     *slog.Logger
+	// rush is how long the last text of a step may take once its turn has to stop.
+	rush time.Duration
 
 	// owned lasts until the thread is lost or given up. Finished work is stored
 	// under it, so that a cancel or a stopping runner doesn't throw it away.
@@ -81,6 +83,7 @@ func newHold(ctx, grace context.Context, conn *wire.Conn, o wire.Offer, log *slo
 		lease: o.Lease, ttl: o.TTL, calls: conn.Held(o.Lease, o.TTL), log: log,
 		wake: make(chan struct{}, 1), leave: make(chan struct{}), closed: make(chan struct{}),
 	}
+	h.calls.LogTo(log)
 	h.owned, h.lose = context.WithCancelCause(grace)
 	work, stop := context.WithCancelCause(h.owned)
 	h.work = work

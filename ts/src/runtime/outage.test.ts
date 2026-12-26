@@ -111,6 +111,36 @@ test("without heartbeats after a turn, its instance is not kept and not paused",
   }
 });
 
+// The runner looks healthy from outside. A short outage isn't worth a word.
+test("a call that waits for long is logged, less and less often", async (t) => {
+  for (const [outage, want] of [[8_000, []], [700_000, [10, 30, 70, 150, 310, 630]]] as const) {
+    await t.test(`${outage / 1_000} s`, async (t) => {
+      const { pass, wait } = clock(t);
+      const warned: number[] = [];
+      let begun: number | undefined;
+      const warn: Logger["warn"] = (message, fields) => {
+        if (message !== "botcore gives no definite answer, trying again") return;
+        assert.ok(fields?.call === "EndTurn" && fields.error && fields.thread === "th", JSON.stringify(fields));
+        warned.push((performance.now() - begun!) / 1_000);
+      };
+      const end = () => {
+        begun ??= performance.now();
+        if (performance.now() - begun < outage) throw unreachable;
+        return undefined;
+      };
+      const { s, stop } = await start(new Box(), { end }, { ...warm, logger: { ...logs().logger, warn } });
+      s.assign(on("th", 1, "t1"));
+      await pass("the first try", () => begun !== undefined);
+      await wait(outage + 5_000);
+      assert.equal(warned.length, want.length, String(warned));
+      want.forEach((at, i) => assert.ok(warned[i]! >= at && warned[i]! < at + 10, String(warned)));
+      let over = false;
+      void stop().finally(() => (over = true));
+      await pass("the runner to stop", () => over);
+    });
+  }
+});
+
 test("an internal error is final only after a minute", async (t) => {
   const { pass, wait } = clock(t);
   const { errors, logger } = logs();
