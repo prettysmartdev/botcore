@@ -36,6 +36,9 @@ func TestParse(t *testing.T) {
 	if got := c.Runtimes[0].OnInterrupt; got != Stop {
 		t.Errorf("on_interrupt left out is %q, want %q", got, Stop)
 	}
+	if got := c.Runtimes[0].Snapshot; got != SnapshotTurn {
+		t.Errorf("snapshot left out is %q, want %q", got, SnapshotTurn)
+	}
 	if r := c.Runtimes[1]; r.Model != "claude-sonnet-5-6" || r.OnInterrupt != Stop || len(r.Repos) != 1 {
 		t.Errorf("got %+v", r)
 	}
@@ -65,6 +68,8 @@ func TestProblems(t *testing.T) {
 		"typo in an entry": {entry("on_interupt = \"stop\"\n"), `unknown setting "runtime.on_interupt"`},
 		"continue":         {entry("on_interrupt = \"continue\"\n"), "not built yet"},
 		"rerun":            {entry("on_interrupt = \"rerun\"\n"), "not built yet"},
+		"snapshot call":    {entry("snapshot = \"call\"\n"), "needs the journal"},
+		"snapshot unknown": {entry("snapshot = \"often\"\n"), `not one of "turn" and "call"`},
 		"other interrupt":  {entry("on_interrupt = \"retry\"\n"), "not one of"},
 		"journal":          {entry("journal = true\n"), "journal = true is not built yet"},
 		"bad pattern":      {entry("repos = [\"https://[\"]\n"), "can't be read"},

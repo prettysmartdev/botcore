@@ -603,3 +603,20 @@ func (t unstorableTurn) Step(ctx context.Context, key string, e runtime.Effect, 
 	}
 	return v, err
 }
+
+func (p *process) TakeSnapshot(ctx context.Context, session string, t daemon.TakeSnapshot) (daemon.Snapshot, error) {
+	return through(ctx, p, func() (daemon.Snapshot, error) { return p.API.TakeSnapshot(ctx, session, t) })
+}
+
+func (p *process) SnapshotState(ctx context.Context, session, id string, wait time.Duration) (daemon.Snapshot, error) {
+	return through(ctx, p, func() (daemon.Snapshot, error) { return p.API.SnapshotState(ctx, session, id, wait) })
+}
+
+func (p *process) ReleaseSnapshots(ctx context.Context, repo, key string, epoch uint64, keep string) (int, int, error) {
+	type counts struct{ removed, failed int }
+	c, err := through(ctx, p, func() (counts, error) {
+		removed, failed, err := p.API.ReleaseSnapshots(ctx, repo, key, epoch, keep)
+		return counts{removed, failed}, err
+	})
+	return c.removed, c.failed, err
+}
