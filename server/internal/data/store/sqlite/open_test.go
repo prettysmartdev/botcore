@@ -24,6 +24,7 @@ func openTest(t *testing.T, path string, busy time.Duration) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.TimeLooks(func() time.Time { return time.Time{} }) // none is cut short
 	if _, err := schema.MigrateSQLite(t.Context(), s.DB()); err != nil {
 		t.Fatal(err)
 	}

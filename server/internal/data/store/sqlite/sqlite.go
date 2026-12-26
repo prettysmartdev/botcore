@@ -74,8 +74,8 @@ type Store struct {
 	fileMu sync.Mutex
 	known  bool
 
-	places  places        // where the looks for ready threads go on
-	lookFor time.Duration // how long one may take, if not lookFor
+	places places           // where the looks for ready threads go on
+	timer  func() time.Time // what tells how long one takes; nil is time.Now
 
 	// Only who has the connection that writes may touch these.
 	held  time.Duration // how long transactions had the lock since the last break

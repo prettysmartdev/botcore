@@ -28,6 +28,9 @@ type places struct {
 	own   map[store.RuntimeVersion]place // offers to one
 	looks uint64                         // that moved a place
 	last  string                         // where the last one ended
+
+	late  bool   // the last look ended by its time
+	first string // where the first of those in a row began
 }
 
 type place struct {
@@ -102,6 +105,23 @@ func (p *places) moved(offers []store.RuntimeVersion, busy func(store.RuntimeVer
 	}
 	forget(p.all, cmp.Or(p.most, maxPlaces))
 	forget(p.own, cmp.Or(p.most, maxPlaces))
+}
+
+// goesOn reports whether the next look has to follow at once: this one ended by its
+// time, and those in a row that did haven't gone round the ring yet. After a round,
+// what can't run would only be gone through again.
+func (p *places) goesOn(w walk, late bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case !late:
+		p.late = false
+	case !p.late:
+		p.late, p.first = true, w.from
+	case w.covers(p.first):
+		p.late = false
+	}
+	return p.late
 }
 
 // forget drops half of the places if there are too many, so that this is seldom. It

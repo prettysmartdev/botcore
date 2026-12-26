@@ -264,24 +264,36 @@ func TestLooksThatMoveNoPlace(t *testing.T) {
 }
 
 // A look that takes too long ends with what it has, also if that is nothing, and the
-// next one goes on from there.
+// next one goes on from there. It asks for that one at once, until they have gone round
+// the ring.
 func TestLookEndsInTime(t *testing.T) {
+	const again = "" // the wake without a thread has no tenant
 	s := crowd(t, 4, 1, 1)
-	s.lookFor = 1 // so that it ends after one tenant
-	for i, want := range []string{"t00", "t01", "t02", "t03", "t00"} {
-		if got := look(t, s, 10, 1, store.RuntimeVersion{Name: "r0"}); len(got) != 1 || got[want] != 1 {
-			t.Errorf("look %d lists %v; want a thread of %s", i, got, want)
+	var now time.Time
+	s.TimeLooks(func() time.Time { now = now.Add(lookFor); return now }) // each ends after one tenant
+	looks := func(want ...map[string]int) {
+		t.Helper()
+		for i, want := range want {
+			if got := look(t, s, 10, 1, store.RuntimeVersion{Name: "r0"}); !maps.Equal(got, want) {
+				t.Errorf("look %d lists %v; want %v", i, got, want)
+			}
 		}
 	}
-	// The first three have nothing that can run now.
+	looks(map[string]int{"t00": 1, again: 1}, map[string]int{"t01": 1, again: 1}, map[string]int{"t02": 1, again: 1},
+		map[string]int{"t03": 1, again: 1}, map[string]int{"t00": 1})
+
+	// Now nothing can run but the last one's.
 	if _, err := s.write.ExecContext(t.Context(), `UPDATE threads SET ready_at = ready_at + 3600000000 WHERE tenant < 't03'`); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 4 {
-		if got := look(t, s, 10, 1, store.RuntimeVersion{Name: "r0"}); len(got) != i/2-i/3 {
-			t.Errorf("look %d lists %v", i, got)
-		}
-	}
+	looks(map[string]int{again: 1}, map[string]int{again: 1}, map[string]int{"t03": 1, again: 1}, map[string]int{})
+
+	// One that ends by itself asks for nothing, and the next that doesn't begins anew.
+	looks(map[string]int{again: 1})
+	s.TimeLooks(func() time.Time { return now })
+	looks(map[string]int{"t03": 1})
+	s.TimeLooks(func() time.Time { now = now.Add(lookFor / 2); return now }) // after two tenants
+	looks(map[string]int{"t03": 1, again: 1}, map[string]int{})
 }
 
 // However many offers come and go, only some places are kept, and also with too few

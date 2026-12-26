@@ -388,6 +388,10 @@ type Store interface {
 	// cancelled behind its turn has to end. A running turn that was cancelled
 	// ends with its runner, so it is no reason to look at the thread.
 	//
+	// A look that would take too long ends early. If there may be more to find then,
+	// the last of the list is a wake without a thread, which asks for another look at
+	// once, as it does in a queue.
+	//
 	// It locks nothing and never waits for another transaction. A thread that
 	// one is claiming may be listed: the list is a hint, and the claim decides.
 	Ready(ctx context.Context, runtimes []RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error)

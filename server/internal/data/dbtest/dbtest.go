@@ -64,6 +64,7 @@ func SQLite(t testing.TB) *DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.TimeLooks(func() time.Time { return time.Time{} }) // none is cut short
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
 			t.Error(err)

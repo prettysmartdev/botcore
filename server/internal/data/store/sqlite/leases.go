@@ -100,6 +100,11 @@ const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
 // many of them have nothing that can run here.
 const lookFor = time.Second
 
+// TimeLooks has looks for ready threads tell from now how long they take. It is for
+// tests that say what a look lists, however slow the machine is, and comes before the
+// first look.
+func (s *Store) TimeLooks(now func() time.Time) { s.timer = now }
+
 // runnable lists threads that can run here. The tenants stand in a ring in the
 // order of their names, and each look goes on where the last ones for the same
 // offers ended. So it reads no more tenants than it needs, and every tenant gets
@@ -117,7 +122,11 @@ func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeV
 	n := 0
 	start, unplaced := s.places.start(runtimes)
 	way := walk{from: start}
-	began, most := time.Now(), cmp.Or(s.lookFor, lookFor)
+	now, late := s.timer, false
+	if now == nil {
+		now = time.Now
+	}
+	began := now()
 	for tenant, round, wrapped := start, start == "", false; n < limit; {
 		next, ok, err := r.next(ctx, tenant)
 		if err != nil {
@@ -144,7 +153,7 @@ func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeV
 		}
 		way.to, way.wrapped = next, wrapped
 		tenant = next
-		if time.Since(began) >= most {
+		if late = n < limit && now().Sub(began) >= lookFor; late {
 			break
 		}
 	}
@@ -158,9 +167,14 @@ func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeV
 		}
 		s.places.moved(runtimes, r.busy, way)
 	}
+	again := s.places.goesOn(way, late)
 	// So that two processes that look together don't begin with the same.
 	rand.Shuffle(len(groups), func(i, j int) { groups[i], groups[j] = groups[j], groups[i] })
-	return slices.Concat(groups...), nil
+	out := slices.Concat(groups...)
+	if again {
+		out = append(out, driver.Wake{})
+	}
+	return out, nil
 }
 
 // ring finds the tenants with unowned threads of the runtimes that are offered.

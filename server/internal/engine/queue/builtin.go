@@ -149,6 +149,13 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 			return err
 		})
 		cancel()
+		// The last can be one without a thread, which asks to look again now, as in Wake.
+		// It is nothing that was found.
+		last := len(wakes) - 1
+		again := last >= 0 && wakes[last].Thread == ""
+		if again {
+			wakes = wakes[:last]
+		}
 		span.Set(telemetry.Attrs{Count: len(wakes)})
 		failed(span, err)
 		if q.opts.Asked != nil {
@@ -170,7 +177,7 @@ func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 			})
 		}
 		wg.Wait()
-		return false, err
+		return again, err
 	})
 }
 
