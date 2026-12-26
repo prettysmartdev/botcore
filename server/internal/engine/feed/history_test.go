@@ -29,6 +29,8 @@ type restorable struct {
 	raises  int
 	hold    chan struct{} // if set, NoteHistory waits for it
 	wrong   int           // how many calls of Tail still panic
+	gate    chan struct{} // if set, Tail waits for it
+	waits   int           // how many calls of Tail did
 }
 
 func (s *restorable) read(real func() (store.Page, error)) (store.Page, error) {
@@ -47,7 +49,14 @@ func (s *restorable) Tail(ctx context.Context, after model.Position, limit int) 
 	if wrong {
 		s.wrong--
 	}
+	gate := s.gate
+	if gate != nil {
+		s.waits++
+	}
 	s.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	if wrong {
 		panic("a mistake of the test")
 	}
@@ -218,8 +227,7 @@ func TestUntrackedHistoryIsLogged(t *testing.T) {
 	}
 }
 
-// After a read that failed by a mistake, nobody knows what the readers got of it. So
-// they start over, and miss nothing.
+// A read that failed by a mistake costs the readers nothing.
 func TestMistakeInARead(t *testing.T) {
 	st := &restorable{}
 	r, log := newRestorable(t, st)
@@ -231,10 +239,53 @@ func TestMistakeInARead(t *testing.T) {
 	st.mu.Lock()
 	st.wrong = 1
 	st.mu.Unlock()
-	r.until(s, "a reload", func() bool { return s.reloads > 0 })
+	await.Until(r, "the mistake", func() bool { return log.count("a mistake in botcore was caught") == 1 })
 	r.add(a, ev("2"))
+	r.until(s, "the next event", func() bool { return s.reloads > 0 || len(s.got) > 1 })
+	r.notReloaded(s)
 	r.events(s, "1", "2")
-	if n := log.count("a mistake in botcore was caught"); n != 1 {
-		t.Errorf("%d lines in the log about the mistake; want 1", n)
+}
+
+func (r *rig) notReloaded(s *sink) {
+	r.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reloads != 0 {
+		r.Fatalf("%d reloads after the events %q; want none", s.reloads, s.got)
+	}
+}
+
+// A mistake in the middle of a page leaves some of its events with the readers and
+// some not. They read on after what they have: each event comes once and in order.
+func TestMistakeInTheMiddleOfAPage(t *testing.T) {
+	st := &restorable{}
+	r, log := newRestorable(t, st)
+	a, b := r.thread("acme"), r.thread("acme")
+	r.add(a, ev("1"))
+	readers := []*sink{r.follow(acme, feed.Start{Beginning: true}), r.follow(acme, feed.Start{Beginning: true})}
+	for _, s := range readers {
+		r.events(s, "1")
+		r.live(s)
+	}
+	gate := make(chan struct{})
+	st.mu.Lock()
+	st.gate = gate
+	st.mu.Unlock()
+	await.Until(r, "the feed to wait before its next read", func() bool { st.mu.Lock(); defer st.mu.Unlock(); return st.waits > 0 })
+	stop := r.feed.Stumble(b)
+	r.add(a, ev("2"))
+	r.add(b, ev("3"))
+	r.add(a, ev("4"))
+	st.mu.Lock()
+	st.gate = nil
+	st.mu.Unlock()
+	close(gate)
+	await.Until(r, "the mistake", func() bool { return log.count("a mistake in botcore was caught") > 0 })
+	stop()
+	r.add(b, ev("5"))
+	for _, s := range readers {
+		r.until(s, "the last event", func() bool { return s.reloads > 0 || len(s.got) > 4 })
+		r.notReloaded(s)
+		r.events(s, "1", "2", "3", "4", "5")
 	}
 }

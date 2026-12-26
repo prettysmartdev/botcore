@@ -375,8 +375,8 @@ func (f *Feed) wanted() bool {
 // that were deleted.
 func (f *Feed) next(ctx context.Context) (store.Page, error) {
 	if f.halfway {
-		// Nobody knows which readers have the events of that read, so they all start
-		// over.
+		// Nobody knows which readers have the events of that read. Each reads on in
+		// the database, from the last one that it was sent.
 		if err := f.reload(ctx); err != nil {
 			return store.Page{}, err
 		}
@@ -591,7 +591,8 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	return p, nil
 }
 
-// reload starts over in a new generation, and so do all readers.
+// reload starts over at the end of the log. In a new generation all readers start over
+// too. In the same one, what they have is right, and each reads on after it.
 func (f *Feed) reload(ctx context.Context) error {
 	asking, cancel := store.Within(ctx)
 	p, err := f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, model.Position{}, 0) })
@@ -601,10 +602,14 @@ func (f *Feed) reload(ctx context.Context) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	why := errReload
+	if p.Generation == f.generation {
+		why = errBehind
+	}
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
 	f.since = time.Now()
 	f.confirmed = time.Time{} // until the next read
-	f.readers.each(func(r *reader) { r.leave(errReload) })
+	f.readers.each(func(r *reader) { r.leave(why) })
 	return nil
 }
 
