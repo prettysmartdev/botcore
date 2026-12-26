@@ -513,7 +513,7 @@ A runner and a client of the SDK make spans and metrics too, with the same names
 
 | Kind | Metric | Labels | Meaning |
 |---|---|---|---|
-| up-down counter | `botcore_sdk_threads_held` | | Threads that the runner holds, those between turns included. These are the slots in use. |
+| up-down counter | `botcore_sdk_threads_held` | | Threads that the runner holds, those between turns included. These are the slots in use. It can be above `botcore_sdk_threads_max` for a moment: botcore can offer the next thread before the runner has the answer that frees the slot. |
 | up-down counter | `botcore_sdk_threads_max` | | Threads that the runner holds at most |
 | counter | `botcore_sdk_turns_total` | `runtime_id`, `status` | Runs of turns that ended on the runner, with the status of the span `turn`. A turn that parks twice counts three times. |
 | counter | `botcore_sdk_reconnects_total` | | How often the runner's connection to botcore broke |
