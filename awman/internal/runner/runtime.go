@@ -406,14 +406,14 @@ func (r *Runtime) chase(session string, turn core.TurnID, id string, log *slog.L
 		for {
 			err := r.cancelLeft(ctx, session, turn, id)
 			if err == nil {
-				log.Warn("cancelled the turn's command after awman came back", "command", id)
+				log.Warn("cancelled the turn's command after awman came back")
 				return
 			}
 			if daemon.Code(err) != "" || errors.Is(err, errNothingLeft) {
 				return
 			}
 			if sleep(ctx, wait) != nil {
-				log.Error("gave up cancelling the turn's command; if awman has it, the thread's next turn stops it", "command", id, "error", err)
+				log.Error("gave up cancelling the turn's command; if awman has it, the thread's next turn stops it", "error", err)
 				return
 			}
 			wait = min(wait*2, 5*time.Second)

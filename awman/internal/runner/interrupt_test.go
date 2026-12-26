@@ -539,9 +539,9 @@ func TestQueuedCommandIsCancelledOnceAwmanIsBack(t *testing.T) {
 	f.d.HoldLaunch(false)
 	f.wantStarts("one", 0)
 	f.wantNothingAlive()
-	if !strings.Contains(f.log.String(), "after awman came back") {
-		t.Error("the runner didn't log that it cancelled the command")
-	}
+	f.until("the runner to log that it cancelled the command", func() bool {
+		return strings.Contains(f.log.String(), "after awman came back")
+	})
 }
 
 // The conversation of a first turn that was cut off is in no ref. awman has
