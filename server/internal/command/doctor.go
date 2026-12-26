@@ -139,7 +139,7 @@ func (d *doctor) database(ctx context.Context) {
 		skip("schema", "clock")
 		return
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }() // it only looked
 	d.add("database", CheckOK, what+" can be reached", "")
 	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", model.SchemaVersion), "")
 

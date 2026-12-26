@@ -41,7 +41,7 @@ type Instance struct {
 	calls calls
 	ran   atomic.Bool
 	// close closes the database.
-	close func()
+	close func() error
 	grace time.Duration // stopTimeout
 
 	srv    *http.Server // nil without a listener
@@ -75,7 +75,7 @@ func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) 
 	i.app, i.close = app, app.Close
 	if o.Listen {
 		if i.ln, err = net.Listen("tcp", cfg.Listen); err != nil {
-			app.Close()
+			_ = app.Close()
 			return nil, command.CantListen(cfg.Listen, err)
 		}
 		i.srv.MaxHeaderBytes = app.Access.Limits().Header
@@ -225,9 +225,13 @@ func (i *Instance) Run(ctx context.Context) error {
 	<-listener.done
 	<-engine.done // and the bridges
 	i.flush()
-	i.close()
+	closing := i.close()
+	if closing != nil {
+		closing = fmt.Errorf("closing the database: %w", closing)
+		i.log.Error("the database didn't close as it should", "err", closing)
+	}
 	i.log.Info("botcore has stopped", "after", time.Since(began).Round(time.Millisecond))
-	return errors.Join(listener.err, engine.err, unfinished)
+	return errors.Join(listener.err, engine.err, unfinished, closing)
 }
 
 // flush lets the other instances know of what the last calls committed, submits

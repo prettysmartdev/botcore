@@ -373,7 +373,7 @@ func TestTwoInstances(t *testing.T) {
 	r := newRig(t)
 	other, err := database.Open(t.Context(), r.db.URL, database.Options{})
 	r.ok(err)
-	t.Cleanup(other.Close)
+	t.Cleanup(func() { _ = other.Close() })
 	var mu sync.Mutex
 	tries, accepted := map[string]int{}, map[string]int{}
 	target := outbox.Target{Queues: []string{"q"}, Send: func(ctx context.Context, _ string, j driver.Job) error {

@@ -24,7 +24,14 @@ func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
 }
 
 func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
-	tx, err := db.BeginTx(ctx, nil)
+	// Closing the connection waits for a rollback that the end of ctx began in the
+	// background, so the caller can close the database.
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	tx, err := c.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

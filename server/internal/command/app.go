@@ -115,12 +115,12 @@ func OpenApp(ctx context.Context, cfg config.Config, o AppOptions) (*App, error)
 	}
 	app, err := NewApp(db.Store, cfg, o)
 	if err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, config.Invalid(err) // it only checks and connects the parts
 	}
 	app.db = db
 	if _, err := app.Commands.sealer.get(ctx); err != nil {
-		app.Close()
+		_ = app.Close()
 		return nil, fmt.Errorf("read the key of the page tokens: %w", err)
 	}
 	if cfg.Token != "" && cfg.Token != config.DevToken { // that one is for a trial anyway
@@ -164,11 +164,12 @@ func versionFix(e *model.SchemaError) string {
 
 // Close closes the database that OpenApp opened. No operation may be
 // running, and Run has to have returned if it was called.
-func (a *App) Close() {
+func (a *App) Close() error {
 	a.end()
-	if a.db != nil {
-		a.db.Close()
+	if a.db == nil {
+		return nil
 	}
+	return a.db.Close()
 }
 
 // Run works until ctx ends. After that, nothing goes on in the background.
@@ -222,7 +223,7 @@ func RaiseGeneration(ctx context.Context, cfg config.Config, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }() // what this did is committed
 	generation, err := db.Store.RaiseGeneration(ctx)
 	var fix *model.FixError
 	if errors.As(err, &fix) {

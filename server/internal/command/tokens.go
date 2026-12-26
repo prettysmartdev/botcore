@@ -17,7 +17,7 @@ import (
 type Tokens struct {
 	st    store.Store
 	log   *slog.Logger
-	close func()
+	close func() error
 }
 
 // OpenTokens opens the configured database. The caller closes it.
@@ -30,7 +30,7 @@ func OpenTokens(ctx context.Context, cfg config.Config, log *slog.Logger) (*Toke
 }
 
 // Close closes the database.
-func (t *Tokens) Close() { t.close() }
+func (t *Tokens) Close() error { return t.close() }
 
 // NewToken describes a token to create. A service token has the grant, and a
 // runner token names runtimes and tenants.

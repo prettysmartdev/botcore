@@ -116,7 +116,7 @@ Stopping:
   6. It tells the other instances what the last calls have done, and gives that a second at most. If it fails, they find it a little later by themselves.
   7. The database closes.
 - That takes a few milliseconds if no call hangs, and seldom more than 7 seconds. Give it 10 or more before a SIGKILL. A kill loses nothing that was stored.
-- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed.
+- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed. A SQLite file that can't be closed, because something still reads or writes it, is such a failure: the log says so, and the `-wal` and `-shm` files may stay. Nothing committed is lost, and the next start takes them up.
 - Runners go on with their turns meanwhile, if another instance answers before their leases run out.
 
 Database migrations:

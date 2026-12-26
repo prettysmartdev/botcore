@@ -61,11 +61,12 @@ func marked(outage bool, err error) error {
 // Database is an open store. The caller closes it.
 type Database struct {
 	Store store.Store
-	close func()
+	close func() error
 }
 
-// Close ends the connections. No call to the store may be running.
-func (d *Database) Close() { d.close() }
+// Close ends the connections. No call to the store may be running. An error says
+// that some of a SQLite file stayed open.
+func (d *Database) Close() error { return d.close() }
 
 // Options adjust how a database is used. The zero value has the defaults.
 type Options struct {
@@ -96,7 +97,7 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 			_ = s.Close()
 			return nil, marked(sqlite.IsOutage(ctx, err), err)
 		}
-		return &Database{Store: s, close: func() { _ = s.Close() }}, nil
+		return &Database{Store: s, close: s.Close}, nil
 	}
 	pool, err := connect(ctx, url)
 	if err != nil {
@@ -108,7 +109,7 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 	}
 	s := postgres.New(pool)
 	s.SetTimeouts(o.IdleTimeout, o.LockTimeout)
-	return &Database{Store: s, close: func() { s.Close(); pool.Close() }}, nil
+	return &Database{Store: s, close: func() error { s.Close(); pool.Close(); return nil }}, nil
 }
 
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that
