@@ -1,10 +1,12 @@
 package feed
 
 import (
+	"context"
 	"maps"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Text is a piece of early text and what a selector asks about its thread. The
@@ -26,6 +28,12 @@ type Text struct {
 // must not follow the end of its turn, so if the feed has seen one of these, it
 // drops the piece.
 func (f *Feed) Text(t Text) {
+	dropped := 0
+	defer func() { // without the lock
+		if dropped > 0 {
+			f.o.Metrics.TextDropped(context.Background(), telemetry.DroppedStore, dropped)
+		}
+	}()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.active || t.Text == "" {
@@ -64,6 +72,7 @@ func (f *Feed) Text(t Text) {
 	if len(s.buf) > maxText {
 		// The store must be far behind. Go on after the gap.
 		s.start, s.buf = s.end(), nil
+		dropped++
 		return
 	}
 	s.used = time.Now()

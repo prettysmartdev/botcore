@@ -173,13 +173,15 @@ func (rn *Runner) Offers() []store.RuntimeVersion {
 // Drop forgets one connection of a runner and ends its stream. If the runner
 // has dialed in again since, that connection stays. A runner that is alive dials
 // in again.
-func (r *Registry) Drop(rn *Runner) {
+func (r *Registry) Drop(rn *Runner) (dropped bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.runners[rn]; ok {
 		r.removeLocked(rn)
 		rn.drop()
+		dropped = true
 	}
+	return dropped
 }
 
 func (rn *Runner) drop() {

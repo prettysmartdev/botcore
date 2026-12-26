@@ -21,9 +21,12 @@ export type { EarlyText, ErrorCode, Event, Grant, Message, Selector, StepText, U
 export type {
   ConnectedRunner,
   Effect,
+  NameFilter,
+  Runtime,
   RuntimeInfo,
   StepStatus,
   StepSummary,
+  Tenant,
   ThreadFilter,
   ThreadStatus,
   ThreadSummary,
@@ -31,5 +34,5 @@ export type {
   TurnSummary,
 } from "../core/index.js";
 export { Client } from "./client.js";
-export type { Answered, Bot, CallOptions, Config, Input, NewThread, Page, PageOptions, RunnerPage, Submitted, ThreadPage, TurnPage } from "./client.js";
+export type { Answered, Bot, CallOptions, Config, Input, NewThread, Page, PageOptions, RunnerPage, RuntimePage, Submitted, TenantPage, ThreadPage, TurnPage } from "./client.js";
 export type { SubscribeOptions, Subscription } from "./subscribe.js";

@@ -40,6 +40,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
 
 // Config is what a Handler needs from its app. Client is required, and so is one
@@ -104,6 +105,16 @@ type Config struct {
 	Heartbeat time.Duration
 	// Logger is slog.Default() unless set.
 	Logger *slog.Logger
+	// TrustTraceparent has the calls to botcore, and so the turns, go on in the trace
+	// that a browser names in the header "traceparent". Without it the header is
+	// ignored: whoever can log in could otherwise put spans into any trace of yours
+	// whose id they know, and decide which of them are kept and paid for. Set it if all
+	// users are your own, or if what is in front of the BFF replaces the header.
+	// "tracestate" is never taken from a browser.
+	//
+	// A span that middleware has put into the request's context counts either way,
+	// before the header. Such middleware often trusts the header by itself.
+	TrustTraceparent bool
 }
 
 // Handler answers the requests of browsers. It keeps nothing between them but
@@ -302,12 +313,25 @@ var internalError = &refusal{http.StatusInternalServerError, "internal", message
 
 // ServeHTTP answers a request.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.TrustTraceparent {
+		r = traced(r)
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if err := h.serve(w, r); err != nil {
 		no := h.refuse(r, err)
 		body, _ := json.Marshal(map[string]problem{"error": {Code: no.code, Message: no.message}}) // two strings always work
 		reply(w, no.status, body)
 	}
+}
+
+// traced is the request with the span that its header names in its context, unless
+// there is one already.
+func traced(r *http.Request) *http.Request {
+	parent := r.Header.Values("Traceparent")
+	if len(parent) != 1 {
+		return r
+	}
+	return r.WithContext(wire.Named(r.Context(), parent[0]))
 }
 
 // serve returns an error if nothing was written yet.

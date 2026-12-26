@@ -97,35 +97,40 @@ func (f *Fenced) refused(ctx context.Context, turn, what string) error {
 var (
 	startTurn = SQL(`UPDATE turns SET status = 'running', attempts = attempts + 1,
 			runtime_version = $2, can_park = $3, can_steer = $4, epoch = $5,
-			started_at = coalesce(started_at, {now})
-		WHERE id = $1 AND ` + OpenTurn + ` RETURNING attempts`)
+			started_at = coalesce(started_at, {began})
+		WHERE id = $1 AND ` + OpenTurn + ` RETURNING attempts, started_at = {began}, created_at, started_at, ` + trace)
 	// Ready, so that the thread is claimable if this runner dies.
 	startThread = SQL(`UPDATE threads SET idle = FALSE, ready_at = coalesce(ready_at, {now}) WHERE id = $1`)
 )
 
 // StartTurn implements store.Fenced.
-func (f *Fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, caps model.Capabilities) (int, error) {
+func (f *Fenced) StartTurn(ctx context.Context, turn, runtimeVersion string, caps model.Capabilities) (out store.Start, err error) {
 	if err := f.Check(ctx, turn); err != nil {
-		return 0, err
+		return out, err
 	}
-	var attempts int
-	err := get(ctx, f.t, []any{&attempts}, startTurn, turn, runtimeVersion, caps.Park, caps.Steer, f.thread.Epoch)
+	c := store.TurnChange{Turn: turn, Status: model.TurnRunning}
+	// started_at is the statement's own time if it is this one that wrote it.
+	err = get(ctx, f.t, []any{&out.Attempt, &out.First, Time{&out.QueuedAt}, Time{&out.StartedAt}, &c.Trace}, startTurn, turn, runtimeVersion, caps.Park, caps.Steer, f.thread.Epoch)
 	if errors.Is(err, ErrNoRow) {
-		return 0, f.refused(ctx, turn, "started")
+		return out, f.refused(ctx, turn, "started")
 	}
 	if f.t.Dialect().IsUnique(err, OneActiveTurn) {
-		return 0, fmt.Errorf("%w: turn %s can't start while another turn of thread %s is running or parked",
+		return out, fmt.Errorf("%w: turn %s can't start while another turn of thread %s is running or parked",
 			model.ErrInvalid, turn, f.thread.ID)
 	}
 	if err != nil {
-		return 0, err
+		return out, err
 	}
 	if _, err = do(ctx, f.t, startThread, f.thread.ID); err != nil {
-		return attempts, err
+		return out, err
 	}
-	f.changed(store.TurnChange{Turn: turn, Attempt: attempts, Status: model.TurnRunning})
-	return attempts, nil
+	c.Start = out
+	f.changed(c)
+	return out, nil
 }
+
+// Changes implements store.Fenced.
+func (f *Fenced) Changes() store.Committed { return *f.t.Did() }
 
 // changed notes what became of a turn.
 func (f *Fenced) changed(c store.TurnChange) {
@@ -151,24 +156,26 @@ func (f *Fenced) UnstartTurn(ctx context.Context, turn string) (int, error) {
 	return undone, err
 }
 
-var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, resume = FALSE WHERE id = $1 AND status = 'running'`)
+var parkTurn = SQL(`UPDATE turns SET status = 'parked', attempts = 0, resume = FALSE WHERE id = $1 AND status = 'running' RETURNING ` + trace)
 
 // ParkTurn implements store.Fenced.
 func (f *Fenced) ParkTurn(ctx context.Context, turn string) error {
 	if err := f.Check(ctx, turn); err != nil {
 		return err
 	}
-	n, err := do(ctx, f.t, parkTurn, turn)
-	if err == nil && n == 0 {
+	c := store.TurnChange{Turn: turn, Status: model.TurnParked}
+	err := get(ctx, f.t, []any{&c.Trace}, parkTurn, turn)
+	if errors.Is(err, ErrNoRow) {
 		return f.refused(ctx, turn, "parked")
 	}
 	if err == nil {
-		f.changed(store.TurnChange{Turn: turn, Status: model.TurnParked})
+		f.changed(c)
 	}
 	return err
 }
 
-var endTurn = SQL(`UPDATE turns SET status = $2, result = $3, error = $4, ended_at = {now} WHERE id = $1 AND ` + OpenTurn)
+var endTurn = SQL(`UPDATE turns SET status = $2, result = $3, error = $4, ended_at = {now}
+	WHERE id = $1 AND ` + OpenTurn + ` RETURNING started_at, ended_at, ` + trace)
 
 // EndTurn implements store.Fenced.
 func (f *Fenced) EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error {
@@ -178,12 +185,17 @@ func (f *Fenced) EndTurn(ctx context.Context, turn string, status model.TurnStat
 	if err := f.Check(ctx, turn); err != nil {
 		return err
 	}
-	n, err := do(ctx, f.t, endTurn, turn, string(status), result, errMsg)
-	if err == nil && n == 0 {
+	c := store.TurnChange{Turn: turn, Status: status, ErrorBytes: len(errMsg)}
+	var started, ended time.Time
+	err := get(ctx, f.t, []any{Time{&started}, Time{&ended}, &c.Trace}, endTurn, turn, string(status), result, errMsg)
+	if errors.Is(err, ErrNoRow) {
 		return f.refused(ctx, turn, "ended again")
 	}
 	if err == nil {
-		f.changed(store.TurnChange{Turn: turn, Status: status, Err: errMsg})
+		if c.Ran = !started.IsZero(); c.Ran {
+			c.Took = ended.Sub(started)
+		}
+		f.changed(c)
 	}
 	return err
 }
@@ -290,11 +302,12 @@ type steer struct {
 	input     []model.Message
 	cancelled bool
 	id        string // of the turn that it becomes, if its submit has named one
+	trace     string
 }
 
 var takeSteer = SQL(`UPDATE signals SET used_at = {now}
 	WHERE turn_id = $1 AND kind = 'steer' AND used_at IS NULL AND (NOT cancelled OR CAST($2 AS boolean))
-	RETURNING id, key, payload, cancelled, coalesce(CAST(submit_id AS text), '')`)
+	RETURNING id, key, payload, cancelled, coalesce(CAST(submit_id AS text), ''), ` + trace)
 
 // steers marks the turn's steer signals that nobody took as used, those that were
 // cancelled only with all, and returns them, oldest first. Their ids are in the
@@ -305,7 +318,7 @@ func (f *Fenced) steers(ctx context.Context, turn string, all bool) ([]steer, er
 	}
 	var out []steer
 	var s steer
-	err := each(ctx, f.t, []any{&s.signal, &s.key, JSON{&s.input}, &s.cancelled, &s.id}, func() { out = append(out, s) },
+	err := each(ctx, f.t, []any{&s.signal, &s.key, JSON{&s.input}, &s.cancelled, &s.id, &s.trace}, func() { out = append(out, s) },
 		takeSteer, turn, all)
 	// RETURNING promises no order.
 	slices.SortFunc(out, func(a, b steer) int { return cmp.Compare(a.signal, b.signal) })
@@ -336,10 +349,11 @@ func (f *Fenced) RequeueSteer(ctx context.Context, turn string) error {
 		return err
 	}
 	for _, s := range left {
-		t, err := QueueTurn(ctx, f.t, f.thread.ID, s.id, s.input, s.key)
+		t, err := QueueTurn(ctx, f.t, f.thread.ID, s.id, s.input, s.key, s.trace)
 		if err != nil {
 			return err
 		}
+		f.t.Did().Steered++
 		if s.key != "" {
 			if _, err := do(ctx, f.t, moveRepeats, t.ID, f.thread.ID, s.key, turn); err != nil {
 				return err

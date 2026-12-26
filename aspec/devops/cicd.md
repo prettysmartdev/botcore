@@ -13,6 +13,7 @@ Test:
 - From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database that an earlier version left. See [Local Development](localdev.md).
 - Everything that a release builds, for every system, and the container image, which is started. Nothing is published.
 - `make outside`: the published Go modules, packed as a release would, install and build outside of the repository.
+- `make observability`: the dashboard and the alerts ask only for metrics that botcore has, and each alert fires when it should.
 - `buf breaking` against the default branch.
 - The store suite on Postgres and on SQLite.
 - The conformance suite against each SDK, on Postgres and on SQLite. It runs the SDK as a separate process, kills it at chosen points and compares what botcore stored with one expected record for all languages. Random kills run for more rounds at night.
@@ -20,7 +21,7 @@ Test:
 - The bridge suite, against a plain table. Each bridge in both directions against the real library, for every version it supports (planned).
 - Failure tests, on Postgres and on SQLite: runners killed at random, the bus killed during live turns, and every wake deleted.
 - On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile. Every pull request runs a small version with 100 turns, which checks that every event arrives in order, and has no limit on the time. The large one has a job, and so a machine, of its own, because anything beside it would be measured too. It prints the 50th and 99th percentile either way.
-- On the same schedule: `make vuln`, which runs `govulncheck` over every Go module.
+- On the same schedule: `make vuln`, which runs `govulncheck` over every Go module, `tools/observability` included, which is not in `go.work`.
 
 Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILURE_TIMEOUT` and `CONFORMANCE_TIMEOUT` in the `Makefile`), so that a test that hangs is named in the output instead of being cut off with the job. The stress tests of the store that run one after the other have no limit of their own but that of the package: they fail when nothing has moved for a minute. `StressSharedDatabase` runs beside the other tests and has five minutes, as each of them does.
 

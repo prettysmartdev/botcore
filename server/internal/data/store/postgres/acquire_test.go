@@ -115,7 +115,7 @@ func TestRunnersGoFirst(t *testing.T) {
 	var wg sync.WaitGroup
 	for range answers {
 		wg.Go(func() {
-			if _, err := s.Answer(ctx, thread, turn, "q", json.RawMessage(`1`)); err != nil {
+			if _, _, err := s.Answer(ctx, thread, turn, "q", json.RawMessage(`1`)); err != nil {
 				t.Error(err)
 			}
 		})
@@ -206,7 +206,7 @@ func TestLockWaitEnds(t *testing.T) {
 		{"Fenced, by the lease", thread, time.Hour, 6 * time.Second, func() error { return s.Fenced(ctx, m.threads[0], did) }},
 		{"FencedTree", child, time.Hour, 6 * time.Second, func() error { return s.FencedTree(ctx, m.threads[0], did) }},
 		{"Answer", thread, 2 * time.Second, time.Hour, func() error {
-			_, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
+			_, _, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
 			return err
 		}},
 		{"Cancel", thread, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, model.CancelTarget{Thread: thread}); return err }},
@@ -254,7 +254,7 @@ func TestLockWaitEndsBeforeTheCall(t *testing.T) {
 		"Fenced":     func(ctx context.Context) error { return s.Fenced(ctx, m.threads[0], did) },
 		"FencedTree": func(ctx context.Context) error { return s.FencedTree(ctx, m.threads[0], did) },
 		"Answer": func(ctx context.Context) error {
-			_, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
+			_, _, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
 			return err
 		},
 		"Cancel": func(ctx context.Context) error {

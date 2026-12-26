@@ -8,6 +8,7 @@ make conformance-sqlite                            # the same on SQLite
 make conformance CONFORMANCE_TESTS=Steer           # some scenarios
 CONFORMANCE_SDKS=go,ts make conformance            # some SDKs
 CONFORMANCE_ROUNDS=500 make conformance            # more random kills
+CONFORMANCE_LEAKS=1 make conformance               # and look for stored values in all telemetry
 ```
 
 | Variable | Meaning |
@@ -15,6 +16,7 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 | `BOTCORE_TEST_DATABASE_URL` | The database. In a Postgres, each deployment gets a schema of its own, and with `sqlite:DIR` a file under that directory. Without it, `make conformance` starts a Postgres in a container, and plain `go test` uses SQLite in a temporary directory. Scenarios that lock a row need Postgres, and are skipped on SQLite. |
 | `CONFORMANCE_SDKS` | Names from `sdks.json`, with commas. The default is all of them. |
 | `CONFORMANCE_ROUNDS` | Turns in the test with random kills. The default is 20, and the nightly run has 500. |
+| `CONFORMANCE_LEAKS` | With `1`, every botcore, runner and client of the run sends its spans and metrics to the suite. At the end of each deployment the suite takes every text of 8 characters or more that is stored in an input, the key of a submit, a result, an answer, an error, a ref, a label, a job or an event, every token, and every grant that a client sent, and fails if one of them is in anything that was sent, in `/metrics`, or in botcore's log. Codes of errors and the keys of steps don't count. It also fails if a name of a tenant, a runtime, a runner or a client, or a tier of a scope, is in a span or a metric, whether botcore or an SDK has sent it. A name of fewer than 8 characters counts only as a whole text, or as one between two slashes. The log may have names. |
 
 ## How it works
 
@@ -24,6 +26,7 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 - **Two runs don't disturb each other**, also if one was interrupted and left processes behind. Each deployment has an address that no other program can get while it is used, and a token of its own, `conformance-` and 64 hex digits. The path of the calls to the suite can't be guessed either. So a runner that comes back to an address it knew is refused by botcore, and by the suite. [`testkit`](../testkit) has what starts and ends the processes.
 - **Leases.** A scenario that waits until a dead runner has lost its lease uses `shortLease`, 10 seconds. A runner that lives must not lose its own because the machine stands still. If a scenario fails and a runner had no heartbeat answered for longer than its lease, the output says so. Only the test with random kills has a shorter lease: there, a lost one is part of the test. `TestConformanceSuspendedRunner` stops a runner with SIGSTOP for longer than its lease and lets it go on: no turn may be stored as failed for that, and no `once` step may be done twice.
 - **Tokens.** Most runners have the admin token of the configuration. `TestConformanceRunnerToken` makes runner tokens with botcore's command. The SDKs have no call for the log of a parent or a child, so there the suite reads with the runner's token and leases itself.
+- **Telemetry.** `telemetry_test.go` takes what is sent with OTLP over HTTP, at an address of its own for each sender. `TestConformanceTraces` has a turn with every kind of step, a child and a runner that is killed, and checks that each turn is one trace. `testdata/traces.json` has the spans that every SDK makes, together for each run of a turn, with their attributes, their `tracestate`, their flags, and the number of each. It also has every metric with its kind, its unit, its description and its labels. Their numbers are compared with what happened. The name of the instrumentation scope is not in it, because each language has its own: it is in `sdks.json` as `telemetry`. The spans and metrics of a killed runner are not compared, because it takes some with it. botcore's own spans have to link to the runner's: the beginning and the result of each step, the end of the turn, and the submit of the child.
 - **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.requeued`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
 
@@ -33,10 +36,12 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 2. Add it to `sdks.json`. `dir` is relative to this directory, and `{bin}` stands for a file the suite chooses:
 
    ```json
-   "ts": { "dir": "../ts", "build": ["npm", "run", "--silent", "build"], "run": ["node", "dist/conformance/main.js"] }
+   "ts": { "dir": "../ts", "build": ["npm", "run", "--silent", "build"], "run": ["node", "dist/conformance/main.js"], "telemetry": "@botcore/sdk" }
    ```
 
    With the client and BFF parts there is one more command line, `"client"`, for the program that follows [the client contract](#the-client-contract).
+
+   `telemetry` is the name of the instrumentation scope that the SDK gives its spans and metrics.
 
    `build` is an optional command that runs once, before the first test. What it needs, such as installed packages, `make conformance` and the CI job have to provide.
 3. Run it alone with `CONFORMANCE_SDKS=<name>` until it passes with the records as they are, and then with the others. Never use `-update` for this: a record that doesn't fit means that an SDK or this document is wrong.
@@ -79,6 +84,7 @@ A runner is one program that connects to botcore with its SDK and serves the run
 - `idle_ms` is how long an idle instance is kept. 0 is the SDK's default too. Below 0, a thread is given up as soon as it has no turn.
 - `version`, `pause`, `tools`, `approval` and `unknown` may be missing: then there is no version, no tool, or the answer is no.
 - Effects are `pure`, `idempotent` and `once`.
+- `traces_url` is where the program sends its spans with OTLP over HTTP, as protobuf without compression. It gives the SDK a tracer provider that sends each span when it ends, and has sent all when the program ends well. A trace that the program begins itself gets the `tracestate` `conformance=begun` from its sampler, so that the suite sees whether the SDK passes that on. `metrics_url` is the same for its metrics, which it sends five times a second and once more at the end. If they are missing or empty, the SDK gets no providers. They are always there together.
 
 ### Calls to the suite
 
@@ -87,7 +93,7 @@ Every path is relative to `suite_url`. A call is a POST with a JSON body, and an
 | Path | Body | When |
 |---|---|---|
 | `/note` | see below | The SDK called the runtime |
-| `/ran` | `thread`, `turn`, `key`, `attempt`, `idempotency_key` | First thing in the function of a scripted step. The last two are what the SDK gives a step. |
+| `/ran` | `thread`, `turn`, `key`, `attempt`, `idempotency_key`, `span` | First thing in the function of a scripted step. `attempt` and `idempotency_key` are what the SDK gives a step, and `span` is the id of the span that is active in the function, if there is one. |
 | `/gate` | `name` | To wait. The answer comes when the gate is open. A turn that is stopped gives the call up. |
 | `/tool` | `tool`, `call_id`, `arguments` (JSON, not a string), `idempotency_key`, `unknown` | A tool of the Open Responses runtime was called. The answer is its result as JSON. |
 
@@ -199,6 +205,8 @@ The program with an SDK's client and BFF parts, started with the command `client
   { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-5f0c...", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000, "max_streams_per_login": 0 }
   ```
 
+  `traces_url` and `metrics_url` can be there too, as for [a runner](#process).
+
 - stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.
 - The first line, once the BFF listens, is `{"bff_url": "http://127.0.0.1:4002/bff"}`.
 - Each line on stdin is a command. Commands run at the same time, and their answers can come in any order.
@@ -226,6 +234,8 @@ The call is made with the token given in the configuration. With `grant`, it is 
 | `all_runners` | | The ids, from the SDK's own walk through all pages |
 | `list_turns` | `thread`, `limit?`, `page?` | `{"turns": [...], "next": ""}`, one page |
 | `all_turns` | `thread` | The turns, from the SDK's own walk through all pages |
+| `list_tenants`, `list_runtimes` | `ids?`, `limit?`, `page?` | `{"names": [{"id": "", "name": ""}], "next": ""}`, one page |
+| `all_tenants`, `all_runtimes` | `ids?` | The list of `id` and `name`, from the SDK's own walk through all pages |
 | `subscribe` | `sub`, `selector`, `cursor?`, `start?` (`now` or `beginning`) | null, at once |
 | `unsubscribe` | `sub` | null |
 | `login` | `session`, `login`, `times?` | How often the BFF had asked for this session's login before |

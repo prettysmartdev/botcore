@@ -34,8 +34,9 @@ type outage struct {
 }
 
 type heldLine struct {
-	to slog.Handler
-	r  slog.Record
+	ctx context.Context // for what it says about the line, such as the trace
+	to  slog.Handler
+	r   slog.Record
 }
 
 // heldLines is how many lines wait for the first answer.
@@ -52,7 +53,7 @@ func watchOutages(beside *pace.Tasks, st store.Store, log *slog.Logger) *slog.Lo
 }
 
 // takes reports whether a line is held back or dropped.
-func (o *outage) takes(to slog.Handler, r slog.Record) bool {
+func (o *outage) takes(ctx context.Context, to slog.Handler, r slog.Record) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.beside.Ended() {
@@ -67,7 +68,7 @@ func (o *outage) takes(to slog.Handler, r slog.Record) bool {
 	if o.lost || len(o.held) == heldLines {
 		o.drops++
 	} else {
-		o.held = append(o.held, heldLine{to, r.Clone()})
+		o.held = append(o.held, heldLine{context.WithoutCancel(ctx), to, r.Clone()})
 	}
 	return true
 }
@@ -111,7 +112,7 @@ func (o *outage) ask(life context.Context) {
 		return
 	}
 	for _, h := range held {
-		_ = h.to.Handle(context.Background(), h.r)
+		_ = h.to.Handle(h.ctx, h.r)
 	}
 	if drops > 0 {
 		o.log.Warn("more lines like these were dropped", "lines", drops)
@@ -131,7 +132,7 @@ func (h outageHandler) Handle(ctx context.Context, r slog.Record) error {
 		about = ok && errors.Is(err, model.ErrUnavailable)
 		return !about
 	})
-	if about && h.o.takes(h.Handler, r) {
+	if about && h.o.takes(ctx, h.Handler, r) {
 		return nil
 	}
 	return h.Handler.Handle(ctx, r)

@@ -1,0 +1,95 @@
+# The alerts that aspec/devops/operations.md recommends, under "Alerts". Its table and
+# this file say the same, and `make observability` compares them. The limits are only
+# to start with.
+groups:
+  - name: botcore
+    rules:
+      - alert: BotcoreTurnsWait
+        expr: max by (tenant_id) (botcore_turn_oldest_ready_seconds) > 60
+        labels:
+          severity: critical
+        annotations:
+          summary: "Turns wait for a runner: there are too few slots, or none for that runtime"
+          description: >-
+            A thread{{ with $labels.tenant_id }} of {{ if eq . "other" }}a tenant that has no series of its own{{ else }}the tenant {{ . }}{{ end }}{{ end }}
+            has been ready for {{ $value | humanizeDuration }}.
+            {{ with $labels.tenant_id }}{{ if ne . "other" }}`botcore tenants {{ . }}` prints the tenant's name.{{ end }}{{ end }}
+      - alert: BotcoreLiveReadersHeldUp
+        expr: max(botcore_feed_oldest_transaction_seconds) > 5
+        labels:
+          severity: critical
+        annotations:
+          summary: "Live readers get nothing new until that transaction ends"
+          description: "A transaction that may store events has been open for {{ $value | humanizeDuration }}."
+      - alert: BotcoreInboxStuck
+        expr: max(botcore_inbox_oldest_seconds) > 10
+        labels:
+          severity: critical
+        annotations:
+          summary: "Submits don't get into the queue, because something has their thread locked"
+          description: "The oldest submit has been in the inbox for {{ $value | humanizeDuration }}."
+      - alert: BotcoreOutboxStuck
+        expr: max(botcore_outbox_oldest_seconds) > 300
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs aren't accepted, or no instance has a bridge for their queue"
+          description: "The oldest job has been in the outbox for {{ $value | humanizeDuration }}."
+      - alert: BotcoreTurnsLost
+        expr: >-
+          sum by (runtime_id) ((increase(botcore_turns_lost_total[5m]) > 0)
+          or (botcore_turns_lost_total unless last_over_time(botcore_turns_lost_total[1h] offset 5m))
+          or (botcore_turns_lost_total and count_over_time(botcore_turns_lost_total[5m]) < on (job, instance) group_left () max by (job, instance) (count_over_time(botcore_runners[5m]))))
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runners die or are cut off in the middle of turns"
+          description: >-
+            Turns{{ with $labels.runtime_id }}{{ if ne . "other" }} of the runtime {{ . }}{{ end }}{{ end }}
+            have been losing their runner for 15 minutes.
+            {{ with $labels.runtime_id }}{{ if ne . "other" }}`botcore runtimes {{ . }}` prints the runtime's name.{{ end }}{{ end }}
+      - alert: BotcoreUnknownOutcome
+        expr: >-
+          sum by (runtime_id) ((increase(botcore_steps_total{outcome="unknown"}[1h]) > 0)
+          or (botcore_steps_total{outcome="unknown"} unless last_over_time(botcore_steps_total{outcome="unknown"}[1h] offset 1h))
+          or (botcore_steps_total{outcome="unknown"} and count_over_time(botcore_steps_total{outcome="unknown"}[1h]) < on (job, instance) group_left () max by (job, instance) (count_over_time(botcore_runners[1h]))))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Nobody knows whether something that must happen only once has happened"
+          description: >-
+            Steps{{ with $labels.runtime_id }}{{ if ne . "other" }} of the runtime {{ . }}{{ end }}{{ end }}
+            have ended with an unknown outcome in the last hour.
+            {{ with $labels.runtime_id }}{{ if ne . "other" }}`botcore runtimes {{ . }}` prints the runtime's name.{{ end }}{{ end }}
+      - alert: BotcoreUnavailable
+        expr: sum by (cause) (rate(botcore_unavailable_total{cause!="cut_short"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Callers are sent away, and `cause` says why"
+          description: "Calls have been told for 10 minutes that botcore is unavailable, because of {{ $labels.cause }}."
+      - alert: BotcoreBusAway
+        expr: min by (instance) (botcore_bus_listening) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The instance finds everything by polling, which is slower. Not with `BOTCORE_BUS=poll`"
+          description: "The instance {{ $labels.instance }} has not heard the others for 10 minutes. With BOTCORE_BUS=poll that is how it should be: leave this alert out."
+      - alert: BotcoreGenerationRaised
+        expr: changes(max(botcore_store_generation)[10m:1m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The database was restored or somebody raised the generation, and all live readers load again"
+          description: "The store generation has changed in the last 10 minutes."
+      - alert: BotcoreNoMetrics
+        expr: absent(botcore_store_generation)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No instance is there, or none can ask the database. Then the alerts above that ask it say nothing either"
+          description: "Prometheus has had none of the metrics that botcore reads from its database for 5 minutes."

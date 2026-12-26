@@ -29,6 +29,7 @@ type settings struct {
 	attempts int
 	env      []string
 	addr     *testkit.Addr // where to listen; the default is an address of its own
+	traced   bool          // sends its spans to the suite, and so do its runners and clients
 }
 
 // deployment is a botcore process with a database and a token of its own.
@@ -45,6 +46,8 @@ type deployment struct {
 	log      string
 	worlds   atomic.Int64
 	env      []string // of the commands of botcore
+	// telemetry is nil if nothing sends any.
+	telemetry *telemetry
 }
 
 func deploy(t *testing.T, s settings) *deployment {
@@ -68,6 +71,9 @@ func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 	if s.attempts == 0 {
 		s.attempts = 5
 	}
+	if s.traced || findLeaks {
+		s.env = append(s.env, d.collect()...)
+	}
 	if s.addr == nil {
 		s.addr = testkit.Reserve(t)
 	}
@@ -81,6 +87,9 @@ func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 		return cmd
 	})
 	d.url = d.URL()
+	if err == nil && findLeaks {
+		t.Cleanup(d.scrape)
+	}
 	return d, err
 }
 
@@ -107,7 +116,10 @@ func (d *deployment) newToken(t *testing.T, args ...string) string {
 	if err != nil {
 		t.Fatalf("token create %q: %v\n%s", args, err, stderr.String())
 	}
-	return strings.TrimSpace(string(out))
+	made := strings.TrimSpace(string(out))
+	d.telemetry.secret(made)
+	d.telemetry.secret(made[strings.LastIndex(made, "_")+1:]) // without its id, which is none
+	return made
 }
 
 // restart kills botcore the way a crash does, or tells it to stop as a deploy

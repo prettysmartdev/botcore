@@ -49,6 +49,8 @@ export interface ClientBackend {
   listThreads(filter: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }>;
   listRunners(limit: number, page: string): Promise<{ runners: core.ConnectedRunner[]; next: string }>;
   listTurns(thread: string, limit: number, page: string): Promise<{ turns: core.TurnSummary[]; next: string }>;
+  listTenants(ids: string[], limit: number, page: string): Promise<{ tenants: core.Tenant[]; next: string }>;
+  listRuntimes(ids: string[], limit: number, page: string): Promise<{ runtimes: core.Runtime[]; next: string }>;
   /** Serves one reader's stream until it returns, which breaks the connection, or the signal ends. */
   subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
 }
@@ -103,10 +105,10 @@ export interface Served {
 }
 
 /** Serves a backend on a port of its own, for apps only if it has the calls for them. seen is called with the headers of every request. */
-export async function serve(backend: Backend | (Backend & ClientBackend), seen?: (headers: http.IncomingHttpHeaders) => void): Promise<Served> {
+export async function serve(backend: Backend | (Backend & ClientBackend), seen?: (headers: http.IncomingHttpHeaders, path: string) => void): Promise<Served> {
   const handler = connectNodeAdapter({ routes: (router) => routes(router, backend) });
   const server = http.createServer((req, res) => {
-    seen?.(req.headers);
+    seen?.(req.headers, req.url ?? "");
     handler(req, res);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -308,6 +310,14 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
           })),
         };
       },
+      listTenants: async (req) => {
+        const { tenants, next } = await answer(b.listTenants(req.ids, req.limit, req.pageToken));
+        return { tenants, nextPageToken: next };
+      },
+      listRuntimes: async (req) => {
+        const { runtimes, next } = await answer(b.listRuntimes(req.ids, req.limit, req.pageToken));
+        return { runtimes, nextPageToken: next };
+      },
       async *subscribe({ selector, cursor, start }, { signal }) {
         try {
           const from = { selector: fromSelector(selector!), cursor, beginning: start === SubscribeStart.BEGINNING };
@@ -448,7 +458,14 @@ function toAssignment(a: t.Assignment): MessageInitShape<typeof pb.AssignmentSch
       refs: toRefs(a.thread.refs),
       lastSeq: BigInt(a.thread.lastSeq),
     },
-    turn: { id: a.turn.id, input: a.turn.input },
+    turn: {
+      id: a.turn.id,
+      input: a.turn.input,
+      attempt: a.turn.attempt ?? 0,
+      ...(a.turn.trace && { trace: { traceparent: a.turn.trace.parent, tracestate: a.turn.trace.state } }),
+      ...(a.turn.runtimeId && { runtimeId: a.turn.runtimeId }),
+      ...(a.turn.tenantId && { tenantId: a.turn.tenantId }),
+    },
   };
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // What a submit that waited gets if it was not decided. After the first two,
@@ -79,14 +80,17 @@ func (b *Inbox) Submit(ctx context.Context, thread string, s store.Submission) (
 	began := time.Now()
 	s.Stopping = b.waits.stopping
 	own, others, err := b.st.Submit(ctx, thread, s)
-	b.decided(others)
+	b.decided(ctx, others)
 	if errors.Is(err, store.ErrNoConnection) && b.waits.stopped() {
 		err = ErrStopping
 	}
 	if err != nil {
+		b.refused(ctx, err)
 		return store.Submitted{}, err
 	}
 	if own.Turn.Status != model.TurnPending {
+		b.count(ctx, own)
+		b.steered(began, own, telemetry.SpanOf(ctx))
 		return outcome(own)
 	}
 	w := &waiter{id: cmp.Or(own.ID, own.Turn.ID), thread: thread, since: time.Now(), told: make(chan store.Submitted, 1)}
@@ -129,7 +133,7 @@ func (b *Inbox) giveUp(ctx context.Context, w *waiter, why error) (store.Submitt
 	gone, err := b.st.Withdraw(ctx, w.id)
 	if gone && err == nil {
 		if errors.Is(why, ErrNotInTime) {
-			b.o.Logger.Warn("inbox: a submit was withdrawn, because it was not decided in time",
+			b.o.Logger.WarnContext(ctx, "inbox: a submit was withdrawn, because it was not decided in time",
 				"thread", w.thread, "after", time.Since(w.since).Round(time.Millisecond), "err", why)
 		}
 		return store.Submitted{}, why
@@ -221,12 +225,22 @@ func (s *waits) tell(d store.Submitted) {
 	w.told <- d
 }
 
+// count records a decision if it made a turn. Each is made once, at one instance.
+func (b *Inbox) count(ctx context.Context, d store.Submitted) {
+	b.took(ctx, d)
+	if d.Refused == nil && d.Created && !d.Steered {
+		b.o.Metrics.TurnSubmitted(ctx, d.Tenant, d.Origin)
+	}
+}
+
 // decided gives what became of rows that were decided here to the calls that wait
 // for them here. Others hear of it from what the store announces.
-func (b *Inbox) decided(rows []store.Submitted) {
+func (b *Inbox) decided(ctx context.Context, rows []store.Submitted) {
 	for _, d := range rows {
+		b.count(ctx, d)
+		b.steered(b.o.Tracer.Now(), d, telemetry.Span{}.Context())
 		if errors.Is(d.Refused, model.ErrNotFound) {
-			b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",
+			b.o.Logger.WarnContext(telemetry.Resume(ctx, d.Turn.Trace), "inbox: the thread of a submit was deleted before the input got to the queue",
 				"thread", d.Turn.ThreadID, "turn", d.Turn.ID)
 		}
 		b.waits.tell(d)

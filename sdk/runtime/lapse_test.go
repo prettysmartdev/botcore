@@ -30,7 +30,7 @@ func suspended(t *testing.T, d time.Duration) (*hold, *turn) {
 	h.runtime.Replay = true
 	h.accepted(lapseTTL, time.Now())
 	h.extended, h.day = h.extended.Add(-d), h.day.Add(-d)
-	return h, newTurn(h, wire.TurnInfo{ID: "turn"})
+	return h, newTurn(h, conn.Telemetry(), wire.Assignment{Turn: wire.TurnInfo{ID: "turn"}})
 }
 
 func conclude(h *hold, tn *turn, err error) *wire.End {
@@ -42,6 +42,9 @@ func wantDropped(t *testing.T, tn *turn, end *wire.End) {
 	t.Helper()
 	if end != nil {
 		t.Errorf("the turn ends as %+v, want it dropped", *end)
+	}
+	if tn.status != wire.StatusLost {
+		t.Errorf("the turn's span says %q, want lost", tn.status)
 	}
 	if !tn.dropped && !errors.Is(context.Cause(tn.hold.owned), core.ErrLeaseLost) {
 		t.Error("the thread is neither given back nor lost")
@@ -268,7 +271,7 @@ func TestLapsedLeaseOnASuspendedMachine(t *testing.T) {
 		Suspend(tn, lapseTTL)
 		h.renewed(time.Now())
 		h.accepted(lapseTTL, time.Now())
-		if end := conclude(h, newTurn(h, wire.TurnInfo{ID: "next"}), own); end == nil || end.Status != wire.TurnFailed {
+		if end := conclude(h, newTurn(h, tn.telemetry, wire.Assignment{Turn: wire.TurnInfo{ID: "next"}}), own); end == nil || end.Status != wire.TurnFailed {
 			t.Errorf("the turn ends as %+v, want failed", end)
 		}
 	})

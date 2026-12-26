@@ -118,7 +118,7 @@ func testSubmitIn(t *suite) {
 	// Moved, it is an ordinary turn, with the same id.
 	t.equal(t.inbox(), []string{thread})
 	a.N, a.Status = 1, model.TurnQueued
-	t.equal(t.move(thread), []store.Submitted{{ID: a.ID, Origin: store.OriginApp, Turn: a, Created: true}})
+	t.equal(t.move(thread), []store.Submitted{{ID: a.ID, Origin: store.OriginApp, Tenant: "acme", Turn: a, Created: true}})
 	t.equal(t.inbox(), []string{})
 	t.equal(t.find(a.ID).Submitted, store.Submitted{Turn: a, Created: true})
 	t.equal(t.isReady(thread, "r1"), true)
@@ -283,7 +283,7 @@ func testSubmitInHoldsNothing(t *suite) {
 		states, err := t.s.Renew(ctx, []model.Lease{l}, long)
 		t.ok(err)
 		t.equal([]bool{states[0].Lost, states[0].NotRenewed}, []bool{false, false})
-		refused, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+		refused, _, err := t.s.Answer(ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 		t.ok(err)
 		t.equal(refused, model.AnswerRefusal(""))
 		for _, id := range []string{l.Thread, thread, t.thread("acme")} {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Env is everything the CLI takes from the process.
@@ -127,6 +128,9 @@ func Run(ctx context.Context, e Env) int {
 	if strings.HasPrefix(c.Name, "token ") {
 		return token(ctx, e, c.Name, args)
 	}
+	if c.Name == "tenants" || c.Name == "runtimes" {
+		return names(ctx, e, c.Name, args)
+	}
 	var settings []string
 	if c.Flags {
 		settings = args
@@ -140,7 +144,7 @@ func Run(ctx context.Context, e Env) int {
 	if err != nil {
 		return misused(e, c.Name, err)
 	}
-	log := slog.New(slog.NewTextHandler(e.Stderr, nil))
+	log := slog.New(telemetry.LogHandler(slog.NewTextHandler(e.Stderr, nil)))
 	switch c.Name {
 	case "serve":
 		var i Instance

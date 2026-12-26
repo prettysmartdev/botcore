@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"errors"
+	"iter"
 	"testing"
 	"time"
 
@@ -101,4 +102,25 @@ func TestListRunners(t *testing.T) {
 	if _, err := c.ListRunners(t.Context(), client.PageOptions{}); !errors.Is(err, core.ErrDenied) {
 		t.Errorf("got %v", err)
 	}
+}
+
+func TestPageThatComesAgain(t *testing.T) {
+	for name, read := range map[string]func(*client.Client) error{
+		"threads":  func(c *client.Client) error { return last(c.AllThreads(t.Context(), client.ThreadFilter{})) },
+		"runners":  func(c *client.Client) error { return last(c.AllRunners(t.Context())) },
+		"tenants":  func(c *client.Client) error { return last(c.AllTenants(t.Context(), client.TenantFilter{})) },
+		"runtimes": func(c *client.Client) error { return last(c.AllRuntimes(t.Context(), client.RuntimeFilter{})) },
+		"steps":    func(c *client.Client) error { return last(c.AllTurns(t.Context(), "t")) },
+	} {
+		calls, h := wiretest.Stuck()
+		if err := read(client.New(client.Config{Handler: h})); !errors.Is(err, core.ErrInternal) || *calls != 3 {
+			t.Errorf("%s: %v after %d calls", name, err, *calls)
+		}
+	}
+}
+
+func last[T any](all iter.Seq2[T, error]) (err error) {
+	for _, err = range all {
+	}
+	return err
 }

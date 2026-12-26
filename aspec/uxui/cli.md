@@ -16,6 +16,7 @@ Top level command groups:
 - `botcore version`, or `botcore --version`: the version, the commit, and the versions of the schema and of the protocol
 - `botcore migrate`: bring botcore's own tables to this version. It says which versions it applied, or that there was nothing to do. It refuses tables that are newer than it, and those from before the first release, and changes nothing in them.
 - `botcore token`: create, list and revoke service, runner and admin tokens
+- `botcore tenants` and `botcore runtimes`: the names behind the identifiers in the metrics and the traces, see below
 - `botcore generation raise`: tell readers to reload after a restore that botcore can't notice by itself
 
 Help:
@@ -30,6 +31,11 @@ Help:
 - `botcore token revoke ID`: the id from the list, which is also the part of the token after `bct_`
 - `create` also takes `--name TEXT`, and all three take `--json`.
 - They work directly on the database in `BOTCORE_DATABASE_URL`. `create` prints the token alone to stdout and the rest to stderr, so a script can take it.
+
+### Tenants and runtimes
+- `botcore tenants [ID...]` and `botcore runtimes [ID...]` print the identifier and the name of each tenant or runtime that has or had a thread, sorted by name. With identifiers from the metrics or the traces, such as `t_lmqmuyzth33n`, they print only those. One that nothing has is left out.
+- With `--json`, they print a list of objects with `id` and `name`. In the table the names are quoted, because a client can put any characters into the name of a runtime.
+- They work directly on the database in `BOTCORE_DATABASE_URL`, like `botcore token`, so whoever can use them can read everything there anyway.
 
 ### `botcore dev`
 `botcore dev [--dir DIR] [--port PORT] [--reset] [--postgres URL] [--json] [--no-tui] [--stop-with-stdin] [--listen HOST] [--unsafe-listen]`

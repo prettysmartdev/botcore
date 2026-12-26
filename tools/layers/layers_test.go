@@ -18,6 +18,10 @@ func TestCheck(t *testing.T) {
 		{"similar prefix is outside botcore", "server/driver", "!github.com/prettysmartdev/botcorex", true, true},
 
 		{"driver imports nothing", "server/driver", "server/internal/data/model", false, false},
+		{"engine records", "server/internal/engine", "server/internal/telemetry", true, true},
+		{"frontend records", "server/internal/rpc", "server/internal/telemetry", true, true},
+		{"data doesn't record", "server/internal/data/store/postgres", "server/internal/telemetry", false, false},
+		{"telemetry imports nothing", "server/internal/telemetry", "server/internal/data/model", false, false},
 		{"data uses driver", "server/internal/data/store", "server/driver", true, true},
 		{"data uses data", "server/internal/data/store/postgres", "server/internal/data/schema", true, true},
 		{"data not engine", "server/internal/data/store", "server/internal/engine", false, false},

@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 )
@@ -34,6 +37,20 @@ type Config struct {
 	Grant *core.Grant
 	// HTTPClient is optional.
 	HTTPClient *http.Client
+	// TracerProvider makes the client's spans, and MeterProvider its metrics. Both
+	// are optional. The default is the global ones of OpenTelemetry, which record
+	// nothing until the program sets others.
+	//
+	// Each call is a short span, such as "client.submit", below the one in the call's
+	// ctx. botcore gets to know it, so a turn is in the trace of the code that submitted
+	// it. That works without a provider too: then botcore gets the span in ctx itself.
+	// No input or text of an error is in the client's spans. aspec/devops/operations.md in
+	// the repository lists them all.
+	//
+	// A provider that panics is as if there were none. One that sends each span at once
+	// holds up the calls, so use one that sends in batches.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
 }
 
 // Client makes calls to botcore. It is safe for concurrent use.
@@ -46,7 +63,15 @@ type Client struct{ conn *wire.Conn }
 
 // New returns a Client. It doesn't connect until the first call.
 func New(cfg Config) *Client {
-	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler, Grant: cfg.Grant})}
+	return &Client{conn: wire.New(wire.Options{URL: cfg.URL, Token: cfg.Token, HTTPClient: cfg.HTTPClient, Handler: cfg.Handler, Grant: cfg.Grant,
+		TracerProvider: cfg.TracerProvider, MeterProvider: cfg.MeterProvider})}
+}
+
+// call begins the span of a call. End it with EndCall. The names of a scope or a
+// runtime are only set after botcore has taken them: before that, they can be any
+// text that the caller got from somewhere.
+func (c *Client) call(ctx context.Context, name string, a wire.Attrs) (context.Context, wire.Span) {
+	return c.conn.Telemetry().Call(ctx, name, a)
 }
 
 // Err says what is wrong with the Config that c was made with, or nil. It doesn't
@@ -80,8 +105,14 @@ type NewThread struct {
 }
 
 // Create makes a thread and returns its id.
-func (c *Client) Create(ctx context.Context, n NewThread) (core.ThreadID, error) {
-	return c.conn.CreateThread(ctx, wire.NewThread(n))
+func (c *Client) Create(ctx context.Context, n NewThread) (id core.ThreadID, err error) {
+	ctx, span := c.call(ctx, wire.SpanCreate, wire.Attrs{})
+	defer span.EndCall(ctx, &err)
+	id, err = c.conn.CreateThread(ctx, wire.NewThread(n))
+	if err == nil {
+		span.Set(wire.Attrs{Thread: id})
+	}
+	return id, err
 }
 
 // Mode says what happens to input that arrives while a turn runs.
@@ -132,7 +163,7 @@ type Submitted struct {
 // A repeat takes a new place in the order, also one that the SDK makes by itself,
 // and comes after what was submitted to the thread meanwhile. If the order
 // matters, wait for each Submit to succeed before the next.
-func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submitted, error) {
+func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (_ Submitted, err error) {
 	if in.Mode != Queue && in.Mode != Steer {
 		return Submitted{}, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("there is no submit mode %d", in.Mode)}
 	}
@@ -140,19 +171,46 @@ func (c *Client) Submit(ctx context.Context, th core.ThreadID, in Input) (Submit
 	if in.Text != "" {
 		messages = append(messages[:len(messages):len(messages)], core.Message{Role: "user", Text: in.Text})
 	}
+	mode := "queue"
+	if in.Mode == Steer {
+		mode = "steer"
+	}
+	ctx, span := c.call(ctx, wire.SpanSubmit, wire.Attrs{Thread: th, Mode: mode})
+	defer span.EndCall(ctx, &err)
 	got, err := c.conn.Submit(ctx, wire.Submit{Thread: th, Input: messages, Key: in.Key, Steer: in.Mode == Steer})
+	if err == nil {
+		span.Set(wire.Attrs{Turn: got.Turn, Outcome: outcome(got)})
+	}
 	return Submitted(got), err
+}
+
+// outcome is where a submit went, in one word for its span.
+func outcome(s wire.Submitted) string {
+	switch {
+	case !s.Created:
+		return "repeated"
+	case s.Steered:
+		return "steered"
+	}
+	return "queued"
 }
 
 // Answer answers a question that a turn asked. key is the one in the "question"
 // event, and answer is sent as JSON. Botcore doesn't take an answer that nobody
 // would read, and that is no error.
-func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (Answered, error) {
+func (c *Client) Answer(ctx context.Context, th core.ThreadID, turn core.TurnID, key string, answer any) (_ Answered, err error) {
 	raw, err := json.Marshal(answer)
 	if err != nil {
 		return Answered{}, fmt.Errorf("encoding the answer: %w", err)
 	}
+	ctx, span := c.call(ctx, wire.SpanAnswer, wire.Attrs{Thread: th, Turn: turn})
+	defer span.EndCall(ctx, &err)
 	got, err := c.conn.Answer(ctx, th, turn, key, raw)
+	if got.Accepted {
+		span.Set(wire.Attrs{Outcome: "accepted"})
+	} else {
+		span.Set(wire.Attrs{Outcome: got.Refusal})
+	}
 	return Answered(got), err
 }
 
@@ -177,30 +235,42 @@ const (
 )
 
 // CancelTurn cancels one turn.
-func (c *Client) CancelTurn(ctx context.Context, turn core.TurnID) error {
+func (c *Client) CancelTurn(ctx context.Context, turn core.TurnID) (err error) {
+	ctx, span := c.call(ctx, wire.SpanCancel, wire.Attrs{Turn: turn})
+	defer span.EndCall(ctx, &err)
 	return c.conn.CancelTurn(ctx, turn)
 }
 
 // CancelThread cancels every unfinished turn of a thread.
-func (c *Client) CancelThread(ctx context.Context, th core.ThreadID) error {
+func (c *Client) CancelThread(ctx context.Context, th core.ThreadID) (err error) {
+	ctx, span := c.call(ctx, wire.SpanCancel, wire.Attrs{Thread: th})
+	defer span.EndCall(ctx, &err)
 	return c.conn.CancelThread(ctx, th)
 }
 
 // CancelTree cancels every unfinished turn of a thread and of all threads below
 // it.
-func (c *Client) CancelTree(ctx context.Context, root core.ThreadID) error {
+func (c *Client) CancelTree(ctx context.Context, root core.ThreadID) (err error) {
+	ctx, span := c.call(ctx, wire.SpanCancel, wire.Attrs{Thread: root})
+	defer span.EndCall(ctx, &err)
 	return c.conn.CancelTree(ctx, root)
 }
 
 // Delete deletes a thread with its log. It returns core.ErrHasChildren if the
 // thread has children; use DeleteTree for those.
 func (c *Client) Delete(ctx context.Context, th core.ThreadID) error {
-	return c.conn.Delete(ctx, th, false)
+	return c.delete(ctx, th, false)
 }
 
 // DeleteTree deletes a thread and every thread below it.
 func (c *Client) DeleteTree(ctx context.Context, th core.ThreadID) error {
-	return c.conn.Delete(ctx, th, true)
+	return c.delete(ctx, th, true)
+}
+
+func (c *Client) delete(ctx context.Context, th core.ThreadID, tree bool) (err error) {
+	ctx, span := c.call(ctx, wire.SpanDelete, wire.Attrs{Thread: th})
+	defer span.EndCall(ctx, &err)
+	return c.conn.Delete(ctx, th, tree)
 }
 
 // Page is part of a thread's log.
@@ -213,7 +283,9 @@ type Page struct {
 
 // Events reads up to limit events that come after the given number. Use 0 for
 // after to read from the start, and 0 for limit to get botcore's default.
-func (c *Client) Events(ctx context.Context, th core.ThreadID, after int64, limit int) (Page, error) {
+func (c *Client) Events(ctx context.Context, th core.ThreadID, after int64, limit int) (_ Page, err error) {
+	ctx, span := c.call(ctx, wire.SpanEvents, wire.Attrs{Thread: th})
+	defer span.EndCall(ctx, &err)
 	events, last, err := c.conn.ListEvents(ctx, th, after, limit)
 	return Page{Events: events, LastSeq: last}, err
 }
@@ -245,12 +317,16 @@ type NewBot struct {
 // created can also be false if this same call stored the version, when its first
 // try got through and the connection broke before the answer.
 func (c *Client) PutBot(ctx context.Context, n NewBot) (b Bot, created bool, err error) {
+	ctx, span := c.call(ctx, wire.SpanPutBot, wire.Attrs{})
+	defer span.EndCall(ctx, &err)
 	got, created, err := c.conn.PutBot(ctx, n.Name, n.Runtime, n.Refs)
 	return Bot(got), created, err
 }
 
 // GetBot reads one version of a bot. Use 0 for the newest.
-func (c *Client) GetBot(ctx context.Context, name string, version int) (Bot, error) {
+func (c *Client) GetBot(ctx context.Context, name string, version int) (_ Bot, err error) {
+	ctx, span := c.call(ctx, wire.SpanGetBot, wire.Attrs{})
+	defer span.EndCall(ctx, &err)
 	got, err := c.conn.GetBot(ctx, name, version)
 	return Bot(got), err
 }

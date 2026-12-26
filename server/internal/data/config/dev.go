@@ -19,7 +19,7 @@ var devDefaults = map[string]string{
 
 // devFixed are the settings that "botcore dev" decides itself. It must not touch
 // the database that the environment names for something else.
-var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"}
+var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_OPS_LISTEN"}
 
 // ResolveDev is Resolve for "botcore dev". It takes the settings from the
 // environment, except those that dev mode decides, and returns the names of these

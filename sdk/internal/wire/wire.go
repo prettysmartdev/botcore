@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -49,6 +51,12 @@ type Options struct {
 	HTTPClient *http.Client
 	// Grant is optional. It goes with every call.
 	Grant *core.Grant
+	// TracerProvider and MeterProvider are optional. Without them, it is the
+	// global ones of OpenTelemetry.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
+
+	telemetry *Telemetry // shared by the Conns that WithGrant makes
 }
 
 // Conn makes calls to one botcore. It is safe for concurrent use.
@@ -62,6 +70,9 @@ type Conn struct {
 // Err is what is wrong with the options, if anything. Every call returns it.
 func (c *Conn) Err() error { return c.err }
 
+// Telemetry records what the user of the Conn does.
+func (c *Conn) Telemetry() *Telemetry { return c.o.telemetry }
+
 // New returns a Conn. It doesn't connect until the first call.
 func New(o Options) *Conn {
 	switch {
@@ -69,6 +80,9 @@ func New(o Options) *Conn {
 		o.HTTPClient, o.URL, o.Handler = inMemory(o.Handler), "http://botcore", nil
 	case o.HTTPClient == nil:
 		o.HTTPClient = defaultHTTPClient()
+	}
+	if o.telemetry == nil {
+		o.telemetry = newTelemetry(o.TracerProvider, o.MeterProvider)
 	}
 	h := headers{token: o.Token}
 	if o.Grant != nil {
@@ -102,21 +116,22 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{Transport: t}
 }
 
-// headers puts the token, the protocol version and the grant, if there is one,
-// on every request.
+// headers puts the token, the protocol version, and the grant and the trace if there
+// are any, on every request.
 type headers struct{ token, grant string }
 
-func (h headers) set(to http.Header) {
+func (h headers) set(ctx context.Context, to http.Header) {
 	to.Set("Authorization", "Bearer "+h.token)
 	to.Set(VersionHeader, ProtocolVersion)
 	if h.grant != "" {
 		to.Set(GrantHeader, h.grant)
 	}
+	setTrace(ctx, to)
 }
 
 func (h headers) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		h.set(req.Header())
+		h.set(ctx, req.Header())
 		return next(ctx, req)
 	}
 }
@@ -124,7 +139,7 @@ func (h headers) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 func (h headers) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
 	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
 		conn := next(ctx, spec)
-		h.set(conn.RequestHeader())
+		h.set(ctx, conn.RequestHeader())
 		return conn
 	}
 }

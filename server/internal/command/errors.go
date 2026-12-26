@@ -32,6 +32,33 @@ const (
 	CodeUnavailable
 )
 
+// Label is the code as a word, for telemetry.
+func (c Code) Label() string {
+	switch c {
+	case CodeLeaseLost:
+		return "lease_lost"
+	case CodeBusy:
+		return "busy"
+	case CodeDenied:
+		return "denied"
+	case CodeNotFound:
+		return "not_found"
+	case CodeUnsupportedVersion:
+		return "unsupported_version"
+	case CodeInvalid:
+		return "invalid"
+	case CodeLimitExceeded:
+		return "limit_exceeded"
+	case CodeHasChildren:
+		return "has_children"
+	case CodeUnauthenticated:
+		return "unauthenticated"
+	case CodeUnavailable:
+		return "unavailable"
+	}
+	return "internal"
+}
+
 // Error is a failure a caller can see: a code, a clear message and, where
 // there is one, a fix.
 type Error struct {

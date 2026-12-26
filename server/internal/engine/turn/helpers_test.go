@@ -120,7 +120,7 @@ func (r *rig) cancel(turnID string) {
 
 func (r *rig) answer(thread, turnID, key, answer string) {
 	r.Helper()
-	refused, err := r.st.Answer(r.ctx, thread, turnID, key, json.RawMessage(answer))
+	refused, _, err := r.st.Answer(r.ctx, thread, turnID, key, json.RawMessage(answer))
 	r.ok(err)
 	r.equal(refused, model.AnswerRefusal(""))
 }

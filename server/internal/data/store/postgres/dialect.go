@@ -16,6 +16,7 @@ import (
 // dialect has Postgres's words for the operations that both stores share.
 var dialect = ops.New(ops.Dialect{
 	Now:      `clock_timestamp()`,
+	Began:    `statement_timestamp()`,
 	In:       `= ANY (%s::text[]::uuid[])`,
 	Rows:     `SELECT unnest(%s::text[]::uuid[]) AS id`,
 	Lock:     `FOR UPDATE OF %s`,
@@ -28,7 +29,7 @@ var dialect = ops.New(ops.Dialect{
 			UPDATE turns SET cancel_requested = true
 			WHERE thread_id = ANY ($1::text[]::uuid[]) AND ` + ops.OpenTurn + `
 			  AND ($2::text IS NULL OR id = $2::text::uuid)
-			RETURNING id, thread_id, n, status
+			RETURNING id, thread_id, n, status, coalesce(trace_context, '') AS trace
 		), signalled AS (
 			INSERT INTO signals (thread_id, turn_id, kind)
 			SELECT thread_id, id, 'cancel' FROM marked m
@@ -41,7 +42,7 @@ var dialect = ops.New(ops.Dialect{
 			WHERE id IN (SELECT thread_id FROM marked)
 			RETURNING id, tenant, owner, coalesce(lease_until > clock_timestamp(), false) AS live
 		)
-		SELECT w.id::text, w.tenant, coalesce(w.owner, ''), m.id::text, w.live AND m.status = 'running'
+		SELECT w.id::text, w.tenant, coalesce(w.owner, ''), m.id::text, m.trace, w.live AND m.status = 'running'
 		FROM woken w JOIN marked m ON m.thread_id = w.id
 		ORDER BY w.id, m.n`},
 	LeaveDeletions: `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, sent_until)

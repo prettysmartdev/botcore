@@ -81,6 +81,61 @@ func TestMeasureReady(t *testing.T) {
 	}
 }
 
+// What the metrics ask the database every 15 seconds, with 2 million threads of 100,000
+// tenants that each have a turn, of which some haven't ended:
+//
+//	BOTCORE_TEST_MEASURE=1 go test ./internal/data/store/postgres -run TestMeasureDepths -v
+func TestMeasureDepths(t *testing.T) {
+	measured(t)
+	const threads, tenants, named = 2_000_000, 100_000, 600
+	ctx := t.Context()
+	db := dbtest.Postgres(t)
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(t, fmt.Sprintf(`INSERT INTO threads (id, root_id, tenant, scope, runtime, labels, next_turn)
+		SELECT id, id, 'tenant' || i %% %[2]d, 'tenant' || i %% %[2]d || '/', 'r', '{}', 2
+		FROM (SELECT gen_random_uuid() AS id, i FROM generate_series(1, %[1]d) i) s`, threads, tenants))
+	db.Exec(t, `INSERT INTO turns (thread_id, tenant, root_id, n, input, status) SELECT id, tenant, root_id, 1, '[]', 'done' FROM threads`)
+	last := 0
+	for _, open := range []int{1000, 100_000, 1_000_000} {
+		db.Exec(t, `UPDATE turns SET status = 'queued' WHERE id IN (SELECT id FROM turns WHERE status = 'done' LIMIT $1::int)`, open-last)
+		db.Exec(t, `UPDATE threads SET ready_at = clock_timestamp() WHERE ready_at IS NULL AND id IN (SELECT thread_id FROM turns WHERE status = 'queued')`)
+		last = open
+		db.Exec(t, `VACUUM (ANALYZE, PARALLEL 0) threads`)
+		db.Exec(t, `VACUUM (ANALYZE, PARALLEL 0) turns`)
+		for name, query := range map[string]string{"unfinished": postgres.UnfinishedQuery, "waiting": postgres.WaitingQuery} {
+			rows, err := db.Pool().Query(ctx, `EXPLAIN (ANALYZE, BUFFERS) `+query, named)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(line, "Scan") || strings.Contains(line, "Heap Fetches") || strings.Contains(line, "Execution") {
+					t.Logf("%-10s %s", name, strings.TrimSpace(line))
+				}
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var took []time.Duration
+		for range 11 {
+			start := time.Now()
+			d, err := db.Store.Depths(ctx, named)
+			if err != nil || len(d.Unfinished) == 0 || len(d.Ready) == 0 {
+				t.Fatal(len(d.Unfinished), len(d.Ready), err)
+			}
+			took = append(took, time.Since(start))
+		}
+		slices.Sort(took)
+		t.Logf("with %d turns that haven't ended, all of it takes %v, and %v at most", open, took[len(took)/2], took[len(took)-1])
+	}
+}
+
 // What the one advisory lock costs that everybody who stores events takes, with
 // as many writers at once as there are, each on a thread of its own. The feed's
 // lock is shared, so nobody waits for it, but all touch the same entry of the

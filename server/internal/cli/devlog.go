@@ -73,8 +73,8 @@ func (h *devLog) Handle(_ context.Context, r slog.Record) error {
 		if d := take("duration"); d != "" {
 			line += "  after " + d
 		}
-		if e := take("error"); e != "" {
-			line += "  " + e
+		if n := take("error_bytes"); n != "" {
+			line += "  with an error of " + n + " bytes"
 		}
 	default:
 		if r.Level >= slog.LevelError {
@@ -83,6 +83,9 @@ func (h *devLog) Handle(_ context.Context, r slog.Record) error {
 			line = "warning: "
 		}
 		fix = take("fix")
+		// Those are for a program that reads the log, which gets it as JSON.
+		take("trace_id")
+		take("span_id")
 		line += clean(r.Message)
 		for _, a := range attrs {
 			if v := clean(a.Value.Resolve().String()); v != "" {

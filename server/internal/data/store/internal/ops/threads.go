@@ -36,8 +36,11 @@ func CreateThread(ctx context.Context, inTx InTx, n store.NewThread) (model.Thre
 			}
 			n.Runtime, version = bot.Runtime, bot.Version
 		}
-		return get(ctx, t, row.Dst(), addThread, NewID(), Key(n.Scope.Tenant()), Key(n.Scope.Path()), n.Labels,
-			Key(n.Runtime), Optional(n.Bot), version)
+		if err := get(ctx, t, row.Dst(), addThread, NewID(), Key(n.Scope.Tenant()), Key(n.Scope.Path()), n.Labels,
+			Key(n.Runtime), Optional(n.Bot), version); err != nil {
+			return err
+		}
+		return nameThread(ctx, t, row.Thread())
 	})
 	if err != nil {
 		return model.Thread{}, err
@@ -73,7 +76,7 @@ func CheckThread(ctx context.Context, r Reader, id string) error {
 }
 
 var (
-	question = SQL(`SELECT t.status, s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
+	question = SQL(`SELECT t.status, coalesce(t.trace_context, ''), s.state, EXISTS (SELECT 1 FROM signals a WHERE a.turn_id = s.turn_id AND a.kind = 'answer' AND a.key = s.key)
 		FROM steps s JOIN turns t ON t.id = s.turn_id
 		WHERE s.turn_id = $1 AND s.key = $2 AND s.kind = $3 AND t.thread_id = $4`)
 	addAnswer = SQL(`INSERT INTO signals (thread_id, turn_id, kind, key, payload, created_at)
@@ -81,25 +84,26 @@ var (
 )
 
 // Answer stores the answer to a question, or says why nobody would read it. The
-// caller has the thread locked and has checked the answer.
-func Answer(ctx context.Context, t Tx, thread, turn, key string, answer json.RawMessage) (model.AnswerRefusal, error) {
+// caller has the thread locked and has checked the answer. trace is that of the turn, if
+// the answer was taken.
+func Answer(ctx context.Context, t Tx, thread, turn, key string, answer json.RawMessage) (_ model.AnswerRefusal, trace string, _ error) {
 	var status model.TurnStatus
 	var state model.StepState
 	var answered bool
-	err := get(ctx, t, []any{&status, &state, &answered}, question, Ident(turn), key, string(model.KindAsk), thread)
+	err := get(ctx, t, []any{&status, &trace, &state, &answered}, question, Ident(turn), key, string(model.KindAsk), thread)
 	if errors.Is(err, ErrNoRow) {
-		return "", fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
+		return "", "", fmt.Errorf("%w: turn %s of thread %s has not asked a question %q", model.ErrNotFound, turn, thread, key)
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if refused := refusedAnswer(state, answered, status); refused != "" {
-		return refused, nil
+		return refused, "", nil
 	}
 	if _, err := do(ctx, t, addAnswer, thread, turn, Key(key), answer); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return "", Resume(ctx, t, thread)
+	return "", trace, Resume(ctx, t, thread)
 }
 
 // refusedAnswer says why nobody would read an answer to a question, from its step,

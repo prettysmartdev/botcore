@@ -6,30 +6,37 @@ import { join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shownBy } from "./exports.mjs";
 
+// Only the API. A program brings the SDK of OpenTelemetry, and so do tests.
+const telemetry = "@opentelemetry/api";
+// The one file in what a program gets that calls a provider, which it guards. See its head.
+const telemetryFile = "wire/telemetry.ts";
+const telemetrySDK = ["@opentelemetry/context-async-hooks", "@opentelemetry/exporter-metrics-otlp-proto", "@opentelemetry/exporter-trace-otlp-proto", "@opentelemetry/sdk-metrics", "@opentelemetry/sdk-trace"];
 const wireLibraries = ["@bufbuild/protobuf", "@connectrpc/connect", "@connectrpc/connect-node"];
 
 // What each layer may import besides itself, Node's own modules and, for one that is a part
 // or an adapter, its guard. An adapter's own library goes in its `packages`, and nowhere
-// else. `test` is what tests may import on top. `passesOn` is whose names it may export, as
-// they are or in a type or a value made of them. Without it, that is nobody's: an importer of the layer would get at a layer that
-// it may not import itself.
+// else. `files` are single files of another layer that it may import. `test` is what tests may import on top, and `testPackages` which libraries.
+// `passesOn` is whose names it may export, as they are or in a type or a value made of them.
+// Without it, that is nobody's: an importer of the layer would get at a layer that it may not
+// import itself.
 const rules = {
   core: {},
   guard: { layers: ["core"] },
   browser: { layers: ["core"], passesOn: ["core"], test: ["bff", "client", "wiretest"] }, // /browser, and what browsers get for the others
   gen: { packages: wireLibraries, passesOn: ["@bufbuild/protobuf"] }, // each generated type is made of one of its
-  wire: { layers: ["core", "gen"], packages: wireLibraries, test: ["wiretest"] },
-  runtime: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
-  client: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"] },
-  openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"] },
+  // The parts take a program's providers in their configuration, so they need the names of those types.
+  wire: { layers: ["core", "gen"], packages: [...wireLibraries, telemetry], passesOn: [telemetry], test: ["wiretest"] },
+  runtime: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"], testPackages: [telemetry, ...telemetrySDK] },
+  client: { layers: ["core", "wire"], passesOn: ["core"], test: ["wiretest"], testPackages: [telemetry, ...telemetrySDK] },
+  openresponses: { layers: ["core"], entries: ["runtime"], test: ["runtimetest", "openresponsestest"], testPackages: [telemetry, ...telemetrySDK] },
   acp: { layers: ["core"], entries: ["runtime"], packages: ["@agentclientprotocol/sdk"], test: ["runtimetest"] },
-  bff: { layers: ["core"], entries: ["client"], passesOn: ["core", "client"], test: ["wiretest"] },
+  bff: { layers: ["core"], files: [telemetryFile], entries: ["client"], passesOn: ["core", "client"], test: ["wiretest"], testPackages: [telemetry, ...telemetrySDK] },
   // Stand-ins for botcore, for tests.
-  wiretest: { layers: ["core", "gen", "wire"], packages: wireLibraries },
+  wiretest: { layers: ["core", "gen", "wire"], packages: [...wireLibraries, telemetry] },
   runtimetest: { layers: ["core", "wire"], entries: ["runtime", "wiretest"], passesOn: ["core", "runtime"] },
   testing: {}, // starts the botcore binary for the tests of a program
   openresponsestest: { layers: ["core"] }, // a scripted model endpoint, for tests
-  conformance: { packages: ["@botcore/sdk"] }, // the runner for ../conformance
+  conformance: { packages: ["@botcore/sdk", telemetry, ...telemetrySDK] }, // the runner for ../conformance
   // Tests that start programs. They use the package as an app would, and the schema.
   e2e: { layers: ["gen"], entries: ["openresponsestest"], packages: ["@botcore/sdk", "esbuild", "pg", ...wireLibraries] },
 };
@@ -96,6 +103,7 @@ function checkFile(file, code) {
     return [`${name}: src/${layer} has no rule in scripts/layers.mjs`];
   }
   const extra = file.endsWith(".test.ts") ? (rule.test ?? []) : [];
+  const libraries = [...(rule.packages ?? []), ...(file.endsWith(".test.ts") ? (rule.testPackages ?? []) : [])];
   const imports = importsOf(code);
   const refused = new Set();
   if (!file.endsWith(".test.ts") && unknown.test(code)) {
@@ -113,13 +121,16 @@ function checkFile(file, code) {
       continue;
     }
     if (!spec.startsWith(".")) {
-      if (!rule.packages?.includes(packageOf(spec))) refuse(`${layer} may not use this package`);
+      const pkg = packageOf(spec);
+      if (!libraries.includes(pkg)) refuse(`${layer} may not use this package`);
+      else if (pkg === telemetry && layer === "wire" && file !== telemetryFile && !file.endsWith(".test.ts")) refuse(`only ${telemetryFile} may use this package`);
       continue;
     }
     const [target, ...rest] = posix.join(posix.dirname(file), spec).split("/");
     if (target === layer) continue;
     if (target === "guard" && guarded.includes(layer) && rest.join("/") === `${layer}.js`) continue;
     if (rule.layers?.includes(target)) continue;
+    if (rule.files?.includes([target, ...rest].join("/").replace(/\.js$/, ".ts"))) continue;
     if (![...(rule.entries ?? []), ...extra].includes(target)) refuse(`${layer} may not import ${target}`);
     else if (rest.join("/") !== "index.js") refuse(`only the public API of ${target} may be used`);
   }

@@ -157,6 +157,7 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
@@ -183,6 +184,11 @@ type Options struct {
 	Schema string
 	// Logger gets the details of internal errors. Nil means slog.Default().
 	Logger *slog.Logger
+	// TracerProvider gets a span for each submit, below the one in the context if
+	// that has one. The spans of the turn are below it, also those that botcore's
+	// instances and the runner make. Nil means that there is no such span, and that
+	// those of the turn are below the one in the context.
+	TracerProvider trace.TracerProvider
 }
 
 // Submitter submits turns. It is safe for concurrent use.

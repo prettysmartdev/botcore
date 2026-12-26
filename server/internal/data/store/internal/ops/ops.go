@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -63,6 +64,9 @@ type Stmt struct {
 type Dialect struct {
 	// Now is the time, for {now}.
 	Now string
+	// Began is the time at which a statement began, for {began}. In all of a statement
+	// it is the same.
+	Began string
 	// In is what makes "id {in $1}" true for the ids in a parameter of []string, and
 	// Rows a query for them, in a column id. %s is the parameter.
 	In, Rows string
@@ -86,6 +90,9 @@ type Dialect struct {
 	// LeaveDeletions adds a deletion for each of the threads $1, deepest first, with
 	// the thread's refs over those of its bot.
 	LeaveDeletions string
+	// NameThread gives the names of a new thread their identifiers. It is nil if the
+	// database does that itself.
+	NameThread func(ctx context.Context, t Tx, th model.Thread) error
 
 	texts []string
 }
@@ -108,7 +115,8 @@ func New(d Dialect) *Dialect {
 
 // Query is a statement for both databases. In its text,
 //
-//   - {now} is the time;
+//   - {now} is the time, and {began} the one at which the statement began, which is the
+//     same all over it;
 //   - {in $1} compares an id with those in a parameter of []string, and {rows $1} is
 //     a query for these ids, in a column id;
 //   - {lock t} ends a query and locks the rows of t, where that needs words.
@@ -136,6 +144,8 @@ func (d *Dialect) render(text string) string {
 		switch m[1] {
 		case "now":
 			return d.Now
+		case "began":
+			return d.Began
 		case "in":
 			return fmt.Sprintf(d.In, m[2])
 		case "rows":
@@ -204,6 +214,25 @@ func (j JSON) Scan(src any) error {
 		return nil
 	}
 	return json.Unmarshal([]byte(text), j.To)
+}
+
+// Time reads a column with a time into To, or microseconds since 1970, which is what
+// SQLite has. Null makes it zero.
+type Time struct{ To *time.Time }
+
+// Scan implements sql.Scanner.
+func (t Time) Scan(src any) error {
+	switch src := src.(type) {
+	case nil:
+		*t.To = time.Time{}
+	case time.Time:
+		*t.To = src
+	case int64:
+		*t.To = time.UnixMicro(src)
+	default:
+		return fmt.Errorf("a column with a time holds a %T", src)
+	}
+	return nil
 }
 
 // NewID returns a random UUID, version 4.

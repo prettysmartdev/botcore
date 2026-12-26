@@ -10,8 +10,11 @@ import type { Login } from "@botcore/sdk/bff";
 import { BotcoreError, Client, isRetryable, isUnreachable, Texts } from "@botcore/sdk/client";
 import type { ConnectedRunner, ErrorCode, Event, Grant, Message, NewThread, Selector, StepText, Subscription, ThreadStatus, ThreadSummary, TurnSummary, Update } from "@botcore/sdk/client";
 
+import { startTelemetry } from "./telemetry.js";
+import type { TelemetryConfig } from "./telemetry.js";
+
 /** The JSON in CONFORMANCE_CONFIG. */
-interface Config {
+interface Config extends TelemetryConfig {
   botcore_url: string;
   token: string;
   heartbeat_ms: number;
@@ -29,8 +32,16 @@ interface Command {
   tree?: string;
 }
 
+/** The fields of the calls for tenants and for runtimes. */
+interface Names {
+  ids?: string[];
+  limit?: number;
+  page?: string;
+}
+
 const config = JSON.parse(process.env.CONFORMANCE_CONFIG ?? "") as Config;
-const root = new Client({ url: config.botcore_url, token: config.token });
+const telemetry = await startTelemetry(config);
+const root = new Client({ url: config.botcore_url, token: config.token, ...telemetry.providers });
 const following = new Map<string, AbortController>();
 
 const print = (line: unknown) => {
@@ -204,6 +215,24 @@ const ops: Record<string, (client: Client, command: never) => unknown> = {
     for await (const turn of client.allTurns(thread)) turns.push(listedTurn(turn));
     return turns;
   },
+  async list_tenants(client, { ids, limit = 0, page = "" }: Names) {
+    const { tenants, next } = await client.listTenants({ ids }, { limit, page });
+    return { names: tenants, next };
+  },
+  async all_tenants(client, { ids }: Names) {
+    const tenants = [];
+    for await (const tenant of client.allTenants({ ids })) tenants.push(tenant);
+    return tenants;
+  },
+  async list_runtimes(client, { ids, limit = 0, page = "" }: Names) {
+    const { runtimes, next } = await client.listRuntimes({ ids }, { limit, page });
+    return { names: runtimes, next };
+  },
+  async all_runtimes(client, { ids }: Names) {
+    const runtimes = [];
+    for await (const runtime of client.allRuntimes({ ids })) runtimes.push(runtime);
+    return runtimes;
+  },
   get_bot: (client, { name, version = 0 }: { name: string; version?: number }) => client.getBot(name, { version }),
   subscribe(client, { sub, selector: s, cursor, start }: { sub: string; selector: Selected; cursor?: string; start?: "now" | "beginning" }) {
     const stop = new AbortController();
@@ -258,7 +287,7 @@ server.listen(0, "127.0.0.1", () => {
   print({ bff_url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/bff` });
   createInterface({ input: process.stdin })
     .on("line", (line) => void run(JSON.parse(line) as Command))
-    .on("close", () => process.exit(0));
+    .on("close", () => void telemetry.stop().finally(() => process.exit(0)));
 });
 
 // Node 22 has it, and TypeScript's library doesn't know it yet.

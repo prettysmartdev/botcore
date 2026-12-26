@@ -10,7 +10,7 @@ import {
   storableText,
   toError,
 } from "../core/index.js";
-import type { Held, Job, NewEvent } from "../wire/index.js";
+import type { Context, Held, Job, NewEvent } from "../wire/index.js";
 import type { TurnRun } from "./turn.js";
 
 // How often a step's text is stored while the step runs.
@@ -96,6 +96,8 @@ export class StepRun implements Step {
 
   constructor(
     turn: TurnRun,
+    /** Has the span of the step. */
+    readonly context: Context,
     readonly key: string,
     readonly attempt: number,
     readonly signal: AbortSignal,
@@ -175,7 +177,7 @@ export class StepRun implements Step {
     this.#early = this.#piece.length;
     const within = AbortSignal.any([signal, AbortSignal.timeout(earlyWithin)]);
     // A lost lease shows in the next call that counts.
-    await this.#turn.early(within, this.key, offset, text).catch(() => {});
+    await this.#turn.early(this.context, within, this.key, offset, text).catch(() => {});
   }
 
   /**
@@ -198,7 +200,7 @@ export class StepRun implements Step {
     if (!this.#piece) return;
     const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece);
     // Before the end, the piece is sent again, and only the last try counts.
-    await this.#turn.call(send, all);
+    await this.#turn.call(this.context, send, all);
     this.#offset += Buffer.byteLength(this.#piece);
     this.#piece = "";
     this.#early = 0;

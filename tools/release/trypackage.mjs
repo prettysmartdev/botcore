@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import { filesOf } from "./npm.mjs";
 import { checkStamp } from "./stamp.mjs";
 import { versionOf } from "./tag.mjs";
+import { tryTelemetry } from "./trytelemetry.mjs";
 
 const [packages, version, commit] = process.argv.slice(2);
 const packed = (name) => resolve(packages, `botcore-${name}-${versionOf(version)}.tgz`);
@@ -33,4 +34,5 @@ try {
 } finally {
   rmSync(project, { recursive: true, force: true });
 }
+tryTelemetry(packed("sdk"));
 console.log(`the packages of ${version} work`);

@@ -59,9 +59,12 @@ func (f *Fenced) Spawn(ctx context.Context, c store.NewChild) (model.Thread, err
 		return model.Thread{}, err
 	}
 	child := row.Thread()
+	if err := nameThread(ctx, f.t, child); err != nil {
+		return model.Thread{}, err
+	}
 	var first model.Turn
 	at := home{child.ID, child.Scope.Tenant(), child.RootID, child.ParentID}
-	if err := f.t.All(ctx, newTurn(f.t.Dialect(), &first, at, "", 1, c.Input, "")); err != nil {
+	if err := f.t.All(ctx, newTurn(f.t.Dialect(), &first, at, "", 1, c.Input, "", c.Trace)); err != nil {
 		return model.Thread{}, err
 	}
 	if err := SaveRefs(ctx, f.t, child.ID, c.Refs); err != nil {
@@ -172,7 +175,7 @@ func (f *Fenced) NotifyParent(ctx context.Context, turn string) error {
 	if err != nil {
 		return err
 	}
-	return tell(ctx, f.t, p.Thread, f.thread.ID, turn, news)
+	return tell(ctx, f.t, p.Thread, f.thread.ID, turn, ended.Trace, news)
 }
 
 // MarkCancelled asks for the cancel of every open turn of the threads, or of just
@@ -192,7 +195,7 @@ func MarkCancelled(ctx context.Context, t Tx, threads []string, turn string) ([]
 	var r store.RunningTurn
 	var tenant string
 	var live bool
-	err := t.Each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &live}, func() {
+	err := t.Each(ctx, []any{&r.Thread, &tenant, &r.Owner, &r.Turn, &r.Trace, &live}, func() {
 		t.Did().Wake(r.Thread, tenant)
 		if live {
 			running = append(running, r)
@@ -229,8 +232,9 @@ var tellDone = SQL(`INSERT INTO signals (thread_id, turn_id, kind, key, payload,
 	SELECT parent_id, parent_turn_id, 'child_done', spawn_key, $2, {now} FROM threads WHERE id = $1`)
 
 // tell gives a parent, which the caller has locked, the news of its child. turn is
-// the child's turn that has ended, if there is one.
-func tell(ctx context.Context, t Tx, parent, child, turn string, n tree.News) error {
+// the child's turn that has ended, if there is one, and trace is that of the child's
+// turn.
+func tell(ctx context.Context, t Tx, parent, child, turn, trace string, n tree.News) error {
 	if n.Resume {
 		if err := Resume(ctx, t, parent); err != nil {
 			return err
@@ -252,12 +256,13 @@ func tell(ctx context.Context, t Tx, parent, child, turn string, n tree.News) er
 	if _, seen, err := submitted(ctx, t, parent, n.Report.Key); err != nil || seen {
 		return err
 	}
-	_, err := QueueTurn(ctx, t, parent, "", n.Report.Input, n.Report.Key)
+	_, err := QueueTurn(ctx, t, parent, "", n.Report.Input, n.Report.Key, trace)
+	t.Did().Results++
 	return err
 }
 
 var (
-	firstTurnOpen = SQL(`SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND n = 1 AND ` + OpenTurn + `)`)
+	firstTurnOpen = SQL(`SELECT count(*) > 0, coalesce(max(trace_context), '') FROM turns WHERE thread_id = $1 AND n = 1 AND ` + OpenTurn)
 	forgetSubmits = SQL(`DELETE FROM inbox WHERE thread_id {in $1} AND decided_at IS NOT NULL`)
 	// One statement, so parents and children go together.
 	deleteThreads = SQL(`DELETE FROM threads WHERE id {in $1}`)
@@ -274,7 +279,8 @@ func Remove(ctx context.Context, t Tx, top string, ids []string) error {
 		return err
 	}
 	var unfinished bool
-	if err := get(ctx, t, []any{&unfinished}, firstTurnOpen, top); err != nil {
+	var trace string
+	if err := get(ctx, t, []any{&unfinished, &trace}, firstTurnOpen, top); err != nil {
 		return err
 	}
 	if _, err := t.Do(ctx, t.Dialect().LeaveDeletions, ids); err != nil {
@@ -290,5 +296,5 @@ func Remove(ctx context.Context, t Tx, top string, ids []string) error {
 	if err != nil {
 		return err
 	}
-	return tell(ctx, t, parent.Thread, top, "", news)
+	return tell(ctx, t, parent.Thread, top, "", trace, news)
 }

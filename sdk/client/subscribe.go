@@ -102,6 +102,9 @@ func (c *Client) Subscribe(sel Selector, from From) *Subscription {
 // botcore, core.ErrNotFound if a thread that the selector names is or gets
 // deleted, or that no connection could be made in the first few seconds.
 //
+// No span lasts as long as the subscription. Each connection that it makes is a short
+// one, "client.subscribe", below the span in ctx.
+//
 // The loop can take its time. If it is too slow, it misses early text and
 // nothing else. After it has ended, Updates can be called again and goes on
 // after the last update.

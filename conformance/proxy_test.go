@@ -155,6 +155,21 @@ func (r *runner) isolate(how isolation) {
 	})
 }
 
+// streams returns how often the runner has opened its work stream.
+func (r *runner) streams() int {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	return r.hellos
+}
+
+// breakStream ends the work stream of a runner. It can open another one at once.
+func (r *runner) breakStream() {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	close(r.cut)
+	r.cut = make(chan struct{})
+}
+
 // starved says of a scenario that failed if botcore went longer than a lease
 // without a heartbeat of this runner. If nothing was to cut it off, the machine was
 // too slow for the scenario.
@@ -325,13 +340,16 @@ func (r *runner) stream(w http.ResponseWriter, res *http.Response) {
 		w.Header()[k] = v
 	}
 	w.WriteHeader(res.StatusCode)
+	r.wiring.mu.Lock()
+	cut := r.cut
+	r.wiring.mu.Unlock()
 	flush := http.NewResponseController(w)
 	_ = flush.Flush()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
-		case <-r.cut:
+		case <-cut:
 			_ = res.Body.Close()
 		case <-done:
 		}

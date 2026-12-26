@@ -23,4 +23,6 @@ await run({ url: "http://127.0.0.1:8080", token: process.env.BOTCORE_TOKEN, runt
 | `@botcore/sdk/runtimetest` | Tests of a runtime, without a botcore |
 | `@botcore/sdk/testing` | Tests with a real botcore |
 
+The SDK makes traces and metrics with OpenTelemetry, once your program sets providers for them. `@opentelemetry/api` is a peer dependency, so that both use one copy. [Traces and metrics](https://github.com/prettysmartdev/botcore/blob/main/docs/telemetry.md) says how.
+
 It needs Node 22 or later. Only `/browser` is for browsers. The SDK and botcore have the same version numbers. It is an early version, and what it exports can still change.
