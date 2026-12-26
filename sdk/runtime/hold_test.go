@@ -91,6 +91,10 @@ func (s *boxSession) RunTurn(ctx context.Context, t runtime.Turn) error {
 func (s *boxSession) Pause(ctx context.Context) (map[string]string, error) {
 	s.b.note("pause " + string(s.th))
 	defer func() {
+		if errors.Is(context.Cause(ctx), core.ErrLeaseLost) {
+			// Both contexts end with the lease, one after the other and in no order.
+			<-s.ctx.Done()
+		}
 		if s.ctx.Err() != nil {
 			s.b.note("the context from Open ended early")
 		}
