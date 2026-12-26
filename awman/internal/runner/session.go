@@ -1,0 +1,685 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
+)
+
+// session is a thread's awman session while this runner holds the thread.
+// botcore runs one turn at a time on it.
+type session struct {
+	rt     *Runtime
+	thread runtime.Thread
+	log    *slog.Logger
+	// id is awman's id of the session.
+	id string
+	// conversation is the agent's own id of its conversation in this awman
+	// session, or empty if it has none yet. stored is what the thread's ref
+	// says of it, which is older after a turn that could not store anything
+	// when it was stopped.
+	conversation, stored string
+	// pushed says that the thread's branch is on the remote.
+	pushed bool
+}
+
+// errRerun says that awman started a command a second time.
+var errRerun = errors.New("awman started the agent's command again by itself, so the runner stopped it")
+
+// conversationRefused has awman's codes for a command that it refused because
+// of the conversation to go on in: the agent has no files of it, or awman
+// can't hand it to the agent any more. awman refuses before it starts
+// anything.
+var conversationRefused = map[string]bool{
+	"native_session_not_found":      true,
+	"native_capability_unavailable": true,
+}
+
+// after gives the context for what is left to do when a turn is over and its
+// own context may be too: stopping the command. It lasts for CancelWait from
+// its first use.
+type after struct {
+	wait time.Duration
+	once sync.Once
+	ctx  context.Context
+	end  context.CancelFunc
+}
+
+func (a *after) context() context.Context {
+	a.once.Do(func() { a.ctx, a.end = context.WithTimeout(context.Background(), a.wait) })
+	return a.ctx
+}
+
+func (a *after) close() { a.context(); a.end() }
+
+// RunTurn runs the turn's input as one awman command and stores what the agent
+// does. It never starts a command for a turn that has had one.
+func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
+	prompt := s.prompt(t.Input())
+	size := len(prompt)
+	if strings.HasPrefix(prompt, "-") {
+		size++ // the client puts a line break before it
+	}
+	if size > daemon.MaxPrompt {
+		return fmt.Errorf("the turn's input is %d bytes with its prefix, and awman takes %d at most", size, daemon.MaxPrompt)
+	}
+	// An earlier turn can have left the session broken: its command behind,
+	// because awman was away when it was to be cancelled, or the session closed.
+	if err := s.repair(ctx); err != nil {
+		return err
+	}
+	late := &after{wait: s.rt.o.CancelWait}
+	defer late.close()
+	rec := &recorder{s: s, t: t}
+	var forgot, closed bool // what was done to get a refused command through
+	for try := 1; ; try++ {
+		end, recovered, err := s.command(ctx, t, late, rec, prompt, try)
+		if err != nil {
+			return err
+		}
+		log := s.log.With("turn", t.ID(), "command", end.ID)
+		if !closed && refusedAs(end, profileBusy) {
+			// awman has not finished with the profile of an earlier run, and
+			// refuses every command with it until it is closed. It started
+			// nothing.
+			closed = true
+			log.Warn("awman left the agent's settings profile busy, closing it")
+			if err := s.closeProfile(ctx, t); err != nil {
+				return err
+			}
+			continue
+		}
+		if !forgot && recovered == Resumed && resumeRefused(end) {
+			forgot = true
+			// awman started nothing. The same prompt goes in once more, to a new
+			// conversation, instead of failing this turn and all that follow.
+			log.Warn("awman can't go on in the agent's conversation, starting a new one", "code", end.Result.FailureCode)
+			if err := s.forget(ctx, t); err != nil {
+				return err
+			}
+			continue
+		}
+		return s.finish(ctx, t, end, recovered, log)
+	}
+}
+
+// resumeRefused reports whether awman refused the command because of the
+// conversation that it was to go on in. awman does so before it starts
+// anything.
+func resumeRefused(end daemon.Command) bool {
+	return end.Result != nil && conversationRefused[end.Result.FailureCode] && refusedAs(end, end.Result.FailureCode)
+}
+
+// profileBusy is awman's code for a command that it refused because it has not
+// finished with the settings profile of an earlier run.
+const profileBusy = "settings_profile_busy"
+
+// refusedAs reports whether awman refused the command with the code, before
+// it started anything.
+func refusedAs(end daemon.Command, code string) bool {
+	return end.Status == daemon.Failed && end.Attempt <= 1 && end.Result != nil && end.Result.FailureCode == code
+}
+
+// closeProfile has awman finish with the thread's settings profile. That
+// stops a sandbox of the profile, so it is done only by the runner that holds
+// the thread, which ctx stands for, and only when nothing of the thread is
+// left to run.
+func (s *session) closeProfile(ctx context.Context, t runtime.Turn) error {
+	left, err := s.rt.api.Unfinished(ctx, s.id)
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return fmt.Errorf("asking awman what still runs in the thread's session: %w", clean(err))
+	case len(left) > 0:
+		return errors.New("awman refused the command as " + profileBusy + " while another command of the thread still runs")
+	}
+	c, err := s.rt.api.CloseProfile(ctx, string(t.ID())+"/awman/close", s.id, s.rt.cfg.Agent, profile(s.thread.ID))
+	if err == nil {
+		c, err = s.ended(ctx, c.ID)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return fmt.Errorf("closing the agent's settings profile: %w", clean(err))
+	case c.Status != daemon.Done:
+		return errors.New("awman could not close the agent's settings profile, so it refuses the thread's commands as " + profileBusy)
+	}
+	return nil
+}
+
+// forget drops the agent's conversation, in the thread's ref too.
+func (s *session) forget(ctx context.Context, t runtime.Turn) error {
+	_, err := t.Step(ctx, "awman/forget", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		st.SetRef(RefConversation, "")
+		return nil, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.conversation, s.stored = "", ""
+	return nil
+}
+
+// command submits the prompt as one command, stores what the agent does and
+// returns the command as it ended. try is 1, or 2 for the one more that a
+// refused conversation gets, and each has its own step and its own key for
+// awman. recovered says how the agent got its memory.
+func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec *recorder, prompt string, try int) (end daemon.Command, recovered string, err error) {
+	start := "awman/start"
+	if try > 1 {
+		start += "/" + strconv.Itoa(try)
+	}
+	recovered = Fresh
+	if s.conversation != "" {
+		recovered = Resumed
+	}
+	var (
+		cmd     daemon.Command
+		unknown bool // nobody knows whether awman has the command
+	)
+	// Once: if this step began and the turn ever ran again, it would fail here
+	// instead of giving the agent the same prompt twice.
+	_, err = t.Step(ctx, start, runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		// The request is not dropped when the turn has to stop: awman may have
+		// read it by then, and would run a command that nobody knows of. So the
+		// answer is waited for, a little longer than the turn lasts.
+		submitting, done := context.WithCancel(context.WithoutCancel(ctx))
+		defer done()
+		defer context.AfterFunc(ctx, func() {
+			wait := time.AfterFunc(s.rt.o.CancelWait/4, done)
+			<-submitting.Done()
+			wait.Stop()
+		})()
+		c, err := s.rt.api.Submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
+			Session: s.id, Agent: s.rt.cfg.Agent, Model: s.rt.cfg.Model, Prompt: prompt,
+			Profile: profile(s.thread.ID), Resume: s.conversation,
+			Labels: map[string]string{LabelTurn: string(t.ID())},
+		})
+		if err != nil {
+			if daemon.Code(err) == "" && !errors.Is(err, daemon.ErrPromptTooLong) {
+				s.log.Warn("awman did not answer when the command was submitted", "error", err)
+				unknown = true
+			}
+			return nil, clean(err)
+		}
+		cmd = c
+		st.Emit(EventStart, "", Start{Agent: s.rt.cfg.Agent, Conversation: recovered, Stream: StreamText})
+		return nil, nil
+	})
+	if err != nil {
+		switch {
+		case cmd.ID != "":
+			// The command runs, and botcore doesn't know. Nobody would follow it.
+			s.stop(late.context(), cmd.ID)
+		case unknown:
+			s.sweep(late.context(), t.ID())
+		}
+		return end, recovered, err
+	}
+	log := s.log.With("turn", t.ID(), "command", cmd.ID)
+
+	// following ends with the turn, and also when something can't be stored:
+	// the agent must not work on without a record.
+	following, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	events := make(chan daemon.Event, 64)
+	followed := make(chan error, 1)
+	go func() {
+		followed <- s.follow(following, cmd.ID, events)
+		close(events)
+	}()
+
+	failed := rec.run(following, events)
+	if failed != nil {
+		abort(failed)
+		for range events {
+		}
+	}
+	lost := <-followed
+	switch {
+	case ctx.Err() != nil:
+		s.stop(late.context(), cmd.ID)
+		return end, recovered, context.Cause(ctx)
+	case failed != nil:
+		s.stop(late.context(), cmd.ID)
+		return end, recovered, failed
+	case lost != nil:
+		log.Error("lost the command", "error", lost)
+		s.stop(late.context(), cmd.ID)
+		if errors.Is(lost, errRerun) {
+			return end, recovered, errRerun
+		}
+		return end, recovered, fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost))
+	}
+
+	end, err = s.ended(ctx, cmd.ID)
+	if err != nil {
+		s.stop(late.context(), cmd.ID)
+		if ctx.Err() != nil {
+			return end, recovered, context.Cause(ctx)
+		}
+		return end, recovered, fmt.Errorf("asking awman how the command ended: %w", clean(err))
+	}
+	return end, recovered, nil
+}
+
+// finish stores how the command ended, and makes the turn's outcome of it.
+func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command, recovered string, log *slog.Logger) error {
+	res := daemon.Result{}
+	if end.Result != nil {
+		res = *end.Result
+	}
+	stop := Stop{Recovered: recovered, Pushed: res.Pushed}
+	var outcome error
+	switch {
+	case end.Attempt > 1:
+		stop.Error = "second_attempt"
+		outcome = errRerun
+	case end.Status == daemon.Done:
+		if res.Sandbox != daemon.SandboxGone {
+			log.Warn("awman did not confirm that the command's sandbox is gone")
+		}
+	case end.Status == daemon.Cancelled:
+		stop.Error = "cancelled"
+		outcome = errors.New("the agent's command was cancelled in awman, and not by the runner")
+	default:
+		log.Error("the command failed", "code", res.FailureCode, "error", res.FailureMessage)
+		stop.Error = code(res.FailureCode)
+		outcome = fmt.Errorf("the agent's command failed in awman (%s); the runner's log says more", stop.Error)
+	}
+	conv := s.conversation
+	switch {
+	case res.Conversation != "":
+		conv = res.Conversation
+	case conversationRefused[res.FailureCode]:
+		// Nothing was started. The next turn begins a new conversation instead
+		// of failing like this one for ever.
+		conv = ""
+	}
+	_, err := t.Step(ctx, "awman/end", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		if res.Message != "" {
+			st.Emit(EventMessage, "", Text{res.Message})
+		}
+		if conv != s.stored {
+			st.SetRef(RefConversation, s.ref(conv))
+		}
+		if res.Pushed && res.Commit != "" {
+			st.SetRef(RefCommit, res.Commit)
+		}
+		st.Emit(EventStop, "", stop)
+		return nil, nil
+	})
+	// The agent is where it is, whether botcore could store that or not.
+	s.conversation = conv
+	s.pushed = s.pushed || res.Pushed
+	if err != nil {
+		return err
+	}
+	s.stored = conv
+	return outcome
+}
+
+// ref is the value of RefConversation for a conversation of this session.
+func (s *session) ref(conversation string) string {
+	if conversation == "" {
+		return ""
+	}
+	return s.id + " " + conversation
+}
+
+// Pause stores the conversation that a stopped turn left, which that turn
+// could not store itself.
+func (s *session) Pause(context.Context) (map[string]string, error) {
+	if s.conversation == s.stored {
+		return nil, nil
+	}
+	return map[string]string{RefConversation: s.ref(s.conversation)}, nil
+}
+
+// Close leaves the awman session as it is: the next turn is often soon, and it
+// goes on in the same clone and conversation.
+func (s *session) Close() error { return nil }
+
+// prompt is the text that the agent gets for a turn.
+func (s *session) prompt(input []core.Message) string {
+	var blocks []string
+	if p := s.thread.Refs[RefPromptPrefix].Value; p != "" {
+		blocks = append(blocks, p)
+	}
+	for _, m := range input {
+		switch m.Role {
+		case "user", "":
+			blocks = append(blocks, m.Text)
+		case "child":
+			blocks = append(blocks, "A child thread of this conversation has finished:\n"+m.Text)
+		default:
+			blocks = append(blocks, fmt.Sprintf("Message from %s:\n%s", m.Role, m.Text))
+		}
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+// profile is the name under which awman keeps the agent's conversations of a
+// thread. awman allows lower-case letters, digits, "-" and "_", 63 at most.
+func profile(id core.ThreadID) string {
+	return "t-" + strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return '_'
+	}, string(id))
+}
+
+// repair makes the session fit for a turn. If awman closed it since the last
+// one, the thread gets a new clone. Then everything that still runs in it is
+// stopped.
+func (s *session) repair(ctx context.Context) error {
+	sess, err := s.rt.api.Session(ctx, s.id)
+	switch {
+	case daemon.NotFound(err), err == nil && sess.Closing:
+		s.log.Warn("the thread's awman session is gone, making a new one", "session", s.id)
+		id, err := s.rt.attach(ctx, s.thread, s.pushed, s.log)
+		if err != nil {
+			return err
+		}
+		// The agent's conversations were files of the old clone.
+		s.id, s.conversation = id, ""
+	case err != nil:
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("asking awman about the thread's session: %w", clean(err))
+	}
+	return s.quiet(ctx)
+}
+
+// quiet stops every command of the session that is queued or running, and
+// waits until awman says that each has ended. An earlier owner of the thread
+// can have left one: awman goes on with a command whose caller is gone. It is
+// only for a runner that holds the thread.
+func (s *session) quiet(ctx context.Context) error {
+	left, err := s.rt.api.Unfinished(ctx, s.id)
+	if err != nil {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("asking awman what still runs in the thread's session: %w", clean(err))
+	}
+	for _, c := range left {
+		s.log.Warn("stopping a command that an earlier turn left behind", "command", c.ID, "status", c.Status)
+		if err := s.rt.api.Cancel(ctx, c.ID); err != nil && !daemon.NotFound(err) {
+			return fmt.Errorf("stopping a command that an earlier turn left behind: %w", clean(err))
+		}
+	}
+	for _, c := range left {
+		end, err := s.ended(ctx, c.ID)
+		switch {
+		case daemon.NotFound(err):
+			continue
+		case ctx.Err() != nil:
+			return context.Cause(ctx)
+		case err != nil:
+			return fmt.Errorf("waiting for a command that an earlier turn left behind: %w", clean(err))
+		}
+		s.left(end, s.log.With("command", c.ID))
+	}
+	return nil
+}
+
+// left takes note of a command that was stopped: of the conversation it ran
+// in, where the next turn goes on, and of a sandbox that may still be there.
+func (s *session) left(end daemon.Command, log *slog.Logger) {
+	if end.Result == nil {
+		log.Warn("the command has ended, and awman did not say what became of its sandbox")
+		return
+	}
+	if c := end.Result.Conversation; c != "" {
+		s.conversation = c
+	}
+	// A command that never started has no sandbox, and awman says nothing of
+	// one. This can't be told apart from a sandbox that awman lost track of.
+	if end.Result.Sandbox != daemon.SandboxGone {
+		log.Warn("the command has ended, but awman did not confirm that its sandbox is gone")
+	}
+}
+
+// sweep stops the turn's own commands when nobody knows whether awman has
+// one: the request to submit it got no answer. It looks for as long as ctx
+// lasts, because the request can still be on its way. It leaves every other
+// command alone: the runner may have lost the thread by now, and the next
+// owner's command is in the same session.
+func (s *session) sweep(ctx context.Context, turn core.TurnID) {
+	for {
+		left, err := s.rt.api.Unfinished(ctx, s.id)
+		for _, c := range left {
+			if c.Labels[LabelTurn] == string(turn) {
+				s.stop(ctx, c.ID)
+				return
+			}
+		}
+		if sleep(ctx, s.rt.o.Poll) != nil {
+			if err != nil {
+				s.log.Error("could not find out whether awman has the turn's command; if it has, the next turn stops it", "error", err)
+			}
+			return
+		}
+	}
+}
+
+// ended waits until the command has ended, and returns it. The daemon may be
+// away for DaemonWait meanwhile.
+func (s *session) ended(ctx context.Context, id string) (daemon.Command, error) {
+	var away time.Time // since when the daemon hasn't answered
+	for {
+		c, err := s.rt.api.Command(ctx, id)
+		switch {
+		case err == nil && c.Ended():
+			return c, nil
+		case err == nil:
+			away = time.Time{}
+		case daemon.Code(err) != "" || ctx.Err() != nil:
+			return daemon.Command{}, err
+		case away.IsZero():
+			away = time.Now()
+		case time.Since(away) > s.rt.o.DaemonWait:
+			return daemon.Command{}, err
+		}
+		if err := sleep(ctx, s.rt.o.Poll); err != nil {
+			return daemon.Command{}, err
+		}
+	}
+}
+
+// stop cancels a command and waits until awman says that it has ended, for as
+// long as ctx lasts. What it can't stop, the next turn or the next owner
+// stops in quiet.
+func (s *session) stop(ctx context.Context, id string) {
+	log := s.log.With("command", id)
+	for {
+		err := s.rt.api.Cancel(ctx, id)
+		if err == nil || daemon.NotFound(err) {
+			break
+		}
+		if daemon.Code(err) != "" || sleep(ctx, s.rt.o.Poll) != nil {
+			log.Error("could not cancel the command; its sandbox may still run", "error", err)
+			return
+		}
+	}
+	end, err := s.ended(ctx, id)
+	switch {
+	case daemon.NotFound(err):
+	case err != nil:
+		log.Error("awman did not say in time that the command has ended; its sandbox may still run", "error", err)
+	default:
+		s.left(end, log)
+	}
+}
+
+// follow passes on the command's events until the last one. When the stream
+// breaks, it goes on from the last event it saw. It gives up when the daemon
+// has been away for too long.
+func (s *session) follow(ctx context.Context, id string, out chan<- daemon.Event) error {
+	var (
+		cursor string
+		away   time.Time // since when the daemon hasn't answered
+		broke  bool      // the stream ended without its last event
+		again  bool      // the command has ended, and the stream was read once more
+	)
+	for {
+		if broke {
+			// Either the daemon is away, or it came back. It can have ended the
+			// command then, or taken it from its queue a second time, and it says
+			// neither in the stream. So the stream is only read again once awman
+			// has said how the command stands.
+			c, err := s.rt.api.Command(ctx, id)
+			switch {
+			case err == nil && c.Attempt > 1:
+				return errRerun
+			case err == nil && c.Ended() && again:
+				return nil
+			case err == nil:
+				again, away, broke = c.Ended(), time.Time{}, false
+			case daemon.Code(err) != "" || ctx.Err() != nil:
+				return err
+			case away.IsZero():
+				away = time.Now()
+			case time.Since(away) > s.rt.o.DaemonWait:
+				return err
+			}
+			if broke {
+				if err := sleep(ctx, s.rt.o.Poll); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		for ev, err := range s.rt.api.Events(ctx, id, cursor) {
+			if err != nil {
+				break
+			}
+			if ev.Attempt > 1 {
+				return errRerun
+			}
+			cursor = ev.Cursor
+			if ev.Kind == daemon.EventDone {
+				return nil
+			}
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			}
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		broke = true
+		if err := sleep(ctx, s.rt.o.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// recorder stores what the agent does during one command. Events commit when
+// their step ends, so a step is closed about a second after its first event.
+type recorder struct {
+	s     *session
+	t     runtime.Turn
+	steps int
+	tools int
+	// found is the agent's own id of its conversation, once awman has given
+	// it and until botcore has stored it.
+	found string
+}
+
+// run stores the events until there are no more. It returns an error if
+// something could not be stored.
+func (r *recorder) run(ctx context.Context, events <-chan daemon.Event) error {
+	for {
+		var first daemon.Event
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return nil
+			}
+			first = ev
+		case <-ctx.Done():
+			return nil
+		}
+		r.steps++
+		// Once, because what the agent does can't be repeated.
+		_, err := r.t.Step(ctx, "awman/"+strconv.Itoa(r.steps), runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+			r.record(st, first)
+			due := time.NewTimer(r.s.rt.o.Settle)
+			defer due.Stop()
+			for {
+				select {
+				case ev, ok := <-events:
+					if !ok {
+						return nil, nil
+					}
+					r.record(st, ev)
+				case <-due.C:
+					return nil, nil
+				case <-ctx.Done():
+					return nil, nil
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if r.found != "" {
+			// The next turn goes on in it, also if this one is cut off.
+			r.s.conversation, r.s.stored, r.found = r.found, r.found, ""
+		}
+	}
+}
+
+// record adds one event of awman to the step.
+func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
+	switch ev.Kind {
+	case daemon.EventOutput:
+		// What goes to stderr is for the operator: it can name paths of the
+		// machine.
+		if ev.Stderr {
+			r.s.log.Debug("agent", "stderr", ev.Text)
+			return
+		}
+		st.Text(ev.Text + "\n")
+	case daemon.EventConversation:
+		if ev.Text != "" && ev.Text != r.s.conversation {
+			// Stored now and not at the end: if the turn is cut off, the next one
+			// goes on in this conversation.
+			r.found = ev.Text
+			st.SetRef(RefConversation, r.s.ref(ev.Text))
+		}
+	case daemon.EventActivity:
+		switch ev.Activity {
+		case daemon.ActivityThinking:
+			st.Emit(EventThinking, "", Text{ev.Text})
+		case daemon.ActivityToolUse:
+			r.tools++
+			id := strconv.Itoa(r.tools)
+			st.Emit(EventToolCall, id, ToolCall{ID: id, Title: ev.Text, Status: "in_progress"})
+		case daemon.ActivityMessage:
+			// The whole message comes as text and at the end.
+		default:
+			st.Emit(EventActivity, "", Activity{Kind: ev.Activity, Summary: ev.Text})
+		}
+	}
+}

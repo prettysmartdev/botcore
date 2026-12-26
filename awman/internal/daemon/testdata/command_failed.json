@@ -1,0 +1,123 @@
+{
+  "credential_updates": {
+    "execution_id": "exe_1112672896c946859debe5362fc79124",
+    "revision": 3,
+    "slots": []
+  },
+  "automation": {
+    "execution_id": "exe_1112672896c946859debe5362fc79124",
+    "provider": "claude",
+    "provider_version": null,
+    "native_session_id": "11111111-2222-3333-4444-555555555555",
+    "automation_mode": "require_full",
+    "minimum_status_support": "full",
+    "state": "ended",
+    "revision": 3,
+    "active_turn_id": null,
+    "native_start_mode": "default",
+    "workspace_access": "read_write",
+    "status_support": "full",
+    "status_source": "native",
+    "status_reason": null,
+    "capabilities": {
+      "agent": "claude",
+      "runtime": "docker",
+      "provider_version": null,
+      "image_digest": null,
+      "minimum_version": null,
+      "version_warning": null,
+      "evidence": "declaration",
+      "native_plan": {
+        "interactive": true,
+        "headless": true,
+        "acp": false,
+        "kind": "plan"
+      },
+      "headless_turns": {
+        "supported": true,
+        "reason": null
+      },
+      "terminal_turns": {
+        "supported": null,
+        "status_support": null,
+        "sources": [
+          "native"
+        ],
+        "reason": "established at startup from the execution's own lifecycle records"
+      },
+      "native_resume": {
+        "interactive": true,
+        "headless": true,
+        "reason": null
+      },
+      "settings_profiles": true,
+      "credential_updates": {
+        "routes": []
+      }
+    }
+  },
+  "allow_remote_input": false,
+  "listener": "local",
+  "trace_parent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "id": "cmd_50c67012307745398792d9ff523f87c7",
+  "attempt": 1,
+  "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+  "subcommand": "exec prompt",
+  "args": [
+    "--agent=claude",
+    "--settings-profile=t3",
+    "--automation=require_full",
+    "--",
+    "a"
+  ],
+  "status": "error",
+  "exit_code": 1,
+  "started_at": "2026-12-25T19:22:44.854Z",
+  "finished_at": "2026-12-25T19:22:46.688Z",
+  "log_path": "/home/awman/.awman/api/sessions/ses_506d463bb77d43b08a091dcc1514ff68/commands/cmd_50c67012307745398792d9ff523f87c7/output.log",
+  "queued_at": "2026-12-25T19:22:44.676Z",
+  "worker_id": "worker-d83bad0e-bbad-4ed2-9fbe-858ede8b02ae",
+  "result": {
+    "automation": {
+      "cleanup_status": "complete",
+      "completion_verified": false,
+      "execution_id": "exe_1112672896c946859debe5362fc79124",
+      "last_turn_id": "turn_c126faaaa9e74071bd4fe1c13235f0cb",
+      "native_session_id": "11111111-2222-3333-4444-555555555555",
+      "native_start_mode": "default",
+      "output_status": "complete",
+      "status_support": "full",
+      "workspace_access": "read_write"
+    },
+    "error": "agent_turn_failed: the agent exited with status 137",
+    "error_status": 500,
+    "exit_code": 1,
+    "failure": {
+      "code": "agent_turn_failed",
+      "message": "agent_turn_failed: the agent exited with status 137",
+      "stage": "step"
+    },
+    "git": {
+      "base_sha": "18d01bc5bef85c4067649d1491b66face0630c3d",
+      "branch": "botcore/t3",
+      "changed_files": [],
+      "changed_files_truncated": false,
+      "dirty": false,
+      "head_sha": "18d01bc5bef85c4067649d1491b66face0630c3d"
+    },
+    "outcome": "error",
+    "outputs": {
+      "bytes": 0,
+      "files": 0
+    }
+  },
+  "labels": {
+    "botcore/turn": "1"
+  },
+  "origin": {
+    "kind": "push",
+    "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+    "command_id": "cmd_50c67012307745398792d9ff523f87c7"
+  },
+  "outputs_mounted": false
+}

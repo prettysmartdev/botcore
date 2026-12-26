@@ -160,6 +160,14 @@ var rules = []rule{
 		tests: []string{schemas},
 	},
 
+	// The awman runner is a runtime on the public API, like a user's own.
+	{
+		layer: "awman runner",
+		pkgs:  []string{"awman/..."},
+		may:   []string{core, runtime, "awman/..."},
+		tests: []string{runtimetest},
+	},
+
 	{layer: "schema", pkgs: []string{schemas}, may: []string{schemas}},
 	// Go itself keeps the example out of sdk/internal and server/internal. It
 	// embeds botcore, and its tests run the drivers' suites as another module

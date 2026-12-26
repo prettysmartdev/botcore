@@ -1,0 +1,114 @@
+{
+  "credential_updates": {
+    "execution_id": "exe_792e48e7a1a645d38a98b8c64b8e2276",
+    "revision": 3,
+    "slots": []
+  },
+  "automation": {
+    "execution_id": "exe_792e48e7a1a645d38a98b8c64b8e2276",
+    "provider": "claude",
+    "provider_version": null,
+    "native_session_id": null,
+    "automation_mode": "require_full",
+    "minimum_status_support": "full",
+    "state": "ended",
+    "revision": 3,
+    "active_turn_id": null,
+    "native_start_mode": "default",
+    "workspace_access": "read_write",
+    "status_support": "none",
+    "status_source": "none",
+    "status_reason": "headless one-shot: native identity and outcome pending",
+    "capabilities": {
+      "agent": "claude",
+      "runtime": "docker",
+      "provider_version": null,
+      "image_digest": null,
+      "minimum_version": null,
+      "version_warning": null,
+      "evidence": "declaration",
+      "native_plan": {
+        "interactive": true,
+        "headless": true,
+        "acp": false,
+        "kind": "plan"
+      },
+      "headless_turns": {
+        "supported": true,
+        "reason": null
+      },
+      "terminal_turns": {
+        "supported": null,
+        "status_support": null,
+        "sources": [
+          "native"
+        ],
+        "reason": "established at startup from the execution's own lifecycle records"
+      },
+      "native_resume": {
+        "interactive": true,
+        "headless": true,
+        "reason": null
+      },
+      "settings_profiles": true,
+      "credential_updates": {
+        "routes": []
+      }
+    }
+  },
+  "allow_remote_input": false,
+  "listener": "local",
+  "trace_parent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+  "id": "cmd_f89737eb2ed94849a8af7952990a7d36",
+  "attempt": 1,
+  "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+  "subcommand": "exec prompt",
+  "args": [
+    "--agent=claude",
+    "--settings-profile=t3",
+    "--automation=require_full",
+    "--",
+    "a"
+  ],
+  "status": "error",
+  "exit_code": 1,
+  "started_at": "2026-12-25T19:19:54.998Z",
+  "finished_at": "2026-12-25T19:20:01.086Z",
+  "log_path": "/home/awman/.awman/api/sessions/ses_506d463bb77d43b08a091dcc1514ff68/commands/cmd_f89737eb2ed94849a8af7952990a7d36/output.log",
+  "queued_at": "2026-12-25T19:19:54.985Z",
+  "worker_id": "worker-b263acda-a345-48d7-be67-4d4ea8ab76de",
+  "result": {
+    "automation": {
+      "cleanup_status": "pending",
+      "completion_verified": false,
+      "execution_id": "exe_792e48e7a1a645d38a98b8c64b8e2276",
+      "last_turn_id": null,
+      "native_session_id": null,
+      "native_start_mode": "default",
+      "output_status": "incomplete",
+      "status_support": "none",
+      "workspace_access": "read_write"
+    },
+    "error": "awman stopped while this execution was running; it was finalized without replay (use an explicit native resume to continue)",
+    "exit_code": 1,
+    "failure": {
+      "code": "execution_lost",
+      "message": "awman stopped while this execution was running; it was finalized without replay (use an explicit native resume to continue)",
+      "stage": "step"
+    },
+    "outcome": "error",
+    "outputs": {
+      "bytes": 0,
+      "files": 1
+    }
+  },
+  "labels": {
+    "botcore/turn": "1"
+  },
+  "origin": {
+    "kind": "push",
+    "session_id": "ses_506d463bb77d43b08a091dcc1514ff68",
+    "command_id": "cmd_f89737eb2ed94849a8af7952990a7d36"
+  },
+  "outputs_mounted": false
+}
