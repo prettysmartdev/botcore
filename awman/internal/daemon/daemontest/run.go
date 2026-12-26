@@ -391,6 +391,7 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 			result["pushed"] = nil
 			fail("push", d.failPush.Code, d.failPush.Message)
 		default:
+			d.store.pushed(branch{c.session.repo, c.session.branch}, c.session.files)
 			result["pushed"] = map[string]any{"remote": "origin", "branch": c.session.branch, "sha": r.commit}
 		}
 	}

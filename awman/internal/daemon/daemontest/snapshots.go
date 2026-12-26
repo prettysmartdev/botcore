@@ -54,9 +54,28 @@ type store struct {
 	mu    sync.Mutex
 	last  uint64
 	lists map[place][]snapshot // each with the oldest first
+	// branches has the files of each branch that was pushed.
+	branches map[branch]string
 }
 
-func newStore() *store { return &store{lists: map[place][]snapshot{}} }
+// branch is a branch of a remote repository.
+type branch struct{ repo, name string }
+
+func newStore() *store {
+	return &store{lists: map[place][]snapshot{}, branches: map[branch]string{}}
+}
+
+func (s *store) pushed(b branch, files string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.branches[b] = files
+}
+
+func (s *store) branch(b branch) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.branches[b]
+}
 
 func (s *store) number() uint64 {
 	s.mu.Lock()
@@ -129,10 +148,11 @@ func (s *store) lose(id string) {
 	}
 }
 
-// ShareSnapshots has d keep its snapshots where other does, as two machines do
-// that work with the same remote repositories. Each daemon still has its own
-// sessions, and a snapshot that is pending or failed is only known to the daemon
-// that took it. Call it before d has taken any: those stay behind.
+// ShareSnapshots has d keep its snapshots and pushed branches where other does,
+// as two machines do that work with the same remote repositories. Each daemon
+// still has its own sessions, and a snapshot that is pending or failed is only
+// known to the daemon that took it. Call it before d has taken any: those stay
+// behind.
 func (d *Daemon) ShareSnapshots(other *Daemon) {
 	other.mu.Lock()
 	shared := other.store
@@ -206,6 +226,14 @@ func (d *Daemon) Files(session string) string {
 		return s.files
 	}
 	return ""
+}
+
+// Branch returns the files of a branch as they were pushed last, or nothing if
+// it never was. A session that starts from no snapshot starts with them.
+func (d *Daemon) Branch(repo, name string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.store.branch(branch{repo, name})
 }
 
 // Snapshots lists the snapshots of a repository and key, the oldest first. One
@@ -306,6 +334,7 @@ func (s *session) enableSnapshots(key string, from *string) (int, any) {
 func (d *Daemon) fetch(s *session) {
 	s.setup = daemon.SetupReady
 	if s.snapshotFrom == "" {
+		s.files = d.store.branch(branch{s.repo, s.branch})
 		return
 	}
 	n, ok := d.store.find(s.repo, s.snapshotFrom)
