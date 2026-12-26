@@ -174,6 +174,10 @@ func (t *turn) noFailure() string {
 // stood still, and the turn can run again.
 func (t *turn) lapsed() bool { return t.hold.runtime.Replay && t.hold.lapsed() }
 
+// Logger is where the runner logs what concerns the turn. It isn't part of Turn. The
+// adapters of the SDK look for it.
+func (t *turn) Logger() *slog.Logger { return t.log }
+
 func (t *turn) ID() core.TurnID { return t.info.ID }
 
 func (t *turn) Input() []core.Message { return append([]core.Message(nil), t.info.Input...) }

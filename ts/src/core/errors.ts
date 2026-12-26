@@ -95,13 +95,18 @@ export function hasCode(err: unknown, code: ErrorCode): boolean {
  */
 export function toError(thrown: unknown): Error {
   try {
-    if (!(thrown instanceof Error)) return new Error(String(thrown));
-    findCause(thrown, (_): _ is never => false);
-    if (typeof thrown.message === "string" && typeof thrown.name === "string") return thrown;
-    return new Error(String(thrown.message), { cause: thrown });
+    return readError(thrown);
   } catch {
     return new Error("something was thrown that can't be read as an error");
   }
+}
+
+/** Is toError for a caller that says by itself what can't be read: it throws what a getter throws. */
+export function readError(thrown: unknown): Error {
+  if (!(thrown instanceof Error)) return new Error(String(thrown));
+  findCause(thrown, (_): _ is never => false);
+  if (typeof thrown.message === "string" && typeof thrown.name === "string") return thrown;
+  return new Error(String(thrown.message), { cause: thrown });
 }
 
 /** The text that botcore stores for an error. */

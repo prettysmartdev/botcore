@@ -6,6 +6,7 @@ export {
   isPassing,
   isRetryable,
   isUnreachable,
+  readError,
   shortError,
   storableText,
   toError,

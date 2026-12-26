@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -161,32 +162,52 @@ type toolResult struct {
 	Unknown bool `json:"unknown,omitempty"`
 }
 
+// What the model is told if the tool's own code breaks when its error or its result is
+// read. The SDK of every language says the same, so what broke is only in the runner's
+// log.
+const (
+	unreadableError  = "The tool failed, and its error can't be read."
+	unreadableResult = "The tool ran, but its result can't be written as JSON."
+)
+
+// logOf is the log of the turn's runner.
+func logOf(t runtime.Turn) *slog.Logger {
+	if l, ok := t.(interface{ Logger() *slog.Logger }); ok {
+		return l.Logger()
+	}
+	return slog.Default()
+}
+
 // failedTool turns the error of a tool into its result. s is the tool's step, and ctx
 // the one that the tool ran with.
-func failedTool(ctx context.Context, s interface{ Interrupted() bool }, err error) (toolResult, error) {
-	switch {
-	case ctx.Err() != nil, s.Interrupted():
+func failedTool(ctx context.Context, s interface{ Interrupted() bool }, log *slog.Logger, err error) (toolResult, error) {
+	if ctx.Err() != nil || s.Interrupted() {
 		// The tool was probably cut short, because the turn has to stop or the
 		// runner stood still. That is no result.
 		return toolResult{}, err
 	}
-	text, unknown := readError(err)
-	if unknown {
+	text, unknown, broken := readError(err)
+	switch {
+	case broken != nil:
+		log.Warn("the error of a tool can't be read", "type", fmt.Sprintf("%T", err), "error", broken)
+		return toolResult{Output: unreadableError, Error: true}, nil
+	case unknown:
 		return toolResult{Output: clean(text), Unknown: true}, nil
+	default:
+		return toolResult{Output: clean("The tool failed: " + text), Error: true}, nil
 	}
-	return toolResult{Output: clean("The tool failed: " + text), Error: true}, nil
 }
 
 // readError returns the text of a tool's error, and whether it says that the outcome is
 // unknown. Its methods are the tool's code, and can panic, on a nil pointer for example.
-// That is no reason to end the turn: the model hears that the tool failed.
-func readError(err error) (text string, unknown bool) {
+// broken says how.
+func readError(err error) (text string, unknown bool, broken error) {
 	defer func() {
-		if recover() != nil {
-			text, unknown = "the tool returned an error that can't be read", false
+		if p := recover(); p != nil {
+			broken = fmt.Errorf("panic: %v", p)
 		}
 	}()
-	return err.Error(), errors.Is(err, core.ErrOutcomeUnknown)
+	return err.Error(), errors.Is(err, core.ErrOutcomeUnknown), nil
 }
 
 // callTool runs a tool, or finds out why it can't be run, and returns what the
@@ -222,12 +243,13 @@ func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it
 	}
 
 	call := Call{ID: it.CallID, Tool: tool.Name, Arguments: args, IdempotencyKey: string(t.ID()) + "/" + key}
+	log := logOf(t).With("tool", tool.Name, "call", it.CallID)
 	res, err := toolStep(ctx, t, key, tool.Effect, it, func(ctx context.Context, s *runtime.Step) (toolResult, error) {
 		v, err := tool.Func(ctx, call)
 		if err != nil {
-			return failedTool(ctx, s, err)
+			return failedTool(ctx, s, log, err)
 		}
-		return encodeOutput(v)
+		return encodeOutput(log, v)
 	})
 	if err == nil && res.Unknown {
 		err = &core.Error{Code: core.CodeOutcomeUnknown, Message: "the outcome is unknown: " + res.Output}
@@ -243,7 +265,7 @@ func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it
 		if err != nil {
 			return toolResult{}, fmt.Errorf("openresponses: looking up the outcome of tool %q, call %s: %w", tool.Name, it.CallID, err)
 		}
-		return encodeOutput(v)
+		return encodeOutput(log, v)
 	})
 	return res.Output, err
 }
@@ -285,13 +307,14 @@ func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect,
 // encodeOutput turns what a tool returned into text. The tool has done its work
 // by then, so a value that can't be encoded is reported to the model and not as
 // a failure of the step.
-func encodeOutput(v any) (toolResult, error) {
+func encodeOutput(log *slog.Logger, v any) (toolResult, error) {
 	if s, ok := v.(string); ok {
 		return toolResult{Output: clean(s)}, nil
 	}
 	text, wrong := plainJSON(v)
 	if wrong != "" {
-		return toolResult{Output: clean("The tool ran, but its result can't be shown: " + wrong), Error: true}, nil
+		log.Warn("the result of a tool can't be written as JSON", "type", fmt.Sprintf("%T", v), "error", wrong)
+		return toolResult{Output: unreadableResult, Error: true}, nil
 	}
 	return toolResult{Output: text}, nil
 }

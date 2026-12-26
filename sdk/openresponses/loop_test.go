@@ -1,10 +1,12 @@
 package openresponses
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -72,6 +74,41 @@ type failure struct{ text string }
 
 func (f *failure) Error() string { return f.text }
 
+// What broke is in the log of the turn's runner, and not in what the model hears.
+func TestBrokenToolIsLogged(t *testing.T) {
+	_, r := serve(t, ort.Rounds(ort.Reply{Calls: []ort.Call{{Name: "fails"}, {Name: "broken"}}}, ort.Reply{Text: "ok"}), func(c *Config) {
+		c.Tools = []Tool{
+			{Name: "fails", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return nil, mute{} }},
+			{Name: "broken", Effect: runtime.Once, Func: func(context.Context, Call) (any, error) { return broken{}, nil }},
+		}
+	})
+	var log written
+	run(t, runtimetest.Start(t, r, runtimetest.Config{Logger: slog.New(slog.NewTextHandler(&log, nil))}), "go", runtimetest.Done)
+	for _, want := range []string{"error=\"panic: no cause\"", "error=\"panic: no such field\"", "tool=fails", "tool=broken", "turn="} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log has no %s:\n%s", want, log.String())
+		}
+	}
+}
+
+// written keeps what is written to it, also while somebody reads it.
+type written struct {
+	mu  sync.Mutex
+	all bytes.Buffer
+}
+
+func (w *written) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.all.Write(p)
+}
+
+func (w *written) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.all.String()
+}
+
 // textless is an error whose text can't be read.
 type textless struct{}
 
@@ -96,7 +133,7 @@ func TestToolErrorThatCantBeRead(t *testing.T) {
 				})
 				run(t, start(t, r), "go", runtimetest.Done)
 				noProblems(t, srv)
-				if got, want := srv.Requests()[1].Outputs(), []string{"The tool failed: the tool returned an error that can't be read"}; !slices.Equal(got, want) {
+				if got, want := srv.Requests()[1].Outputs(), []string{"The tool failed, and its error can't be read."}; !slices.Equal(got, want) {
 					t.Errorf("outputs = %q, want %q", got, want)
 				}
 			})
@@ -123,8 +160,8 @@ func TestCallsWithoutAResult(t *testing.T) {
 	got := srv.Requests()[1].Outputs()
 	want := []string{
 		`There is no tool named "nope".`, "The arguments are not valid JSON, so the tool did not run.",
-		"The tool failed: card declined", "The tool ran, but its result can't be shown: json: unsupported type: func()",
-		"The tool ran, but its result can't be shown: panic: no such field", "a\uFFFDb",
+		"The tool failed: card declined", "The tool ran, but its result can't be written as JSON.",
+		"The tool ran, but its result can't be written as JSON.", "a\uFFFDb",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("outputs = %q, want %q", got, want)
@@ -140,7 +177,7 @@ func TestOutputIsPlainJSON(t *testing.T) {
 			Page string `json:"page"`
 		}{"<a> & é \u2028 \\u2029"}: "{\"page\":\"<a> & é \u2028 \\\\u2029\"}",
 	} {
-		if got, err := encodeOutput(v); err != nil || got.Output != want {
+		if got, err := encodeOutput(slog.Default(), v); err != nil || got.Output != want {
 			t.Errorf("%v is written as %q (%v), want %q", v, got.Output, err, want)
 		}
 	}
@@ -310,10 +347,10 @@ func (i interrupted) Interrupted() bool { return bool(i) }
 // A tool that broke because the runner stood still has none either, whatever its error.
 func TestInterruptedTool(t *testing.T) {
 	for _, err := range []error{errors.New("connection reset"), core.ErrOutcomeUnknown} {
-		if res, got := failedTool(t.Context(), interrupted(true), err); got != err || res != (toolResult{}) {
+		if res, got := failedTool(t.Context(), interrupted(true), slog.Default(), err); got != err || res != (toolResult{}) {
 			t.Errorf("%v becomes the result %+v and the error %v, want the error alone", err, res, got)
 		}
-		if res, got := failedTool(t.Context(), interrupted(false), err); got != nil || res.Output == "" {
+		if res, got := failedTool(t.Context(), interrupted(false), slog.Default(), err); got != nil || res.Output == "" {
 			t.Errorf("%v becomes the result %+v and the error %v, want a result", err, res, got)
 		}
 	}

@@ -1,4 +1,6 @@
-import { BotcoreError, decodeExactJSON, decodeJSON, encodePlainJSON, errorText, hasCode, quote, toError } from "../core/index.js";
+import {
+  BotcoreError, decodeExactJSON, decodeJSON, defaultLogger, encodePlainJSON, errorText, hasCode, Log, quote, readError, toError,
+} from "../core/index.js";
 import type { Effect, Runtime, Session, Step, Turn } from "../runtime/index.js";
 import { clean, request } from "./client.js";
 import type { Response } from "./client.js";
@@ -122,9 +124,10 @@ class Loop {
       idempotencyKey: `${this.#turn.id}/${key}`,
       signal,
     });
+    const log = logOf(this.#turn).with({ tool: tool.name, call: item.callId });
     let lost: unknown;
     try {
-      const result = await this.#toolStep(key, tool.effect, item, (step) => runTool(tool, call(step.signal), step));
+      const result = await this.#toolStep(key, tool.effect, item, (step) => runTool(tool, call(step.signal), step, log));
       if (!result.unknown) return result.output;
       lost = new BotcoreError("outcome_unknown", `the outcome is unknown: ${result.output}`);
     } catch (err) {
@@ -140,7 +143,7 @@ class Loop {
       } catch (err) {
         throw failure(`looking up the outcome of ${what}`, err);
       }
-      return encodeOutput(found);
+      return encodeOutput(found, log);
     });
     return output;
   }
@@ -194,7 +197,18 @@ function emitResponse(step: Step, { id, model, output, usage, extensions }: Resp
   if (usage !== undefined) step.emit(eventType.usage, "", { model, response_id: id, usage });
 }
 
-async function runTool(tool: Tool, call: ToolCall, step: Step): Promise<ToolResult> {
+// What the model is told if the tool's own code breaks when its error or its result is read. The SDK
+// of every language says the same, so what broke is only in the runner's log.
+const unreadableError = "The tool failed, and its error can't be read.";
+const unreadableResult = "The tool ran, but its result can't be written as JSON.";
+
+/** The log of the turn's runner. */
+function logOf(turn: Turn): Log {
+  const { log } = turn as { log?: unknown };
+  return log instanceof Log ? log : new Log(defaultLogger);
+}
+
+async function runTool(tool: Tool, call: ToolCall, step: Step, log: Log): Promise<ToolResult> {
   let value: unknown;
   try {
     value = await tool.run(call);
@@ -203,24 +217,31 @@ async function runTool(tool: Tool, call: ToolCall, step: Step): Promise<ToolResu
     // is no result.
     if (step.signal.aborted || step.interrupted) throw err;
     // Its getters are the tool's code, and can throw. The model hears that the tool failed.
-    const e = toError(err);
+    let e: Error;
+    try {
+      e = readError(err);
+    } catch (broken) {
+      log.warn("the error of a tool can't be read", { error: toError(broken) });
+      return { output: unreadableError, error: true };
+    }
     const why = errorText(e);
     if (hasCode(e, "outcome_unknown")) return { output: clean(why), unknown: true };
     return { output: clean(`The tool failed: ${why}`), error: true };
   }
-  return encodeOutput(value);
+  return encodeOutput(value, log);
 }
 
 /**
  * Turns what a tool returned into text. The tool has done its work by then, so a value that can't be
  * encoded is reported to the model and not as a failure of the step.
  */
-function encodeOutput(value: unknown): ToolResult {
+function encodeOutput(value: unknown, log: Log): ToolResult {
   if (typeof value === "string") return { output: clean(value) };
   try {
     return { output: encodePlainJSON(value) };
   } catch (err) {
-    return { output: clean(`The tool ran, but its result can't be shown: ${errorText(toError(err))}`), error: true };
+    log.warn("the result of a tool can't be written as JSON", { error: toError(err) });
+    return { output: unreadableResult, error: true };
   }
 }
 
