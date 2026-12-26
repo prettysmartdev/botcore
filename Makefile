@@ -69,7 +69,7 @@ endef
 
 .DEFAULT_GOAL := build
 .NOTPARALLEL:
-.PHONY: dev tools generate build botcore lint breaking layers outside observability vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
+.PHONY: dev tools generate build botcore lint breaking layers outside committed observability vuln test test-db test-failure test-failure-sqlite test-load conformance conformance-sqlite test-all test-real postgres postgres-stop
 
 # botcore on SQLite and the example runner, in one process that needs nothing but
 # Go. It takes orders from the terminal, and runners and clients on BOTCORE_LISTEN.
@@ -133,8 +133,11 @@ layers:
 	@cd tools/layers && go run . -root ../.. $(MODULES)
 	@node ts/scripts/layers.mjs
 
-# Whether the modules work without the rest of the repository, as they have to for
-# everyone else. The first part checks that each go.mod is complete by itself.
+# Whether the modules would work without the rest of the repository in a release of
+# this copy. The first part checks that each go.mod is complete by itself. The
+# second one packs the modules with go.mod files that name each other, as a release
+# has them, so it doesn't see that a go.mod names a version that is too old.
+# `make committed` does.
 outside:
 	$(call each_module,GOWORK=off go mod tidy -diff)
 	@cd tools/outside && go run . -root ../..
@@ -145,6 +148,13 @@ outside:
 observability: export GOWORK = off
 observability:
 	cd tools/observability && test -z "$$(gofmt -l .)" && go mod tidy -diff && go vet ./... && go test -count=1 $(GOTESTFLAGS) ./...
+
+# Whether each module builds with the versions that its own go.mod names, which is
+# what everyone else gets. That fails after a change that needs something new of
+# proto/ or sdk/, until a commit after it has named that one: a go.mod can only
+# name what is on main already. aspec/devops/cicd.md has the steps.
+committed:
+	$(call each_module,GOWORK=off GOFLAGS=-mod=readonly go build ./...)
 
 # Known vulnerabilities in what the modules call, Go's own packages included, so
 # the result also depends on the version of Go. It asks vuln.go.dev.

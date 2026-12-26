@@ -12,7 +12,8 @@ Test:
 - Lint: `go vet`, TypeScript in strict mode, `buf lint`.
 - From an empty directory to a first reply, on Linux, macOS and Windows: `botcore dev` with the starter in Go, `npx botcore dev` in a new npm project with the packed packages, and a dev database that an earlier version left. See [Local Development](localdev.md).
 - Everything that a release builds, for every system, and the container image, which is started. Nothing is published.
-- `make outside`: the published Go modules, packed as a release would, install and build outside of the repository.
+- `make outside`: the published Go modules, packed as a release of this commit would, install and build outside of the repository. It replaces the versions of `proto` and `sdk` that the `go.mod` files name by the modules of this commit, and says which, so it doesn't check those versions.
+- `make committed`, only on main: each Go module builds as it is committed, with `GOWORK=off`, so with the versions that its `go.mod` names. A pull request that changes `proto` or `sdk` and what uses them can't pass that, because a `go.mod` can only name a commit that is on main already.
 - `make observability`: the dashboard and the alerts ask only for metrics that botcore has, and each alert fires when it should.
 - `buf breaking` against the default branch.
 - The store suite on Postgres and on SQLite.
@@ -27,10 +28,17 @@ Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILUR
 
 The actions that the pipelines use are pinned to a commit, with the version beside it. A tag can be moved to other code, a commit can't.
 
+Between releases, `sdk/go.mod` names a commit on main for `proto`, and `server/go.mod` one for `proto` and one for `sdk`. `go get` of a commit works for others only if these have what the module uses. A pull request can't name its own commits: they are squashed, so they never get to main. So a change to `proto/` or `sdk/` that `sdk` or `server` uses needs a second pull request:
+1. Merge the change. `make committed` fails for it on main, and so does CI, until step 3 is merged.
+2. Take the commit that it became on main, `<commit>`. With `GOWORK=off`, and in this order:
+   - in `sdk/`: `go get github.com/prettysmartdev/botcore/proto@<commit>`, then `go mod tidy`.
+   - in `server/`: `go get github.com/prettysmartdev/botcore/proto@<commit> github.com/prettysmartdev/botcore/sdk@<commit>`, then `go mod tidy`.
+3. Check it with `make committed`, and merge it. One commit is enough for both, because `server` names the `proto` that it needs itself and doesn't depend on which one `sdk` named at that commit.
+
 Releases:
 - Tagged from the default branch once every pipeline passes. Nothing is tagged yet.
 - Everything has one version: the binary, the image, the Go modules and the npm packages.
-- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Until the first release these are commits on main, and they can lack what a later commit added:
+- The Go modules come first. They go one after the other, because each names the versions of those that it needs: `sdk` that of `proto`, and `server` those of `proto` and `sdk`, whose client `botcore tui` uses. Do what is left of the steps between releases first, so that CI passes on main. Then:
   1. Tag `proto/vX.Y.Z`.
   2. Commit `go get github.com/prettysmartdev/botcore/proto@vX.Y.Z` in `sdk/`, with `GOWORK=off`. Tag that commit `sdk/vX.Y.Z`, once it is on main and CI has passed there.
   3. Commit `go get` of `github.com/prettysmartdev/botcore/proto@vX.Y.Z` and `github.com/prettysmartdev/botcore/sdk@vX.Y.Z` in `server/`, with `GOWORK=off`. Tag that commit `server/vX.Y.Z`, once it is on main and CI has passed there. Nothing in `proto/` or `sdk/` may have changed since their tags.

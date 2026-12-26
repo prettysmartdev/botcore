@@ -175,7 +175,7 @@ To connect what you already have, see [`sdk/openresponses`](sdk/openresponses) f
 
 In TypeScript, a runner is `run({ url, token, runtimes })` from [`@botcore/sdk/runtime`](ts/src/runtime), `/openresponses` and `/acp` have the runtimes for a model endpoint and for an ACP agent, `/runtimetest` tests a runtime, and `/testing` starts a real botcore for a test. An app talks to botcore with `Client` from [`/client`](ts/src/client), and can follow threads live with its `subscribe`. The package is in [`ts/`](ts).
 
-A Go program of your own can use a clone before the first release, with a `go.work` file that joins it with the clone's modules: `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`. `go get` of a commit on main can work too, but not when `sdk` or `server` use something of `proto` that is newer than the commit in their `go.mod`.
+Before the first release, a Go program of your own can take a commit on main: `go get github.com/prettysmartdev/botcore/sdk@main`, and the same for `server`. Right after a change to `proto` or `sdk`, main may not build that way until the next commit there: then take an earlier commit. To use a clone with changes of your own, join your program with the clone's modules in a `go.work` file: `go work init . ../botcore/proto ../botcore/sdk ../botcore/server`.
 
 For a front end, `Bff` from [`/bff`](ts/src/bff) serves the browser from the app's own origin. The app says what the user may do, and botcore enforces it:
 
