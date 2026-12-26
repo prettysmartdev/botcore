@@ -48,7 +48,7 @@ func (f *Failure) Error() string { return f.Message }
 
 // Daemon is the stand-in. Its methods are safe for concurrent use.
 type Daemon struct {
-	t      testing.TB
+	t      host
 	dir    string
 	socket string
 	agents sync.WaitGroup
@@ -136,14 +136,21 @@ func Start(t testing.TB) *Daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &Daemon{
+	d := newDaemon(t, dir)
+	t.Cleanup(func() {
+		d.close()
+		_ = os.RemoveAll(dir)
+	})
+	d.Restart()
+	return d
+}
+
+func newDaemon(t host, dir string) *Daemon {
+	return &Daemon{
 		t: t, dir: dir, socket: filepath.Join(dir, "api.sock"),
 		changed: make(chan struct{}), keys: map[string]*answer{}, maxJobs: DefaultMaxJobs,
 		agent: func(context.Context, *Run) error { return nil },
 	}
-	t.Cleanup(d.close)
-	d.Restart()
-	return d
 }
 
 func (d *Daemon) close() {
@@ -165,7 +172,6 @@ func (d *Daemon) close() {
 	case <-time.After(2 * stopLimit):
 		d.t.Error("an agent or a setup function did not return after its context ended")
 	}
-	_ = os.RemoveAll(d.dir)
 }
 
 // Socket is the path of the stand-in's socket. It stays the same over Restart.
