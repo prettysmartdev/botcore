@@ -87,7 +87,7 @@ func TestConformanceJobsKilled(t *testing.T) {
 		turn := th.run(send("mail", "end", "bye"),
 			op{"op": "step", "key": "one", "effect": "idempotent", "value": 1, "as": "one", "jobs": []op{job("mail", "step", 1)}})
 		select {
-		case <-a.dead:
+		case <-a.Dead():
 		case <-w.ctx.Done():
 			t.Fatal("the runner was never killed")
 		}

@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,7 @@ func TestConformanceCancelLocked(t *testing.T) {
 			t.Errorf("a cancel on a locked thread gave %s, want unavailable from botcore", encode(got))
 		}
 		unlock()
-		if log, err := os.ReadFile(filepath.Join(d.dir, "botcore.log")); err != nil || strings.Contains(string(log), "the database is not available") {
+		if log, err := os.ReadFile(d.log); err != nil || strings.Contains(string(log), "the database is not available") {
 			t.Errorf("botcore's log says that the database was away (%v)", err)
 		}
 		if n := len(d.query(w.ctx, "CAST(id AS text) FROM turns", "thread_id", th.id, "AND cancel_requested")); n != 0 {

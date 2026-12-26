@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // Every write locks all the threads that it touches before it writes, all in one
@@ -26,7 +27,7 @@ import (
 // Such tries stand in no line of Postgres's, and where others want the threads
 // all the time, somebody may have them at each try. So there is a last resort:
 // after a while, one write of the instance at a time waits in Postgres. If it may
-// store events, it has the feed's lock and holds the feeds up from its first thread
+// store events, it has the append lock and holds the feeds up from its first thread
 // on until it has the last. Late events do less harm than a result that isn't
 // stored before the lease is over.
 //
@@ -75,7 +76,7 @@ func (w want) lost() error {
 	if w.lease != nil {
 		return leaseLost(*w.lease)
 	}
-	return notFound("thread", w.line)
+	return ops.NotFound("thread", w.line)
 }
 
 // holds reports whether the lease, if there has to be one, is that of a thread
@@ -189,7 +190,7 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	s.send(ctx, t)
+	s.committed(ctx, t)
 	return nil
 }
 
@@ -315,7 +316,7 @@ func (t *txn) lock(ctx context.Context, w want, insist time.Duration) (held []mo
 		}
 	}
 	var b pgx.Batch
-	b.Queue(`SELECT `+threadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
+	b.Queue(`SELECT `+ops.ThreadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
 		Query(func(rows pgx.Rows) (err error) {
 			held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Thread, error) { return scanThread(row) })
 			return err

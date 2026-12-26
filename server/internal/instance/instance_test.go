@@ -20,7 +20,9 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
@@ -49,27 +51,6 @@ func (o *output) String() string {
 }
 
 func (o *output) log() *slog.Logger { return slog.New(slog.NewTextHandler(o, nil)) }
-
-// until waits for a condition.
-func until(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited in vain for %s", what)
-		}
-	}
-}
-
-func wait[T any](t *testing.T, what string, c <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-c:
-		return v
-	case <-time.After(patience):
-		t.Fatalf("waited in vain for %s", what)
-		panic("unreachable")
-	}
-}
 
 // bridge is one that takes its time to stop.
 type bridge struct {
@@ -118,7 +99,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	t.Helper()
 	r := &rig{T: t, db: dbtest.Open(t), out: &output{}, ended: make(chan error, 1), closed: make(chan struct{}),
 		bridge: &bridge{started: make(chan struct{}), told: make(chan struct{}), release: make(chan struct{}), last: func() {}}}
-	cfg, _, err := command.ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+	cfg, _, err := config.Resolve([]string{"--listen=127.0.0.1:0"}, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_DATABASE_URL": r.db.URL}[k]
 	})
 	if err != nil {
@@ -154,7 +135,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop = stop
 	go func() { r.ended <- r.in.Run(ctx) }()
-	wait(t, "the bridge to start", r.bridge.started)
+	await.Get(t, "the bridge to start", r.bridge.started)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the log is\n%s", r.out)
@@ -169,7 +150,7 @@ func (r *rig) free() { close(r.bridge.release) }
 // result waits for Run. The database has to be closed then.
 func (r *rig) result() error {
 	r.Helper()
-	err := wait(r.T, "Run to return", r.ended)
+	err := await.Get(r.T, "Run to return", r.ended)
 	select {
 	case <-r.closed:
 	default:
@@ -199,7 +180,7 @@ func (r *rig) create() (finish func(), status chan string) {
 		_, _ = io.Copy(io.Discard, res.Body)
 		status <- res.Status
 	}()
-	until(r.T, "the call to begin", func() bool { return r.in.calls.count() > 0 })
+	await.Until(r.T, "the call to begin", func() bool { return r.in.calls.count() > 0 })
 	return func() {
 		_, _ = io.WriteString(w, `{"scope": ["acme"], "runtime": "rt"}`)
 		_ = w.Close()
@@ -221,8 +202,8 @@ func TestDatabaseOutlivesTheBridges(t *testing.T) {
 			}
 		}
 		r.stop()
-		wait(t, "the bridge to be told", r.bridge.told)
-		wait(t, "the calls to be over", r.in.calls.none)
+		await.Get(t, "the bridge to be told", r.bridge.told)
+		await.Get(t, "the calls to be over", r.in.calls.none)
 		select { // nothing may happen now, so this decides nothing that is right
 		case <-r.closed:
 		case err := <-r.ended:
@@ -243,14 +224,14 @@ func TestOpenCallsFinish(t *testing.T) {
 		r.free()
 		finish, status := r.create()
 		r.stop()
-		until(t, "calls to be refused", r.refusesCalls)
+		await.Until(t, "calls to be refused", r.refusesCalls)
 		w := httptest.NewRecorder()
 		r.in.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/", nil))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("a call that comes now: status %d", w.Code)
 		}
 		finish()
-		if got := wait(t, "the answer", status); got != "200 OK" {
+		if got := await.Get(t, "the answer", status); got != "200 OK" {
 			t.Errorf("the open call: %s", got)
 		}
 		if err := r.result(); err != nil {
@@ -282,14 +263,14 @@ func TestLastCallsAreAnnounced(t *testing.T) {
 		_ = r.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) { heard <- p })
 	}()
 	defer func() { cancel(); <-done }()
-	wait(t, "the test to listen", listening)
+	await.Get(t, "the test to listen", listening)
 	th, e := r.in.app.Commands.CreateThread(t.Context(), command.Local(), []string{"acme"}, nil, "rt", "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	r.bridge.last = func() {
 		// Only the test's own connection is left.
-		until(t, "the bus to end", func() bool {
+		await.Until(t, "the bus to end", func() bool {
 			var n int
 			r.db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'botcore_' || md5(current_schema()) || '/%'`)
 			return n == 1
@@ -304,7 +285,7 @@ func TestLastCallsAreAnnounced(t *testing.T) {
 		t.Error(err)
 	}
 	for {
-		if _, kinds, _ := strings.Cut(wait(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
+		if _, kinds, _ := strings.Cut(await.Get(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
 			return
 		}
 	}
@@ -421,7 +402,7 @@ func TestSlowCallsAreCutOff(t *testing.T) {
 				_ = res.Body.Close()
 			}
 		}()
-		wait(t, "the call to begin", began)
+		await.Get(t, "the call to begin", began)
 		r.stop()
 		if err := r.result(); err != nil {
 			t.Error(err)
@@ -452,9 +433,9 @@ func TestListenerFails(t *testing.T) {
 	if err := r.in.ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, "the bridge to be told", r.bridge.told)
+	await.Get(t, "the bridge to be told", r.bridge.told)
 	finish()
-	if got := wait(t, "the answer", status); got != "200 OK" {
+	if got := await.Get(t, "the answer", status); got != "200 OK" {
 		t.Errorf("the open call: %s", got)
 	}
 	r.free()
@@ -480,7 +461,7 @@ func TestShutdownErrorIsReported(t *testing.T) {
 	// Once a call has come through, the server has the listener.
 	finish, status := r.create()
 	finish()
-	wait(t, "the answer", status)
+	await.Get(t, "the answer", status)
 	r.stop()
 	if err := r.result(); !errors.Is(err, bad) {
 		t.Errorf("Run returned %v; want what closing the listener said", err)
@@ -511,7 +492,7 @@ func TestEngineFails(t *testing.T) {
 		q := &queue{fail: make(chan struct{})}
 		r := newRig(t, listen, command.AppOptions{Queue: q}, nil)
 		close(q.fail)
-		wait(t, "the bridge to be told", r.bridge.told)
+		await.Get(t, "the bridge to be told", r.bridge.told)
 		r.free()
 		if err := r.result(); !errors.Is(err, errQueue) {
 			t.Errorf("Run returned %v; want the queue's error", err)
@@ -545,9 +526,7 @@ func TestOpenFails(t *testing.T) {
 	}
 	defer ln.Close()
 	db := dbtest.Open(t)
-	cfg, _, err := command.ResolveConfig([]string{"--listen=" + ln.Addr().String()}, func(k string) string {
-		return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k]
-	})
+	cfg, _, err := config.Resolve([]string{"--listen=" + ln.Addr().String()}, func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,10 +580,10 @@ func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
 				r.db.Row(t, []any{&got}, `SELECT count(*) FROM inbox WHERE decided_at IS NULL`)
 				return got == n
 			}
-			until(t, "the submit to wait", func() bool { return waiting(1) })
+			await.Until(t, "the submit to wait", func() bool { return waiting(1) })
 			began := time.Now()
 			r.stop()
-			if err := wait(t, "the answer", answer); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "stopping") {
+			if err := await.Get(t, "the answer", answer); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "stopping") {
 				t.Errorf("the submit got %v; want unavailable, because botcore stops", err)
 			}
 			if err := r.result(); err != nil {

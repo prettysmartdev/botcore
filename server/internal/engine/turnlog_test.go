@@ -7,22 +7,23 @@ import (
 	"testing"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
 func TestTurnLog(t *testing.T) {
 	out := &output{}
 	l := newTurnLog(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	th := model.Thread{ID: "th", Runtime: "echo", Scope: model.Scope{"acme"}}
-	l.add([]turnChange{{thread: th, turn: "a", attempt: 1, status: model.TurnRunning}, {thread: th, turn: "a", status: model.TurnParked}})
-	l.add([]turnChange{{thread: th, turn: "a", attempt: 1, status: model.TurnRunning}})
-	l.add([]turnChange{{thread: th, turn: "a", status: model.TurnFailed, err: "no model"}, {thread: th, turn: "b", status: model.TurnDone}})
-	if n := len(out.lines(LogTurnStarted)); n != 2 {
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Attempt: 1, Status: model.TurnRunning}, {Thread: th, Turn: "a", Status: model.TurnParked}})
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Attempt: 1, Status: model.TurnRunning}})
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Status: model.TurnFailed, Err: "no model"}, {Thread: th, Turn: "b", Status: model.TurnDone}})
+	if n := len(out.lines(model.LogTurnStarted)); n != 2 {
 		t.Errorf("%d lines about starts", n)
 	}
-	if n := len(out.lines(LogTurnParked)); n != 1 {
+	if n := len(out.lines(model.LogTurnParked)); n != 1 {
 		t.Errorf("%d lines about a wait", n)
 	}
-	ends := out.lines(LogTurnEnded)
+	ends := out.lines(model.LogTurnEnded)
 	if len(ends) != 2 {
 		t.Fatalf("the ends are %q", ends)
 	}
@@ -45,7 +46,7 @@ func TestTurnLog(t *testing.T) {
 
 	// Without the level it remembers nothing.
 	quiet := newTurnLog(slog.New(slog.NewTextHandler(out, nil)))
-	quiet.add([]turnChange{{thread: th, turn: "c", attempt: 1, status: model.TurnRunning}})
+	quiet.add([]store.TurnChange{{Thread: th, Turn: "c", Attempt: 1, Status: model.TurnRunning}})
 	if len(quiet.started) != 0 || len(out.lines("turn=c")) != 0 {
 		t.Error("turns are logged at the info level")
 	}

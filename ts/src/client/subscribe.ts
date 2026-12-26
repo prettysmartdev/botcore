@@ -1,5 +1,5 @@
-import type { Update } from "../core/index.js";
-import type { Conn, Selector } from "../wire/index.js";
+import type { Selector, Update } from "../core/index.js";
+import type { Conn } from "../wire/index.js";
 
 export const never: AbortSignal = new AbortController().signal;
 

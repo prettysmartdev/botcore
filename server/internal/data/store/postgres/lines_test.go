@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/await"
 )
 
 // goes tries whether it is this one's turn, without waiting.
@@ -65,23 +67,10 @@ func TestLineEndsAPause(t *testing.T) {
 	}
 	done := make(chan bool)
 	go func() { done <- second.next(t.Context(), time.Hour) }()
-	for {
-		l.mu.Lock()
-		pauses := !second.rested
-		l.mu.Unlock()
-		if pauses {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	await.Until(t, "it to pause", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return !second.rested })
 	first.leave(true)
-	select {
-	case ok := <-done:
-		if !ok {
-			t.Fatal("it gave up")
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("it still pauses")
+	if !await.Get(t, "the pause to end", done) {
+		t.Fatal("it gave up")
 	}
 	second.leave(true)
 }
@@ -97,15 +86,7 @@ func TestLineOfAFamily(t *testing.T) {
 	first.rest()
 	done := make(chan bool)
 	go func() { done <- first.next(t.Context(), time.Hour) }()
-	for {
-		l.mu.Lock()
-		pauses := !first.rested
-		l.mu.Unlock()
-		if pauses {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+	await.Until(t, "it to pause", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return !first.rested })
 	if !goes(second) {
 		t.Fatal("it waits for one who pauses")
 	}
@@ -117,13 +98,8 @@ func TestLineOfAFamily(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 	l.freed([]string{"other", "p"})
-	select {
-	case ok := <-done:
-		if !ok {
-			t.Fatal("it gave up")
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("it still pauses")
+	if !await.Get(t, "the pause to end", done) {
+		t.Fatal("it gave up")
 	}
 	first.leave(true)
 	if len(l.of) != 0 {

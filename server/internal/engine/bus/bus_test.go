@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -427,19 +428,11 @@ func TestPostgresComesBack(t *testing.T) {
 	a, b := newNotify(db.Store.Notifier(), ha.handle, slog.Default()), newNotify(db.Store.Notifier(), hb.handle, slog.Default())
 	wg.Go(func() { a.Run(ctx) })
 	wg.Go(func() { b.Run(ctx) })
-	until := func(what string, ok func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal(what)
-			}
-		}
-	}
-	until("b doesn't listen", func() bool { return len(hb.take()) > 0 })
+	await.Until(t, "b to listen", func() bool { return len(hb.take()) > 0 })
 	works := func() {
 		t.Helper()
 		hb.take()
-		until("nothing gets through", func() bool {
+		await.Until(t, "something to get through", func() bool {
 			a.Publish(Cancelled)
 			return slices.Contains(hb.take(), Cancelled)
 		})
@@ -448,7 +441,7 @@ func TestPostgresComesBack(t *testing.T) {
 	for range 3 {
 		db.Exec(t, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 			WHERE application_name LIKE 'botcore\_' || md5(current_schema()) || '/%'`)
-		until("b isn't told to look again", func() bool { return slices.Contains(hb.take(), all) })
+		await.Until(t, "b to be told to look again", func() bool { return slices.Contains(hb.take(), all) })
 		works()
 	}
 }

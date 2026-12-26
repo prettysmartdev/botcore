@@ -63,7 +63,7 @@ func TestConformanceNotAccepted(t *testing.T) {
 				if tc.net.killAt != "" {
 					w.until("the runner to die", func() bool {
 						select {
-						case <-a.dead:
+						case <-a.Dead():
 							return true
 						default:
 							return false
@@ -100,9 +100,9 @@ func TestConformanceAcceptOutage(t *testing.T) {
 			if point != "after AcceptTurn root (turn 1, #1)" {
 				return false
 			}
-			d.process().kill()
-			time.Sleep(2 * shortLease)
-			d.start()
+			d.Crash()
+			d.lapse()
+			d.Start()
 			return true
 		}}})
 		th.await(turn, "turn.started", 1)
@@ -141,9 +141,7 @@ func TestConformanceStopWhileAccepting(t *testing.T) {
 		th := w.thread("root", "script")
 		turn := th.run(work("one"))
 		w.until("two lost answers", func() bool { return lost.Load() > 1 })
-		if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
+		a.Signal(syscall.SIGTERM)
 		w.until("some tries to give the turn back", func() bool { return saves.Load() > 3 })
 		broken.Store(false)
 		if code := a.exit(); code != 0 {
@@ -211,7 +209,7 @@ func TestConformanceOfferBeforeTheSlotIsFree(t *testing.T) {
 	d := deploy(t, settings{})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
-		w.limit(30 * time.Second)
+		w.limit(time.Minute) // before the lease could run out and help
 		var held atomic.Bool
 		a := w.start(s, "a", options{slots: 1, net: network{lose: func(point string) bool {
 			if strings.HasPrefix(point, "after BeginStep root q ") {
@@ -268,8 +266,15 @@ func TestConformanceEndTurnLate(t *testing.T) {
 		th := w.thread("root", "script")
 		turn := th.run(work("one"))
 		w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
-		w.start(s, "b", options{runtimes: []runtimeSpec{bare}})
-		time.Sleep(2 * shortLease)
+		// b also serves a runtime of its own.
+		own := bare
+		own.Name = "own"
+		w.start(s, "b", options{runtimes: []runtimeSpec{bare, own}})
+		d.lapse()
+		// botcore has offered b this turn since then, so it would have offered it the
+		// thread as well.
+		other := w.thread("other", "own")
+		other.end(other.run(work("other")), "done")
 		if owner, idle := th.holder(); owner != "a" || idle || saves.Load() != 0 {
 			t.Errorf("%q holds the thread, idle: %v, after %d calls of SaveRefs; want a, at work, and no call", owner, idle, saves.Load())
 		}
@@ -293,10 +298,10 @@ func TestConformanceEndTurnOutage(t *testing.T) {
 		w.start(s, "b", options{runtimes: []runtimeSpec{bare}})
 		other := w.thread("other", "script")
 		other.end(other.run(work("other")), "done")
-		d.process().kill()
+		d.Crash()
 		w.open("end")
-		time.Sleep(2 * shortLease)
-		d.start()
+		d.lapse()
+		d.Start()
 		th.wantOnce(turn, "one")
 	})
 }
@@ -327,10 +332,10 @@ func TestConformanceStopWhileEnding(t *testing.T) {
 		th := w.thread("root", "script")
 		turn := th.run(work("one"))
 		w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
-		if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
+		a.Signal(syscall.SIGTERM)
 		time.Sleep(shortLease + shortLease/2)
+		n := tries.Load()
+		w.until("two more tries", func() bool { return tries.Load() >= n+2 })
 		if saves.Load() != 0 {
 			t.Errorf("%d calls of SaveRefs before the end is stored", saves.Load())
 		}
@@ -394,7 +399,7 @@ func TestConformanceCutOffAlone(t *testing.T) {
 				th := w.thread("root", "script")
 				turn := th.run(work("one"))
 				w.until("the first try to end the turn", func() bool { return tries.Load() > 0 })
-				time.Sleep(2 * shortLease)
+				d.lapse()
 				if owner, idle := th.holder(); owner != "a" || idle {
 					t.Errorf("%q holds the thread, idle: %v; want a, at work", owner, idle)
 				}

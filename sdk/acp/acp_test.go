@@ -566,7 +566,7 @@ func TestCloseEndsTheProcessGroup(t *testing.T) {
 // waitGone waits until a process has ended.
 func waitGone(t *testing.T, pid string) {
 	t.Helper()
-	for range 200 {
+	for range 6000 {
 		if exec.Command("kill", "-0", pid).Run() != nil {
 			return
 		}

@@ -1,6 +1,16 @@
-import { BotcoreError, encodeJSON, errorText, hasCode, quote, storableText, toError } from "../core/index.js";
-import { now, Scope, sleep } from "../wire/index.js";
-import type { Job, NewEvent } from "../wire/index.js";
+import {
+  BotcoreError,
+  encodeJSON,
+  errorText,
+  hasCode,
+  now,
+  quote,
+  Lifetime,
+  sleep,
+  storableText,
+  toError,
+} from "../core/index.js";
+import type { Held, Job, NewEvent } from "../wire/index.js";
 import type { TurnRun } from "./turn.js";
 
 // How often a step's text is stored while the step runs.
@@ -22,6 +32,15 @@ export interface Step {
    * take effect twice.
    */
   readonly idempotencyKey: string;
+  /**
+   * Whether the work of the step may have broken for a reason that isn't its own: the turn has to
+   * stop, or the runner stood still for too long to keep the thread, and every connection broke with
+   * that. A function that makes a result of a failure throws the error instead if this is true, so
+   * that the work is done again, or its outcome counts as unknown if the step is a `once` step.
+   * After the runner stood still it is false all the same if the runtime can't replay, because
+   * nothing would run again.
+   */
+  readonly interrupted: boolean;
   /**
    * Adds an event to the thread's log. It is stored together with the step's result, or
    * not at all. `id` is the runtime's own id for the event and may be empty. If data can't be
@@ -70,7 +89,7 @@ export class StepRun implements Step {
   #stopped = false;
   #failure: unknown; // the first event or job that couldn't be encoded
   #text = "";
-  #sender: { scope: Scope; done: Promise<void> } | undefined;
+  #sender: { lifetime: Lifetime; done: Promise<void> } | undefined;
   #piece = ""; // taken from #text, and not known to be stored
   #offset = 0; // where #piece starts, in bytes
   #early = 0; // how much of #piece went to live readers
@@ -83,6 +102,10 @@ export class StepRun implements Step {
   ) {
     this.#turn = turn;
     this.idempotencyKey = `${turn.id}/${key}`;
+  }
+
+  get interrupted(): boolean {
+    return this.#turn.signal.aborted || this.#turn.lapsed;
   }
 
   emit(type: string, id: string, data?: unknown): void {
@@ -116,8 +139,8 @@ export class StepRun implements Step {
     if (this.#stopped || chunk === "") return;
     this.#text += chunk;
     if (!this.#sender) {
-      const scope = new Scope(this.#turn.signal);
-      this.#sender = { scope, done: this.#sendText(scope.signal) };
+      const lifetime = new Lifetime(this.#turn.signal);
+      this.#sender = { lifetime, done: this.#sendText(lifetime.signal) };
     }
   }
 
@@ -161,7 +184,7 @@ export class StepRun implements Step {
    */
   async stop(): Promise<void> {
     this.#stopped = true;
-    this.#sender?.scope.end(new Error("the step is over"));
+    this.#sender?.lifetime.end(new Error("the step is over"));
     await this.#sender?.done;
   }
 
@@ -173,7 +196,9 @@ export class StepRun implements Step {
   async flush(signal: AbortSignal, all: boolean): Promise<void> {
     this.#piece += this.#takeText(all);
     if (!this.#piece) return;
-    await this.#turn.call((calls) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece));
+    const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece);
+    // Before the end, the piece is sent again, and only the last try counts.
+    await this.#turn.call(send, all);
     this.#offset += Buffer.byteLength(this.#piece);
     this.#piece = "";
     this.#early = 0;

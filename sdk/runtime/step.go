@@ -53,6 +53,14 @@ func (s *Step) Attempt() int { return s.attempt }
 // a request that must not take effect twice.
 func (s *Step) IdempotencyKey() string { return string(s.turn.info.ID) + "/" + s.key }
 
+// Interrupted reports whether the work of the step may have broken for a reason that
+// isn't its own: the turn has to stop, or the runner stood still for too long to keep the
+// thread, and every connection broke with that. A function that makes a result of a
+// failure returns the error instead if this is true, so that the work is done again, or
+// its outcome counts as unknown if the step is a Once step. It is always false after the
+// runner stood still if the runtime can't replay, because nothing would run again.
+func (s *Step) Interrupted() bool { return s.turn.ctx.Err() != nil || s.turn.lapsed() }
+
 // Emit adds an event to the thread's log. It is stored together with the step's
 // result, or not at all. id is the runtime's own id for the event and may be
 // empty. If data can't be encoded as JSON, the step fails.
@@ -192,7 +200,11 @@ func (s *Step) flush(ctx context.Context, all bool) error {
 	if s.piece == "" {
 		return nil
 	}
-	if err := s.turn.check(s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)); err != nil {
+	err := s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)
+	if err != nil && !all && wire.IsPassing(err) {
+		return err // the piece is sent again, and only the last try counts
+	}
+	if err := s.turn.check(err); err != nil {
 		return err
 	}
 	s.offset += int64(len(s.piece))

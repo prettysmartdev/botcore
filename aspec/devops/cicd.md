@@ -22,6 +22,8 @@ Test:
 - On a schedule: 1,000 running turns with one reader on a whole tenant. Stored events reach the reader within 250 ms at the 99th percentile. Every pull request runs a small version with 100 turns, which checks that every event arrives in order, and has no limit on the time. The large one has a job, and so a machine, of its own, because anything beside it would be measured too. It prints the 50th and 99th percentile either way.
 - On the same schedule: `make vuln`, which runs `govulncheck` over every Go module.
 
+Each job has a time limit above that of the tests in it (`TEST_TIMEOUT`, `FAILURE_TIMEOUT` and `CONFORMANCE_TIMEOUT` in the `Makefile`), so that a test that hangs is named in the output instead of being cut off with the job. The stress tests of the store that run one after the other have no limit of their own but that of the package: they fail when nothing has moved for a minute. `StressSharedDatabase` runs beside the other tests and has five minutes, as each of them does.
+
 The actions that the pipelines use are pinned to a commit, with the version beside it. A tag can be moved to other code, a commit can't.
 
 Releases:
@@ -36,7 +38,7 @@ Releases:
   2. It builds the binaries for Linux, macOS and Windows on amd64 and arm64, without cgo, packs them as archives with `checksums.txt` (SHA-256), and checks that the one for this machine knows its version and commit. Nothing from npm runs in this job. Another one builds the npm packages and installs them, to see that they work.
   3. It builds the image for `linux/amd64` and `linux/arm64` into one file, and tries the one for amd64 from that file. Nothing starts the one for arm64, or a binary for macOS, Windows or arm64.
   4. When all of that has worked, it makes the GitHub release. It is a draft until all files are there.
-  5. It pushes the image from step 3 to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`.
+  5. It pushes the image from step 3 to `ghcr.io/prettysmartdev/botcore`, as `X.Y.Z`, if the GitHub release is still public then: this job can be run again by itself, days later.
   6. It builds the npm packages again, with the `checksums.txt` that is public now, and tries them against the public release. Then it publishes `@botcore/sdk` and `@botcore/cli`.
 - What builds has no secret and may write nothing. What publishes takes the files from there, installs nothing and runs only [`tools/release/publish.mjs`](../../tools/release/publish.mjs), with its tests in `make test-release`.
 - Every job of a run can replace the files that another one left for the next. So the job that makes them also hands over their digest, as an output of the job, and the one that publishes compares it.

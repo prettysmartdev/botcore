@@ -1,8 +1,21 @@
 import { createHash } from "node:crypto";
 
-import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, shortError, toError } from "../core/index.js";
+import {
+  BotcoreError,
+  decodeJSON,
+  encodeJSON,
+  errorText,
+  findCause,
+  hasCode,
+  isPassing,
+  isUnreachable,
+  quote,
+  Lifetime,
+  shortError,
+  sleep,
+  toError,
+} from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
-import { isUnreachable, Scope, sleep } from "../wire/index.js";
 import type { Begin, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
@@ -17,7 +30,7 @@ export class TurnRun implements Turn {
   readonly id: string;
   readonly log: Log;
   // Ends when the turn has to stop.
-  readonly #scope: Scope;
+  readonly #lifetime: Lifetime;
   readonly #hold: Hold;
   readonly #input: Message[];
   /** The steps that ran here. */
@@ -26,18 +39,22 @@ export class TurnRun implements Turn {
   readonly #jobs: Job[] = [];
   #jobFailure: Error | undefined; // the first job that couldn't be encoded
   #over = false;
+  // A call gave up, and nobody knows whether botcore did what it asked for.
+  #unanswered = false;
+  /** conclude has decided that the turn has to run again. */
+  dropped = false;
 
   constructor(hold: Hold, info: TurnInfo) {
     this.id = info.id;
     this.#input = info.input;
     this.#hold = hold;
     this.log = hold.log.with({ turn: info.id });
-    this.#scope = new Scope(hold.work.signal);
-    hold.setTurn(info.id, this.#scope);
+    this.#lifetime = new Lifetime(hold.work.signal);
+    hold.setTurn(info.id, this.#lifetime);
   }
 
   get signal(): AbortSignal {
-    return this.#scope.signal;
+    return this.#lifetime.signal;
   }
 
   get input(): Message[] {
@@ -65,7 +82,7 @@ export class TurnRun implements Turn {
     const reason: unknown = this.signal.reason;
     // Whatever the turn left running has to stop too.
     this.#over = true;
-    this.#scope.end(new Error("the turn is over"));
+    this.#lifetime.end(new Error("the turn is over"));
 
     if (hasCode(reason, "parked") || hasCode(err, "parked")) {
       this.log.debug("turn parked");
@@ -77,14 +94,51 @@ export class TurnRun implements Turn {
       this.#hold.loseLease();
       return undefined;
     }
-    if (!err) return this.#done();
+    if (!err) {
+      const end = this.#done();
+      return end.status === "failed" ? this.#failed(end) : end;
+    }
     if (hasCode(reason, "cancelled")) return { turn: this.id, status: "cancelled" };
     if (stopped) {
       this.log.info("runner is stopping, leaving the turn to another one");
       return undefined;
     }
-    this.log.warn("turn failed", { error: err });
-    return { turn: this.id, status: "failed", error: storedText(err) };
+    return this.#failed({ turn: this.id, status: "failed", error: storedText(err) }, err);
+  }
+
+  /** Returns the end of a turn that failed, or undefined if botcore should not hear of it. */
+  #failed(end: End, error: Error | string | undefined = end.error): End | undefined {
+    const why = this.#noFailure();
+    if (!why) {
+      this.log.warn("turn failed", { error });
+      return end;
+    }
+    this.log.warn(`dropping the turn, so that it runs again: ${why}`, { error });
+    this.dropped = true;
+    return undefined;
+  }
+
+  /**
+   * Says why a failure of the turn may only show that this runner was cut off or stood still,
+   * whatever error the runtime has made of that. Then it mustn't be stored, as that is for good.
+   * Without a reason it is empty.
+   *
+   * A turn that can't be replayed would only fail later, with less of a reason. So its failure is
+   * stored.
+   */
+  #noFailure(): string {
+    if (!this.#hold.runtime.replay) return "";
+    if (this.lapsed) return "the lease was not renewed in time";
+    if (this.#unanswered) return "botcore gave no answer to one of its calls";
+    return "";
+  }
+
+  /**
+   * Whether what breaks in the turn now may have broken because the runner stood still, and the turn
+   * can run again.
+   */
+  get lapsed(): boolean {
+    return this.#hold.runtime.replay && this.#hold.lapsed;
   }
 
   #done(): End {
@@ -102,10 +156,15 @@ export class TurnRun implements Turn {
   }
 
   async *history(after = 0, options?: CallOptions): AsyncGenerator<Event, void, undefined> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
       for (;;) {
-        const { events, lastSeq } = await this.call((calls) => calls.listEvents(scope.signal, this.#hold.lease.thread, after, historyPage));
+        lifetime.signal.throwIfAborted();
+        const page = this.call((calls) => calls.listEvents(lifetime.signal, this.#hold.lease.thread, after, historyPage));
+        const { events, lastSeq } = await page.catch((err: unknown) => {
+          this.#limited(lifetime.signal, err);
+          throw err;
+        });
         for (const e of events) {
           yield e;
           after = e.seq;
@@ -113,24 +172,38 @@ export class TurnRun implements Turn {
         if (events.length === 0 || after >= lastSeq) return;
       }
     } finally {
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   }
 
-  /** Returns a scope that ends when the caller says so, or when the turn has to stop. */
-  #bind(options: CallOptions | undefined): Scope {
-    return new Scope(this.signal, options?.signal);
+  /** Returns a lifetime that ends when the caller says so, or when the turn has to stop. */
+  #bind(options: CallOptions | undefined): Lifetime {
+    return new Lifetime(this.signal, options?.signal);
   }
 
-  /** Makes a call under the lease, and acts on the errors that end the turn. */
-  async call<T>(fn: (calls: Held) => Promise<T>): Promise<T> {
+  /**
+   * Makes a call under the lease, and acts on the errors that end the turn. One that is final isn't
+   * made again when it gets no answer.
+   */
+  async call<T>(fn: (calls: Held) => Promise<T>, final = true): Promise<T> {
     try {
       return await fn(this.#hold.calls);
     } catch (err) {
       if (hasCode(err, "lease_lost")) this.#hold.loseLease();
       else if (hasCode(err, "parked")) this.#hold.park();
+      else if (final && isPassing(err)) this.#unanswered = true;
       throw err;
     }
+  }
+
+  /**
+   * Notes that a time limit of the runtime's own ended a call before botcore answered. That is no
+   * answer either. Any other abort is something else: the runtime wanted the call no more. The signal
+   * is the call's, and err what it threw. If the signal was over before that, there was no call.
+   */
+  #limited(signal: AbortSignal, err: unknown): void {
+    const late = (e: unknown): e is Error => e instanceof Error && e.name === "TimeoutError";
+    if (signal.aborted && !this.signal.aborted && err === signal.reason && findCause(err, late)) this.#unanswered = true;
   }
 
   /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
@@ -138,9 +211,18 @@ export class TurnRun implements Turn {
     return this.#hold.calls.earlyText(signal, this.id, key, offset, text);
   }
 
-  async #begin(signal: AbortSignal, key: string, step: Begin["step"], rerun = false): Promise<Outcome> {
+  /**
+   * Tells botcore that a step begins. again says that botcore has answered the same before, with
+   * nothing but to wait.
+   */
+  async #begin(signal: AbortSignal, key: string, step: Begin["step"], { rerun = false, again = false } = {}): Promise<Outcome> {
     signal.throwIfAborted();
-    return this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
+    try {
+      return await this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
+    } catch (err) {
+      if (!again) this.#limited(signal, err);
+      throw err;
+    }
   }
 
   /** Turns an outcome that needs no work by the runner into a result. */
@@ -164,15 +246,15 @@ export class TurnRun implements Turn {
    * to wait. It returns the stored JSON, decoded.
    */
   async #await(key: string, step: Begin["step"], options: CallOptions | undefined): Promise<unknown> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
-      for (;;) {
-        const o = await this.#begin(scope.signal, key, step);
+      for (let again = false; ; again = true) {
+        const o = await this.#begin(lifetime.signal, key, step, { again });
         if (o.decision !== "wait") return decode(this.#settle(key, o));
-        await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, scope.signal);
+        await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, lifetime.signal);
       }
     } finally {
-      scope.end(undefined);
+      lifetime.end(undefined);
     }
   }
 
@@ -223,18 +305,18 @@ export class TurnRun implements Turn {
   }
 
   async #step(key: string, effect: Effect, fn: StepFunction<unknown>, options: CallOptions | undefined): Promise<unknown> {
-    const scope = this.#bind(options);
+    const lifetime = this.#bind(options);
     try {
-      return decode(await this.#runStep(scope.signal, key, effect, fn));
+      return decode(await this.#runStep(lifetime.signal, key, effect, fn));
     } finally {
-      scope.end(new Error("the step is over"));
+      lifetime.end(new Error("the step is over"));
     }
   }
 
   async #runStep(signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>): Promise<string> {
     // Only here it is known whether this is a second run of the step or the answer to the
     // first call got lost.
-    const o = await this.#begin(signal, key, { kind: "step", effect }, this.#began.has(key));
+    const o = await this.#begin(signal, key, { kind: "step", effect }, { rerun: this.#began.has(key) });
     if (o.decision !== "run") return this.#settle(key, o);
     if (effect === "once" && this.#began.has(key)) throw outcomeUnknown(key);
     this.#began.add(key);
@@ -285,6 +367,16 @@ export class TurnRun implements Turn {
       return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
     }
     if (effect !== "once") return thrown;
+    if (this.lapsed) {
+      // It was cut short too, in its own way. A rerun hears the same.
+      const why = errorText(toError(thrown));
+      return new BotcoreError(
+        "outcome_unknown",
+        `step ${quote(step.key)} broke after its runner had stood still, so its outcome is unknown: ${why}`,
+        "",
+        { cause: thrown },
+      );
+    }
     try {
       await step.flush(this.#hold.owned.signal, true);
     } catch (err) {

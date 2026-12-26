@@ -1,15 +1,18 @@
 package conformance
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // pausing is the scripted runtime with a ref from its pause, which names the
@@ -89,7 +92,7 @@ func TestConformanceCrashWhileIdle(t *testing.T) {
 		th := w.thread("root", "script")
 		th.end(th.run(box("b-1")), "done")
 		th.idleOn(a)
-		a.kill()
+		a.Kill()
 		w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
 		th.end(th.run(work("restored")), "done")
 		wantRefs(t, "opened", w.awaitNote(th, "open", 2).refs(w), map[string]string{"box": "b-1"})
@@ -239,6 +242,124 @@ func TestConformanceStaleRunner(t *testing.T) {
 	}
 }
 
+// A runner that stood still for longer than its lease has lost its turns, whatever
+// they were doing. On waking, every call that was on its way has run out of time at
+// once. That is no failure of a turn: each runs again, and ends as it would have. Only
+// the outcome of a once step is unknown then, and its work isn't done twice.
+func TestConformanceSuspendedRunner(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		// What the first run of each turn waits for when its runner is stopped.
+		waits := []struct{ name, point string }{
+			{"beginning", "before BeginStep beginning-%d second (turn 1, #1)"},
+			{"committing", "before CommitStep committing-%d second (turn 1, #1)"},
+			{"storing-text", "before StreamText storing-text-%d second (turn 1, #1)"},
+			{"working", ""}, // in the function of the step
+			{"paying", ""},  // the same in a once step
+			{"losing", ""},  // and in one whose function fails after that
+			{"paid", "before CommitStep paid-%d second (turn 1, #1)"},
+		}
+		const each = 5
+		stuck := map[string]bool{}
+		for _, wait := range waits {
+			for i := range each {
+				if wait.point != "" {
+					stuck[fmt.Sprintf(wait.point, i)] = true
+				}
+			}
+		}
+		var reached atomic.Int64
+		over := w.gate("over")
+		defer w.open("over")
+		a := w.start(s, "a", options{slots: len(waits) * each, net: network{lose: func(point string) bool {
+			if !stuck[point] {
+				return false
+			}
+			reached.Add(1)
+			<-over
+			return true
+		}}})
+
+		type run struct {
+			th   *thread
+			turn string
+		}
+		var runs []run
+		for _, wait := range waits {
+			for i := range each {
+				second := op{"op": "step", "key": "second", "effect": "idempotent", "value": 2, "as": "second"}
+				switch wait.name {
+				case "storing-text":
+					second["text"] = []string{"some text"}
+				case "working":
+					second["gate"] = "work"
+				case "paying":
+					second["gate"], second["effect"], second["catch"] = "work", "once", true
+				case "losing":
+					second["gate"], second["effect"], second["catch"] = "work", "once", true
+					second["fail"] = "the connection broke"
+				case "paid":
+					second["effect"], second["catch"] = "once", true
+				}
+				th := w.thread(fmt.Sprintf("%s-%d", wait.name, i), "script")
+				runs = append(runs, run{th, th.run(work("first"), second, work("third"))})
+			}
+		}
+		w.until("every call to be on its way", func() bool { return int(reached.Load()) == len(stuck) })
+		for _, r := range runs {
+			if group, _, _ := strings.Cut(r.th.name, "-"); slices.Contains([]string{"working", "paying", "losing"}, group) {
+				w.awaitRun(r.turn, "second", 1)
+			}
+		}
+
+		a.Signal(syscall.SIGSTOP)
+		time.Sleep(d.lease * 3 / 2)
+		a.Signal(syscall.SIGCONT)
+		w.open("work")
+
+		for _, r := range runs {
+			ended := read[ending](t, r.th.await(r.turn, "turn.ended", 1).GetData())
+			if ended.Status != "done" {
+				t.Errorf("%s ended as %s: %s", r.th.name, ended.Status, ended.Error)
+				continue
+			}
+			var got struct {
+				First, Third string
+				Second       any
+			}
+			err := json.Unmarshal(ended.Result, &got)
+			group, _, _ := strings.Cut(r.th.name, "-")
+			unknown := fmt.Sprint(got.Second) == "map[error:outcome_unknown]"
+			once, second := true, got.Second == 2.0 || unknown
+			switch group {
+			case "losing":
+				second = unknown // it has no value, and its failure says nothing
+			case "paying", "paid":
+			default:
+				once, second = false, got.Second == 2.0
+			}
+			if err != nil || got.First != "first" || got.Third != "third" || !second {
+				t.Errorf("the result of %s is %s", r.th.name, ended.Result)
+			}
+			if n := len(w.runs(r.turn, "first")); n != 1 {
+				t.Errorf("the step of %s that was stored before the stop was done %d times, want once", r.th.name, n)
+			}
+			if once {
+				// Whether the first run was stopped or went on, nobody pays twice.
+				if n := len(w.runs(r.turn, "second")); n != 1 {
+					t.Errorf("the once step of %s was done %d times", r.th.name, n)
+				}
+				continue
+			}
+			if n := len(find(r.th.events(), r.turn, "turn.started")); n < 2 {
+				t.Errorf("%s was started %d times, so the stop cost it nothing", r.th.name, n)
+			}
+		}
+	})
+}
+
 // Text of a runner that no longer has the lease reaches nobody, also what is sent
 // ahead of being stored.
 func TestConformanceStaleText(t *testing.T) {
@@ -294,7 +415,7 @@ func TestConformanceStalePause(t *testing.T) {
 		a.isolate(deceived)
 		b := w.start(s, "b", options{runtimes: []runtimeSpec{pausing}})
 		th.end(th.run(box("new")), "done")
-		_ = a.cmd.Process.Signal(syscall.SIGTERM)
+		a.Signal(syscall.SIGTERM)
 		a.exit()
 		if n := a.refusals("SaveRefs"); n != 1 {
 			t.Errorf("botcore refused %d pauses, want 1", n)
@@ -350,7 +471,7 @@ func TestConformanceDeleted(t *testing.T) {
 // it doesn't clean up twice, and confirms the last take it got.
 func TestConformanceSlowCleanUp(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=4s"}})
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_DELETION_REDELIVERY=1h"}})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		a := w.start(s, "a", options{runtimes: []runtimeSpec{pausing}})
@@ -360,8 +481,16 @@ func TestConformanceSlowCleanUp(t *testing.T) {
 		w.hold("deleted", "cleaned")
 		must(call(w.ctx, w.api.Delete, &botcorev1.DeleteRequest{ThreadId: th.id}))(t)
 		w.awaitNote(th, "deleted", 1)
+		// An hour goes by in the database, so the second notice comes. There is no third
+		// one before the next hour is over.
+		if _, err := testkit.Writer(t, d.database).ExecContext(w.ctx, `UPDATE deletions SET sent_until = NULL WHERE thread_id = $1`, th.id); err != nil {
+			t.Fatal(err)
+		}
 		w.until("the second notice", func() bool { noticed, _ := a.deletions(th); return len(noticed) >= 2 })
-		time.Sleep(time.Second) // the runner reads it, and the third isn't near
+		// The runner reads its stream in order, so it has read the notice when it runs a
+		// turn that it was offered after that.
+		other := w.thread("other", "script")
+		other.end(other.run(work("one")), "done")
 		w.open("cleaned")
 		w.until("the clean-up to be confirmed", func() bool {
 			return d.query(w.ctx, "count(*) FROM deletions", "thread_id", th.id, "")[0][0] == "0"

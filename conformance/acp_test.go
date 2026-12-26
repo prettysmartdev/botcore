@@ -185,7 +185,7 @@ func TestConformanceACPKilled(t *testing.T) {
 				th.end(th.submit(lines("remember blue", "write notes.txt hi", "say noted")), "done")
 				lost := th.submit(lines("remember red", "tool build", "say half of it", "hang"))
 				th.said(lost, "hanging")
-				a.kill()
+				a.Kill()
 
 				two := machine{root: one.root, trace: one.trace + "-2"}
 				if tc.lost {

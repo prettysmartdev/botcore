@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import type * as core from "../core/index.js";
 import type * as t from "../wire/index.js";
 import type { Notice } from "../wiretest/index.js";
 import { Botcore } from "./botcore.js";
@@ -11,7 +12,7 @@ import { Botcore } from "./botcore.js";
 /** A stand-in with one runner that has dialled in, and what the runner is sent. */
 async function setUp(c: TestContext, replay = false) {
   const b = new Botcore("agent", { scope: [], refs: {}, askLimit: 1000 });
-  const runtime: t.RuntimeInfo = { name: "agent", version: "1", replay, steer: false, park: false };
+  const runtime: core.RuntimeInfo = { name: "agent", version: "1", replay, steer: false, park: false };
   const dial = async (id: string, info = runtime) => {
     b.addRunner(id);
     const stop = new AbortController();

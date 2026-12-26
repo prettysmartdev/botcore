@@ -23,6 +23,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/driver/bridgetest"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // The suites run from another module than the server's, as that of a driver is.
@@ -85,7 +86,7 @@ func TestJobsThroughTheSDK(t *testing.T) {
 				must(table.Put(ctx, "greet", json.RawMessage(`{"thread_id":"`+string(th)+`","input":[{"role":"user","text":"ada"}]}`)))(t)
 
 				var got []driver.Job
-				eventually(ctx, t, "both jobs", func() bool {
+				testkit.Until(ctx, t, "both jobs", func() bool {
 					got = must(table.Jobs(ctx, "mail"))(t)[before:]
 					return len(got) >= 2
 				})
@@ -121,7 +122,7 @@ func TestFailureKilledBeforeDelivery(t *testing.T) {
 			}))(t).Turn
 
 			var sends []string
-			eventually(ctx, t, "the job was sent after the restart", func() bool {
+			testkit.Until(ctx, t, "the job was sent after the restart", func() bool {
 				raw, _ := os.ReadFile(filepath.Join(dir, "sends"))
 				sends = strings.Fields(string(raw))
 				return len(sends) >= 2 && len(must(table.Jobs(ctx, "mail"))(t)) > 0

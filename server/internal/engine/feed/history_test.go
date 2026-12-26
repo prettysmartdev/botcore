@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -118,15 +118,6 @@ func newRestorable(t *testing.T, st *restorable) (*rig, *lines) {
 	return r, log
 }
 
-func (r *rig) await(what string, ok func() bool) {
-	r.Helper()
-	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			r.Fatal(what)
-		}
-	}
-}
-
 // When the database was restored, whoever reads it first has that written down, and
 // until then nobody gets anything, also not what is still in memory.
 func TestHistoryIsNotedOnce(t *testing.T) {
@@ -142,18 +133,18 @@ func TestHistoryIsNotedOnce(t *testing.T) {
 	notes := func(n int) func() bool {
 		return func() bool { got, _ := st.noted(); return got >= n }
 	}
-	r.await("the feed doesn't have it written down", notes(1))
+	await.Until(r, "the feed to have it written down", notes(1))
 	// The feed waits for the store now. One who comes back has to ask it as well.
 	back := r.follow(acme, s.place())
-	r.await("a reader was served from memory", notes(2))
+	await.Until(r, "no reader to be served from memory", notes(2))
 	close(st.hold)
 	for _, s := range []*sink{s, back} {
-		r.until(s, "no reload", func() bool { return s.reloads > 0 })
+		r.until(s, "a reload", func() bool { return s.reloads > 0 })
 	}
 	r.add(a, ev("2"))
 	r.events(s, "1", "2")
 	// One who comes back before the feed has the new generation can hear it twice.
-	r.until(s, "it reloads more than once", func() bool { return s.reloads == 1 })
+	r.until(s, "it to reload once", func() bool { return s.reloads == 1 })
 	if notes, raises := st.noted(); notes != 2 || raises != 1 {
 		t.Errorf("noted by %d and raised by %d; want 2 and 1", notes, raises)
 	}
@@ -171,14 +162,14 @@ func TestMovedLogIsNotedOnce(t *testing.T) {
 	s := r.follow(acme, feed.Start{})
 	r.live(s)
 	st.set(&store.HistoryChanged{Generation: s.place().Cursor.Generation, Moved: true})
-	r.await("nobody notes it", func() bool { notes, _ := st.noted(); return notes > 0 })
+	await.Until(r, "somebody to note it", func() bool { notes, _ := st.noted(); return notes > 0 })
 	for range 3 {
 		var fix *model.FixError
 		if err := <-r.follow(acme, feed.Start{}).done; !errors.As(err, &fix) || !strings.Contains(fix.Fix, "generation raise") {
 			t.Errorf("a reader gets %v; want to hear what to do", err)
 		}
 	}
-	r.await("the log doesn't say what to do", func() bool { return log.count("botcore generation raise") > 1 })
+	await.Until(r, "the log to say what to do", func() bool { return log.count("botcore generation raise") > 1 })
 	if notes, raises := st.noted(); notes != 1 || raises != 0 {
 		t.Errorf("noted %d times, raised %d times; want 1 and 0", notes, raises)
 	}
@@ -186,7 +177,7 @@ func TestMovedLogIsNotedOnce(t *testing.T) {
 	_, err := st.RaiseGeneration(t.Context())
 	r.ok(err)
 	st.set(nil)
-	r.until(s, "no reload", func() bool { return s.reloads == 1 })
+	r.until(s, "a reload", func() bool { return s.reloads == 1 })
 	r.add(a, ev("later"))
 	r.events(s, "later")
 }
@@ -208,7 +199,7 @@ func TestUntrackedHistoryIsLogged(t *testing.T) {
 		st := &restorable{untracked: untracked}
 		r, log := newRestorable(t, st)
 		if untracked {
-			r.await("nothing in the log", func() bool { return log.count("doesn't tell all that would show a restore") > 0 })
+			await.Until(r, "something in the log", func() bool { return log.count("all that would show a restore") > 0 })
 		}
 		r.live(r.follow(acme, feed.Start{}))
 		if n := log.count("doesn't tell"); n != 0 != untracked || n > 1 {

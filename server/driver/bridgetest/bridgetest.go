@@ -23,12 +23,12 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // maxQueued is the limit on a thread's queue.
@@ -164,11 +164,14 @@ func (t *suite) ok(err error) {
 	}
 }
 
-// instance builds a botcore with the bridge.
+// instance builds a botcore with the bridge. It has a store of its own, as each
+// instance has.
 func (t *suite) instance() *command.App {
 	t.Helper()
-	app, err := command.NewApp(t.db.Store, command.Config{Token: "bridgetest", LeaseTTL: time.Minute,
-		SweepInterval: 20 * time.Millisecond, Workers: 2, MaxAttempts: 5, MaxQueued: maxQueued, Tree: model.DefaultTreeLimits},
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
+	t.ok(err)
+	cfg.Token, cfg.LeaseTTL, cfg.SweepInterval, cfg.Workers, cfg.MaxQueued = "bridgetest", time.Minute, 20*time.Millisecond, 2, maxQueued
+	app, err := command.NewApp(t.db.Another(t).Store, cfg,
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})
 	t.ok(err)
@@ -235,19 +238,10 @@ func (t *suite) turns() int {
 // waiting counts the jobs in the outbox.
 func (t *suite) waiting() int { t.Helper(); return t.count(`SELECT count(*) FROM outbox`) }
 
-func (t *suite) eventually(what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(45 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting until %s", what)
-		}
-	}
-}
-
 // worker is a runner that ends each turn and sends its input to the app.
 type worker struct{ c *command.Commands }
 
-func (w worker) Send(_ context.Context, work dispatch.Work) error {
+func (w worker) Send(_ context.Context, work model.Work) error {
 	if o := work.Offer; o != nil {
 		go w.turns(o)
 	}
@@ -255,11 +249,11 @@ func (w worker) Send(_ context.Context, work dispatch.Work) error {
 }
 
 // turns runs a thread's turns. A failure shows as a job that never arrives.
-func (w worker) turns(o *turn.Offer) {
+func (w worker) turns(o *model.Offer) {
 	ctx := context.Background()
 	lease := o.Lease
 	for o != nil {
-		a, next, e := w.c.AcceptTurn(ctx, command.Local(), lease, o.Turn, turn.Runtime{})
+		a, next, e := w.c.AcceptTurn(ctx, command.Local(), lease, o.Turn, model.RuntimeInfo{})
 		if e != nil {
 			return
 		}
@@ -282,7 +276,7 @@ func (t *suite) work(app *command.App) {
 	go func() {
 		defer close(done)
 		_ = app.Commands.Work(ctx, command.Local(), command.RunnerHello{RunnerID: "r1", MaxTurns: 2,
-			Runtimes: map[string]command.RuntimeInfo{runtimeName: {}}}, worker{app.Commands})
+			Runtimes: map[string]model.RuntimeInfo{runtimeName: {}}}, worker{app.Commands})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 }
@@ -315,7 +309,7 @@ func (t *suite) endTurn() string {
 // often it is there.
 func (t *suite) arrived(id string) {
 	t.Helper()
-	t.eventually("the outbox is empty", func() bool { return t.waiting() == 0 })
+	await.Until(t, "the outbox to be empty", func() bool { return t.waiting() == 0 })
 	jobs := t.jobs("out")
 	if len(jobs) == 0 {
 		t.Fatal("the app has no job")
@@ -344,7 +338,7 @@ func testBothWays(t *suite) {
 	app := t.instance()
 	t.run(app)
 	t.work(app)
-	t.eventually("the jobs are back", func() bool { return len(t.jobs("out")) >= n && t.waiting() == 0 })
+	await.Until(t, "the jobs to be back", func() bool { return len(t.jobs("out")) >= n && t.waiting() == 0 })
 	if got := t.turns(); got != n {
 		t.Errorf("%d turns for %d jobs", got, n)
 	}
@@ -365,7 +359,7 @@ func testBothWays(t *suite) {
 			t.Errorf("the app has %d jobs of kind done with %s; want one", found, want)
 		}
 	}
-	t.eventually("the jobs are gone from their queue", func() bool { return len(t.jobs("in")) == 0 })
+	await.Until(t, "the jobs to be gone from their queue", func() bool { return len(t.jobs("in")) == 0 })
 }
 
 // botcore fails after it has added the turn. In a shared transaction that
@@ -393,7 +387,7 @@ func testFailedJob(t *suite) {
 		return nil
 	}
 	stop := t.run(t.instance())
-	t.eventually("the job has left its queue", func() bool {
+	await.Until(t, "the job to leave its queue", func() bool {
 		mu.Lock()
 		tries := len(seen)
 		mu.Unlock()
@@ -424,7 +418,7 @@ func testRepeatedJob(t *suite) {
 		return fn(ctx, tx, j)
 	}
 	t.run(t.instance())
-	t.eventually("the job has left its queue", func() bool { return t.turns() > 0 && len(t.jobs("in")) == 0 })
+	await.Until(t, "the job to leave its queue", func() bool { return t.turns() > 0 && len(t.jobs("in")) == 0 })
 	if n := t.turns(); n != 1 {
 		t.Errorf("%d turns for one job", n)
 	}
@@ -443,9 +437,9 @@ func testSameID(t *suite) {
 		t.put(q, t.data("from "+q))
 	}
 	t.run(t.instance())
-	t.eventually("the jobs have left their queues", func() bool { return len(t.jobs("in"))+len(t.jobs("other")) == 0 })
+	await.Until(t, "the jobs to leave their queues", func() bool { return len(t.jobs("in"))+len(t.jobs("other")) == 0 })
 	for _, q := range Queues[:2] {
-		t.eventually("the job from the queue "+q+" is a turn", func() bool {
+		await.Until(t, "the job from the queue "+q+" to be a turn", func() bool {
 			return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key(q, "42")) == 1
 		})
 	}
@@ -483,9 +477,9 @@ func testFullQueue(t *suite) {
 	status := func(s string) bool {
 		return t.count(`SELECT count(*) FROM turns WHERE key = $1 AND status = $2`, t.key("in", id), s) == 1
 	}
-	t.eventually("the job is a turn", func() bool { return status("queued") })
+	await.Until(t, "the job to be a turn", func() bool { return status("queued") })
 	t.work(app)
-	t.eventually("the job's turn has run", func() bool { return status("done") })
+	await.Until(t, "the job's turn to run", func() bool { return status("done") })
 }
 
 // A job that can't become a turn is refused, and other queues go on.
@@ -510,7 +504,7 @@ func testRefusedJob(t *suite) {
 	case <-t.ctx.Done():
 		t.Fatal("the bad job never came")
 	}
-	t.eventually("the good job is a turn", func() bool { return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key("other", good)) == 1 })
+	await.Until(t, "the good job to be a turn", func() bool { return t.count(`SELECT count(*) FROM turns WHERE key = $1`, t.key("other", good)) == 1 })
 	if n := t.turns(); n != 1 {
 		t.Errorf("%d turns; want none for the bad job", n)
 	}
@@ -554,7 +548,7 @@ func testAnotherInstance(t *suite) {
 		return nil
 	}
 	stop := t.run(t.instance())
-	t.eventually("the job was refused twice", func() bool { return t.b.tries()[id] >= 2 })
+	await.Until(t, "the job to be refused twice", func() bool { return t.b.tries()[id] >= 2 })
 	stop()
 	if n := len(t.jobs("out")); n != 0 || t.waiting() != 1 {
 		t.Fatalf("the app has %d jobs and %d wait; want the one to wait", n, t.waiting())

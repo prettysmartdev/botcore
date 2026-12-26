@@ -8,9 +8,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -55,7 +56,7 @@ func (s *unplugged) CreateThread(ctx context.Context, n store.NewThread) (model.
 
 func TestOneLineForALostDatabase(t *testing.T) {
 	st, out := &unplugged{Store: dbtest.Open(t).Store}, &output{}
-	cfg, _, err := ResolveConfig(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "10ms"}[k] })
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "10ms"}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,19 +70,14 @@ func TestOneLineForALostDatabase(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	for n := 1; n <= 2; n++ {
 		st.out.Store(true)
-		for from, began := st.fail.Load(), time.Now(); st.fail.Load() < from+50; time.Sleep(time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatal("nobody asks the database")
-			}
+		from := st.fail.Load()
+		await.Until(t, "50 more calls to the database", func() bool {
 			_, e := app.Commands.CreateThread(ctx, Local(), []string{"acme"}, nil, "r", "")
 			code(t, "a call", e, CodeUnavailable)
-		}
+			return st.fail.Load() >= from+50
+		})
 		st.out.Store(false)
-		for began := time.Now(); strings.Count(out.String(), "the database is back") < n; time.Sleep(5 * time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatalf("the log never says that it is back:\n%s", out)
-			}
-		}
+		await.Until(t, "the log to say that the database is back", func() bool { return strings.Count(out.String(), "the database is back") >= n })
 		log := out.String()
 		if lost, all := strings.Count(log, "the database is lost"), strings.Count(log, "\n"); lost != n || all != 2*n {
 			t.Fatalf("after %d outages, the log is\n%s", n, log)

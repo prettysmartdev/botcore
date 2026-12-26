@@ -161,6 +161,21 @@ type toolResult struct {
 	Unknown bool `json:"unknown,omitempty"`
 }
 
+// failedTool turns the error of a tool into its result. s is the tool's step, and ctx
+// the one that the tool ran with.
+func failedTool(ctx context.Context, s interface{ Interrupted() bool }, err error) (toolResult, error) {
+	switch {
+	case ctx.Err() != nil, s.Interrupted():
+		// The tool was probably cut short, because the turn has to stop or the
+		// runner stood still. That is no result.
+		return toolResult{}, err
+	case errors.Is(err, core.ErrOutcomeUnknown):
+		return toolResult{Output: clean(err.Error()), Unknown: true}, nil
+	default:
+		return toolResult{Output: clean("The tool failed: " + err.Error()), Error: true}, nil
+	}
+}
+
 // callTool runs a tool, or finds out why it can't be run, and returns what the
 // model is told. place names the call in the turn, the same on every run.
 func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it item) (string, error) {
@@ -194,20 +209,12 @@ func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it
 	}
 
 	call := Call{ID: it.CallID, Tool: tool.Name, Arguments: args, IdempotencyKey: string(t.ID()) + "/" + key}
-	res, err := toolStep(ctx, t, key, tool.Effect, it, func(ctx context.Context) (toolResult, error) {
+	res, err := toolStep(ctx, t, key, tool.Effect, it, func(ctx context.Context, s *runtime.Step) (toolResult, error) {
 		v, err := tool.Func(ctx, call)
-		switch {
-		case err == nil:
-			return encodeOutput(v)
-		case ctx.Err() != nil:
-			// The turn has to stop, and the tool was probably cut short by
-			// that. That is no result.
-			return toolResult{}, err
-		case errors.Is(err, core.ErrOutcomeUnknown):
-			return toolResult{Output: clean(err.Error()), Unknown: true}, nil
-		default:
-			return toolResult{Output: clean("The tool failed: " + err.Error()), Error: true}, nil
+		if err != nil {
+			return failedTool(ctx, s, err)
 		}
+		return encodeOutput(v)
 	})
 	if err == nil && res.Unknown {
 		err = &core.Error{Code: core.CodeOutcomeUnknown, Message: "the outcome is unknown: " + res.Output}
@@ -218,7 +225,7 @@ func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it
 	if tool.Unknown == nil {
 		return "", fmt.Errorf("openresponses: tool %q, call %s: %w", tool.Name, it.CallID, err)
 	}
-	res, err = toolStep(ctx, t, key+"/unknown", runtime.Pure, it, func(ctx context.Context) (toolResult, error) {
+	res, err = toolStep(ctx, t, key+"/unknown", runtime.Pure, it, func(ctx context.Context, _ *runtime.Step) (toolResult, error) {
 		v, err := tool.Unknown(ctx, call)
 		if err != nil {
 			return toolResult{}, fmt.Errorf("openresponses: looking up the outcome of tool %q, call %s: %w", tool.Name, it.CallID, err)
@@ -230,16 +237,16 @@ func (r *Runtime) callTool(ctx context.Context, t runtime.Turn, place string, it
 
 // skip records what the model is told about a call that isn't run.
 func (r *Runtime) skip(ctx context.Context, t runtime.Turn, key string, it item, text string) (string, error) {
-	res, err := toolStep(ctx, t, key+"/skipped", runtime.Pure, it, func(context.Context) (toolResult, error) {
+	res, err := toolStep(ctx, t, key+"/skipped", runtime.Pure, it, func(context.Context, *runtime.Step) (toolResult, error) {
 		return toolResult{Output: clean(text), Error: true}, nil
 	})
 	return res.Output, err
 }
 
 // toolStep runs fn as a step and logs the output it gives the call.
-func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect, it item, fn func(context.Context) (toolResult, error)) (toolResult, error) {
+func toolStep(ctx context.Context, t runtime.Turn, key string, e runtime.Effect, it item, fn func(context.Context, *runtime.Step) (toolResult, error)) (toolResult, error) {
 	stored, err := t.Step(ctx, key, e, func(ctx context.Context, s *runtime.Step) (any, error) {
-		res, err := fn(ctx)
+		res, err := fn(ctx, s)
 		if err != nil || res.Unknown {
 			return res, err
 		}

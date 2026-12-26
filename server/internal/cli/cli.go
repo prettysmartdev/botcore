@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // Env is everything the CLI takes from the process.
@@ -35,7 +36,7 @@ type Env struct {
 	// Open opens an instance that listens. The entry point passes it in, because an
 	// instance has the RPC frontend, and no frontend knows another. Probe is there
 	// for the same reason.
-	Open  func(ctx context.Context, cfg command.Config, log *slog.Logger) (Instance, error)
+	Open  func(ctx context.Context, cfg config.Config, log *slog.Logger) (Instance, error)
 	Probe command.Prober
 	// View shows a botcore in the terminal until ctx ends or the user closes it. That
 	// stops botcore too if it is "botcore dev". Nil if there is no such view.
@@ -102,7 +103,7 @@ func Run(ctx context.Context, e Env) int {
 	case "init":
 		return initialize(e, args)
 	}
-	if err := command.CheckEnviron(e.Environ); err != nil {
+	if err := config.CheckEnviron(e.Environ); err != nil {
 		return misused(e, c.Name, err)
 	}
 	switch c.Name {
@@ -117,7 +118,7 @@ func Run(ctx context.Context, e Env) int {
 		// These commands take no calls. Somebody who has the variables of dev.env in
 		// the shell can use them.
 		e.Getenv = func(name string) string {
-			if v := getenv(name); name != "BOTCORE_TOKEN" || v != command.DevToken {
+			if v := getenv(name); name != "BOTCORE_TOKEN" || v != config.DevToken {
 				return v
 			}
 			return ""
@@ -132,7 +133,7 @@ func Run(ctx context.Context, e Env) int {
 	} else if len(args) > 0 {
 		return misused(e, c.Name, fmt.Errorf("unexpected argument %q", args[0]))
 	}
-	cfg, rest, err := command.ResolveConfig(settings, e.Getenv)
+	cfg, rest, err := config.Resolve(settings, e.Getenv)
 	if err == nil && len(rest) > 0 {
 		err = fmt.Errorf("unexpected argument %q", rest[0])
 	}

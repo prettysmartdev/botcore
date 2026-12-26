@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 
 import { custom, hasCode } from "../runtime/index.js";
-import { TransportError } from "../wire/index.js";
+import { TransportError } from "../core/index.js";
 import type { Capabilities, Runtime, Session, Thread, Turn } from "../runtime/index.js";
 import { Botcore, threadId } from "./botcore.js";
 import { start as startThread } from "./index.js";

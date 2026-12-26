@@ -9,6 +9,7 @@ use (
 	./proto
 	./sdk
 	./server
+	./testkit
 	./tools/layers
 	./tools/outside
 )

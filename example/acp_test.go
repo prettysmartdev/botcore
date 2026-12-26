@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // The tests in this file run the ACP runtime in runner processes, with the
@@ -40,18 +40,11 @@ func acpBinaries(t *testing.T) (runner, agent string) {
 	dir := filepath.Dir(botcore)
 	runner, agent = filepath.Join(dir, "acprunner"), filepath.Join(dir, "testagent")
 	acpBuild.Do(func() {
-		for _, b := range []struct{ out, dir, pkg string }{
-			{runner, ".", "./cmd/acprunner"},
+		acpBuild.err = testkit.Build(
+			testkit.Program{Out: runner, Pkg: "./cmd/acprunner"},
 			// From its own module: the example doesn't use the ACP library itself.
-			{agent, "../sdk", "./acp/testagent"},
-		} {
-			cmd := exec.Command("go", "build", "-o", b.out, b.pkg)
-			cmd.Dir = b.dir
-			if out, err := cmd.CombinedOutput(); err != nil {
-				acpBuild.err = fmt.Errorf("building %s: %v\n%s", b.pkg, err, out)
-				return
-			}
-		}
+			testkit.Program{Out: agent, Dir: "../sdk", Pkg: "./acp/testagent"},
+		)
 	})
 	if acpBuild.err != nil {
 		t.Fatal(acpBuild.err)
@@ -82,7 +75,7 @@ func (e *env) acpHost(o acpOptions) *acpHost {
 	}
 	h := &acpHost{t: e.t, root: o.root, trace: filepath.Join(e.t.TempDir(), "trace")}
 	settings := []string{
-		"BOTCORE_URL=" + e.urls[0], "BOTCORE_TOKEN=" + token,
+		"BOTCORE_URL=" + e.urls[0], "BOTCORE_TOKEN=" + e.token,
 		"EXAMPLE_ACP_COMMAND=" + strings.Join([]string{agent, "-trace", h.trace, o.agent}, " "),
 		"EXAMPLE_ACP_ROOT=" + o.root, "EXAMPLE_ACP_SHARED=" + o.shared,
 	}
@@ -146,18 +139,7 @@ func (h *acpHost) crash() {
 // shutDown stops the runner as a deploy would, and waits until it has ended.
 func (h *acpHost) shutDown() {
 	h.t.Helper()
-	h.proc.mu.Lock()
-	h.proc.stopped = true
-	err := h.proc.cmd.Process.Signal(syscall.SIGTERM)
-	h.proc.mu.Unlock()
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	select {
-	case <-h.proc.done:
-	case <-time.After(20 * time.Second):
-		h.t.Fatal("the runner did not stop within 20 seconds")
-	}
+	h.proc.terminate(h.t)
 }
 
 // acpThread is a thread of the runtime "acp", as a client sees it.
@@ -459,16 +441,10 @@ func (boss) Close() error                                        { return nil }
 
 func waitRemoved(ctx context.Context, t *testing.T, path string) {
 	t.Helper()
-	for {
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("%s is still there", path)
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	testkit.Until(ctx, t, path+" to be removed", func() bool {
+		_, err := os.Stat(path)
+		return errors.Is(err, os.ErrNotExist)
+	})
 }
 
 func TestACPQuestionHoldLimit(t *testing.T) {
@@ -612,12 +588,7 @@ func TestFailureACPWorkspaceMoves(t *testing.T) {
 	// An idle thread is copied while its runner stays up.
 	one := host(100 * time.Millisecond)
 	th.must("remember blue", "write notes.txt hi")
-	for copied() == 0 {
-		if th.ctx.Err() != nil {
-			t.Fatal("the idle thread was not copied")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testkit.Until(th.ctx, t, "the idle thread to be copied", func() bool { return copied() > 0 })
 	one.shutDown() // lets it finish storing the ref
 	if n := copied(); n != 1 {
 		t.Errorf("there are %d copies, want 1", n)

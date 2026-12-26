@@ -224,11 +224,16 @@ test("which errors can go away by themselves", async () => {
   const submit = (signal?: AbortSignal) => c.submit("th", "hi", { signal }).then(() => assert.fail(), (err: unknown) => err);
   const call = (err: Error) => (s.failNext("submit", err), submit());
   const codes = ["lease_lost", "parked", "denied", "not_found", "unsupported_version", "outcome_unknown", "invalid", "limit_exceeded", "has_children", "internal"] as const;
+  // Nobody listens there.
+  const nobody = new Client({ url: "http://127.0.0.1:1", token: "" });
+  const refused = await nobody.submit("th", "hi").then(() => assert.fail(), (err: unknown) => err);
+  assert.match(String(refused), /ECONNREFUSED/);
   const tests: [name: string, err: unknown, retryable: boolean, unreachable: boolean][] = [
     ["no error", undefined, false, false],
     ["another error", new Error("x"), false, false],
     ["the caller's own end", await submit(AbortSignal.abort()), false, false],
     ["unreachable", await call(unreachable), true, true],
+    ["connection refused", refused, true, true],
     ["unavailable", await call(new BotcoreError("unavailable")), true, false],
     ["busy", await call(new BotcoreError("busy")), true, false],
   ];

@@ -191,7 +191,7 @@ func testInboxComesFirst(t *suite) {
 	}
 
 	// A cancel of a pending turn, of a thread and of a tree gets what is there.
-	cancelled := func(target store.CancelTarget, id string) {
+	cancelled := func(target model.CancelTarget, id string) {
 		t.Helper()
 		_, err := t.s.Cancel(t.ctx, target)
 		t.ok(err)
@@ -199,11 +199,11 @@ func testInboxComesFirst(t *suite) {
 		t.equal(t.find(id).Turn.CancelRequested, true)
 	}
 	id := t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Turn: id}, id)
+	cancelled(model.CancelTarget{Turn: id}, id)
 	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Thread: thread}, id)
+	cancelled(model.CancelTarget{Thread: thread}, id)
 	id = t.submitIn(thread, store.Submission{}, nil).Turn.ID
-	cancelled(store.CancelTarget{Tree: thread}, id)
+	cancelled(model.CancelTarget{Tree: thread}, id)
 }
 
 // A submit decides only so many rows before its own, because the thread is locked
@@ -296,7 +296,7 @@ func testSubmitInHoldsNothing(t *suite) {
 			return err
 		}))
 		t.equal(len(t.move(thread)), 1)
-		_, err = t.s.Cancel(ctx, store.CancelTarget{Thread: l.Thread})
+		_, err = t.s.Cancel(ctx, model.CancelTarget{Thread: l.Thread})
 		t.ok(err)
 		t.ok(t.s.Delete(ctx, thread, false))
 		return nil
@@ -559,7 +559,7 @@ func testRepeatInInbox(t *suite) {
 	t.move(thread)
 	t.equal([]any{t.turns(thread), t.find(two.Turn.ID).Turn.ID}, []any{2, one.Turn.ID})
 	t.equal([]bool{t.find(one.Turn.ID).Created, t.find(two.Turn.ID).Created}, []bool{true, false})
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: sent.Turn.ID})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: sent.Turn.ID})
 	t.ok(err)
 	var asked bool
 	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, first)
@@ -568,6 +568,24 @@ func testRepeatInInbox(t *suite) {
 	var left int
 	t.db.Row(t, []any{&left}, `SELECT count(*) FROM inbox`)
 	t.equal(left, 0)
+}
+
+// A key can have both a turn and a row that waits, of an app that didn't see the
+// turn. Whoever submits it again gets the turn, and adds no row.
+func testRepeatBesideRow(t *suite) {
+	thread := t.thread("acme")
+	in := store.Submission{Key: "k"}
+	first := t.send(thread, in).Turn.ID
+	// SQLite can't have two transactions open at once, so the row is put there.
+	row := "00000000-0000-4000-8000-00000000000c"
+	t.db.Exec(t, `INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
+		SELECT $1, id, tenant, scope, 'k', '[]', 'queue', 'app', created_at FROM threads WHERE id = $2`, row, thread)
+	for _, got := range []store.Submitted{t.send(thread, in), t.submitIn(thread, in, nil)} {
+		t.equal([]any{got.ID, got.Created, got.Steered, got.Turn.ID}, []any{"", false, false, first})
+	}
+	moved := t.move(thread)
+	t.equal(len(moved), 1)
+	t.equal([]any{moved[0].ID, moved[0].Created, moved[0].Turn.ID, t.turns(thread)}, []any{row, false, first, 1})
 }
 
 // The id of a repeat of steer input leads to the input, also after that became a
@@ -595,7 +613,7 @@ func testRepeatedSteer(t *suite) {
 	})
 	leads(a, a, true, false)
 	leads(b, a, false, false)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: b})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: b})
 	t.ok(err)
 	var asked bool
 	t.db.Row(t, []any{&asked}, `SELECT cancel_requested FROM turns WHERE id = $1`, a)
@@ -743,12 +761,11 @@ func testSubmitInRace(t *suite) {
 // The queue is woken when the turn is moved to it, and never by the submit.
 func testSubmitInWakes(t *suite) {
 	thread := t.thread("acme")
-	lossy := &lossyQueue{}
-	t.s.SetQueue(lossy)
+	q := t.listen()
 	t.submitIn(thread, store.Submission{}, nil)
-	t.equal(len(lossy.take()), 0)
+	t.equal(len(q.take()), 0)
 	t.move(thread)
-	t.equal(len(lossy.take()), 1)
+	t.equal(len(q.take()), 1)
 }
 
 func (t *suite) takeOutbox(redelivery time.Duration, limit int, queues ...string) []model.OutboxEntry {

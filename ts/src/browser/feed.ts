@@ -1,4 +1,4 @@
-import { decodeJSON, readerDelay, Scope, sleep, Texts, timer } from "../core/index.js";
+import { decodeJSON, readerDelay, Lifetime, sleep, Texts, timer } from "../core/index.js";
 import type { EarlyText, Event as LogEvent, StepText } from "../core/index.js";
 import { parse } from "./sse.js";
 
@@ -176,12 +176,12 @@ export class Feed implements AsyncIterable<Update> {
     let tries = 0; // since something came
     let ends = 0; // how often the backend ended the feed for now, since the last event
     for (let attempt = 0; ; attempt++) {
-      const scope = new Scope(signal);
+      const lifetime = new Lifetime(signal);
       let silence: ReturnType<typeof timer> | undefined;
       // Only the time that the feed waits counts, and not what the page takes.
       const waiting = (now: boolean) => {
         clearTimeout(silence);
-        if (now) silence = timer(() => scope.end(new Error("the feed went silent")), silenceLimit);
+        if (now) silence = timer(() => lifetime.end(new Error("the feed went silent")), silenceLimit);
       };
       let reading = false;
       let failed: unknown;
@@ -189,7 +189,7 @@ export class Feed implements AsyncIterable<Update> {
         const url = start && !this.#cursor ? withQuery(this.#url, `start=${start}`) : this.#url;
         const headers: Record<string, string> = this.#cursor ? { "Last-Event-ID": this.#cursor } : {};
         waiting(true);
-        const response = await send(url, "text/event-stream", { ...this.#options, signal: scope.signal }, headers);
+        const response = await send(url, "text/event-stream", { ...this.#options, signal: lifetime.signal }, headers);
         reading = true;
         this.#enter({ state: "open" });
         reading = false;
@@ -215,7 +215,7 @@ export class Feed implements AsyncIterable<Update> {
         if (ended) attempt = ends++;
       } finally {
         waiting(false);
-        scope.end(undefined);
+        lifetime.end(undefined);
       }
       this.#enter({ state: "reconnecting", attempt: ++tries, error: failed });
       await sleep(delay(Math.max(attempt, 0), failed), signal ?? never);

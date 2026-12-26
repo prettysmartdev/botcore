@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 )
 
@@ -56,7 +57,7 @@ func TestDevAdvisesOnce(t *testing.T) {
 	}
 	defer d.Close()
 	locked := withFix(fmt.Errorf("can't open the file: %w", database.ErrLocked))
-	if err := d.Open(func(Config) error { return locked }); !errors.Is(err, database.ErrLocked) || strings.Count(err.Error(), "close it") != 1 {
+	if err := d.Open(func(config.Config) error { return locked }); !errors.Is(err, database.ErrLocked) || strings.Count(err.Error(), "close it") != 1 {
 		t.Errorf("Open says %v", err)
 	}
 }
@@ -101,7 +102,7 @@ func TestDevGivesUpTheLastPort(t *testing.T) {
 	d.Close()
 	forbidden := CantListen(low, &net.OpError{Op: "listen", Err: os.ErrPermission})
 	var tried []string
-	open := func(cfg Config) error {
+	open := func(cfg config.Config) error {
 		if tried = append(tried, cfg.Listen); cfg.Listen == low {
 			return forbidden
 		}

@@ -34,6 +34,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
+| `BOTCORE_SWEEP_INTERVAL` | 1s | How often an instance looks without being told for ready threads, for deletions to send and for jobs in the outbox. If it is under 100 ms, that is also how often it looks at the inbox at least. It doesn't say how long to wait after a failure: an inbox that can't be read and a bridge that stopped receiving are tried again after a second, and a job that was refused after a second and then twice as long each time, up to a minute. The instance that sent the job looks when it is due. If that one has stopped meanwhile, another one finds the job with its next look. |
 | `BOTCORE_NO_RUNNER_AFTER` | 10s, and 3s for `botcore dev` | How long a turn waits before the log says that no runner of this instance has its runtime |
 | `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing. Without a bus (`BOTCORE_BUS=poll`) this is how late a stored event can be. |
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
@@ -158,7 +159,7 @@ Backup and restore:
 - botcore logs once per start if the database can't show every restore (`doesn't tell all that would show a restore`): a Postgres that doesn't tell its timeline, or a SQLite file anywhere but on Linux. Raise by hand after a restore or a promotion there.
 
 Logical replicas on Postgres:
-- The database refuses events that were not stored under the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
+- The database refuses events that were not stored under the append lock, which its error calls the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
 - Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
 - To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
 - Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
@@ -195,7 +196,7 @@ Advisory locks on Postgres. botcore takes these three and no others. They have t
 
 | Lock | Class | Second key | Taken |
 |---|---|---|---|
-| Feed | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
+| Append | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
 | Migration | `1651471460` | The oid of the Postgres schema that the tables are in | Alone, by `botcore migrate`, until it is done |
 | Turn | `1651471461` | A hash of the thread's id: `uuid_hash(id)`, which `pg_locks` shows in `objid` as `uuid_hash(id)::bigint & 4294967295` | Shared, by a write to the thread, and alone by one that waits for it in Postgres. Until the transaction ends |
 

@@ -30,6 +30,13 @@ func TestCheck(t *testing.T) {
 
 		{"rpc uses command", "server/internal/rpc", "server/internal/command", true, true},
 		{"rpc uses model", "server/internal/rpc", "server/internal/data/model", true, true},
+		{"rpc uses config", "server/internal/rpc", "server/internal/data/config", true, true},
+		{"cli uses config", "server/internal/cli", "server/internal/data/config", true, true},
+		{"instance uses config", "server/internal/instance", "server/internal/data/config", true, true},
+		{"main uses config", "server/cmd/botcore", "server/internal/data/config", true, true},
+		{"library uses config", "server", "server/internal/data/config", true, true},
+		{"library not model", "server", "server/internal/data/model", false, false},
+		{"submit not config", "server/submit", "server/internal/data/config", false, true},
 		{"rpc uses proto", "server/internal/rpc", "proto/gen/botcore/v1", true, true},
 		{"rpc uses store in tests", "server/internal/rpc", "server/internal/data/store/postgres", false, true},
 		{"rpc uses engine in tests", "server/internal/rpc", "server/internal/engine", false, true},
@@ -89,6 +96,29 @@ func TestCheck(t *testing.T) {
 		{"example runs the suites", "example", "server/driver/bridgetest", false, true},
 		{"dbtest only in tests", "server/internal/engine", "server/internal/data/dbtest", false, true},
 		{"rpc uses dbtest in tests", "server/internal/rpc", "server/internal/data/dbtest", false, true},
+		{"await imports nothing", "server/internal/await", "server/internal/data/model", false, false},
+		{"suites wait with await", "server/internal/data/store/storetest", "server/internal/await", true, true},
+		{"queue suite waits with await", "server/driver/queuetest", "server/internal/await", true, true},
+		{"bridge suite waits with await", "server/driver/bridgetest", "server/internal/await", true, true},
+		{"data uses await in tests", "server/internal/data/store/sqlite", "server/internal/await", false, true},
+		{"tenants uses await in tests", "server/internal/data/tenants", "server/internal/await", false, true},
+		{"tree uses model", "server/internal/data/tree", "server/internal/data/model", true, true},
+		{"tree not store", "server/internal/data/tree", "server/internal/data/store", false, false},
+		{"store uses tree", "server/internal/data/store/sqlite", "server/internal/data/tree", true, true},
+		{"operations use store", "server/internal/data/store/internal/ops", "server/internal/data/store", true, true},
+		{"operations use tree", "server/internal/data/store/internal/ops", "server/internal/data/tree", true, true},
+		{"operations not a database", "server/internal/data/store/internal/ops", "server/internal/data/store/postgres", false, false},
+		{"operations not schema", "server/internal/data/store/internal/ops", "server/internal/data/schema", false, false},
+		{"stores use operations", "server/internal/data/store/sqlite", "server/internal/data/store/internal/ops", true, true},
+		{"engine uses tree", "server/internal/engine/turn", "server/internal/data/tree", true, true},
+		{"engine uses await in tests", "server/internal/engine/feed", "server/internal/await", false, true},
+		{"command uses await in tests", "server/internal/command", "server/internal/await", false, true},
+		{"rpc uses await in tests", "server/internal/rpc", "server/internal/await", false, true},
+		{"submit uses await in tests", "server/submit", "server/internal/await", false, true},
+		{"cli uses await in tests", "server/internal/cli", "server/internal/await", false, true},
+		{"instance uses await in tests", "server/internal/instance", "server/internal/await", false, true},
+		{"library uses await in tests", "server", "server/internal/await", false, true},
+		{"sdk not await", "sdk/runtime", "server/internal/await", false, false},
 		{"suite still follows layers", "server/internal/data/store", "server/driver/queuetest", false, false},
 
 		{"server not sdk", "server/internal/rpc", "sdk/client", false, false},
@@ -120,6 +150,12 @@ func TestCheck(t *testing.T) {
 		{"openresponses uses its stand-in", "sdk/openresponses", "sdk/openresponses/openresponsestest", true, true},
 		{"openresponsestest imports nothing", "sdk/openresponses/openresponsestest", "sdk/core", false, false},
 		{"example uses openresponsestest", "example/fakes", "sdk/openresponses/openresponsestest", true, true},
+		{"example uses testkit in tests", "example", "testkit", false, true},
+		{"conformance uses testkit in tests", "conformance", "testkit", false, true},
+		{"a conformance runner not testkit", "conformance/runners/go", "testkit", false, false},
+		{"server not testkit", "server/internal/instance", "testkit", false, false},
+		{"sdk not testkit", "sdk/runtime", "testkit", false, false},
+		{"testkit imports nothing", "testkit", "sdk/core", false, false},
 		{"example uses runtimetest in tests", "example", "sdk/runtime/runtimetest", false, true},
 		{"acp uses runtime", "sdk/acp", "sdk/runtime", true, true},
 		{"acp uses runtimetest in tests", "sdk/acp", "sdk/runtime/runtimetest", false, true},
@@ -176,7 +212,7 @@ func TestCheckPackageWithoutLayer(t *testing.T) {
 
 func TestParse(t *testing.T) {
 	const in = `
-{"ImportPath": "x/p", "Imports": ["fmt", "x/q"]}
+{"ImportPath": "x/p", "Dir": "/x/p", "Name": "p", "GoFiles": ["a.go"], "Imports": ["fmt", "x/q"]}
 {"ImportPath": "x/p.test", "Imports": ["os", "x/p [x/p.test]", "x/p_test [x/p.test]"]}
 {"ImportPath": "x/p [x/p.test]", "ForTest": "x/p", "Imports": ["fmt", "x/q", "testing"]}
 {"ImportPath": "x/p_test [x/p.test]", "ForTest": "x/p", "Imports": ["testing", "x/p [x/p.test]", "x/r [x/p.test]"]}
@@ -188,7 +224,7 @@ func TestParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []pkg{
-		{path: "x/p", imports: []string{"fmt", "x/q"}, testImports: []string{"testing", "x/p", "x/r"}},
+		{path: "x/p", dir: "/x/p", name: "p", files: []string{"a.go"}, imports: []string{"fmt", "x/q"}, testImports: []string{"testing", "x/p", "x/r"}},
 		{path: "x/q"},
 	}
 	if !reflect.DeepEqual(got, want) {

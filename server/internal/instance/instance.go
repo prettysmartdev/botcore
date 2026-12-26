@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -57,7 +58,7 @@ type Instance struct {
 
 // Open opens the database, connects the parts and, if it is to listen, takes the
 // address. If one of these fails, nothing stays open.
-func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error) {
+func Open(ctx context.Context, cfg config.Config, o Options) (*Instance, error) {
 	if o.App.Logger == nil {
 		o.App.Logger = slog.Default()
 	}
@@ -88,7 +89,7 @@ func Open(ctx context.Context, cfg command.Config, o Options) (*Instance, error)
 
 // configure makes the HTTP server: HTTP/1.1 and HTTP/2 on one port, with TLS if
 // there is a certificate, else without, for a proxy in front that ends it.
-func (i *Instance) configure(cfg command.Config) error {
+func (i *Instance) configure(cfg config.Config) error {
 	secure, err := cfg.TLS()
 	if err != nil {
 		return err

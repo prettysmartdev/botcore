@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"log/slog"
-	mrand "math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -19,12 +19,15 @@ const (
 	// sendWithin is how long one may take before the connection counts as
 	// broken.
 	sendWithin = 5 * time.Second
-	retryFirst = 50 * time.Millisecond
 	retryMost  = 5 * time.Second
 	// oddEvery is the least time between two lines in the log about messages
 	// that are not botcore's.
 	oddEvery = time.Minute
 )
+
+// retry is the wait before another attempt. A part of it is by chance, so that
+// instances don't come back in step.
+var retry = pace.Backoff{First: 50 * time.Millisecond, Most: retryMost, Jitter: true}
 
 // notify is a bus through the store's Notifier. What this instance publishes
 // it hears at once, and not again when it comes back.
@@ -37,7 +40,7 @@ type notify struct {
 
 	mu      sync.Mutex
 	waiting Kind // to be sent
-	signal  chan struct{}
+	signal  pace.Nudge
 
 	// Of messages that are not botcore's. Only the listener uses them.
 	odd     int
@@ -45,7 +48,7 @@ type notify struct {
 }
 
 func newNotify(n store.Notifier, h Handler, log *slog.Logger) *notify {
-	return &notify{n: n, h: h, heard: newLimited(h), log: log, me: rand.Text()[:senderLen], signal: make(chan struct{}, 1)}
+	return &notify{n: n, h: h, heard: newLimited(h), log: log, me: rand.Text()[:senderLen], signal: pace.NewNudge()}
 }
 
 func (b *notify) Publish(k Kind) {
@@ -58,10 +61,7 @@ func (b *notify) wait(k Kind) {
 	b.mu.Lock()
 	b.waiting |= k
 	b.mu.Unlock()
-	select {
-	case b.signal <- struct{}{}:
-	default:
-	}
+	b.signal.Poke()
 }
 
 func (b *notify) Run(ctx context.Context) {
@@ -70,13 +70,6 @@ func (b *notify) Run(ctx context.Context) {
 	wg.Go(func() { b.listen(ctx) })
 	wg.Go(func() { b.send(ctx) })
 	wg.Wait()
-}
-
-// retry waits before another attempt: longer after each one, and by chance, so
-// that instances don't come back in step.
-func retry(ctx context.Context, attempt int) {
-	d := min(retryFirst<<min(attempt, 10), retryMost)
-	pause(ctx, d/2+mrand.N(d/2))
 }
 
 func (b *notify) listen(ctx context.Context) {
@@ -99,7 +92,7 @@ func (b *notify) listen(ctx context.Context) {
 		if !since.IsZero() && time.Since(since) > retryMost {
 			attempt = 0
 		}
-		retry(ctx, attempt)
+		pace.Sleep(ctx, retry.After(attempt+1))
 	}
 }
 
@@ -138,7 +131,7 @@ func (b *notify) send(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-b.signal:
+		case <-b.signal.C():
 		}
 		k := b.take()
 		if k == 0 {
@@ -157,7 +150,7 @@ func (b *notify) send(ctx context.Context) {
 		}()
 		if err == nil {
 			attempt = 0
-			pause(ctx, sendGap)
+			pace.Sleep(ctx, sendGap)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -171,8 +164,8 @@ func (b *notify) send(ctx context.Context) {
 		if attempt == 0 {
 			b.log.Warn("bus: can't tell other instances; they look at the database instead", "err", err)
 		}
-		retry(ctx, attempt)
 		attempt++
+		pace.Sleep(ctx, retry.After(attempt))
 		b.wait(k)
 	}
 }
@@ -189,15 +182,6 @@ func (b *notify) Flush(ctx context.Context) {
 	}
 	if err != nil {
 		b.log.Warn("bus: can't tell other instances of the last changes; they look at the database instead", "err", err)
-	}
-}
-
-func pause(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
 	}
 }
 

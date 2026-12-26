@@ -295,7 +295,7 @@ func testCancelInInbox(t *suite) {
 	const rows = 100
 	thread := t.thread("acme")
 	ids := t.backlog(thread, rows)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: thread})
 	t.ok(err)
 	t.equal([]any{t.turns(thread), t.find(ids[0]).Turn.Status}, []any{0, model.TurnPending})
 	later := t.submitIn(thread, store.Submission{}, nil).Turn.ID
@@ -320,7 +320,7 @@ func testCancelInInbox(t *suite) {
 	one := t.thread("acme")
 	ids = t.backlog(one, 3)
 	for range 2 { // a repeat changes nothing
-		running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: ids[1]})
+		running, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: ids[1]})
 		t.ok(err)
 		t.equal(len(running), 0)
 	}
@@ -332,7 +332,7 @@ func testCancelInInbox(t *suite) {
 	// Behind a parked turn, which gets no reason to go on by it.
 	parked := t.park("acme", "v1")
 	id := t.submitIn(parked, store.Submission{}, nil).Turn.ID
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 	t.ok(err)
 	t.move(parked)
 	t.equal([]any{t.find(id).Turn.CancelRequested, t.peek(parked).Settle, t.peek(parked).Cancelled}, []any{true, true, false})
@@ -340,7 +340,7 @@ func testCancelInInbox(t *suite) {
 	// Steer that is cancelled before it got to the running turn never gets there.
 	l, turn := t.running("acme", "w1")
 	id = t.submitIn(l.Thread, store.Submission{Mode: model.SubmitSteer}, nil).Turn.ID
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 	t.ok(err)
 	moved := t.move(l.Thread)
 	t.equal([]any{moved[0].Steered, moved[0].Turn.ID, moved[0].Turn.CancelRequested}, []any{false, id, true})
@@ -354,7 +354,7 @@ func testCancelInInbox(t *suite) {
 	t.end(lc, t.peek(child).Head, model.TurnDone)
 	t.release(lc, true)
 	id = t.submitIn(child, store.Submission{}, nil).Turn.ID
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Tree: l.Thread})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Tree: l.Thread})
 	t.ok(err)
 	t.move(child)
 	t.equal(t.find(id).Turn.CancelRequested, true)
@@ -365,7 +365,7 @@ func testCancelInInbox(t *suite) {
 func testCancelledRepeat(t *suite) {
 	cancel := func(thread, id string) store.Submitted {
 		t.Helper()
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 		t.ok(err)
 		moved := t.move(thread)
 		t.equal([]any{len(moved), moved[0].ID, moved[0].Created}, []any{1, id, false})
@@ -403,7 +403,7 @@ func testCancelledRepeat(t *suite) {
 	t.send(l.Thread, store.Submission{Key: "k", Mode: model.SubmitSteer})
 	repeat := t.row(l.Thread, 1, "k", model.SubmitQueue, store.OriginAPI)
 	next := t.row(l.Thread, 2, "", model.SubmitQueue, store.OriginAPI)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: repeat})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: repeat})
 	t.ok(err)
 	t.is(t.move(l.Thread)[1].Refused, nil)
 	t.equal(t.find(next).Turn.Status, model.TurnQueued)

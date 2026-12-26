@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -277,14 +278,12 @@ func testFeedOrderInThread(t *suite) {
 			return err
 		})
 	}()
-	for deadline, waits := time.Now().Add(time.Minute), false; !waits; time.Sleep(5 * time.Millisecond) {
-		// It waits for its turn, which is a lock that goes with the child.
+	// It waits for its turn, which is a lock that goes with the child.
+	await.Until(t, "somebody to wait for the second child", func() (waits bool) {
 		t.db.Row(t, []any{&waits}, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
 			AND objid::bigint = uuid_hash('`+children[1]+`')::bigint & 4294967295)`)
-		if time.Now().After(deadline) {
-			t.Fatal("nobody waits for the second child")
-		}
-	}
+		return waits
+	})
 	t.append(l, "first lock")
 	close(finish)
 	t.ok(errors.Join(<-done, <-done))
@@ -418,6 +417,7 @@ func stressFeed(t *suite) {
 					}
 					last[e.ThreadID]++
 					n++
+					t.progress()
 				}
 				if at.Before(p.To) {
 					at = p.To
@@ -442,6 +442,7 @@ func stressFeed(t *suite) {
 			}); err != nil {
 				return err
 			}
+			t.progress()
 		}
 		return nil
 	})
@@ -538,7 +539,7 @@ func testCancelledOf(t *suite) {
 	}
 	cancel := func(thread string) {
 		t.Helper()
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: thread})
 		t.ok(err)
 	}
 	a, turnA := t.running("acme", "w1")
@@ -556,7 +557,7 @@ func testCancelledOf(t *suite) {
 	// A turn that waits behind another one, or that a claim before this one
 	// started, is nothing to tell the owner of.
 	queued := t.submit(a.Thread)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: queued})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: queued})
 	t.ok(err)
 	t.equal(list("w1"), []store.RunningTurn{ofA})
 	t.release(a, true)

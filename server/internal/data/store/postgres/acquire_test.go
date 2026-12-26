@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -69,10 +70,10 @@ func TestLockedWritesHoldNoConnection(t *testing.T) {
 	for range writes {
 		go func() { errs <- s.Fenced(ctx, m.threads[0], nothing) }()
 	}
-	until(t, "all of them wait", func() bool { return s.Waiting() == writes })
+	await.Until(t, "all of them to wait", func() bool { return s.Waiting() == writes })
 	missed := s.Missed()
-	until(t, "one has tried again", func() bool { return s.Missed() > missed })
-	until(t, "no connection is in use", func() bool { return pool.Stat().AcquiredConns() == 0 })
+	await.Until(t, "one to try again", func() bool { return s.Missed() > missed })
+	await.Until(t, "no connection to be in use", func() bool { return pool.Stat().AcquiredConns() == 0 })
 	quick, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := s.Fenced(quick, m.threads[1], nothing); err != nil {
@@ -119,7 +120,7 @@ func TestRunnersGoFirst(t *testing.T) {
 			}
 		})
 	}
-	until(t, "the answers wait", func() bool { return s.Waiting() == answers && s.Missed() > 0 })
+	await.Until(t, "the answers to wait", func() bool { return s.Waiting() == answers && s.Missed() > 0 })
 	wg.Go(func() {
 		if err := s.Fenced(ctx, m.threads[0], func(f store.Fenced) error {
 			if _, answered, err := f.TakeAnswer(ctx, turn, "q"); err != nil || answered {
@@ -130,10 +131,10 @@ func TestRunnersGoFirst(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	until(t, "the runner's write waits too", func() bool { return s.Waiting() == answers+1 })
+	await.Until(t, "the runner's write to wait too", func() bool { return s.Waiting() == answers+1 })
 	// The answer that is trying now may still get the thread if it is free by then.
 	missed := s.Missed()
-	until(t, "the next has tried", func() bool { return s.Missed() > missed })
+	await.Until(t, "the next to try", func() bool { return s.Missed() > missed })
 	release()
 	wg.Wait()
 }
@@ -171,7 +172,7 @@ func TestOneLastResort(t *testing.T) {
 	for _, l := range m.threads {
 		go func() { errs <- s.Fenced(ctx, l, nothing) }()
 	}
-	until(t, "one waits in Postgres", func() bool { return waiters(t, m.db, name) > 0 })
+	await.Until(t, "one to wait in Postgres", func() bool { return waiters(t, m.db, name) > 0 })
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if n := waiters(t, m.db, name); n > 1 {
 			t.Fatalf("%d writes wait in Postgres; want one", n)
@@ -208,8 +209,8 @@ func TestLockWaitEnds(t *testing.T) {
 			_, err := s.Answer(ctx, thread, thread, "q", json.RawMessage(`1`))
 			return err
 		}},
-		{"Cancel", thread, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, store.CancelTarget{Thread: thread}); return err }},
-		{"Cancel of a tree", child, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, store.CancelTarget{Tree: thread}); return err }},
+		{"Cancel", thread, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, model.CancelTarget{Thread: thread}); return err }},
+		{"Cancel of a tree", child, 2 * time.Second, time.Hour, func() error { _, err := s.Cancel(ctx, model.CancelTarget{Tree: thread}); return err }},
 		{"Delete", child, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, child, false) }},
 		{"Delete whose parent is locked", thread, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, child, false) }},
 		{"Delete of a tree", child, 2 * time.Second, time.Hour, func() error { return s.Delete(ctx, thread, true) }},
@@ -257,7 +258,7 @@ func TestLockWaitEndsBeforeTheCall(t *testing.T) {
 			return err
 		},
 		"Cancel": func(ctx context.Context) error {
-			_, err := s.Cancel(ctx, store.CancelTarget{Thread: thread})
+			_, err := s.Cancel(ctx, model.CancelTarget{Thread: thread})
 			return err
 		},
 		"Delete": func(ctx context.Context) error { return s.Delete(ctx, thread, true) },
@@ -281,7 +282,7 @@ func TestLockWaitEndsWithTheCall(t *testing.T) {
 	for range 2 {
 		go func() { errs <- s.Fenced(ctx, m.threads[0], nothing) }()
 	}
-	until(t, "both wait", func() bool { return s.Waiting() == 2 && s.Missed() > 0 })
+	await.Until(t, "both to wait", func() bool { return s.Waiting() == 2 && s.Missed() > 0 })
 	cancel()
 	for range 2 {
 		if err := <-errs; !errors.Is(err, context.Canceled) {
@@ -336,7 +337,7 @@ func TestDeletedDuringTheLastResort(t *testing.T) {
 	tx, _ := open(t, m.db.Pool(), fmt.Sprintf(`DELETE FROM threads WHERE id = '%s'`, thread))
 	done := make(chan error, 1)
 	go func() { done <- s.Fenced(ctx, m.threads[0], nothing) }()
-	until(t, "the write waits in Postgres", func() bool { return waiters(t, m.db, name) == 1 })
+	await.Until(t, "the write to wait in Postgres", func() bool { return waiters(t, m.db, name) == 1 })
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +405,7 @@ func TestSubmitWhoseCallerGoes(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() { own, _, err := s.Submit(ctx, thread, store.Submission{}); done <- answer{own, err} }()
-	until(t, "the submit is being committed", func() bool { return waiters(t, m.db, name) == 1 })
+	await.Until(t, "the submit to be in its commit", func() bool { return waiters(t, m.db, name) == 1 })
 	cancel()
 	if err := commit.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -510,7 +511,7 @@ func TestWaitingWriteIsNext(t *testing.T) {
 	passed, rounds := int64(0), 0
 	for range 100 {
 		had := others.Load()
-		until(t, "one of the others has the thread", func() bool { return others.Load() > had })
+		await.Until(t, "one of the others to have the thread", func() bool { return others.Load() > had })
 		var at atomic.Int64
 		var before int64
 		done := make(chan error, 1)
@@ -611,7 +612,7 @@ func TestChildThatComesUpDuringTheLastResort(t *testing.T) {
 	a, nameA := m.last("1h") // so a deadlock would stay
 	first := make(chan error, 1)
 	go func() { first <- a.FencedTree(ctx, *middles, nothing) }()
-	until(t, "the first write waits for the top", func() bool { return waiters(t, m.db, nameA) == 1 })
+	await.Until(t, "the first write to wait for the top", func() bool { return waiters(t, m.db, nameA) == 1 })
 	if _, _, err := m.db.Store.Submit(ctx, child, store.Submission{}); err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +623,7 @@ func TestChildThatComesUpDuringTheLastResort(t *testing.T) {
 	b, nameB := m.last("1h")
 	second := make(chan error, 1)
 	go func() { second <- b.FencedTree(ctx, *childs, nothing) }()
-	until(t, "the second write waits for the first", func() bool { return waiters(t, m.db, nameB) == 1 })
+	await.Until(t, "the second write to wait for the first", func() bool { return waiters(t, m.db, nameB) == 1 })
 	release()
 	ends(t, "the first write", first)
 	ends(t, "the second write", second)
@@ -639,7 +640,7 @@ func TestDeadlockIsAnotherTry(t *testing.T) {
 	other, _ := open(t, m.db.Pool(), fmt.Sprintf(`SET LOCAL deadlock_timeout = '1min'; SELECT FROM threads WHERE id = '%s' FOR UPDATE`, parent))
 	done := make(chan error, 1)
 	go func() { done <- s.FencedTree(ctx, m.threads[0], nothing) }()
-	until(t, "the write waits for the parent", func() bool { return waiters(t, m.db, name) == 1 })
+	await.Until(t, "the write to wait for the parent", func() bool { return waiters(t, m.db, name) == 1 })
 	if _, err := other.Exec(ctx, fmt.Sprintf(`SELECT FROM threads WHERE id = '%s' FOR UPDATE`, child)); err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +663,7 @@ func TestTurnsOfALargeTree(t *testing.T) {
 	s.SetPatience(3 * time.Second) // it tries for so long, and then waits for so long
 	done := make(chan error, 1)
 	go func() { done <- s.Delete(ctx, parent, true) }()
-	until(t, "the delete waits for the parent", func() bool { return waiters(t, m.db, name) == 1 })
+	await.Until(t, "the delete to wait for the parent", func() bool { return waiters(t, m.db, name) == 1 })
 	var all int
 	var top bool
 	var text string
@@ -690,7 +691,7 @@ func TestDeleteLeavesTheParentsTurn(t *testing.T) {
 	tx, _ := open(t, m.db.Pool(), `SELECT pg_advisory_xact_lock(`+turnOf(parent)+`)`)
 	done := make(chan error, 1)
 	go func() { done <- s.Delete(ctx, child, false) }()
-	until(t, "the delete has missed or is done", func() bool { return s.Missed() > 2 || len(done) > 0 })
+	await.Until(t, "the delete to miss or be done", func() bool { return s.Missed() > 2 || len(done) > 0 })
 	if len(done) > 0 {
 		t.Error("the delete took the parent before the one that waits")
 	}

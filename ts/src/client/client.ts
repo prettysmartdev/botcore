@@ -1,7 +1,6 @@
 import { BotcoreError, encodeJSON } from "../core/index.js";
-import type { Event, Grant, Message } from "../core/index.js";
+import type { ConnectedRunner, Event, Grant, Message, Selector, ThreadFilter, ThreadSummary, TurnSummary } from "../core/index.js";
 import { Conn } from "../wire/index.js";
-import type { ConnectedRunner, Selector, ThreadFilter, ThreadSummary, TurnSummary } from "../wire/index.js";
 import { never, Subscription } from "./subscribe.js";
 import type { SubscribeOptions } from "./subscribe.js";
 

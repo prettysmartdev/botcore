@@ -1,9 +1,26 @@
 import { randomUUID } from "node:crypto";
 
-import { BotcoreError, defaultLogger, errorText, hasCode, Log, quote, shortError, toError } from "../core/index.js";
-import type { Logger } from "../core/index.js";
-import { backoff, Bell, checkURL, Conn, crashed, now, onAbort, Scope, sleep, timer } from "../wire/index.js";
-import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, Offer, Ref, RuntimeInfo, Save } from "../wire/index.js";
+import {
+  backoff,
+  Bell,
+  BotcoreError,
+  defaultLogger,
+  errorText,
+  hasCode,
+  Log,
+  moment,
+  now,
+  onAbort,
+  quote,
+  Lifetime,
+  shortError,
+  sleep,
+  timer,
+  toError,
+} from "../core/index.js";
+import type { Logger, RuntimeInfo } from "../core/index.js";
+import { checkURL, Conn, crashed } from "../wire/index.js";
+import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, Offer, Ref, Save } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
@@ -90,9 +107,9 @@ class Runner {
   readonly #pauseTimeout: number;
 
   // Ends when the runner stops.
-  readonly #running = new Scope();
+  readonly #running = new Lifetime();
   // Outlives #running, for giving the threads up.
-  readonly #grace = new Scope();
+  readonly #grace = new Lifetime();
   // When #grace ends, once the runner stops.
   #stopBy = Infinity;
   readonly #tasks = new Set<Promise<void>>();
@@ -305,6 +322,10 @@ class Runner {
     // as nobody else has the thread, and only botcore knows that.
     h.unrely();
     const end = turn.conclude(err);
+    if (turn.dropped) {
+      await this.#handBack(h, session);
+      return { session: undefined, unstarted: "", stay: false };
+    }
     if (!end) return { session, unstarted, stay: false };
     try {
       return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
@@ -394,6 +415,18 @@ class Runner {
     }
   }
 
+  /**
+   * Closes the instance, if there is one, and gives a thread up whose turn has to run again. The
+   * turn's attempt counts, or one that breaks each time would never end. There is no pause: the
+   * thread may be somebody else's by now, and botcore can't refuse what a pause does. If botcore
+   * isn't told, the lease has to run out.
+   */
+  async #handBack(h: Hold, session: Session | undefined): Promise<void> {
+    h.handedBack(); // from now on, a close that never settles doesn't hold the thread
+    if (session) await this.#close(h, session);
+    await this.#release(h, { refs: {}, release: true, unstarted: "" });
+  }
+
   async #release(h: Hold, save: Save): Promise<void> {
     try {
       try {
@@ -413,18 +446,18 @@ class Runner {
   /** Returns the refs of a paused instance, or none if it can't be paused. */
   async #pause(h: Hold, session: Session | undefined, until: number): Promise<Record<string, string>> {
     if (!session?.pause) return {};
-    const scope = new Scope(h.owned.signal);
-    const limit = timer(() => scope.end(new Error("the time to pause is over")), until - now());
+    const lifetime = new Lifetime(h.owned.signal);
+    const limit = timer(() => lifetime.end(new Error("the time to pause is over")), until - now());
     let refs: Record<string, string> = {};
     const err = await guard(async () => {
-      scope.signal.throwIfAborted();
-      refs = { ...(await session.pause!(scope.signal)) };
+      lifetime.signal.throwIfAborted();
+      refs = { ...(await session.pause!(lifetime.signal)) };
       for (const [key, value] of Object.entries(refs)) {
         if (typeof value !== "string") throw invalid(`the value of ref ${JSON.stringify(key)} is not a string`);
       }
     });
     clearTimeout(limit);
-    scope.end(new Error("the pause is over"));
+    lifetime.end(new Error("the pause is over"));
     if (!err) return refs;
     h.log.warn("pausing the instance failed, so its refs stay as they were", { error: err });
     return {};
@@ -442,19 +475,19 @@ class Runner {
 
     // The instance outlives the turn and, for its pause, the runner's own signal. But the
     // turn's end also ends an open that is still going on.
-    const scope = new Scope(h.owned.signal);
-    const cut = () => scope.end(turn.signal.reason);
+    const lifetime = new Lifetime(h.owned.signal);
+    const cut = () => lifetime.end(turn.signal.reason);
     turn.signal.addEventListener("abort", cut);
     if (turn.signal.aborted) cut();
     const th = toThread(a.thread.id, a.thread.scope, a.thread.refs, a.thread.lastSeq, Number(a.lease.epoch));
     let session: Session | undefined;
     const err = await guard(async () => {
-      session = await rt.open(th, scope.signal);
+      session = await rt.open(th, lifetime.signal);
       if (!session) throw new Error("the runtime returned no session");
     });
     turn.signal.removeEventListener("abort", cut);
     if (err) {
-      scope.end(err);
+      lifetime.end(err);
       throw new Error(`opening the instance: ${errorText(err)}`, { cause: err });
     }
     if (turn.signal.aborted) {
@@ -471,7 +504,7 @@ class Runner {
    */
   async #awaitClosed(signal: AbortSignal, closed: Promise<void> | undefined, log: Log): Promise<void> {
     if (!closed) return;
-    const limit = new Scope(signal);
+    const limit = new Lifetime(signal);
     const late = sleep(this.#pauseTimeout, limit.signal).then(
       () => log.warn("an earlier instance of the thread is still not closed, carrying on without waiting"),
       () => {},
@@ -567,7 +600,7 @@ class Runner {
    * here relies on.
    */
   async #beat(signal: AbortSignal, holds: Hold[], limit: number): Promise<boolean> {
-    const sent = now();
+    const sent = moment();
     let states: Map<string, LeaseState>;
     try {
       const leases = holds.map((h) => h.lease);

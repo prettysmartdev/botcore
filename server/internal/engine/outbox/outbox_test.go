@@ -1,6 +1,7 @@
 package outbox_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -22,6 +25,34 @@ import (
 )
 
 var quiet = slog.New(slog.DiscardHandler)
+
+// testOptions sets what a test leaves out to what botcore uses.
+func testOptions(o outbox.Options) outbox.Options {
+	tuned := config.Tuned()
+	o.Sweep, o.Redelivery = cmp.Or(o.Sweep, time.Second), cmp.Or(o.Redelivery, time.Minute)
+	o.Batch = cmp.Or(o.Batch, tuned.OutboxBatch)
+	o.Retry, o.RetryMost = cmp.Or(o.Retry, tuned.OutboxRetry), cmp.Or(o.RetryMost, tuned.OutboxRetryMost)
+	o.Logger = cmp.Or(o.Logger, quiet)
+	return o
+}
+
+// The outbox has no value of its own.
+func TestNewChecksOptions(t *testing.T) {
+	for name, without := range map[string]func(*outbox.Options){
+		"a sweep interval":  func(o *outbox.Options) { o.Sweep = 0 },
+		"a redelivery time": func(o *outbox.Options) { o.Redelivery = 0 },
+		"a batch":           func(o *outbox.Options) { o.Batch = 0 },
+		"a retry":           func(o *outbox.Options) { o.Retry = 0 },
+		"a longest wait":    func(o *outbox.Options) { o.RetryMost = 0 },
+		"a logger":          func(o *outbox.Options) { o.Logger = nil },
+	} {
+		o := testOptions(outbox.Options{})
+		without(&o)
+		if _, err := outbox.New(nil, o); err == nil {
+			t.Errorf("New accepted options without %s", name)
+		}
+	}
+}
 
 func TestNewChecksTargets(t *testing.T) {
 	send := func(context.Context, string, driver.Job) error { return nil }
@@ -32,7 +63,7 @@ func TestNewChecksTargets(t *testing.T) {
 		"a queue twice":  {{Name: "a", Queues: []string{"q", "q"}, Send: send}},
 		"a shared queue": {{Name: "a", Queues: []string{"q"}, Send: send}, {Name: "b", Queues: []string{"q"}, Send: send}},
 	} {
-		if _, err := outbox.New(nil, outbox.Options{Targets: targets}); err == nil || strings.HasPrefix(err.Error(), "outbox:") { // operators read it
+		if _, err := outbox.New(nil, testOptions(outbox.Options{Targets: targets})); err == nil || strings.HasPrefix(err.Error(), "outbox:") { // operators read it
 			t.Errorf("New accepted %s", name)
 		}
 	}
@@ -103,10 +134,7 @@ func (m *memory) OutboxReturn(_ context.Context, back model.OutboxEntry) error {
 
 func start(t *testing.T, st outbox.Store, o outbox.Options) (b *outbox.Outbox, stop func()) {
 	t.Helper()
-	if o.Logger == nil {
-		o.Logger = quiet
-	}
-	b, err := outbox.New(st, o)
+	b, err := outbox.New(st, testOptions(o))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +194,7 @@ func TestStored(t *testing.T) {
 		m.add("q2", "x")
 		m.add("nowhere", "y")
 		for range 3 {
-			b.Stored([]model.OutboxJob{{Queue: "nowhere"}, {Queue: "q2"}})
+			b.Stored([]string{"nowhere", "q2"})
 		}
 		now := time.Now()
 		synctest.Wait()
@@ -211,7 +239,7 @@ func TestSendThatHangs(t *testing.T) {
 			id := fmt.Sprint("late", i)
 			m.add("good", id)
 			at := time.Since(began)
-			b.Stored([]model.OutboxJob{{Queue: "good"}})
+			b.Stored([]string{"good"})
 			synctest.Wait()
 			mu.Lock()
 			if got, ok := sent[id]; !ok || got != at {
@@ -275,8 +303,8 @@ func TestStopWhileSettling(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			c := &cancelling{stop: cancel, at: at}
 			c.add("q", "x")
-			b, err := outbox.New(c, outbox.Options{Redelivery: time.Hour, Retry: time.Second, Logger: quiet, Targets: []outbox.Target{{
-				Queues: []string{"q"}, Send: func(context.Context, string, driver.Job) error { return errors.New("no") }}}})
+			b, err := outbox.New(c, testOptions(outbox.Options{Redelivery: time.Hour, Targets: []outbox.Target{{
+				Queues: []string{"q"}, Send: func(context.Context, string, driver.Job) error { return errors.New("no") }}}}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -336,14 +364,7 @@ func (r *rig) counts() (stored, left int) {
 
 func (r *rig) empty() {
 	r.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(2 * time.Millisecond) {
-		if _, left := r.counts(); left == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.Fatal("the outbox never became empty")
-		}
-	}
+	await.Until(r, "the outbox to be empty", func() bool { _, left := r.counts(); return left == 0 })
 }
 
 // Two instances deliver from one outbox, each through a store of its own.

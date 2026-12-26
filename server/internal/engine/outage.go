@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 )
 
 // settleFor is how long the database must have answered before leases that ran
@@ -97,9 +99,7 @@ func (o *outage) watch(ctx context.Context, ask func(context.Context) error) {
 	o.mu.Lock()
 	o.unsettled = time.Now()
 	o.mu.Unlock()
-	t := time.NewTicker(o.pause())
-	defer t.Stop()
-	for {
+	pace.Poller{Every: o.pause()}.Run(ctx, func(ctx context.Context) (bool, error) {
 		o.mu.Lock()
 		if o.stoodStillLocked() {
 			o.beginLocked(time.Time{})
@@ -110,7 +110,7 @@ func (o *outage) watch(ctx context.Context, ask func(context.Context) error) {
 		began := time.Now()
 		err := ask(ctx)
 		if ctx.Err() != nil {
-			return
+			return false, nil
 		}
 		o.asked(err)
 
@@ -122,12 +122,8 @@ func (o *outage) watch(ctx context.Context, ask func(context.Context) error) {
 		o.asking, o.seen = false, time.Now().Round(0)
 		o.tellLocked()
 		o.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+		return false, nil
+	})
 }
 
 // tellLocked logs once a minute that nothing is taken over.

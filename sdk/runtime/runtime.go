@@ -54,7 +54,17 @@ type Runtime interface {
 // it opens another, unless Close takes longer than Config.PauseTimeout.
 type Session interface {
 	// RunTurn runs one turn. Returning nil means that the turn is done, and
-	// any other error than those below that it failed.
+	// any other error than those below that it failed. If the runner stood still
+	// for too long to keep the thread, or a call on t gave up because botcore
+	// couldn't be reached, no failure is stored: the turn runs again, whatever the
+	// error. A time limit of the runtime's own that ends such a call counts too: a
+	// deadline, or a cancel whose cause is a context.DeadlineExceeded. If the limit
+	// is over before the call, or the cancel has another cause, that is the turn's
+	// own failure. A turn of a runtime that can't replay fails all the same.
+	//
+	// It is better to wait for the turn's steps before returning. If the turn runs
+	// again, it does so at once, and the function of a Pure or Idempotent step that
+	// goes on after its ctx has ended can overlap with the next run of it.
 	//
 	// ctx ends when the turn has to stop, and context.Cause says why:
 	// core.ErrCancelled, core.ErrLeaseLost, or that the runner is stopping.
@@ -164,7 +174,8 @@ type Turn interface {
 	// fails. A Once step stores that failure too, because its work was done.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
-	// began earlier and never reported back.
+	// began earlier and never reported back, or if fn failed after the runner
+	// stood still for too long to keep the thread. Then nothing is stored.
 	Step(ctx context.Context, key string, e Effect, fn StepFunc) (json.RawMessage, error)
 	// Ask puts a question to the thread's clients and returns the answer. It
 	// returns core.ErrParked if the turn stops to wait for it: return that from

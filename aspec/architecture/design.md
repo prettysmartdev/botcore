@@ -60,6 +60,21 @@ graph TD
     end
 ```
 
+## Words with one meaning
+
+These could mean several things, and in the code each means one. `foundation.md` has the terms that users see.
+
+| Word | Means | What isn't called that |
+|---|---|---|
+| Feed | The stream of events across threads | The lock that a transaction takes before it stores events: the append lock |
+| Inbox | The table of submits, and what moves them to the queue | What an ACP agent sent during a prompt: its arrivals |
+| Slot | A place for a thread at a runner | Any other limit on what runs at once: places |
+| Hold | A runner holds a thread while it has the lease | To keep the lease with no turn running: keep idle. The time that a question may wait at a runner: the ask limit, except in the setting `BOTCORE_ASK_HOLD_LIMIT` |
+| Joined | The step `Join` has the results of a thread's children | A submit in the app's own transaction: in-app-tx |
+| Scope | The ordered path of tenancy tiers | What ends work with its parent in the TypeScript SDK: a lifetime |
+
+The error that Postgres raises for events that are stored without the append lock still calls it the feed's lock.
+
 ## Major Components
 
 ### Component 1:
@@ -188,6 +203,18 @@ Description and Scope:
   - It is for the runtime's code, which may do what botcore can't refuse. So it is on while a turn runs, while the instance waits for the next one, and while it is paused.
   - It is off while the runner only talks to botcore: from the offer until the accept is answered, and from the end of the turn's work until botcore has the end. Then botcore says whether the thread is lost.
   - After the end of a turn it is on again at once, with what is left of the lease. If heartbeats fail from then on, the runner closes the idle instance, without a pause, before anybody else can have the thread. If more than two thirds had gone by before the end was stored, it counts from the next heartbeat that works.
+- **No failure without a lease:** a runner stores that a turn failed only if the failure is the turn's own. Otherwise it drops the turn as lost, whatever error the runtime returned, and the turn runs again. That is so in two cases:
+  - At least two thirds of the lease went by without a call that extended it, at some time since the turn was accepted. The process may have stood still, and then every call that was on its way, to botcore or to anybody else, fails at once when it goes on, maybe before the self-stop runs. The runner looks at the time of day as well, because the clock that timers use can stop with a suspended machine. The time of day decides only this, and never stops a turn: it can be set.
+  - A call of the turn gave up, after as long as a lease lasts, without a definite answer: botcore couldn't be reached or was unavailable. The lease may still stand, because the heartbeats arrived. A time limit that the runtime set for the call counts in the same way if it ends the call before botcore has answered. One that is over before the call is made doesn't, and neither does one on a wait, such as `Ask`, after botcore has said that there is nothing yet. A cancel by the runtime doesn't either, unless its cause is a time limit: it wanted the call no more. Neither does a try to store a part of a step's text that a later try makes up for.
+  - The runner gives the thread of a dropped turn back: it closes the instance, without a pause, and then releases the thread. The turn runs again at once, at any runner, and what this one still had on its way to botcore is refused from then on. The run counts as an attempt.
+  - A step's function that the runtime didn't wait for has been told to stop, but nothing makes it. Right after a drop, a `pure` or `idempotent` function can so overlap with its own rerun, which those effects allow. A `once` function isn't run again. A runtime avoids it if `RunTurn` waits for its steps.
+  - Nothing waits between the runs. A call without an answer takes a whole lease, so an outage uses up the attempts slowly. But if the runtime has a short time limit, and botcore is slow and not away, each run ends with that limit, and the attempts can be used up within seconds. The turn then fails with botcore's message.
+  - If botcore can't be told, or the self-stop has ended the turn already, the thread isn't released, and its lease isn't renewed any more. Late writes are refused once the thread is claimed again, not once the lease has run out. This has two costs. If no other runner can have the turn, it waits as long as any lost turn does, up to 75 seconds with the default lease. And when botcore offers the thread elsewhere, it takes the runner for dead and ends its work stream, which a healthy runner opens again.
+  - A turn whose runtime can't replay is not dropped. It would only fail later, with less of a reason. So its failure is stored as it is, and a `once` step's too. Only after the self-stop it fails as it does when a runner dies.
+  - A turn that had its last attempt is dropped like any other, because the runner doesn't know how many there are. It fails with botcore's message, and the runtime's error is only in the runner's log.
+  - A definite refusal of botcore's, such as `invalid`, `busy` or `internal`, is an answer: the runtime gets it, and the turn can fail with it. A turn that is done or cancelled ends as such, also past the end of the lease.
+  - In the first case, a `once` step whose work fails isn't stored as failed either. The runtime gets `outcome_unknown` at once, and so does a rerun, because nobody knows whether the work was done. A runtime that turns failures into results can ask the step whether it was interrupted. The Open Responses runtime does that for its tools.
+  - The server doesn't refuse the end of a turn because its lease has run out, as long as nobody else has claimed the thread. Without that, an outage would cost finished results.
 
 | Effect | On a rerun | Used for |
 |---|---|---|
@@ -313,6 +340,7 @@ Description and Scope:
   | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. It is only sent if the runner has no stream at the instance that took the call. If that stream is dead and not yet known to be, the next sweep finds the thread. |
   | Submits that waited were decided | Asks at once what became of those that calls wait for here. It is only sent if the call doesn't wait at the instance that decided its submit. |
 
+- Commit first, announce second, in one place: the store reports what each commit did to one function of the engine, which sends the kinds for it. Only a free slot is sent by the operation that frees it.
 - A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
 - An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
 - Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.

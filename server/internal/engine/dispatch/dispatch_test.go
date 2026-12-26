@@ -5,12 +5,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 func newRunner(id, runtime, version string, drops *int) *dispatch.Runner {
-	return &dispatch.Runner{ID: id, Runtimes: map[string]turn.Runtime{runtime: {Version: version}}, Drop: func() { *drops++ }}
+	return &dispatch.Runner{ID: id, Runtimes: map[string]model.RuntimeInfo{runtime: {Version: version}}, Drop: func() { *drops++ }}
 }
 
 func TestFor(t *testing.T) {

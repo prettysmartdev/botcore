@@ -12,7 +12,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/devdir"
-	"github.com/prettysmartdev/botcore/server/internal/data/schema"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 // The results of a check.
@@ -50,7 +50,7 @@ type DoctorOptions struct {
 	// URL is the botcore to look at. Empty means BOTCORE_URL, or the one that
 	// "botcore dev" has or had in Dir.
 	URL string
-	// Dir is the directory of "botcore dev". Empty means DevDir.
+	// Dir is the directory of "botcore dev". Empty means config.DevDir.
 	Dir   string
 	Probe Prober
 }
@@ -61,7 +61,7 @@ const clockOff = 5 * time.Second
 type doctor struct {
 	o      DoctorOptions
 	getenv func(string) string
-	cfg    Config
+	cfg    config.Config
 	checks []Check
 }
 
@@ -72,9 +72,9 @@ func (d *doctor) add(name, status, message, fix string) {
 // Doctor looks at what botcore needs, changes nothing, and reports whether all is
 // well. An error is one of the settings.
 func Doctor(ctx context.Context, o DoctorOptions, getenv func(string) string) (checks []Check, well bool, err error) {
-	o.Dir = cmp.Or(o.Dir, DevDir)
+	o.Dir = cmp.Or(o.Dir, config.DevDir)
 	// BOTCORE_TOKEN is the one to connect with here, and can be that of botcore dev.
-	cfg, _, err := ResolveConfig(nil, func(name string) string {
+	cfg, _, err := config.Resolve(nil, func(name string) string {
 		if name == "BOTCORE_TOKEN" {
 			return ""
 		}
@@ -108,7 +108,7 @@ func (d *doctor) database(ctx context.Context) {
 		}
 	}
 	db, err := openDatabase(ctx, d.cfg)
-	var version *SchemaError
+	var version *model.SchemaError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		fix := "start \"botcore dev\", or set " + config.DatabaseEnv + " if there is a database elsewhere"
@@ -123,7 +123,7 @@ func (d *doctor) database(ctx context.Context) {
 		fix := versionFix(version)
 		if d.getenv(config.DatabaseEnv) == "" {
 			fix = "start \"botcore dev\", which brings it to this version"
-			if !errors.Is(err, ErrNotMigrated) {
+			if !errors.Is(err, model.ErrNotMigrated) {
 				fix = "use a newer botcore, or start \"botcore dev --reset\", which deletes the database with all its threads"
 			}
 		}
@@ -141,7 +141,7 @@ func (d *doctor) database(ctx context.Context) {
 	}
 	defer db.Close()
 	d.add("database", CheckOK, what+" can be reached", "")
-	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", schema.Version), "")
+	d.add("schema", CheckOK, fmt.Sprintf("the schema is at version %d, as this botcore needs it", model.SchemaVersion), "")
 
 	began := time.Now()
 	now, err := db.Store.Now(ctx)
@@ -179,7 +179,7 @@ func (d *doctor) address(ctx context.Context) error {
 			}
 			at, listen = "http://"+net.JoinHostPort(reachable(cmp.Or(host, "127.0.0.1")), port), d.cfg.Listen
 		} else {
-			token = cmp.Or(token, DevToken)
+			token = cmp.Or(token, config.DevToken)
 		}
 	}
 	u, err := address(at)

@@ -20,6 +20,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // reader follows a set of threads and checks what it gets: every event of a
@@ -122,17 +123,6 @@ func (r *reader) check(ctx context.Context, t *testing.T, c *client.Client, thre
 	}
 }
 
-func until(ctx context.Context, t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for !ok() {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s", what)
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
 // writer is a runtime whose turns write text for a while, in several steps.
 func writer(steps, chunks int, every time.Duration) scripted {
 	return scripted{name: "writer", run: func(ctx context.Context, _ runtime.Thread, tn runtime.Turn) error {
@@ -190,7 +180,7 @@ func TestFailureBus(t *testing.T) {
 		readers = append(readers, e.read(e.client(i), fmt.Sprintf("reader %d", i), client.Under("acme"), client.Now(), nil))
 	}
 	for _, r := range readers {
-		until(ctx, t, "the readers", r.isLive)
+		testkit.Until(ctx, t, "the readers", r.isLive)
 	}
 
 	db := must(pgx.Connect(ctx, os.Getenv("BOTCORE_TEST_DATABASE_URL")))(t)
@@ -229,7 +219,7 @@ func TestFailureBus(t *testing.T) {
 	}
 	started := time.Now()
 	for _, r := range readers {
-		until(ctx, t, "the turns to end", func() bool { return r.ended() == threads*turns })
+		testkit.Until(ctx, t, "the turns to end", func() bool { return r.ended() == threads*turns })
 	}
 	took := time.Since(started)
 	close(stop)
@@ -274,9 +264,9 @@ func TestPollBus(t *testing.T) {
 		most.Store(max(most.Load(), int64(time.Since(ev.Time))))
 	})
 	near := e.read(c, "same instance", client.Thread(th), client.Now(), nil)
-	until(ctx, t, "the readers", func() bool { return r.isLive() && near.isLive() })
+	testkit.Until(ctx, t, "the readers", func() bool { return r.isLive() && near.isLive() })
 	turn := must(c.Submit(ctx, th, client.Input{Text: "go"}))(t).Turn
-	until(ctx, t, "the end of the turn", func() bool { return r.ended() == 1 && near.ended() == 1 })
+	testkit.Until(ctx, t, "the end of the turn", func() bool { return r.ended() == 1 && near.ended() == 1 })
 	r.check(ctx, t, c, []core.ThreadID{th}, 0)
 	near.check(ctx, t, c, []core.ThreadID{th}, 0)
 	near.mu.Lock()
@@ -320,7 +310,7 @@ func TestFailureReaders(t *testing.T) {
 	}
 	all := e.read(e.client(0), "all", client.Under("acme"), client.Now(), nil)
 	tree := e.read(e.client(1), "tree", client.Tree(ids[0]), client.Beginning(), nil)
-	until(ctx, t, "the readers", func() bool { return all.isLive() && tree.isLive() })
+	testkit.Until(ctx, t, "the readers", func() bool { return all.isLive() && tree.isLive() })
 	for _, th := range ids {
 		for n := range turns {
 			must(retry(ctx, func() (client.Submitted, error) {
@@ -342,13 +332,13 @@ func TestFailureReaders(t *testing.T) {
 		all.mu.Unlock()
 		time.Sleep(300 * time.Millisecond)
 	}
-	until(ctx, t, "the tree's reader", func() bool { return tree.ended() == turns })
+	testkit.Until(ctx, t, "the tree's reader", func() bool { return tree.ended() == turns })
 	all.check(ctx, t, c, ids, 0)
 	tree.check(ctx, t, c, ids[:1], 0)
 
 	// From the cursor of a while ago, exactly what came after it.
 	again := e.read(e.client(0), "again", client.Under("acme"), client.After(half), nil)
-	until(ctx, t, "the one from an old cursor", again.isLive)
+	testkit.Until(ctx, t, "the one from an old cursor", again.isLive)
 	again.mu.Lock()
 	defer again.mu.Unlock()
 	if again.err != nil || again.reloads != 0 {
@@ -372,7 +362,7 @@ func TestJoinInTheMiddle(t *testing.T) {
 	c := e.client(0)
 	th := threadUnder(ctx, t, c, "writer", "acme")
 	first := e.read(c, "first", client.Thread(th), client.Now(), nil)
-	until(ctx, t, "the first reader", first.isLive)
+	testkit.Until(ctx, t, "the first reader", first.isLive)
 	turn := must(c.Submit(ctx, th, client.Input{Text: "go"}))(t).Turn
 	key := string(turn) + "/s0"
 	got := func(r *reader) string {
@@ -380,13 +370,13 @@ func TestJoinInTheMiddle(t *testing.T) {
 		defer r.mu.Unlock()
 		return r.text[key]
 	}
-	until(ctx, t, "text that is stored", func() bool { return len(got(first)) > len(written(0, 25)) })
+	testkit.Until(ctx, t, "text that is stored", func() bool { return len(got(first)) > len(written(0, 25)) })
 	late := e.read(c, "late", client.Thread(th), client.Beginning(), nil)
-	until(ctx, t, "the late reader", func() bool { return late.isLive() && got(late) != "" })
+	testkit.Until(ctx, t, "the late reader", func() bool { return late.isLive() && got(late) != "" })
 	if late.ended() > 0 {
 		t.Error("the step ended before the reader came")
 	}
-	until(ctx, t, "the end", func() bool { return first.ended() == 1 && late.ended() == 1 })
+	testkit.Until(ctx, t, "the end", func() bool { return first.ended() == 1 && late.ended() == 1 })
 	for _, r := range []*reader{first, late} {
 		r.check(ctx, t, c, []core.ThreadID{th}, 0)
 		if got(r) != written(0, chunks) {
@@ -455,7 +445,7 @@ func TestTreeOfHundredChildren(t *testing.T) {
 		t.Errorf("%d children ran at once in one slot", most.Load())
 	}
 	// A reader of the tree sees the children that were spawned after it came.
-	until(ctx, t, "the tree's events", func() bool { return r.ended() == children+1 })
+	testkit.Until(ctx, t, "the tree's events", func() bool { return r.ended() == children+1 })
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil || len(r.events) != children+1 {
@@ -523,7 +513,7 @@ func TestLiveLatency(t *testing.T) {
 			late = append(late, d)
 		}
 	})
-	until(ctx, t, "the reader", r.isLive)
+	testkit.Until(ctx, t, "the reader", r.isLive)
 	var wg sync.WaitGroup
 	for w := range 8 {
 		wg.Go(func() {
@@ -545,7 +535,7 @@ func TestLiveLatency(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	until(ctx, t, "all turns to run", func() bool { mu.Lock(); defer mu.Unlock(); return started == turns })
+	testkit.Until(ctx, t, "all turns to run", func() bool { mu.Lock(); defer mu.Unlock(); return started == turns })
 	mu.Lock()
 	measuring = true
 	mu.Unlock()
@@ -555,7 +545,7 @@ func TestLiveLatency(t *testing.T) {
 	all := slices.Clone(late)
 	mu.Unlock()
 	enough.Store(true)
-	until(ctx, t, "all turns to end", func() bool { return r.ended() == turns })
+	testkit.Until(ctx, t, "all turns to end", func() bool { return r.ended() == turns })
 	r.check(ctx, t, c, threads, 0)
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -32,6 +33,10 @@ type turn struct {
 	// ctx ends when the turn has to stop. Its cause says why.
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	// unanswered is set when a call gave up, and nobody knows whether botcore did
+	// what it asked for.
+	unanswered atomic.Bool
+	dropped    bool // conclude has decided that the turn has to run again
 
 	mu        sync.Mutex
 	began     map[string]bool // the steps that ran here
@@ -87,11 +92,41 @@ func (t *turn) conclude(err error) *wire.End {
 		t.log.Info("runner is stopping, leaving the turn to another one")
 		return nil
 	default:
-		t.log.Warn("turn failed", "error", err)
 		end.Status, end.Error = wire.TurnFailed, wire.StoredText(err)
+	}
+	if end.Status == wire.TurnFailed {
+		if why := t.noFailure(); why != "" {
+			t.log.Warn("dropping the turn, so that it runs again: "+why, "error", err)
+			t.dropped = true
+			return nil
+		}
+		t.log.Warn("turn failed", "error", err)
 	}
 	return end
 }
+
+// noFailure says why a failure of the turn may only show that this runner was cut
+// off or stood still, whatever error the runtime has made of that. Then it mustn't be
+// stored, as that is for good. Without a reason it is empty.
+//
+// A turn that can't be replayed would only fail later, with less of a reason. So its
+// failure is stored.
+func (t *turn) noFailure() string {
+	switch {
+	case !t.hold.runtime.Replay:
+		return ""
+	case t.lapsed():
+		return "the lease was not renewed in time"
+	case t.unanswered.Load():
+		return "botcore gave no answer to one of its calls"
+	default:
+		return ""
+	}
+}
+
+// lapsed reports whether what breaks in the turn now may have broken because the runner
+// stood still, and the turn can run again.
+func (t *turn) lapsed() bool { return t.hold.runtime.Replay && t.hold.lapsed() }
 
 func (t *turn) ID() core.TurnID { return t.info.ID }
 
@@ -121,8 +156,13 @@ func (t *turn) History(ctx context.Context, after int64) iter.Seq2[core.Event, e
 		ctx, done := t.bind(ctx)
 		defer done()
 		for after := after; ; {
+			if ctx.Err() != nil {
+				yield(core.Event{}, context.Cause(ctx))
+				return
+			}
 			events, last, err := t.hold.calls.ListEvents(ctx, t.hold.lease.Thread, after, historyPage)
 			if err := t.check(err); err != nil {
+				t.limited(ctx, err)
 				yield(core.Event{}, err)
 				return
 			}
@@ -161,16 +201,35 @@ func (t *turn) check(err error) error {
 		t.hold.lose(core.ErrLeaseLost)
 	case errors.Is(err, core.ErrParked):
 		t.hold.park()
+	case wire.IsPassing(err):
+		t.unanswered.Store(true)
 	}
 	return err
 }
 
-func (t *turn) begin(ctx context.Context, b wire.Begin) (wire.Outcome, error) {
+// limited notes that a time limit of the runtime's own ended a call before botcore
+// answered. That is no answer either. A cancel is something else, unless it passes on
+// that a time limit has ended: the runtime wanted the call no more. ctx is the call's,
+// and err what it returned. If ctx was over before that, there was no call.
+func (t *turn) limited(ctx context.Context, err error) {
+	cause := context.Cause(ctx)
+	late := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded)
+	if late && t.ctx.Err() == nil && errors.Is(err, cause) {
+		t.unanswered.Store(true)
+	}
+}
+
+// begin tells botcore that a step begins. again says that botcore has answered the same
+// before, with nothing but to wait.
+func (t *turn) begin(ctx context.Context, b wire.Begin, again bool) (wire.Outcome, error) {
 	if ctx.Err() != nil {
 		return wire.Outcome{}, context.Cause(ctx)
 	}
 	b.Turn = t.info.ID
 	o, err := t.hold.calls.BeginStep(ctx, b)
+	if err != nil && !again {
+		t.limited(ctx, err)
+	}
 	return o, t.check(err)
 }
 
@@ -207,8 +266,8 @@ func outcomeUnknown(key string) error {
 func (t *turn) await(ctx context.Context, b wire.Begin) (json.RawMessage, error) {
 	ctx, done := t.bind(ctx)
 	defer done()
-	for {
-		o, err := t.begin(ctx, b)
+	for again := false; ; again = true {
+		o, err := t.begin(ctx, b, again)
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +372,7 @@ func (t *turn) Step(ctx context.Context, key string, e Effect, fn StepFunc) (jso
 	defer done()
 	// Only here it is known whether this is a second run of the step or the
 	// answer to the first call got lost.
-	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e), Rerun: t.hasBegun(key)})
+	o, err := t.begin(ctx, wire.Begin{Key: key, Effect: wire.Effect(e), Rerun: t.hasBegun(key)}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -382,6 +441,13 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 	}
 	if e != Once {
 		return err
+	}
+	if t.lapsed() {
+		// It was cut short too, in its own way. A rerun hears the same.
+		return &core.Error{
+			Code:    core.CodeOutcomeUnknown,
+			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
+		}
 	}
 	if ferr := s.flush(t.hold.owned, true); ferr != nil {
 		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)

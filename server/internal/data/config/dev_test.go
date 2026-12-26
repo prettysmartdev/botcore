@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 func TestResolveDev(t *testing.T) {
@@ -32,7 +34,7 @@ func TestResolveDev(t *testing.T) {
 	if served, _, err := Resolve(nil, func(string) string { return "" }); err != nil || c.LeaseTTL != served.LeaseTTL {
 		t.Errorf("a lease lasts %s, and with serve %s, %v", c.LeaseTTL, served.LeaseTTL, err)
 	}
-	if _, _, err := Resolve(nil, func(k string) string { return env[k] }); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "botcore dev") {
+	if _, _, err := Resolve(nil, func(k string) string { return env[k] }); !errors.Is(err, model.ErrConfig) || !strings.Contains(err.Error(), "botcore dev") {
 		t.Errorf("another botcore with the token of dev mode: %v", err)
 	}
 }

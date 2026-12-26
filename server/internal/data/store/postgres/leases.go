@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -160,8 +159,8 @@ func columns(runtimes []store.RuntimeVersion) (names, versions, tenants []string
 
 // Claim implements store.Store.
 func (s *Store) Claim(ctx context.Context, thread, owner string, ttl time.Duration) (*model.Lease, error) {
-	if owner == "" {
-		return nil, fmt.Errorf("%w: a claim needs an owner", model.ErrInvalid)
+	if err := model.CheckOwner(owner); err != nil {
+		return nil, err
 	}
 	if !isID(thread) {
 		return nil, nil
@@ -191,7 +190,7 @@ const (
 
 // Renew implements store.Store. A lease that ran out is still renewed if
 // nobody else has claimed the thread.
-func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]store.LeaseState, error) {
+func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Duration) ([]model.LeaseState, error) {
 	var ids []string
 	var open []model.Lease // not renewed yet, and not known to be lost
 	for _, l := range leases {
@@ -248,14 +247,14 @@ func (s *Store) Renew(ctx context.Context, leases []model.Lease, ttl time.Durati
 		return nil, dbErr(ctx, err)
 	}
 
-	states := make([]store.LeaseState, len(leases))
+	states := make([]model.LeaseState, len(leases))
 	for i, l := range leases {
 		row, ok := known[l]
 		if !ok {
-			states[i] = store.LeaseState{Thread: l.Thread, Lost: true}
+			states[i] = model.LeaseState{Thread: l.Thread, Lost: true}
 			continue
 		}
-		states[i] = store.LeaseState{Thread: l.Thread, NotRenewed: !row.extended, Waiting: row.waiting}
+		states[i] = model.LeaseState{Thread: l.Thread, NotRenewed: !row.extended, Waiting: row.waiting}
 		t := running[l.Thread]
 		if t.CancelRequested {
 			states[i].CancelledTurn = t.ID

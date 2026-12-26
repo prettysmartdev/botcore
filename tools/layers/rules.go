@@ -22,6 +22,11 @@ type rule struct {
 	pkgs  []string // the packages the rule is for
 	may   []string // what any of their files may import
 	tests []string // what only their test files may import, as well as may
+	// shows is whose names their exported declarations may have. Nil means all that
+	// they may import, which the check of the imports sees to. shows.go has more.
+	shows []string
+	// except are the exported names that shows doesn't hold for.
+	except []string
 }
 
 // The layers of the server, named once so the rules read like the tables in
@@ -29,10 +34,13 @@ type rule struct {
 const (
 	driver = "server/driver"
 	model  = "server/internal/data/model"
+	config = "server/internal/data/config"
 	l0     = "server/internal/data/..."
 	// dbtest gives the tests of every layer a real database.
 	dbtest    = "server/internal/data/dbtest"
 	storetest = "server/internal/data/store/storetest"
+	// await is how the server's tests wait for something.
+	await = "server/internal/await"
 	// The suites for drivers. They are public, so that a module outside can run
 	// them, and stand on the layers that they test a driver with.
 	queuetest  = "server/driver/queuetest"
@@ -53,6 +61,8 @@ const (
 	// runtimetest is the public helper for testing a runtime. It builds on
 	// wiretest, so that a runtime's author needs neither.
 	runtimetest = "sdk/runtime/runtimetest"
+	// testkit is for tests that run whole processes.
+	testkit = "testkit"
 )
 
 // rules covers every package in the repository. The first rule that matches a
@@ -60,86 +70,127 @@ const (
 // be given a layer.
 var rules = []rule{
 	{layer: "contract", pkgs: []string{driver}},
+	{layer: "test helper", pkgs: []string{await}},
 	// The store suite sets up the databases it runs on.
-	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest}},
+	{layer: "L0 store suite", pkgs: []string{storetest}, may: []string{driver, l0, dbtest, await}},
 	{
 		// It counts through a function that it is given, and asks no database.
 		layer: "L0 tenants",
 		pkgs:  []string{"server/internal/data/tenants"},
 		may:   []string{model, "server/internal/data/store"},
+		tests: []string{await},
 	},
-	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}},
+	// Pure rules, which the stores and the engine ask.
+	{layer: "L0 tree", pkgs: []string{"server/internal/data/tree"}, may: []string{model}},
+	{
+		// What a transaction does, once for both stores. It has to work for either, so
+		// it can't use one. Go itself keeps it from everyone but the stores.
+		layer: "L0 store operations",
+		pkgs:  []string{"server/internal/data/store/internal/ops"},
+		may:   []string{model, "server/internal/data/store", "server/internal/data/tree"},
+	},
+	{layer: "L0 data", pkgs: []string{l0}, may: []string{driver, l0}, tests: []string{await}},
 	// The queue suite runs a queue on a real store.
-	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest}},
+	{layer: "L1 queue suite", pkgs: []string{queuetest}, may: []string{driver, l0, l1, dbtest, await}},
 	// The bridge suite runs a bridge on whole instances.
-	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest}},
-	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest}},
-	{layer: "L2 command", pkgs: []string{l2}, may: []string{driver, l0, l1, l2}},
+	{layer: "L2 bridge suite", pkgs: []string{bridgetest}, may: []string{driver, l0, l1, l2, dbtest, await}},
+	{layer: "L1 engine", pkgs: []string{l1}, may: []string{driver, l0, l1}, tests: []string{queuetest, await}},
+	{
+		// The layers above import it and not the ones below, so it shows them no
+		// type of those but plain values and the settings.
+		layer: "L2 command",
+		pkgs:  []string{l2},
+		may:   []string{driver, l0, l1, l2},
+		tests: []string{await},
+		shows: []string{driver, model, config},
+		// NewApp takes a store that is open. The bridge suite and the tests of the
+		// frontends open one themselves, and no other package can: it needs an import
+		// that its rule doesn't have.
+		except: []string{"NewApp"},
+	},
 	{
 		layer: "L3 rpc",
 		pkgs:  []string{rpc},
-		may:   []string{driver, model, l2, rpc, schemas},
+		may:   []string{driver, model, config, l2, rpc, schemas},
 		// End-to-end tests build a real server on the layers below.
-		tests: []string{l0, l1, queuetest},
+		tests: []string{l0, l1, queuetest, await},
 	},
 	{
 		layer: "L3 submit",
 		pkgs:  []string{"server/submit"},
 		may:   []string{driver, model, l2},
-		tests: []string{l0},
+		tests: []string{l0, await},
 	},
-	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, l2, cli}},
+	{layer: "L3 cli", pkgs: []string{cli}, may: []string{driver, model, config, l2, cli}, tests: []string{await}},
 	{
 		// The view in a terminal is a client like any other. Its tests give it a
 		// botcore and a runner.
 		layer: "L3 tui",
 		pkgs:  []string{tui},
 		may:   []string{core, "sdk/client"},
-		tests: []string{embedded, botcoretest, runtime},
+		tests: []string{embedded, botcoretest, runtime, await},
 	},
 	{
 		// The life of one botcore. Its tests make calls to it.
 		layer: "L4 instance",
 		pkgs:  []string{instance},
-		may:   []string{driver, model, l2, rpc},
-		tests: []string{dbtest, schemas},
+		may:   []string{driver, model, config, l2, rpc},
+		tests: []string{dbtest, schemas, await},
 	},
 	// The entry points don't get the RPC frontend, so neither can put an instance
 	// together in a way of its own.
 	{
 		layer: "L4 entry",
 		pkgs:  []string{"server/cmd/botcore"},
-		may:   []string{driver, l2, cli, tui, instance},
+		may:   []string{driver, config, l2, cli, tui, instance},
+		tests: []string{await},
 	},
 	{
 		// The library that a program embeds. Its tests make calls to it.
 		layer: "L4 entry",
 		pkgs:  []string{embedded},
-		may:   []string{driver, l2, instance},
-		tests: []string{schemas},
+		may:   []string{driver, config, l2, instance},
+		tests: []string{schemas, await},
 	},
 	// The helper for tests of programs, on what a program that embeds botcore has.
 	{layer: "L4 test helper", pkgs: []string{botcoretest}, may: []string{embedded}, tests: []string{driver}},
 
+	// Every package of the SDK but those of wire is public, so what one shows is API,
+	// and Go keeps nobody from showing a type of an internal package.
 	{layer: "S0 core", pkgs: []string{core}},
-	{layer: "S1 wire", pkgs: []string{wire + "/..."}, may: []string{core, wire + "/...", schemas}},
-	{layer: "S2 runtimetest", pkgs: []string{runtimetest}, may: []string{core, wire, wire + "/wiretest", runtime}},
+	{
+		layer: "S1 wire",
+		pkgs:  []string{wire + "/..."},
+		may:   []string{core, wire + "/...", schemas},
+		shows: []string{core, wire + "/..."},
+	},
+	{
+		layer: "S2 runtimetest",
+		pkgs:  []string{runtimetest},
+		may:   []string{core, wire, wire + "/wiretest", runtime},
+		shows: []string{core, runtime},
+	},
 	{
 		layer: "S2 runtime",
 		pkgs:  []string{"sdk/runtime/..."},
 		may:   []string{core, wire, "sdk/runtime/..."},
 		tests: []string{wire + "/wiretest"},
+		shows: []string{core, "sdk/runtime/..."},
+		// They are of the type Effect, which is the runtime's own. Only their values
+		// come from wire, so that the two can't differ.
+		except: []string{"Pure", "Idempotent", "Once"},
 	},
 	{
 		layer: "S2 client",
 		pkgs:  []string{"sdk/client/..."},
 		may:   []string{core, wire, "sdk/client/..."},
 		tests: []string{wire + "/wiretest"},
+		shows: []string{core, "sdk/client/..."},
 	},
-	// The adapters use only what a user's own runtime can use.
 	// Stand-ins for what an adapter talks to. They speak only the other side's
 	// protocol, so an example can use them as well as the adapter's tests.
 	{layer: "S3 stand-in", pkgs: []string{"sdk/openresponses/openresponsestest", "sdk/acp/testagent"}},
+	// The adapters use only what a user's own runtime can use, and may show all of it.
 	{
 		layer: "S3 openresponses",
 		pkgs:  []string{"sdk/openresponses/..."},
@@ -168,7 +219,7 @@ var rules = []rule{
 		layer: "example",
 		pkgs:  []string{"example/..."},
 		may:   []string{"sdk/...", "example/...", embedded, driver},
-		tests: []string{queuetest, bridgetest, botcoretest},
+		tests: []string{queuetest, bridgetest, testkit, botcoretest},
 	},
 	// A conformance runner is a program on an SDK's public packages.
 	{
@@ -177,18 +228,22 @@ var rules = []rule{
 		may:   []string{core, runtime, "sdk/client", "sdk/openresponses", "sdk/acp", "sdk/bff", "conformance/runners/go/..."},
 	},
 	// The suite imports neither side of what it tests.
-	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}},
+	{layer: "conformance", pkgs: []string{"conformance"}, may: []string{schemas}, tests: []string{testkit}},
+	// testkit runs the programs of both sides, and imports neither.
+	{layer: "test kit", pkgs: []string{testkit}},
 	{layer: "tools", pkgs: []string{"tools/layers", "tools/outside"}},
 }
 
 // suites names the shared test suites and helpers, by the last element of their
 // path. Only test files may import one, unless a rule names it in full in may.
-var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "botcoretest"}
+var suites = []string{"storetest", "dbtest", "queuetest", "bridgetest", "wiretest", "runtimetest", "await", "testkit", "botcoretest"}
 
 // A pkg is what the rules need to know about one package. All paths are full
 // import paths.
 type pkg struct {
 	path        string
+	dir, name   string
+	files       []string // its ordinary files, in dir
 	imports     []string // from its ordinary files
 	testImports []string // from its test files, in the package or beside it
 }

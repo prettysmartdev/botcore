@@ -11,6 +11,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
 )
 
@@ -133,10 +134,7 @@ func (b *bridges) receive(ctx context.Context, id Identity, from driver.Bridge, 
 			return
 		}
 		b.log.Error("bridge: receiving jobs stopped and starts again", "bridge", name, "queue", queue, "err", err)
-		select {
-		case <-ctx.Done():
-		case <-time.After(b.retry):
-		}
+		pace.Sleep(ctx, b.retry)
 	}
 }
 

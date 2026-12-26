@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -86,10 +87,7 @@ func (o *outage) ask() {
 			o.log.Error("the database is lost: calls fail and turns wait until it is back", "err", err)
 		}
 		o.mu.Unlock()
-		select {
-		case <-o.life.Done():
-		case <-time.After(o.retry):
-		}
+		pace.Sleep(o.life, o.retry)
 	}
 	o.mu.Lock()
 	held, drops, lost := o.held, o.drops, o.lost

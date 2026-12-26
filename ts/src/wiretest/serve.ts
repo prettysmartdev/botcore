@@ -8,6 +8,7 @@ import type { ConnectRouter, ServiceImpl } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 
 import { BotcoreError } from "../core/index.js";
+import type * as core from "../core/index.js";
 import type { ErrorCode, Event, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import type { Selector, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
@@ -28,7 +29,7 @@ export interface Backend {
   streamText(lease: t.Lease, turn: string, text: Text): Promise<void>;
   acceptTurn(lease: t.Lease, a: Accept): Promise<t.Accepted>;
   endTurn(lease: t.Lease, e: t.End): Promise<t.Offer | undefined>;
-  nextTurn(lease: t.Lease, runtime: t.RuntimeInfo): Promise<t.Offer | undefined>;
+  nextTurn(lease: t.Lease, runtime: core.RuntimeInfo): Promise<t.Offer | undefined>;
   saveRefs(lease: t.Lease, s: t.Save): Promise<void>;
   heartbeat(leases: t.Lease[]): Promise<t.LeaseState[]>;
   deletionDone(runner: string, id: bigint, take: string): Promise<void>;
@@ -45,9 +46,9 @@ export interface ClientBackend {
   delete(thread: string, tree: boolean): Promise<void>;
   putBot(b: Omit<t.Bot, "version">): Promise<{ bot: t.Bot; created: boolean }>;
   getBot(name: string, version: number): Promise<t.Bot>;
-  listThreads(filter: t.ThreadFilter, limit: number, page: string): Promise<{ threads: t.ThreadSummary[]; next: string }>;
-  listRunners(limit: number, page: string): Promise<{ runners: t.ConnectedRunner[]; next: string }>;
-  listTurns(thread: string, limit: number, page: string): Promise<{ turns: t.TurnSummary[]; next: string }>;
+  listThreads(filter: core.ThreadFilter, limit: number, page: string): Promise<{ threads: core.ThreadSummary[]; next: string }>;
+  listRunners(limit: number, page: string): Promise<{ runners: core.ConnectedRunner[]; next: string }>;
+  listTurns(thread: string, limit: number, page: string): Promise<{ turns: core.TurnSummary[]; next: string }>;
   /** Serves one reader's stream until it returns, which breaks the connection, or the signal ends. */
   subscribe(signal: AbortSignal, s: t.Subscribe): AsyncIterable<Update>;
 }
@@ -87,7 +88,7 @@ export interface Text {
 /** What acceptTurn sends: the turn that was offered, and the runtime that will run it. */
 export interface Accept {
   turn: string;
-  runtime: t.RuntimeInfo;
+  runtime: core.RuntimeInfo;
 }
 
 /** Thrown by a backend, this looks like a transport error to the SDK. */
@@ -254,9 +255,9 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       putBot: ({ name, runtime, refs }) => answer(b.putBot({ name, runtime, refs })),
       getBot: async ({ name, version }) => ({ bot: await answer(b.getBot(name, version)) }),
       listThreads: async (req) => {
-        const filter: t.ThreadFilter = { runtime: req.runtime, idPrefix: req.idPrefix };
+        const filter: core.ThreadFilter = { runtime: req.runtime, idPrefix: req.idPrefix };
         if (req.under) filter.under = req.under.tiers;
-        if (req.status) filter.status = ThreadStatus[req.status].toLowerCase() as t.ThreadStatus;
+        if (req.status) filter.status = ThreadStatus[req.status].toLowerCase() as core.ThreadStatus;
         const { threads, next } = await answer(b.listThreads(filter, req.limit, req.pageToken));
         return {
           nextPageToken: next,
@@ -333,7 +334,7 @@ function toEvent(e: Event): MessageInitShape<typeof EventSchema> {
   };
 }
 
-function fromSelector({ rule }: Selector): t.Selector {
+function fromSelector({ rule }: Selector): core.Selector {
   switch (rule.case) {
     case "threadId":
       return { thread: rule.value };
@@ -376,7 +377,7 @@ function fromJob(j: pb.OutboxJob): t.Job {
   return { queue: j.queue, kind: j.kind, data: text(j.data) };
 }
 
-function fromRuntime(name: string, version: string, c: pb.Capabilities | undefined): t.RuntimeInfo {
+function fromRuntime(name: string, version: string, c: pb.Capabilities | undefined): core.RuntimeInfo {
   return { name, version, replay: !!c?.replay, steer: !!c?.steer, park: !!c?.park };
 }
 
@@ -394,7 +395,7 @@ function fromBegin(req: pb.BeginStepRequest): t.Begin {
       case "steer":
         return { kind: "steer" };
       default:
-        return { kind: "step", effect: pb.Effect[req.step.value ?? 0]!.toLowerCase() as t.Effect };
+        return { kind: "step", effect: pb.Effect[req.step.value ?? 0]!.toLowerCase() as core.Effect };
     }
   };
   return { turn: req.turnId, key: req.key, step: step(), ...(req.rerun && { rerun: true }) };

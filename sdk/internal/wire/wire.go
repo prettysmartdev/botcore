@@ -167,7 +167,7 @@ func repeat[Req, Res any](ctx context.Context, c *Conn, limit time.Duration, cal
 		// try again, and the end of ctx isn't.
 		err = fromConnect(ctx, err)
 		wait := Backoff(try, minBackoff, maxBackoff)
-		if !isPassing(err) || time.Now().Add(wait).After(deadline) {
+		if !IsPassing(err) || time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
 		if err := Sleep(ctx, wait); err != nil {

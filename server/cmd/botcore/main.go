@@ -14,6 +14,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 	"github.com/prettysmartdev/botcore/server/internal/tui"
 )
@@ -42,7 +43,7 @@ func main() {
 	os.Exit(code)
 }
 
-func open(ctx context.Context, cfg command.Config, log *slog.Logger) (cli.Instance, error) {
+func open(ctx context.Context, cfg config.Config, log *slog.Logger) (cli.Instance, error) {
 	i, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Logger: log}, Listen: true})
 	if err != nil {
 		return nil, err // not i, which would be a value in the interface

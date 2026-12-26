@@ -6,6 +6,9 @@ import "slices"
 // is no secret, and no other botcore takes it: see the setting "token".
 const DevToken = "botcore-dev-token-not-a-secret"
 
+// DevDir is where "botcore dev" keeps its files unless it is told otherwise.
+const DevDir = ".botcore"
+
 // devDefaults are the settings for which "botcore dev" has defaults of its own. The
 // lease isn't one of them, although a shorter one would bring the turns of a killed
 // runner back sooner: a runner that is paused in a debugger must keep its turn.

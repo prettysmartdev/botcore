@@ -15,7 +15,7 @@ type listed struct {
 	walks, reads, most int
 }
 
-func (l *listed) list(f ThreadFilter, after ThreadPlace, limit int) (ThreadPage, error) {
+func (l *listed) list(f model.ThreadFilter, after ThreadPlace, limit int) (ThreadPage, error) {
 	return ListThreads(f, after, limit, func(_ ThreadWalk, after ThreadPlace, n int) (out []WalkedThread, err error) {
 		l.walks++
 		for _, t := range l.threads {
@@ -43,7 +43,7 @@ func TestListReadsAtOnce(t *testing.T) {
 		for i := range 3000 {
 			l.threads = append(l.threads, model.ThreadSummary{ID: fmt.Sprintf("%08x-0000-4000-8000-000000000000", i), Runtime: "common", Status: model.ThreadIdle})
 		}
-		page, err := l.list(ThreadFilter{Runtime: "rare", Status: model.ThreadIdle}, ThreadPlace{}, limit)
+		page, err := l.list(model.ThreadFilter{Runtime: "rare", Status: model.ThreadIdle}, ThreadPlace{}, limit)
 		if last := max(limit+1, threadLooks) - 1; err != nil || len(page.Threads) != 0 || page.Next == nil || page.Next.ID != l.threads[last].ID {
 			t.Errorf("a page of %d: %+v, %v", limit, page, err)
 		}
@@ -76,7 +76,7 @@ func TestListPassesOutsiders(t *testing.T) {
 	seen := map[string]bool{}
 	var after ThreadPlace
 	for pages := 1; ; pages++ {
-		page, err := l.list(ThreadFilter{Under: model.Scope{"acme", "eng"}, Status: model.ThreadQueued}, after, 50)
+		page, err := l.list(model.ThreadFilter{Under: model.Scope{"acme", "eng"}, Status: model.ThreadQueued}, after, 50)
 		if err != nil {
 			t.Fatal(err)
 		}

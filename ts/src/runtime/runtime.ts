@@ -59,7 +59,20 @@ export interface Runtime {
 export interface Session {
   /**
    * Runs one turn. Returning means that the turn is done, and throwing that it failed,
-   * except for the errors below.
+   * except for the errors below. If the runner stood still for too long to keep the
+   * thread, or a call on `turn` gave up because botcore couldn't be reached, no failure is
+   * stored: the turn runs again, whatever the error. A time limit of the runtime's own that
+   * ends such a call counts too: an `AbortSignal.timeout`, or an abort whose reason has the name
+   * `TimeoutError` or an error of that name as its `cause`. A signal says no more than its reason,
+   * so a limit made by hand with any other reason is taken for a cancel. If the limit is over
+   * before the call, or the abort has another reason, that is the turn's own failure. Work that
+   * blocks the event loop counts as standing still. A turn of a runtime that can't replay fails
+   * all the same.
+   *
+   * It is better to wait for the turn's steps before returning or throwing: `Promise.all` doesn't
+   * if one of them fails. If the turn runs again, it does so at once, and the function of a `pure`
+   * or `idempotent` step that goes on after its signal has ended can overlap with the next run
+   * of it.
    *
    * `turn.signal` ends when the turn has to stop, and its reason says why: an error
    * with the code `cancelled` or `lease_lost`, or that the runner is stopping. Throw
@@ -176,7 +189,8 @@ export interface Turn {
    * that failure too, because its work was done.
    *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
-   * began earlier and never reported back.
+   * began earlier and never reported back, or if fn threw after the runner stood still for too
+   * long to keep the thread. Then nothing is stored.
    */
   step<T>(key: string, effect: Effect, fn: StepFunction<T>, options?: CallOptions): Promise<T>;
   /**

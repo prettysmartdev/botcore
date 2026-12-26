@@ -18,9 +18,11 @@ CONFORMANCE_ROUNDS=500 make conformance            # more random kills
 
 ## How it works
 
-- **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `openDatabase` in `database_test.go` is the one place that knows which database it is, and the records are the same for both.
+- **It imports neither side.** botcore, the runners and the ACP test agent are programs it starts. It calls the client API with the code generated from the schema. It reads the step journal, the refs, the outbox and the lease from the database, because the client API doesn't show them. `testkit` opens it, and the records are the same for both databases.
 - **The client and BFF parts** of an SDK are tested by a second program, the *conformance client*. The suite tells it what to call, and is its browser. What an SDK's client answers is compared with botcore's own API, and the bytes a BFF sends with those the suite makes from that API by the spec. So every BFF sends the same. An SDK without these parts is left out of those scenarios.
 - **Runners reach botcore through the suite.** A runner is given the address of a proxy of its own, which reads each call and passes it on. A kill point is the moment before a call reaches botcore, or the moment after botcore has answered and before the runner knows. Those are all the moments botcore can tell apart, and a runner needs no code for them. The calls with kill points are `AcceptTurn`, `BeginStep`, `StreamText`, `CommitStep`, `EndTurn`, `NextTurn` and `SaveRefs`. A kill is a SIGKILL of the runner's process group. The proxy also restarts botcore at such a moment, killed or told to stop, loses answers or holds them back, cuts a runner off from its heartbeats, changes its protocol version, and refuses its first calls of `Work`, or any call for a while.
+- **Two runs don't disturb each other**, also if one was interrupted and left processes behind. Each deployment has an address that no other program can get while it is used, and a token of its own, `conformance-` and 64 hex digits. The path of the calls to the suite can't be guessed either. So a runner that comes back to an address it knew is refused by botcore, and by the suite. [`testkit`](../testkit) has what starts and ends the processes.
+- **Leases.** A scenario that waits until a dead runner has lost its lease uses `shortLease`, 10 seconds. A runner that lives must not lose its own because the machine stands still. If a scenario fails and a runner had no heartbeat answered for longer than its lease, the output says so. Only the test with random kills has a shorter lease: there, a lost one is part of the test. `TestConformanceSuspendedRunner` stops a runner with SIGSTOP for longer than its lease and lets it go on: no turn may be stored as failed for that, and no `once` step may be done twice.
 - **Tokens.** Most runners have the admin token of the configuration. `TestConformanceRunnerToken` makes runner tokens with botcore's command. The SDKs have no call for the log of a parent or a child, so there the suite reads with the runner's token and leases itself.
 - **Expected records** are in `testdata/`. Ids have names in them, and times and epochs are left out. Runs without a kill are compared as a whole. For a run with a kill, `outcome` in `record_test.go` lists what may differ: attempts, `turn.started`, `turn.requeued`, `turn.parked`, `step.retried`, `step.unknown` and early text.
 - `go test . -update` writes the records again. A change in them is a change in what every SDK has to do, so read the diff.
@@ -51,13 +53,14 @@ A runner is one program that connects to botcore with its SDK and serves the run
 - Logs go to stdout or stderr. They are shown when a test fails.
 - On SIGTERM it shuts down as the SDK does on a deploy, and ends with code 0.
 - If botcore refuses it, or the configuration is wrong, it ends with code 1.
+- Nothing is written to its stdin. When that ends, the suite is gone, and it ends with code 1.
 - It doesn't start itself again, and doesn't handle being killed.
 
 ```json
 {
   "botcore_url": "http://127.0.0.1:4001",
-  "suite_url": "http://127.0.0.1:4001/suite",
-  "token": "conformance-token",
+  "suite_url": "http://127.0.0.1:4001/suite-9b1e...",
+  "token": "conformance-5f0c...",
   "runner_id": "a.w1",
   "max_turns": 4,
   "idle_ms": 3600000,
@@ -193,7 +196,7 @@ The program with an SDK's client and BFF parts, started with the command `client
 - `CONFORMANCE_CONFIG` holds the configuration as JSON, and there are no arguments:
 
   ```json
-  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-token", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000, "max_streams_per_login": 0 }
+  { "botcore_url": "http://127.0.0.1:4001", "token": "conformance-5f0c...", "heartbeat_ms": 15000, "max_stream_age_ms": 600000, "login_recheck_ms": 1000, "max_streams_per_login": 0 }
   ```
 
 - stdout is for the protocol: one JSON object on each line, and nothing else. Logs go to stderr.

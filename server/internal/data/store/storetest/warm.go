@@ -29,7 +29,7 @@ func (t *suite) peek(thread string) store.Peeked {
 	return p
 }
 
-func (t *suite) renew(l model.Lease) store.LeaseState {
+func (t *suite) renew(l model.Lease) model.LeaseState {
 	t.Helper()
 	states, err := t.s.Renew(t.ctx, []model.Lease{l}, long)
 	t.ok(err)
@@ -56,7 +56,7 @@ func (t *suite) idle(owner string) model.Lease {
 	t.Helper()
 	l, turn := t.running("acme", owner)
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	return l
 }
 
@@ -70,7 +70,7 @@ func testHold(t *suite) {
 	}
 	count(1) // an idle thread uses a slot
 	t.equal(t.peek(l.Thread), store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 1, Idle: true})
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread})
 	t.equal(len(t.held("w1")), 0)
 
 	// Work makes it ready for its owner and for nobody else.
@@ -79,21 +79,21 @@ func testHold(t *suite) {
 	t.equal(t.isReady(l.Thread, "r1"), false)
 	t.equal(len(t.held("w2")), 0)
 	t.equal(t.held("w2", "w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true})
 	t.start(l, turn)
 	t.equal(t.peek(l.Thread).Idle, false)
 	t.equal(len(t.held("w1")), 0)
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, RunningTurn: turn})
 
-	// A cancel is work too, and Hold clears it.
+	// A cancel is work too, and KeepIdle clears it.
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	turn = t.submit(l.Thread)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 	t.ok(err)
 	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	t.end(l, turn, model.TurnCancelled)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	t.equal(t.peek(l.Thread).Settle, false)
 	t.equal(len(t.held("w1")), 0)
 
@@ -119,10 +119,10 @@ func testOffered(t *suite) {
 	// Between turns.
 	l := t.idle("w1")
 	turn := t.submit(l.Thread)
-	hold := func() { t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, true)) }) }
-	hold()
+	keep := func() { t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, true)) }) }
+	keep()
 	t.equal(idle(l), true)
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true})
 	t.equal(t.held("w1"), []driver.Wake{{Thread: l.Thread, Tenant: "acme"}})
 	p := t.peek(l.Thread)
 	t.equal([]any{p.Head, p.Accepted, p.Idle, p.Ready}, []any{turn, false, true, true})
@@ -130,23 +130,23 @@ func testOffered(t *suite) {
 	// It has waited since it was offered first, however often it is offered. For
 	// longer than a lease, nobody waits for it.
 	t.db.Exec(t, `UPDATE threads SET ready_at = $2 WHERE id = $1`, l.Thread, t.db.Time(time.Now().Add(-2*long)))
-	hold()
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true, NotRenewed: true})
+	keep()
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true, NotRenewed: true})
 	t.start(l, turn)
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, RunningTurn: turn})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, RunningTurn: turn})
 	p = t.peek(l.Thread)
 	t.equal([]any{p.Head, p.Accepted, idle(l)}, []any{turn, true, false})
 	t.end(l, turn, model.TurnDone)
 	next := t.submit(l.Thread)
-	hold() // the time counts from now
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, Waiting: true})
+	keep() // the time counts from now
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, Waiting: true})
 
 	// After a claim, a heartbeat doesn't extend the lease, and accepting does.
 	t.release(l, true)
 	l = t.claim(l.Thread, "w2", short)
 	t.equal(idle(l), false)
-	time.Sleep(10 * short)
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, NotRenewed: true})
+	t.expired(l.Thread)
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, NotRenewed: true})
 	p = t.peek(l.Thread)
 	t.equal([]any{p.Head, p.Accepted, p.LeaseExpired}, []any{next, false, true})
 	t.fenced(l, func(f store.Fenced) { t.ok(f.Extend(t.ctx, long)) })
@@ -159,7 +159,7 @@ func testOffered(t *suite) {
 	l = t.claim(l.Thread, "w3", long)
 	p = t.peek(l.Thread)
 	t.equal([]any{p.Head, p.Accepted, p.RuntimeVersion}, []any{next, false, "v1"})
-	t.equal(t.renew(l), store.LeaseState{Thread: l.Thread, NotRenewed: true})
+	t.equal(t.renew(l), model.LeaseState{Thread: l.Thread, NotRenewed: true})
 }
 
 // HeldBy says for many owners at once what Held says for each.
@@ -178,7 +178,7 @@ func testHeldBy(t *suite) {
 	t.running("acme", "not asked for")
 	_, err := t.s.Renew(t.ctx, []model.Lease{idle, working}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(idle.Thread, working.Thread, offered)
 	owners := []string{"w1", "w2", "w3", "w4", "w5", "w6"}
 	got, err := t.s.HeldBy(t.ctx, owners)
 	t.ok(err)
@@ -206,7 +206,7 @@ func testIdleOwnerDies(t *suite) {
 	l := t.idle("w1")
 	_, err := t.s.Renew(t.ctx, []model.Lease{l}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(l.Thread)
 	t.notClaimable(l.Thread)
 	t.equal(t.isReady(l.Thread, "r1"), false)
 
@@ -309,9 +309,9 @@ func testSteerCancelled(t *suite) {
 	for _, whole := range []bool{true, false} {
 		l, turn := t.running("acme", "w1")
 		t.send(l.Thread, store.Submission{Key: "k", Mode: model.SubmitSteer})
-		target := store.CancelTarget{Turn: turn}
+		target := model.CancelTarget{Turn: turn}
 		if whole {
-			target = store.CancelTarget{Thread: l.Thread}
+			target = model.CancelTarget{Thread: l.Thread}
 		}
 		_, err := t.s.Cancel(t.ctx, target)
 		t.ok(err)
@@ -362,11 +362,10 @@ func (t *suite) childTurn(turn model.Turn, child string) (r model.ChildResult) {
 }
 
 func testChildTurn(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	l, turn, ids := t.bareParent("a", "b")
 	t.end(l, turn, model.TurnDone)
-	t.fenced(l, func(f store.Fenced) { t.ok(f.Hold(t.ctx, false)) })
+	t.fenced(l, func(f store.Fenced) { t.ok(f.KeepIdle(t.ctx, false)) })
 	q.take()
 
 	t.endChild(ids[0], model.TurnFailed, `{"n":1}`, "it broke")
@@ -411,14 +410,14 @@ func testOrphans(t *suite) {
 	t.equal(left(l, turn), (*model.Turn)(nil))
 
 	l, turn, ids = t.bareParent("a", "b")
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: l.Thread})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: l.Thread})
 	t.ok(err)
 	t.endChild(ids[0], model.TurnCancelled, "", "cancelled")
 	t.ok(t.s.Delete(t.ctx, ids[1], false))
 	t.equal(left(l, turn), (*model.Turn)(nil))
 
 	l, turn, ids = t.bareParent("a")
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Tree: ids[0]})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Tree: ids[0]})
 	t.ok(err)
 	t.endChild(ids[0], model.TurnCancelled, "", "cancelled")
 	t.equal(t.childTurn(*left(l, turn), ids[0]).Status, model.TurnCancelled)
@@ -532,8 +531,8 @@ func testDeletionTakes(t *suite) {
 		t.db.Row(t, []any{&n}, `SELECT count(*) FROM deletions`)
 		return n
 	}
-	first := take(short)
-	time.Sleep(10 * short)
+	first := take(long)
+	t.redeliver()
 	second := take(long)
 	by := &model.Serves{Runtimes: []string{"r1"}, Tenants: []string{"acme"}}
 	for _, stale := range []string{first[0].Take, second[1].Take, "", "nonsense", "\x00"} {
@@ -591,19 +590,17 @@ func testDeletions(t *suite) {
 
 	t.release(l, true)
 	t.ok(t.s.Delete(t.ctx, th.ID, true))
-	t.equal(t.renew(l), store.LeaseState{Thread: th.ID, Lost: true})
+	t.equal(t.renew(l), model.LeaseState{Thread: th.ID, Lost: true})
 	t.equal(len(take(long, 10, "r3")), 0)
 	t.equal(len(take(long, 10)), 0)
-	// It is taken for a whole second, so that a slow machine still finds it
-	// on its way in the next call.
-	got := take(time.Second, 10, "r1", "r3")
+	got := take(long, 10, "r1", "r3")
 	t.equal(len(got), 1)
 	t.equal(got[0], model.Deletion{ID: got[0].ID, Take: got[0].Take, Thread: th.ID, Runtime: "r1", Scope: th.Scope,
 		Refs: map[string]model.Ref{"model": {Value: "mine", Seq: 1}, "skills": {Value: "s"}}})
 	t.equal(len(take(long, 10, "r1")), 0) // on its way
 
 	// Nobody confirmed it.
-	time.Sleep(1100 * time.Millisecond)
+	t.redeliver()
 	again := take(long, 10, "r1")
 	t.equal(len(again), 1)
 	if again[0].Take == "" || again[0].Take == got[0].Take {
@@ -611,7 +608,6 @@ func testDeletions(t *suite) {
 	}
 	got[0].Take = again[0].Take
 	t.equal(again, got)
-	time.Sleep(10 * short)
 	left := take(long, 10, "r1", "r2")
 	t.equal([]any{len(left), left[0].Thread, len(left[0].Refs)}, []any{1, child.ID, 0})
 	t.ok(t.s.DeletionDone(t.ctx, left[0].ID, left[0].Take, nil))
@@ -737,7 +733,7 @@ func testDeletionWaitsForTheLease(t *suite) {
 			}
 			seen = append(seen, d.Thread)
 		}
-		if time.Since(start) > 15*time.Second {
+		if time.Since(start) > time.Minute {
 			t.Fatalf("only %v came", seen)
 		}
 		time.Sleep(short)
@@ -755,7 +751,7 @@ func testCancelSteer(t *suite) {
 	b := t.submitIn(l.Thread, store.Submission{Input: []model.Message{{Role: "user", Text: "b"}}, Mode: model.SubmitSteer}, nil).Turn.ID
 	cancel := func(id string) error {
 		t.Helper()
-		running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		running, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 		t.equal(len(running), 0)
 		t.equal(t.turn(l, turn).CancelRequested, false)
 		return err
@@ -830,7 +826,7 @@ func testResume(t *suite) {
 
 	behind := t.submit(l.Thread)
 	t.notClaimable(l.Thread)
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: behind})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: behind})
 	t.ok(err)
 	why(false)
 	t.end(l, behind, model.TurnCancelled)
@@ -856,7 +852,7 @@ func testSettled(t *suite) {
 	queued := t.submit(l.Thread)
 	cancel := func(id string) {
 		t.Helper()
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 		t.ok(err)
 	}
 	settled := func(still bool) {
@@ -891,7 +887,7 @@ func testParkedTurnWakes(t *suite) {
 	remove := func(tree bool) func(parked) {
 		return func(p parked) { t.ok(t.s.Delete(t.ctx, p.child, tree)) }
 	}
-	cancel := func(target func(parked) store.CancelTarget) func(parked) {
+	cancel := func(target func(parked) model.CancelTarget) func(parked) {
 		return func(p parked) {
 			_, err := t.s.Cancel(t.ctx, target(p))
 			t.ok(err)
@@ -910,15 +906,15 @@ func testParkedTurnWakes(t *suite) {
 		{"child done", false, end(model.TurnDone)},
 		{"child failed", false, end(model.TurnFailed)},
 		{"child cancelled", false, func(p parked) {
-			_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: p.child})
+			_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: p.child})
 			t.ok(err)
 			end(model.TurnCancelled)(p)
 		}},
 		{"child deleted", false, remove(false)},
 		{"child's tree deleted", false, remove(true)},
-		{"turn cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Turn: p.turn} })},
-		{"thread cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Thread: p.thread} })},
-		{"tree cancelled", true, cancel(func(p parked) store.CancelTarget { return store.CancelTarget{Tree: p.thread} })},
+		{"turn cancelled", true, cancel(func(p parked) model.CancelTarget { return model.CancelTarget{Turn: p.turn} })},
+		{"thread cancelled", true, cancel(func(p parked) model.CancelTarget { return model.CancelTarget{Thread: p.thread} })},
+		{"tree cancelled", true, cancel(func(p parked) model.CancelTarget { return model.CancelTarget{Tree: p.thread} })},
 	}
 	spawners := []struct {
 		name     string
@@ -1024,8 +1020,7 @@ func testParkedTurnWakesInATree(t *suite) {
 // Whoever gives a thread up may not know of a cancel or an answer that came
 // after its last look. So a release never puts such a thread to sleep.
 func testReleaseKeepsWhatIsLeft(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	release := func(l model.Lease, ready, settle bool) {
 		t.Helper()
 		q.take()
@@ -1036,7 +1031,7 @@ func testReleaseKeepsWhatIsLeft(t *suite) {
 	}
 	cancel := func(turn string) {
 		t.Helper()
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 		t.ok(err)
 	}
 

@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
@@ -65,13 +67,30 @@ func start(t *testing.T, env map[string]string, change func(*cli.Env), args ...s
 
 func (p *program) wait(t *testing.T) int {
 	t.Helper()
-	select {
-	case exit := <-p.exit:
-		return exit
-	case <-time.After(30 * time.Second):
-		t.Fatalf("it still runs:\n%s", p.log.String())
-		return 0
-	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("its log:\n%s", p.log.String())
+		}
+	}()
+	return await.Get(t, "it to end", p.exit)
+}
+
+// serves waits until it serves, and fails the test if it ends instead.
+func (p *program) serves(t *testing.T) {
+	t.Helper()
+	p.until(t, "it to serve", func() bool { return strings.Contains(p.log.String(), "is serving") })
+}
+
+func (p *program) until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	await.Until(t, what, func() bool {
+		select {
+		case exit := <-p.exit:
+			t.Fatalf("exit %d:\n%s", exit, p.log.String())
+		default:
+		}
+		return ok()
+	})
 }
 
 // end stops it as Ctrl-C does.
@@ -94,22 +113,12 @@ func run(t *testing.T, env map[string]string, args ...string) (int, string, stri
 func dev(t *testing.T, dir string, args ...string) (*program, command.DevInfo) {
 	t.Helper()
 	p := start(t, nil, nil, append([]string{"dev", "--json", "--dir", dir}, args...)...)
-	for range 1000 {
-		if text := p.out.String(); strings.HasSuffix(text, "\n") {
-			var d command.DevInfo
-			if err := json.Unmarshal([]byte(text), &d); err != nil {
-				t.Fatal(err)
-			}
-			return p, d
-		}
-		select {
-		case exit := <-p.exit:
-			t.Fatalf("exit %d:\n%s", exit, p.log.String())
-		case <-time.After(20 * time.Millisecond):
-		}
+	p.until(t, "it to say where it is", func() bool { return strings.HasSuffix(p.out.String(), "\n") })
+	var d command.DevInfo
+	if err := json.Unmarshal([]byte(p.out.String()), &d); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("it doesn't serve:\n%s", p.log.String())
-	return nil, command.DevInfo{}
+	return p, d
 }
 
 func TestDevRefusals(t *testing.T) {
@@ -138,7 +147,7 @@ func TestDevRefusals(t *testing.T) {
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("a refused start made the directory")
 	}
-	if exit, _, log := run(t, map[string]string{"BOTCORE_TOKEN": command.DevToken, "BOTCORE_DATABASE_URL": "sqlite:x"}, "serve"); exit != 2 || !strings.Contains(log, "botcore dev") {
+	if exit, _, log := run(t, map[string]string{"BOTCORE_TOKEN": config.DevToken, "BOTCORE_DATABASE_URL": "sqlite:x"}, "serve"); exit != 2 || !strings.Contains(log, "botcore dev") {
 		t.Errorf("serve with the token of dev mode: exit %d, %q", exit, log)
 	}
 }
@@ -151,10 +160,10 @@ func TestDev(t *testing.T) {
 	if at.Database != filepath.Join(a, "dev.db") || at.EnvFile != filepath.Join(a, "dev.env") {
 		t.Errorf("the files are %s and %s", at.Database, at.EnvFile)
 	}
-	if at.URL == other.URL || at.Token != command.DevToken {
+	if at.URL == other.URL || at.Token != config.DevToken {
 		t.Errorf("two projects: %+v and %+v", at, other)
 	}
-	if env, err := os.ReadFile(at.EnvFile); err != nil || string(env) != "BOTCORE_URL="+at.URL+"\nBOTCORE_TOKEN="+command.DevToken+"\n" {
+	if env, err := os.ReadFile(at.EnvFile); err != nil || string(env) != "BOTCORE_URL="+at.URL+"\nBOTCORE_TOKEN="+config.DevToken+"\n" {
 		t.Errorf("the variables: %q, %v", env, err)
 	}
 	exit, _, log := run(t, nil, "dev", "--dir", a)
@@ -174,11 +183,10 @@ func TestDev(t *testing.T) {
 	}
 	first.end(t)
 	at, port = again, again.URL[strings.LastIndex(again.URL, ":")+1:]
-	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
-	if err != nil {
-		t.Fatal(err)
+	// If this fails, somebody else has it already, which does as well.
+	if ln, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+		defer ln.Close()
 	}
-	defer ln.Close()
 	first, again = dev(t, a)
 	if again.URL == at.URL {
 		t.Errorf("it is at %s, which another program has", again.URL)
@@ -298,9 +306,7 @@ func TestDevView(t *testing.T) {
 			}
 		}, append([]string{"dev", "--dir", filepath.Join(t.TempDir(), "dev")}, tc.args...)...)
 		if !tc.shown {
-			for !strings.Contains(p.log.String(), "is serving") {
-				time.Sleep(10 * time.Millisecond)
-			}
+			p.serves(t)
 			p.end(t)
 			select {
 			case <-shown:
@@ -427,47 +433,45 @@ func TestDevForeignDirectory(t *testing.T) {
 func TestDevStopsWithStdin(t *testing.T) {
 	in, hold := io.Pipe()
 	defer hold.Close()
-	serves := func(p *program) {
-		t.Helper()
-		for began := time.Now(); !strings.Contains(p.log.String(), "is serving"); time.Sleep(10 * time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatalf("it doesn't serve:\n%s", p.log.String())
-			}
-		}
-	}
 	p := start(t, nil, func(e *cli.Env) {
 		e.Stdin, e.Terminal = in, true
 		e.View = func(context.Context, cli.View) error { return errors.New("a view, although nobody can type") }
 	}, "dev", "--stop-with-stdin", "--dir", filepath.Join(t.TempDir(), "dev"))
-	serves(p)
-	wrote := make(chan struct{})
-	go func() {
-		defer close(wrote)
-		_, _ = hold.Write([]byte("what is written there doesn't matter\n"))
-	}()
-	select {
-	case <-wrote:
-	case <-time.After(30 * time.Second):
-		t.Fatal("nobody reads its input")
+	p.serves(t)
+	// The second one shows that it goes on after the first.
+	for range 2 {
+		wrote := make(chan struct{})
+		go func() {
+			defer close(wrote)
+			_, _ = hold.Write([]byte("what is written there doesn't matter\n"))
+		}()
+		await.Get(t, "its input to be read", wrote)
 	}
 	select {
 	case exit := <-p.exit:
 		t.Fatalf("it stopped with %d before its input closed:\n%s", exit, p.log.String())
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 	_ = hold.Close()
 	if exit := p.wait(t); exit != 0 || !strings.Contains(p.log.String(), "botcore has stopped") {
 		t.Errorf("exit %d:\n%s", exit, p.log.String())
 	}
 
-	p = start(t, nil, func(e *cli.Env) { e.Stdin = strings.NewReader("") }, "dev", "--dir", filepath.Join(t.TempDir(), "dev"))
-	serves(p)
-	select {
-	case exit := <-p.exit:
-		t.Errorf("without the flag it stopped with %d", exit)
-	case <-time.After(300 * time.Millisecond):
-		p.end(t)
+	unread := &closedInput{}
+	p = start(t, nil, func(e *cli.Env) { e.Stdin = unread }, "dev", "--dir", filepath.Join(t.TempDir(), "dev"))
+	p.serves(t)
+	p.end(t)
+	if unread.asked.Load() {
+		t.Error("without the flag it reads its input")
 	}
+}
+
+// closedInput is an input that has ended, and knows whether somebody has seen that.
+type closedInput struct{ asked atomic.Bool }
+
+func (c *closedInput) Read([]byte) (int, error) {
+	c.asked.Store(true)
+	return 0, io.EOF
 }
 
 // An input that was closed all along, and one that is a terminal, are mistakes.

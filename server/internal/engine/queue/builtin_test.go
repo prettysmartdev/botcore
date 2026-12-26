@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 )
@@ -59,15 +61,57 @@ func (s *source) looked(t *testing.T, want int) {
 	}
 }
 
+// testOptions sets what a test leaves out to what botcore uses.
+func testOptions(o queue.Options) queue.Options {
+	tuned := config.Tuned()
+	o.Sweep = cmp.Or(o.Sweep, sweep)
+	o.Batch, o.PerTenant = cmp.Or(o.Batch, tuned.QueueBatch), cmp.Or(o.PerTenant, tuned.QueuePerTenant)
+	if o.Runtimes == nil {
+		o.Runtimes = func(context.Context) []store.RuntimeVersion { return nil }
+	}
+	if o.Runners == nil {
+		o.Runners = func() []string { return nil }
+	}
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	return o
+}
+
+func build(t *testing.T, src queue.Source, o queue.Options) *queue.Builtin {
+	t.Helper()
+	q, err := queue.New(src, testOptions(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+// The queue has no value of its own.
+func TestNewChecksOptions(t *testing.T) {
+	for name, without := range map[string]func(*queue.Options){
+		"a sweep interval": func(o *queue.Options) { o.Sweep = 0 },
+		"a batch":          func(o *queue.Options) { o.Batch = 0 },
+		"a tenant's share": func(o *queue.Options) { o.PerTenant = 0 },
+		"runtimes":         func(o *queue.Options) { o.Runtimes = nil },
+		"runners":          func(o *queue.Options) { o.Runners = nil },
+		"a logger":         func(o *queue.Options) { o.Logger = nil },
+	} {
+		o := testOptions(queue.Options{})
+		if without(&o); o.Driver != nil {
+			t.Fatal("a driver is not needed")
+		}
+		if _, err := queue.New(&source{}, o); err == nil {
+			t.Errorf("New accepted options without %s", name)
+		}
+	}
+}
+
 // start runs the queue until the test ends or stop is called, which also
 // checks that Run returned nil.
 func start(t *testing.T, src *source, o queue.Options, n int, next driver.Next) (q *queue.Builtin, stop func()) {
 	t.Helper()
-	if o.Sweep == 0 {
-		o.Sweep = sweep
-	}
-	o.Logger = slog.New(slog.DiscardHandler)
-	q = queue.New(src, o)
+	q = build(t, src, o)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- q.Run(ctx, n, next) }()
@@ -261,7 +305,7 @@ func (s stuck) Ready(ctx context.Context, _ []store.RuntimeVersion, _ []string, 
 func TestLookThatHangsEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		src := stuck{looks: make(chan struct{}, 10)}
-		q := queue.New(src, queue.Options{Sweep: sweep, Logger: slog.New(slog.DiscardHandler)})
+		q := build(t, src, queue.Options{Sweep: sweep})
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- q.Run(ctx, 1, nothing) }()
