@@ -326,3 +326,41 @@ func TestLongestPromptLikeAnOption(t *testing.T) {
 		}
 	}
 }
+
+// awman leaves a settings profile busy when a run in it ends before the agent
+// has named its conversation, and then refuses every command with it. The
+// runner that holds the thread closes the profile and submits once more, so
+// the thread goes on, in the same conversation.
+func TestProfileIsLeftBusy(t *testing.T) {
+	f := start(t, setup{})
+	f.must("one")
+	f.d.ProfileSticks(true)
+	f.holds("two", nil)
+	turn := f.Submit("two")
+	f.WaitEvent(turn, EventStart)
+	f.until("the agent to start", func() bool { return f.d.Starts("two") == 1 })
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
+
+	f.acts("three")
+	turn = f.must("three")
+	f.wantStarts("three", 1)
+	if got := find[Stop](f, turn, EventStop); got.Recovered != Resumed || got.Error != "" {
+		t.Errorf("%s stops as %+v, want the same conversation and no error", turn, got)
+	}
+	var busy, closes int
+	for _, c := range f.d.Commands() {
+		switch {
+		case c.Code == "settings_profile_busy" && c.Prompt == "three" && c.Starts == 0:
+			busy++
+		case c.Subcommand == "agents profile close" && c.Status == daemon.Done:
+			closes++
+		}
+	}
+	if busy != 1 || closes != 1 {
+		t.Errorf("%d commands were refused as busy and %d closed the profile, want one of each", busy, closes)
+	}
+	// It is closed once per turn. A profile that stays busy fails the turn.
+	f.d.ProfileSticks(false)
+	f.must("four")
+}

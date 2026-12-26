@@ -237,9 +237,9 @@ func TestRunnerCrashesBeforeTheStart(t *testing.T) {
 }
 
 // A daemon that comes back in time ends the command as lost, and doesn't run it
-// again. The sandbox goes on, and awman refuses the thread's profile until it has
-// seen it gone, which it looks for only after a command. So one more turn fails
-// than one would think.
+// again. The sandbox goes on, and awman refuses the thread's profile until it
+// is closed. The next turn's runner holds the thread, so it has awman close
+// the profile, which stops the old sandbox, and the turn runs.
 func TestDaemonRestarts(t *testing.T) {
 	f := start(t, setup{})
 	release := make(chan struct{})
@@ -258,18 +258,18 @@ func TestDaemonRestarts(t *testing.T) {
 		t.Fatalf("alive: %v; the lost command: %+v", f.d.Alive(), lost)
 	}
 
-	f.fails("while the old sandbox runs", "(settings_profile_busy)")
-	f.wantStarts("while the old sandbox runs", 0)
-
-	close(release)
-	f.untilDone("one/second")
-	f.until("the old sandbox to go", func() bool { return len(f.d.Alive()) == 0 })
-	f.fails("before awman has looked", "(settings_profile_busy)")
-	f.wantStarts("before awman has looked", 0)
-	f.acts("after that")
-	f.must("after that")
+	f.agent("two", func(_ context.Context, run *daemontest.Run) error {
+		if alive := f.d.Alive(); !slices.Equal(alive, []string{run.Command}) {
+			t.Errorf("%v runs beside the new command", alive)
+		}
+		return f.act(run, "two")
+	})
+	f.must("two")
+	close(release) // too late: the old sandbox was stopped
+	f.wantNothingAlive()
 	f.wantStarts("one", 1)
-	f.want(t, "one/first", "one/second", "after that")
+	f.wantStarts("two", 1)
+	f.want(t, "one/first", "two")
 }
 
 // A command that was queued when the daemon died has done nothing, and awman
@@ -434,8 +434,9 @@ func TestSandboxLeftBehind(t *testing.T) {
 	if log := f.log.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "did not confirm that its sandbox is gone") {
 		t.Errorf("there is no warning in the log:\n%s", log)
 	}
-	// awman keeps a second agent out of the clone until then.
-	f.fails("two", "(settings_profile_busy)")
+	// awman keeps a second agent out of the clone until then, and can't
+	// close the profile either.
+	f.fails("two", "settings_profile_busy")
 	f.wantStarts("two", 0)
 	close(release)
 	f.until("the sandbox to go", func() bool { return len(f.d.Alive()) == 0 })

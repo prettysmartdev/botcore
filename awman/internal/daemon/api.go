@@ -26,6 +26,11 @@ type API interface {
 	// command finish first, so cancel before.
 	CloseSession(ctx context.Context, id string) error
 
+	// CloseProfile submits the command that has awman finish with an agent's
+	// settings profile in a session, which awman left busy. It stops a sandbox
+	// of that profile, so it is only for the one who holds the thread. The
+	// command has ended when awman is done.
+	CloseProfile(ctx context.Context, key, session, agent, profile string) (Command, error)
 	// Unfinished lists a session's commands that are queued or running.
 	Unfinished(ctx context.Context, session string) ([]Command, error)
 	// Submit queues a prompt. A call with a key that was used before, with the

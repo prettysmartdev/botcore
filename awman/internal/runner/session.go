@@ -80,13 +80,26 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	late := &after{wait: s.rt.o.CancelWait}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
+	var forgot, closed bool // what was done to get a refused command through
 	for try := 1; ; try++ {
 		end, recovered, err := s.command(ctx, t, late, rec, prompt, try)
 		if err != nil {
 			return err
 		}
 		log := s.log.With("turn", t.ID(), "command", end.ID)
-		if try == 1 && recovered == Resumed && resumeRefused(end) {
+		if !closed && refusedAs(end, profileBusy) {
+			// awman has not finished with the profile of an earlier run, and
+			// refuses every command with it until it is closed. It started
+			// nothing.
+			closed = true
+			log.Warn("awman left the agent's settings profile busy, closing it")
+			if err := s.closeProfile(ctx, t); err != nil {
+				return err
+			}
+			continue
+		}
+		if !forgot && recovered == Resumed && resumeRefused(end) {
+			forgot = true
 			// awman started nothing. The same prompt goes in once more, to a new
 			// conversation, instead of failing this turn and all that follow.
 			log.Warn("awman can't go on in the agent's conversation, starting a new one", "code", end.Result.FailureCode)
@@ -103,10 +116,46 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 // conversation that it was to go on in. awman does so before it starts
 // anything.
 func resumeRefused(end daemon.Command) bool {
-	if end.Status != daemon.Failed || end.Attempt > 1 || end.Result == nil {
-		return false
+	return end.Result != nil && conversationRefused[end.Result.FailureCode] && refusedAs(end, end.Result.FailureCode)
+}
+
+// profileBusy is awman's code for a command that it refused because it has not
+// finished with the settings profile of an earlier run.
+const profileBusy = "settings_profile_busy"
+
+// refusedAs reports whether awman refused the command with the code, before
+// it started anything.
+func refusedAs(end daemon.Command, code string) bool {
+	return end.Status == daemon.Failed && end.Attempt <= 1 && end.Result != nil && end.Result.FailureCode == code
+}
+
+// closeProfile has awman finish with the thread's settings profile. That
+// stops a sandbox of the profile, so it is done only by the runner that holds
+// the thread, which ctx stands for, and only when nothing of the thread is
+// left to run.
+func (s *session) closeProfile(ctx context.Context, t runtime.Turn) error {
+	left, err := s.rt.api.Unfinished(ctx, s.id)
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return fmt.Errorf("asking awman what still runs in the thread's session: %w", clean(err))
+	case len(left) > 0:
+		return errors.New("awman refused the command as " + profileBusy + " while another command of the thread still runs")
 	}
-	return conversationRefused[end.Result.FailureCode]
+	c, err := s.rt.api.CloseProfile(ctx, string(t.ID())+"/awman/close", s.id, s.rt.cfg.Agent, profile(s.thread.ID))
+	if err == nil {
+		c, err = s.ended(ctx, c.ID)
+	}
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil:
+		return fmt.Errorf("closing the agent's settings profile: %w", clean(err))
+	case c.Status != daemon.Done:
+		return errors.New("awman could not close the agent's settings profile, so it refuses the thread's commands as " + profileBusy)
+	}
+	return nil
 }
 
 // forget drops the agent's conversation, in the thread's ref too.

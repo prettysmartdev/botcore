@@ -67,16 +67,17 @@ type Daemon struct {
 	keys     map[string]*answer
 
 	// What the test has set.
-	agent        Agent
-	setup        func(ctx context.Context, s Session) error
-	maxJobs      int
-	holdLaunch   bool
-	slowCancel   time.Duration
-	leaveCancel  bool
-	refuseResume string
-	lateEvents   bool
-	failPush     *Failure
-	loseAnswers  int
+	agent         Agent
+	setup         func(ctx context.Context, s Session) error
+	maxJobs       int
+	holdLaunch    bool
+	slowCancel    time.Duration
+	leaveCancel   bool
+	refuseResume  string
+	profileSticks bool
+	lateEvents    bool
+	failPush      *Failure
+	loseAnswers   int
 }
 
 // session is awman's record of a clone.
@@ -100,11 +101,16 @@ type profile struct {
 	// left is a sandbox that awman lost sight of. The profile can't be used
 	// until awman has seen that it is gone.
 	left *Run
+	// closing is a profile that awman has not finished with: a run in it
+	// ended before the agent had named its conversation. The profile can't be
+	// used until it is closed with "agents profile close".
+	closing bool
 }
 
 // command is awman's record of a prompt.
 type command struct {
 	id              string
+	sub             string // the subcommand
 	session         *session
 	key             string
 	args            []string
@@ -229,6 +235,14 @@ func (d *Daemon) SlowCancel(wait time.Duration) {
 // ends while its agent goes on, and awman says so.
 func (d *Daemon) LeaveSandbox(on bool) {
 	d.set(func() { d.leaveCancel = on })
+}
+
+// ProfileSticks has a cancelled run leave its profile closing, as awman does
+// when the run ends before the agent has named its conversation. Every later
+// command with the profile is then refused with settings_profile_busy until
+// the profile is closed.
+func (d *Daemon) ProfileSticks(on bool) {
+	d.set(func() { d.profileSticks = on })
 }
 
 // RefuseResume has awman refuse every command that is to go on in a
@@ -443,7 +457,9 @@ type Session struct {
 // Command is what a test can see of a command.
 type Command struct {
 	ID, Session, Status string
-	Attempt             int
+	// Subcommand is "exec prompt", or "agents profile close".
+	Subcommand string
+	Attempt    int
 	// Starts counts the sandboxes that were started for the command.
 	Starts int
 	// Code is awman's code for why the command failed, or empty.
@@ -478,7 +494,8 @@ func (d *Daemon) Commands() []Command {
 	out := make([]Command, len(d.commands))
 	for i, c := range d.commands {
 		out[i] = Command{
-			ID: c.id, Session: c.session.id, Status: c.status, Attempt: c.attempt, Starts: c.starts, Code: c.code,
+			Subcommand: c.sub,
+			ID:         c.id, Session: c.session.id, Status: c.status, Attempt: c.attempt, Starts: c.starts, Code: c.code,
 			Key: c.key, Args: slices.Clone(c.args), Header: c.header.Clone(), Labels: c.labels,
 			Agent: c.opts.agent, Model: c.opts.model, Profile: c.opts.profile, Resume: c.opts.resume, Prompt: c.opts.prompt,
 			CancelAsked: c.cancelled != "",

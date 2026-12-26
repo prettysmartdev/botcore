@@ -194,6 +194,29 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 	return cmd, nil
 }
 
+// CloseProfile submits "awman agents profile close".
+func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile string) (Command, error) {
+	switch {
+	case key == "":
+		return Command{}, errNoKey
+	case profile == "" || strings.HasPrefix(profile, "-") || agent == "":
+		return Command{}, errors.New("a profile's name and its agent are needed, and the name can't start with a dash")
+	}
+	var w wireCommand
+	_, err := c.call(ctx, request{
+		method: "POST", path: "/worker/commands", header: http.Header{"Idempotency-Key": {key}},
+		body: wireNewCommand{Session: session, Subcommand: "agents profile close", Args: []string{profile, "--agent=" + agent}},
+	}, &w)
+	if err != nil {
+		return Command{}, err
+	}
+	cmd := w.command()
+	if cmd.ID == "" {
+		return Command{}, errNoID
+	}
+	return cmd, nil
+}
+
 // arguments are what "awman exec prompt" gets. A value is joined to its option,
 // so that one with a dash in front stays a value. After "--" awman reads no
 // options, and what follows is the prompt.
