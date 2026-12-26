@@ -186,12 +186,21 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 }
 
+// handBackTime is how long it may take to take back the offers of one stream, and
+// stoppingTime how long that may go on after this instance was told to stop. Calls
+// have more than that then, so no stop waits for longer because of it.
+const (
+	handBackTime = 10 * time.Second
+	stoppingTime = 2 * time.Second
+)
+
 // handBack takes back what a runner was offered on a stream that has ended, so
 // that it goes elsewhere at once. Turns that the runner has accepted stay with it.
 func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, offered []model.Lease) {
 	// The stream's own context has ended.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handBackTime)
 	defer cancel()
+	defer context.AfterFunc(s.stopping, func() { time.AfterFunc(stoppingTime, cancel) })()
 	for _, l := range offered {
 		// If this fails, the offer's lease runs out soon.
 		_ = s.cmds.WithdrawOffer(ctx, id, l)
