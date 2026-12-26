@@ -321,7 +321,9 @@ func TestDaemonStaysAway(t *testing.T) {
 // awman can start a command after its runner has given up on it. The next turn
 // stops it first.
 func TestDaemonReturnsWithWork(t *testing.T) {
-	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond}})
+	// Chase: the runner has given up cancelling the command by the time awman
+	// is back, as it has after an hour, or after a crash of its own.
+	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond, Chase: time.Nanosecond}})
 	f.must("zero")
 	f.holds("one", nil)
 	f.d.MaxJobs(0)
