@@ -528,3 +528,22 @@ func TestCloneWithoutSnapshots(t *testing.T) {
 		}
 	}
 }
+
+// awman takes no snapshot that would miss files. The turn ends as it would
+// have, the ref stays, and the path is in the runner's log only.
+func TestSnapshotWouldMissFiles(t *testing.T) {
+	f := start(t, setup{})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	kept := f.wantSnapshot("v1")
+	f.d.MissFiles("vendor/private", "sparse_checkout")
+	f.writes("two", "v2", errors.New("the agent gave up"))
+	turn := f.fails("two", "failed in awman")
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Failed))
+	if got := f.Refs()[RefSnapshot].Value; got != kept {
+		t.Errorf("the ref is %q, want it left at %q", got, kept)
+	}
+	if !strings.Contains(f.log.String(), "snapshot_incomplete") {
+		t.Error("the runner's log doesn't say why there is no snapshot")
+	}
+}

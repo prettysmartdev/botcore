@@ -85,6 +85,7 @@ type Daemon struct {
 	holdSnapshots bool
 	failSnapshots string
 	busyReleases  int
+	incomplete    [2]string // the path and the reason of what a snapshot would miss
 }
 
 // session is awman's record of a clone.

@@ -224,7 +224,7 @@ func TestKillAroundCloneFromSnapshot(t *testing.T) {
 	}
 }
 
-var pushFailed = &daemontest.Failure{Code: "push_rejected", Message: "remote " + repo + " said no"}
+var pushFailed = &daemontest.Failure{Code: "push_failed", Message: "remote " + repo + " said no"}
 
 // A thread moves to another machine and finds there what its last turn left,
 // however that ended.

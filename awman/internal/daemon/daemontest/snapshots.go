@@ -200,6 +200,12 @@ func (d *Daemon) BusyReleases(n int) {
 	d.set(func() { d.busyReleases = n })
 }
 
+// MissFiles has awman refuse every snapshot from now on because it would miss
+// a file, such as one of a sparse checkout. An empty path ends it.
+func (d *Daemon) MissFiles(path, reason string) {
+	d.set(func() { d.incomplete = [2]string{path, reason} })
+}
+
 // FailSnapshots has every snapshot that ends from now on fail with a code, such
 // as push_failed. An empty code ends it.
 func (d *Daemon) FailSnapshots(code string) {
@@ -484,6 +490,12 @@ func (d *Daemon) takeSnapshot(r *http.Request) (int, any) {
 		d.store.prune(s.place(), *in.Stored, epoch)
 	}
 
+	if d.incomplete[0] != "" {
+		return 409, map[string]any{
+			"code": "snapshot_incomplete", "error": "the snapshot would miss " + d.incomplete[0],
+			"details": map[string]any{"path": d.incomplete[0], "reason": d.incomplete[1]},
+		}
+	}
 	wait := in.Wait == nil || *in.Wait
 	var n *snapshot
 	if len(s.snapshots) > 0 {

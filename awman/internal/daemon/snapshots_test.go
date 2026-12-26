@@ -86,9 +86,9 @@ func TestTakeSnapshot(t *testing.T) {
 		t.Errorf("once released: %+v, %v", s, err)
 	}
 
-	d.FailSnapshots("push_refused")
+	d.FailSnapshots("push_failed")
 	d.SetFiles(id, "three")
-	if s := take(t, c, id, daemon.TakeSnapshot{Epoch: 1, Wait: true}); s.State != daemon.SnapshotFailed || s.FailureCode != "push_refused" || s.FailureMessage == "" {
+	if s := take(t, c, id, daemon.TakeSnapshot{Epoch: 1, Wait: true}); s.State != daemon.SnapshotFailed || s.FailureCode != "push_failed" || s.FailureMessage == "" {
 		t.Errorf("one that fails: %+v", s)
 	}
 }
