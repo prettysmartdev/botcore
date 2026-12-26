@@ -92,7 +92,7 @@ func (t *turn) conclude(err error) *wire.End {
 		t.log.Info("runner is stopping, leaving the turn to another one")
 		return nil
 	default:
-		end.Status, end.Error = wire.TurnFailed, err.Error()
+		end.Status, end.Error = wire.TurnFailed, wire.StoredText(err)
 	}
 	if end.Status == wire.TurnFailed {
 		if why := t.noFailure(); why != "" {
@@ -458,7 +458,7 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 // storeFailure stores that a Once step failed, so that every rerun gets the
 // same error, and returns that error.
 func (t *turn) storeFailure(s *Step, err error) error {
-	message := wire.ErrorText(err.Error()) // as every rerun gets it
+	message := wire.StoredText(err) // as every rerun gets it
 	cerr := t.commit(s, wire.Result{Failed: true, Error: message})
 	if short := wire.ShortError(message); errors.Is(cerr, core.ErrInvalid) && short != message {
 		message = short

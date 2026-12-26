@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 
 import { custom, hasCode } from "../runtime/index.js";
+import { TransportError } from "../core/index.js";
 import type { Capabilities, Runtime, Session, Thread, Turn } from "../runtime/index.js";
 import { Botcore, threadId } from "./botcore.js";
 import { start as startThread } from "./index.js";
@@ -405,4 +406,32 @@ test("a runner that can't start fails the test", async () => {
   const th = await start(rt, { pauseTimeout: -1 });
   await assert.rejects(th.wait(th.submit("go")), (err) => hasCode(err, "invalid"));
   await assert.rejects(th.stop(), (err) => hasCode(err, "invalid"));
+});
+
+// An error that says that botcore couldn't be reached names the address that was tried. Everyone
+// who can read the thread sees a turn's error and a step's, so only a fixed text is stored of it.
+test("an error that botcore couldn't be reached is stored without the address", async () => {
+  const unreached = () =>
+    new Error('storing the result of step "k": failed', {
+      cause: new TransportError("unavailable: connect ECONNREFUSED 10.1.2.3:8443"),
+    });
+  const runtime = custom("agent", {}, async (turn) => {
+    if (turn.input[0]!.text !== "step") throw unreached();
+    await assert.rejects(
+      turn.step("once", "once", () => Promise.reject(unreached())),
+      { message: /can't reach botcore$/ },
+    );
+  });
+  const th = await start(runtime);
+  assert.deepEqual(await th.wait(th.submit("turn")), { status: "failed", error: "can't reach botcore" });
+  const turn = th.submit("step");
+  wantDone(await th.wait(turn));
+  assert.deepEqual(
+    th.steps(turn).map((s) => s.error),
+    ["can't reach botcore"],
+  );
+
+  // Any other error is stored as it is.
+  const other = await start(custom("agent", {}, () => Promise.reject(new Error("the agent at 10.1.2.3 said no"))));
+  assert.equal((await other.wait(other.submit("turn"))).error, "the agent at 10.1.2.3 said no");
 });
