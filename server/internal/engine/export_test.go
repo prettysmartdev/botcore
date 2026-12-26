@@ -25,10 +25,10 @@ func Filled(o Options) Options {
 
 // WentBack makes the thread one that couldn't be handed over that many times in a
 // row, the last time at last.
-func (e *Engine) WentBack(thread string, times int, last time.Time) {
+func (e *Engine) WentBack(thread, turn string, times int, last time.Time) {
 	e.offers.mu.Lock()
 	defer e.offers.mu.Unlock()
-	e.offers.back[thread] = &back{rest: rest{times: times, last: last}}
+	e.offers.back[thread] = &back{rest: rest{times: times, last: last}, turn: turn, runners: map[string]bool{}}
 }
 
 // Refused makes the turn one that the runner has let go once, at last.

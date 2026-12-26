@@ -224,7 +224,7 @@ func TestStartWaitsForRunners(t *testing.T) {
 func TestPausedThreadsKeepNoOtherBack(t *testing.T) {
 	later := time.Now().Add(time.Hour) // as if they had failed then, so no pause ends here
 	for name, pause := range map[string]func(e *engine.Engine, thread, turn string){
-		"after hand-overs that failed":  func(e *engine.Engine, thread, _ string) { e.WentBack(thread, 1, later) },
+		"after hand-overs that failed":  func(e *engine.Engine, thread, turn string) { e.WentBack(thread, turn, 1, later) },
 		"after offers that were let go": func(e *engine.Engine, thread, turn string) { e.Refused(thread, turn, "r1", later) },
 	} {
 		t.Run(name, func(t *testing.T) {

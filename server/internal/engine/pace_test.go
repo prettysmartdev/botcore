@@ -155,7 +155,7 @@ func TestHowLongARefusedTurnWaits(t *testing.T) {
 		for i, want := range []int{100, 200, 400, 800, 1600, 3200, 6400, 10000, 10000, 10000, 10000, 10000, 10000} {
 			o.lapsed("a", p)
 			began := time.Now()
-			for len(o.order("a", "turn", []*dispatch.Runner{r})) == 0 {
+			for len(o.order("a", p, []*dispatch.Runner{r})) == 0 {
 				time.Sleep(time.Millisecond)
 			}
 			if got := time.Since(began); got != time.Duration(want)*time.Millisecond {
@@ -172,15 +172,16 @@ func TestHowLongAThreadThatWentBackWaits(t *testing.T) {
 		due := 0
 		o := newOffers(func() { due++ })
 		runners := []*dispatch.Runner{{ID: "r"}}
+		p := store.Peeked{Head: "turn"}
 		waits := func(want ...int) {
 			t.Helper()
 			for _, ms := range want {
-				o.goesBack("a", "r")
-				if len(o.order("b", "turn", runners)) != 1 {
+				o.goesBack("a", "r", p, false)
+				if len(o.order("b", p, runners)) != 1 {
 					t.Error("another thread waits too")
 				}
 				began, before := time.Now(), due
-				for len(o.order("a", "turn", runners)) == 0 {
+				for len(o.order("a", p, runners)) == 0 {
 					time.Sleep(time.Millisecond)
 				}
 				synctest.Wait()
@@ -192,14 +193,55 @@ func TestHowLongAThreadThatWentBackWaits(t *testing.T) {
 		waits(100, 200, 400, 800, 1600, 3200, 6400, 10000, 10000)
 		o.handedOver("a")
 		waits(100, 200)
+		// Another instance handed it over, so these failures don't follow each other.
+		p.Attempts = 1
+		waits(100, 200)
+		p = store.Peeked{Head: "next"}
+		waits(100, 200, 400)
+		o.goesBack("a", "r", p, false)
+		p.Head = "last"
+		if len(o.order("a", p, runners)) != 1 {
+			t.Error("the pause of a turn that is over holds the next one up")
+		}
 		for i := range 1000 {
-			o.goesBack(fmt.Sprint(i), "r")
+			o.goesBack(fmt.Sprint(i), "r", p, false)
 		}
 		time.Sleep(keepOffers + time.Second)
-		o.goesBack("last", "r")
+		o.goesBack("last", "r", p, false)
 		if len(o.back) != 1 || len(o.unsent) != 1 {
 			t.Errorf("%d and %d threads are remembered; want 1", len(o.back), len(o.unsent))
 		}
+	})
+}
+
+// If botcore failed at the stream of one runner, only that one waits, and after the
+// pause it comes last.
+func TestWhoWaitsAfterAFailureAtAStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		due := 0
+		o := newOffers(func() { due++ })
+		a, b := &dispatch.Runner{ID: "a"}, &dispatch.Runner{ID: "b"}
+		p := store.Peeked{Head: "turn"}
+		gives := func(when string, want ...*dispatch.Runner) {
+			t.Helper()
+			if got := o.order("t", p, []*dispatch.Runner{a, b}); !slices.Equal(got, want) {
+				t.Errorf("%s: got %d runners, %v; want %v", when, len(got), got, want)
+			}
+		}
+		o.goesBack("t", "a", p, true)
+		gives("after a failure at a", b)
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if due != 1 {
+			t.Errorf("it was looked at %d times after the pause; want once", due)
+		}
+		gives("after the pause", b, a)
+		o.goesBack("t", "b", p, true)
+		gives("after a failure at each")
+		time.Sleep(200 * time.Millisecond)
+		gives("after that pause", a, b)
+		o.goesBack("t", "a", p, false)
+		gives("after a failure before the offer")
 	})
 }
 
@@ -208,7 +250,7 @@ func TestHowManyThreadsArePaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newOffers(func() {})
 		p := store.Peeked{Owner: "r", LeaseExpired: true, Head: "turn"}
-		o.goesBack("a", "r")
+		o.goesBack("a", "r", p, false)
 		o.lapsed("a", p)
 		o.lapsed("b", p)
 		o.lapsed("b", p)

@@ -177,14 +177,15 @@ func TestHandOverThatFailsAgainAndAgain(t *testing.T) {
 	}
 }
 
-// clumsy is a runner's stream that panics at the first offer.
+// clumsy is a runner's stream that panics at the first offer, or at every one.
 type clumsy struct {
 	*runner
-	sent atomic.Int32
+	sent   atomic.Int32
+	always bool // at every offer
 }
 
 func (c *clumsy) Send(ctx context.Context, w model.Work) error {
-	if w.Offer != nil && c.sent.Add(1) == 1 {
+	if w.Offer != nil && (c.sent.Add(1) == 1 || c.always) {
 		panic("a mistake of the test")
 	}
 	return c.runner.Send(ctx, w)
@@ -211,6 +212,30 @@ func TestMistakeInSendingAnOffer(t *testing.T) {
 	}
 	if lines := log.lines("did not accept"); len(lines) != 0 {
 		t.Errorf("the log blames the runner: %q", lines)
+	}
+}
+
+// A mistake at the stream of one runner keeps the turn from no other runner here.
+func TestMistakeAtOneStreamIsOnlyThatRunners(t *testing.T) {
+	r := newRig(t, nil)
+	thread, turn := r.submit("agent")
+	// The pause was the longest one, and is over. So the next one takes 10 seconds too.
+	r.e.WentBack(thread, turn, 20, time.Now().Add(-time.Minute/2))
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100)}
+	bad := &clumsy{runner: rn, always: true}
+	defer r.e.Connect(r.ctx, &dispatch.Runner{ID: "r1", MaxTurns: 5, Conn: bad,
+		Runtimes: map[string]model.RuntimeInfo{"agent": {Version: "v1"}}, Drop: func() { rn.dropped.Add(1) }})()
+	await.Until(t, "the mistake", func() bool { return bad.sent.Load() == 1 })
+	came := time.Now()
+	other := r.connect("r2", "agent", "v1", 5)
+	if a := other.assignment(); a.Turn.ID != turn || a.Attempt != 1 {
+		t.Errorf("got %+v; want the first attempt of turn %s", a.Turn, turn)
+	}
+	if took := time.Since(came); took > 5*time.Second {
+		t.Errorf("the other runner got the turn after %v; want it at once", took)
+	}
+	if n := rn.dropped.Load(); n != 0 {
+		t.Errorf("the runner was dropped %d times", n)
 	}
 }
 

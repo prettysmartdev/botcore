@@ -54,6 +54,14 @@ type unsent struct {
 // a pause the next try would come at once, for as long as the failure stays.
 type back struct {
 	rest
+	// turn is the one that it went back with, and attempts how often that had been
+	// started. If either is another one now, somebody handed the thread over since.
+	turn     string
+	attempts int
+	// runners are those whose streams botcore failed at. If the last failure was at
+	// one, the pause is only theirs.
+	runners map[string]bool
+	stream  bool
 }
 
 // rest is the pause before the next try. It grows with each one.
@@ -133,16 +141,32 @@ func (o *offers) failed(thread, runner string) {
 
 // goesBack is failed for a thread that is about to go back. Others can have it at
 // once. The next try here waits for a pause, which grows with each one that fails.
-func (o *offers) goesBack(thread, runner string) {
+// stream says that botcore failed at the stream of the runner, so that the other
+// runners here can have the thread at once too. p is what the look found.
+func (o *offers) goesBack(thread, runner string, p store.Peeked, stream bool) {
 	o.failed(thread, runner)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	b := o.back[thread]
+	b := o.wentBack(thread, p)
 	if b == nil {
-		b = &back{}
+		b = &back{turn: p.Head, attempts: p.Attempts, runners: map[string]bool{}}
 		o.back[thread] = b
 	}
 	b.longer()
+	if b.stream = stream; stream {
+		b.runners[runner] = true
+	}
+}
+
+// wentBack returns what is known of a thread that went back, unless it was handed
+// over since, here or elsewhere. o is locked.
+func (o *offers) wentBack(thread string, p store.Peeked) *back {
+	b := o.back[thread]
+	if b != nil && (b.turn != p.Head || b.attempts != p.Attempts) {
+		delete(o.back, thread)
+		return nil
+	}
+	return b
 }
 
 // paused counts the threads that wait for a pause here to be over. They are ready
@@ -233,18 +257,23 @@ func (o *offers) lapsed(thread string, p store.Peeked) (runner string, again boo
 }
 
 // order puts the runners that let the turn go behind the others. If there are no
-// others, it returns none until the pause is over. It also returns none in the pause
-// after botcore failed to hand the thread over.
-func (o *offers) order(thread, turn string, runners []*dispatch.Runner) []*dispatch.Runner {
+// others, it returns none until the pause is over. The same goes for those whose
+// streams botcore failed at. It returns none at all in the pause after botcore failed
+// to hand the thread over to anybody.
+func (o *offers) order(thread string, p store.Peeked, runners []*dispatch.Runner) []*dispatch.Runner {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(runners) == 0 {
 		return nil
 	}
-	if b := o.back[thread]; b != nil && b.waits(o.due) {
-		return nil
+	if b := o.wentBack(thread, p); b != nil {
+		waits := b.waits(o.due)
+		if waits && !b.stream {
+			return nil
+		}
+		runners = last(runners, b.runners, waits)
 	}
-	if past := o.past[thread]; past != nil && past.turn == turn {
+	if past := o.past[thread]; past != nil && past.turn == p.Head && len(runners) > 0 {
 		runners = last(runners, past.runners, past.waits(o.due))
 	}
 	return runners

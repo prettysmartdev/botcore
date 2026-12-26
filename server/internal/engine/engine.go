@@ -390,7 +390,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	ctx, done := finishing(ctx)
 	defer done()
 	here := e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)
-	for _, rn := range e.offers.order(w.Thread, p.Head, e.takers(p, here)) {
+	for _, rn := range e.offers.order(w.Thread, p, e.takers(p, here)) {
 		if working.Err() != nil {
 			return nil // it has claimed nothing yet
 		}
@@ -410,7 +410,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			}
 			// The runner knows nothing of it, so the thread goes back. If that
 			// fails too, the lease runs out soon, and nobody is to blame.
-			e.offers.goesBack(w.Thread, rn.ID)
+			e.offers.goesBack(w.Thread, rn.ID, p, false)
 			_, back := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Turns.Withdraw(ctx, *lease) })
 			return errors.Join(err, back)
 		}
@@ -422,7 +422,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			if err != nil {
 				if errors.Is(err, pace.ErrCaught) {
 					// It says nothing about the runner.
-					e.offers.goesBack(w.Thread, rn.ID)
+					e.offers.goesBack(w.Thread, rn.ID, p, true)
 					handed = false
 				} else {
 					// The runner never saw the offer, so the thread goes back. The
