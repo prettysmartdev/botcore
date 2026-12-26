@@ -8,6 +8,7 @@ import {
   findCause,
   hasCode,
   isPassing,
+  isUnreachable,
   quote,
   Lifetime,
   shortError,
@@ -154,7 +155,7 @@ export class TurnRun implements Turn {
       return undefined;
     }
     this.#ended("failed", err);
-    return this.#failed({ turn: this.id, status: "failed", error: errorText(err) }, err);
+    return this.#failed({ turn: this.id, status: "failed", error: storedText(err) }, err);
   }
 
   /** Returns the end of a turn that failed, or undefined if botcore should not hear of it. */
@@ -484,7 +485,7 @@ export class TurnRun implements Turn {
    * error.
    */
   async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
-    let message = errorText(failure);
+    let message = storedText(failure);
     try {
       try {
         await this.#commit(step, { error: message });
@@ -507,6 +508,18 @@ export class TurnRun implements Turn {
     const added = "error" in result ? { events: [], refs: {}, outbox: [] } : { events: step.events, refs: step.refs, outbox: step.jobs };
     return this.call(step.context, (calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
   }
+}
+
+/** The stored text of an error that says that botcore couldn't be reached. The SDK for Go stores the same. */
+const unreached = "can't reach botcore";
+
+/**
+ * The text of an error as it goes into a thread's log, where everyone who can read the thread sees
+ * it. An error that says that botcore couldn't be reached names the address that was tried, which
+ * is for the runner's own log, so only a fixed text is stored of it.
+ */
+function storedText(err: Error): string {
+  return isUnreachable(err) ? unreached : errorText(err);
 }
 
 const leaseLost = new BotcoreError("lease_lost");
