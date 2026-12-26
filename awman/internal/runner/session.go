@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +60,10 @@ func (a *after) close() { a.context(); a.end() }
 // RunTurn runs the turn's input as one awman command and stores what the agent
 // does. It never starts a command for a turn that has had one.
 func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
+	return s.unreached(s.run(ctx, t))
+}
+
+func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	prompt := s.prompt(t.Input())
 	size := len(prompt)
 	if strings.HasPrefix(prompt, "-") {
@@ -83,8 +88,9 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 		cmd     daemon.Command
 		unknown bool // nobody knows whether awman has the command
 	)
-	// Once: if this step began and the turn ever ran again, it would fail here
-	// instead of giving the agent the same prompt twice.
+	// Once: if this step began and never ended, and the turn ever ran again, it
+	// would fail here instead of giving the agent the same prompt twice. If the
+	// step had ended, the check after it does the same.
 	_, err := t.Step(ctx, "awman/start", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		// The request is not dropped when the turn has to stop: awman may have
 		// read it by then, and would run a command that nobody knows of. So the
@@ -121,6 +127,11 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 			s.sweep(late.context(), t.ID())
 		}
 		return err
+	}
+	if cmd.ID == "" {
+		// The step did not run: botcore answered with what it stored of an
+		// earlier run of this turn. That run had its command.
+		return errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
 
@@ -225,6 +236,27 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	s.stored = conv
 	return outcome
 }
+
+// unreached makes a turn's error fit for the thread's log. If botcore could
+// not be reached, the error names the address that was tried, which is the
+// operator's to know. The error keeps its kind and loses that text, and the
+// runner's log gets it.
+func (s *session) unreached(err error) error {
+	// The SDK's own type for this is internal to it. What names an address is
+	// an error of the network inside.
+	var network net.Error
+	if !errors.Is(err, core.ErrUnavailable) && !errors.As(err, &network) {
+		return err
+	}
+	s.log.Error("botcore could not be reached", "error", err)
+	return unreached{err}
+}
+
+// unreached is an error of the SDK without its text.
+type unreached struct{ err error }
+
+func (unreached) Error() string   { return "the runner could not reach botcore to store the turn's work" }
+func (u unreached) Unwrap() error { return u.err }
 
 // ref is the value of RefConversation for a conversation of this session.
 func (s *session) ref(conversation string) string {
