@@ -126,7 +126,7 @@ func (b *Inbox) Run(ctx context.Context) {
 			purging, cancel := context.WithTimeout(ctx, purgeTimeout)
 			err := pace.Caught(b.o.Logger, "forgetting old submits", func() error { return b.st.PurgeInbox(purging, keepApp, keepAPI) })
 			cancel()
-			if err != nil && ctx.Err() == nil {
+			if err != nil && ctx.Err() == nil && !errors.Is(err, pace.ErrCaught) {
 				b.o.Logger.Error("inbox: forgetting old submits", "err", err)
 			}
 		}
@@ -137,7 +137,7 @@ func (b *Inbox) Run(ctx context.Context) {
 		}
 		pause := idle.After(looks)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !errors.Is(err, pace.ErrCaught) {
 				b.o.Logger.Error("inbox: looking for submits", "err", err)
 			}
 			pause = max(pause, b.o.Retry)
@@ -263,6 +263,9 @@ func (b *Inbox) leaveOut(results map[string]result) {
 		l.times++
 		l.wait = leftOut.After(l.times)
 		l.due = now.Add(l.wait)
+		if errors.Is(r.err, pace.ErrCaught) {
+			continue // the log has it
+		}
 		if !errors.Is(r.err, store.ErrLocked) {
 			n++
 			first, which = r.err, thread

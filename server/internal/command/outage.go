@@ -69,6 +69,11 @@ func (o *outage) takes(to slog.Handler, r slog.Record) bool {
 	return true
 }
 
+// noAnswer reports whether an error leaves open that the database is there.
+func noAnswer(err error) bool {
+	return errors.Is(err, model.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, pace.ErrCaught)
+}
+
 // ask asks the database until it answers.
 func (o *outage) ask() {
 	began := time.Now()
@@ -79,7 +84,7 @@ func (o *outage) ask() {
 			return err
 		})
 		cancel()
-		if o.life.Err() != nil || err == nil || !errors.Is(err, model.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
+		if o.life.Err() != nil || err == nil || !noAnswer(err) {
 			break
 		}
 		o.mu.Lock()

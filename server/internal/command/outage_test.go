@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/await"
@@ -106,4 +108,35 @@ func TestOtherLinesAreNotHeldBack(t *testing.T) {
 	if s := out.String(); !strings.Contains(s, "after the end") {
 		t.Errorf("the log is\n%s", s)
 	}
+}
+
+// scripted is a store that says what the test has it say, one call after the other.
+type scripted struct {
+	store.Store
+	next []func() error
+}
+
+func (s *scripted) Token(context.Context, string) (model.Token, error) {
+	say := s.next[0]
+	s.next = s.next[1:]
+	return model.Token{}, say()
+}
+
+// A mistake in the question is no answer of the database.
+func TestMistakeIsNoAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		away := func() error { return model.ErrUnavailable }
+		st, out := &scripted{next: []func() error{away, func() error { panic("a mistake of the test") }, away, func() error { return nil }}}, &output{}
+		watchOutages(t.Context(), st, out.log()).Error("a call", "err", model.ErrUnavailable)
+		time.Sleep(2500 * time.Millisecond)
+		synctest.Wait()
+		if s := out.String(); !strings.Contains(s, "the database is lost") || strings.Contains(s, "the database is back") {
+			t.Errorf("the log after three questions is\n%s", s)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if s := out.String(); strings.Count(s, "the database is lost") != 1 || !strings.Contains(s, "the database is back") {
+			t.Errorf("the log after the answer is\n%s", s)
+		}
+	})
 }

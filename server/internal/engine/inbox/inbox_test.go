@@ -197,8 +197,8 @@ func TestMistakeWithOneThread(t *testing.T) {
 	if f.rows["a"] != 0 || f.rows["b"] != 1 || f.rows["c"] != 0 {
 		t.Errorf("rows left: %v; want only that of b", f.rows)
 	}
-	if n := strings.Count(out.String(), "a mistake in botcore was caught"); n != 1 || !strings.Contains(out.String(), "thread=b") {
-		t.Errorf("the log says %q; want one line about the mistake, with the thread", out.String())
+	if n := strings.Count(out.String(), "\n"); n != 1 || !strings.Contains(out.String(), "a mistake in botcore was caught") || !strings.Contains(out.String(), "thread=b") {
+		t.Errorf("the log says %q; want one line, about the mistake and with the thread", out.String())
 	}
 	time.Sleep(leftOut.First)
 	if _, err := b.Look(t.Context()); err != nil {
