@@ -77,3 +77,9 @@ test("a broken value fails its step", async (t) => {
     });
   }
 });
+
+// The getters of a result can add to the turn while it is encoded.
+test("a job sent by the result", async () => {
+  const s = await runTurn({}, (turn) => turn.setResult({ toJSON: () => (turn.send("mail", "", 1), "sent") }));
+  assert.deepEqual(s.ends, [{ ...done, result: `"sent"`, outbox: [{ queue: "mail", kind: "", data: "1" }] }]);
+});

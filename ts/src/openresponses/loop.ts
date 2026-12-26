@@ -202,8 +202,10 @@ async function runTool(tool: Tool, call: ToolCall, step: Step): Promise<ToolResu
     // The tool was probably cut short, because the turn has to stop or the runner stood still. That
     // is no result.
     if (step.signal.aborted || step.interrupted) throw err;
-    const why = errorText(toError(err));
-    if (hasCode(err, "outcome_unknown")) return { output: clean(why), unknown: true };
+    // Its getters are the tool's code, and can throw. The model hears that the tool failed.
+    const e = toError(err);
+    const why = errorText(e);
+    if (hasCode(e, "outcome_unknown")) return { output: clean(why), unknown: true };
     return { output: clean(`The tool failed: ${why}`), error: true };
   }
   return encodeOutput(value);

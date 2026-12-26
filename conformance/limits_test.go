@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"cmp"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,44 @@ func TestConformanceTextRefused(t *testing.T) {
 					w.compare("text-refused", outcome)
 				}
 			})
+		}
+	})
+}
+
+// A result that can't be encoded fails its step or its turn, and only that. The runner
+// goes on with the thread's next turn.
+func TestConformanceBrokenResult(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachSDK(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		a := w.start(s, "a", options{})
+		th := w.thread("root", "script")
+		step := func(effect, as string) op {
+			return op{"op": "step", "key": effect, "effect": effect, "broken": true, "catch": true, "as": as}
+		}
+		first := th.run(step("once", "first"), step("once", "second"), step("pure", "pure"))
+		var got map[string]struct{ Error, Message string }
+		if err := json.Unmarshal(th.end(first, "done").Result, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["first"].Error != "step_failed" || got["second"] != got["first"] || got["pure"].Error != "invalid" {
+			t.Errorf("the steps failed as %+v", got)
+		}
+		if n := len(w.runs(first, "once")); n != 1 {
+			t.Errorf("the work of the once step was done %d times", n)
+		}
+		broken := th.run(op{"op": "result", "broken": true})
+		if why := th.end(broken, "failed").Error; !strings.HasPrefix(why, "encoding the turn's result: ") {
+			t.Errorf("the turn failed with %q", why)
+		}
+		if next := th.end(th.run(op{"op": "result", "value": "fine"}), "done"); string(next.Result) != `"fine"` {
+			t.Errorf("the next turn has the result %s", next.Result)
+		}
+		select {
+		case <-a.Dead():
+			t.Error("the runner ended")
+		default:
 		}
 	})
 }

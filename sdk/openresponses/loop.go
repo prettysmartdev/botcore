@@ -169,11 +169,24 @@ func failedTool(ctx context.Context, s interface{ Interrupted() bool }, err erro
 		// The tool was probably cut short, because the turn has to stop or the
 		// runner stood still. That is no result.
 		return toolResult{}, err
-	case errors.Is(err, core.ErrOutcomeUnknown):
-		return toolResult{Output: clean(err.Error()), Unknown: true}, nil
-	default:
-		return toolResult{Output: clean("The tool failed: " + err.Error()), Error: true}, nil
 	}
+	text, unknown := readError(err)
+	if unknown {
+		return toolResult{Output: clean(text), Unknown: true}, nil
+	}
+	return toolResult{Output: clean("The tool failed: " + text), Error: true}, nil
+}
+
+// readError returns the text of a tool's error, and whether it says that the outcome is
+// unknown. Its methods are the tool's code, and can panic, on a nil pointer for example.
+// That is no reason to end the turn: the model hears that the tool failed.
+func readError(err error) (text string, unknown bool) {
+	defer func() {
+		if recover() != nil {
+			text, unknown = "the tool returned an error that can't be read", false
+		}
+	}()
+	return err.Error(), errors.Is(err, core.ErrOutcomeUnknown)
 }
 
 // callTool runs a tool, or finds out why it can't be run, and returns what the

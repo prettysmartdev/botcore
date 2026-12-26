@@ -304,14 +304,15 @@ export class TurnRun implements Turn {
   }
 
   /** What became of a step that threw. Its signal ends with the turn's, or when the runtime gives the step up. */
-  #fate(signal: AbortSignal, err: unknown): Fate {
+  #fate(signal: AbortSignal, thrown: unknown): Fate {
+    const err = toError(thrown); // what a step's function throws can break when it is read
     const reason: unknown = this.signal.reason;
     if (hasCode(err, "parked") || hasCode(reason, "parked")) return "parked";
     if (hasCode(err, "lease_lost") || this.#hold.owned.ended) return "lost";
     if (hasCode(err, "outcome_unknown")) return "unknown";
     if (hasCode(reason, "cancelled")) return "cancelled";
     if (this.signal.aborted) return "stopped";
-    return aborted(signal, err) ? "cancelled" : "failed";
+    return aborted(signal, thrown === signal.reason ? thrown : err) ? "cancelled" : "failed";
   }
 
   /** Runs fn in the span of a step, below the active one if that is of this turn. fn returns what became of it too. */

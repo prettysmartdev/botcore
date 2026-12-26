@@ -205,8 +205,8 @@ type Turn interface {
 	// turn ended runs as the thread's next turn.
 	Steer(ctx context.Context, key string) ([]core.Message, error)
 	// SetResult sets what a parent's Join receives from this turn. It is
-	// encoded as JSON and stored when the turn ends well. If it can't be encoded,
-	// the turn fails.
+	// encoded as JSON and stored when the turn ends well, so v must not change after
+	// the call. If it can't be encoded, the turn fails.
 	SetResult(v any)
 	// Send adds a job for the app's own workers, like Step.Send, that is stored
 	// when the turn ends well. A turn that fails, is cancelled or is ended by

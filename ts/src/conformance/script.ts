@@ -27,6 +27,7 @@ interface Op {
 
   effect: Effect;
   value?: unknown;
+  broken?: boolean;
   events?: { type: string; id?: string; data?: unknown }[];
   text?: string[];
   text_pause_ms?: number;
@@ -155,7 +156,7 @@ class Run {
         if (!turn.signal.aborted) await new Promise((stopped) => turn.signal.addEventListener("abort", stopped, { once: true }));
         return null;
       case "result":
-        turn.setResult(op.value ?? null);
+        turn.setResult(valueOf(op));
         this.#hasResult = true;
         return null;
       case "send":
@@ -182,8 +183,17 @@ class Run {
     for (const [name, value] of Object.entries(op.refs ?? {})) step.setRef(name, value);
     for (const { queue, kind = "", data } of op.jobs ?? []) step.send(queue, kind, data);
     if (op.fail) throw new Error(op.fail);
-    return op.value ?? null;
+    return valueOf(op);
   }
+}
+
+/** What an op returns: its value, or something whose encoding breaks. */
+function valueOf({ broken, value = null }: Op): unknown {
+  if (!broken) return value;
+  const toJSON = () => {
+    throw new Error("broken");
+  };
+  return { toJSON };
 }
 
 function parse(text: string): Op[] {

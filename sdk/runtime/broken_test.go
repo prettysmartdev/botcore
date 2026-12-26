@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -120,4 +121,22 @@ func TestBrokenValuesFailTheirStep(t *testing.T) {
 			wantDone(t, s)
 		})
 	}
+}
+
+// The methods of a result can add to the turn while it is encoded.
+func TestJobSentByTheResult(t *testing.T) {
+	s := runTurn(t, wiretest.Hooks{}, func(_ context.Context, tn runtime.Turn) error {
+		tn.SetResult(sender{tn})
+		return nil
+	})
+	equal(t, "ends", s.Ends(), []wire.End{{
+		Turn: "turn", Status: wire.TurnDone, Result: json.RawMessage(`"sent"`), Outbox: []wire.Job{{Queue: "mail", Data: json.RawMessage("1")}},
+	}})
+}
+
+type sender struct{ turn runtime.Turn }
+
+func (s sender) MarshalJSON() ([]byte, error) {
+	s.turn.Send("mail", "", 1)
+	return []byte(`"sent"`), nil
 }

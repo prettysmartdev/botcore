@@ -110,12 +110,16 @@ func (t *turn) conclude(err error) *wire.End {
 		return nil
 	case err == nil:
 		t.mu.Lock()
-		result, hasResult, jobs, jobErr := t.result, t.hasResult, t.jobs, t.jobErr
+		result, hasResult := t.result, t.hasResult
 		t.mu.Unlock()
 		end.Status, t.status = wire.TurnDone, wire.StatusDone
 		if hasResult {
 			end.Result, err = encode(t.log, result)
 		}
+		// Only now: the methods of the result can call Send too.
+		t.mu.Lock()
+		jobs, jobErr := t.jobs, t.jobErr
+		t.mu.Unlock()
 		if err != nil {
 			err = fmt.Errorf("encoding the turn's result: %w", err)
 		}

@@ -78,6 +78,27 @@ test("a call that can't be run, or whose tool fails, is reported to the model", 
   ]);
 });
 
+// The model hears that the tool failed, and the turn goes on. The test of the SDK for Go has the same cases.
+test("an error of a tool that can't be read", async (t) => {
+  const fail = (what: string) => ({ get: () => { throw new Error(what); } });
+  const broken: [string, unknown][] = [
+    ["no error at all", Object.create(null)],
+    ["the text", Object.defineProperty(new Error(), "message", fail("no text"))],
+    ["the cause", Object.defineProperty(new Error("mute"), "cause", fail("no cause"))],
+  ];
+  for (const [name, thrown] of broken) {
+    for (const effect of ["pure", "once"] as const) {
+      await t.test(`${name}, ${effect}`, async (t) => {
+        const tool = { name: "fails", effect, run: () => { throw thrown; } };
+        const { endpoint, agent } = await serve(t, rounds({ calls: [{ name: "fails" }] }, { text: "ok" }), { tools: [tool] });
+        await run(await start(t, agent), "go", "done");
+        noProblems(endpoint);
+        assert.deepEqual(endpoint.requests[1]!.outputs(), ["The tool failed: something was thrown that can't be read as an error"]);
+      });
+    }
+  }
+});
+
 // The right side is what Go's %q gives.
 test("approval", async (t) => {
   const refused = "The call was not approved, so the tool did not run.";

@@ -66,6 +66,44 @@ type broken struct{}
 
 func (broken) MarshalJSON() ([]byte, error) { panic("no such field") }
 
+// failure is an error whose methods panic on a nil pointer. One that is returned as an
+// error by mistake isn't nil.
+type failure struct{ text string }
+
+func (f *failure) Error() string { return f.text }
+
+// textless is an error whose text can't be read.
+type textless struct{}
+
+func (textless) Error() string { panic("no text") }
+
+// mute is an error that has a text, and breaks when somebody looks at its cause.
+type mute struct{}
+
+func (mute) Error() string { return "mute" }
+func (mute) Unwrap() error { panic("no cause") }
+
+// A tool's error can break when it is read. The model hears that the tool failed, and the
+// turn goes on. The test of the SDK for TypeScript has the same cases.
+func TestToolErrorThatCantBeRead(t *testing.T) {
+	for name, broken := range map[string]error{
+		"a nil pointer": (*failure)(nil), "the text": textless{}, "the cause": mute{},
+	} {
+		for _, e := range []runtime.Effect{runtime.Pure, runtime.Once} {
+			t.Run(fmt.Sprint(name, " ", e), func(t *testing.T) {
+				srv, r := serve(t, ort.Rounds(ort.Reply{Calls: []ort.Call{{Name: "fails"}}}, ort.Reply{Text: "ok"}), func(c *Config) {
+					c.Tools = []Tool{{Name: "fails", Effect: e, Func: func(context.Context, Call) (any, error) { return nil, broken }}}
+				})
+				run(t, start(t, r), "go", runtimetest.Done)
+				noProblems(t, srv)
+				if got, want := srv.Requests()[1].Outputs(), []string{"The tool failed: the tool returned an error that can't be read"}; !slices.Equal(got, want) {
+					t.Errorf("outputs = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // A call that can't be run, or whose tool fails, is reported to the model.
 func TestCallsWithoutAResult(t *testing.T) {
 	srv, r := serve(t, ort.Rounds(

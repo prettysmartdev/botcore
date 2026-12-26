@@ -228,7 +228,8 @@ export interface Turn {
   steer(key: string, options?: CallOptions): Promise<Message[]>;
   /**
    * Sets what a parent's `join` receives from this turn. It is encoded as JSON and stored
-   * when the turn ends well. If it can't be encoded, the turn fails.
+   * when the turn ends well, so it must not change after the call. If it can't be encoded, the
+   * turn fails.
    */
   setResult(value: unknown): void;
   /**

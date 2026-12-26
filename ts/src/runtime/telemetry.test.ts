@@ -370,6 +370,24 @@ test("a step that the runtime itself gives up is no failure", async () => {
 });
 
 // A program can keep things of its own in the context, such as a logger.
+test("a step that throws what can't be read", async () => {
+  const m = memory();
+  const odd = Object.defineProperty(new Error("odd"), "cause", {
+    get: () => {
+      throw new Error("no cause");
+    },
+  });
+  let got: unknown;
+  await observe(m.config, {}, traced(1), async (turn) => {
+    const fail = () => {
+      throw odd;
+    };
+    got = await turn.step("work", "pure", fail).catch((err: unknown) => err);
+  });
+  assert.equal(got, odd);
+  assert.equal(m.one("step").attributes["botcore.status"], "failed");
+});
+
 test("a step keeps the values of the active context", async () => {
   const key = createContextKey("mine");
   const m = memory();

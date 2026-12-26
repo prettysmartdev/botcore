@@ -78,6 +78,7 @@ type op struct {
 
 	Effect string            `json:"effect"`
 	Value  any               `json:"value"`
+	Broken bool              `json:"broken"`
 	Events []event           `json:"events"`
 	Text   []string          `json:"text"`
 	TextMS int               `json:"text_pause_ms"`
@@ -97,6 +98,18 @@ type op struct {
 	Queue    string   `json:"queue"`
 	Kind     string   `json:"kind"`
 }
+
+// value is what the op returns: Value, or something whose encoding breaks.
+func (o op) value() any {
+	if o.Broken {
+		return broken{}
+	}
+	return o.Value
+}
+
+type broken struct{}
+
+func (broken) MarshalJSON() ([]byte, error) { panic("broken") }
 
 type job struct {
 	Queue string `json:"queue"`
@@ -246,7 +259,7 @@ func (r *run) do(ctx context.Context, o op) (any, error) {
 		<-ctx.Done()
 		return nil, nil
 	case "result":
-		r.t.SetResult(o.Value)
+		r.t.SetResult(o.value())
 		r.result = true
 		return nil, nil
 	case "send":
@@ -299,7 +312,7 @@ func (r *run) step(ctx context.Context, o op) (any, error) {
 		if o.Fail != "" {
 			return nil, errors.New(o.Fail)
 		}
-		return o.Value, nil
+		return o.value(), nil
 	})
 	if err != nil {
 		return nil, err

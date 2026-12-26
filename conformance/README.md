@@ -144,7 +144,7 @@ A caught failure is one of
 | `gate` | `gate` | Waits for the gate, outside a step | null |
 | `drain` | | Waits until the SDK stops the turn, and then succeeds | null |
 | `send` | `queue`, `kind`, `data` | Sends a job with the end of the turn. A missing `kind` is empty, and a missing `data` is null. | null |
-| `result` | `value` | Sets the turn's result, which may be null | null |
+| `result` | `value` or `broken` | Sets the turn's result, which may be null | null |
 | `fail` | `fail` | Fails with this message | |
 
 A `step` has a `key` and an `effect`, and its function does the following. Every field but those two may be missing.
@@ -157,6 +157,8 @@ A `step` has a `key` and an `effect`, and its function does the following. Every
 6. Send each of `jobs` from the step: `queue`, `kind` and `data`, as the op `send` has them.
 7. If `fail` is there and not empty, fail with this message.
 8. Return `value`. A missing one is null.
+
+If `broken` is true, for a `step` or a `result`, a value whose encoding as JSON breaks takes the place of `value`: a method or getter of it panics or throws. What the SDK does then is the same in every language. What its message says of the value is the language's own, so no record has it.
 
 If `deaf` is true, the function takes no notice when the SDK stops the turn: a call to the suite isn't given up.
 
