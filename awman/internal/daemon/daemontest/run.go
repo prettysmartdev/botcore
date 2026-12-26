@@ -395,7 +395,11 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 			result["pushed"] = nil
 			fail("push", "push_failed", "the remote rejected the push (non-fast-forward)")
 		default:
-			d.store.pushed(branch{c.session.repo, c.session.branch}, c.session.files)
+			after := []string{c.session.snapshotFrom}
+			for _, n := range c.session.snapshots {
+				after = append(after, n.ID)
+			}
+			d.store.pushed(branch{c.session.repo, c.session.branch}, c.session.files, after)
 			c.session.remote = c.session.files
 			result["pushed"] = map[string]any{"remote": "origin", "branch": c.session.branch, "sha": r.commit}
 		}

@@ -3,6 +3,7 @@
 package killtest
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -450,6 +451,44 @@ func TestLostSnapshotAnswer(t *testing.T) {
 	s.check()
 }
 
+// awman can't store a failed turn's snapshot, and the machine is lost. On the
+// next machine the thread says once that files were lost, starts no agent for
+// that turn, and then goes on from what the older snapshot has. The runner on
+// the first machine is killed after it stored the turn's end, or it stays.
+func TestUnsavedFilesAfterAMove(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("killed=%t", killed), func(t *testing.T) {
+			t.Parallel()
+			s := newSnaps(t, lease)
+			h := s.addHost()
+			one, id := s.failed(s.newThread(), "one")
+			h.d.FailSnapshots("push_failed")
+			kill, dead := h.kills()
+			if killed {
+				h.botcore.on(answered, commit+stepEnd, kill)
+			}
+			two := s.submit(one.thread, work("two", fails, "one"))
+			if killed {
+				s.recv("the kill", dead)
+			}
+			if !killed {
+				s.end(two)
+			}
+			s.wantRef(one.thread, id)
+			h.gone()
+			s.addHost()
+			s.end(two) // by itself, or as lost by the next runner
+			three := s.submit(one.thread, work("three", good, "one"))
+			s.wantEnd(three, "failed", "never saved outside the machine")
+			if _, ran := s.ran(three); ran {
+				t.Error("an agent started for the turn that says that files were lost")
+			}
+			s.wantDone(s.submit(one.thread, work("next", good, "one")))
+			s.check()
+		})
+	}
+}
+
 // A runner has a request for awman on its way when it loses the thread. The
 // thread goes on on another machine, and the request arrives after that. It
 // must do nothing to the snapshot that the thread has by then.
@@ -465,7 +504,16 @@ func TestLateRequestOfOldOwner(t *testing.T) {
 			h := s.addHost()
 			one, _ := s.failed(s.newThread(), "one")
 			held, let, through := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			// The clean-up after a good turn is in the background, so that turn
+			// is over, and done, before its runner loses the thread.
+			ended, need := make(chan struct{}), []string{"one"}
 			h.awman.on(arrives, tc.request, func(*http.Request) bool {
+				if tc.request == release {
+					select {
+					case <-ended:
+					case <-s.ledger.over:
+					}
+				}
 				h.net.set(refused)
 				close(held)
 				select {
@@ -476,17 +524,16 @@ func TestLateRequestOfOldOwner(t *testing.T) {
 			})
 			h.awman.on(answered, tc.request, func(*http.Request) bool { close(through); return true })
 			two := s.submit(one.thread, work("two", tc.end, "one"))
+			if tc.request == release {
+				s.wantEnd(two, "done", "")
+				close(ended)
+				need = append(need, "two") // its files are on the branch
+			}
 			s.recv("the request", held)
 
 			s.addHost()
-			three := s.submit(one.thread, work("three", fails, "one"))
-			if tc.request == release {
-				// The clean-up is in the background, so the turn may have said
-				// that it is done before the runner lost the thread.
-				if end := s.end(two); end.Status != "done" {
-					s.wantEnd(two, "failed", lost)
-				}
-			} else {
+			three := s.submit(one.thread, work("three", fails, need...))
+			if tc.request != release {
 				s.wantEnd(two, "failed", lost)
 			}
 			s.wantEnd(three, "failed", "(agent_turn_failed)")
@@ -494,7 +541,7 @@ func TestLateRequestOfOldOwner(t *testing.T) {
 			close(let)
 			s.recv("the late request", through)
 			s.wantRef(one.thread, id)
-			s.wantDone(s.submit(one.thread, work("next", good, "one", "three")))
+			s.wantDone(s.submit(one.thread, work("next", good, append(need, "three")...)))
 			s.check()
 		})
 	}

@@ -76,4 +76,7 @@ type Stop struct {
 	Error string `json:"error,omitempty"`
 	// Pushed says that the files of the turn are on the remote.
 	Pushed bool `json:"pushed"`
+	// Unsaved says that the turn's files are only on the machine that it ran
+	// on: awman could not store a snapshot of them.
+	Unsaved bool `json:"unsaved,omitempty"`
 }

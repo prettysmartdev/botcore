@@ -59,25 +59,39 @@ type store struct {
 	lists map[place][]snapshot // each with the oldest first
 	// branches has the files of each branch that was pushed.
 	branches map[branch]string
+	// holds has the snapshots that the newest commit of each branch came after:
+	// those of the session that pushed it.
+	holds map[branch]map[string]bool
 }
 
 // branch is a branch of a remote repository.
 type branch struct{ repo, name string }
 
 func newStore() *store {
-	return &store{lists: map[place][]snapshot{}, branches: map[branch]string{}}
+	return &store{lists: map[place][]snapshot{}, branches: map[branch]string{}, holds: map[branch]map[string]bool{}}
 }
 
-func (s *store) pushed(b branch, files string) {
+func (s *store) pushed(b branch, files string, after []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.branches[b] = files
+	s.holds[b] = map[string]bool{}
+	for _, id := range after {
+		s.holds[b][id] = true
+	}
 }
 
 func (s *store) branch(b branch) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.branches[b]
+}
+
+// held reports whether the newest commit of a branch came after a snapshot.
+func (s *store) held(b branch, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.holds[b][id]
 }
 
 func (s *store) number() uint64 {
@@ -362,7 +376,15 @@ func (d *Daemon) fetch(s *session) {
 	}
 	// The branch can have moved on since the snapshot was taken. awman then
 	// merges the two, so that the session can push.
-	s.files = merge(n.base, n.Files, now)
+	// A branch whose newest commit came after the snapshot has all of it, and
+	// what was done since: the session starts from the branch. Otherwise
+	// someone else pushed, and awman merges the two so that the session can
+	// push.
+	if d.store.held(branch{s.repo, s.branch}, n.ID) {
+		s.files = now
+	} else {
+		s.files = merge(n.base, n.Files, now)
+	}
 	if id, _, _ := parseID(n.ID); id.key == keyHash(s.snapshotKey) && s.files == n.Files {
 		s.snapshots = append(s.snapshots, &n)
 	}

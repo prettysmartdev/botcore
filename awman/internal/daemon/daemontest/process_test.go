@@ -163,3 +163,38 @@ func TestPushToABranchThatMovedOn(t *testing.T) {
 		t.Errorf("the push after the merge: %s, and the branch has %q", cmd.Status, d.Branch(repo, "b"))
 	}
 }
+
+// A session's push comes after its snapshots, so the branch has all that an
+// older snapshot of it has, and the newest state wins: a clone from that
+// snapshot starts from the branch, with nothing merged.
+func TestCloneFromASnapshotThatTheBranchHolds(t *testing.T) {
+	d, _ := shellDaemon(t)
+	c := d.Client()
+	clone := func(from string) string {
+		s, err := c.CreateSession(t.Context(), newID("key"), daemon.NewSession{
+			Repo: repo, Branch: "b", Push: true, SnapshotKey: "k", SnapshotFrom: from,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	first := clone("")
+	ended(t, c, submit(t, c, first, "p", `echo '{"files":"{\"same\":\"failed\",\"gone\":1}"}'; exit 1`))
+	snap, err := c.TakeSnapshot(t.Context(), first, daemon.TakeSnapshot{Wait: true})
+	if err != nil || snap.State != daemon.SnapshotStored {
+		t.Fatalf("the snapshot: %+v, %v", snap, err)
+	}
+	// The next turn changes the same file, deletes the other, and pushes.
+	pushed := `{"same":"pushed"}`
+	if cmd := ended(t, c, submit(t, c, first, "p", `echo '{"files":"{\"same\":\"pushed\"}"}'; echo '{"commit":"c0ffee"}'`)); cmd.Status != daemon.Done {
+		t.Fatalf("the push: %s", cmd.Status)
+	}
+	next := clone(snap.ID)
+	if got := d.Files(next); got != pushed {
+		t.Errorf("the clone from the snapshot has %q, want the branch as it is: %q", got, pushed)
+	}
+	if cmd := ended(t, c, submit(t, c, next, "p", `echo '{"commit":"c0ffee2"}'`)); cmd.Status != daemon.Done {
+		t.Errorf("the push of the new clone: %s", cmd.Status)
+	}
+}

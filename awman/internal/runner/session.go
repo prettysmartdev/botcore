@@ -40,10 +40,16 @@ type session struct {
 	// store it when it ended. Empty says that the branch has all there is. It
 	// is stored with the next step that can be, or by Pause.
 	want *string
+	// only is the session that alone has files of the thread, since awman
+	// could not store a snapshot of them, or empty. unsaved is the same as
+	// botcore has it stored, in RefUnsaved.
+	only, unsaved string
+	// gone says that such a session is no more, and nobody was told yet.
+	gone bool
 
-	// tidying is closed once no clean-up of snapshots is under way. Only the
-	// goroutine of the thread's turns reads and sets it.
-	tidying chan struct{}
+	// tidying is the newest clean-up of snapshots, or nil. Only the goroutine
+	// of the thread's turns reads and sets it.
+	tidying *cleanup
 }
 
 // errRerun says that awman started a command a second time.
@@ -107,6 +113,11 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	// them: a session that the refs don't name counts as older.
 	if err := s.sync(ctx, t); err != nil {
 		return err
+	}
+	if s.gone {
+		// Once: the turn after this one goes on.
+		s.gone = false
+		return errLost
 	}
 	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
@@ -353,8 +364,11 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	if well {
 		none := ""
 		s.want = &none
+		if res.Pushed {
+			s.only = ""
+		}
 	} else {
-		s.snap(ctx, log)
+		stop.Unsaved = !s.snap(ctx, log)
 	}
 	var confirm func()
 	_, err := t.Step(ctx, "awman/end", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
@@ -431,6 +445,9 @@ func (s *session) Pause(context.Context) (map[string]string, error) {
 	}
 	if s.id != s.last {
 		refs[RefSession] = s.id
+	}
+	if s.only != s.unsaved {
+		refs[RefUnsaved] = s.only
 	}
 	if len(refs) == 0 {
 		return nil, nil

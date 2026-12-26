@@ -50,6 +50,10 @@ const (
 	// RefSession is the awman session that the thread last worked in. A
 	// session of the thread that isn't this one has older files.
 	RefSession = "awman.session"
+	// RefUnsaved is the awman session that alone has files of the thread: a
+	// turn left them there, and awman could not store a snapshot of them. It
+	// is empty once a snapshot is stored or the work is pushed.
+	RefUnsaved = "awman.unsaved"
 )
 
 // LabelThread is the label that a thread's awman session carries, with the
@@ -181,6 +185,7 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 	s := &session{
 		rt: r, thread: th, log: log, pushed: th.Refs[RefCommit].Value != "",
 		snapshot: th.Refs[RefSnapshot].Value, last: th.Refs[RefSession].Value,
+		unsaved: th.Refs[RefUnsaved].Value, only: th.Refs[RefUnsaved].Value,
 	}
 	if err := r.attach(ctx, s); err != nil {
 		return nil, err
@@ -279,6 +284,10 @@ func (r *Runtime) attach(ctx context.Context, s *session) error {
 		return err
 	}
 	s.id, s.snapshots = id, snapshots
+	if s.only != "" {
+		// The clone that alone had files of an earlier turn is not this one.
+		s.only, s.gone = "", true
+	}
 	return nil
 }
 
@@ -371,6 +380,10 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 			if err := r.api.CloseSession(ctx, s.ID); err != nil {
 				log.Warn("could not close a session that has no snapshots", "session", s.ID, "error", err)
 			}
+			// Whatever awman said before, the next turn asks it again.
+			r.mu.Lock()
+			r.snapshots = nil
+			r.mu.Unlock()
 			return "", errors.New("awman made a clone without snapshots, though it says that it has them")
 		}
 		if last = r.ready(ctx, s.ID, log); last == nil {

@@ -527,6 +527,13 @@ func TestCloneWithoutSnapshots(t *testing.T) {
 			t.Errorf("the clone without snapshots is left %s", made.Status)
 		}
 	}
+	// The runner asks awman again what it can do, and works without snapshots
+	// from then on.
+	f.d.SnapshotsOff(true)
+	f.must("two")
+	if made := f.d.Sessions(); made[len(made)-1].SnapshotKey != "" || made[len(made)-1].Status == "closed" {
+		t.Errorf("the next clone is %+v, want an open one without snapshots", made[len(made)-1])
+	}
 }
 
 // awman takes no snapshot that would miss files. The turn ends as it would
@@ -545,5 +552,90 @@ func TestSnapshotWouldMissFiles(t *testing.T) {
 	}
 	if !strings.Contains(f.log.String(), "snapshot_incomplete") {
 		t.Error("the runner's log doesn't say why there is no snapshot")
+	}
+}
+
+// awman can't store a failed turn's snapshot, and then the clone is gone. The
+// thread's next turn fails once and says that files were lost, before any
+// agent starts; the turn after it goes on.
+func TestFilesNeverSaved(t *testing.T) {
+	f := start(t, setup{})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	kept := f.wantSnapshot("v1")
+
+	f.d.MissFiles("vendor/private", "sparse_checkout")
+	f.writes("two", "v2", errors.New("the agent gave up"))
+	two := f.fails("two", "failed in awman")
+	session := f.wantSessions(1)[0].ID
+	if s := find[Stop](f, two, EventStop); !s.Unsaved {
+		t.Errorf("the stop event is %+v, want it to say that the files are unsaved", s)
+	}
+	if refs := f.Refs(); refs[RefUnsaved].Value != session || refs[RefSnapshot].Value != kept {
+		t.Errorf("the refs are %+v, want the session with the unsaved files and the older snapshot", refs)
+	}
+	f.d.MissFiles("", "")
+	if err := f.d.Client().CloseSession(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+
+	three := f.fails("three", "never saved outside the machine")
+	f.wantNoLeak(three, f.end(three, runtimetest.Failed))
+	f.wantStarts("three", 0)
+	if got := f.Refs()[RefUnsaved].Value; got != "" {
+		t.Errorf("the ref of the unsaved files is still %q", got)
+	}
+	f.agent("four", func(_ context.Context, run *daemontest.Run) error {
+		if got := f.d.Files(run.Session); got != "v1" {
+			t.Errorf("the turn goes on from the files %q, want the older ones", got)
+		}
+		run.Commit("c0ffee42")
+		return nil
+	})
+	f.must("four")
+}
+
+// The files that awman could not store are still in the clone when the next
+// turn ends, so nothing was lost and nobody hears of it.
+func TestFilesSavedLater(t *testing.T) {
+	for name, end := range map[string]error{"by a push": nil, "by a snapshot": errors.New("the agent gave up")} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, setup{})
+			f.d.MissFiles("vendor/private", "sparse_checkout")
+			f.writes("one", "v1", errors.New("the agent gave up"))
+			one := f.fails("one", "failed in awman")
+			if got := f.Refs()[RefUnsaved].Value; got == "" || !find[Stop](f, one, EventStop).Unsaved {
+				t.Fatalf("the ref of the unsaved files is %q", got)
+			}
+			f.d.MissFiles("", "")
+			f.writes("two", "v2", end)
+			two := f.Submit("two")
+			if end == nil {
+				f.end(two, runtimetest.Done)
+			} else {
+				f.end(two, runtimetest.Failed)
+				f.wantSnapshot("v2")
+			}
+			if got := f.Refs()[RefUnsaved].Value; got != "" || find[Stop](f, two, EventStop).Unsaved {
+				t.Errorf("the ref of the unsaved files is still %q", got)
+			}
+		})
+	}
+}
+
+// awman stays too busy to remove anything. The clean-ups that wait give way,
+// and a failed turn still gets its snapshot.
+func TestBusyCleanUpGivesWayToASnapshot(t *testing.T) {
+	f := start(t, setup{o: Options{SnapshotWait: 3 * time.Second}})
+	f.d.BusyReleases(1 << 30)
+	for _, prompt := range []string{"one", "two", "three"} {
+		f.writes(prompt, prompt, nil)
+		f.must(prompt)
+	}
+	f.writes("four", "v4", errors.New("the agent gave up"))
+	four := f.fails("four", "failed in awman")
+	f.wantSnapshot("v4")
+	if find[Stop](f, four, EventStop).Unsaved {
+		t.Error("the turn's files count as unsaved")
 	}
 }

@@ -307,8 +307,9 @@ func (s *snaps) wantDone(tn *turn) {
 	s.t.Helper()
 	s.wantEnd(tn, "done", "")
 	s.wantRef(tn.thread, "")
-	if here := s.stored(tn.thread); len(here) > 0 {
-		s.t.Errorf("after the turn %s, awman still has %+v", tn.name, here)
+	// awman removes them after the turn, in the background.
+	if !s.waited(func() bool { return len(s.stored(tn.thread)) == 0 }) {
+		s.t.Errorf("after the turn %s, awman still has %+v", tn.name, s.stored(tn.thread))
 	}
 }
 

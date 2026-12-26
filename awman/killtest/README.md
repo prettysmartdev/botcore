@@ -72,12 +72,14 @@ the test compares the two:
 | `TestLateRequestOfOldOwner` | A request reaches awman after another runner took the thread over |
 | `TestKillWhileDeleting` | The runner dies as it removes the snapshots of a deleted thread |
 | `TestCancelWhileSnapshotIsTaken`, `TestCancelBeforeGoodEndIsStored`, `TestSessionClosedAfterCancel`, `TestCancelledFirstTurnAfterMove` | Nobody dies, and a cancel or a closed session comes between a turn and the store of where its files are |
+| `TestUnsavedFilesAfterAMove` | awman can't store a failed turn's files, and the machine is lost: the next turn says so once |
 | `TestReleasedSnapshotIsNamedAgain` | A turn fails without a change after its session's snapshot was removed |
 | `TestSnapshotsRandomly` | Five turns that end in different ways, with random kills and moves |
 
 `TestReleasedSnapshotIsNamedAgain` checks that awman never names a snapshot again that it has removed: a
-session without changes gets a new one. The stand-in also refuses a push to a branch that has moved on, and
-merges the branch into a clone that starts from an older snapshot, as awman does.
+session without changes gets a new one. The stand-in also refuses a push to a branch that has moved on. A clone from a
+snapshot that the branch already holds starts from the branch, and the two are merged only if someone else
+pushed, as awman does.
 
 ## How to run them
 
