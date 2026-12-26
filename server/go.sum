@@ -81,10 +81,10 @@ github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2K
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/prettysmartdev/botcore/proto v0.0.0-20261224172345-5f1e91fb8ebb h1:NTDi7/j9W6HR/PK/TWDhq8NRLtTbtgA3RE4A4ymzMnA=
-github.com/prettysmartdev/botcore/proto v0.0.0-20261224172345-5f1e91fb8ebb/go.mod h1:6gpol5D56J/YDvkMjHtxRy2pbWYIs+bRfcqhnJ8xY4M=
-github.com/prettysmartdev/botcore/sdk v0.0.0-20261225141013-3d61d9bf94e1 h1:3NpyJX56SFwtoPiugtq+y2MwZ7ZmY8jpRFPUMobrnRU=
-github.com/prettysmartdev/botcore/sdk v0.0.0-20261225141013-3d61d9bf94e1/go.mod h1:aaDto5eupnNx9fKZJwt8BJor0U/twYOitS7FXt6H0IY=
+github.com/prettysmartdev/botcore/proto v0.0.0-20261226150430-fd8cc4df0863 h1:0WFiWrDpxJ4doTpji5HfKpcS7hsTjWHaDM6T9Xp20Mo=
+github.com/prettysmartdev/botcore/proto v0.0.0-20261226150430-fd8cc4df0863/go.mod h1:6gpol5D56J/YDvkMjHtxRy2pbWYIs+bRfcqhnJ8xY4M=
+github.com/prettysmartdev/botcore/sdk v0.0.0-20261226150430-fd8cc4df0863 h1:QbgLaV/f4k+rKAzOQPvAgaf+Xx0TyxNMo4QRF46kx/M=
+github.com/prettysmartdev/botcore/sdk v0.0.0-20261226150430-fd8cc4df0863/go.mod h1:YgoRS2QlOvAFGOAaOozjsuKHEi6t/WFnKMESfqi9xaE=
 github.com/prometheus/client_golang v1.25.0 h1:cDtW1TcFsMi1RJc8khwCKB4VhzwV04aKqbYtNOXuiK0=
 github.com/prometheus/client_golang v1.25.0/go.mod h1:j2X/4/kaQHLPnmyEU8zjmkndo1T317VpCIQEml8LTKk=
 github.com/prometheus/client_model v0.6.3 h1:O0jaTVAYNxTHYInEPFJt5I3+sN8zqBtVMPTB1qyxiEo=

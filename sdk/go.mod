@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/prettysmartdev/botcore/proto v0.0.0-20261224172345-5f1e91fb8ebb
+	github.com/prettysmartdev/botcore/proto v0.0.0-20261226150430-fd8cc4df0863
 )
 
 require google.golang.org/protobuf v1.36.12
