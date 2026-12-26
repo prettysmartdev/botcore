@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/awman/internal/lease"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
@@ -103,6 +105,8 @@ type Runtime struct {
 	api daemon.API
 	o   Options
 	log *slog.Logger
+	// short is for saying once that botcore's lease is too short.
+	short sync.Once
 }
 
 // New makes the runtime for an entry of the configuration.
@@ -136,6 +140,13 @@ func (r *Runtime) Open(ctx context.Context, th runtime.Thread) (runtime.Session,
 	}
 	if !r.cfg.Allows(repo) {
 		return nil, fmt.Errorf("the runtime %q may not work on the repository in the thread's ref %q", r.cfg.Name, RefRepo)
+	}
+	// botcore says how long its lease is. Until awman has leases of its own,
+	// a lease that leaves no room for them stops nothing, so it is only said.
+	if th.LeaseTTL > 0 {
+		if _, err := lease.For(th.LeaseTTL); err != nil {
+			r.short.Do(func() { r.log.Warn("once awman has leases, a runner refuses this", "error", err) })
+		}
 	}
 	base := th.Refs[RefBase].Value
 	if err := checkRevision(base); err != nil {
