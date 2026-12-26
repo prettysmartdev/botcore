@@ -11,6 +11,7 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -58,9 +59,18 @@ func assignmentOut(a *model.Assignment) *botcorev1.Assignment {
 			Id: a.Thread.ID, Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: refsOut(a.Refs),
 			LastSeq: a.Thread.LastSeq, ParentId: a.Thread.ParentID, RootId: a.Thread.RootID, Labels: a.Thread.Labels,
 		},
-		Turn:     &botcorev1.TurnInfo{Id: a.Turn.ID, Input: messagesOut(a.Turn.Input), Attempt: int32(a.Attempt)},
+		Turn: &botcorev1.TurnInfo{Id: a.Turn.ID, Input: messagesOut(a.Turn.Input), Attempt: int32(a.Attempt), Trace: traceOut(a.Turn.Trace),
+			RuntimeId: a.RuntimeID, TenantId: a.TenantID},
 		LeaseTtl: durationpb.New(a.TTL),
 	}
+}
+
+func traceOut(stored string) *botcorev1.TraceContext {
+	parent, state := telemetry.Split(stored)
+	if parent == "" {
+		return nil
+	}
+	return &botcorev1.TraceContext{Traceparent: parent, Tracestate: state}
 }
 
 // conn is a runner's Work stream as the dispatcher sees it. Send only

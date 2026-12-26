@@ -42,8 +42,10 @@ var LockAppend = lockAppend
 
 // ReadyQuery and ReadyArgs are for tests that ask for its plan.
 var (
-	ReadyQuery = readyQuery
-	ReadyArgs  = readyArgs
+	ReadyQuery      = readyQuery
+	UnfinishedQuery = unfinishedQuery
+	WaitingQuery    = waitingQuery
+	ReadyArgs       = readyArgs
 )
 
 // InTx is for a test that looks at a transaction from the inside.
@@ -75,4 +77,10 @@ func WalkQueries(f model.ThreadFilter, after store.ThreadPlace, n int) (sql []st
 		sql, args = append(sql, q.sql), append(args, q.args)
 	}
 	return sql, args
+}
+
+// NamesQuery is what a list of names asks.
+func NamesQuery(f store.NameFilter, after string, limit int) (string, []any) {
+	q := namesQuery(f, after, limit)
+	return q.sql, q.args
 }

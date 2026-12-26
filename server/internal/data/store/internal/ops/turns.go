@@ -43,13 +43,16 @@ func (r *ThreadRow) Thread() model.Thread {
 	return t
 }
 
+// trace is the context of a turn's trace, or "".
+const trace = `coalesce(trace_context, '')`
+
 const turnCols = `CAST(id AS text), CAST(thread_id AS text), n, coalesce(key, ''), input, status, attempts,
-	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error`
+	runtime_version, can_park, can_steer, epoch, cancel_requested, resume, result, error, ` + trace
 
 // turnDst is where turnCols go.
 func turnDst(t *model.Turn) []any {
 	return []any{&t.ID, &t.ThreadID, &t.N, &t.Key, JSON{&t.Input}, &t.Status, &t.Attempts,
-		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, JSON{&t.Result}, &t.Error}
+		&t.RuntimeVersion, &t.CanPark, &t.CanSteer, &t.Epoch, &t.CancelRequested, &t.Resume, JSON{&t.Result}, &t.Error, &t.Trace}
 }
 
 // readTurn reads one turn. Without one it is ErrNoRow.
@@ -64,18 +67,18 @@ func readTurn(ctx context.Context, r Reader, q Query, args ...any) (model.Turn, 
 // home is the thread of a turn, and what the turn's row repeats of it.
 type home struct{ thread, tenant, root, parent string }
 
-var insertTurn = SQL(`INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input, created_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, {now}) RETURNING ` + turnCols)
+var insertTurn = SQL(`INSERT INTO turns (id, thread_id, tenant, root_id, parent_id, n, key, input, trace_context, created_at)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, {now}) RETURNING ` + turnCols)
 
 // newTurn is a statement that stores a queued turn and reads it into out. An empty
 // id is a new one. The caller has the thread locked and has taken n from its
 // next_turn.
-func newTurn(d *Dialect, out *model.Turn, at home, id string, n int64, input []model.Message, key string) Stmt {
+func newTurn(d *Dialect, out *model.Turn, at home, id string, n int64, input []model.Message, key, trace string) Stmt {
 	if id == "" {
 		id = NewID()
 	}
 	return Stmt{Query: d.Text(insertTurn), Dst: turnDst(out),
-		Args: []any{id, at.thread, at.tenant, at.root, Optional(at.parent), n, Optional(key), messages(input)}}
+		Args: []any{id, at.thread, at.tenant, at.root, Optional(at.parent), n, Optional(key), messages(input), Optional(trace)}}
 }
 
 // messages is input as it is stored: never null.
@@ -101,7 +104,7 @@ var takeNumber = SQL(`UPDATE threads SET next_turn = next_turn + 1,
 // parked turn it only stores it, because its place comes when that one has ended. An
 // empty id is a new one. The caller has the thread locked. What is in before runs
 // together with the insert, which saves a round trip while the thread is locked.
-func QueueTurn(ctx context.Context, t Tx, thread, id string, input []model.Message, key string, before ...Stmt) (model.Turn, error) {
+func QueueTurn(ctx context.Context, t Tx, thread, id string, input []model.Message, key, trace string, before ...Stmt) (model.Turn, error) {
 	var n int64
 	at := home{thread: thread}
 	var parked bool
@@ -109,7 +112,7 @@ func QueueTurn(ctx context.Context, t Tx, thread, id string, input []model.Messa
 		return model.Turn{}, err
 	}
 	var turn model.Turn
-	if err := t.All(ctx, append(before, newTurn(t.Dialect(), &turn, at, id, n, input, key))...); err != nil {
+	if err := t.All(ctx, append(before, newTurn(t.Dialect(), &turn, at, id, n, input, key, trace))...); err != nil {
 		return model.Turn{}, err
 	}
 	if !parked {

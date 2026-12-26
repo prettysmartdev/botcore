@@ -76,6 +76,10 @@ The option `env` has settings of botcore by the names of their variables. The tu
 
 If a test ends without `stop`, or is killed, its botcore stops too.
 
+## 5. Watch it
+
+Each turn is one trace of OpenTelemetry, from the submit to the last step. [Traces and metrics](telemetry.md) says how to turn that on.
+
 ## If something is wrong
 
 - `npx botcore doctor` checks the database, the port and the connection, and says what to change.

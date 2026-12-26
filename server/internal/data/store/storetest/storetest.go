@@ -108,6 +108,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"HeldByMany", testHeldBy},
 		{"IdleOwnerDies", testIdleOwnerDies},
 		{"Steer", testSteer},
+		{"Trace", testTrace},
 		{"SteerQueues", testSteerQueues},
 		{"SteerCancelled", testSteerCancelled},
 		{"CancelSteer", testCancelSteer},
@@ -154,6 +155,18 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ListSparse", testListSparse},
 		{"ListTurns", testListTurns},
 		{"PageKey", testPageKey},
+		{"KnownNames", testKnownNames},
+		{"KnownNamesOfOthers", testKnownNamesOfOthers},
+		{"KnownNamesOfSpawns", testKnownNamesOfSpawns},
+		{"RuntimesOfATenant", testRuntimesOfATenant},
+		{"KnownNamesAfterARestore", testKnownNamesAfterARestore},
+		{"KnownNamesOfAnotherKey", testKnownNamesOfAnotherKey},
+		{"KnownNamesAtOnce", testKnownNamesAtOnce},
+		{"Depths", testDepths},
+		{"DepthsOfManyTenants", testDepthsOfManyTenants},
+		{"DepthsOfWhatIsLost", testDepthsOfWhatIsLost},
+		{"DepthsOfTheFeed", testDepthsOfTheFeed},
+		{"Changes", testChanges},
 		{"ListTurnsPages", testListTurnsPages},
 		{"ListTurnsLongKeys", testListTurnsLongKeys},
 		{"Runners", testRunners},
@@ -181,6 +194,10 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 	t.Run("Upgrade", func(t *testing.T) {
 		t.Parallel()
 		testUpgrade(t, open(t))
+	})
+	t.Run("NamesMigration", func(t *testing.T) {
+		t.Parallel()
+		testNamesMigration(t, open(t))
 	})
 	t.Run("OldLayout", func(t *testing.T) {
 		t.Parallel()
@@ -436,7 +453,7 @@ func testSubmit(t *suite) {
 	input := []model.Message{{Role: "user", Text: "hi"}}
 	sent := t.send(thread, store.Submission{Input: input, Key: "a"})
 	a := sent.Turn
-	t.equal(sent, store.Submitted{ID: a.ID, Origin: store.OriginAPI, Turn: a, Created: true})
+	t.equal(sent, store.Submitted{ID: a.ID, Origin: store.OriginAPI, Tenant: "acme", Turn: a, Created: true})
 	t.equal(a, model.Turn{ID: a.ID, ThreadID: thread, N: a.N, Key: "a", Input: input, Status: model.TurnQueued})
 
 	b := t.send(thread, store.Submission{}).Turn
@@ -507,9 +524,9 @@ func testUnknownIDs(t *suite) {
 	for _, id := range []string{"00000000-0000-0000-0000-000000000000", "nonsense", "", "x' OR 1=1 --", "zero\x00byte", "not utf-8 \xff"} {
 		_, _, err := t.s.Submit(t.ctx, id, store.Submission{})
 		t.is(err, model.ErrNotFound)
-		_, err = t.s.Answer(t.ctx, id, turn, "k", json.RawMessage(`1`))
+		_, _, err = t.s.Answer(t.ctx, id, turn, "k", json.RawMessage(`1`))
 		t.is(err, model.ErrNotFound)
-		_, err = t.s.Answer(t.ctx, l.Thread, id, "k", json.RawMessage(`1`))
+		_, _, err = t.s.Answer(t.ctx, l.Thread, id, "k", json.RawMessage(`1`))
 		t.is(err, model.ErrNotFound)
 		t.is(t.s.Delete(t.ctx, id, false), model.ErrNotFound)
 		t.is(t.s.Delete(t.ctx, id, true), model.ErrNotFound)
@@ -1167,10 +1184,11 @@ func testTurnLifecycle(t *suite) {
 		t.is(f.ParkTurn(t.ctx, first), model.ErrInvalid) // not running
 		n, err := f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
-		t.equal(n, 1)
+		t.equal([]any{n.Attempt, n.First, n.QueuedAt.IsZero(), n.StartedAt.Before(n.QueuedAt)}, []any{1, true, false, false})
+		was := n
 		n, err = f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
-		t.equal(n, 2)
+		t.equal([]any{n.Attempt, n.First, n.QueuedAt.Equal(was.QueuedAt), n.StartedAt.Equal(was.StartedAt)}, []any{2, false, true, true})
 	})
 	turn := t.turn(l, first)
 	t.equal([]any{turn.Status, turn.Attempts, turn.RuntimeVersion, turn.CanPark, turn.CanSteer, turn.Epoch},
@@ -1193,7 +1211,7 @@ func testTurnLifecycle(t *suite) {
 		t.equal([]any{head.ID, head.Status, head.Attempts}, []any{first, model.TurnParked, 0})
 		n, err := f.StartTurn(t.ctx, first, "v1", full)
 		t.ok(err)
-		t.equal(n, 1)
+		t.equal([]any{n.Attempt, n.First}, []any{1, false})
 		t.is(f.EndTurn(t.ctx, first, model.TurnParked, nil, ""), model.ErrInvalid)
 		t.ok(f.EndTurn(t.ctx, first, model.TurnFailed, json.RawMessage(`{"a":1}`), "it broke"))
 		t.is(f.EndTurn(t.ctx, first, model.TurnDone, nil, ""), model.ErrInvalid)
@@ -1266,7 +1284,7 @@ func testEventPages(t *suite) {
 
 func testAnswer(t *suite) {
 	l, turn := t.running("acme", "w1")
-	_, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
+	_, _, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
 	t.is(err, model.ErrNotFound) // not asked yet
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "work", Kind: model.KindStep, State: model.StepBegun}))
@@ -1279,30 +1297,30 @@ func testAnswer(t *suite) {
 	})
 	t.notClaimable(l.Thread)
 
-	_, err = t.s.Answer(t.ctx, l.Thread, turn, "work", json.RawMessage(`1`))
+	_, _, err = t.s.Answer(t.ctx, l.Thread, turn, "work", json.RawMessage(`1`))
 	t.is(err, model.ErrNotFound) // a step, but not a question
-	_, err = t.s.Answer(t.ctx, t.thread("acme"), turn, "q", json.RawMessage(`1`))
+	_, _, err = t.s.Answer(t.ctx, t.thread("acme"), turn, "q", json.RawMessage(`1`))
 	t.is(err, model.ErrNotFound) // another thread's question
-	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", nil)
+	_, _, err = t.s.Answer(t.ctx, l.Thread, turn, "q", nil)
 	t.is(err, model.ErrInvalid)
-	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`{`))
+	_, _, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`{`))
 	t.is(err, model.ErrInvalid)
 	// The form of an id tells nobody more than that there is no such question.
 	for name, id := range map[string]string{"unknown turn": "00000000-0000-4000-8000-000000000000", "malformed turn": "nope"} {
 		t.Run(name, func(tt *testing.T) {
 			s := *t
 			s.T = tt
-			_, err := s.s.Answer(s.ctx, l.Thread, id, "q", json.RawMessage(`1`))
+			_, _, err := s.s.Answer(s.ctx, l.Thread, id, "q", json.RawMessage(`1`))
 			s.is(err, model.ErrNotFound)
 			s.equal(err.Error(), fmt.Sprintf("not found: turn %s of thread %s has not asked a question %q", id, l.Thread, "q"))
 		})
 	}
 	t.notClaimable(l.Thread)
 
-	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
+	refused, _, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
 	t.ok(err)
 	t.equal(refused, model.AnswerRefusal(""))
-	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"no"`))
+	refused, _, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"no"`))
 	t.ok(err)
 	t.equal(refused, model.AnswerAnswered)
 
@@ -1325,11 +1343,11 @@ func testAnswer(t *suite) {
 		t.ok(f.Release(t.ctx, false))
 	})
 	q := t.listen()
-	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
+	refused, _, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerTurnEnded)
 	for key, want := range map[string]model.AnswerRefusal{"old": model.AnswerExpired, "q": model.AnswerAnswered} {
-		refused, err = t.s.Answer(t.ctx, l.Thread, turn, key, json.RawMessage(`1`))
+		refused, _, err = t.s.Answer(t.ctx, l.Thread, turn, key, json.RawMessage(`1`))
 		t.ok(err)
 		t.equal(refused, want)
 	}
@@ -1775,7 +1793,7 @@ func testWake(t *suite) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}))
 	})
 	for _, want := range [][]string{{thread}, nil} { // the second answer changes nothing
-		_, err = t.s.Answer(t.ctx, thread, turn, "q", json.RawMessage(`1`))
+		_, _, err = t.s.Answer(t.ctx, thread, turn, "q", json.RawMessage(`1`))
 		t.ok(err)
 		woken("Answer", want...)
 	}

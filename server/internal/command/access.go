@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // The values of access that a frontend and the public packages name.
@@ -260,6 +261,7 @@ type Access struct {
 	bootstrap []byte
 	limits    config.Limits
 	log       *slog.Logger
+	metrics   *telemetry.Metrics // off if it is nil
 	// beside has the goroutine that looks after watched. It is the instance's.
 	beside *pace.Tasks
 
@@ -419,7 +421,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 		return wrong("unknown")
 	}
 	if err != nil {
-		return Identity{}, errorFrom(ctx, a.log, "read token", err)
+		return Identity{}, counted(ctx, a.metrics, err, errorFrom(ctx, a.log, "read token", err))
 	}
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(t.Hash)) != 1 {
 		return wrong("wrong")

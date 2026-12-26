@@ -11,7 +11,7 @@ import { Client } from "../client/index.js";
 import type { Grant, Selector, Update } from "../client/index.js";
 import { BotcoreError } from "../core/index.js";
 import type { ErrorCode, Event } from "../core/index.js";
-import { plain, Server, unreachable, until } from "../wiretest/index.js";
+import { plain, Server, turnId, unreachable, until } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
 import { Bff, nodeHandler } from "./index.js";
 import type { Config, Login } from "./index.js";
@@ -54,7 +54,7 @@ const refused = async (response: Promise<Response>, status: number, code: string
 test("input goes to botcore under the grant of the login", async () => {
   const { s, send } = await setup();
   assert.deepEqual(await answered(send("POST", "/threads/t%201/submit", { text: "hi", key: "k", mode: "steer", scope: ["other"], role: "system" })), {
-    turn: "turn-1", created: true, steered: true,
+    turn: turnId(1), created: true, steered: true,
   });
   await answered(send("POST", "/threads/t/submit", { text: "ho" }));
   assert.deepEqual(await answered(send("POST", "/threads/t/answer", `{"turn":"u","key":"q","answer":{"b":1.50,"a":null}}`)), { accepted: true });
@@ -435,7 +435,7 @@ test("over HTTP", async () => {
   const headers = { Cookie: "user=1", "Content-Type": "application/json" };
 
   const post = (body: string) => fetch(`${url}/bc/threads/t/submit`, { method: "POST", headers, body });
-  assert.deepEqual(await answered(post(`{"text":"hé"}`)), { turn: "turn-1", created: true, steered: false });
+  assert.deepEqual(await answered(post(`{"text":"hé"}`)), { turn: turnId(1), created: true, steered: false });
   await refused(post("x".repeat(3 << 20)), 413, "invalid");
   assert.equal(s.submits[0]!.input[0]!.text, "hé");
   await refused(fetch(`${url}//127.0.0.1/bc/events`, { headers }), 404, "not_found");

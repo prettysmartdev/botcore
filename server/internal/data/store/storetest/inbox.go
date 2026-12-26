@@ -100,8 +100,8 @@ func testSubmitPending(t *suite) {
 	t.equal([]any{moved[1].Turn.ID, moved[1].Created}, []any{own.ID, false})
 	got := t.decisions(moved[0].ID, moved[1].ID)
 	for _, m := range moved {
-		t.equal(m.Origin, store.OriginAPI)
-		m.Origin = "" // Decisions doesn't say
+		t.equal([]string{m.Origin, m.Tenant}, []string{store.OriginAPI, "acme"})
+		m.Origin, m.Tenant = "", "" // Decisions doesn't say
 		t.equal(got[m.ID], m)
 	}
 
@@ -241,8 +241,8 @@ func testMoverRefuses(t *suite) {
 		if g.ID == app {
 			origin = store.OriginApp
 		}
-		t.equal(g.Origin, origin)
-		g.Origin = ""
+		t.equal([]string{g.Origin, g.Tenant}, []string{origin, "acme"})
+		g.Origin, g.Tenant = "", ""
 		t.equal(same, g)
 		if g.ID == over {
 			t.is(g.Refused, model.ErrBusy)

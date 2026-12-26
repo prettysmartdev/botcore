@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // unplugged is a store that can lose its database, for the calls that an idle
@@ -111,6 +112,19 @@ func TestOtherLinesAreNotHeldBack(t *testing.T) {
 	beside.Close()
 	log.Warn("after the end", slog.Any("err", store.ErrLocked))
 	if s := out.String(); !strings.Contains(s, "after the end") {
+		t.Errorf("the log is\n%s", s)
+	}
+}
+
+// A line that was held back still says which trace it belongs to.
+func TestHeldLinesKeepTheirTrace(t *testing.T) {
+	st, out := &unplugged{Store: dbtest.Open(t).Store}, &output{}
+	beside := pace.NewTasks()
+	defer beside.Close()
+	log := watchOutages(beside, st, slog.New(telemetry.LogHandler(out.log().Handler())))
+	ctx := telemetry.Resume(t.Context(), "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	log.WarnContext(ctx, "a thread is locked", "err", store.ErrLocked)
+	if s := out.await(t, "a thread is locked"); !strings.Contains(s, "trace_id=0af7651916cd43dd8448eb211c80319c") {
 		t.Errorf("the log is\n%s", s)
 	}
 }

@@ -68,6 +68,13 @@ test("instances and refs", async () => {
   assert.deepEqual(c.calls.slice(0, want.length), want);
 });
 
+test("open sees the lease length", async () => {
+  let thread: Thread | undefined;
+  const th = await start({ name: "agent", capabilities: {}, open: (t) => ((thread = t), { runTurn: () => {} }) });
+  wantDone(await th.wait(th.submit("go")));
+  assert.equal(thread?.leaseTtl, 5_000);
+});
+
 test("the idle timeout", async () => {
   const th = await start(new Counter(), { idleTimeout: -1 });
   for (let i = 0; i < 2; i++) {

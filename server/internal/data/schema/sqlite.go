@@ -64,6 +64,9 @@ func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
 	if _, err := tx.ExecContext(ctx, addPageKeySQLite); err != nil {
 		return nil, err
 	}
+	if err := storeNamesSQLite(ctx, tx); err != nil {
+		return nil, fmt.Errorf("store the names of tenants and runtimes: %w", err)
+	}
 	return applied, tx.Commit()
 }
 

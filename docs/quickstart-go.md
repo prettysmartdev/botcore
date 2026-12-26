@@ -77,6 +77,10 @@ func TestAgent(t *testing.T) {
 
 A runner in a process of its own gets a URL and a token from `bc.Listen()`.
 
+## 6. Watch it
+
+Each turn is one trace of OpenTelemetry, from the submit to the last step. [Traces and metrics](telemetry.md) says how to turn that on.
+
 ## If something is wrong
 
 - `botcore doctor` checks the database, the port and the connection, and says what to change.

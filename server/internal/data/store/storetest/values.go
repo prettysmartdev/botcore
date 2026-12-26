@@ -47,6 +47,6 @@ func testValues(t *suite) {
 	t.fenced(l, func(f store.Fenced) {
 		t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun}))
 	})
-	_, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1e400000`))
+	_, _, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1e400000`))
 	t.is(err, model.ErrInvalid)
 }

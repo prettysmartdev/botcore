@@ -1,4 +1,5 @@
 import type { Selector, Update } from "../core/index.js";
+import { active } from "../wire/index.js";
 import type { Conn } from "../wire/index.js";
 
 export const never: AbortSignal = new AbortController().signal;
@@ -23,6 +24,9 @@ export interface SubscribeOptions {
  * error is the end of the signal, a refusal by botcore, `not_found` if a thread that the
  * selector names is or gets deleted, or that no connection could be made in the first few
  * seconds.
+ *
+ * No span lasts as long as the subscription. Each connection that it makes is a short one,
+ * "client.subscribe", below the span that was active when the loop began.
  *
  * The loop can take its time. If it is too slow, it misses early text and nothing else. After
  * it has ended, another loop goes on after the last update.
@@ -53,7 +57,7 @@ export class Subscription implements AsyncIterable<Update> {
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Update, void> {
     const from = { selector: this.#selector, cursor: this.#cursor, beginning: this.#beginning };
-    for await (const update of this.#conn.subscribe(this.#signal, from)) {
+    for await (const update of this.#conn.subscribe(this.#signal, from, active())) {
       if (update.type !== "text") this.#cursor = update.cursor;
       yield update;
     }

@@ -40,6 +40,7 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
       - run: make layers
       - run: make outside
+      - run: make observability
 
   generate:
     runs-on: ubuntu-latest

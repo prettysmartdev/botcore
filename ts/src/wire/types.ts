@@ -64,6 +64,23 @@ export interface Ref {
 export interface TurnInfo {
   id: string;
   input: Message[];
+  /** 1, or higher if the runner before was lost. After a park it counts from 1 again. */
+  attempt?: number;
+  /** The span that all spans of the turn go under, if any. It is the same for each run. */
+  trace?: TraceContext;
+  /**
+   * This and the next stand for the names of the thread's runtime and tenant in the telemetry. They
+   * are missing if botcore is older than that.
+   */
+  runtimeId?: string;
+  tenantId?: string;
+}
+
+/** Names a span as the headers of the W3C do. */
+export interface TraceContext {
+  parent: string;
+  /** Empty if there is none. */
+  state: string;
 }
 
 /** Says that a thread was deleted. */

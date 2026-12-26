@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 
 import { BotcoreError } from "../core/index.js";
 import type { Event } from "../core/index.js";
-import { Server, unreachable } from "../wiretest/index.js";
+import { Server, threadId, turnId, unreachable } from "../wiretest/index.js";
 import type { Hooks, Method } from "../wiretest/index.js";
 import { Client, isRetryable, isUnreachable, Texts } from "./index.js";
 import type { Grant, Selector, Update } from "./index.js";
@@ -20,7 +20,7 @@ async function setup(hooks?: Hooks): Promise<{ c: Client; s: Server }> {
 
 test("create", async () => {
   const { c, s } = await setup();
-  assert.equal(await c.create({ scope: ["acme", "team"], labels: { a: "b" }, runtime: "echo" }), "thread-1");
+  assert.equal(await c.create({ scope: ["acme", "team"], labels: { a: "b" }, runtime: "echo" }), threadId(1));
   await c.create({ scope: ["acme"], bot: "helper" });
   assert.deepEqual(s.threads, [
     { scope: ["acme", "team"], labels: { a: "b" }, runtime: "echo", bot: "" },
@@ -32,7 +32,7 @@ test("create", async () => {
 test("submit", async () => {
   const { c, s } = await setup();
   const system = { role: "system", text: "be brief" };
-  assert.deepEqual(await c.submit("th", "hi"), { turn: "turn-1", created: true, steered: false });
+  assert.deepEqual(await c.submit("th", "hi"), { turn: turnId(1), created: true, steered: false });
   await c.submit("th", { text: "hi", messages: [system], key: "k" });
   assert.equal((await c.submit("th", { text: "left", mode: "steer" })).steered, true);
   const user = (text: string) => ({ role: "user", text });
@@ -257,4 +257,24 @@ test("texts of a subscription", async () => {
     seen.push(texts.add(u)?.text);
   }
   assert.deepEqual(seen, ["a", "ab"]);
+});
+
+test("a page that comes again ends a list", async () => {
+  // Its lists go round in a circle, and so do the steps of its turns.
+  let calls = 0;
+  const next = () => ["a", "b"][++calls % 2]!;
+  const { c, s } = await setup();
+  s.listThreads = async () => ({ threads: [], next: next() });
+  s.listRunners = async () => ({ runners: [], next: next() });
+  s.listTenants = async () => ({ tenants: [], next: next() });
+  s.listRuntimes = async () => ({ runtimes: [], next: next() });
+  s.listTurns = async () => ({ turns: [{ id: "u", status: "done", attempts: 1, runtimeVersion: "", questionOpen: false, created: new Date(0), started: undefined, ended: undefined, steps: [], moreSteps: next() }], next: "" });
+  for (const list of [c.allThreads(), c.allRunners(), c.allTenants(), c.allRuntimes(), c.allTurns("t")]) {
+    calls = 0;
+    const read = async () => {
+      for await (const _ of list as AsyncIterable<unknown>);
+    };
+    await assert.rejects(read(), { code: "internal" });
+    assert.equal(calls, 3);
+  }
 });

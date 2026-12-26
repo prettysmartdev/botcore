@@ -69,9 +69,11 @@ Each part of the model has one place that decides it. The behaviour itself is sp
 |---|---|---|
 | Contract | `driver` | nothing of botcore's |
 | L0 data | `internal/data/…` | `driver` |
-| L1 engine | `internal/engine/…` | `driver`, L0 |
-| L2 command | `internal/command` | `driver`, L0, L1 |
-| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config`, and `rpc` also `proto/` |
+| L0 telemetry | `internal/telemetry` | nothing of botcore's |
+| L2 telemetry cost | `internal/telemetry/cost`, which has only tests | nothing. Its tests also L0, L1, L2 |
+| L1 engine | `internal/engine/…` | `driver`, L0, `internal/telemetry` |
+| L2 command | `internal/command` | `driver`, L0, L1, `internal/telemetry` |
+| L3 frontend | `internal/rpc`, `internal/cli`, `submit` | `driver`, L2, `internal/data/model`; `rpc` and `cli` also `internal/data/config` and `internal/telemetry`, and `rpc` also `proto/` |
 | L3 view | `internal/tui` | `core` and `client` of the SDK |
 | L4 instance | `internal/instance` | `driver`, L2, `internal/rpc`, `internal/data/model`, `internal/data/config` |
 | L4 entry | `cmd/botcore`, the module's root package | `driver`, L2, `internal/instance`, `internal/data/config`; `cmd/botcore` also `internal/cli` and `internal/tui` |
@@ -111,6 +113,17 @@ Values, storage and configuration. No network besides the database, no goroutine
 - `config`: every setting, defined once with its name, environment variable, flag, default and whether it is secret, the one function that resolves them, and the check for variables that are no setting, which works from the same list. It takes the environment as a value. `ResolveDev` is the same for `botcore dev`, with other defaults for a few settings. `config/tuning.go` lists the values that are no settings, such as batch sizes and first retries. The parts of botcore have no defaults of their own: whoever builds one passes all values, and a missing one is an error.
 - `devdir`: the directory of `botcore dev`: its lock, which the system frees with the process, and the files next to the database.
 
+### Telemetry (`server/internal/telemetry`)
+The one place that names what botcore measures: every metric with its labels, and every span with its attributes.
+
+- `Metrics` has one method for each thing that happens, and `Tracer` starts and ends spans. The command layer makes both from the providers that it is given, and passes them down. A nil one is off, and its methods do nothing and allocate nothing.
+- It uses only the API of OpenTelemetry. The SDK, the exporters and Prometheus are in `cmd/botcore`, so a program that embeds botcore gets none of them and passes its own providers.
+- It also turns the context of a trace into the text that is stored with a turn, and back, so that whoever works on a turn next goes on in its trace.
+- The stores record nothing. What they know goes up in their results, and the engine records it after the commit. Telemetry never fails, blocks or reorders a write.
+- The labels and the attributes for tenants and runtimes have identifiers, and so has the attribute for runners. It gets them from what it is given: `model.NameIDs`, with a key from the one of the installation, which the database has. So all instances make the same ones, and the stores keep those of tenants and runtimes with the names. On Postgres a function of the migrations makes the same ones for the names that are stored. Nothing else makes such a label or attribute. The command layer reads the key once, and also puts the identifiers of the tenant and the runtime into each turn that goes to a runner, for the telemetry of the SDK.
+- What only the database knows, such as how many turns have not ended, one goroutine of the engine asks for every 15 seconds. A scrape reads the last answer and never waits for the database.
+- Its package comment says how to add a metric and a span.
+
 ### Layer 1: engine (`server/internal/engine`)
 Mechanics, with no knowledge of who is calling or over what. It trusts that Layer 2 has checked access, and nothing else.
 
@@ -147,7 +160,8 @@ Presentation and input only. Each holds no business strings, defaults or validat
 The two entry points do assembly and nothing else. What they start is the same.
 
 - **Instance** (`server/internal/instance`): the life of one botcore, for both entry points. `Open` opens the database, connects the parts, builds the RPC frontend and, for the binary, takes the port. `Run(ctx)` works until the context ends, the port fails or the engine does, and then stops everything in one order: the engine is told to stop, new calls are refused, the streams end, the other calls finish or are cut off, the engine and the bridges are waited for, and the database closes. So the database outlives everything that uses it, on every path. Only a call that ignores that it was cut off isn't waited for longer than 3 seconds. [`operations.md`](../devops/operations.md) has the times. No entry point may import the RPC frontend, so there is no second way.
-- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export (planned, #16), and runs the CLI. It gives the CLI a way to open an instance that listens, for `serve` and `dev`, one to call a botcore, for `doctor`, and the view, for `dev` and `tui`.
+  It also answers `/livez` and `/readyz`, and for the binary `/metrics`, before the RPC frontend sees a request.
+- **`server/cmd/botcore`**: `main()` captures arguments, environment and signals, sets up logging and OpenTelemetry export, and runs the CLI. It gives the CLI a way to open an instance that listens, for `serve` and `dev`, one to call a botcore, for `doctor`, and the view, for `dev` and `tui`.
 - **`server`**, the module's root package: the same assembly for a program that embeds botcore. It takes the configuration, a queue driver and the bridges as options (`Options` and `Bridge`) and returns the `http.Handler` and the `Run(ctx)` of an instance. `Migrate` is a call of its own, as it is a command of its own in the binary. The program hands the handler to the SDK as an in-memory transport, which opens no port and needs no token. The SDK asks the handler for that with its method `InMemory`, so the handler has to be passed as it is, without a wrapper. Below the transport, an embedded instance and a served one are the same code. The runner has to stop before `Run` does, because it stores refs and gives its threads up when it stops.
 
 Bridges and queue drivers are passed in as values here. A bridge depends on the server's contract and never the reverse, so the `botcore` binary contains none of them: a deployment with bridges is a small Go program that passes them to the `server` package.
@@ -169,15 +183,15 @@ The Rust crate (planned) has the same parts as modules, under the same rules.
 A layer doesn't show what a layer above it may not import, or an internal type gets into the public API without anyone deciding so. Go keeps others from importing `internal/wire`, and not from getting its types by an alias or a field.
 
 - In Go, no exported declaration names a type or a value of wire, but in wire itself. The runtime's `Pure`, `Idempotent` and `Once` take only their values from there. Wire doesn't show the generated code.
-- In TypeScript nothing but these rules keeps an internal module internal, so a layer passes on no names of another. The exceptions are the parts, `bff`, `/browser` and `/runtimetest`, which pass on those of core that are in their API. `bff` passes on those of the client too, and `/runtimetest` those of the runtime. The generated code is made of types of its library.
+- In TypeScript nothing but these rules keeps an internal module internal, so a layer passes on no names of another. The exceptions are the parts, `bff`, `/browser` and `/runtimetest`, which pass on those of core that are in their API. `bff` passes on those of the client too, and `/runtimetest` those of the runtime. The generated code is made of types of its library, and the names of OpenTelemetry's providers, which a program puts in the configuration of a part, go through `internal/wire`.
 
 The layers do this:
 
 - **Core**: ids, scopes, messages, events, cursors and the typed errors. It owns its types; no generated type appears in a public signature.
-- **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`. If the handler has a method `InMemory() http.Handler`, it calls what that returns.
+- **Wire**: the one place that talks to botcore: connecting, retrying, renewing the lease, attaching it to every write, and turning error codes into typed errors. It retries only what the schema makes safe to repeat. It also names what the SDK measures, in one file with every span, attribute and metric, and puts the trace into the headers of each call. It uses only the API of OpenTelemetry, never its SDK. Only that file calls a provider or a context manager of the program's, which can fail, and a check in each language keeps it so. In Go it also holds the in-memory transport: the `Handler` field in the configuration of the runtime and the client takes any `http.Handler`, and calls it with ordinary HTTP over a `net.Pipe`. If the handler has a method `InMemory() http.Handler`, it calls what that returns.
 - **Runtime**: the `Runtime`, `Session` and `Turn` contract in [`genai/agents.md`](../genai/agents.md), warm instances, pause on idle and on shutdown, the self-stop when a lease can't be renewed, and holding on to a finished turn until its end is stored. It never decides whether a step may run again; `BeginStep` does.
 - **Client**: create, submit, answer, cancel, delete, read a page, list threads, runners and a thread's turns, subscribe, and put and get bots. A client can be narrowed to a grant, and shares its connections with those made from it. A subscription resumes by itself.
-- **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client. A third-party protocol library is imported by its adapter and nowhere else.
+- **Adapters**: `acp` and `openresponses` use only what a custom runtime can use. If one of them needs more, the public interface changes for everyone. `bff` uses only the client, and wire's file for telemetry to put the trace of a request into the active context. A third-party protocol library is imported by its adapter and nowhere else.
 - **Browser**: event types and the SSE reader. The rules by which early and stored text come together are in core, so the client and the browser have the same ones. It has no service token and no way to take one. Every other package throws on import in a browser build: its `browser` export is a stand-in that throws, and its first import is a check that throws where a bundler ignores that export.
 
 A change to the SDK is finished when it exists in every language and the conformance suite covers it.
@@ -214,6 +228,9 @@ A change to the SDK is finished when it exists in every language and the conform
 | Write by a runner | a method on `store.Fenced` |
 | SQL | `store/internal/ops` if both databases read it the same way, else `store/postgres` and `store/sqlite` |
 | Setting | `config`, and [`operations.md`](../devops/operations.md) |
+| Metric | `telemetry`, recorded in the engine or a layer above it, and the table in [`operations.md`](../devops/operations.md) |
+| Span, or something that it says | `telemetry`, started where the work is done. What may be in it is in [`security.md`](security.md). |
+| Span, attribute or metric of the SDK | `wire/telemetry` in every SDK, with the same name, the tables in [`operations.md`](../devops/operations.md), the conformance suite |
 | Something that the view in the terminal shows | `tui`, from the client API. What that doesn't have goes into the API first. |
 | CLI command | `Catalogue` and an operation in `command`; rendering in `cli` |
 | Access rule or limit | `command`, with its pure part in `model` |
@@ -242,6 +259,7 @@ botcore/
 │       ├── rpc/  cli/          # L3
 │       ├── tui/                # L3: the view in a terminal, a client
 │       ├── command/            # L2
+│       ├── telemetry/          # L0: the names of metrics and spans
 │       ├── engine/             # L1: turn/ dispatch/ queue/ inbox/ feed/ bus/ outbox/
 │       └── data/               # L0: model/ tree/ store/ schema/ database/ config/ devdir/ tenants/
 ├── sdk/                        # Go module

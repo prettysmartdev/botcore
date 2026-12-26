@@ -481,7 +481,7 @@ test("a deleted thread", async (t) => {
 
 test("Dir takes only plain names", async () => {
   const dir = new Dir(directory());
-  const thread = (id: string): Thread => ({ id, scope: [], refs: {}, lastSeq: 0, epoch: 1 });
+  const thread = (id: string): Thread => ({ id, scope: [], refs: {}, lastSeq: 0, epoch: 1, leaseTtl: 0 });
   for (const id of ["", ".", "..", "../x", "a/b", "/etc"]) {
     await assert.rejects(dir.open(thread(id)), /can't be a directory name/);
     await assert.rejects(dir.delete(thread(id)), /can't be a directory name/);

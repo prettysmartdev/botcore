@@ -28,6 +28,7 @@ type Step struct {
 	turn    *turn
 	key     string
 	attempt int
+	span    wire.Span
 
 	mu       sync.Mutex
 	stopped  bool
@@ -136,7 +137,7 @@ func (s *Step) Text(chunk string) {
 	}
 	s.text = append(s.text, chunk...)
 	if s.textDone == nil {
-		ctx, stop := context.WithCancel(s.turn.ctx)
+		ctx, stop := context.WithCancel(s.span.In(s.turn.ctx))
 		s.stopText, s.textDone = stop, make(chan struct{})
 		go s.sendText(ctx, s.textDone)
 	}

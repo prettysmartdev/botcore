@@ -26,6 +26,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Sink takes what a reader gets. The frontend that holds the reader's stream
@@ -74,6 +75,10 @@ type Options struct {
 	// them, rounded up.
 	TenantCatchUps int
 	Logger         *slog.Logger
+	// Tracer is off if it is nil.
+	Tracer *telemetry.Tracer
+	// Metrics is off if it is nil.
+	Metrics *telemetry.Metrics
 }
 
 const (
@@ -115,6 +120,7 @@ type Feed struct {
 	deleted pace.Nudge // a thread was deleted
 	started pace.Nudge // the first reader is here
 	turns   *turns     // for reads of single readers
+	count   counts
 
 	mu sync.Mutex
 	// active says that the fields below follow the log. from is the place
@@ -157,6 +163,7 @@ type Feed struct {
 type item struct {
 	store.Fed
 	text *stored
+	came time.Time // when it was given to the readers who were live
 }
 
 // stored is what a "step.text" or "step.retried" event says about the text of
@@ -321,6 +328,7 @@ func (f *Feed) noted(ctx context.Context, read func() (store.Page, error)) (stor
 			return store.Page{}, &model.FixError{Err: c, Fix: "run \"botcore generation raise\" on this database once"}
 		}
 		if raised {
+			f.o.Metrics.GenerationRaised(ctx)
 			f.log.Warn("feed: the database was restored or its server had to recover, so the store generation was raised "+
 				"and live readers load their threads again", "old_generation", c.Generation, "history", fmt.Sprintf("from (%s) to (%s)", c.Was, c.Is))
 		}
@@ -544,9 +552,7 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	f.mu.Lock()
 	after, generation := f.to, f.generation
 	f.mu.Unlock()
-	asking, cancel := store.Within(ctx)
-	p, err := f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, after, f.o.Page) })
-	cancel()
+	p, err := f.tail(ctx, after)
 	if err != nil {
 		f.doubt()
 		return p, err
@@ -561,7 +567,9 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	came := time.Now()
 	for _, it := range items {
+		it.came = came
 		f.settle(it)
 		f.readers.matching(&f.serial, it.ThreadID, it.Root, it.Scope, func(r *reader) { r.push(it, f.o.Queue) })
 	}
@@ -589,6 +597,17 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	}
 	f.sweepTexts()
 	return p, nil
+}
+
+// tail reads the next page for all readers, under its span.
+func (f *Feed) tail(ctx context.Context, after model.Position) (p store.Page, err error) {
+	_, span := f.o.Tracer.Background(ctx, telemetry.SpanFeedRead, telemetry.Attrs{})
+	err = pace.ErrCaught // what it is if the store panics
+	defer func() { read(span, p, err) }()
+	asking, cancel := store.Within(ctx)
+	defer cancel()
+	f.o.Metrics.FeedRead(ctx, telemetry.ReadShared)
+	return f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, after, f.o.Page) })
 }
 
 // reload starts over at the end of the log. In a new generation all readers start over
