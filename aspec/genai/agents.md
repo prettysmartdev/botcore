@@ -186,4 +186,7 @@ Guidance:
 - Events use the ACP runtime's types where they exist: `message`, `thinking`, `tool_call`. awman passes on summaries only, and `awman.start` says so. `awman.stop` says how the agent got its memory, `fresh` or `resumed`.
 - The session is repaired at the start of a turn: one that awman closed is replaced by a new clone, and a conversation that the agent no longer has is dropped for the next turn.
 - awman gives the agent's conversation id only when a command ends. A first turn that was cut off by a crash leaves none, and the next turn starts a new conversation in the same clone.
+- One runner works beside one daemon. It takes a lock beside the daemon's socket, and a second runner refuses to start. When a runner starts, it stops every command that still runs in a session of a botcore thread, before it takes work.
+- If botcore can't be reached, a turn's error says so without the address that was tried.
+- The times of the leases nest: the runner relies on botcore's lease for two thirds of it, awman's lease is the last third less 4 seconds, and the sandbox is gone 2 seconds after that. For the default 30 seconds that is 20, 6 and 28. A lease of botcore under 18 seconds leaves no room. The runner works these times out, and takes no lease of awman yet, because awman has none.
 - Until awman has owner leases, nothing stops a sandbox whose runner died. The next owner on the same machine stops it when it opens the thread. On another machine it runs on until its command ends, so the module is not for use with more than one agent host before that.
