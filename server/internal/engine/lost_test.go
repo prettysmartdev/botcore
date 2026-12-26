@@ -208,7 +208,7 @@ func (r *rig) another(change func(*engine.Options)) *rig {
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan error, 1)
 	go func() { done <- e.Run(ctx) }()
-	r.Cleanup(func() { cancel(); <-done })
+	r.Cleanup(func() { cancel(); <-done; e.Close() })
 	return &next
 }
 
@@ -323,6 +323,7 @@ func TestStartWaitsForAnAttemptThatHangs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(e.Close)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	hangs := time.After(11 * time.Second)

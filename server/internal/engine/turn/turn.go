@@ -38,7 +38,7 @@ type Options struct {
 type Turns struct {
 	st    store.Store
 	o     Options
-	early checks // of early text
+	early *checks // of early text
 }
 
 // New checks the options.
@@ -53,8 +53,12 @@ func New(st store.Store, o Options) (*Turns, error) {
 	if o.Logger == nil {
 		return nil, errors.New("the turns need a logger")
 	}
-	return &Turns{st: st, o: o, early: checks{ask: st.TextSteps}}, nil
+	return &Turns{st: st, o: o, early: newChecks(st.TextSteps, o.Logger)}, nil
 }
+
+// Close waits until nothing goes on for calls that have left. The caller closes the
+// store after that.
+func (t *Turns) Close() { t.early.tasks.Close() }
 
 // OfferFor is how long the lease of a claim lasts at most. Accepting the turn
 // extends it. So a turn whose offer reached nobody doesn't wait for long.

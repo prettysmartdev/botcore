@@ -124,19 +124,20 @@ func (b *Inbox) Run(ctx context.Context) {
 		if time.Since(purged) >= purge {
 			purged = time.Now()
 			purging, cancel := context.WithTimeout(ctx, purgeTimeout)
-			err := b.st.PurgeInbox(purging, keepApp, keepAPI)
+			err := pace.Caught(b.o.Logger, "forgetting old submits", func() error { return b.st.PurgeInbox(purging, keepApp, keepAPI) })
 			cancel()
-			if err != nil && ctx.Err() == nil {
+			if err != nil && ctx.Err() == nil && !errors.Is(err, pace.ErrCaught) {
 				b.o.Logger.Error("inbox: forgetting old submits", "err", err)
 			}
 		}
-		more, err := b.Look(ctx)
+		var more bool
+		err := pace.Caught(b.o.Logger, "looking for submits", func() (err error) { more, err = b.Look(ctx); return err })
 		if more && err == nil {
 			continue
 		}
 		pause := idle.After(looks)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !errors.Is(err, pace.ErrCaught) {
 				b.o.Logger.Error("inbox: looking for submits", "err", err)
 			}
 			pause = max(pause, b.o.Retry)
@@ -176,14 +177,11 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	for range min(b.o.Workers, len(waiting)+len(due)) {
 		wg.Go(func() {
 			for thread := range next {
-				asking, cancel := store.Within(ctx)
-				moved, e := b.st.MoveInbox(asking, thread, b.o.Rows)
-				cancel()
-				b.decided(moved)
+				moved, e := b.move(ctx, thread)
 				mu.Lock()
-				total += len(moved)
-				more = more || len(moved) == b.o.Rows
-				results[thread] = result{len(moved), e}
+				total += moved
+				more = more || moved == b.o.Rows
+				results[thread] = result{moved, e}
 				mu.Unlock()
 			}
 		})
@@ -198,6 +196,20 @@ func (b *Inbox) Look(ctx context.Context) (more bool, err error) {
 	}
 	b.leaveOut(results)
 	return more || total > 0 && (moreDue || len(listed) == most), nil
+}
+
+// move moves rows of a thread, tells the calls that wait for them, and returns how
+// many there were.
+func (b *Inbox) move(ctx context.Context, thread string) (n int, err error) {
+	err = pace.Caught(b.o.Logger, "moving submits to the queue", func() error {
+		asking, cancel := store.Within(ctx)
+		defer cancel()
+		moved, err := b.st.MoveInbox(asking, thread, b.o.Rows)
+		n = len(moved)
+		b.decided(moved)
+		return err
+	}, "thread", thread)
+	return n, err
 }
 
 // due returns the threads that were left out for long enough, the longest first,
@@ -251,6 +263,9 @@ func (b *Inbox) leaveOut(results map[string]result) {
 		l.times++
 		l.wait = leftOut.After(l.times)
 		l.due = now.Add(l.wait)
+		if errors.Is(r.err, pace.ErrCaught) {
+			continue // the log has it
+		}
 		if !errors.Is(r.err, store.ErrLocked) {
 			n++
 			first, which = r.err, thread

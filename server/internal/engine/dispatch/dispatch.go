@@ -78,6 +78,7 @@ func NewRegistry(keep time.Duration) *Registry {
 // stream the runner gave up on, so it is dropped.
 func (r *Registry) Add(rn *Runner) (remove func()) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for old := range r.runners {
 		if old.ID == rn.ID {
 			r.removeLocked(old)
@@ -92,7 +93,6 @@ func (r *Registry) Add(rn *Runner) (remove func()) {
 		delete(r.left, rn.ID)
 	}
 	r.runners[rn] = struct{}{}
-	r.mu.Unlock()
 	return func() {
 		r.mu.Lock()
 		r.removeLocked(rn)
@@ -175,11 +175,11 @@ func (rn *Runner) Offers() []store.RuntimeVersion {
 // in again.
 func (r *Registry) Drop(rn *Runner) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, ok := r.runners[rn]; ok {
 		r.removeLocked(rn)
 		rn.drop()
 	}
-	r.mu.Unlock()
 }
 
 func (rn *Runner) drop() {

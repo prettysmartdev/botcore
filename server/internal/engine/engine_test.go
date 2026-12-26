@@ -86,6 +86,7 @@ func newRigOn(t *testing.T, change func(*engine.Options), wrap func(store.Store)
 	t.Cleanup(func() {
 		cancel()
 		<-ended
+		e.Close()
 	})
 	return &rig{T: t, ctx: ctx, db: db, st: st, e: e, stop: stop, ended: ended}
 }
@@ -292,6 +293,7 @@ func TestOnAThrowawayQueue(t *testing.T) {
 				"DeletionComesAgainUntilConfirmed":    TestDeletionComesAgainUntilConfirmed,
 				"TurnsRunInOrder":                     TestTurnsRunInOrder,
 				"DelayedThreadWaits":                  TestDelayedThreadWaits,
+				"MistakeEndsOneLook":                  TestMistakeEndsOneLook,
 			} {
 				t.Run(name, func(t *testing.T) {
 					modes.Store(t, m)

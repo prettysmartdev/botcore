@@ -24,7 +24,7 @@ func (s *Store) Answer(ctx context.Context, thread, turn, key string, answer jso
 	if err := model.CheckAnswer(answer); err != nil {
 		return "", err
 	}
-	err = s.acquire(ctx, want{rank: callersWrite, line: thread, begin: s.begins.plain}, func(t *txn, _ []model.Thread) (err error) {
+	err = s.acquire(ctx, want{rank: callersWrite, line: thread, begin: s.begins.plain}, func(t *txn, _ *model.Thread, _ []model.Thread) (err error) {
 		refused, err = ops.Answer(ctx, t, thread, turn, key, answer)
 		return err
 	})
@@ -40,7 +40,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 	w := want{rank: callersWrite, line: target.Thread, begin: s.begins.plain}
 	switch {
 	case target.Tree != "":
-		w.line, w.list = target.Tree, busyBelow
+		w.line, w.list, w.maybe = target.Tree, busyBelow, true
 	case target.Turn != "":
 		var err error
 		if w.line, err = ops.ThreadOf(ctx, s.reader(), target.Turn); err != nil {
@@ -48,7 +48,7 @@ func (s *Store) Cancel(ctx context.Context, target model.CancelTarget) ([]store.
 		}
 	}
 	var running []store.RunningTurn
-	err := s.acquire(ctx, w, func(t *txn, held []model.Thread) (err error) {
+	err := s.acquire(ctx, w, func(t *txn, _ *model.Thread, held []model.Thread) (err error) {
 		if target.Turn != "" {
 			running, err = ops.CancelInput(ctx, t, w.line, target.Turn)
 			return err
@@ -78,7 +78,7 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 		w.list = subtree
 	}
 	w.list += ` UNION ALL SELECT parent_id FROM threads WHERE id = $1 AND parent_id IS NOT NULL`
-	return s.acquire(ctx, w, func(t *txn, held []model.Thread) error {
+	return s.acquire(ctx, w, func(t *txn, own *model.Thread, held []model.Thread) error {
 		if !tree {
 			if err := ops.CheckNoChildren(ctx, t, thread); err != nil {
 				return err
@@ -86,9 +86,8 @@ func (s *Store) Delete(ctx context.Context, thread string, tree bool) error {
 		}
 		// All but the parent, which is there to be told.
 		var ids []string
-		top := held[slices.IndexFunc(held, func(th model.Thread) bool { return th.ID == thread })]
 		for _, th := range held {
-			if th.ID != top.ParentID {
+			if th.ID != own.ParentID {
 				ids = append(ids, th.ID)
 			}
 		}

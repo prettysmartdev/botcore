@@ -112,15 +112,15 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	}
 	r.in.grace = 10 * patience
 	closeDB := r.in.close
-	r.in.close = func() {
+	r.in.close = func() error {
 		if !r.bridge.ended.Load() {
 			t.Error("the database closes while a bridge works")
 		}
 		if n := r.in.calls.count(); n > 0 {
 			t.Errorf("the database closes while %d calls are open", n)
 		}
-		closeDB()
-		close(r.closed)
+		defer close(r.closed)
+		return closeDB()
 	}
 	if prepare != nil {
 		prepare(r)
@@ -514,6 +514,26 @@ func TestEngineFailsAtTheEnd(t *testing.T) {
 			if err := r.result(); !errors.Is(err, c.want) {
 				t.Errorf("the engine said %q and Run returned %v; want %v", c.says, err, c.want)
 			}
+		}
+	})
+}
+
+// A database that didn't close as it should is an error, also of a stop that was
+// asked for.
+func TestCloseErrorIsReported(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		broken := errors.New("a connection is still in use")
+		r := newRig(t, listen, command.AppOptions{}, func(r *rig) {
+			closeDB := r.in.close
+			r.in.close = func() error { return errors.Join(closeDB(), broken) }
+		})
+		r.free()
+		r.stop()
+		if err := r.result(); !errors.Is(err, broken) {
+			t.Errorf("Run returned %v; want the database's error", err)
+		}
+		if log := r.out.String(); !strings.Contains(log, "level=ERROR") || !strings.Contains(log, broken.Error()) {
+			t.Error("the log doesn't say that the database didn't close")
 		}
 	})
 }

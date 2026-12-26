@@ -115,7 +115,14 @@ func serveApp(t *testing.T, app *command.App) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
-	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
+	// The server doesn't wait for the calls of a connection that was cut off.
+	var calls sync.RWMutex
+	h := rpc.NewHandler(app.Commands, app.Access, rpc.Options{})
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.RLock()
+		defer calls.RUnlock()
+		h.ServeHTTP(w, r)
+	}))
 	hs.Config.BaseContext = nil
 	hs.Config.Protocols = new(http.Protocols) // as an instance has them
 	hs.Config.Protocols.SetHTTP1(true)
@@ -126,6 +133,10 @@ func serveApp(t *testing.T, app *command.App) string {
 		hs.CloseClientConnections()
 		hs.Close()
 		<-done
+		calls.Lock() // and lets none in any more
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
 	})
 	return hs.URL
 }

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -25,32 +26,37 @@ const announceWithin = 5 * time.Second
 // wait for each other.
 //
 // Nothing here can fail the call that wrote, which may even be cut off by now. What
-// gets lost is found with the next sweep, poll or heartbeat.
+// gets lost is found with the next sweep, poll or heartbeat. A mistake in one part,
+// such as the queue driver of a program, is caught and doesn't keep the others back.
 func (e *Engine) committed(ctx context.Context, did store.Committed) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceWithin)
 	defer cancel()
+	part := func(fn func(), about ...any) {
+		_ = pace.Caught(e.log, "announcing a commit", func() error { fn(); return nil }, about...)
+	}
 	for _, w := range did.Wakes {
-		e.waits.woken(w.Thread)
-		if e.o.Queue == nil {
-			// It stays in this process, and another instance may have the runner that
-			// is free. A driver reaches them itself.
-			e.bus.Publish(bus.Work)
-		}
-		_ = e.q.Wake(ctx, w)
+		part(func() {
+			e.waits.woken(w.Thread)
+			if e.o.Queue == nil {
+				// It stays in this process, and another instance may have the runner that
+				// is free. A driver reaches them itself.
+				e.bus.Publish(bus.Work)
+			}
+		}, "thread", w.Thread)
+		part(func() { _ = e.q.Wake(ctx, w) }, "thread", w.Thread)
 	}
 	if did.Events {
-		e.bus.Publish(bus.Stored)
+		part(func() { e.bus.Publish(bus.Stored) })
 	}
-	e.tellRunning(ctx, did.Running)
+	part(func() { e.tellRunning(ctx, did.Running) })
 	if did.Deleted {
-		e.bus.Publish(bus.Deleted)
-		e.nudgeDeletions()
+		part(func() { e.bus.Publish(bus.Deleted); e.nudgeDeletions() })
 	}
-	e.out.Stored(did.Jobs)
-	e.turns.add(did.Turns)
+	part(func() { e.out.Stored(did.Jobs) })
+	part(func() { e.turns.add(did.Turns) })
 	if slices.ContainsFunc(did.Decided, func(id string) bool { return !e.in.Waits(id) }) {
 		// Those that wait here get their answer from the inbox next.
-		e.bus.Publish(bus.Decided)
+		part(func() { e.bus.Publish(bus.Decided) })
 	}
 }
 
@@ -104,8 +110,10 @@ func (e *Engine) tellRunning(ctx context.Context, running []store.RunningTurn) {
 // that, it can't take a turn either and goes. A runner that is alive dials in
 // again, and hears of the cancel with its next heartbeat.
 func (e *Engine) tellCancelled(ctx context.Context, rn *dispatch.Runner, r store.RunningTurn) error {
-	err := rn.Conn.Send(ctx, model.Work{Cancel: &model.WorkCancel{Thread: r.Thread, Turn: r.Turn}})
-	if err != nil {
+	err := pace.Caught(e.log, "telling a runner of a cancel", func() error {
+		return rn.Conn.Send(ctx, model.Work{Cancel: &model.WorkCancel{Thread: r.Thread, Turn: r.Turn}})
+	}, "runner", rn.ID, "thread", r.Thread)
+	if err != nil && !errors.Is(err, pace.ErrCaught) {
 		e.Runners.Drop(rn)
 	}
 	return err
@@ -117,7 +125,7 @@ func (e *Engine) watchCancels(ctx context.Context) {
 	// Whom it told, and over which connection. Anyone can wake this as often as
 	// they like, and a stream full of the same cancel has no room for turns.
 	told := map[store.RunningTurn]*dispatch.Runner{}
-	pace.Poller{Nudge: e.cancels}.Run(ctx, func(ctx context.Context) (bool, error) {
+	pace.Poller{Nudge: e.cancels, Log: e.log, Doing: "looking for cancelled turns"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		runners := map[string]*dispatch.Runner{}
 		for _, rn := range e.Runners.All() {
 			runners[rn.ID] = rn

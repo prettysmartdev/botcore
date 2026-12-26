@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -317,6 +318,45 @@ func TestLookThatHangsEnds(t *testing.T) {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
+		}
+	})
+}
+
+// hasty is a driver that returns while a thread is being looked at.
+type hasty struct{}
+
+func (hasty) Wake(context.Context, driver.Wake) error { return nil }
+func (hasty) Info() driver.QueueInfo                  { return driver.QueueInfo{Name: "hasty"} }
+func (hasty) Run(ctx context.Context, _ int, next driver.Next) error {
+	go func() { _ = next(context.WithoutCancel(ctx), driver.Wake{Thread: "t"}) }()
+	<-ctx.Done()
+	return nil
+}
+
+func TestRunEndsAfterItsLooks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var looking atomic.Bool
+		q := build(t, &source{}, queue.Options{Driver: hasty{}})
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- q.Run(ctx, 1, func(context.Context, driver.Wake) error {
+				looking.Store(true)
+				time.Sleep(time.Minute)
+				looking.Store(false)
+				return nil
+			})
+		}()
+		synctest.Wait()
+		if !looking.Load() {
+			t.Fatal("no look goes on")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		if looking.Load() {
+			t.Error("Run returned while a thread was being looked at")
 		}
 	})
 }

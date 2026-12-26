@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +29,16 @@ type accessRig struct {
 	st  store.Store
 	tok *Tokens
 
-	looks *looks // what the app asks st
+	looks *looks         // what the app asks st
+	calls sync.WaitGroup // those that go on until the test ends
+}
+
+// closeApp closes an App whose calls have ended.
+func closeApp(t testing.TB, app *App) {
+	t.Helper()
+	if err := app.Close(); err != nil {
+		t.Error(err)
+	}
 }
 
 // looks counts what tells a test that something had its chance.
@@ -76,7 +86,12 @@ func newLeasingRig(t *testing.T, lease string) *accessRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}, looks: counts}
+	r := &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}, looks: counts}
+	t.Cleanup(func() {
+		r.calls.Wait() // the test's context has ended
+		closeApp(t, app)
+	})
+	return r
 }
 
 func (r *accessRig) create(n NewToken) (id, token string) {
@@ -433,7 +448,7 @@ func (r *accessRig) work(id Identity, name string, slots int, runtimes ...string
 	for _, rt := range runtimes {
 		h.Runtimes[rt] = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 	}
-	go func() { done <- r.app.Commands.Work(r.Context(), id, h, in) }()
+	r.calls.Go(func() { done <- r.app.Commands.Work(r.Context(), id, h, in) })
 	return in, done
 }
 
@@ -978,7 +993,9 @@ func TestTokensDuringAnOutage(t *testing.T) {
 
 	// A token whose row is gone is no good either.
 	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
-	gone, cancelGone := (Identity{token: "x", access: newAccess(without, "", slog.Default())}).Watch(t.Context())
+	b := newAccess(without, "", slog.Default())
+	defer b.beside.Close()
+	gone, cancelGone := (Identity{token: "x", access: b}).Watch(t.Context())
 	defer cancelGone()
 	await.Get(t, "the call without its token to end", gone.Done())
 }
@@ -1004,6 +1021,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
 	a := newAccess(st, "", slog.New(slog.DiscardHandler))
+	t.Cleanup(a.beside.Close)
 	a.ttl = 200 * time.Millisecond
 	watch := func(token string, n int) (calls []context.Context) {
 		id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
@@ -1052,6 +1070,7 @@ func TestTenantLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeApp(t, app) })
 	submit := func(scope ...string) *Error {
 		th, e := app.Commands.CreateThread(t.Context(), Local(), scope, nil, "agent", "")
 		if e != nil {
@@ -1172,6 +1191,7 @@ func TestLogOfTokensThatCantBeChecked(t *testing.T) {
 	r := newAccessRig(t)
 	st, out := &flaky{Store: r.st}, &output{}
 	a := newAccess(st, "", out.log())
+	t.Cleanup(a.beside.Close)
 	a.ttl = 20 * time.Millisecond
 	_, token := r.create(NewToken{Kind: "admin"})
 	id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})

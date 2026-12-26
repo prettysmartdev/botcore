@@ -23,6 +23,7 @@ type fake struct {
 	mu    sync.Mutex
 	rows  map[string]int
 	bad   map[string]error
+	wrong map[string]bool // moving those of this one panics, once
 	tries int
 }
 
@@ -43,6 +44,10 @@ func (f *fake) MoveInbox(_ context.Context, thread string, limit int) ([]store.S
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tries++
+	if f.wrong[thread] {
+		delete(f.wrong, thread)
+		panic("a mistake of the test")
+	}
 	if err := f.bad[thread]; err != nil {
 		return nil, err
 	}
@@ -177,5 +182,29 @@ func TestLookWithManyLocked(t *testing.T) {
 	}
 	if n := strings.Count(log.String(), "locked"); n < again {
 		t.Errorf("logged %q; want a line for each of %d threads", &log, again)
+	}
+}
+
+// A mistake with one thread counts as a thread that can't be moved, also if there
+// are fewer workers than threads.
+func TestMistakeWithOneThread(t *testing.T) {
+	var out bytes.Buffer
+	f := &fake{rows: map[string]int{"a": 1, "b": 1, "c": 1}, wrong: map[string]bool{"b": true}}
+	b := build(t, f, Options{Workers: 1, Logger: slog.New(slog.NewTextHandler(&out, nil))})
+	if _, err := b.Look(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.rows["a"] != 0 || f.rows["b"] != 1 || f.rows["c"] != 0 {
+		t.Errorf("rows left: %v; want only that of b", f.rows)
+	}
+	if n := strings.Count(out.String(), "\n"); n != 1 || !strings.Contains(out.String(), "a mistake in botcore was caught") || !strings.Contains(out.String(), "thread=b") {
+		t.Errorf("the log says %q; want one line, about the mistake and with the thread", out.String())
+	}
+	time.Sleep(leftOut.First)
+	if _, err := b.Look(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.rows["b"] != 0 {
+		t.Error("the row of b was not moved with the next look")
 	}
 }

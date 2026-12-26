@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -160,6 +161,44 @@ func TestHowLongARefusedTurnWaits(t *testing.T) {
 			if got := time.Since(began); got != time.Duration(want)*time.Millisecond {
 				t.Errorf("after %d offers it waited %v; want %d ms", i+1, got, want)
 			}
+		}
+	})
+}
+
+// The pause after a hand-over that failed grows, and begins anew after one that
+// worked. It is only that thread's, and is forgotten after a while.
+func TestHowLongAThreadThatWentBackWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		due := 0
+		o := newOffers(func() { due++ })
+		runners := []*dispatch.Runner{{ID: "r"}}
+		waits := func(want ...int) {
+			t.Helper()
+			for _, ms := range want {
+				o.goesBack("a", "r")
+				if len(o.order("b", "turn", runners)) != 1 {
+					t.Error("another thread waits too")
+				}
+				began, before := time.Now(), due
+				for len(o.order("a", "turn", runners)) == 0 {
+					time.Sleep(time.Millisecond)
+				}
+				synctest.Wait()
+				if got := time.Since(began); got != time.Duration(ms)*time.Millisecond || due != before+1 {
+					t.Errorf("it waited %v, and was looked at %d times after that; want %d ms and once", got, due-before, ms)
+				}
+			}
+		}
+		waits(100, 200, 400, 800, 1600, 3200, 6400, 10000, 10000)
+		o.handedOver("a")
+		waits(100, 200)
+		for i := range 1000 {
+			o.goesBack(fmt.Sprint(i), "r")
+		}
+		time.Sleep(keepOffers + time.Second)
+		o.goesBack("last", "r")
+		if len(o.back) != 1 || len(o.unsent) != 1 {
+			t.Errorf("%d and %d threads are remembered; want 1", len(o.back), len(o.unsent))
 		}
 	})
 }

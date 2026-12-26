@@ -72,7 +72,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		if err != nil {
 			return err
 		}
-		defer t.Close()
+		defer func() { _ = t.Close() }() // what this did is committed
 		switch name {
 		case "token create":
 			n.Kind = pos[0]

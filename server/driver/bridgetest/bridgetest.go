@@ -175,6 +175,11 @@ func (t *suite) instance() *command.App {
 		command.AppOptions{Logger: slog.New(slog.DiscardHandler),
 			Bridges: []command.BridgeOptions{{Bridge: t.b, Receive: Queues[:2], Send: Queues[2:]}}})
 	t.ok(err)
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return app
 }
 
@@ -239,11 +244,14 @@ func (t *suite) turns() int {
 func (t *suite) waiting() int { t.Helper(); return t.count(`SELECT count(*) FROM outbox`) }
 
 // worker is a runner that ends each turn and sends its input to the app.
-type worker struct{ c *command.Commands }
+type worker struct {
+	c    *command.Commands
+	busy *sync.WaitGroup
+}
 
 func (w worker) Send(_ context.Context, work model.Work) error {
 	if o := work.Offer; o != nil {
-		go w.turns(o)
+		w.busy.Go(func() { w.turns(o) })
 	}
 	return nil
 }
@@ -272,13 +280,14 @@ func (w worker) turns(o *model.Offer) {
 // work connects a worker to an instance.
 func (t *suite) work(app *command.App) {
 	ctx, cancel := context.WithCancel(t.ctx)
+	var busy sync.WaitGroup
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = app.Commands.Work(ctx, command.Local(), command.RunnerHello{RunnerID: "r1", MaxTurns: 2,
-			Runtimes: map[string]model.RuntimeInfo{runtimeName: {}}}, worker{app.Commands})
+			Runtimes: map[string]model.RuntimeInfo{runtimeName: {}}}, worker{app.Commands, &busy})
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); <-done; busy.Wait() })
 }
 
 // endTurn ends a turn that sends the app one job, through an instance that

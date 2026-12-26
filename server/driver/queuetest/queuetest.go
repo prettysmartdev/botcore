@@ -193,7 +193,7 @@ func testTurns(t *suite) {
 	const threads, turns = 12, 4
 	other, err := database.Open(t.ctx, t.db.URL, database.Options{})
 	t.ok(err)
-	t.Cleanup(other.Close)
+	t.Cleanup(func() { _ = other.Close() })
 	var ids []string
 	running := map[string]*atomic.Int32{}
 	for i := range threads {

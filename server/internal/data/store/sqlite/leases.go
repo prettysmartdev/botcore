@@ -39,7 +39,15 @@ const (
 // its lease runs out in the middle, and looking at it twice does no harm.
 func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
 	limit = max(limit, 0)
-	tx, err := s.read.BeginTx(ctx, nil)
+	// When ctx ends, package sql rolls back in the background, and Rollback here
+	// doesn't wait for that. Closing the connection does. Without it, the file
+	// could close while this still reads.
+	r, err := s.read.Conn(ctx)
+	if err != nil {
+		return nil, dbErr(ctx, err)
+	}
+	defer func() { _ = r.Close() }() // gives it to the next reader
+	tx, err := r.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, dbErr(ctx, err)
 	}

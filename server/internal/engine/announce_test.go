@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -232,6 +235,7 @@ func TestAnnouncements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(e.Close)
 	does := func(what, want string, do func() error) {
 		t.Helper()
 		if err := do(); err != nil {
@@ -405,4 +409,54 @@ func TestAnnouncements(t *testing.T) {
 	does("a row whose call waits here", "work", submit(f, "here", model.SubmitQueue))
 	put(f, "00000000-0000-4000-8000-000000000003", store.OriginAPI)
 	does("one that waits here and one that waits elsewhere", "work decided", submit(f, "here", model.SubmitQueue))
+}
+
+// clumsy is a driver that panics at the wake of one thread.
+type clumsy struct {
+	*queuetest.Throwaway
+	woken []string
+}
+
+func (q *clumsy) Wake(_ context.Context, w driver.Wake) error {
+	if w.Thread == "a" {
+		panic("a mistake of the test")
+	}
+	q.woken = append(q.woken, w.Thread)
+	return nil
+}
+
+// A mistake in one part of an announcement keeps none of the others back.
+func TestMistakeInOnePartOfAnAnnouncement(t *testing.T) {
+	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &clumsy{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
+	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	st.announce(t.Context(), store.Committed{Wakes: []driver.Wake{{Thread: "a"}, {Thread: "b"}}, Events: true, Deleted: true})
+	if !slices.Equal(q.woken, []string{"b"}) {
+		t.Errorf("woken: %q; want b", q.woken)
+	}
+	if got := st.told(t, e); got != "stored deleted" {
+		t.Errorf("the others were told of %q; want what was stored and deleted", got)
+	}
+}
+
+// A runner whose connection broke off by a mistake isn't on the list.
+func TestMistakeInConnect(t *testing.T) {
+	e, err := New(dbtest.Open(t).Store, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.q = nil // which Connect needs once the runner is on the list
+	err = pace.Caught(e.log, "connecting", func() error {
+		e.Connect(t.Context(), &dispatch.Runner{ID: "r"})
+		return nil
+	})
+	if !errors.Is(err, pace.ErrCaught) {
+		t.Fatalf("Connect returned %v; the test needs a mistake", err)
+	}
+	if ids := e.Runners.IDs(); len(ids) != 0 {
+		t.Errorf("on the list: %q; want nobody", ids)
+	}
 }

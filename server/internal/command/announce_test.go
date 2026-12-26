@@ -59,6 +59,7 @@ func TestOperationsAnnounce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeApp(t, app) })
 	id, c := testIdentity(t), app.Commands
 	seen := map[string]bool{
 		"Work":      true, // it lasts for as long as a runner is connected

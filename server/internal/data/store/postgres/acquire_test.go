@@ -801,3 +801,26 @@ func TestMeasureWaitingWrites(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A write that panics after it has waited in Postgres gives the place for that back,
+// or no other write could wait there any more.
+func TestLastResortAfterAMistake(t *testing.T) {
+	m := newMovedLog(t)
+	s, _, _ := m.small(4)
+	s.SetLease(time.Hour)
+	s.SetTries(0)
+	done := make(chan any, 1)
+	release := m.lock(m.threads[0].Thread)
+	go func() {
+		defer func() { done <- recover() }()
+		_ = s.Fenced(t.Context(), m.threads[0], func(store.Fenced) error { panic("a mistake of the test") })
+	}()
+	await.Until(t, "the write to wait in Postgres", s.LastResort)
+	release()
+	if got := await.Get(t, "the write to end", done); got != "a mistake of the test" {
+		t.Fatalf("the write ended with %v", got)
+	}
+	if s.LastResort() || s.Waiting() != 0 {
+		t.Errorf("the place is taken: %v, and %d writes stand in a line; want neither", s.LastResort(), s.Waiting())
+	}
+}

@@ -135,8 +135,15 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	return s, nil
 }
 
-// Close closes the file. No call may be running.
-func (s *Store) Close() error { return errors.Join(s.read.Close(), s.write.Close()) }
+// Close closes the file. No call may be running: a connection that is in use
+// can't be closed, and then SQLite's -wal and -shm files may stay, which is an error.
+func (s *Store) Close() error {
+	err := errors.Join(s.read.Close(), s.write.Close())
+	if n := s.read.Stats().InUse + s.write.Stats().InUse; n > 0 {
+		err = errors.Join(err, fmt.Errorf("connections to %s are still in use: %d", s.path, n))
+	}
+	return err
+}
 
 // DB is the connection that writes. A transaction on it holds the write
 // lock from the start. It is for package schema.

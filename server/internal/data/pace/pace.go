@@ -1,11 +1,12 @@
 // Package pace has the waiting that loops do: a nudge that says "look now", a
 // pause that a context ends, waits that grow while something fails, a limited
-// number of places, and a loop made of these. It knows no database and logs
-// nothing.
+// number of places, a loop made of these, and the tasks that go on beside the calls
+// to an owner. It knows no database, and logs nothing but a mistake in what it runs.
 package pace
 
 import (
 	"context"
+	"log/slog"
 	"math/rand/v2"
 	"time"
 )
@@ -117,6 +118,10 @@ type Poller struct {
 	// shorten that wait. With the zero value, a failure changes nothing: the next
 	// look comes with the next tick or poke.
 	Backoff Backoff
+	// Log hears of a look that panicked, as Caught says, with Doing for what it is.
+	// The look has failed then. Without Log, that isn't caught.
+	Log   *slog.Logger
+	Doing string
 }
 
 // Run calls look at once, and then whenever it is time, until ctx ends. If look
@@ -129,6 +134,13 @@ func (p Poller) Run(ctx context.Context, look func(context.Context) (more bool, 
 		t = time.NewTicker(p.Every)
 		defer t.Stop()
 		tick = t.C
+	}
+	if p.Log != nil {
+		inner := look
+		look = func(ctx context.Context) (more bool, err error) {
+			err = Caught(p.Log, p.Doing, func() (err error) { more, err = inner(ctx); return err })
+			return more, err
+		}
 	}
 	failures := 0
 	for ctx.Err() == nil {

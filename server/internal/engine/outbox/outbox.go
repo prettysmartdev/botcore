@@ -144,7 +144,7 @@ func (b *Outbox) Run(ctx context.Context) {
 }
 
 func (b *Outbox) run(ctx context.Context, t Target, queue string) {
-	pace.Poller{Every: b.o.Sweep, Nudge: b.nudge[queue]}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+	pace.Poller{Every: b.o.Sweep, Nudge: b.nudge[queue], Log: b.o.Logger, Doing: "delivering the outbox"}.Run(ctx, func(ctx context.Context) (more bool, err error) {
 		n, err := b.deliver(ctx, t, queue)
 		if err != nil && ctx.Err() == nil {
 			b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
@@ -170,7 +170,8 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 			b.giveBack(ctx, jobs[i:])
 			break
 		}
-		err := b.send(ctx, limit, t, e)
+		err := pace.Caught(b.o.Logger, "sending a job", func() error { return b.send(ctx, limit, t, e) },
+			"bridge", t.Name, "queue", e.Queue, "job", e.ID)
 		if err == nil {
 			continue
 		}

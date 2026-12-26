@@ -40,6 +40,7 @@ func BenchmarkAppsSubmit(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+			b.Cleanup(e.Close)
 			done := make(chan error, 1)
 			go func() { done <- e.Run(ctx) }()
 			defer func() { cancel(); <-done }()

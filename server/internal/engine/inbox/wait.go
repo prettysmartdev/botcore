@@ -51,8 +51,7 @@ type waits struct {
 
 	stop     sync.Once
 	stopping chan struct{} // closed by Stop
-	life     context.Context
-	end      context.CancelFunc
+	tasks    *pace.Tasks   // the goroutine
 }
 
 type waiter struct {
@@ -71,9 +70,7 @@ func (s *waits) stopped() bool {
 }
 
 func newWaits() *waits {
-	w := &waits{open: map[string]*waiter{}, poll: pace.NewNudge(), stopping: make(chan struct{})}
-	w.life, w.end = context.WithCancel(context.Background())
-	return w
+	return &waits{open: map[string]*waiter{}, poll: pace.NewNudge(), stopping: make(chan struct{}), tasks: pace.NewTasks()}
 }
 
 // Submit stores input and returns when it is decided. If that takes too long, or
@@ -156,7 +153,7 @@ func (b *Inbox) giveUp(ctx context.Context, w *waiter, why error) (store.Submitt
 func (b *Inbox) Stop() { b.waits.stop.Do(func() { close(b.waits.stopping) }) }
 
 // Settle returns once nothing goes on for submits that waited, or when ctx ends.
-// It is for the time after the last call.
+// Then Close ends the rest. It is for the time after the last call.
 func (b *Inbox) Settle(ctx context.Context) {
 	b.waits.mu.Lock()
 	ended := b.waits.ended
@@ -167,8 +164,14 @@ func (b *Inbox) Settle(ctx context.Context) {
 	select {
 	case <-ended:
 	case <-ctx.Done():
-		b.waits.end()
 	}
+}
+
+// Close ends what goes on for submits that waited, and returns when that is over.
+// The caller closes the store after it.
+func (b *Inbox) Close() {
+	b.Stop()
+	b.waits.tasks.Close()
 }
 
 // Decided says that another instance has decided submits.
@@ -190,9 +193,8 @@ func (b *Inbox) enter(w *waiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.open[w.id] = w
-	if s.ended == nil {
+	if s.ended == nil && s.tasks.Go(b.decide) {
 		s.ended = make(chan struct{})
-		go b.decide()
 	}
 	s.wake() // it may have been decided already
 }
@@ -238,8 +240,8 @@ type try struct {
 	failed int // in a row
 }
 
-// decide asks for decisions, and tries to make them, until nobody waits.
-func (b *Inbox) decide() {
+// decide asks for decisions, and tries to make them, until nobody waits or life ends.
+func (b *Inbox) decide(life context.Context) {
 	s := b.waits
 	tries := map[string]*try{}
 	var polled time.Time
@@ -257,7 +259,7 @@ func (b *Inbox) decide() {
 				every = pollYoung
 			}
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 || life.Err() != nil {
 			close(s.ended)
 			s.ended = nil
 			s.mu.Unlock()
@@ -270,7 +272,7 @@ func (b *Inbox) decide() {
 		}
 		if now.Sub(polled) >= every {
 			soon = false
-			b.ask(ids)
+			_ = pace.Caught(b.o.Logger, "asking for decisions", func() error { b.ask(life, ids); return nil })
 			polled = time.Now()
 			continue // without those that are decided
 		}
@@ -298,7 +300,7 @@ func (b *Inbox) decide() {
 		}
 		if len(due) > 0 {
 			slices.SortFunc(due, func(a, b *try) int { return a.due.Compare(b.due) })
-			if b.try(due[:min(b.o.Threads, len(due))]) {
+			if b.try(life, due[:min(b.o.Threads, len(due))]) {
 				soon = true
 			}
 			continue
@@ -308,6 +310,7 @@ func (b *Inbox) decide() {
 		case <-s.poll.C():
 			soon = true
 		case <-timer.C:
+		case <-life.Done():
 		}
 		timer.Stop()
 	}
@@ -315,8 +318,8 @@ func (b *Inbox) decide() {
 
 // ask asks what became of the rows. An error is no news: the calls wait on, and
 // Look logs that the database is away.
-func (b *Inbox) ask(ids []string) {
-	asking, cancel := store.Within(b.waits.life)
+func (b *Inbox) ask(life context.Context, ids []string) {
+	asking, cancel := store.Within(life)
 	defer cancel()
 	found, err := b.st.Decisions(asking, ids)
 	if err != nil {
@@ -330,26 +333,23 @@ func (b *Inbox) ask(ids []string) {
 
 // try moves rows of the threads. It reports whether one of them has none, because
 // somebody else has decided them.
-func (b *Inbox) try(due []*try) (others bool) {
+func (b *Inbox) try(life context.Context, due []*try) (others bool) {
 	next := make(chan *try)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for range min(b.o.Workers, len(due)) {
 		wg.Go(func() {
 			for t := range next {
-				asking, cancel := store.Within(b.waits.life)
-				moved, err := b.st.MoveInbox(asking, t.thread, b.o.Rows)
-				cancel()
-				b.decided(moved)
-				if len(moved) > 0 {
+				moved, err := b.move(life, t.thread)
+				if moved > 0 {
 					t.failed = 0
 				}
 				t.failed++
 				t.due = time.Now().Add(tryAgain.After(t.failed))
-				if len(moved) == b.o.Rows {
+				if moved == b.o.Rows {
 					t.due = time.Now() // there may be more
 				}
-				if err == nil && len(moved) == 0 {
+				if err == nil && moved == 0 {
 					mu.Lock()
 					others = true
 					mu.Unlock()

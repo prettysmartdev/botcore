@@ -196,8 +196,10 @@ func TestStartWaitsForRunners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- e.Run(ctx) }()
+	go func() { done <- e.Run(running) }()
+	defer func() { stop(); <-done; e.Close() }()
 	r := &rig{T: t, ctx: ctx, db: db, st: db.Store, e: e}
 	_, fresh := r.submit("agent")
 	came := time.Now()
