@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -249,7 +248,7 @@ func TestConformanceSubmitAtTheStop(t *testing.T) {
 			plain <- err
 		}()
 		w.until("the submits to wait", func() bool { return w.waiting(th) == 1 && w.waiting(other) == 1 && w.waiting(once) == 1 })
-		d.process().stop(t)
+		d.Stop()
 		if code := codeOf(<-plain); code != botcorev1.ErrorCode_ERROR_CODE_UNAVAILABLE {
 			t.Errorf("the submit without an SDK got %v, want unavailable", code)
 		}
@@ -260,10 +259,10 @@ func TestConformanceSubmitAtTheStop(t *testing.T) {
 		if n := w.waiting(th) + w.waiting(other) + w.waiting(once); n != 0 {
 			t.Errorf("%d submits are left in the inbox of a botcore that has stopped", n)
 		}
-		if log, err := os.ReadFile(filepath.Join(d.dir, "botcore.log")); err != nil || strings.Contains(string(log), "were cut off") {
+		if log, err := os.ReadFile(d.log); err != nil || strings.Contains(string(log), "were cut off") {
 			t.Errorf("a submit that waited held the stop up (%v)", err)
 		}
-		d.start()
+		d.Start()
 		unlock()
 		unlockOther()
 		unlockOnce()

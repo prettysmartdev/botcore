@@ -173,7 +173,7 @@ export class AcpSession implements Session {
     const work = new AbortController();
     const end = () => work.abort(turn.signal.reason);
     turn.signal.addEventListener("abort", end);
-    const inbox = agent.prompt(blocks);
+    const arrivals = agent.prompt(blocks);
     let stopped = false;
     let answered = () => {};
     work.signal.addEventListener("abort", () => {
@@ -183,7 +183,7 @@ export class AcpSession implements Session {
 
     // Whether this may be the session's first prompt to end.
     const first = this.#ref(refNames.prompted) !== this.#id;
-    const recorder = new Recorder(work.signal, turn, inbox, first ? this.#id : "", this.#settings.settle);
+    const recorder = new Recorder(work.signal, turn, arrivals, first ? this.#id : "", this.#settings.settle);
     let failed: { error: unknown } | undefined;
     try {
       await recorder.run();
@@ -194,7 +194,7 @@ export class AcpSession implements Session {
     } finally {
       answered();
       turn.signal.removeEventListener("abort", end);
-      inbox.close();
+      arrivals.close();
     }
     if (!recorder.done!.error) {
       // The agent has its memory now. After an error nobody knows, so the next turn gives it

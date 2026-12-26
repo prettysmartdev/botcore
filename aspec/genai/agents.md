@@ -31,10 +31,11 @@ type Deleter interface {
 }
 
 type Thread struct {
-  ID      core.ThreadID
-  Refs    map[string]Ref // the bot's refs, overlaid with the thread's
-  LastSeq int64          // where the log ends now
-  Epoch   int64          // rises with each owner; for sandboxes
+  ID       core.ThreadID
+  Refs     map[string]Ref // the bot's refs, overlaid with the thread's
+  LastSeq  int64          // where the log ends now
+  Epoch    int64          // rises with each owner; for sandboxes
+  LeaseTTL time.Duration  // how long botcore's lease lasts if it isn't renewed
 }
 
 // Turn is all a runtime can touch. Every call carries the lease.
@@ -58,12 +59,15 @@ func (s *Step) Emit(typ, id string, data any)       // an event; id is the runti
 func (s *Step) SetRef(key, value string)
 func (s *Step) Send(queue, kind string, data any)   // a job for the app
 func (s *Step) Text(chunk string)                   // shown early, before the step is stored
+func (s *Step) Interrupted() bool                   // the work may have broken for a reason that isn't its own
 ```
 
 - The order of the parameters is the same in every SDK, with the data last: `step.emit(type, id, data)` in TypeScript.
 - `History` reads the turn's own thread, under its lease. If the lease is lost, it fails like any other call and the turn stops.
+- An error of `RunTurn` or `Open` fails the turn for good only if the runner can tell that it is the turn's own. If the runner stood still for too long to keep its lease, or if a call of the turn gave up because botcore couldn't be reached for as long as a lease lasts, the runner drops the turn, and it runs again. That costs an attempt, and a turn that had its last one fails with botcore's message, while the runtime's error is only in the runner's log. With a short time limit of the runtime's own on its calls, a slow botcore can use up all attempts within seconds. A turn of a runtime that can't replay fails with the runtime's error. A `once` step whose function failed after the runner stood still gives `outcome_unknown`, now and on a rerun. A runtime doesn't have to tell these cases apart, and can wrap or replace the errors it gets. Only a function of a step that makes a result of a failure, such as "the tool failed", has to ask `Interrupted` first (`interrupted` in TypeScript), and return the error if it is true. See "No failure without a lease" in [`design.md`](../architecture/design.md).
 - `Spawn` fails with `denied` if the runner's token names the child's runtime neither as one that it runs nor with `--spawn`. The runtime can handle that and go on. If it doesn't, the turn fails with it. In a test, `Spawns` of `runtimetest.Config` (`spawns` in TypeScript) lists what may be spawned, and the stand-in refuses the rest in the same way.
 - `Spawn` fails with `limit_exceeded` if the tree is at one of its limits. The runtime can handle that and go on. The refusal is part of the turn's journal: a rerun gets it again under the same key, even if there is room by then, so the turn takes the same way as before. To try again later in the turn, spawn with a new key.
+- `LeaseTTL` (`leaseTtl` in TypeScript, in milliseconds) is the lease length that botcore gave when the runner accepted the turn that `Open` is for. 0 means unknown, and in `Deleted` it is always 0.
 - If `Open` can't restore from a ref, it returns an error and the turn fails with it.
 - A runner keeps a thread between turns, with the instance open, until the thread has been idle for a while, the runner is full or the runner stops. Then it pauses the instance, stores the refs and gives the thread up.
 - The runner's settings have the same names and rules in every SDK. A setting that is 0 or missing has its default:
@@ -77,11 +81,14 @@ func (s *Step) Text(chunk string)                   // shown early, before the s
 - `Pause` is not called after a crash, when the lease is lost, or when a turn parks, because the lease is gone by then. The refs of the last commit stand. A runtime that needs fresher ones sets them in a step.
 - `Send` queues a job for the app's own workers, on a queue that botcore has a bridge for. A step has the same method, and its job is stored with the step's result.
 - If botcore can't store what came of a step, such as text with a zero character, an event that is too large or a job without a queue, nothing of it is stored. A `once` step has done its work by then and must not do it again, so it is stored as failed, and the message says that the work was done and why its result is lost. A rerun gets the same failure. For the other effects the refusal is the error of `Step`, and a rerun may do the work again. A step whose result can be any bytes encodes them first.
+- If a turn or a `once` step fails because botcore couldn't be reached, the stored error is the fixed text `can't reach botcore` in every SDK. The error itself names the address that was tried, and that stays in the runner's log: everyone who can read the thread sees what is stored.
 - An error's text that is over botcore's limit is cut by the SDK to its first 900 bytes, with a note of how long it was. That goes for a turn and for a `once` step, so both still end as failed, once.
 - The log has what a runtime needs to rebuild a conversation: each turn's input is in its `turn.started` event.
   - A turn can have more than one, with the same input: one for each attempt, and one for each time it goes on after it was parked.
   - `turn.requeued` undoes the `turn.started` before it: the runner gave the turn back before it began.
   - A turn that was cancelled before it started has only `turn.ended`. That can come between the events of the turn that runs.
+- The context that a step's function gets has the span of the step, and that of `RunTurn` the span of the turn. So a model or tool client that is instrumented with OpenTelemetry appears below the step that called it, and the runtime has to do nothing for it but pass on the context. A span that the runtime begins itself between two steps goes below the turn, and the steps under it below that. [`operations.md`](../devops/operations.md) has the spans.
+- A step's key is a name. It must not hold a secret or anything of a user's, because every reader of the thread sees it, and botcore's log has it. It is in no span.
 - A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
 - The TypeScript SDK, and the Rust one (planned), offer the same contract in their own style.
 
@@ -90,6 +97,7 @@ In TypeScript:
 - Typed errors are `BotcoreError` with the code from the schema. A runtime lets the code `parked` out of `runTurn`, as it does `core.ErrParked` in Go.
 - `step` and `ask` return a decoded value. `step` returns what JSON kept of the result on the first run too, so a rerun sees the same.
 - `turn.send` and `step.send` are `Send`. A job that can't be encoded fails the step or the turn it was added to.
+- The span of the step, or of the turn, is the active one of OpenTelemetry instead of being in a context argument. That needs a context manager in the program, as its SDK for Node sets.
 - There is no in-memory transport. Only a Go program can embed botcore, so a TypeScript runner always connects to one.
 - An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
 - The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.
@@ -201,5 +209,5 @@ Guidance:
 - To stop a command, the runner waits 8 seconds for awman when it has lost the thread, and 20 seconds when it still holds it (a client cancelled the turn, or the turn failed), since awman gives an agent time to stop. If awman is away for all of that time, the runner goes on trying to cancel that one command in the background for up to an hour, so that it can't start when awman is back.
 - awman may be away for 30 seconds while a turn's thread is opened or repaired, as during a turn, so a restart of the daemon fails no waiting turn.
 - If botcore can't be reached, a turn's error says so without the address that was tried.
-- The times of the leases nest: the runner relies on botcore's lease for two thirds of it, awman's lease is the last third less 4 seconds, and the sandbox is gone 2 seconds after that. For the default 30 seconds that is 20, 6 and 28. A lease of botcore under 18 seconds leaves no room. The runner works these times out, and takes no lease of awman yet, because awman has none.
+- The times of the leases nest: the runner relies on botcore's lease for two thirds of it, awman's lease is the last third less 4 seconds, and the sandbox is gone 2 seconds after that. For the default 30 seconds that is 20, 6 and 28. A lease of botcore under 18 seconds leaves no room. The runner works these times out from the lease length that botcore gives it with a thread (`Thread.LeaseTTL`), and takes no lease of awman yet, because awman has none. Until then a lease that is too short is only said in the runner's log, once; with awman's leases a runner refuses it.
 - Until awman has owner leases, nothing stops a sandbox whose runner died. The next owner on the same machine stops it when it opens the thread. On another machine it runs on until its command ends, so the module is not for use with more than one agent host before that.

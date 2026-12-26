@@ -16,6 +16,8 @@ import { run } from "@botcore/sdk/runtime";
 
 import { report } from "../openresponsestest/index.js";
 
+import "./orphan.js";
+
 const env = (name: string) => process.env[name] ?? "";
 const model = env("ORRUNNER_MODEL_URL");
 

@@ -20,8 +20,12 @@ import (
 	"log/slog"
 	"net/http"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
@@ -33,7 +37,8 @@ type Options struct {
 	// Getenv gives the settings of "botcore serve" by the names of their
 	// environment variables, such as BOTCORE_LEASE_TTL. Pass os.Getenv, or a
 	// function over values of your own. Without it, or where it returns "",
-	// the defaults apply. BOTCORE_LISTEN and BOTCORE_TLS_ aren't used, and
+	// the defaults apply. BOTCORE_LISTEN, BOTCORE_OPS_LISTEN and
+	// BOTCORE_TLS_ aren't used, and
 	// BOTCORE_TOKEN only as Handler says. CheckEnviron finds names that are spelt wrong.
 	Getenv func(string) string
 	// Queue carries the wakes instead of the built-in queue. botcore looks for
@@ -43,6 +48,11 @@ type Options struct {
 	Bridges []Bridge
 	// Logger is optional. The default is slog.Default().
 	Logger *slog.Logger
+	// TracerProvider and MeterProvider are those of the program, for botcore's spans
+	// and metrics. Nil means that there are none. botcore reads no OTEL_ variables
+	// and serves no metrics itself. The program shuts them down after Run.
+	TracerProvider trace.TracerProvider
+	MeterProvider  metric.MeterProvider
 }
 
 // Bridge connects job queues of an app, in both directions.
@@ -105,12 +115,12 @@ var (
 // errors.As. Found is the version of the tables, or 0 if there are none.
 type SchemaError = command.SchemaError
 
-func (o Options) config() (command.Config, error) {
+func (o Options) config() (config.Config, error) {
 	getenv := o.Getenv
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
-	cfg, _, err := command.ResolveConfig(nil, getenv)
+	cfg, _, err := config.Resolve(nil, getenv)
 	if o.DatabaseURL != "" {
 		cfg.DatabaseURL = o.DatabaseURL
 	}
@@ -123,7 +133,7 @@ func (o Options) config() (command.Config, error) {
 // os.Environ(), because New can't see a name that is spelt wrong. The error is
 // an ErrConfig. Names that begin with BOTCORE_TEST_ are left alone, and so are
 // BOTCORE_URL and what Kubernetes sets for a service called botcore.
-func CheckEnviron(environ []string) error { return command.CheckEnviron(environ) }
+func CheckEnviron(environ []string) error { return config.CheckEnviron(environ) }
 
 // Migrate brings botcore's own tables in the database to this version. Call it
 // before New. It does nothing if they are. Tables that it can't bring there stay
@@ -152,7 +162,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	for _, b := range o.Bridges {
 		bridges = append(bridges, command.BridgeOptions{Bridge: b.Driver, Receive: b.Receive, Send: b.Send, Grant: b.Grant})
 	}
-	in, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger}})
+	in, err := instance.Open(ctx, cfg, instance.Options{App: command.AppOptions{Queue: o.Queue, Bridges: bridges, Logger: o.Logger,
+		TracerProvider: o.TracerProvider, MeterProvider: o.MeterProvider}})
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +198,18 @@ func (s *Server) Run(ctx context.Context) error { return s.in.Run(ctx) }
 // as with "botcore serve": one that "botcore token create" made, or the one in
 // BOTCORE_TOKEN. No connection is trusted for what kind it is.
 func (s *Server) Handler() http.Handler { return handler{s.in.Handler(), s.in} }
+
+// Livez answers with 200 as long as the process answers. The program can put it on a
+// path such as /livez, for whoever starts the process again if it hangs. It needs no
+// token, and says nothing about botcore's state.
+func (s *Server) Livez() http.Handler { return s.in.Livez() }
+
+// Readyz answers with 200 if botcore can take calls, and else with 503 and the
+// reason: Run has not begun or is stopping, the database doesn't answer or has
+// another version of botcore's tables, or botcore is not connected to its other
+// instances yet. It needs no token, and shows nothing that is secret. However often it
+// is asked, it asks the database once a second at most.
+func (s *Server) Readyz() http.Handler { return s.in.Readyz() }
 
 // handler serves calls that need a token.
 type handler struct {

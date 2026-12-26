@@ -301,3 +301,18 @@ func TestLateEvents(t *testing.T) {
 		t.Errorf("the text is %q, want %q", got, want)
 	}
 }
+
+// botcore tells the runtime how long its lease is. One that is too short for
+// awman's lease to fit in is said once, and fails nothing yet.
+func TestShortLeaseIsSaidOnce(t *testing.T) {
+	f := start(t, setup{})
+	f.must("one")
+	f.must("two")
+	f.Stop()
+	f.fresh()
+	f.must("three")
+	const said = "a sandbox can only be stopped in time with 18s or more"
+	if n := strings.Count(f.log.String(), said); n != 2 { // once for each runner
+		t.Errorf("the log says it %d times, want once for each of the two runners:\n%s", n, f.log.String())
+	}
+}

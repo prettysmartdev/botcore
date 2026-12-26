@@ -1,10 +1,13 @@
 package engine_test
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -45,10 +48,37 @@ func TestAppsSubmitRuns(t *testing.T) {
 	}
 }
 
+// movers is a store that counts how often each thread's rows were to be moved.
+type movers struct {
+	store.Store
+	mu   sync.Mutex
+	seen map[string]int
+}
+
+func (m *movers) MoveInbox(ctx context.Context, thread string, limit int) ([]store.Submitted, error) {
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.seen == nil {
+			m.seen = map[string]int{}
+		}
+		m.seen[thread]++
+	}()
+	return m.Store.MoveInbox(ctx, thread, limit)
+}
+
+// tries is how many of them are over.
+func (m *movers) tries(thread string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seen[thread]
+}
+
 // A transaction that hangs with one thread locked keeps only that thread's rows
 // in the inbox.
 func TestLockedThreadHoldsUpNoOther(t *testing.T) {
-	r := newRig(t, nil)
+	st := &movers{}
+	r := newRigOn(t, nil, func(s store.Store) store.Store { st.Store = s; return st })
 	if r.db.Pool() == nil {
 		t.Skip("SQLite locks no threads")
 	}
@@ -65,10 +95,10 @@ func TestLockedThreadHoldsUpNoOther(t *testing.T) {
 			return err
 		}
 		stuck = []string{r.submitIn(locked, store.Submission{}), r.submitIn(locked, store.Submission{})}
-		time.Sleep(500 * time.Millisecond) // it is being tried
+		await.Until(t, "the locked thread to be tried twice", func() bool { return st.tries(locked) >= 2 })
 		began := time.Now()
 		for range 3 {
-			r.eventually("the other thread's row to be moved", moved(r.submitIn(other, store.Submission{})))
+			await.Until(r, "the other thread's row to be moved", moved(r.submitIn(other, store.Submission{})))
 		}
 		if took := time.Since(began); took > 5*time.Second {
 			t.Errorf("three rows of another thread took %v", took)
@@ -79,7 +109,7 @@ func TestLockedThreadHoldsUpNoOther(t *testing.T) {
 		return nil
 	}))
 	for i, turn := range stuck {
-		r.eventually("the locked thread's row to be moved", moved(turn))
+		await.Until(r, "the locked thread's row to be moved", moved(turn))
 		var n int
 		r.db.Row(t, []any{&n}, `SELECT n FROM turns WHERE id = $1`, turn)
 		if n != i+1 {

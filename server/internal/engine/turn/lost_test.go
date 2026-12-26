@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
@@ -15,18 +16,17 @@ import (
 func TestLostRunnersAreLogged(t *testing.T) {
 	r := newRig(t)
 	var out bytes.Buffer
-	turns, err := turn.New(r.st, turn.Options{LeaseTTL: time.Minute, MaxAttempts: 2, Tree: model.DefaultTreeLimits,
-		Logger: slog.New(slog.NewTextHandler(&out, nil))})
+	turns, err := turn.New(r.st, testOptions(turn.Options{MaxAttempts: 2, Logger: slog.New(slog.NewTextHandler(&out, nil))}))
 	r.ok(err)
 	// advance is one runner that takes the thread and is lost at once.
-	advance := func(thread, owner string, rt *turn.Runtime) *turn.Assignment {
+	advance := func(thread, owner string, rt *model.RuntimeInfo) *model.Assignment {
 		t.Helper()
 		var l *model.Lease
-		for began := time.Now(); l == nil; time.Sleep(5 * time.Millisecond) {
-			if l, err = r.st.Claim(r.ctx, thread, owner, time.Millisecond); err != nil || time.Since(began) > 30*time.Second {
-				t.Fatalf("claiming: %v, %v", l, err)
-			}
-		}
+		await.Until(t, "the thread to be free", func() bool {
+			l, err = r.st.Claim(r.ctx, thread, owner, time.Millisecond)
+			r.ok(err)
+			return l != nil
+		})
 		o, err := turns.Offer(r.ctx, *l, rt)
 		r.ok(err)
 		if o == nil {

@@ -797,7 +797,16 @@ type TurnInfo struct {
 	Input []*Message             `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
 	// 1 for the first run. It rises each time the turn is accepted after a lost
 	// runner.
-	Attempt       int32 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	Attempt int32 `protobuf:"varint,3,opt,name=attempt,proto3" json:"attempt,omitempty"`
+	// Where the spans of this turn belong. It is the same for each run. Not set if
+	// the turn is not traced.
+	Trace *TraceContext `protobuf:"bytes,4,opt,name=trace,proto3" json:"trace,omitempty"`
+	// What stands for the names of the thread's runtime and its tenant where names must
+	// not be, such as in metrics and traces. botcore's own have the same ones, and
+	// ListRuntimes and ListTenants find the names. Both are empty from a botcore that is
+	// older than the fields.
+	RuntimeId     string `protobuf:"bytes,5,opt,name=runtime_id,json=runtimeId,proto3" json:"runtime_id,omitempty"`
+	TenantId      string `protobuf:"bytes,6,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -853,6 +862,82 @@ func (x *TurnInfo) GetAttempt() int32 {
 	return 0
 }
 
+func (x *TurnInfo) GetTrace() *TraceContext {
+	if x != nil {
+		return x.Trace
+	}
+	return nil
+}
+
+func (x *TurnInfo) GetRuntimeId() string {
+	if x != nil {
+		return x.RuntimeId
+	}
+	return ""
+}
+
+func (x *TurnInfo) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+// TraceContext names a span as the headers of the W3C do. It says nothing about
+// what the runner may do, and one that can't be read is no reason to refuse work.
+type TraceContext struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Traceparent string                 `protobuf:"bytes,1,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
+	// Empty if there is none.
+	Tracestate    string `protobuf:"bytes,2,opt,name=tracestate,proto3" json:"tracestate,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TraceContext) Reset() {
+	*x = TraceContext{}
+	mi := &file_botcore_v1_runtime_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TraceContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TraceContext) ProtoMessage() {}
+
+func (x *TraceContext) ProtoReflect() protoreflect.Message {
+	mi := &file_botcore_v1_runtime_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TraceContext.ProtoReflect.Descriptor instead.
+func (*TraceContext) Descriptor() ([]byte, []int) {
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *TraceContext) GetTraceparent() string {
+	if x != nil {
+		return x.Traceparent
+	}
+	return ""
+}
+
+func (x *TraceContext) GetTracestate() string {
+	if x != nil {
+		return x.Tracestate
+	}
+	return ""
+}
+
 // CancelNotice says a running turn was cancelled. The same news comes with
 // the next heartbeat.
 type CancelNotice struct {
@@ -865,7 +950,7 @@ type CancelNotice struct {
 
 func (x *CancelNotice) Reset() {
 	*x = CancelNotice{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[10]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -877,7 +962,7 @@ func (x *CancelNotice) String() string {
 func (*CancelNotice) ProtoMessage() {}
 
 func (x *CancelNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[10]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -890,7 +975,7 @@ func (x *CancelNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelNotice.ProtoReflect.Descriptor instead.
 func (*CancelNotice) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{10}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CancelNotice) GetThreadId() string {
@@ -915,7 +1000,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[11]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -927,7 +1012,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[11]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -940,7 +1025,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{11}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{12}
 }
 
 // WakeNotice says a thread the runner holds between turns has a turn to
@@ -955,7 +1040,7 @@ type WakeNotice struct {
 
 func (x *WakeNotice) Reset() {
 	*x = WakeNotice{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[12]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -967,7 +1052,7 @@ func (x *WakeNotice) String() string {
 func (*WakeNotice) ProtoMessage() {}
 
 func (x *WakeNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[12]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -980,7 +1065,7 @@ func (x *WakeNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WakeNotice.ProtoReflect.Descriptor instead.
 func (*WakeNotice) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{12}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WakeNotice) GetThreadId() string {
@@ -1011,7 +1096,7 @@ type DeletedNotice struct {
 
 func (x *DeletedNotice) Reset() {
 	*x = DeletedNotice{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[13]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1023,7 +1108,7 @@ func (x *DeletedNotice) String() string {
 func (*DeletedNotice) ProtoMessage() {}
 
 func (x *DeletedNotice) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[13]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1036,7 +1121,7 @@ func (x *DeletedNotice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletedNotice.ProtoReflect.Descriptor instead.
 func (*DeletedNotice) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{13}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DeletedNotice) GetId() int64 {
@@ -1106,7 +1191,7 @@ type BeginStepRequest struct {
 
 func (x *BeginStepRequest) Reset() {
 	*x = BeginStepRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[14]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1118,7 +1203,7 @@ func (x *BeginStepRequest) String() string {
 func (*BeginStepRequest) ProtoMessage() {}
 
 func (x *BeginStepRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[14]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1131,7 +1216,7 @@ func (x *BeginStepRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginStepRequest.ProtoReflect.Descriptor instead.
 func (*BeginStepRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{14}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *BeginStepRequest) GetLease() *Lease {
@@ -1259,7 +1344,7 @@ type AskSpec struct {
 
 func (x *AskSpec) Reset() {
 	*x = AskSpec{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[15]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1271,7 +1356,7 @@ func (x *AskSpec) String() string {
 func (*AskSpec) ProtoMessage() {}
 
 func (x *AskSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[15]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1284,7 +1369,7 @@ func (x *AskSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AskSpec.ProtoReflect.Descriptor instead.
 func (*AskSpec) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{15}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AskSpec) GetQuestion() []byte {
@@ -1309,7 +1394,7 @@ type SpawnSpec struct {
 
 func (x *SpawnSpec) Reset() {
 	*x = SpawnSpec{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[16]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1321,7 +1406,7 @@ func (x *SpawnSpec) String() string {
 func (*SpawnSpec) ProtoMessage() {}
 
 func (x *SpawnSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[16]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1334,7 +1419,7 @@ func (x *SpawnSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SpawnSpec.ProtoReflect.Descriptor instead.
 func (*SpawnSpec) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{16}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SpawnSpec) GetRuntime() string {
@@ -1374,7 +1459,7 @@ type JoinSpec struct {
 
 func (x *JoinSpec) Reset() {
 	*x = JoinSpec{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[17]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1386,7 +1471,7 @@ func (x *JoinSpec) String() string {
 func (*JoinSpec) ProtoMessage() {}
 
 func (x *JoinSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[17]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1399,7 +1484,7 @@ func (x *JoinSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinSpec.ProtoReflect.Descriptor instead.
 func (*JoinSpec) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{17}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *JoinSpec) GetThreadIds() []string {
@@ -1420,7 +1505,7 @@ type SteerSpec struct {
 
 func (x *SteerSpec) Reset() {
 	*x = SteerSpec{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[18]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1432,7 +1517,7 @@ func (x *SteerSpec) String() string {
 func (*SteerSpec) ProtoMessage() {}
 
 func (x *SteerSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[18]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1445,7 +1530,7 @@ func (x *SteerSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SteerSpec.ProtoReflect.Descriptor instead.
 func (*SteerSpec) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{18}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{19}
 }
 
 type BeginStepResponse struct {
@@ -1464,7 +1549,7 @@ type BeginStepResponse struct {
 
 func (x *BeginStepResponse) Reset() {
 	*x = BeginStepResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[19]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1476,7 +1561,7 @@ func (x *BeginStepResponse) String() string {
 func (*BeginStepResponse) ProtoMessage() {}
 
 func (x *BeginStepResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[19]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1489,7 +1574,7 @@ func (x *BeginStepResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginStepResponse.ProtoReflect.Descriptor instead.
 func (*BeginStepResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{19}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *BeginStepResponse) GetOutcome() isBeginStepResponse_Outcome {
@@ -1593,7 +1678,7 @@ type StepRun struct {
 
 func (x *StepRun) Reset() {
 	*x = StepRun{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[20]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1605,7 +1690,7 @@ func (x *StepRun) String() string {
 func (*StepRun) ProtoMessage() {}
 
 func (x *StepRun) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[20]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1618,7 +1703,7 @@ func (x *StepRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepRun.ProtoReflect.Descriptor instead.
 func (*StepRun) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{20}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *StepRun) GetAttempt() int32 {
@@ -1641,7 +1726,7 @@ type StepResult struct {
 
 func (x *StepResult) Reset() {
 	*x = StepResult{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[21]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1653,7 +1738,7 @@ func (x *StepResult) String() string {
 func (*StepResult) ProtoMessage() {}
 
 func (x *StepResult) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[21]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1666,7 +1751,7 @@ func (x *StepResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepResult.ProtoReflect.Descriptor instead.
 func (*StepResult) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{21}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *StepResult) GetResult() isStepResult_Result {
@@ -1721,7 +1806,7 @@ type StepError struct {
 
 func (x *StepError) Reset() {
 	*x = StepError{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[22]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1733,7 +1818,7 @@ func (x *StepError) String() string {
 func (*StepError) ProtoMessage() {}
 
 func (x *StepError) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[22]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1746,7 +1831,7 @@ func (x *StepError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepError.ProtoReflect.Descriptor instead.
 func (*StepError) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{22}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *StepError) GetMessage() string {
@@ -1764,7 +1849,7 @@ type StepUnknown struct {
 
 func (x *StepUnknown) Reset() {
 	*x = StepUnknown{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[23]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1776,7 +1861,7 @@ func (x *StepUnknown) String() string {
 func (*StepUnknown) ProtoMessage() {}
 
 func (x *StepUnknown) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[23]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1789,7 +1874,7 @@ func (x *StepUnknown) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepUnknown.ProtoReflect.Descriptor instead.
 func (*StepUnknown) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{23}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{24}
 }
 
 type StepParked struct {
@@ -1800,7 +1885,7 @@ type StepParked struct {
 
 func (x *StepParked) Reset() {
 	*x = StepParked{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[24]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1812,7 +1897,7 @@ func (x *StepParked) String() string {
 func (*StepParked) ProtoMessage() {}
 
 func (x *StepParked) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[24]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1825,7 +1910,7 @@ func (x *StepParked) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepParked.ProtoReflect.Descriptor instead.
 func (*StepParked) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{24}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{25}
 }
 
 type StepWait struct {
@@ -1837,7 +1922,7 @@ type StepWait struct {
 
 func (x *StepWait) Reset() {
 	*x = StepWait{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[25]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1849,7 +1934,7 @@ func (x *StepWait) String() string {
 func (*StepWait) ProtoMessage() {}
 
 func (x *StepWait) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[25]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1862,7 +1947,7 @@ func (x *StepWait) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepWait.ProtoReflect.Descriptor instead.
 func (*StepWait) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{25}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *StepWait) GetRetryAfter() *durationpb.Duration {
@@ -1889,7 +1974,7 @@ type CommitStepRequest struct {
 
 func (x *CommitStepRequest) Reset() {
 	*x = CommitStepRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[26]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1901,7 +1986,7 @@ func (x *CommitStepRequest) String() string {
 func (*CommitStepRequest) ProtoMessage() {}
 
 func (x *CommitStepRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[26]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1914,7 +1999,7 @@ func (x *CommitStepRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitStepRequest.ProtoReflect.Descriptor instead.
 func (*CommitStepRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{26}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CommitStepRequest) GetLease() *Lease {
@@ -1978,7 +2063,7 @@ type NewEvent struct {
 
 func (x *NewEvent) Reset() {
 	*x = NewEvent{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[27]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1990,7 +2075,7 @@ func (x *NewEvent) String() string {
 func (*NewEvent) ProtoMessage() {}
 
 func (x *NewEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[27]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2003,7 +2088,7 @@ func (x *NewEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NewEvent.ProtoReflect.Descriptor instead.
 func (*NewEvent) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{27}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *NewEvent) GetType() string {
@@ -2045,7 +2130,7 @@ type OutboxJob struct {
 
 func (x *OutboxJob) Reset() {
 	*x = OutboxJob{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[28]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2057,7 +2142,7 @@ func (x *OutboxJob) String() string {
 func (*OutboxJob) ProtoMessage() {}
 
 func (x *OutboxJob) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[28]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2070,7 +2155,7 @@ func (x *OutboxJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OutboxJob.ProtoReflect.Descriptor instead.
 func (*OutboxJob) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{28}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *OutboxJob) GetQueue() string {
@@ -2103,7 +2188,7 @@ type CommitStepResponse struct {
 
 func (x *CommitStepResponse) Reset() {
 	*x = CommitStepResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[29]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2115,7 +2200,7 @@ func (x *CommitStepResponse) String() string {
 func (*CommitStepResponse) ProtoMessage() {}
 
 func (x *CommitStepResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[29]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2128,7 +2213,7 @@ func (x *CommitStepResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitStepResponse.ProtoReflect.Descriptor instead.
 func (*CommitStepResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{29}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *CommitStepResponse) GetLastSeq() int64 {
@@ -2159,7 +2244,7 @@ type StreamTextRequest struct {
 
 func (x *StreamTextRequest) Reset() {
 	*x = StreamTextRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[30]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2171,7 +2256,7 @@ func (x *StreamTextRequest) String() string {
 func (*StreamTextRequest) ProtoMessage() {}
 
 func (x *StreamTextRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[30]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2184,7 +2269,7 @@ func (x *StreamTextRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamTextRequest.ProtoReflect.Descriptor instead.
 func (*StreamTextRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{30}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *StreamTextRequest) GetLease() *Lease {
@@ -2239,7 +2324,7 @@ type StreamTextResponse struct {
 
 func (x *StreamTextResponse) Reset() {
 	*x = StreamTextResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[31]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2251,7 +2336,7 @@ func (x *StreamTextResponse) String() string {
 func (*StreamTextResponse) ProtoMessage() {}
 
 func (x *StreamTextResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[31]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2264,7 +2349,7 @@ func (x *StreamTextResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamTextResponse.ProtoReflect.Descriptor instead.
 func (*StreamTextResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{31}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StreamTextResponse) GetLastSeq() int64 {
@@ -2292,7 +2377,7 @@ type EndTurnRequest struct {
 
 func (x *EndTurnRequest) Reset() {
 	*x = EndTurnRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[32]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2304,7 +2389,7 @@ func (x *EndTurnRequest) String() string {
 func (*EndTurnRequest) ProtoMessage() {}
 
 func (x *EndTurnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[32]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2317,7 +2402,7 @@ func (x *EndTurnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndTurnRequest.ProtoReflect.Descriptor instead.
 func (*EndTurnRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{32}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *EndTurnRequest) GetLease() *Lease {
@@ -2376,7 +2461,7 @@ type EndTurnResponse struct {
 
 func (x *EndTurnResponse) Reset() {
 	*x = EndTurnResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[33]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2388,7 +2473,7 @@ func (x *EndTurnResponse) String() string {
 func (*EndTurnResponse) ProtoMessage() {}
 
 func (x *EndTurnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[33]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2401,7 +2486,7 @@ func (x *EndTurnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndTurnResponse.ProtoReflect.Descriptor instead.
 func (*EndTurnResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{33}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *EndTurnResponse) GetNext() *Assignment {
@@ -2428,7 +2513,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[34]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2440,7 +2525,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[34]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2453,7 +2538,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{34}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *HeartbeatRequest) GetRunnerId() string {
@@ -2479,7 +2564,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[35]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2491,7 +2576,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[35]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2504,7 +2589,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{35}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *HeartbeatResponse) GetLeases() []*LeaseState {
@@ -2538,7 +2623,7 @@ type LeaseState struct {
 
 func (x *LeaseState) Reset() {
 	*x = LeaseState{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[36]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2550,7 +2635,7 @@ func (x *LeaseState) String() string {
 func (*LeaseState) ProtoMessage() {}
 
 func (x *LeaseState) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[36]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2563,7 +2648,7 @@ func (x *LeaseState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseState.ProtoReflect.Descriptor instead.
 func (*LeaseState) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{36}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *LeaseState) GetThreadId() string {
@@ -2629,7 +2714,7 @@ type SaveRefsRequest struct {
 
 func (x *SaveRefsRequest) Reset() {
 	*x = SaveRefsRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[37]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2641,7 +2726,7 @@ func (x *SaveRefsRequest) String() string {
 func (*SaveRefsRequest) ProtoMessage() {}
 
 func (x *SaveRefsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[37]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2654,7 +2739,7 @@ func (x *SaveRefsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRefsRequest.ProtoReflect.Descriptor instead.
 func (*SaveRefsRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{37}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *SaveRefsRequest) GetLease() *Lease {
@@ -2694,7 +2779,7 @@ type SaveRefsResponse struct {
 
 func (x *SaveRefsResponse) Reset() {
 	*x = SaveRefsResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[38]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2706,7 +2791,7 @@ func (x *SaveRefsResponse) String() string {
 func (*SaveRefsResponse) ProtoMessage() {}
 
 func (x *SaveRefsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[38]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2719,7 +2804,7 @@ func (x *SaveRefsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveRefsResponse.ProtoReflect.Descriptor instead.
 func (*SaveRefsResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{38}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SaveRefsResponse) GetLastSeq() int64 {
@@ -2746,7 +2831,7 @@ type NextTurnRequest struct {
 
 func (x *NextTurnRequest) Reset() {
 	*x = NextTurnRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[39]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2758,7 +2843,7 @@ func (x *NextTurnRequest) String() string {
 func (*NextTurnRequest) ProtoMessage() {}
 
 func (x *NextTurnRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[39]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2771,7 +2856,7 @@ func (x *NextTurnRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NextTurnRequest.ProtoReflect.Descriptor instead.
 func (*NextTurnRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{39}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *NextTurnRequest) GetLease() *Lease {
@@ -2815,7 +2900,7 @@ type NextTurnResponse struct {
 
 func (x *NextTurnResponse) Reset() {
 	*x = NextTurnResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[40]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2827,7 +2912,7 @@ func (x *NextTurnResponse) String() string {
 func (*NextTurnResponse) ProtoMessage() {}
 
 func (x *NextTurnResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[40]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2840,7 +2925,7 @@ func (x *NextTurnResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NextTurnResponse.ProtoReflect.Descriptor instead.
 func (*NextTurnResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{40}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *NextTurnResponse) GetNext() *Assignment {
@@ -2872,7 +2957,7 @@ type DeletionDoneRequest struct {
 
 func (x *DeletionDoneRequest) Reset() {
 	*x = DeletionDoneRequest{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[41]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2884,7 +2969,7 @@ func (x *DeletionDoneRequest) String() string {
 func (*DeletionDoneRequest) ProtoMessage() {}
 
 func (x *DeletionDoneRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[41]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2897,7 +2982,7 @@ func (x *DeletionDoneRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletionDoneRequest.ProtoReflect.Descriptor instead.
 func (*DeletionDoneRequest) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{41}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *DeletionDoneRequest) GetRunnerId() string {
@@ -2929,7 +3014,7 @@ type DeletionDoneResponse struct {
 
 func (x *DeletionDoneResponse) Reset() {
 	*x = DeletionDoneResponse{}
-	mi := &file_botcore_v1_runtime_proto_msgTypes[42]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2941,7 +3026,7 @@ func (x *DeletionDoneResponse) String() string {
 func (*DeletionDoneResponse) ProtoMessage() {}
 
 func (x *DeletionDoneResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_botcore_v1_runtime_proto_msgTypes[42]
+	mi := &file_botcore_v1_runtime_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2954,7 +3039,7 @@ func (x *DeletionDoneResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletionDoneResponse.ProtoReflect.Descriptor instead.
 func (*DeletionDoneResponse) Descriptor() ([]byte, []int) {
-	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{42}
+	return file_botcore_v1_runtime_proto_rawDescGZIP(), []int{43}
 }
 
 var File_botcore_v1_runtime_proto protoreflect.FileDescriptor
@@ -3021,11 +3106,20 @@ const file_botcore_v1_runtime_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x0f.botcore.v1.RefR\x05value:\x028\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"_\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcb\x01\n" +
 	"\bTurnInfo\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12)\n" +
 	"\x05input\x18\x02 \x03(\v2\x13.botcore.v1.MessageR\x05input\x12\x18\n" +
-	"\aattempt\x18\x03 \x01(\x05R\aattempt\"D\n" +
+	"\aattempt\x18\x03 \x01(\x05R\aattempt\x12.\n" +
+	"\x05trace\x18\x04 \x01(\v2\x18.botcore.v1.TraceContextR\x05trace\x12\x1d\n" +
+	"\n" +
+	"runtime_id\x18\x05 \x01(\tR\truntimeId\x12\x1b\n" +
+	"\ttenant_id\x18\x06 \x01(\tR\btenantId\"P\n" +
+	"\fTraceContext\x12 \n" +
+	"\vtraceparent\x18\x01 \x01(\tR\vtraceparent\x12\x1e\n" +
+	"\n" +
+	"tracestate\x18\x02 \x01(\tR\n" +
+	"tracestate\"D\n" +
 	"\fCancelNotice\x12\x1b\n" +
 	"\tthread_id\x18\x01 \x01(\tR\bthreadId\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\"\x06\n" +
@@ -3201,7 +3295,7 @@ func file_botcore_v1_runtime_proto_rawDescGZIP() []byte {
 }
 
 var file_botcore_v1_runtime_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_botcore_v1_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_botcore_v1_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_botcore_v1_runtime_proto_goTypes = []any{
 	(Effect)(0),                  // 0: botcore.v1.Effect
 	(*Capabilities)(nil),         // 1: botcore.v1.Capabilities
@@ -3214,135 +3308,137 @@ var file_botcore_v1_runtime_proto_goTypes = []any{
 	(*Assignment)(nil),           // 8: botcore.v1.Assignment
 	(*ThreadInfo)(nil),           // 9: botcore.v1.ThreadInfo
 	(*TurnInfo)(nil),             // 10: botcore.v1.TurnInfo
-	(*CancelNotice)(nil),         // 11: botcore.v1.CancelNotice
-	(*Ping)(nil),                 // 12: botcore.v1.Ping
-	(*WakeNotice)(nil),           // 13: botcore.v1.WakeNotice
-	(*DeletedNotice)(nil),        // 14: botcore.v1.DeletedNotice
-	(*BeginStepRequest)(nil),     // 15: botcore.v1.BeginStepRequest
-	(*AskSpec)(nil),              // 16: botcore.v1.AskSpec
-	(*SpawnSpec)(nil),            // 17: botcore.v1.SpawnSpec
-	(*JoinSpec)(nil),             // 18: botcore.v1.JoinSpec
-	(*SteerSpec)(nil),            // 19: botcore.v1.SteerSpec
-	(*BeginStepResponse)(nil),    // 20: botcore.v1.BeginStepResponse
-	(*StepRun)(nil),              // 21: botcore.v1.StepRun
-	(*StepResult)(nil),           // 22: botcore.v1.StepResult
-	(*StepError)(nil),            // 23: botcore.v1.StepError
-	(*StepUnknown)(nil),          // 24: botcore.v1.StepUnknown
-	(*StepParked)(nil),           // 25: botcore.v1.StepParked
-	(*StepWait)(nil),             // 26: botcore.v1.StepWait
-	(*CommitStepRequest)(nil),    // 27: botcore.v1.CommitStepRequest
-	(*NewEvent)(nil),             // 28: botcore.v1.NewEvent
-	(*OutboxJob)(nil),            // 29: botcore.v1.OutboxJob
-	(*CommitStepResponse)(nil),   // 30: botcore.v1.CommitStepResponse
-	(*StreamTextRequest)(nil),    // 31: botcore.v1.StreamTextRequest
-	(*StreamTextResponse)(nil),   // 32: botcore.v1.StreamTextResponse
-	(*EndTurnRequest)(nil),       // 33: botcore.v1.EndTurnRequest
-	(*EndTurnResponse)(nil),      // 34: botcore.v1.EndTurnResponse
-	(*HeartbeatRequest)(nil),     // 35: botcore.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),    // 36: botcore.v1.HeartbeatResponse
-	(*LeaseState)(nil),           // 37: botcore.v1.LeaseState
-	(*SaveRefsRequest)(nil),      // 38: botcore.v1.SaveRefsRequest
-	(*SaveRefsResponse)(nil),     // 39: botcore.v1.SaveRefsResponse
-	(*NextTurnRequest)(nil),      // 40: botcore.v1.NextTurnRequest
-	(*NextTurnResponse)(nil),     // 41: botcore.v1.NextTurnResponse
-	(*DeletionDoneRequest)(nil),  // 42: botcore.v1.DeletionDoneRequest
-	(*DeletionDoneResponse)(nil), // 43: botcore.v1.DeletionDoneResponse
-	nil,                          // 44: botcore.v1.ThreadInfo.RefsEntry
-	nil,                          // 45: botcore.v1.ThreadInfo.LabelsEntry
-	nil,                          // 46: botcore.v1.DeletedNotice.RefsEntry
-	nil,                          // 47: botcore.v1.SpawnSpec.RefsEntry
-	nil,                          // 48: botcore.v1.CommitStepRequest.RefsEntry
-	nil,                          // 49: botcore.v1.SaveRefsRequest.RefsEntry
-	(*Lease)(nil),                // 50: botcore.v1.Lease
-	(*durationpb.Duration)(nil),  // 51: google.protobuf.Duration
-	(*Message)(nil),              // 52: botcore.v1.Message
-	(TurnStatus)(0),              // 53: botcore.v1.TurnStatus
-	(*Ref)(nil),                  // 54: botcore.v1.Ref
+	(*TraceContext)(nil),         // 11: botcore.v1.TraceContext
+	(*CancelNotice)(nil),         // 12: botcore.v1.CancelNotice
+	(*Ping)(nil),                 // 13: botcore.v1.Ping
+	(*WakeNotice)(nil),           // 14: botcore.v1.WakeNotice
+	(*DeletedNotice)(nil),        // 15: botcore.v1.DeletedNotice
+	(*BeginStepRequest)(nil),     // 16: botcore.v1.BeginStepRequest
+	(*AskSpec)(nil),              // 17: botcore.v1.AskSpec
+	(*SpawnSpec)(nil),            // 18: botcore.v1.SpawnSpec
+	(*JoinSpec)(nil),             // 19: botcore.v1.JoinSpec
+	(*SteerSpec)(nil),            // 20: botcore.v1.SteerSpec
+	(*BeginStepResponse)(nil),    // 21: botcore.v1.BeginStepResponse
+	(*StepRun)(nil),              // 22: botcore.v1.StepRun
+	(*StepResult)(nil),           // 23: botcore.v1.StepResult
+	(*StepError)(nil),            // 24: botcore.v1.StepError
+	(*StepUnknown)(nil),          // 25: botcore.v1.StepUnknown
+	(*StepParked)(nil),           // 26: botcore.v1.StepParked
+	(*StepWait)(nil),             // 27: botcore.v1.StepWait
+	(*CommitStepRequest)(nil),    // 28: botcore.v1.CommitStepRequest
+	(*NewEvent)(nil),             // 29: botcore.v1.NewEvent
+	(*OutboxJob)(nil),            // 30: botcore.v1.OutboxJob
+	(*CommitStepResponse)(nil),   // 31: botcore.v1.CommitStepResponse
+	(*StreamTextRequest)(nil),    // 32: botcore.v1.StreamTextRequest
+	(*StreamTextResponse)(nil),   // 33: botcore.v1.StreamTextResponse
+	(*EndTurnRequest)(nil),       // 34: botcore.v1.EndTurnRequest
+	(*EndTurnResponse)(nil),      // 35: botcore.v1.EndTurnResponse
+	(*HeartbeatRequest)(nil),     // 36: botcore.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),    // 37: botcore.v1.HeartbeatResponse
+	(*LeaseState)(nil),           // 38: botcore.v1.LeaseState
+	(*SaveRefsRequest)(nil),      // 39: botcore.v1.SaveRefsRequest
+	(*SaveRefsResponse)(nil),     // 40: botcore.v1.SaveRefsResponse
+	(*NextTurnRequest)(nil),      // 41: botcore.v1.NextTurnRequest
+	(*NextTurnResponse)(nil),     // 42: botcore.v1.NextTurnResponse
+	(*DeletionDoneRequest)(nil),  // 43: botcore.v1.DeletionDoneRequest
+	(*DeletionDoneResponse)(nil), // 44: botcore.v1.DeletionDoneResponse
+	nil,                          // 45: botcore.v1.ThreadInfo.RefsEntry
+	nil,                          // 46: botcore.v1.ThreadInfo.LabelsEntry
+	nil,                          // 47: botcore.v1.DeletedNotice.RefsEntry
+	nil,                          // 48: botcore.v1.SpawnSpec.RefsEntry
+	nil,                          // 49: botcore.v1.CommitStepRequest.RefsEntry
+	nil,                          // 50: botcore.v1.SaveRefsRequest.RefsEntry
+	(*Lease)(nil),                // 51: botcore.v1.Lease
+	(*durationpb.Duration)(nil),  // 52: google.protobuf.Duration
+	(*Message)(nil),              // 53: botcore.v1.Message
+	(TurnStatus)(0),              // 54: botcore.v1.TurnStatus
+	(*Ref)(nil),                  // 55: botcore.v1.Ref
 }
 var file_botcore_v1_runtime_proto_depIdxs = []int32{
 	1,  // 0: botcore.v1.RuntimeInfo.capabilities:type_name -> botcore.v1.Capabilities
 	2,  // 1: botcore.v1.WorkRequest.runtimes:type_name -> botcore.v1.RuntimeInfo
 	8,  // 2: botcore.v1.WorkResponse.assignment:type_name -> botcore.v1.Assignment
-	11, // 3: botcore.v1.WorkResponse.cancel:type_name -> botcore.v1.CancelNotice
-	12, // 4: botcore.v1.WorkResponse.ping:type_name -> botcore.v1.Ping
-	13, // 5: botcore.v1.WorkResponse.wake:type_name -> botcore.v1.WakeNotice
-	14, // 6: botcore.v1.WorkResponse.deleted:type_name -> botcore.v1.DeletedNotice
+	12, // 3: botcore.v1.WorkResponse.cancel:type_name -> botcore.v1.CancelNotice
+	13, // 4: botcore.v1.WorkResponse.ping:type_name -> botcore.v1.Ping
+	14, // 5: botcore.v1.WorkResponse.wake:type_name -> botcore.v1.WakeNotice
+	15, // 6: botcore.v1.WorkResponse.deleted:type_name -> botcore.v1.DeletedNotice
 	5,  // 7: botcore.v1.WorkResponse.offer:type_name -> botcore.v1.TurnOffer
-	50, // 8: botcore.v1.TurnOffer.lease:type_name -> botcore.v1.Lease
-	51, // 9: botcore.v1.TurnOffer.lease_ttl:type_name -> google.protobuf.Duration
-	50, // 10: botcore.v1.AcceptTurnRequest.lease:type_name -> botcore.v1.Lease
+	51, // 8: botcore.v1.TurnOffer.lease:type_name -> botcore.v1.Lease
+	52, // 9: botcore.v1.TurnOffer.lease_ttl:type_name -> google.protobuf.Duration
+	51, // 10: botcore.v1.AcceptTurnRequest.lease:type_name -> botcore.v1.Lease
 	1,  // 11: botcore.v1.AcceptTurnRequest.capabilities:type_name -> botcore.v1.Capabilities
 	8,  // 12: botcore.v1.AcceptTurnResponse.assignment:type_name -> botcore.v1.Assignment
 	5,  // 13: botcore.v1.AcceptTurnResponse.offer:type_name -> botcore.v1.TurnOffer
-	50, // 14: botcore.v1.Assignment.lease:type_name -> botcore.v1.Lease
+	51, // 14: botcore.v1.Assignment.lease:type_name -> botcore.v1.Lease
 	9,  // 15: botcore.v1.Assignment.thread:type_name -> botcore.v1.ThreadInfo
 	10, // 16: botcore.v1.Assignment.turn:type_name -> botcore.v1.TurnInfo
-	51, // 17: botcore.v1.Assignment.lease_ttl:type_name -> google.protobuf.Duration
-	44, // 18: botcore.v1.ThreadInfo.refs:type_name -> botcore.v1.ThreadInfo.RefsEntry
-	45, // 19: botcore.v1.ThreadInfo.labels:type_name -> botcore.v1.ThreadInfo.LabelsEntry
-	52, // 20: botcore.v1.TurnInfo.input:type_name -> botcore.v1.Message
-	46, // 21: botcore.v1.DeletedNotice.refs:type_name -> botcore.v1.DeletedNotice.RefsEntry
-	50, // 22: botcore.v1.BeginStepRequest.lease:type_name -> botcore.v1.Lease
-	0,  // 23: botcore.v1.BeginStepRequest.effect:type_name -> botcore.v1.Effect
-	16, // 24: botcore.v1.BeginStepRequest.ask:type_name -> botcore.v1.AskSpec
-	17, // 25: botcore.v1.BeginStepRequest.spawn:type_name -> botcore.v1.SpawnSpec
-	18, // 26: botcore.v1.BeginStepRequest.join:type_name -> botcore.v1.JoinSpec
-	19, // 27: botcore.v1.BeginStepRequest.steer:type_name -> botcore.v1.SteerSpec
-	52, // 28: botcore.v1.SpawnSpec.input:type_name -> botcore.v1.Message
-	47, // 29: botcore.v1.SpawnSpec.refs:type_name -> botcore.v1.SpawnSpec.RefsEntry
-	21, // 30: botcore.v1.BeginStepResponse.run:type_name -> botcore.v1.StepRun
-	22, // 31: botcore.v1.BeginStepResponse.done:type_name -> botcore.v1.StepResult
-	24, // 32: botcore.v1.BeginStepResponse.unknown:type_name -> botcore.v1.StepUnknown
-	25, // 33: botcore.v1.BeginStepResponse.parked:type_name -> botcore.v1.StepParked
-	26, // 34: botcore.v1.BeginStepResponse.wait:type_name -> botcore.v1.StepWait
-	23, // 35: botcore.v1.StepResult.error:type_name -> botcore.v1.StepError
-	51, // 36: botcore.v1.StepWait.retry_after:type_name -> google.protobuf.Duration
-	50, // 37: botcore.v1.CommitStepRequest.lease:type_name -> botcore.v1.Lease
-	22, // 38: botcore.v1.CommitStepRequest.result:type_name -> botcore.v1.StepResult
-	28, // 39: botcore.v1.CommitStepRequest.events:type_name -> botcore.v1.NewEvent
-	48, // 40: botcore.v1.CommitStepRequest.refs:type_name -> botcore.v1.CommitStepRequest.RefsEntry
-	29, // 41: botcore.v1.CommitStepRequest.outbox:type_name -> botcore.v1.OutboxJob
-	50, // 42: botcore.v1.StreamTextRequest.lease:type_name -> botcore.v1.Lease
-	50, // 43: botcore.v1.EndTurnRequest.lease:type_name -> botcore.v1.Lease
-	53, // 44: botcore.v1.EndTurnRequest.status:type_name -> botcore.v1.TurnStatus
-	29, // 45: botcore.v1.EndTurnRequest.outbox:type_name -> botcore.v1.OutboxJob
-	8,  // 46: botcore.v1.EndTurnResponse.next:type_name -> botcore.v1.Assignment
-	5,  // 47: botcore.v1.EndTurnResponse.offer:type_name -> botcore.v1.TurnOffer
-	50, // 48: botcore.v1.HeartbeatRequest.leases:type_name -> botcore.v1.Lease
-	37, // 49: botcore.v1.HeartbeatResponse.leases:type_name -> botcore.v1.LeaseState
-	50, // 50: botcore.v1.SaveRefsRequest.lease:type_name -> botcore.v1.Lease
-	49, // 51: botcore.v1.SaveRefsRequest.refs:type_name -> botcore.v1.SaveRefsRequest.RefsEntry
-	50, // 52: botcore.v1.NextTurnRequest.lease:type_name -> botcore.v1.Lease
-	1,  // 53: botcore.v1.NextTurnRequest.capabilities:type_name -> botcore.v1.Capabilities
-	8,  // 54: botcore.v1.NextTurnResponse.next:type_name -> botcore.v1.Assignment
-	5,  // 55: botcore.v1.NextTurnResponse.offer:type_name -> botcore.v1.TurnOffer
-	54, // 56: botcore.v1.ThreadInfo.RefsEntry.value:type_name -> botcore.v1.Ref
-	54, // 57: botcore.v1.DeletedNotice.RefsEntry.value:type_name -> botcore.v1.Ref
-	3,  // 58: botcore.v1.RuntimeService.Work:input_type -> botcore.v1.WorkRequest
-	15, // 59: botcore.v1.RuntimeService.BeginStep:input_type -> botcore.v1.BeginStepRequest
-	27, // 60: botcore.v1.RuntimeService.CommitStep:input_type -> botcore.v1.CommitStepRequest
-	31, // 61: botcore.v1.RuntimeService.StreamText:input_type -> botcore.v1.StreamTextRequest
-	33, // 62: botcore.v1.RuntimeService.EndTurn:input_type -> botcore.v1.EndTurnRequest
-	35, // 63: botcore.v1.RuntimeService.Heartbeat:input_type -> botcore.v1.HeartbeatRequest
-	38, // 64: botcore.v1.RuntimeService.SaveRefs:input_type -> botcore.v1.SaveRefsRequest
-	6,  // 65: botcore.v1.RuntimeService.AcceptTurn:input_type -> botcore.v1.AcceptTurnRequest
-	40, // 66: botcore.v1.RuntimeService.NextTurn:input_type -> botcore.v1.NextTurnRequest
-	42, // 67: botcore.v1.RuntimeService.DeletionDone:input_type -> botcore.v1.DeletionDoneRequest
-	4,  // 68: botcore.v1.RuntimeService.Work:output_type -> botcore.v1.WorkResponse
-	20, // 69: botcore.v1.RuntimeService.BeginStep:output_type -> botcore.v1.BeginStepResponse
-	30, // 70: botcore.v1.RuntimeService.CommitStep:output_type -> botcore.v1.CommitStepResponse
-	32, // 71: botcore.v1.RuntimeService.StreamText:output_type -> botcore.v1.StreamTextResponse
-	34, // 72: botcore.v1.RuntimeService.EndTurn:output_type -> botcore.v1.EndTurnResponse
-	36, // 73: botcore.v1.RuntimeService.Heartbeat:output_type -> botcore.v1.HeartbeatResponse
-	39, // 74: botcore.v1.RuntimeService.SaveRefs:output_type -> botcore.v1.SaveRefsResponse
-	7,  // 75: botcore.v1.RuntimeService.AcceptTurn:output_type -> botcore.v1.AcceptTurnResponse
-	41, // 76: botcore.v1.RuntimeService.NextTurn:output_type -> botcore.v1.NextTurnResponse
-	43, // 77: botcore.v1.RuntimeService.DeletionDone:output_type -> botcore.v1.DeletionDoneResponse
-	68, // [68:78] is the sub-list for method output_type
-	58, // [58:68] is the sub-list for method input_type
-	58, // [58:58] is the sub-list for extension type_name
-	58, // [58:58] is the sub-list for extension extendee
-	0,  // [0:58] is the sub-list for field type_name
+	52, // 17: botcore.v1.Assignment.lease_ttl:type_name -> google.protobuf.Duration
+	45, // 18: botcore.v1.ThreadInfo.refs:type_name -> botcore.v1.ThreadInfo.RefsEntry
+	46, // 19: botcore.v1.ThreadInfo.labels:type_name -> botcore.v1.ThreadInfo.LabelsEntry
+	53, // 20: botcore.v1.TurnInfo.input:type_name -> botcore.v1.Message
+	11, // 21: botcore.v1.TurnInfo.trace:type_name -> botcore.v1.TraceContext
+	47, // 22: botcore.v1.DeletedNotice.refs:type_name -> botcore.v1.DeletedNotice.RefsEntry
+	51, // 23: botcore.v1.BeginStepRequest.lease:type_name -> botcore.v1.Lease
+	0,  // 24: botcore.v1.BeginStepRequest.effect:type_name -> botcore.v1.Effect
+	17, // 25: botcore.v1.BeginStepRequest.ask:type_name -> botcore.v1.AskSpec
+	18, // 26: botcore.v1.BeginStepRequest.spawn:type_name -> botcore.v1.SpawnSpec
+	19, // 27: botcore.v1.BeginStepRequest.join:type_name -> botcore.v1.JoinSpec
+	20, // 28: botcore.v1.BeginStepRequest.steer:type_name -> botcore.v1.SteerSpec
+	53, // 29: botcore.v1.SpawnSpec.input:type_name -> botcore.v1.Message
+	48, // 30: botcore.v1.SpawnSpec.refs:type_name -> botcore.v1.SpawnSpec.RefsEntry
+	22, // 31: botcore.v1.BeginStepResponse.run:type_name -> botcore.v1.StepRun
+	23, // 32: botcore.v1.BeginStepResponse.done:type_name -> botcore.v1.StepResult
+	25, // 33: botcore.v1.BeginStepResponse.unknown:type_name -> botcore.v1.StepUnknown
+	26, // 34: botcore.v1.BeginStepResponse.parked:type_name -> botcore.v1.StepParked
+	27, // 35: botcore.v1.BeginStepResponse.wait:type_name -> botcore.v1.StepWait
+	24, // 36: botcore.v1.StepResult.error:type_name -> botcore.v1.StepError
+	52, // 37: botcore.v1.StepWait.retry_after:type_name -> google.protobuf.Duration
+	51, // 38: botcore.v1.CommitStepRequest.lease:type_name -> botcore.v1.Lease
+	23, // 39: botcore.v1.CommitStepRequest.result:type_name -> botcore.v1.StepResult
+	29, // 40: botcore.v1.CommitStepRequest.events:type_name -> botcore.v1.NewEvent
+	49, // 41: botcore.v1.CommitStepRequest.refs:type_name -> botcore.v1.CommitStepRequest.RefsEntry
+	30, // 42: botcore.v1.CommitStepRequest.outbox:type_name -> botcore.v1.OutboxJob
+	51, // 43: botcore.v1.StreamTextRequest.lease:type_name -> botcore.v1.Lease
+	51, // 44: botcore.v1.EndTurnRequest.lease:type_name -> botcore.v1.Lease
+	54, // 45: botcore.v1.EndTurnRequest.status:type_name -> botcore.v1.TurnStatus
+	30, // 46: botcore.v1.EndTurnRequest.outbox:type_name -> botcore.v1.OutboxJob
+	8,  // 47: botcore.v1.EndTurnResponse.next:type_name -> botcore.v1.Assignment
+	5,  // 48: botcore.v1.EndTurnResponse.offer:type_name -> botcore.v1.TurnOffer
+	51, // 49: botcore.v1.HeartbeatRequest.leases:type_name -> botcore.v1.Lease
+	38, // 50: botcore.v1.HeartbeatResponse.leases:type_name -> botcore.v1.LeaseState
+	51, // 51: botcore.v1.SaveRefsRequest.lease:type_name -> botcore.v1.Lease
+	50, // 52: botcore.v1.SaveRefsRequest.refs:type_name -> botcore.v1.SaveRefsRequest.RefsEntry
+	51, // 53: botcore.v1.NextTurnRequest.lease:type_name -> botcore.v1.Lease
+	1,  // 54: botcore.v1.NextTurnRequest.capabilities:type_name -> botcore.v1.Capabilities
+	8,  // 55: botcore.v1.NextTurnResponse.next:type_name -> botcore.v1.Assignment
+	5,  // 56: botcore.v1.NextTurnResponse.offer:type_name -> botcore.v1.TurnOffer
+	55, // 57: botcore.v1.ThreadInfo.RefsEntry.value:type_name -> botcore.v1.Ref
+	55, // 58: botcore.v1.DeletedNotice.RefsEntry.value:type_name -> botcore.v1.Ref
+	3,  // 59: botcore.v1.RuntimeService.Work:input_type -> botcore.v1.WorkRequest
+	16, // 60: botcore.v1.RuntimeService.BeginStep:input_type -> botcore.v1.BeginStepRequest
+	28, // 61: botcore.v1.RuntimeService.CommitStep:input_type -> botcore.v1.CommitStepRequest
+	32, // 62: botcore.v1.RuntimeService.StreamText:input_type -> botcore.v1.StreamTextRequest
+	34, // 63: botcore.v1.RuntimeService.EndTurn:input_type -> botcore.v1.EndTurnRequest
+	36, // 64: botcore.v1.RuntimeService.Heartbeat:input_type -> botcore.v1.HeartbeatRequest
+	39, // 65: botcore.v1.RuntimeService.SaveRefs:input_type -> botcore.v1.SaveRefsRequest
+	6,  // 66: botcore.v1.RuntimeService.AcceptTurn:input_type -> botcore.v1.AcceptTurnRequest
+	41, // 67: botcore.v1.RuntimeService.NextTurn:input_type -> botcore.v1.NextTurnRequest
+	43, // 68: botcore.v1.RuntimeService.DeletionDone:input_type -> botcore.v1.DeletionDoneRequest
+	4,  // 69: botcore.v1.RuntimeService.Work:output_type -> botcore.v1.WorkResponse
+	21, // 70: botcore.v1.RuntimeService.BeginStep:output_type -> botcore.v1.BeginStepResponse
+	31, // 71: botcore.v1.RuntimeService.CommitStep:output_type -> botcore.v1.CommitStepResponse
+	33, // 72: botcore.v1.RuntimeService.StreamText:output_type -> botcore.v1.StreamTextResponse
+	35, // 73: botcore.v1.RuntimeService.EndTurn:output_type -> botcore.v1.EndTurnResponse
+	37, // 74: botcore.v1.RuntimeService.Heartbeat:output_type -> botcore.v1.HeartbeatResponse
+	40, // 75: botcore.v1.RuntimeService.SaveRefs:output_type -> botcore.v1.SaveRefsResponse
+	7,  // 76: botcore.v1.RuntimeService.AcceptTurn:output_type -> botcore.v1.AcceptTurnResponse
+	42, // 77: botcore.v1.RuntimeService.NextTurn:output_type -> botcore.v1.NextTurnResponse
+	44, // 78: botcore.v1.RuntimeService.DeletionDone:output_type -> botcore.v1.DeletionDoneResponse
+	69, // [69:79] is the sub-list for method output_type
+	59, // [59:69] is the sub-list for method input_type
+	59, // [59:59] is the sub-list for extension type_name
+	59, // [59:59] is the sub-list for extension extendee
+	0,  // [0:59] is the sub-list for field type_name
 }
 
 func init() { file_botcore_v1_runtime_proto_init() }
@@ -3359,21 +3455,21 @@ func file_botcore_v1_runtime_proto_init() {
 		(*WorkResponse_Deleted)(nil),
 		(*WorkResponse_Offer)(nil),
 	}
-	file_botcore_v1_runtime_proto_msgTypes[14].OneofWrappers = []any{
+	file_botcore_v1_runtime_proto_msgTypes[15].OneofWrappers = []any{
 		(*BeginStepRequest_Effect)(nil),
 		(*BeginStepRequest_Ask)(nil),
 		(*BeginStepRequest_Spawn)(nil),
 		(*BeginStepRequest_Join)(nil),
 		(*BeginStepRequest_Steer)(nil),
 	}
-	file_botcore_v1_runtime_proto_msgTypes[19].OneofWrappers = []any{
+	file_botcore_v1_runtime_proto_msgTypes[20].OneofWrappers = []any{
 		(*BeginStepResponse_Run)(nil),
 		(*BeginStepResponse_Done)(nil),
 		(*BeginStepResponse_Unknown)(nil),
 		(*BeginStepResponse_Parked)(nil),
 		(*BeginStepResponse_Wait)(nil),
 	}
-	file_botcore_v1_runtime_proto_msgTypes[21].OneofWrappers = []any{
+	file_botcore_v1_runtime_proto_msgTypes[22].OneofWrappers = []any{
 		(*StepResult_Value)(nil),
 		(*StepResult_Error)(nil),
 	}
@@ -3383,7 +3479,7 @@ func file_botcore_v1_runtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_botcore_v1_runtime_proto_rawDesc), len(file_botcore_v1_runtime_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   49,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

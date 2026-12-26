@@ -9,9 +9,11 @@ import type { Capabilities, Effect, Logger, Runtime } from "@botcore/sdk/runtime
 
 import { scripted } from "./script.js";
 import { Suite } from "./suite.js";
+import { startTelemetry } from "./telemetry.js";
+import type { TelemetryConfig } from "./telemetry.js";
 
 /** The JSON in CONFORMANCE_CONFIG. */
-interface Config {
+interface Config extends TelemetryConfig {
   botcore_url: string;
   suite_url: string;
   token: string;
@@ -60,8 +62,17 @@ function tool({ name, effect, approval = false, unknown = false }: ToolSpec): To
   return { name, effect, approval, run: call(false), ...(unknown && { unknown: call(true) }) };
 }
 
+// Nothing is written to it. It ends with the suite, also if that is killed.
+process.stdin.once("end", () => {
+  logger.error("the suite is gone");
+  process.exit(1);
+});
+process.stdin.resume();
+process.stdin.unref?.(); // the process ends with run. A file, as /dev/null is one, has no unref
+
 const stop = new AbortController();
 process.once("SIGTERM", () => stop.abort());
+const telemetry = await startTelemetry(config);
 // An error ends the process with the code 1.
 await run({
   url: config.botcore_url,
@@ -72,4 +83,6 @@ await run({
   idleTimeout: config.idle_ms,
   logger,
   signal: stop.signal,
+  ...telemetry.providers,
 });
+await telemetry.stop();

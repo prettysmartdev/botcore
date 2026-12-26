@@ -26,6 +26,24 @@ var (
 	ErrHasChildren = errors.New("thread has children")
 )
 
+// Why botcore can't start. The first three are what a SchemaError is.
+var (
+	// ErrNotMigrated: the tables are not there or older than this build, and
+	// migrating helps.
+	ErrNotMigrated = errors.New("botcore's tables are not migrated")
+	// ErrSchemaTooNew: the tables are newer than this build. Migrating doesn't
+	// help, because a schema never goes back.
+	ErrSchemaTooNew = errors.New("botcore's tables are newer than this build")
+	// ErrOldLayout: the tables are from before the first release. Migrating
+	// doesn't help, because there is no upgrade from them.
+	ErrOldLayout = errors.New("botcore's tables are from before its first release")
+	// ErrUnreachable: the database could not be reached or opened, or was lost
+	// meanwhile. The same call may work later.
+	ErrUnreachable = errors.New("can't reach the database")
+	// ErrConfig: a setting or an option is wrong.
+	ErrConfig = errors.New("bad configuration")
+)
+
 // FixError adds what the caller can do about an error.
 type FixError struct {
 	Err error

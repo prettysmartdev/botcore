@@ -3,6 +3,7 @@ package command
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 )
 
@@ -36,15 +39,13 @@ func (o *output) log() *slog.Logger { return slog.New(slog.NewTextHandler(o, nil
 // await waits until the log has text, and returns all of it.
 func (o *output) await(t *testing.T, text string) string {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		s := o.String()
-		if strings.Contains(s, text) {
-			return s
+	defer func() {
+		if t.Failed() {
+			t.Logf("the log is\n%s", o)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the log has no %q:\n%s", text, s)
-		}
-	}
+	}()
+	await.Until(t, fmt.Sprintf("%q in the log", text), func() bool { return strings.Contains(o.String(), text) })
+	return o.String()
 }
 
 // A token in the database is enough, but not one that was revoked.
@@ -53,7 +54,7 @@ func TestClosed(t *testing.T) {
 	if r.app.Access.Closed(t.Context()) {
 		t.Error("closed with a token in the environment")
 	}
-	a := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
+	a := newAccess(r.st, "", slog.New(slog.DiscardHandler))
 	if !a.Closed(t.Context()) {
 		t.Error("open without any token")
 	}
@@ -105,7 +106,7 @@ func TestRaiseThatCannotLock(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), `LOCK TABLE events IN SHARE MODE`); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{DatabaseURL: db.URL, DBLockTimeout: time.Second}
+	cfg := config.Config{DatabaseURL: db.URL, DBLockTimeout: time.Second}
 	err = RaiseGeneration(t.Context(), cfg, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), "run it again") {
 		t.Errorf("%v; want it to say that nothing was changed and to run it again", err)

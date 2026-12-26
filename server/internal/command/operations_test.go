@@ -87,6 +87,8 @@ var accessCases = map[string]string{
 	"Commands.ListThreads":   "TestListThreadsWithinTheGrant",
 	"Commands.ListRunners":   "TestListRunnersNeedsAnAdmin",
 	"Commands.ListTurns":     "clientOps",
+	"Commands.ListTenants":   "TestListNamesWithinTheGrant",
+	"Commands.ListRuntimes":  "TestListNamesWithinTheGrant",
 	"Tokens.Create":          "TestTokenOperationsNeedAnAdmin",
 	"Tokens.List":            "TestTokenOperationsNeedAnAdmin",
 	"Tokens.Revoke":          "TestTokenOperationsNeedAnAdmin",

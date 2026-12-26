@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -72,8 +73,8 @@ func TestTries(t *testing.T) {
 // has never seen, as after a failover.
 func TestWrongTokensDontKeepOutRightOnes(t *testing.T) {
 	r := newAccessRig(t)
-	a := NewAccess(r.st, testToken, slog.New(slog.DiscardHandler))
-	a.holdBack = time.Hour
+	a := newAccess(r.st, testToken, slog.New(slog.DiscardHandler))
+	a.refusalDelay = time.Hour
 	now := time.Now()
 	a.tries.now = func() time.Time { return now }
 	const proxy = "10.0.0.1:1"
@@ -152,8 +153,8 @@ func (s *slow) Token(ctx context.Context, id string) (model.Token, error) {
 func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	r := newAccessRig(t)
 	st := &slow{Store: r.st, unknown: map[string]bool{}, answer: make(chan struct{})}
-	a := NewAccess(st, testToken, slog.New(slog.DiscardHandler))
-	a.holdBack = 0
+	a := newAccess(st, testToken, slog.New(slog.DiscardHandler))
+	a.refusalDelay = 0
 	a.ttl = 0 // a known token is read again each time
 	_, known := r.create(NewToken{Kind: "admin"})
 	_, unseen := r.create(NewToken{Kind: "admin"})
@@ -174,11 +175,7 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 	for _, token := range made {
 		go func() { wrong <- try(token) }()
 	}
-	for began := time.Now(); st.now.Load() < looksAtOnce; time.Sleep(time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatalf("only %d reads go on", st.now.Load())
-		}
-	}
+	await.Until(t, "as many reads as may go on at once", func() bool { return st.now.Load() >= looksAtOnce })
 	for name, token := range map[string]string{"the static token": testToken, "a known token": known} {
 		if e := try(token); e != nil {
 			t.Errorf("%s: %v", name, e)
@@ -203,8 +200,8 @@ func TestReadsOfUnknownTokensAreBounded(t *testing.T) {
 func TestUnknownTokensAreRemembered(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
-	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
-	a.holdBack = 0
+	a := newAccess(st, "", slog.New(slog.DiscardHandler))
+	a.refusalDelay = 0
 	id, token := newToken()
 	try := func() *Error {
 		_, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
@@ -222,11 +219,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 	if _, err := r.st.CreateToken(t.Context(), model.Token{ID: id, Kind: model.TokenAdmin, Hash: hex.EncodeToString(sum[:])}); err != nil {
 		t.Fatal(err)
 	}
-	for began := time.Now(); try() != nil; time.Sleep(10 * time.Millisecond) {
-		if time.Since(began) > 20*missTTL {
-			t.Fatal("the new token doesn't work")
-		}
-	}
+	await.Until(t, "the new token to work", func() bool { return try() == nil })
 	for i := range 3 * missesOf {
 		a.miss(strings.Repeat("x", i%7)+fmt.Sprint(i), time.Now())
 	}
@@ -238,7 +231,7 @@ func TestUnknownTokensAreRemembered(t *testing.T) {
 func TestRefusedTokensAreLogged(t *testing.T) {
 	r := newAccessRig(t)
 	out := &output{}
-	a := NewAccess(r.st, testToken, out.log())
+	a := newAccess(r.st, testToken, out.log())
 	now := time.Now()
 	a.refused.now = func() time.Time { return now }
 	id, gone := r.create(NewToken{Kind: "admin"})

@@ -124,7 +124,7 @@ class Loop {
     });
     let lost: unknown;
     try {
-      const result = await this.#toolStep(key, tool.effect, item, (signal) => runTool(tool, call(signal), signal));
+      const result = await this.#toolStep(key, tool.effect, item, (step) => runTool(tool, call(step.signal), step));
       if (!result.unknown) return result.output;
       lost = new BotcoreError("outcome_unknown", `the outcome is unknown: ${result.output}`);
     } catch (err) {
@@ -133,7 +133,7 @@ class Loop {
     }
     const what = `tool ${quote(tool.name)}, call ${item.callId}`;
     if (!tool.unknown) throw failure(what, lost);
-    const { output } = await this.#toolStep(`${key}/unknown`, "pure", item, async (signal) => {
+    const { output } = await this.#toolStep(`${key}/unknown`, "pure", item, async ({ signal }) => {
       let found: unknown;
       try {
         found = await tool.unknown!(call(signal));
@@ -152,9 +152,9 @@ class Loop {
   }
 
   /** Runs fn as a step and logs the output it gives the call. */
-  #toolStep(key: string, effect: Effect, item: Item, fn: (signal: AbortSignal) => Promise<ToolResult> | ToolResult): Promise<ToolResult> {
+  #toolStep(key: string, effect: Effect, item: Item, fn: (step: Step) => Promise<ToolResult> | ToolResult): Promise<ToolResult> {
     return this.#turn.step(key, effect, async (step) => {
-      const result = await fn(step.signal);
+      const result = await fn(step);
       if (result.unknown) return result;
       const { output, error } = result;
       step.emit(eventType.items, "", { items: [outputItem(item.callId, output)] });
@@ -194,13 +194,14 @@ function emitResponse(step: Step, { id, model, output, usage, extensions }: Resp
   if (usage !== undefined) step.emit(eventType.usage, "", { model, response_id: id, usage });
 }
 
-async function runTool(tool: Tool, call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
+async function runTool(tool: Tool, call: ToolCall, step: Step): Promise<ToolResult> {
   let value: unknown;
   try {
     value = await tool.run(call);
   } catch (err) {
-    // The turn has to stop, and the tool was probably cut short by that. That is no result.
-    if (signal.aborted) throw err;
+    // The tool was probably cut short, because the turn has to stop or the runner stood still. That
+    // is no result.
+    if (step.signal.aborted || step.interrupted) throw err;
     const why = errorText(toError(err));
     if (hasCode(err, "outcome_unknown")) return { output: clean(why), unknown: true };
     return { output: clean(`The tool failed: ${why}`), error: true };

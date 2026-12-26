@@ -32,7 +32,7 @@ type RunnerList struct {
 // ListThreads lists the threads that fit the filter, as far as the caller may read
 // them. A scope that is wider than the grant is refused and not cut down to it, as
 // for a subscription. A nil scope means that of the grant.
-func (c *Commands) ListThreads(ctx context.Context, id Identity, f store.ThreadFilter, limit int, page string) (ThreadList, *Error) {
+func (c *Commands) ListThreads(ctx context.Context, id Identity, f model.ThreadFilter, limit int, page string) (ThreadList, *Error) {
 	if e := id.can(model.VerbRead); e != nil {
 		return ThreadList{}, e
 	}

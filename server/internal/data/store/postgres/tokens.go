@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, spawns, created_at, revoked_at`
@@ -53,7 +54,7 @@ func (s *Store) RevokeToken(ctx context.Context, id string) (model.Token, error)
 func (s *Store) token(ctx context.Context, id, query string) (model.Token, error) {
 	t, err := scanToken(s.pool.QueryRow(ctx, query, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Token{}, notFound("token", id)
+		return model.Token{}, ops.NotFound("token", id)
 	}
 	return t, dbErr(ctx, err)
 }

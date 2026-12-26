@@ -41,8 +41,8 @@ export interface Runtime {
    * refs, so the runtime can clean up what it owns. It runs on any runner that offers
    * the runtime, and can run more than once for the same thread: botcore repeats the
    * notice until one call succeeds. If the runner still had an instance of the thread,
-   * it was closed first. `thread.lastSeq` and `thread.epoch` are 0. The signal ends
-   * when the runner stops.
+   * it was closed first. `thread.lastSeq`, `thread.epoch` and `thread.leaseTtl`
+   * are 0. The signal ends when the runner stops.
    */
   deleted?(thread: Thread, signal: AbortSignal): Promise<void> | void;
 }
@@ -59,7 +59,20 @@ export interface Runtime {
 export interface Session {
   /**
    * Runs one turn. Returning means that the turn is done, and throwing that it failed,
-   * except for the errors below.
+   * except for the errors below. If the runner stood still for too long to keep the
+   * thread, or a call on `turn` gave up because botcore couldn't be reached, no failure is
+   * stored: the turn runs again, whatever the error. A time limit of the runtime's own that
+   * ends such a call counts too: an `AbortSignal.timeout`, or an abort whose reason has the name
+   * `TimeoutError` or an error of that name as its `cause`. A signal says no more than its reason,
+   * so a limit made by hand with any other reason is taken for a cancel. If the limit is over
+   * before the call, or the abort has another reason, that is the turn's own failure. Work that
+   * blocks the event loop counts as standing still. A turn of a runtime that can't replay fails
+   * all the same.
+   *
+   * It is better to wait for the turn's steps before returning or throwing: `Promise.all` doesn't
+   * if one of them fails. If the turn runs again, it does so at once, and the function of a `pure`
+   * or `idempotent` step that goes on after its signal has ended can overlap with the next run
+   * of it.
    *
    * `turn.signal` ends when the turn has to stop, and its reason says why: an error
    * with the code `cancelled` or `lease_lost`, or that the runner is stopping. Throw
@@ -108,6 +121,11 @@ export interface Thread {
    * can use it to refuse an older owner.
    */
   epoch: number;
+  /**
+   * How long botcore's lease on the thread lasts if the runner doesn't renew it, in
+   * milliseconds. The runner does so by itself. 0 means unknown.
+   */
+  leaseTtl: number;
 }
 
 /** An opaque value a runtime saved, and the log position it was committed at. */
@@ -176,7 +194,8 @@ export interface Turn {
    * that failure too, because its work was done.
    *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
-   * began earlier and never reported back.
+   * began earlier and never reported back, or if fn threw after the runner stood still for too
+   * long to keep the thread. Then nothing is stored.
    */
   step<T>(key: string, effect: Effect, fn: StepFunction<T>, options?: CallOptions): Promise<T>;
   /**

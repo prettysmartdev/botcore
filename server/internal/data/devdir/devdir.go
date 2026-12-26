@@ -13,10 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
-)
 
-// Default is the directory, relative to the project's.
-const Default = ".botcore"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
+)
 
 const (
 	databaseFile = "dev.db"
@@ -229,7 +228,7 @@ func (d *Dir) ignore() error {
 	text := ignored
 	// Only the usual directory's hides itself too. In any other, somebody can want to
 	// add to it.
-	if filepath.Base(d.path) == Default {
+	if filepath.Base(d.path) == config.DevDir {
 		text = "/.gitignore\n" + text
 	}
 	_, err = f.WriteString(text)

@@ -13,8 +13,8 @@ import type { Logger } from "../core/index.js";
 import type { Place } from "./config.js";
 import { eventTypes, extensionPrefix } from "./events.js";
 import type { Plan, SessionInfo, Stop, ToolCall, Usage } from "./events.js";
-import { Inbox } from "./inbox.js";
-import type { Item } from "./inbox.js";
+import { Arrivals } from "./arrivals.js";
+import type { Item } from "./arrivals.js";
 import { cleanJSON, cleanJSONText, cleanText, encodeACP, firstBytes, isObject, members } from "./json.js";
 import { AgentProcess } from "./process.js";
 
@@ -43,7 +43,7 @@ export class Agent {
   readonly #log: Logger;
   #hello: Partial<acp.InitializeResponse> = {};
   #session = "";
-  #inbox: Inbox | undefined; // where updates go, if there is a prompt
+  #arrivals: Arrivals | undefined; // where updates go, if there is a prompt
   #replayed = 0; // pieces of conversation seen while loading
 
   private constructor(process: AgentProcess, log: Logger) {
@@ -170,13 +170,13 @@ export class Agent {
   }
 
   /**
-   * Sends one prompt and returns at once. Everything the agent sends arrives in the inbox, and
+   * Sends one prompt and returns at once. Everything the agent sends is put in the arrivals, and
    * the prompt's answer comes last. That one always comes, at the latest when the process has
    * ended.
    */
-  prompt(blocks: string[]): Inbox {
-    const inbox = new Inbox();
-    this.#inbox = inbox;
+  prompt(blocks: string[]): Arrivals {
+    const arrivals = new Arrivals();
+    this.#arrivals = arrivals;
     const prompt = blocks.map((text) => ({ type: "text" as const, text }));
     void this.#conn.agent
       .request("session/prompt", { sessionId: this.#session, prompt })
@@ -189,10 +189,10 @@ export class Agent {
         },
       )
       .then((done) => {
-        this.#inbox = undefined;
-        inbox.push({ kind: "done", ...done });
+        this.#arrivals = undefined;
+        arrivals.push({ kind: "done", ...done });
       });
-    return inbox;
+    return arrivals;
   }
 
   /** Asks the agent to stop its prompt. The prompt still has to end. */
@@ -223,9 +223,9 @@ export class Agent {
   #updated({ sessionId, update }: acp.SessionNotification): void {
     if (sessionId !== this.#session) {
       this.#log.debug("ignored an update for another session", { session: sessionId });
-    } else if (this.#inbox) {
+    } else if (this.#arrivals) {
       const item = translate(update);
-      if (item) this.#inbox.push(item);
+      if (item) this.#arrivals.push(item);
     } else if (update.sessionUpdate === "user_message_chunk" || update.sessionUpdate === "agent_message_chunk") {
       this.#replayed++;
     }
@@ -233,14 +233,14 @@ export class Agent {
 
   async #requestPermission(p: acp.RequestPermissionRequest, signal: AbortSignal): Promise<acp.RequestPermissionResponse> {
     const cancelled = { outcome: { outcome: "cancelled" as const } };
-    const inbox = this.#inbox;
-    if (!inbox || p.sessionId !== this.#session) return cancelled;
+    const arrivals = this.#arrivals;
+    if (!arrivals || p.sessionId !== this.#session) return cancelled;
     const options = p.options.map((o) => ({ id: cleanText(o.optionId), name: cleanText(o.name), kind: o.kind }));
     const question = { kind: "permission" as const, tool_call: toolCall(p.toolCall), options };
     const option = await new Promise<string>((reply) => {
       signal.addEventListener("abort", () => reply(""));
       if (signal.aborted) reply("");
-      inbox.push({ kind: "permission", permission: { question, signal, reply } });
+      arrivals.push({ kind: "permission", permission: { question, signal, reply } });
     });
     // The agent gets the id as it wrote it.
     const chosen = option && p.options.find((o) => cleanText(o.optionId) === option);

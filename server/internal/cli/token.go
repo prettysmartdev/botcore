@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -43,15 +44,9 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		want = 1
 	}
 	misused := func(err error) int { return misused(e, name, err) }
-	// The argument can stand before the flags and after them.
-	var pos []string
-	for rest := args; len(rest) > 0; {
-		if err := fs.Parse(rest); err != nil {
-			return misused(err)
-		}
-		if rest = fs.Args(); len(rest) > 0 {
-			pos, rest = append(pos, rest[0]), rest[1:]
-		}
+	pos, err := parseMixed(fs, args)
+	if err != nil {
+		return misused(err)
 	}
 	if len(pos) > want {
 		// Not what it is: it may be a token.
@@ -61,7 +56,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		c, _, _ := find(strings.Fields(name))
 		return misused(fmt.Errorf("an argument is missing; it is %q", "botcore "+synopsis(c)))
 	}
-	cfg, _, err := command.ResolveConfig(nil, e.Getenv)
+	cfg, _, err := config.Resolve(nil, e.Getenv)
 	if err != nil {
 		return misused(err)
 	}
@@ -71,7 +66,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		if err != nil {
 			return err
 		}
-		defer t.Close()
+		defer func() { _ = t.Close() }() // what this did is committed
 		switch name {
 		case "token create":
 			n.Kind = pos[0]

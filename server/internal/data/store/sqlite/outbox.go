@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // TakeOutbox implements store.Store.
@@ -18,7 +19,7 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 	var taken []row
 	err := s.inTx(ctx, func(t *txn) error {
 		var r row
-		return t.each(ctx, []any{&r.n, &r.ID, &r.Thread, &r.Turn, &r.Attempts, &r.Queue, &r.Kind, fromJSON{&r.Data}}, func() {
+		return t.Each(ctx, []any{&r.n, &r.ID, &r.Thread, &r.Turn, &r.Attempts, &r.Queue, &r.Kind, ops.JSON{To: &r.Data}}, func() {
 			taken = append(taken, r)
 		}, `UPDATE outbox SET attempts = attempts + 1, sent_until = :now + $2
 			WHERE id IN (SELECT id FROM outbox
@@ -42,7 +43,7 @@ func (s *Store) TakeOutbox(ctx context.Context, queues []string, redelivery time
 // OutboxDone implements store.Store.
 func (s *Store) OutboxDone(ctx context.Context, e model.OutboxEntry) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM outbox WHERE job_id = $1 AND attempts = $2`, ident(e.ID), e.Attempts)
+		_, err := t.Do(ctx, `DELETE FROM outbox WHERE job_id = $1 AND attempts = $2`, ops.Ident(e.ID), e.Attempts)
 		return err
 	})
 }
@@ -50,7 +51,7 @@ func (s *Store) OutboxDone(ctx context.Context, e model.OutboxEntry) error {
 // OutboxRetry implements store.Store.
 func (s *Store) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `UPDATE outbox SET sent_until = :now + $2 WHERE job_id = $1 AND attempts = $3`, ident(e.ID), wait.Microseconds(), e.Attempts)
+		_, err := t.Do(ctx, `UPDATE outbox SET sent_until = :now + $2 WHERE job_id = $1 AND attempts = $3`, ops.Ident(e.ID), wait.Microseconds(), e.Attempts)
 		return err
 	})
 }
@@ -58,8 +59,8 @@ func (s *Store) OutboxRetry(ctx context.Context, e model.OutboxEntry, wait time.
 // OutboxReturn implements store.Store.
 func (s *Store) OutboxReturn(ctx context.Context, e model.OutboxEntry) error {
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `UPDATE outbox SET sent_until = NULL, attempts = attempts - 1
-			WHERE job_id = $1 AND attempts = $2`, ident(e.ID), e.Attempts)
+		_, err := t.Do(ctx, `UPDATE outbox SET sent_until = NULL, attempts = attempts - 1
+			WHERE job_id = $1 AND attempts = $2`, ops.Ident(e.ID), e.Attempts)
 		return err
 	})
 }

@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"testing"
-	"time"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 )
@@ -136,7 +135,7 @@ func TestConformanceChildrenCancelled(t *testing.T) {
 	t.Parallel()
 	// The runner of a child learns of the cancel with a heartbeat, of which there
 	// are three per lease.
-	d := deploy(t, settings{lease: 3 * time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		w := d.world(t)
 		w.start(s, "a", options{slots: 8})
@@ -225,7 +224,7 @@ func TestConformanceSteer(t *testing.T) {
 		w.open("one")
 		w.awaitRun(turn, "two", 1)
 		th.steer("up")
-		a.kill()
+		a.Kill()
 		w.start(s, "b", both)
 		w.awaitRun(turn, "two", 2)
 		w.open("two")
@@ -263,7 +262,7 @@ func TestConformanceNoReplay(t *testing.T) {
 		first := th.run(work("before"), hold("never"))
 		second := th.run(work("next"))
 		w.awaitRun(first, "never", 1)
-		a.kill()
+		a.Kill()
 		w.start(s, "b", options{runtimes: []runtimeSpec{rt}})
 		th.end(first, "failed")
 		th.end(second, "done")
@@ -292,19 +291,20 @@ func TestConformanceVersions(t *testing.T) {
 		p := parked.run(ask("q"), work("after"))
 		w.awaitRun(c, "hold", 1)
 		parked.await(p, "turn.parked", 1)
-		a.kill()
+		a.Kill()
 
 		w.start(s, "b", on("v2"))
 		parked.answer(p, "q", "1")
 		// No runner here can take the crashed turn, so it stays with the one that
 		// had it, past the end of its lease.
-		time.Sleep(2 * shortLease)
-		if owner, _ := crashed.holder(); owner == "" {
-			t.Error("the crashed thread was taken from its runner, and nobody here can run it")
-		}
+		d.lapse()
+		// These turns show that botcore has looked for work since then.
 		other := w.thread("other", "script")
 		for range 3 {
 			other.end(other.run(work("on v2")), "done")
+		}
+		if owner, _ := crashed.holder(); owner == "" {
+			t.Error("the crashed thread was taken from its runner, and nobody here can run it")
 		}
 		for _, th := range []*thread{crashed, parked} {
 			if n := len(w.noted(th, "run")); n != 1 {

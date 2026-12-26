@@ -219,6 +219,21 @@ func ErrorText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
+// Unreached is the stored text of an error that says that botcore couldn't be
+// reached. The SDK for TypeScript stores the same.
+const Unreached = "can't reach botcore"
+
+// StoredText is the text of an error as it goes into a thread's log, where
+// everyone who can read the thread sees it. An error that says that botcore
+// couldn't be reached names the address that was tried, which is for the
+// runner's own log, so only Unreached is stored of it.
+func StoredText(err error) string {
+	if IsTransport(err) {
+		return Unreached
+	}
+	return ErrorText(err.Error())
+}
+
 // shortError is how many bytes ShortError leaves of a text.
 const shortError = 900
 

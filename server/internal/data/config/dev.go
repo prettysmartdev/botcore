@@ -6,6 +6,9 @@ import "slices"
 // is no secret, and no other botcore takes it: see the setting "token".
 const DevToken = "botcore-dev-token-not-a-secret"
 
+// DevDir is where "botcore dev" keeps its files unless it is told otherwise.
+const DevDir = ".botcore"
+
 // devDefaults are the settings for which "botcore dev" has defaults of its own. The
 // lease isn't one of them, although a shorter one would bring the turns of a killed
 // runner back sooner: a runner that is paused in a debugger must keep its turn.
@@ -16,7 +19,7 @@ var devDefaults = map[string]string{
 
 // devFixed are the settings that "botcore dev" decides itself. It must not touch
 // the database that the environment names for something else.
-var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN"}
+var devFixed = []string{DatabaseEnv, "BOTCORE_LISTEN", "BOTCORE_TLS_CERT", "BOTCORE_TLS_KEY", "BOTCORE_TOKEN", "BOTCORE_OPS_LISTEN"}
 
 // ResolveDev is Resolve for "botcore dev". It takes the settings from the
 // environment, except those that dev mode decides, and returns the names of these

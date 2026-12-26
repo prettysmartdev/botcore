@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // noSink takes a subscription's messages. It says when the first one comes, and
@@ -138,7 +137,7 @@ func TestSubscribeEndsWithItsToken(t *testing.T) {
 	follow := func(id Identity, sel model.Selector) chan *Error {
 		sink := noSink{started: make(chan struct{}, 1)}
 		done := make(chan *Error, 1)
-		go func() { done <- r.app.Commands.Subscribe(t.Context(), id, sel, SubscribeFrom{}, sink) }()
+		r.calls.Go(func() { done <- r.app.Commands.Subscribe(t.Context(), id, sel, SubscribeFrom{}, sink) })
 		select {
 		case <-sink.started:
 		case e := <-done:
@@ -156,13 +155,8 @@ func TestSubscribeEndsWithItsToken(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, done := range ended {
-		select {
-		case e := <-done:
-			if e == nil || e.Code != CodeUnauthenticated || e.Message != "the token was revoked" {
-				t.Errorf("got %v; want why it ended", e)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("a subscription went on with a revoked token")
+		if e := await.Get(t, "a subscription with a revoked token to end", done); e == nil || e.Code != CodeUnauthenticated || e.Message != "the token was revoked" {
+			t.Errorf("got %v; want why it ended", e)
 		}
 	}
 	select {
@@ -203,18 +197,14 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 	in, _ := r.work(other, "same", 1, "agent")
 	r.submit(r.thread("agent", "other"))
 	a := r.accept(other, r.got(in).Offer)
-	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", turn.Spec{Effect: model.EffectPure}); e != nil {
+	if _, e := c.BeginStep(ctx, other, a.Lease, a.Turn.ID, "k", model.StepSpec{Effect: model.EffectPure}); e != nil {
 		t.Fatal(e)
 	}
 	sink := textSink{noSink{}, make(chan struct{}, 1), make(chan model.EarlyText, 100)}
-	go func() {
+	r.calls.Go(func() {
 		_ = c.Subscribe(ctx, Local(), model.Selector{Under: model.Scope{"other"}}, SubscribeFrom{}, sink)
-	}()
-	select {
-	case <-sink.live:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the subscriber didn't get live")
-	}
+	})
+	await.Get(t, "the subscriber to be live", sink.live)
 	early := func(id Identity, l model.Lease, offset int64, text string) *Error {
 		_, e := c.StreamText(ctx, id, l, a.Turn.ID, "k", offset, text, true)
 		return e
@@ -222,12 +212,7 @@ func TestEarlyTextNeedsTheOwnersToken(t *testing.T) {
 	read := func(want string) {
 		t.Helper()
 		for got := ""; got != want; {
-			select {
-			case p := <-sink.texts:
-				if got += p.Text; !strings.HasPrefix(want, got) {
-					t.Fatalf("a subscriber got %q; want %q", got, want)
-				}
-			case <-time.After(30 * time.Second):
+			if got += await.Get(t, fmt.Sprintf("%q after %q", want, got), sink.texts).Text; !strings.HasPrefix(want, got) {
 				t.Fatalf("a subscriber got %q; want %q", got, want)
 			}
 		}

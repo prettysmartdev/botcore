@@ -246,7 +246,7 @@ func TestFeedReadsWriteNothing(t *testing.T) {
 		generation, deletes int64
 		file                string
 	}) {
-		if err := s.reader().get(ctx, []any{&r.generation, &r.deletes, &r.file}, `SELECT generation, deletes, file FROM feed`); err != nil {
+		if err := s.reader().Get(ctx, []any{&r.generation, &r.deletes, &r.file}, `SELECT generation, deletes, file FROM feed`); err != nil {
 			t.Fatal(err)
 		}
 		return r

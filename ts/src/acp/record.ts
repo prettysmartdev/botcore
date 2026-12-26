@@ -3,8 +3,8 @@ import type { Step, Turn } from "../runtime/index.js";
 import { refNames } from "./config.js";
 import { eventTypes, extensionPrefix, mergeToolCall } from "./events.js";
 import type { Permission, Result, Text, ToolCall } from "./events.js";
-import { refuse } from "./inbox.js";
-import type { Done, Inbox, PermissionRequest, Report } from "./inbox.js";
+import { refuse } from "./arrivals.js";
+import type { Arrivals, Done, PermissionRequest, Report } from "./arrivals.js";
 import { isObject } from "./json.js";
 
 /**
@@ -24,7 +24,7 @@ export class Recorder {
 
   readonly #signal: AbortSignal; // the turn's, or one that ends earlier
   readonly #turn: Turn;
-  readonly #inbox: Inbox;
+  readonly #arrivals: Arrivals;
   readonly #session: string; // stored as refNames.prompted at the end, unless it is empty
   readonly #settle: number;
   readonly #tools = new Map<string, ToolCall>(); // titles and kinds seen so far, for questions
@@ -34,10 +34,10 @@ export class Recorder {
   readonly #asking = new AbortController(); // ends the questions
   #askError: unknown; // why a question got no answer
 
-  constructor(signal: AbortSignal, turn: Turn, inbox: Inbox, session: string, settle: number) {
+  constructor(signal: AbortSignal, turn: Turn, arrivals: Arrivals, session: string, settle: number) {
     this.#signal = signal;
     this.#turn = turn;
-    this.#inbox = inbox;
+    this.#arrivals = arrivals;
     this.#session = session;
     this.#settle = settle;
   }
@@ -65,9 +65,9 @@ export class Recorder {
   /** Waits for the prompt's answer and stores nothing. */
   async drain(): Promise<void> {
     while (!this.done) {
-      await this.#inbox.wait();
-      const item = this.#inbox.first!;
-      this.#inbox.drop();
+      await this.#arrivals.wait();
+      const item = this.#arrivals.first!;
+      this.#arrivals.drop();
       refuse(item);
       if (item.kind === "done") this.done = item;
     }
@@ -91,13 +91,13 @@ export class Recorder {
     };
 
     for (;;) {
-      const item = this.#inbox.first;
+      const item = this.#arrivals.first;
       if (!item) {
         if (performance.now() >= due) {
           if (!this.#signal.aborted) return flush();
           due = Infinity;
         }
-        await this.#inbox.wait(due);
+        await this.#arrivals.wait(due);
         continue;
       }
 
@@ -112,7 +112,7 @@ export class Recorder {
         flush();
         if (!this.#signal.aborted) return;
       }
-      this.#inbox.drop();
+      this.#arrivals.drop();
 
       switch (item.kind) {
         case "text":

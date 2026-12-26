@@ -1,5 +1,23 @@
 package feed
 
+// Stumble makes the feed panic when it hands out an event of the thread, until the
+// returned function is called.
+func (f *Feed) Stumble(thread string) (stop func()) {
+	set := func(readers map[*reader]struct{}) func() {
+		return func() { f.locked(func() { f.readers.threads[thread] = readers }) }
+	}
+	set(map[*reader]struct{}{nil: {}})()
+	return set(nil)
+}
+
+// StumbleAtReload makes the feed panic when it has its readers start over, before
+// any of them does, until the returned function is called.
+func (f *Feed) StumbleAtReload() (stop func()) {
+	var all map[*reader]struct{}
+	f.locked(func() { all, f.readers.all = f.readers.all, map[*reader]struct{}{nil: {}} })
+	return func() { f.locked(func() { f.readers.all = all }) }
+}
+
 // Deletes is the store's count of deletes that the feed has acted on.
 func (f *Feed) Deletes() int64 {
 	f.mu.Lock()

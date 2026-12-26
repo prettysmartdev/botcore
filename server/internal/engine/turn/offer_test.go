@@ -5,12 +5,11 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
-	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // nothing fails unless accepting the turn gives neither it nor another one.
-func (r *rig) nothing(l model.Lease, rt *turn.Runtime, turnID string) {
+func (r *rig) nothing(l model.Lease, rt *model.RuntimeInfo, turnID string) {
 	r.Helper()
 	a, next, err := r.turns.Accept(r.ctx, l, turnID, *rt)
 	r.ok(err)
@@ -44,7 +43,7 @@ func TestOfferCountsNothing(t *testing.T) {
 			r.expire(th)
 			continue
 		}
-		r.equal(r.offer(l, bare), &turn.Offer{Lease: l, Turn: id, Runtime: runtimeName, TTL: turn.OfferFor})
+		r.equal(r.offer(l, bare), &model.Offer{Lease: l, Turn: id, Runtime: runtimeName, TTL: turn.OfferFor})
 		r.equal(r.turnState(id), turnState{Status: model.TurnQueued})
 		r.log(th)
 		r.expire(th)
@@ -146,7 +145,7 @@ func TestAccept(t *testing.T) {
 			if a != nil {
 				t.Fatalf("got the cancelled turn %+v", a)
 			}
-			r.equal(next, &turn.Offer{Lease: l, Turn: behind, Runtime: runtimeName, TTL: time.Minute})
+			r.equal(next, &model.Offer{Lease: l, Turn: behind, Runtime: runtimeName, TTL: time.Minute})
 			r.equal(r.state(th), threadState{Owned: true, Idle: true, Ready: true})
 			r.equal(r.turnState(behind), turnState{Status: model.TurnQueued})
 		}
@@ -164,7 +163,7 @@ func TestAccept(t *testing.T) {
 		l, id := r.running(full)
 		l = r.lose(l.Thread, "r2")
 		r.offer(l, full)
-		_, _, err := r.turns.Accept(r.ctx, l, id, turn.Runtime{Version: "v2", Caps: full.Caps})
+		_, _, err := r.turns.Accept(r.ctx, l, id, model.RuntimeInfo{Version: "v2", Caps: full.Caps})
 		r.is(err, model.ErrLeaseLost)
 		r.free(l.Thread, true)
 		r.equal(r.turnState(id), turnState{Status: model.TurnRunning, Attempts: 1})
@@ -295,5 +294,5 @@ func TestHeartbeatsDoNotKeepAnOffer(t *testing.T) {
 	r.offer(l, full)
 	states, err := r.turns.Renew(r.ctx, []model.Lease{l})
 	r.ok(err)
-	r.equal(states, []store.LeaseState{{Thread: th, NotRenewed: true}})
+	r.equal(states, []model.LeaseState{{Thread: th, NotRenewed: true}})
 }

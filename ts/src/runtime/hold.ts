@@ -1,7 +1,7 @@
-import { BotcoreError } from "../core/index.js";
-import { Bell, crashed, now, onAbort, Scope, timer } from "../wire/index.js";
-import type { Conn, Held, Lease, Offer, RuntimeInfo } from "../wire/index.js";
-import type { Log } from "../core/index.js";
+import { Bell, BotcoreError, moment, onAbort, Lifetime, timer } from "../core/index.js";
+import { crashed } from "../wire/index.js";
+import type { Conn, Held, Lease, Offer } from "../wire/index.js";
+import type { Log, Moment, RuntimeInfo } from "../core/index.js";
 
 /**
  * What a hold is doing.
@@ -42,9 +42,9 @@ export class Hold implements Room {
    * Lasts until the thread is lost or given up. Finished work is stored under it, so that
    * a cancel or a stopping runner doesn't throw it away.
    */
-  readonly owned: Scope;
+  readonly owned: Lifetime;
   /** Ends with owned, or earlier when the runner stops. Turns run under it. */
-  readonly work: Scope;
+  readonly work: Lifetime;
   /** Settles when the instance is closed. */
   readonly closed: Promise<void>;
   /** The same of the hold this runner had on the thread earlier, if any. */
@@ -57,7 +57,7 @@ export class Hold implements Room {
   /** Rings when an idle hold has something to look at. */
   readonly news = new Bell();
 
-  #turn: { id: string; scope: Scope } | undefined;
+  #turn: { id: string; lifetime: Lifetime } | undefined;
   // A turn that is being accepted, and the same if a notice says that it was cancelled: that can
   // overtake the answer.
   #accepting = "";
@@ -68,8 +68,12 @@ export class Hold implements Room {
   // botcore. Then botcore says whether the lease still stands.
   #expiry: NodeJS.Timeout | undefined;
   #relied = false;
+  // Its timer runs, or has run out.
+  #armed = false;
   // When the call was sent that extended the lease last.
-  #extended = -Infinity;
+  #extended: Moment = { up: -Infinity, day: -Infinity };
+  // The lease went on too long without that once during this turn, by the time of day.
+  #gap = false;
   readonly #undo: () => boolean;
   #setClosed!: () => void;
 
@@ -80,8 +84,8 @@ export class Hold implements Room {
     this.runtime = runtime;
     this.calls = conn.held(o.lease, o.ttl);
     this.log = log;
-    this.owned = new Scope(grace);
-    this.work = new Scope(this.owned.signal);
+    this.owned = new Lifetime(grace);
+    this.work = new Lifetime(this.owned.signal);
     this.closed = new Promise((resolve) => (this.#setClosed = resolve));
     this.#undo = onAbort(running, () => {
       if (running.reason === crashed) this.loseLease();
@@ -91,16 +95,39 @@ export class Hold implements Room {
 
   /** For how long the runner relies on the lease now. */
   get #left(): number {
-    return (this.ttl * 2) / 3 - (now() - this.#extended);
+    return (this.ttl * 2) / 3 - (moment().up - this.#extended.up);
   }
 
   #arm(): void {
     clearTimeout(this.#expiry);
+    this.#armed = true;
     this.#expiry = timer(() => {
       if (this.#left > 1) return this.#arm(); // longer than a timer can be
-      if (!this.owned.ended) this.log.warn("the lease could not be renewed in time, stopping the work");
-      this.loseLease();
+      this.#selfStop();
     }, this.#left);
+  }
+
+  #selfStop(): void {
+    if (!this.owned.ended) this.log.warn("the lease could not be renewed in time, stopping the work");
+    this.loseLease();
+  }
+
+  /**
+   * Whether the lease has gone unextended for longer than the runner relies on it, by either clock.
+   * The one that timers go by can stand still while the machine is suspended, and then only the time
+   * of day tells. That one can also be set, so nothing is stopped because of it.
+   */
+  get #overdue(): boolean {
+    return this.#left <= 0 || moment().day - this.#extended.day >= (this.ttl * 2) / 3;
+  }
+
+  /**
+   * Whether the lease may have run out since the turn was accepted. When a process that stood still
+   * goes on, everything is late at once, and the timer of the self-stop can be the last to run.
+   * After a machine was suspended, a heartbeat may have extended the lease again before that.
+   */
+  get lapsed(): boolean {
+    return this.#gap || this.#overdue;
   }
 
   /** Stops everything that depends on the lease. */
@@ -112,8 +139,11 @@ export class Hold implements Room {
    * Notes that a call sent at the given time extended the lease. It counts from when the call was
    * sent, as the answer may have taken a while. A call sent before the last one adds nothing.
    */
-  renewed(sent: number): void {
-    if (sent <= this.#extended) return;
+  renewed(sent: Moment): void {
+    if (sent.up <= this.#extended.up) return;
+    // The self-stop is due. It mustn't depend on which of the two came first.
+    if (this.#armed && this.#left <= 0) return this.#selfStop();
+    this.#gap ||= this.#overdue;
     this.#extended = sent;
     if (this.#relied && !this.owned.ended) this.#arm();
   }
@@ -122,13 +152,14 @@ export class Hold implements Room {
    * Notes that botcore started a turn here, by a call sent at the given time, and turns the
    * self-stop on. The lease lasts ttl now.
    */
-  accepted(sent: number, ttl: number): void {
+  accepted(sent: Moment, ttl: number): void {
     if (ttl > 0) {
       this.ttl = ttl;
       this.calls.lasts(ttl);
     } // otherwise the length it had has to do
     this.#extended = sent;
     this.#relied = true;
+    this.#gap = false;
     if (!this.owned.ended) this.#arm();
   }
 
@@ -145,6 +176,7 @@ export class Hold implements Room {
   /** Turns the self-stop off: from now on nothing runs, and only botcore says whether the thread is lost. */
   unrely(): void {
     this.#relied = false;
+    this.#armed = false;
     clearTimeout(this.#expiry);
   }
 
@@ -168,9 +200,9 @@ export class Hold implements Room {
     this.#cancelled = "";
   }
 
-  setTurn(id: string, scope: Scope): void {
-    this.#turn = { id, scope };
-    if (id === this.#cancelled) scope.end(cancelled());
+  setTurn(id: string, lifetime: Lifetime): void {
+    this.#turn = { id, lifetime };
+    if (id === this.#cancelled) lifetime.end(cancelled());
     this.setAccepting("");
   }
 
@@ -178,13 +210,13 @@ export class Hold implements Room {
   cancelTurn(id: string): void {
     if (!id) return;
     if (id === this.#accepting) this.#cancelled = id;
-    else if (id === this.#turn?.id) this.#turn.scope.end(cancelled());
+    else if (id === this.#turn?.id) this.#turn.lifetime.end(cancelled());
   }
 
   /** Notes that botcore parked the turn and released the lease. */
   park(): void {
     this.phase = "gone";
-    this.#turn?.scope.end(new BotcoreError("parked", "the turn is parked"));
+    this.#turn?.lifetime.end(new BotcoreError("parked", "the turn is parked"));
   }
 
   /** Notes that the lease is not to be renewed any more. */

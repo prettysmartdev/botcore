@@ -2,7 +2,6 @@ package conformance
 
 import (
 	"testing"
-	"time"
 )
 
 // Two languages work on the same threads. With one language in CONFORMANCE_SDKS
@@ -36,7 +35,7 @@ func TestConformanceMixedTree(t *testing.T) {
 // the step keys and the stored results have to mean the same to both.
 func TestConformanceMixedReplay(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 2 * time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachPair(t, func(t *testing.T, a, b sdk) {
 		for _, point := range []string{
 			"after CommitStep root plan (turn 1, #1)", "after BeginStep root approve (turn 1, #1)", "after CommitStep root pay (turn 1, #1)",

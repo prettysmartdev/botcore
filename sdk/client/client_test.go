@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func TestCreate(t *testing.T) {
 	c, s := setup(t)
 	n := client.NewThread{Scope: core.Scope{"acme", "team"}, Labels: map[string]string{"a": "b"}, Runtime: "echo"}
 	id, err := c.Create(t.Context(), n)
-	if err != nil || id != "thread-1" {
+	if err != nil || id != wiretest.ThreadID(1) {
 		t.Fatalf("got %q, %v", id, err)
 	}
 	if _, err := c.Create(t.Context(), client.NewThread{Bot: "helper"}); err != nil {
@@ -50,7 +51,7 @@ func TestSubmit(t *testing.T) {
 	in := client.Input{Text: "hi", Messages: []core.Message{system}, Key: "k"}
 	for i, created := range []bool{true, false} {
 		got, err := c.Submit(t.Context(), "th", in)
-		if err != nil || got != (client.Submitted{Turn: "turn-1", Created: created}) {
+		if err != nil || got != (client.Submitted{Turn: wiretest.TurnID(1), Created: created}) {
 			t.Errorf("submit %d: got %v, %v", i, got, err)
 		}
 	}
@@ -64,7 +65,7 @@ func TestSubmitAsSteer(t *testing.T) {
 	in := client.Input{Text: "left", Key: "k", Mode: client.Steer}
 	for i, created := range []bool{true, false} {
 		got, err := c.Submit(t.Context(), "th", in)
-		if err != nil || got != (client.Submitted{Turn: "turn-1", Created: created, Steered: true}) {
+		if err != nil || got != (client.Submitted{Turn: wiretest.TurnID(1), Created: created, Steered: true}) {
 			t.Errorf("submit %d: got %v, %v", i, got, err)
 		}
 	}
@@ -228,6 +229,11 @@ func TestRetryable(t *testing.T) {
 	ended, end := context.WithCancel(t.Context())
 	end()
 	_, given := c.Submit(ended, "th", client.Input{Text: "hi"})
+	// Nobody listens there.
+	_, refused := client.New(client.Config{URL: "http://127.0.0.1:1"}).Submit(t.Context(), "th", client.Input{Text: "hi"})
+	if !errors.Is(refused, syscall.ECONNREFUSED) {
+		t.Errorf("got %v, want a refused connection", refused)
+	}
 	tests := []struct {
 		name                   string
 		err                    error
@@ -237,6 +243,7 @@ func TestRetryable(t *testing.T) {
 		{"another error", errors.New("x"), false, false},
 		{"the caller's own end", given, false, false},
 		{"unreachable", call(wiretest.ErrUnreachable), true, true},
+		{"connection refused", refused, true, true},
 		{"unavailable", call(core.ErrUnavailable), true, false},
 		{"busy", call(core.ErrBusy), true, false},
 		{"lease lost", call(core.ErrLeaseLost), false, false},

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
@@ -310,7 +311,7 @@ func (p *cluster) url() string {
 func (p *cluster) refused() {
 	p.Helper()
 	ctx := p.Context()
-	if db, err := database.Open(ctx, p.url(), database.Options{}); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, database.ErrUnreachable) {
+	if db, err := database.Open(ctx, p.url(), database.Options{}); !errors.Is(err, postgres.ErrStandby) || !errors.Is(err, model.ErrUnreachable) {
 		p.Errorf("opening a standby: %v; want ErrStandby and ErrUnreachable", err)
 		if err == nil {
 			db.Close()
@@ -364,11 +365,7 @@ func TestRestoresAreNoticed(t *testing.T) {
 		}
 		return n
 	}
-	for deadline := time.Now().Add(time.Minute); reached() < 2; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the standby doesn't get the events")
-		}
-	}
+	await.Until(t, "the standby to get the events", func() bool { return reached() >= 2 })
 	standby.refused()
 	// Of several hosts, the primary is taken.
 	both := fmt.Sprintf("postgres:///postgres?host=%s,%s&user=postgres", standby.socket(), first.socket())
@@ -407,18 +404,13 @@ func TestRestoresAreNoticed(t *testing.T) {
 		"recovery_target_timeline = 'current'", "recovery_target_name = 'here'", "recovery_target_action = 'promote'")
 	restored.start()
 	r := b.at(restored)
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+	await.Until(t, "the restore to end", func() bool {
 		var recovering bool
 		if err := r.pool.QueryRow(t.Context(), `SELECT pg_is_in_recovery()`).Scan(&recovering); err != nil {
 			t.Fatal(err)
 		}
-		if !recovering {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the restore doesn't end")
-		}
-	}
+		return !recovering
+	})
 	r.wants(r.tail(model.Position{}), "1", "2", "3")
 	if p := r.tail(model.Position{}); p.Generation <= last.Generation {
 		t.Errorf("generation %d after a restore to a point in time; it was %d", p.Generation, last.Generation)
@@ -543,7 +535,7 @@ func TestPlainRolesAndIDsThatWrap(t *testing.T) {
 		t.Errorf("%s, tracked %v, %v; want a timeline", now, tracked, err)
 	}
 	// A writer of the one role holds readers of the other up.
-	writer, id := open(t, b.pool, lockFeed)
+	writer, id := open(t, b.pool, lockAppend)
 	for next := id; next < 4<<32+10; {
 		if err := admin.QueryRow(t.Context(), `SELECT pg_current_xact_id()::text::bigint`).Scan(&next); err != nil {
 			t.Fatal(err)

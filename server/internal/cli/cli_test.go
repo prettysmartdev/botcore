@@ -15,6 +15,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/cli"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
@@ -26,7 +27,7 @@ func run(t *testing.T, args ...string) (exit int, stdout, stderr string) {
 
 // open is as much of an instance as these tests need: it checks the
 // configuration and opens the database.
-func open(ctx context.Context, cfg command.Config, log *slog.Logger) (cli.Instance, error) {
+func open(ctx context.Context, cfg config.Config, log *slog.Logger) (cli.Instance, error) {
 	app, err := command.OpenApp(ctx, cfg, command.AppOptions{Logger: log})
 	if err != nil {
 		return nil, err
@@ -223,6 +224,7 @@ func TestUsageErrors(t *testing.T) {
 		{[]string{"serve", "--nope"}, "botcore serve --help"},
 		{[]string{"migrate", "--workers=3"}, "--workers"}, // it would do nothing
 		{[]string{"migrate", "extra"}, `"extra"`},
+		{[]string{"tenants", "t_a", "--nope"}, "nope"},
 	} {
 		exit, out, errs := run(t, tc.args...)
 		if exit != 2 || out != "" || !strings.Contains(errs, tc.want) {
@@ -235,11 +237,60 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestNoDatabase(t *testing.T) {
-	for _, name := range []string{"migrate", "serve", "generation raise", "token list", "token create admin"} {
+	for _, name := range []string{"migrate", "serve", "generation raise", "token list", "token create admin", "tenants", "runtimes"} {
 		exit, out, errs := run(t, strings.Fields(name)...)
 		if exit != 1 || out != "" || !strings.Contains(errs, "BOTCORE_DATABASE_URL") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and BOTCORE_DATABASE_URL named", name, exit, out, errs)
 		}
+	}
+}
+
+func TestNames(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "db")
+	if exit, _, errs := with(t, url, "tenants"); exit != 1 || !strings.Contains(errs, "botcore migrate") {
+		t.Errorf("before migrate: exit %d, stderr %q; want 1 and what to do", exit, errs)
+	}
+	if exit, _, errs := with(t, url, "migrate"); exit != 0 {
+		t.Fatal(errs)
+	}
+	if exit, out, _ := with(t, url, "tenants", "--json"); exit != 0 || out != "[]\n" {
+		t.Errorf("without tenants: exit %d, %q", exit, out)
+	}
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": url}[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := command.OpenApp(t.Context(), cfg, command.AppOptions{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	for tenant, runtime := range map[string]string{"acme": "echo", "other": "a\x1b[2Jb"} {
+		if _, e := app.Commands.CreateThread(t.Context(), command.Local(), []string{tenant}, nil, runtime, ""); e != nil {
+			t.Fatal(e)
+		}
+	}
+	type name struct{ ID, Name string }
+	list := func(args ...string) (out []name) {
+		t.Helper()
+		exit, text, errs := with(t, url, args...)
+		if err := json.Unmarshal([]byte(text), &out); exit != 0 || err != nil {
+			t.Fatalf("%q: exit %d, %q, %s", args, exit, text, errs)
+		}
+		return out
+	}
+	tenants, runtimes := list("tenants", "--json"), list("runtimes", "--json")
+	if len(tenants) != 2 || tenants[0].Name != "acme" || tenants[1].Name != "other" || !strings.HasPrefix(tenants[0].ID, "t_") ||
+		len(runtimes) != 2 || runtimes[1].Name != "echo" || !strings.HasPrefix(runtimes[1].ID, "r_") {
+		t.Fatalf("the tenants are %q and the runtimes %q", tenants, runtimes)
+	}
+	if got := list("tenants", tenants[1].ID, "--json", "t_nobody", runtimes[0].ID); !slices.Equal(got, tenants[1:]) {
+		t.Errorf("the tenants with some identifiers are %q", got)
+	}
+	// A name can't do anything to the terminal.
+	exit, table, _ := with(t, url, "runtimes")
+	if want := fmt.Sprintf("ID              NAME\n%s  \"a\\x1b[2Jb\"\n%s  \"echo\"\n", runtimes[0].ID, runtimes[1].ID); exit != 0 || table != want {
+		t.Errorf("exit %d, and it printed\n%s\nwant\n%s", exit, table, want)
 	}
 }
 
@@ -283,7 +334,7 @@ func TestEnvironment(t *testing.T) {
 			}})
 		return exit, out.String(), errs.String()
 	}
-	for _, name := range []string{"serve", "migrate", "generation raise", "token list"} {
+	for _, name := range []string{"serve", "migrate", "generation raise", "token list", "tenants"} {
 		exit, out, errs := in([]string{"BOTCORE_LEASE_TLL=5s", "BOTCORE_BUS="}, strings.Fields(name)...)
 		if exit != 2 || out != "" || !strings.Contains(errs, "BOTCORE_LEASE_TTL?") || !strings.Contains(errs, "BOTCORE_BUS is empty") {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 2 and both names", name, exit, out, errs)

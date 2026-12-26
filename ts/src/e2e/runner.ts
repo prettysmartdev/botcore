@@ -4,6 +4,8 @@
 import { hasCode, run } from "@botcore/sdk/runtime";
 import type { Runtime, Session, Thread, Turn } from "@botcore/sdk/runtime";
 
+import "./orphan.js";
+
 const env = (name: string): string => {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
