@@ -476,10 +476,6 @@ func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.R
 	defer s.stop() // also when fn panics
 	v, err := fn(ctx, s)
 	s.stop()
-	var value json.RawMessage
-	if err == nil {
-		value, err = s.encode(v)
-	}
 	if err != nil {
 		// The guard is for the methods of the error. A panic of fn itself goes on to
 		// whoever called Step.
@@ -487,23 +483,34 @@ func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.R
 	}
 
 	// From here on the work is done, so it is stored even if the turn was
-	// cancelled or the runner began to stop meanwhile.
-	flushed := s.flush(s.span.In(t.hold.owned), true)
-	if flushed != nil && (e != Once || errors.Is(flushed, core.ErrLeaseLost)) {
-		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
+	// cancelled or the runner began to stop meanwhile. If a Once step can't store
+	// all that came of it, a rerun has to hear that, and not that nobody knows. It
+	// must not hear of a success either, when this run was told of a failure.
+	value, err := s.encode(v)
+	if err != nil {
+		if e != Once {
+			return nil, err
+		}
+		return nil, t.storeFailure(s, true, err)
+	}
+	if err := s.flush(s.span.In(t.hold.owned), true); err != nil {
+		if e != Once || errors.Is(err, core.ErrLeaseLost) {
+			return nil, fmt.Errorf("storing the text of step %q: %w", key, err)
+		}
+		return nil, t.storeFailure(s, false, notStored(err))
 	}
 	if err := t.commit(s, wire.Result{Value: value}); err != nil {
 		if e == Once && errors.Is(err, core.ErrInvalid) {
-			// botcore said no, so asking again won't help. A rerun has to
-			// hear that the work was done, not that nobody knows.
-			return nil, t.storeFailure(s, fmt.Errorf("the work was done, but what came of it can't be stored: %w", err))
+			// botcore said no, so asking again won't help.
+			return nil, t.storeFailure(s, false, notStored(err))
 		}
 		return nil, fmt.Errorf("storing the result of step %q: %w", key, err)
 	}
-	if flushed != nil {
-		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
-	}
 	return value, nil
+}
+
+func notStored(err error) error {
+	return fmt.Errorf("the work was done, but what came of it can't be stored: %w", err)
 }
 
 // hasBegun reports whether this turn has run the step before, here.
@@ -540,15 +547,17 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
 		}
 	}
-	if ferr := s.flush(s.span.In(t.hold.owned), true); ferr != nil {
-		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
-	}
-	return t.storeFailure(s, err)
+	return t.storeFailure(s, true, err)
 }
 
 // storeFailure stores that a Once step failed, so that every rerun gets the
-// same error, and returns that error.
-func (t *turn) storeFailure(s *Step, err error) error {
+// same error, and returns that error. withText stores the rest of its text first.
+func (t *turn) storeFailure(s *Step, withText bool, err error) error {
+	if withText {
+		if ferr := s.flush(s.span.In(t.hold.owned), true); ferr != nil {
+			t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
+		}
+	}
 	message := wire.StoredText(err) // as every rerun gets it
 	cerr := t.commit(s, wire.Result{Failed: true, Error: message})
 	if short := wire.ShortError(message); errors.Is(cerr, core.ErrInvalid) && short != message {

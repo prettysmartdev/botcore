@@ -174,8 +174,9 @@ type Turn interface {
 	// nothing is stored, and Step returns fn's own error.
 	//
 	// botcore can't store everything that JSON allows: a string must not have
-	// a zero character. If it refuses what fn returned or added, the step
-	// fails. A Once step stores that failure too, because its work was done.
+	// a zero character. If it refuses what fn returned or added, text included,
+	// or if that can't be encoded, the step fails. A Once step stores that failure
+	// too, because its work was done.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
 	// began earlier and never reported back, or if fn failed after the runner

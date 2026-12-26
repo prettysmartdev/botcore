@@ -190,8 +190,8 @@ export interface Turn {
    * and `step` throws fn's own error.
    *
    * botcore can't store everything that JSON allows: a string must not have a zero
-   * character. If it refuses what fn returned or added, the step fails. A `once` step stores
-   * that failure too, because its work was done.
+   * character. If it refuses what fn returned or added, text included, or if that can't be
+   * encoded, the step fails. A `once` step stores that failure too, because its work was done.
    *
    * It throws an error with the code `outcome_unknown` if the step is a `once` step that
    * began earlier and never reported back, or if fn threw after the runner stood still for too

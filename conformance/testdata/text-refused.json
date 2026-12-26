@@ -1,0 +1,91 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "idempotent": {
+              "error": "invalid"
+            },
+            "once": {
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: text has 22 bytes, and the most is 20 (send less, or raise BOTCORE_MAX_TEXT_BYTES at botcore)"
+            },
+            "once again": {
+              "error": "step_failed",
+              "message": "the work was done, but what came of it can't be stored: text has 22 bytes, and the most is 20 (send less, or raise BOTCORE_MAX_TEXT_BYTES at botcore)"
+            },
+            "pure": {
+              "error": "invalid"
+            }
+          },
+          "steps": [
+            {
+              "key": "idempotent",
+              "kind": "step",
+              "effect": "idempotent",
+              "state": "begun",
+              "attempts": 1
+            },
+            {
+              "key": "once",
+              "kind": "step",
+              "effect": "once",
+              "state": "failed",
+              "attempts": 1,
+              "error": "the work was done, but what came of it can't be stored: text has 22 bytes, and the most is 20 (send less, or raise BOTCORE_MAX_TEXT_BYTES at botcore)"
+            },
+            {
+              "key": "pure",
+              "kind": "step",
+              "effect": "pure",
+              "state": "begun",
+              "attempts": 1
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"once\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"paid\"}],\"jobs\":[{\"data\":\"once\",\"queue\":\"mail\"}],\"key\":\"once\",\"op\":\"step\",\"refs\":{\"receipt\":\"once\"},\"text\":[\"paid in full, and more\"],\"value\":\"paid\"},{\"as\":\"once again\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"type\":\"paid\"}],\"jobs\":[{\"data\":\"once\",\"queue\":\"mail\"}],\"key\":\"once\",\"op\":\"step\",\"refs\":{\"receipt\":\"once\"},\"text\":[\"paid in full, and more\"],\"value\":\"paid\"},{\"as\":\"pure\",\"catch\":true,\"effect\":\"pure\",\"events\":[{\"type\":\"paid\"}],\"jobs\":[{\"data\":\"pure\",\"queue\":\"mail\"}],\"key\":\"pure\",\"op\":\"step\",\"refs\":{\"receipt\":\"pure\"},\"text\":[\"paid in full, and more\"],\"value\":\"paid\"},{\"as\":\"idempotent\",\"catch\":true,\"effect\":\"idempotent\",\"events\":[{\"type\":\"paid\"}],\"jobs\":[{\"data\":\"idempotent\",\"queue\":\"mail\"}],\"key\":\"idempotent\",\"op\":\"step\",\"refs\":{\"receipt\":\"idempotent\"},\"text\":[\"paid in full, and more\"],\"value\":\"paid\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "idempotent": {
+                "error": "invalid"
+              },
+              "once": {
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: text has 22 bytes, and the most is 20 (send less, or raise BOTCORE_MAX_TEXT_BYTES at botcore)"
+              },
+              "once again": {
+                "error": "step_failed",
+                "message": "the work was done, but what came of it can't be stored: text has 22 bytes, and the most is 20 (send less, or raise BOTCORE_MAX_TEXT_BYTES at botcore)"
+              },
+              "pure": {
+                "error": "invalid"
+              }
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

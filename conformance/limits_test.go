@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 )
@@ -67,6 +68,49 @@ func TestConformanceSizeLimits(t *testing.T) {
 			if want := (failure{Code: "invalid"}); got.Error == nil || *got.Error != want {
 				t.Errorf("a submit of %d bytes gave %.200s, want %+v", size, encode(got), want)
 			}
+		}
+	})
+}
+
+// botcore refuses the last text of a step. The step isn't stored then, and a once step
+// is stored as failed, because its work was done. Whoever asks for it hears the same:
+// the run that did the work, the same turn later on, and a runner that takes over.
+func TestConformanceTextRefused(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{lease: shortLease, env: []string{"BOTCORE_MAX_TEXT_BYTES=20"}})
+	step := func(effect, as string) op {
+		return op{"op": "step", "key": effect, "effect": effect, "text": []string{"paid in full, and more"}, "value": "paid", "catch": true, "as": as,
+			"events": []op{{"type": "paid"}}, "refs": op{"receipt": effect}, "jobs": []op{{"queue": "mail", "data": effect}}}
+	}
+	eachSDK(t, func(t *testing.T, s sdk) {
+		// The runner is killed right after the outcome of the once step is stored, and at the end.
+		for _, kill := range []string{"", "after CommitStep root once (turn 1, #1)", "before EndTurn root (turn 1, #1)"} {
+			t.Run(cmp.Or(kill, "no kill"), func(t *testing.T) {
+				w := d.world(t)
+				a := w.start(s, "a", options{net: network{killAt: kill}})
+				th := w.thread("root", "script")
+				turn := th.run(step("once", "once"), step("once", "once again"), step("pure", "pure"), step("idempotent", "idempotent"))
+				if kill != "" {
+					w.until("the runner to die", func() bool {
+						select {
+						case <-a.Dead():
+							return true
+						default:
+							return false
+						}
+					})
+					w.start(s, "b", options{})
+				}
+				th.end(turn, "done")
+				if n := len(w.runs(turn, "once")); n != 1 {
+					t.Errorf("the work of the once step was done %d times", n)
+				}
+				if kill == "" {
+					w.check("text-refused", whole)
+				} else if !*update {
+					w.compare("text-refused", outcome)
+				}
+			})
 		}
 	})
 }

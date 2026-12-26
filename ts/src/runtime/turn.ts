@@ -417,40 +417,40 @@ export class TurnRun implements Turn {
     span.set({ attempt: o.attempt });
 
     const step = new StepRun(this, span.context, key, o.attempt, signal);
-    let value: string;
+    let result: unknown;
     try {
-      let result: unknown;
       try {
         result = await within(span.context, () => fn(step));
       } finally {
         await step.stop();
       }
-      value = step.encode(result);
     } catch (thrown) {
       throw await this.#stepFailed(step, effect, thrown);
     }
 
     // From here on the work is done, so it is stored even if the turn was cancelled or
-    // the runner began to stop meanwhile.
-    let flushed: unknown;
+    // the runner began to stop meanwhile. If a once step can't store all that came of it, a
+    // rerun has to hear that, and not that nobody knows. It must not hear of a success either,
+    // when this run was told of a failure.
+    let value: string;
+    try {
+      value = step.encode(result);
+    } catch (err) {
+      throw effect === "once" ? await this.#storeFailure(step, true, toError(err)) : err;
+    }
     try {
       await step.flush(this.#hold.owned.signal, true);
     } catch (err) {
-      flushed = new Error(`storing the text of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
-      if (effect !== "once" || hasCode(err, "lease_lost")) throw flushed;
+      if (effect === "once" && !hasCode(err, "lease_lost")) throw await this.#storeFailure(step, false, notStored(err));
+      throw new Error(`storing the text of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
     }
     try {
       await this.#commit(step, { value });
     } catch (err) {
-      if (effect === "once" && hasCode(err, "invalid")) {
-        // botcore said no, so asking again won't help. A rerun has to hear that the work was
-        // done, not that nobody knows.
-        const why = `the work was done, but what came of it can't be stored: ${errorText(toError(err))}`;
-        throw await this.#storeFailure(step, new Error(why, { cause: err }));
-      }
+      // botcore said no, so asking again won't help.
+      if (effect === "once" && hasCode(err, "invalid")) throw await this.#storeFailure(step, false, notStored(err));
       throw new Error(`storing the result of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
     }
-    if (flushed) throw flushed;
     return { value, status: "done" };
   }
 
@@ -472,19 +472,21 @@ export class TurnRun implements Turn {
         { cause: thrown },
       );
     }
-    try {
-      await step.flush(this.#hold.owned.signal, true);
-    } catch (err) {
-      this.log.warn("storing the text of a failed step failed", { step: step.key, error: err });
-    }
-    return this.#storeFailure(step, toError(thrown));
+    return this.#storeFailure(step, true, toError(thrown));
   }
 
   /**
    * Stores that a once step failed, so that every rerun gets the same error, and returns that
-   * error.
+   * error. withText stores the rest of its text first.
    */
-  async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
+  async #storeFailure(step: StepRun, withText: boolean, failure: Error): Promise<Error> {
+    if (withText) {
+      try {
+        await step.flush(this.#hold.owned.signal, true);
+      } catch (err) {
+        this.log.warn("storing the text of a failed step failed", { step: step.key, error: err });
+      }
+    }
     let message = storedText(failure);
     try {
       try {
@@ -526,6 +528,10 @@ const leaseLost = new BotcoreError("lease_lost");
 
 function outcomeUnknown(key: string): BotcoreError {
   return new BotcoreError("outcome_unknown", `step ${quote(key)} began earlier and never reported back, so its outcome is unknown`);
+}
+
+function notStored(err: unknown): Error {
+  return new Error(`the work was done, but what came of it can't be stored: ${errorText(toError(err))}`, { cause: err });
 }
 
 /** Decodes what a step stored. There is nothing if the step stored nothing. */
