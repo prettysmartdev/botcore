@@ -20,6 +20,13 @@ const name = "botcore-awman.lock"
 // it back. The system gives it back too when the process ends, however it
 // ends. It fails if another runner holds it.
 func Lock(socket string) (release func(), err error) {
+	// The socket's own place, whatever link leads to it: two runners that
+	// name the same daemon differently must meet at one lock.
+	if real, err := filepath.EvalSymlinks(socket); err == nil {
+		socket = real
+	} else if dir, derr := filepath.EvalSymlinks(filepath.Dir(socket)); derr == nil {
+		socket = filepath.Join(dir, filepath.Base(socket))
+	}
 	path := filepath.Join(filepath.Dir(socket), name)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {

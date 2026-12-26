@@ -237,9 +237,9 @@ func TestRunnerCrashesBeforeTheStart(t *testing.T) {
 }
 
 // A daemon that comes back in time ends the command as lost, and doesn't run it
-// again. The sandbox goes on, and awman refuses the thread's profile until it has
-// seen it gone, which it looks for only after a command. So one more turn fails
-// than one would think.
+// again. The sandbox goes on, and awman refuses the thread's profile until it
+// is closed. The next turn's runner holds the thread, so it has awman close
+// the profile, which stops the old sandbox, and the turn runs.
 func TestDaemonRestarts(t *testing.T) {
 	f := start(t, setup{})
 	release := make(chan struct{})
@@ -258,18 +258,18 @@ func TestDaemonRestarts(t *testing.T) {
 		t.Fatalf("alive: %v; the lost command: %+v", f.d.Alive(), lost)
 	}
 
-	f.fails("while the old sandbox runs", "(settings_profile_busy)")
-	f.wantStarts("while the old sandbox runs", 0)
-
-	close(release)
-	f.untilDone("one/second")
-	f.until("the old sandbox to go", func() bool { return len(f.d.Alive()) == 0 })
-	f.fails("before awman has looked", "(settings_profile_busy)")
-	f.wantStarts("before awman has looked", 0)
-	f.acts("after that")
-	f.must("after that")
+	f.agent("two", func(_ context.Context, run *daemontest.Run) error {
+		if alive := f.d.Alive(); !slices.Equal(alive, []string{run.Command}) {
+			t.Errorf("%v runs beside the new command", alive)
+		}
+		return f.act(run, "two")
+	})
+	f.must("two")
+	close(release) // too late: the old sandbox was stopped
+	f.wantNothingAlive()
 	f.wantStarts("one", 1)
-	f.want(t, "one/first", "one/second", "after that")
+	f.wantStarts("two", 1)
+	f.want(t, "one/first", "two")
 }
 
 // A command that was queued when the daemon died has done nothing, and awman
@@ -436,8 +436,9 @@ func TestSandboxLeftBehind(t *testing.T) {
 	if log := f.log.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "did not confirm that its sandbox is gone") {
 		t.Errorf("there is no warning in the log:\n%s", log)
 	}
-	// awman keeps a second agent out of the clone until then.
-	f.fails("two", "(settings_profile_busy)")
+	// awman keeps a second agent out of the clone until then, and can't
+	// close the profile either.
+	f.fails("two", "settings_profile_busy")
 	f.wantStarts("two", 0)
 	close(release)
 	f.until("the sandbox to go", func() bool { return len(f.d.Alive()) == 0 })
@@ -563,4 +564,61 @@ func TestConversationOfAnInterruptedFirstTurn(t *testing.T) {
 	f.failed(turn, "lost its runner")
 	f.acts("two")
 	f.wantConversation(f.must("two"), Resumed)
+}
+
+// Two turns in a row can be cut off. The conversation is then that of the
+// newest command that has one, and not lost because the newest has none.
+func TestConversationBehindACommandWithoutOne(t *testing.T) {
+	f, p := startCrashable(t)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.crash(p)
+	if n, err := Clean(t.Context(), f.d.Client(), f.o); err != nil || n != 1 {
+		t.Fatalf("Clean = %d, %v", n, err)
+	}
+	// The second runner crashes as well, and awman loses the run with its
+	// result.
+	second := newProcess(f.d.Client())
+	f.StartRunner(New(f.cfg, second, f.o))
+	f.failed(turn, "lost its runner")
+	f.holds("two", nil)
+	turn = f.Submit("two")
+	f.untilDone("two/first")
+	f.crash(second)
+	f.d.Kill()
+	f.d.Restart()
+	if c := f.commandOf("two"); c.Code != "execution_lost" || c.Resume == "" {
+		t.Fatalf("the command ended as %+v, so this test shows nothing", c)
+	}
+	f.fresh()
+	f.failed(turn, "lost its runner")
+	f.acts("three")
+	// The lost run left the profile busy, so the turn has two commands.
+	if got := find[Stop](f, f.must("three"), EventStop); got.Recovered != Resumed || got.Error != "" {
+		t.Errorf("the turn stops as %+v, want the conversation of the first turn and no error", got)
+	}
+	if c := f.d.Commands(); c[len(c)-1].Resume != f.commandOf("two").Resume {
+		t.Errorf("the last command goes on in %q, want the first turn's conversation", c[len(c)-1].Resume)
+	}
+}
+
+// awman restarts in a few seconds. A turn that comes meanwhile waits for it,
+// both when its thread is to be opened and when it is held.
+func TestTurnWaitsForAShortRestart(t *testing.T) {
+	for name, held := range map[string]bool{"open": false, "held": true} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, setup{o: Options{DaemonWait: 5 * time.Second}})
+			if held {
+				f.must("zero")
+			}
+			f.d.Kill()
+			f.acts("one")
+			turn := f.Submit("one")
+			time.Sleep(100 * time.Millisecond)
+			f.d.Restart()
+			f.end(turn, runtimetest.Done)
+			f.wantStarts("one", 1)
+		})
+	}
 }

@@ -143,6 +143,20 @@ func (r *Runtime) Open(ctx context.Context, th runtime.Thread) (runtime.Session,
 	}
 
 	log := r.log.With("thread", th.ID, "epoch", th.Epoch)
+	var s *session
+	err := r.patient(ctx, func() (err error) {
+		s, err = r.open(ctx, th, log)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// open finds or makes the thread's awman session and leaves nothing running
+// in it.
+func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger) (*session, error) {
 	s := &session{rt: r, thread: th, log: log, pushed: th.Refs[RefCommit].Value != ""}
 	id, err := r.attach(ctx, th, s.pushed, log)
 	if err != nil {
@@ -162,15 +176,24 @@ func (r *Runtime) Open(ctx context.Context, th runtime.Thread) (runtime.Session,
 		// A turn that was cut off before its end could store nothing, and
 		// awman has the conversation since the command ended. Without it, the
 		// agent would forget all that it did in the clone.
-		last, ok, err := r.api.Newest(ctx, id)
+		recent, err := r.api.Recent(ctx, id, lookBack)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, context.Cause(ctx)
 			}
-			return nil, fmt.Errorf("asking awman for the session's last command: %w", clean(err))
+			return nil, fmt.Errorf("asking awman for the session's last commands: %w", clean(err))
 		}
-		if ok && last.Result != nil {
-			s.conversation = last.Result.Conversation
+		for _, c := range recent {
+			if c.Result == nil {
+				continue // cut off as well, or not a prompt
+			}
+			if conversationRefused[c.Result.FailureCode] {
+				break // what came before it can't be gone on in
+			}
+			if c.Result.Conversation != "" {
+				s.conversation = c.Result.Conversation
+				break
+			}
 		}
 	}
 	return s, nil
@@ -368,7 +391,36 @@ func clean(err error) error {
 	case errors.As(err, &e):
 		return fmt.Errorf("awman refused (%s)", code(e.Code))
 	}
-	return errors.New("the awman daemon did not answer")
+	return errAway
+}
+
+// errAway is what is left of an error that says that the daemon did not
+// answer. Its own text can hold the socket's path.
+var errAway = errors.New("the awman daemon did not answer")
+
+// lookBack is how many of a session's last commands are looked through for
+// the agent's conversation.
+const lookBack = 20
+
+// patient calls fn again while it fails because the awman daemon doesn't
+// answer, for DaemonWait at most. awman restarts in a few seconds, and a turn
+// that waits for its thread to open should not fail for that.
+func (r *Runtime) patient(ctx context.Context, fn func() error) error {
+	var away time.Time
+	for {
+		err := fn()
+		switch {
+		case !errors.Is(err, errAway) || ctx.Err() != nil:
+			return err
+		case away.IsZero():
+			away = time.Now()
+		case time.Since(away) > r.o.DaemonWait:
+			return err
+		}
+		if sleep(ctx, r.o.Poll) != nil {
+			return context.Cause(ctx)
+		}
+	}
 }
 
 // code returns awman's name for a problem if it looks like one.

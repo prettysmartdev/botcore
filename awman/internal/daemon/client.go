@@ -138,27 +138,34 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return err
 }
 
-// Newest returns the command that was submitted to a session last. awman
+// Recent returns the commands that were submitted to a session last. awman
 // lists the newest first.
-func (c *Client) Newest(ctx context.Context, session string) (Command, bool, error) {
-	if session == "" {
-		return Command{}, false, errors.New("no session given")
+func (c *Client) Recent(ctx context.Context, session string, n int) ([]Command, error) {
+	if session == "" || n < 1 || n > pageSize {
+		return nil, errors.New("a session and a number that fits on a page are needed")
 	}
 	var p page[wireCommand]
-	q := url.Values{"session_id": {session}, "limit": {"1"}}
+	q := url.Values{"session_id": {session}, "limit": {strconv.Itoa(n)}}
 	if _, err := c.call(ctx, request{method: "GET", path: "/worker/commands", query: q}, &p); err != nil {
-		return Command{}, false, err
+		return nil, err
 	}
-	if len(p.Items) == 0 {
-		return Command{}, false, nil
+	out := make([]Command, 0, len(p.Items))
+	for _, w := range p.Items {
+		id := w.command().ID
+		if id == "" {
+			return nil, errNoID
+		}
+		// The command itself, since it has the whole result.
+		cmd, err := c.Command(ctx, id)
+		if NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cmd)
 	}
-	id := p.Items[0].command().ID
-	if id == "" {
-		return Command{}, false, errNoID
-	}
-	// The command itself, since it has the whole result.
-	cmd, err := c.Command(ctx, id)
-	return cmd, err == nil, err
+	return out, nil
 }
 
 // Unfinished lists a session's queued and running commands.
@@ -211,6 +218,29 @@ func (c *Client) Submit(ctx context.Context, key string, n NewCommand) (Command,
 	_, err := c.call(ctx, request{
 		method: "POST", path: "/worker/commands", header: h,
 		body: wireNewCommand{Session: n.Session, Subcommand: "exec prompt", Args: arguments(n), Labels: n.Labels},
+	}, &w)
+	if err != nil {
+		return Command{}, err
+	}
+	cmd := w.command()
+	if cmd.ID == "" {
+		return Command{}, errNoID
+	}
+	return cmd, nil
+}
+
+// CloseProfile submits "awman agents profile close".
+func (c *Client) CloseProfile(ctx context.Context, key, session, agent, profile string) (Command, error) {
+	switch {
+	case key == "":
+		return Command{}, errNoKey
+	case profile == "" || strings.HasPrefix(profile, "-") || agent == "":
+		return Command{}, errors.New("a profile's name and its agent are needed, and the name can't start with a dash")
+	}
+	var w wireCommand
+	_, err := c.call(ctx, request{
+		method: "POST", path: "/worker/commands", header: http.Header{"Idempotency-Key": {key}},
+		body: wireNewCommand{Session: session, Subcommand: "agents profile close", Args: []string{profile, "--agent=" + agent}},
 	}, &w)
 	if err != nil {
 		return Command{}, err

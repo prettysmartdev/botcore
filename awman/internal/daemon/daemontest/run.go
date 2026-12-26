@@ -200,8 +200,27 @@ func (d *Daemon) launch(c *command) {
 		})
 		d.settle(c.session)
 	}
+	if c.sub == closeProfile {
+		// It stops a sandbox of the profile that still runs.
+		p := c.profile()
+		if p.left != nil && p.left.alive() {
+			if d.leaveCancel {
+				refuse("profile_cleanup_unconfirmed", "the profile's sandbox could not be stopped")
+				return
+			}
+			p.left.stop()
+		}
+		p.left, p.closing = nil, false
+		d.end(c, daemon.Done, "", map[string]any{"exit_code": 0, "outcome": "success"})
+		d.settle(c.session)
+		return
+	}
 	if c.opts.profile != "" {
 		p := c.profile()
+		if p.closing {
+			refuse("settings_profile_busy", "settings profile busy: the profile is closing")
+			return
+		}
 		if p.left != nil {
 			refuse("settings_profile_busy", "settings profile busy: previous execution cleanup is unconfirmed")
 			return
@@ -371,6 +390,9 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 // end stores how a command ended.
 func (d *Daemon) end(c *command, status, code string, result map[string]any) {
 	c.status, c.code, c.result, c.finished = status, code, result, now()
+	if d.profileSticks && status == daemon.Cancelled && c.opts.profile != "" && c.starts > 0 {
+		c.profile().closing = true
+	}
 	c.log("command_status", map[string]any{"status": status, "exit_code": result["exit_code"], "error": result["error"], "result": result})
 	c.log("done", nil)
 }

@@ -51,3 +51,32 @@ func TestNoDirectory(t *testing.T) {
 		t.Fatal("a lock was taken where there is no directory")
 	}
 }
+
+// Two runners that reach the same socket by different paths meet at one lock.
+func TestALinkToTheSocketIsTheSameDaemon(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "api.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	link := filepath.Join(elsewhere, "linked.sock")
+	if err := os.Symlink(socket, link); err != nil {
+		t.Fatal(err)
+	}
+	linkedDir := filepath.Join(elsewhere, "dir")
+	if err := os.Symlink(dir, linkedDir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := Lock(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, path := range []string{link, filepath.Join(linkedDir, "api.sock")} {
+		if again, err := Lock(path); err == nil {
+			again()
+			t.Errorf("a second runner got the lock through %s", path)
+		}
+	}
+}

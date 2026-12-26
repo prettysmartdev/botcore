@@ -162,7 +162,7 @@ func (s *session) record() map[string]any {
 
 func (c *command) record() map[string]any {
 	out := map[string]any{
-		"id": c.id, "attempt": c.attempt, "session_id": c.session.id, "subcommand": "exec prompt", "args": c.args,
+		"id": c.id, "attempt": c.attempt, "session_id": c.session.id, "subcommand": c.sub, "args": c.args,
 		"status": c.status, "queued_at": c.queued, "labels": c.labels, "listener": "local", "allow_remote_input": false,
 	}
 	set := func(name, value string) {
@@ -362,6 +362,9 @@ func (d *Daemon) closeSession(r *http.Request) (int, any) {
 	}
 }
 
+// closeProfile is awman's subcommand that finishes with a profile.
+const closeProfile = "agents profile close"
+
 func (d *Daemon) createCommand(r *http.Request) (int, any) {
 	var in struct {
 		Session    string            `json:"session_id"`
@@ -375,12 +378,24 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 	if err := checkLabels(in.Labels); err != nil {
 		return refuse(400, "invalid_request", "%v", err)
 	}
-	if in.Subcommand != "exec prompt" {
-		return refuse(400, "invalid_request", "the stand-in only has exec prompt, not %q", in.Subcommand)
-	}
-	o, err := parse(in.Args)
-	if err != nil {
-		return refuse(400, "invalid_flag_value", "%v", err)
+	var o options
+	switch in.Subcommand {
+	case "exec prompt":
+		var err error
+		if o, err = parse(in.Args); err != nil {
+			return refuse(400, "invalid_flag_value", "%v", err)
+		}
+	case closeProfile:
+		agent, ok := "", false
+		if len(in.Args) == 2 {
+			agent, ok = strings.CutPrefix(in.Args[1], "--agent=")
+		}
+		if !ok || agent == "" || in.Args[0] == "" || strings.HasPrefix(in.Args[0], "-") {
+			return refuse(400, "invalid_flag_value", "agents profile close takes NAME --agent=AGENT")
+		}
+		o = options{profile: in.Args[0], agent: agent}
+	default:
+		return refuse(400, "invalid_request", "the stand-in has no %q", in.Subcommand)
 	}
 	s := d.session(in.Session)
 	switch {
@@ -394,7 +409,7 @@ func (d *Daemon) createCommand(r *http.Request) (int, any) {
 		return refuse(409, "session_not_ready", "session is not ready")
 	}
 	c := &command{
-		id: newID("cmd"), session: s, key: r.Header.Get("Idempotency-Key"), args: in.Args, opts: o,
+		id: newID("cmd"), sub: in.Subcommand, session: s, key: r.Header.Get("Idempotency-Key"), args: in.Args, opts: o,
 		labels: maps.Clone(in.Labels), header: r.Header.Clone(), status: daemon.Queued, attempt: 1, queued: now(),
 	}
 	if c.labels == nil {
