@@ -97,9 +97,9 @@ func (s *Store) Ready(ctx context.Context, runtimes []store.RuntimeVersion, runn
 const unowned = `ready_at IS NOT NULL AND owner IS NULL AND NOT settle`
 
 // runnable lists threads that can run here. The tenants stand in a ring in the
-// order of their names, and each look goes on after the tenant where the last
-// one ended. So it reads no more tenants than it needs, and every tenant gets
-// its turn.
+// order of their names, and each look goes on where the last ones for the same
+// offers ended. So it reads no more tenants than it needs, and every tenant gets
+// its turn. A look that fails lists nothing and moves no place.
 func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeVersion, limit, perTenant int) ([]driver.Wake, error) {
 	if limit <= 0 || perTenant <= 0 {
 		return nil, nil
@@ -110,36 +110,37 @@ func (s *Store) runnable(ctx context.Context, c *conn, runtimes []store.RuntimeV
 	}
 	var groups [][]driver.Wake // one for each tenant
 	n := 0
-	start := ""
-	if last := s.lastTenant.Load(); last != nil {
-		start = *last
-	}
+	start := s.places.start(runtimes)
+	way := walk{from: start}
 	for tenant, round := start, start == ""; n < limit; {
 		next, ok, err := r.next(ctx, tenant)
 		if err != nil {
 			return nil, err
 		}
 		if !ok && !round {
-			tenant, round = "", true // from the first on
+			tenant, round, way.wrapped = "", true, true // from the first on
 			continue
 		}
 		if !ok || round && start != "" && next > start {
+			way.whole = true
 			break
 		}
-		wakes, err := r.threads(ctx, next, perTenant)
+		wakes, err := r.threads(ctx, next, min(perTenant, limit-n))
 		if err != nil {
 			return nil, err
 		}
 		if len(wakes) > 0 {
 			groups, n = append(groups, wakes), n+len(wakes)
-			s.lastTenant.Store(&next)
+			way.to = next
 		}
 		tenant = next
 	}
+	if n > 0 {
+		s.places.moved(runtimes, r.busy, way)
+	}
 	// So that two processes that look together don't begin with the same.
 	rand.Shuffle(len(groups), func(i, j int) { groups[i], groups[j] = groups[j], groups[i] })
-	out := slices.Concat(groups...)
-	return out[:min(len(out), limit)], nil
+	return slices.Concat(groups...), nil
 }
 
 // ring finds the tenants with unowned threads of the runtimes that are offered.
@@ -150,10 +151,17 @@ type ring struct {
 	offers map[string]map[string][]string
 	all    []string // the runtimes that are offered to all tenants
 	own    []string // the tenants with threads for an offer to them alone, sorted
+	found  map[pair]bool
 }
 
+// pair is a runtime with threads, and the tenant if it was looked for only there.
+type pair struct{ runtime, tenant string }
+
+// busy reports whether the look came by threads of the offer's runtime.
+func (r *ring) busy(o store.RuntimeVersion) bool { return r.found[pair{o.Name, o.Tenant}] }
+
 func newRing(ctx context.Context, c *conn, runtimes []store.RuntimeVersion) (*ring, error) {
-	r := &ring{c: c, offers: map[string]map[string][]string{}}
+	r := &ring{c: c, offers: map[string]map[string][]string{}, found: map[pair]bool{}}
 	alone := []store.RuntimeVersion{}
 	for _, o := range runtimes {
 		if r.offers[o.Name] == nil {
@@ -169,11 +177,13 @@ func newRing(ctx context.Context, c *conn, runtimes []store.RuntimeVersion) (*ri
 	if len(alone) == 0 {
 		return r, nil
 	}
-	var err error
-	r.own, err = c.texts(ctx, `SELECT DISTINCT o.value ->> 'Tenant' AS tenant FROM json_each($1) o
+	var p pair
+	err := c.Each(ctx, []any{&p.runtime, &p.tenant}, func() { r.found[p] = true; r.own = append(r.own, p.tenant) }, `
+		SELECT DISTINCT o.value ->> 'Name', o.value ->> 'Tenant' AS tenant FROM json_each($1) o
 		WHERE EXISTS (SELECT 1 FROM threads
 			WHERE runtime = o.value ->> 'Name' AND tenant = o.value ->> 'Tenant' AND `+unowned+`)
 		ORDER BY tenant`, alone)
+	r.own = slices.Compact(r.own)
 	return r, err
 }
 
@@ -193,6 +203,7 @@ func (r *ring) next(ctx context.Context, after string) (tenant string, ok bool, 
 		if err != nil {
 			return "", false, err
 		}
+		r.found[pair{runtime: name}] = true
 		if !ok || t < tenant {
 			tenant, ok = t, true
 		}

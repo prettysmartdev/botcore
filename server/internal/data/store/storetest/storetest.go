@@ -47,6 +47,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ClaimDuringATransaction", testClaimDuringTx},
 		{"Ready", testReady},
 		{"ReadyIsFair", testReadyFair},
+		{"ReadyIsFairBesideOtherLooks", testReadyFairBeside},
 		{"ReadyMatchesVersions", testReadyVersions},
 		{"ReadyForTheEngine", testReadyEngine},
 		{"ReadyWithoutARunner", testReadyLost},
@@ -927,6 +928,54 @@ func testReadyFair(t *suite) {
 		seen[t.ready(1, 1, "r1")[0].Tenant] = true
 	}
 	t.equal(len(seen), 3)
+}
+
+// Looks for one thing and looks for another come in turns, as when the runners of a
+// runtime have room only now and then. Every tenant gets its turn in the looks that
+// are for it, whatever the others are for.
+func testReadyFairBeside(t *suite) {
+	const tenants, looks = 12, 300 // Postgres draws them, and 40 looks are usual
+	on := func(tenant, runtime string) {
+		th, err := t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{tenant}, Runtime: runtime})
+		t.ok(err)
+		t.submit(th.ID)
+	}
+	var own []string
+	for i := range tenants {
+		tenant := fmt.Sprintf("t%02d", i)
+		t.submit(t.thread(tenant))
+		t.park(tenant, "1")
+		own = append(own, tenant+":r1")
+	}
+	// The others' tenant is the last one, also in the order of the names.
+	t.submit(t.thread("z"))
+	t.park("z", "2")
+	on("z", "r2")
+	on("z", "r3")
+	for name, turns := range map[string]func(look int) (these, others []string){
+		"runtimes":             func(int) (these, others []string) { return []string{"r1"}, []string{"r2"} },
+		"versions":             func(int) (these, others []string) { return []string{"r1@1"}, []string{"r1@2"} },
+		"tenants":              func(int) (these, others []string) { return own, []string{"z:r1"} },
+		"runtimes in new sets": func(i int) (these, others []string) { return []string{"r1", fmt.Sprint("n", i)}, []string{"r2"} },
+		"versions in new sets": func(i int) (these, others []string) { return []string{"r1@1", fmt.Sprint("r3@", i)}, []string{"r3"} },
+		"tenants in other sets": func(i int) (these, others []string) {
+			return append([]string{"z:r2"}, own...), []string{"z:r2", "z:r3"}
+		},
+	} {
+		seen := map[string]bool{}
+		for i := 0; i < looks && len(seen) < tenants; i++ {
+			these, others := turns(i)
+			for _, w := range t.ready(4, 2, these...) {
+				if w.Tenant != "z" {
+					seen[w.Tenant] = true
+				}
+			}
+			t.equal(len(t.ready(4, 2, others...)) > 0, true)
+		}
+		if len(seen) != tenants {
+			t.Errorf("%s: %d looks list %d of the %d tenants", name, looks, len(seen), tenants)
+		}
+	}
 }
 
 // park makes a thread that is ready again after its turn parked on a version.
