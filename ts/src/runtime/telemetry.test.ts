@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { context, createContextKey, propagation, trace } from "@opentelemetry/api";
+import { context, createContextKey, propagation, SpanStatusCode, trace } from "@opentelemetry/api";
 import type { SpanContext } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { AggregationTemporality, InMemoryMetricExporter, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
@@ -369,25 +369,53 @@ test("a step that the runtime itself gives up is no failure", async () => {
   assert.equal(s.commits.length, 0);
 });
 
-// A program can keep things of its own in the context, such as a logger.
-test("a step that throws what can't be read", async () => {
-  const m = memory();
+// What a runtime throws, and the reason of a signal of its own, can break when they are read. The
+// span still ends. The runtime gets back what it threw, and never what a getter did.
+test("a step that ends with what can't be read", async (t) => {
   const odd = Object.defineProperty(new Error("odd"), "cause", {
     get: () => {
       throw new Error("no cause");
     },
   });
-  let got: unknown;
-  await observe(m.config, {}, traced(1), async (turn) => {
-    const fail = () => {
-      throw odd;
-    };
-    got = await turn.step("work", "pure", fail).catch((err: unknown) => err);
-  });
-  assert.equal(got, odd);
-  assert.equal(m.one("step").attributes["botcore.status"], "failed");
+  const plain = new Error("plain");
+  const unreadable = "something was thrown that can't be read as an error";
+  const abort = (stop: AbortController, thrown: Error) => () => {
+    stop.abort(odd);
+    throw thrown;
+  };
+  const cases: [string, string, string, unknown, (turn: Turn, stop: AbortController) => Promise<unknown>][] = [
+    ["thrown by the step", "step", "failed", odd, (turn) => turn.step("work", "pure", () => Promise.reject(odd))],
+    ["the reason, thrown by the step", "step", "failed", odd,
+      (turn, stop) => turn.step("work", "pure", abort(stop, odd), { signal: stop.signal })],
+    ["the reason, and another error thrown", "step", "failed", plain,
+      (turn, stop) => turn.step("work", "pure", abort(stop, plain), { signal: stop.signal })],
+    ["the reason, before a question", "ask", "cancelled", unreadable, (turn, stop) => {
+      stop.abort(odd);
+      return turn.ask("ask", { text: "" }, { signal: stop.signal });
+    }],
+    ["the reason, during a question", "ask", "cancelled", unreadable, (turn, stop) => {
+      setTimeout(() => stop.abort(odd), 50);
+      return turn.ask("ask", { text: "" }, { signal: stop.signal });
+    }],
+  ];
+  for (const [name, span, status, want, run] of cases) {
+    await t.test(name, async () => {
+      const m = memory();
+      const over = Promise.withResolvers<Outcome>();
+      const begin: Hooks["begin"] = ({ step }) => (step.kind === "ask" ? over.promise : { decision: "run", attempt: 1 });
+      let got: unknown;
+      await observe(m.config, { begin }, traced(1), async (turn) => void (got = await run(turn, new AbortController()).catch((err: unknown) => err)));
+      over.resolve(done("1"));
+      assert.equal(typeof want === "string" ? (got as Error).message : got, want);
+      const { attributes, status: { code, message } } = m.one(span);
+      assert.equal(attributes["botcore.status"], status);
+      const failed = status === "failed";
+      assert.deepEqual([attributes["error.type"], code, message], failed ? ["other", SpanStatusCode.ERROR, "other"] : [undefined, SpanStatusCode.UNSET, undefined]);
+    });
+  }
 });
 
+// A program can keep things of its own in the context, such as a logger.
 test("a step keeps the values of the active context", async () => {
   const key = createContextKey("mine");
   const m = memory();

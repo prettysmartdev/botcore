@@ -212,7 +212,8 @@ func errorType(err error) string {
 // Aborted reports whether err says no more than that the caller ended ctx itself,
 // before a deadline did.
 func Aborted(ctx context.Context, err error) bool {
-	return err != nil && errors.Is(ctx.Err(), context.Canceled) && (errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx)))
+	// The cause comes first. It is the caller's own, and if err is that, nothing of it is read.
+	return err != nil && errors.Is(ctx.Err(), context.Canceled) && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, context.Canceled))
 }
 
 // survive goes on after a panic of a provider's. Defer it. It tells OpenTelemetry's

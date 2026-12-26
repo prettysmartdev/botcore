@@ -312,7 +312,7 @@ export class TurnRun implements Turn {
     if (hasCode(err, "outcome_unknown")) return "unknown";
     if (hasCode(reason, "cancelled")) return "cancelled";
     if (this.signal.aborted) return "stopped";
-    return aborted(signal, thrown === signal.reason ? thrown : err) ? "cancelled" : "failed";
+    return aborted(signal, thrown) ? "cancelled" : "failed";
   }
 
   /** Runs fn in the span of a step, below the active one if that is of this turn. fn returns what became of it too. */
@@ -475,7 +475,7 @@ export class TurnRun implements Turn {
     if (this.signal.aborted) {
       // The work was probably cut short. Whether it took effect isn't known, so nothing
       // is stored that says it failed.
-      return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
+      return toError(thrown).name === "AbortError" ? this.signal.reason : thrown;
     }
     if (!step.once) return thrown;
     if (this.lapsed) {

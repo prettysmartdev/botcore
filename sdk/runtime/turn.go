@@ -263,7 +263,7 @@ func (t *turn) check(err error) error {
 // that a time limit has ended: the runtime wanted the call no more. ctx is the call's,
 // and err what it returned. If ctx was over before that, there was no call.
 func (t *turn) limited(ctx context.Context, err error) {
-	cause := context.Cause(ctx)
+	cause := guard(t.log, func() error { return context.Cause(ctx) })
 	late := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded)
 	if late && t.ctx.Err() == nil && errors.Is(err, cause) {
 		t.unanswered.Store(true)
@@ -277,7 +277,18 @@ func (t *turn) begin(ctx context.Context, b wire.Begin, again bool) (wire.Outcom
 		return wire.Outcome{}, context.Cause(ctx)
 	}
 	b.Turn = t.info.ID
-	o, err := t.hold.calls.BeginStep(ctx, b)
+	var o wire.Outcome
+	returned := false
+	err := guard(t.log, func() (err error) {
+		o, err = t.hold.calls.BeginStep(ctx, b)
+		returned = true
+		return err
+	})
+	if !returned && ctx.Err() != nil {
+		// The cause that the runtime ended ctx with panicked when the call read it. The
+		// runtime gets it back.
+		return wire.Outcome{}, context.Cause(ctx)
+	}
 	if err != nil && !again {
 		t.limited(ctx, err)
 	}
@@ -313,7 +324,10 @@ func outcomeUnknown(key string) error {
 }
 
 // fate is what became of a step that ran under ctx, from its error.
-func (t *turn) fate(ctx context.Context, err error) string {
+func (t *turn) fate(ctx context.Context, ended error) string {
+	// It can be the cause that the runtime ended its context with, which can break when
+	// it is read.
+	err := guard(t.log, func() error { return ended })
 	cause := context.Cause(t.ctx)
 	switch {
 	case err == nil:
@@ -328,7 +342,7 @@ func (t *turn) fate(ctx context.Context, err error) string {
 		return wire.StatusCancelled
 	case cause != nil:
 		return wire.StatusStopped
-	case wire.Aborted(ctx, err): // by the runtime, which goes on without it
+	case wire.Aborted(ctx, ended): // by the runtime, which goes on without it
 		return wire.StatusCancelled
 	}
 	return wire.StatusFailed
@@ -336,11 +350,19 @@ func (t *turn) fate(ctx context.Context, err error) string {
 
 // await begins a step whose work botcore does, and asks again for as long as
 // botcore says to wait. name is that of its span.
-func (t *turn) await(ctx context.Context, name string, b wire.Begin) (_ json.RawMessage, err error) {
+func (t *turn) await(ctx context.Context, name string, b wire.Begin) (json.RawMessage, error) {
 	ctx, done := t.bind(ctx)
 	defer done()
 	ctx, span := t.telemetry.Step(ctx, name, t.about())
-	defer func() { span.End(t.fate(ctx, err), err) }()
+	status, failure := wire.StatusFailed, error(nil) // what it is if something panics
+	defer func() { span.End(status, failure) }()
+	value, err := t.ask(ctx, b)
+	status, failure = t.fate(ctx, err), err
+	return value, err
+}
+
+// ask is await under its span, which is in ctx.
+func (t *turn) ask(ctx context.Context, b wire.Begin) (json.RawMessage, error) {
 	for again := false; ; again = true {
 		o, err := t.begin(ctx, b, again)
 		if err != nil {
