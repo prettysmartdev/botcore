@@ -209,7 +209,7 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, repo, base stri
 		Labels: map[string]string{LabelThread: string(th.ID)},
 	}
 	var last error
-	for try := 1; try <= 2; try++ {
+	for tries := 2; tries > 0; tries-- {
 		// awman answers a key that it has seen with what it answered then, also
 		// when that session failed or was closed since. So each clone has a key
 		// of its own, which only protects the one request.
@@ -219,6 +219,12 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, repo, base stri
 		}
 		key := fmt.Sprintf("botcore/%s/e%d/%x", th.ID, th.Epoch, nonce)
 		s, err := r.api.CreateSession(ctx, key, req)
+		var refused *daemon.Error
+		if errors.As(err, &refused) && req.Base != "" && branchExists(refused.Message) {
+			req.Base = ""
+			tries++
+			continue
+		}
 		if err != nil {
 			return "", fmt.Errorf("asking awman for a clone: %w", clean(err))
 		}
@@ -227,6 +233,15 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, repo, base stri
 		}
 		if ctx.Err() != nil {
 			return "", last
+		}
+		var failed *setupFailed
+		if errors.As(last, &failed) && req.Base != "" && branchExists(failed.why) {
+			// The thread's branch is on the remote, and no ref said so: a turn
+			// was pushed, and its end was not stored before the clone was lost.
+			// The clone goes on from the branch. This does not count as a try.
+			log.Warn("the thread's branch is on the remote already, going on from it")
+			req.Base = ""
+			tries++
 		}
 		if err := r.api.CloseSession(ctx, s.ID); err != nil {
 			log.Warn("could not close a session whose setup failed", "session", s.ID, "error", err)
@@ -252,12 +267,27 @@ func (r *Runtime) ready(ctx context.Context, id string, log *slog.Logger) error 
 		case s.Setup == daemon.SetupFailed:
 			// What awman says can hold the repository's address, which is a ref.
 			log.Error("awman could not set up the clone", "session", id, "error", s.SetupError)
-			return errors.New("awman could not clone the repository or set up its branch; the runner's log says why")
+			return &setupFailed{why: s.SetupError}
 		}
 		if err := sleep(ctx, r.o.Poll); err != nil {
 			return err
 		}
 	}
+}
+
+// setupFailed is a clone that awman could not set up. What awman says of it
+// can hold the repository's address, which is a ref, so the error's text does
+// not have it.
+type setupFailed struct{ why string }
+
+func (*setupFailed) Error() string {
+	return "awman could not clone the repository or set up its branch; the runner's log says why"
+}
+
+// branchExists reports whether awman refused a base because the branch that
+// was to start from it is on the remote already. awman has no code for it.
+func branchExists(why string) bool {
+	return strings.Contains(why, "already exists on origin")
 }
 
 // Deleted closes the thread's sessions on this machine. What runs in them is

@@ -36,9 +36,14 @@ type session struct {
 // errRerun says that awman started a command a second time.
 var errRerun = errors.New("awman started the agent's command again by itself, so the runner stopped it")
 
-// conversationGone is awman's code for a conversation that the agent has no
-// files of. awman refuses the command before it starts anything.
-const conversationGone = "native_session_not_found"
+// conversationRefused has awman's codes for a command that it refused because
+// of the conversation to go on in: the agent has no files of it, or awman
+// can't hand it to the agent any more. awman refuses before it starts
+// anything.
+var conversationRefused = map[string]bool{
+	"native_session_not_found":      true,
+	"native_capability_unavailable": true,
+}
 
 // after gives the context for what is left to do when a turn is over and its
 // own context may be too: stopping the command. It lasts for CancelWait from
@@ -79,8 +84,59 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	}
 	late := &after{wait: s.rt.o.CancelWait}
 	defer late.close()
+	rec := &recorder{s: s, t: t}
+	for try := 1; ; try++ {
+		end, recovered, err := s.command(ctx, t, late, rec, prompt, try)
+		if err != nil {
+			return err
+		}
+		log := s.log.With("turn", t.ID(), "command", end.ID)
+		if try == 1 && recovered == Resumed && resumeRefused(end) {
+			// awman started nothing. The same prompt goes in once more, to a new
+			// conversation, instead of failing this turn and all that follow.
+			log.Warn("awman can't go on in the agent's conversation, starting a new one", "code", end.Result.FailureCode)
+			if err := s.forget(ctx, t); err != nil {
+				return err
+			}
+			continue
+		}
+		return s.finish(ctx, t, end, recovered, log)
+	}
+}
 
-	recovered := Fresh
+// resumeRefused reports whether awman refused the command because of the
+// conversation that it was to go on in. awman does so before it starts
+// anything.
+func resumeRefused(end daemon.Command) bool {
+	if end.Status != daemon.Failed || end.Attempt > 1 || end.Result == nil {
+		return false
+	}
+	return conversationRefused[end.Result.FailureCode]
+}
+
+// forget drops the agent's conversation, in the thread's ref too.
+func (s *session) forget(ctx context.Context, t runtime.Turn) error {
+	_, err := t.Step(ctx, "awman/forget", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		st.SetRef(RefConversation, "")
+		return nil, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.conversation, s.stored = "", ""
+	return nil
+}
+
+// command submits the prompt as one command, stores what the agent does and
+// returns the command as it ended. try is 1, or 2 for the one more that a
+// refused conversation gets, and each has its own step and its own key for
+// awman. recovered says how the agent got its memory.
+func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec *recorder, prompt string, try int) (end daemon.Command, recovered string, err error) {
+	start := "awman/start"
+	if try > 1 {
+		start += "/" + strconv.Itoa(try)
+	}
+	recovered = Fresh
 	if s.conversation != "" {
 		recovered = Resumed
 	}
@@ -91,7 +147,7 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	// Once: if this step began and never ended, and the turn ever ran again, it
 	// would fail here instead of giving the agent the same prompt twice. If the
 	// step had ended, the check after it does the same.
-	_, err := t.Step(ctx, "awman/start", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+	_, err = t.Step(ctx, start, runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		// The request is not dropped when the turn has to stop: awman may have
 		// read it by then, and would run a command that nobody knows of. So the
 		// answer is waited for, a little longer than the turn lasts.
@@ -126,12 +182,12 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 		case unknown:
 			s.sweep(late.context(), t.ID())
 		}
-		return err
+		return end, recovered, err
 	}
 	if cmd.ID == "" {
 		// The step did not run: botcore answered with what it stored of an
 		// earlier run of this turn. That run had its command.
-		return errors.New("this turn was started before and had its command then; it is not started again")
+		return end, recovered, errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
 
@@ -146,7 +202,6 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 		close(events)
 	}()
 
-	rec := &recorder{s: s, t: t}
 	failed := rec.run(following, events)
 	if failed != nil {
 		abort(failed)
@@ -157,28 +212,28 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	switch {
 	case ctx.Err() != nil:
 		s.stop(late.context(), cmd.ID)
-		return context.Cause(ctx)
+		return end, recovered, context.Cause(ctx)
 	case failed != nil:
 		s.stop(late.context(), cmd.ID)
-		return failed
+		return end, recovered, failed
 	case lost != nil:
 		log.Error("lost the command", "error", lost)
 		s.stop(late.context(), cmd.ID)
 		if errors.Is(lost, errRerun) {
-			return errRerun
+			return end, recovered, errRerun
 		}
-		return fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost))
+		return end, recovered, fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost))
 	}
 
-	end, err := s.ended(ctx, cmd.ID)
+	end, err = s.ended(ctx, cmd.ID)
 	if err != nil {
 		s.stop(late.context(), cmd.ID)
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return end, recovered, context.Cause(ctx)
 		}
-		return fmt.Errorf("asking awman how the command ended: %w", clean(err))
+		return end, recovered, fmt.Errorf("asking awman how the command ended: %w", clean(err))
 	}
-	return s.finish(ctx, t, end, recovered, log)
+	return end, recovered, nil
 }
 
 // finish stores how the command ended, and makes the turn's outcome of it.
@@ -209,7 +264,7 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	switch {
 	case res.Conversation != "":
 		conv = res.Conversation
-	case res.FailureCode == conversationGone:
+	case conversationRefused[res.FailureCode]:
 		// Nothing was started. The next turn begins a new conversation instead
 		// of failing like this one for ever.
 		conv = ""

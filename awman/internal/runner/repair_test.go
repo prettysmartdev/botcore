@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
 
@@ -100,8 +103,66 @@ func TestConversationIsGone(t *testing.T) {
 		}
 		refs[RefConversation] = s.ID + " conversation-0"
 	}})
-	f.Wait(f.Submit("one")) // may fail
+	// awman started nothing, so the prompt goes in once more, to a new
+	// conversation.
+	turn := f.must("one")
+	f.wantStarts("one", 1)
+	f.wantRestarted(turn)
 	f.must("two")
+}
+
+// wantRestarted fails unless the turn has two commands: one that was to go on
+// in the conversation, and one that started a new one and stopped.
+func (f *fixture) wantRestarted(turn core.TurnID) {
+	f.t.Helper()
+	var starts []string
+	for _, e := range f.Events() {
+		if e.Turn == turn && e.Type == EventStart {
+			var v Start
+			if err := json.Unmarshal(e.Data, &v); err != nil {
+				f.t.Fatal(err)
+			}
+			starts = append(starts, v.Conversation)
+		}
+	}
+	if !slices.Equal(starts, []string{Resumed, Fresh}) {
+		f.t.Errorf("%s has the starts %v, want a resumed one and then a fresh one", turn, starts)
+	}
+	if got := find[Stop](f, turn, EventStop); got.Recovered != Fresh || got.Error != "" {
+		f.t.Errorf("%s stops as %+v, want a fresh conversation and no error", turn, got)
+	}
+}
+
+// awman can refuse to go on in a conversation that it has, for example after
+// a run that it lost. Nothing was started, so the turn gets a new conversation
+// and the thread goes on, instead of failing for good.
+func TestResumeIsRefused(t *testing.T) {
+	f := start(t, setup{})
+	f.must("one")
+	f.d.RefuseResume("native_capability_unavailable")
+	turn := f.must("two")
+	f.wantStarts("two", 1)
+	f.wantRestarted(turn)
+	var refused, ran int
+	for _, c := range f.d.Commands() {
+		if c.Prompt != "two" {
+			continue
+		}
+		switch {
+		case c.Code == "native_capability_unavailable" && c.Resume != "" && c.Starts == 0:
+			refused++
+		case c.Resume == "" && c.Starts == 1 && c.Status == daemon.Done:
+			ran++
+		default:
+			t.Errorf("an unexpected command: %+v", c)
+		}
+	}
+	if refused != 1 || ran != 1 {
+		t.Errorf("%d commands were refused and %d ran, want one of each", refused, ran)
+	}
+	// The new conversation is the thread's from now on.
+	f.d.RefuseResume("")
+	f.wantConversation(f.must("three"), Resumed)
 }
 
 // The daemon can die because of the very request that got no answer. It has the

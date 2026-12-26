@@ -206,6 +206,10 @@ func (d *Daemon) launch(c *command) {
 			refuse("settings_profile_busy", "settings profile busy: previous execution cleanup is unconfirmed")
 			return
 		}
+		if code := d.refuseResume; c.opts.resume != "" && code != "" {
+			refuse(code, "the agent's conversation can't be resumed")
+			return
+		}
 		if c.opts.resume != "" && !p.conversations[c.opts.resume] {
 			refuse("native_session_not_found", "native session not found in this profile")
 			return

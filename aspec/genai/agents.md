@@ -184,7 +184,8 @@ Guidance:
 - A command is always submitted with a profile and in awman's automation mode. awman starts a plain prompt again after its own restart, and never one of these.
 - The agent's own conversation id and the last pushed commit are refs. No ref, path on the machine or awman id appears in an event or an error: a refusal by awman is passed on as its code alone, and the runner's log has the rest.
 - Events use the ACP runtime's types where they exist: `message`, `thinking`, `tool_call`. awman passes on summaries only, and `awman.start` says so. `awman.stop` says how the agent got its memory, `fresh` or `resumed`.
-- The session is repaired at the start of a turn: one that awman closed is replaced by a new clone, and a conversation that the agent no longer has is dropped for the next turn.
+- The session is repaired at the start of a turn: one that awman closed is replaced by a new clone, and a branch that is on the remote already is continued, also when the thread's refs still name a base.
+- If awman refuses a command because of the conversation it was to go on in (the agent no longer has it, or awman can't hand it over any more), awman has started nothing. The conversation is dropped and the same prompt is submitted once more, to a new conversation. Such a turn has two `awman.start` events, one per command.
 - awman gives the agent's conversation id only when a command ends. A first turn that was cut off by a crash leaves none, and the next turn starts a new conversation in the same clone.
 - One runner works beside one daemon. It takes a lock beside the daemon's socket, and a second runner refuses to start. When a runner starts, it stops every command that still runs in a session of a botcore thread, before it takes work.
 - If botcore can't be reached, a turn's error says so without the address that was tried.

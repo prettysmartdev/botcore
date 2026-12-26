@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -187,4 +188,29 @@ func TestDeleteAfterACrash(t *testing.T) {
 		}
 	}
 	f.want(t, "one/first")
+}
+
+// A turn was pushed, and its end was not stored before the clone was lost.
+// The thread's refs then still say to start from the base, and awman refuses
+// that because the branch is on the remote. The clone goes on from the branch.
+func TestBranchIsOnTheRemoteAlready(t *testing.T) {
+	var bases []string
+	var mu sync.Mutex
+	f := start(t, setup{refs: map[string]string{RefBase: "main"}})
+	f.d.Setup(func(_ context.Context, s daemontest.Session) error {
+		mu.Lock()
+		defer mu.Unlock()
+		bases = append(bases, s.Base)
+		if s.Base != "" {
+			return errors.New("branch 'botcore/thread-1' already exists on origin; omit base_ref to continue it")
+		}
+		return nil
+	})
+	turn := f.must("one")
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Done))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bases) != 2 || bases[0] != "main" || bases[1] != "" {
+		t.Errorf("the clones were asked for with the bases %q, want main and then none", bases)
+	}
 }
