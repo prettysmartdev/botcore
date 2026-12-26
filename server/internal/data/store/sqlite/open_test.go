@@ -196,6 +196,7 @@ func TestQueryPlans(t *testing.T) {
 			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant>?)", nil},
 		{`SELECT id FROM threads WHERE runtime = 'r' AND tenant = 'x' AND ` + unowned + ` AND ready_at <= :now ORDER BY ready_at LIMIT 4`,
 			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)", nil},
+		{ownQuery, "SEARCH threads EXISTS USING INDEX threads_runnable (runtime=? AND tenant=?", []any{`[]`}},
 		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant", nil},
 		{`SELECT 1 FROM turns WHERE thread_id = 'x' AND ` + ops.Parked, "turns_one_active", nil},
 		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open", nil},

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,64 +72,181 @@ func TestReadyGoesRoundForEachRuntime(t *testing.T) {
 	}
 }
 
-// Whatever sets of offers the looks are for, none is forgotten: the looks that one is
-// part of come to every tenant, within as many rounds as there are offers.
-func TestReadyWithAnySetsOfOffers(t *testing.T) {
-	const tenants, runtimes, perLook = 8, 4, 2
-	const rounds = runtimes * (tenants/perLook + 1)
-	s := crowd(t, tenants, runtimes, 1)
-	random := rand.New(rand.NewPCG(1, 2))
-	since := map[string]int{} // looks for a runtime since a tenant came up in one
-	for range 400 {
-		var offers []store.RuntimeVersion
-		for i := range runtimes {
-			if random.IntN(runtimes) <= i/2 { // some are there more often
-				offers = append(offers, store.RuntimeVersion{Name: fmt.Sprint("r", i)})
+// starts returns where a look for the offers begins.
+func (p *places) starts(offers ...store.RuntimeVersion) string {
+	from, _ := p.start(offers)
+	return from
+}
+
+// Looks that repeat in a short cycle, each for some runtimes and with limits of its
+// own, come to every tenant that has threads for them. Only some tenants have threads
+// of a runtime, so a cycle can stay in step with the ring.
+func TestReadyInAnyCycle(t *testing.T) {
+	const cases, tenants, runtimes, looks, patience = 4, 6, 3, 30, 10
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	random := rand.New(rand.NewPCG(1, 20)) // one of these cases needs that only places on the way move
+	type kind struct {
+		offers           []store.RuntimeVersion
+		limit, perTenant int
+	}
+	for c := range cases {
+		has := map[pair]bool{}
+		for i := range tenants {
+			for r := range runtimes {
+				if random.IntN(2) == 0 {
+					p := pair{fmt.Sprintf("c%d-r%d", c, r), fmt.Sprintf("t%02d", i)}
+					ready(t, s, p.Tenant, p.Runtime)
+					has[p] = true
+				}
 			}
 		}
-		if len(offers) == 0 {
-			continue
-		}
-		seen := look(t, s, perLook*len(offers), len(offers), offers...)
-		for _, o := range offers {
-			for i := range tenants {
-				tenant := fmt.Sprintf("t%02d", i)
-				key := o.Name + " " + tenant
-				if since[key]++; seen[tenant] > 0 {
-					since[key] = 0
+		cycle := make([]kind, 2+random.IntN(3))
+		for i := range cycle {
+			some := 1 + random.IntN(1<<runtimes-1)
+			for r := range runtimes {
+				if some&(1<<r) != 0 {
+					cycle[i].offers = append(cycle[i].offers, store.RuntimeVersion{Name: fmt.Sprintf("c%d-r%d", c, r)})
 				}
-				if since[key] > rounds {
-					t.Fatalf("%d looks for %s didn't come to %s", since[key], o.Name, tenant)
+			}
+			cycle[i].limit, cycle[i].perTenant = 1+random.IntN(4), 1+random.IntN(2)
+		}
+		missed := map[pair]int{} // looks in a row that were for a runtime and didn't come to a tenant with threads of it
+		for i := range looks {
+			k := cycle[i%len(cycle)]
+			seen := look(t, s, k.limit, k.perTenant, k.offers...)
+			for p := range has {
+				if !slices.Contains(k.offers, store.RuntimeVersion{Name: p.Runtime}) {
+					continue
+				}
+				if missed[p]++; seen[p.Tenant] > 0 {
+					missed[p] = 0
+				}
+				if missed[p] == patience {
+					t.Errorf("case %d: %d looks in a row for %s didn't come to %s; the cycle is %v", c, patience, p.Runtime, p.Tenant, cycle)
 				}
 			}
 		}
 	}
 }
 
-// A look that has room for a part of a tenant's threads takes that part. It drops
-// no other tenant for them, whose turn would be over then.
-func TestReadyPassesNobodyOver(t *testing.T) {
+// A runtime gets a place also if its threads lie where no look comes by, because each
+// begins after them and is full before the ring ends.
+func TestRuntimeOffTheWayGetsAPlace(t *testing.T) {
+	s := crowd(t, 12, 1, 1)
+	ready(t, s, "t01x", "new")
+	r0, other := store.RuntimeVersion{Name: "r0"}, store.RuntimeVersion{Name: "new"}
+	for range 10 {
+		look(t, s, 6, 1, r0)
+		if look(t, s, 6, 1, other, r0)["t01x"] > 0 {
+			return
+		}
+	}
+	t.Error("10 looks for a runtime didn't come to its only tenant")
+}
+
+// The last tenant of a look gets the room that is left. If that is less than its
+// share, the next look begins with it.
+func TestReadyGivesWholeShares(t *testing.T) {
 	s := crowd(t, 6, 1, 1)
 	for range 2 {
 		ready(t, s, "t02", "r0")
 		ready(t, s, "t05", "r0")
 	}
-	for range 20 {
-		for _, want := range []map[string]int{{"t00": 1, "t01": 1, "t02": 2}, {"t03": 1, "t04": 1, "t05": 2}} {
+	for range 10 {
+		for _, want := range []map[string]int{{"t00": 1, "t01": 1, "t02": 2}, {"t02": 3, "t03": 1}, {"t04": 1, "t05": 3}} {
 			if got := look(t, s, 4, 3, store.RuntimeVersion{Name: "r0"}); !maps.Equal(got, want) {
 				t.Fatalf("a look lists %v; want %v", got, want)
 			}
 		}
 	}
+
+	// Alone in a look, a tenant can't have more than there is room for.
+	s = crowd(t, 2, 1, 3)
+	for _, want := range []string{"t00", "t01", "t00"} {
+		if got := look(t, s, 2, 3, store.RuntimeVersion{Name: "r0"}); got[want] != 2 {
+			t.Errorf("a look lists %v; want two threads of %s", got, want)
+		}
+	}
 }
 
-// A look that finds nothing or fails leaves the places as they are.
+// A look that ends with a part of the first tenant's share, after the end of the ring,
+// hasn't come past the places that lie behind that tenant.
+func TestShareCutAfterTheEnd(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "botcore.db"), time.Second)
+	for _, tenant := range []string{"t00", "t00", "t00", "t04", "t05", "t06"} {
+		ready(t, s, tenant, "r0")
+	}
+	ready(t, s, "t02", "r1")
+	r0, r1 := store.RuntimeVersion{Name: "r0"}, store.RuntimeVersion{Name: "r1"}
+	all := func(store.RuntimeVersion) bool { return true }
+	s.places.moved([]store.RuntimeVersion{r0}, all, walk{to: "t03"})
+	s.places.moved([]store.RuntimeVersion{r1}, all, walk{to: "t01"})
+	if got, want := look(t, s, 4, 3, r0, r1), map[string]int{"t04": 1, "t05": 1, "t06": 1, "t00": 1}; !maps.Equal(got, want) {
+		t.Errorf("the look lists %v; want %v", got, want)
+	}
+	if a, b := s.places.starts(r0), s.places.starts(r1); a != "t06" || b != "t01" {
+		t.Errorf("the places are %s and %s; want t06 and t01", a, b)
+	}
+}
+
+// The threads of a tenant that wait for a pause to be over raise the limits by as many.
+// So its others come up beside them, also if one round is as long as one look.
+func TestReadyBesidePausedThreads(t *testing.T) {
+	const paused, batch, perTenant = 2, 16, 2
+	s := crowd(t, 5, 1, paused+perTenant)
+	came := 0
+	for range 20 {
+		if look(t, s, batch+paused, perTenant+paused, store.RuntimeVersion{Name: "r0"})["t04"] > paused {
+			came++
+		}
+	}
+	if came < 10 {
+		t.Errorf("%d of 20 looks list more of a tenant than its paused threads; want 10 at least", came)
+	}
+}
+
+// Only the places on the way of a look move.
+func TestPlacesOnTheWayMove(t *testing.T) {
+	offer := func(name string) store.RuntimeVersion { return store.RuntimeVersion{Name: name} }
+	all := func(store.RuntimeVersion) bool { return true }
+	for name, tc := range map[string]struct {
+		way  walk
+		want map[string]string // the offer that was at b, m and y
+	}{
+		"in the middle":    {walk{from: "b", to: "f"}, map[string]string{"b": "f", "m": "m", "y": "y"}},
+		"up to a place":    {walk{from: "c", to: "m"}, map[string]string{"b": "b", "m": "m", "y": "y"}},
+		"past the end":     {walk{from: "y", to: "c", wrapped: true}, map[string]string{"b": "c", "m": "m", "y": "c"}},
+		"the whole ring":   {walk{from: "b", to: "f", whole: true}, map[string]string{"b": "f", "m": "f", "y": "f"}},
+		"round to its own": {walk{from: "m", to: "m", wrapped: true}, map[string]string{"b": "m", "m": "m", "y": "m"}},
+	} {
+		p := &places{}
+		var offers []store.RuntimeVersion
+		for _, at := range []string{"b", "m", "y"} {
+			offers = append(offers, offer(at))
+			p.moved(offers[len(offers)-1:], all, walk{to: at})
+		}
+		p.moved(offers, all, tc.way)
+		for at, want := range tc.want {
+			if got := p.starts(offer(at)); got != want {
+				t.Errorf("%s: the place at %s is at %s now; want %s", name, at, got, want)
+			}
+		}
+	}
+	p := &places{}
+	p.moved([]store.RuntimeVersion{offer("a")}, all, walk{to: "x"})
+	p.moved([]store.RuntimeVersion{offer("b")}, all, walk{to: "c"})
+	if got := p.starts(offer("b"), offer("a")); got != "x" {
+		t.Errorf("a look for both begins after %s; want x, which hasn't moved for longer", got)
+	}
+}
+
+// A look that finds nothing or fails leaves the places as they are, and an offer that
+// there is no work for gets none.
 func TestLooksThatMoveNoPlace(t *testing.T) {
 	s := crowd(t, 6, 1, 1)
-	r0 := store.RuntimeVersion{Name: "r0"}
-	look(t, s, 2, 1, r0)
-	want := s.places.start([]store.RuntimeVersion{r0})
-	look(t, s, 2, 1, store.RuntimeVersion{Name: "nothing"})
+	r0, idle, alone := store.RuntimeVersion{Name: "r0"}, store.RuntimeVersion{Name: "idle"}, store.RuntimeVersion{Name: "idle", Tenant: "t01"}
+	look(t, s, 2, 1, r0, idle, alone)
+	look(t, s, 2, 1, idle)
 	look(t, s, 0, 1, r0)
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -136,12 +254,33 @@ func TestLooksThatMoveNoPlace(t *testing.T) {
 		t.Error("a look whose context has ended gave no error")
 	}
 	for _, o := range []store.RuntimeVersion{r0, {Name: "new"}} {
-		if got := s.places.start([]store.RuntimeVersion{o}); got != want || want != "t01" {
-			t.Errorf("the next look for %s begins after %q; it was %q, and want t01", o.Name, got, want)
+		if got := s.places.starts(o); got != "t01" {
+			t.Errorf("the next look for %s begins after %q; want t01", o.Name, got)
 		}
 	}
-	if len(s.places.of) != 1 {
-		t.Errorf("%v have a place; want r0 only", s.places.of)
+	if len(s.places.all) != 1 || len(s.places.own) != 0 {
+		t.Errorf("%v and %v have a place; want r0 only", s.places.all, s.places.own)
+	}
+}
+
+// A look that takes too long ends with what it has, also if that is nothing, and the
+// next one goes on from there.
+func TestLookEndsInTime(t *testing.T) {
+	s := crowd(t, 4, 1, 1)
+	s.lookFor = 1 // so that it ends after one tenant
+	for i, want := range []string{"t00", "t01", "t02", "t03", "t00"} {
+		if got := look(t, s, 10, 1, store.RuntimeVersion{Name: "r0"}); len(got) != 1 || got[want] != 1 {
+			t.Errorf("look %d lists %v; want a thread of %s", i, got, want)
+		}
+	}
+	// The first three have nothing that can run now.
+	if _, err := s.write.ExecContext(t.Context(), `UPDATE threads SET ready_at = ready_at + 3600000000 WHERE tenant < 't03'`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		if got := look(t, s, 10, 1, store.RuntimeVersion{Name: "r0"}); len(got) != i/2-i/3 {
+			t.Errorf("look %d lists %v", i, got)
+		}
 	}
 }
 
@@ -160,7 +299,7 @@ func TestPlacesAreLimited(t *testing.T) {
 		for tenant := range look(t, s, 2, 1, offers...) {
 			seen[tenant]++
 		}
-		if n := len(s.places.of); n > 4 {
+		if n := len(s.places.all); n > 4 {
 			t.Fatalf("%d offers have a place; want 4 at most", n)
 		}
 	}
@@ -168,20 +307,52 @@ func TestPlacesAreLimited(t *testing.T) {
 		t.Errorf("%d looks list %v; want %d tenants", tenants/2, seen, tenants)
 	}
 
-	// Those that were looked for last are kept.
-	p := &places{most: 4}
 	all := func(store.RuntimeVersion) bool { return true }
+	for _, tenant := range []string{"", "t"} {
+		var none places
+		for i := range 3 * maxPlaces {
+			none.moved([]store.RuntimeVersion{{Name: fmt.Sprint(i), Tenant: tenant}}, all, walk{to: "a"})
+		}
+		if n := len(none.all) + len(none.own); n > maxPlaces || n < maxPlaces/2 {
+			t.Errorf("%d offers have a place; want between %d and %d", n, maxPlaces/2, maxPlaces)
+		}
+	}
+
+	// Offers to one tenant, however many, take no place from those to all.
+	p, r0 := places{most: 4}, store.RuntimeVersion{Name: "r0"}
+	p.moved([]store.RuntimeVersion{r0}, all, walk{to: "a"})
 	for i := range 100 {
-		p.moved([]store.RuntimeVersion{{Name: "often"}, {Name: fmt.Sprint(i)}}, all, walk{to: "a", whole: true})
+		p.moved([]store.RuntimeVersion{{Name: "r0", Tenant: fmt.Sprint(i)}}, all, walk{to: "b"})
 	}
-	if _, ok := p.of[store.RuntimeVersion{Name: "often"}]; !ok || len(p.of) > 4 {
-		t.Errorf("%v have a place; want the one that is always there, and 4 at most", p.of)
+	if got := p.starts(r0); got != "a" {
+		t.Errorf("a look for all begins after %s; want a", got)
 	}
-	var none places
-	for i := range 3 * maxPlaces {
-		none.moved([]store.RuntimeVersion{{Name: fmt.Sprint(i)}}, all, walk{to: "a"})
+}
+
+// Two sets of offers, each to tenants of its own, have more offers together than there
+// are places. Looks for them in turns come to every tenant of both, and to those of an
+// offer to all that is there each time.
+func TestMoreOffersThanPlaces(t *testing.T) {
+	const tenants = 40
+	s := crowd(t, 2*tenants, 1, 1)
+	s.places.most = 60
+	everyone := store.RuntimeVersion{Name: "all"}
+	ready(t, s, "t20x", everyone.Name)
+	ready(t, s, "t60x", everyone.Name)
+	var sets [2][]store.RuntimeVersion
+	for i := range 2 * tenants {
+		sets[i/tenants] = append(sets[i/tenants], store.RuntimeVersion{Name: "r0", Tenant: fmt.Sprintf("t%02d", i)})
 	}
-	if n := len(none.of); n > maxPlaces || n < maxPlaces/2 {
-		t.Errorf("%d offers have a place; want between %d and %d", n, maxPlaces/2, maxPlaces)
+	seen := map[string]bool{}
+	for i := range 200 {
+		for tenant := range look(t, s, 4, 1, append(sets[i%2], everyone)...) {
+			if seen[tenant] = true; len(seen) == 2*tenants+2 {
+				return
+			}
+		}
+		if n := len(s.places.own); n > 60 {
+			t.Fatalf("%d offers have a place; want 60 at most", n)
+		}
 	}
+	t.Errorf("200 looks list %d tenants; want %d", len(seen), 2*tenants+2)
 }

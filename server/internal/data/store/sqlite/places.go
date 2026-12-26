@@ -3,28 +3,31 @@ package sqlite
 import (
 	"cmp"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"sync"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// maxPlaces is how many offers have a place at most. What is offered comes from
-// the runners, so there is no other limit.
+// maxPlaces is how many offers have a place at most, once for those to all tenants
+// and once for those to one. What is offered comes from the runners, so there is no
+// other limit.
 const maxPlaces = 4096
 
 // places says where the looks for ready threads go on. The tenants stand in a ring,
-// and each offer has a place in it: every tenant up to there had its turn in a look
-// for that offer. With one place for all of them, looks for other offers, such as
-// while the runners of one runtime are full, would move it past tenants that got
-// nothing.
+// and each offer that there is work for has a place in it: every tenant up to there
+// had its turn in a look for that offer. With one place for all of them, looks for
+// other offers, such as while the runners of one runtime are full, would move it past
+// tenants that got nothing.
 type places struct {
-	most int // offers, if not maxPlaces
+	most int // offers of each kind, if not maxPlaces
 
 	mu    sync.Mutex
-	of    map[store.RuntimeVersion]place
-	looks uint64 // that listed something
-	last  string // where the last one ended
+	all   map[store.RuntimeVersion]place // offers to all tenants
+	own   map[store.RuntimeVersion]place // offers to one
+	looks uint64                         // that moved a place
+	last  string                         // where the last one ended
 }
 
 type place struct {
@@ -32,20 +35,39 @@ type place struct {
 	look   uint64 // the one that moved it here
 }
 
+// of returns the places of the offers of one kind.
+func (p *places) of(o store.RuntimeVersion) map[store.RuntimeVersion]place {
+	if p.all == nil {
+		p.all, p.own = map[store.RuntimeVersion]place{}, map[store.RuntimeVersion]place{}
+	}
+	if o.Tenant == "" {
+		return p.all
+	}
+	return p.own
+}
+
 // start is the tenant after which a look for these offers begins: the place that
-// hasn't moved for the longest time. So none is left behind, whatever else is
-// offered with it. Offers that are looked for together soon share a place, and then
-// each tenant comes up once in a round.
-func (p *places) start(offers []store.RuntimeVersion) string {
+// hasn't moved for the longest time. That look moves it, so of the offers that have a
+// place none is left behind. Those without one count for nothing here, and get one
+// with the look if there is work for them. Offers that are looked for together soon
+// share a place, and then each tenant comes up once in a round.
+//
+// unplaced are the runtimes whose offers to all have no place, or not each.
+func (p *places) start(offers []store.RuntimeVersion) (from string, unplaced map[string]bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	from, oldest := p.last, p.looks+1
+	from, unplaced = p.last, map[string]bool{}
+	oldest := p.looks + 1
 	for _, o := range offers {
-		if at, ok := p.of[o]; ok && at.look < oldest {
+		at, ok := p.of(o)[o]
+		if ok && at.look < oldest {
 			from, oldest = at.tenant, at.look
 		}
+		if !ok && o.Tenant == "" {
+			unplaced[o.Name] = true
+		}
 	}
-	return from
+	return from, unplaced
 }
 
 // walk is the part of the ring that a look has gone through.
@@ -62,32 +84,37 @@ func (w walk) covers(tenant string) bool {
 	return w.whole || tenant >= w.from && tenant <= w.to
 }
 
-// moved notes a look for these offers that listed something. An offer whose place
-// lies on the way moves to the end of it. Any other stays, because the tenants
-// between its place and the way had no turn. One without a place gets one only if
-// there is something for it.
+// moved notes how far a look for these offers has come. An offer whose place lies on
+// the way moves to the end of it. Any other stays, because the tenants between its
+// place and the way had no turn. One without a place gets one only if there is work
+// for it.
 func (p *places) moved(offers []store.RuntimeVersion, busy func(store.RuntimeVersion) bool, w walk) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.looks++
 	p.last = w.to
-	if p.of == nil {
-		p.of = map[store.RuntimeVersion]place{}
-	}
 	for _, o := range offers {
 		// Another look may have moved it meanwhile, so this doesn't rely on start.
-		if at, ok := p.of[o]; ok && w.covers(at.tenant) || !ok && busy(o) {
-			p.of[o] = place{w.to, p.looks}
+		of := p.of(o)
+		if at, ok := of[o]; ok && w.covers(at.tenant) || !ok && busy(o) {
+			of[o] = place{w.to, p.looks}
 		}
 	}
-	most := cmp.Or(p.most, maxPlaces)
-	if len(p.of) <= most {
+	forget(p.all, cmp.Or(p.most, maxPlaces))
+	forget(p.own, cmp.Or(p.most, maxPlaces))
+}
+
+// forget drops half of the places if there are too many, so that this is seldom. It
+// takes any of them. A runner brings many offers at once, which share a place, and it
+// is kept as long as one of them is. If the oldest went, runners that are looked for in
+// turns could take each other's places all the time.
+func forget(of map[store.RuntimeVersion]place, most int) {
+	if len(of) <= most {
 		return
 	}
-	// Those whose places haven't moved for the longest time go. If they come back, they
-	// begin with the others. Half of them go, so that this is seldom.
-	oldest := slices.SortedFunc(maps.Keys(p.of), func(a, b store.RuntimeVersion) int { return cmp.Compare(p.of[a].look, p.of[b].look) })
-	for _, o := range oldest[:len(oldest)-most/2] {
-		delete(p.of, o)
+	offers := slices.Collect(maps.Keys(of))
+	rand.Shuffle(len(offers), func(i, j int) { offers[i], offers[j] = offers[j], offers[i] })
+	for _, o := range offers[most/2:] {
+		delete(of, o)
 	}
 }
