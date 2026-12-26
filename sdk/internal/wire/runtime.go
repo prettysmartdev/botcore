@@ -94,7 +94,20 @@ type Ref struct {
 type TurnInfo struct {
 	ID    core.TurnID
 	Input []core.Message
+	// Attempt is 1, or higher if the runner before was lost. After a park it counts
+	// from 1 again.
+	Attempt int
+	// Trace is the span that all spans of the turn go under. It is the same for each
+	// run.
+	Trace TraceContext
+	// RuntimeID and TenantID stand for the names of the thread's runtime and tenant in
+	// the telemetry. They are empty if botcore is older than that.
+	RuntimeID, TenantID string
 }
+
+// TraceContext names a span as the headers of the W3C do. It is empty if there is
+// none.
+type TraceContext struct{ Parent, State string }
 
 func fromRefs(in map[string]*botcorev1.Ref) map[string]Ref {
 	refs := make(map[string]Ref, len(in))
@@ -121,6 +134,12 @@ func fromAssignment(a *botcorev1.Assignment) *Assignment {
 		Turn: TurnInfo{
 			ID:    core.TurnID(a.GetTurn().GetId()),
 			Input: fromMessages(a.GetTurn().GetInput()),
+
+			Attempt: int(a.GetTurn().GetAttempt()),
+			Trace:   TraceContext{Parent: a.GetTurn().GetTrace().GetTraceparent(), State: a.GetTurn().GetTrace().GetTracestate()},
+
+			RuntimeID: a.GetTurn().GetRuntimeId(),
+			TenantID:  a.GetTurn().GetTenantId(),
 		},
 	}
 }
@@ -315,6 +334,9 @@ func (e Effect) proto() botcorev1.Effect {
 		return botcorev1.Effect_EFFECT_UNSPECIFIED
 	}
 }
+
+// String is the effect's name, or empty for the zero value.
+func (e Effect) String() string { return effects[e.proto()] }
 
 // Begin is the start of a step. If Ask, Spawn, Join and Steer are all unset, it
 // is a step whose work the runner does, with the given Effect.

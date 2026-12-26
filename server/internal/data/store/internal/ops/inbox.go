@@ -126,16 +126,16 @@ func submitted(ctx context.Context, r Reader, thread, key string) (out store.Sub
 	return out, err == nil, err
 }
 
-var addRow = SQL(`INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, created_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, {now})`)
+var addRow = SQL(`INSERT INTO inbox (id, thread_id, tenant, scope, key, input, mode, origin, trace_context, created_at)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, {now})`)
 
 // NewRow is a statement that adds a row to the inbox, and what the submit that adds
 // it returns if the row waits.
 func NewRow(d *Dialect, thread string, scope model.Scope, in store.Submission, origin string) (Stmt, store.Submitted) {
 	id, input := NewID(), messages(in.Input)
 	return Stmt{Query: d.Text(addRow), Args: []any{id, thread, scope.Tenant(), scope.Path(), Optional(in.Key), input,
-			string(cmp.Or(in.Mode, model.SubmitQueue)), origin}},
-		store.Submitted{Turn: model.Turn{ID: id, ThreadID: thread, Key: in.Key, Input: input, Status: model.TurnPending}, Created: true}
+			string(cmp.Or(in.Mode, model.SubmitQueue)), origin, Optional(in.Trace)}},
+		store.Submitted{Turn: model.Turn{ID: id, ThreadID: thread, Key: in.Key, Input: input, Status: model.TurnPending, Trace: in.Trace}, Created: true}
 }
 
 // SubmitIn adds a row of an app in the app's transaction, or finds the first submit
@@ -163,15 +163,16 @@ var FoundQuery = SQL(`SELECT CAST(w.submit AS text), w.created, w.steered, w.ref
 		coalesce(t.key, CASE WHEN t.id IS NULL THEN w.key END, ''),
 		coalesce(t.input, w.input), coalesce(t.status, CASE WHEN w.refused = '' THEN 'pending' ELSE 'failed' END),
 		coalesce(t.attempts, 0), coalesce(t.runtime_version, ''), coalesce(t.can_park, FALSE), coalesce(t.can_steer, FALSE),
-		coalesce(t.epoch, 0), coalesce(t.cancel_requested, FALSE), coalesce(t.resume, FALSE), t.result, coalesce(t.error, w.error)
+		coalesce(t.epoch, 0), coalesce(t.cancel_requested, FALSE), coalesce(t.resume, FALSE), t.result, coalesce(t.error, w.error),
+		coalesce(t.trace_context, w.trace_context, '')
 	FROM (
 		SELECT i.id AS submit, i.turn_id, i.thread_id, i.turn_id IS NULL AS created, EXISTS (SELECT 1 FROM signals s
 				WHERE s.thread_id = i.thread_id AND s.kind = 'steer' AND s.key = i.key AND s.key <> '' AND s.turn_id = i.turn_id) AS steered,
-			coalesce(i.refused, '') AS refused, i.scope, i.key, i.input, i.error
+			coalesce(i.refused, '') AS refused, i.scope, i.key, i.input, i.error, i.trace_context
 			FROM inbox i WHERE i.id {in $1}
-		UNION ALL SELECT o.id, o.id, o.thread_id, TRUE, FALSE, '', h.scope, NULL, NULL, ''
+		UNION ALL SELECT o.id, o.id, o.thread_id, TRUE, FALSE, '', h.scope, NULL, NULL, '', NULL
 			FROM turns o JOIN threads h ON h.id = o.thread_id WHERE o.id {in $1}
-		UNION ALL SELECT g.submit_id, g.turn_id, g.thread_id, TRUE, TRUE, '', h.scope, NULL, NULL, ''
+		UNION ALL SELECT g.submit_id, g.turn_id, g.thread_id, TRUE, TRUE, '', h.scope, NULL, NULL, '', NULL
 			FROM signals g JOIN threads h ON h.id = g.thread_id WHERE g.submit_id {in $1}
 				AND NOT EXISTS (SELECT 1 FROM turns WHERE id = g.submit_id)
 	) w LEFT JOIN turns t ON t.id = w.turn_id`)
@@ -221,7 +222,7 @@ func Decisions(ctx context.Context, r Reader, ids []string) (map[string]store.Su
 var (
 	// It locks the rows in their order, so those who do this at once don't wait for each
 	// other in a circle.
-	rowsOfNone = SQL(`SELECT CAST(id AS text), coalesce(key, ''), origin FROM inbox
+	rowsOfNone = SQL(`SELECT CAST(id AS text), coalesce(key, ''), origin, tenant FROM inbox
 		WHERE thread_id = $1 AND ` + Waits + ` ORDER BY seq LIMIT $2 {lock inbox}`)
 	refuseRow = SQL(`UPDATE inbox SET decided_at = {now}, input = '[]', refused = $2, error = $3 WHERE id {in $1}`)
 )
@@ -230,9 +231,9 @@ var (
 func RefuseRows(ctx context.Context, t Tx, thread string, limit int, why error) ([]store.Submitted, error) {
 	var out []store.Submitted
 	var ids []string
-	var id, key, origin string
-	if err := each(ctx, t, []any{&id, &key, &origin}, func() {
-		ids, out = append(ids, id), append(out, refusedRow(id, origin, thread, key, why))
+	var id, key, origin, tenant string
+	if err := each(ctx, t, []any{&id, &key, &origin, &tenant}, func() {
+		ids, out = append(ids, id), append(out, refusedRow(id, origin, tenant, thread, key, why))
 	}, rowsOfNone, Ident(thread), limit); err != nil || len(ids) == 0 {
 		return nil, err
 	}
@@ -241,8 +242,8 @@ func RefuseRows(ctx context.Context, t Tx, thread string, limit int, why error) 
 }
 
 // refusedRow is what became of a row of the inbox that was refused.
-func refusedRow(id, origin, thread, key string, why error) store.Submitted {
-	return store.Submitted{ID: id, Origin: origin, Created: true, Refused: why, Turn: model.Turn{ID: id, ThreadID: thread, Key: key,
+func refusedRow(id, origin, tenant, thread, key string, why error) store.Submitted {
+	return store.Submitted{ID: id, Origin: origin, Tenant: tenant, Created: true, Refused: why, Turn: model.Turn{ID: id, ThreadID: thread, Key: key,
 		Input: []model.Message{}, Status: model.TurnFailed, Refused: true, Error: why.Error()}}
 }
 
@@ -251,7 +252,7 @@ func refusedRow(id, origin, thread, key string, why error) store.Submitted {
 //
 // It locks the rows, although whoever has the thread is the only one to decide them:
 // a submit that is withdrawn is deleted without having the thread.
-var RowsQuery = SQL(`SELECT i.seq, CAST(i.id AS text), coalesce(i.key, ''), i.input, i.mode, i.origin, i.cancel_requested,
+var RowsQuery = SQL(`SELECT i.seq, CAST(i.id AS text), coalesce(i.key, ''), i.input, i.mode, i.origin, i.tenant, coalesce(i.trace_context, ''), i.cancel_requested,
 		EXISTS (SELECT 1 FROM turns WHERE thread_id = $1 AND key = i.key)
 			OR EXISTS (SELECT 1 FROM signals WHERE thread_id = $1 AND kind = 'steer' AND key = i.key AND key <> ''),
 		coalesce((SELECT CAST(id AS text) FROM turns WHERE thread_id = $1 AND status = 'running' AND can_steer), ''),
@@ -262,6 +263,7 @@ var RowsQuery = SQL(`SELECT i.seq, CAST(i.id AS text), coalesce(i.key, ''), i.in
 type inboxRow struct {
 	seq             int64
 	id, key, origin string
+	tenant, trace   string
 	input           []model.Message
 	mode            model.SubmitMode
 	cancelled, used bool
@@ -271,8 +273,8 @@ var (
 	deleteRow = SQL(`DELETE FROM inbox WHERE seq = $1`)
 	countOpen = SQL(`SELECT ` + openOnThread)
 	readByID  = SQL(`SELECT ` + turnCols + ` FROM turns WHERE id = $1`)
-	addSteer  = SQL(`INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id, created_at)
-		VALUES ($1, $2, 'steer', $3, $4, $5, {now})`)
+	addSteer  = SQL(`INSERT INTO signals (thread_id, turn_id, kind, key, payload, submit_id, trace_context, created_at)
+		VALUES ($1, $2, 'steer', $3, $4, $5, $6, {now})`)
 )
 
 // MoveRows decides the first rows of the thread that wait, in their order. It is the
@@ -284,7 +286,7 @@ func MoveRows(ctx context.Context, t Tx, thread string, maxQueued, limit int) ([
 	var r inboxRow
 	var steerable string // the running turn that takes steer
 	var open int
-	if err := each(ctx, t, []any{&r.seq, &r.id, &r.key, JSON{&r.input}, &r.mode, &r.origin, &r.cancelled, &r.used, &steerable, &open},
+	if err := each(ctx, t, []any{&r.seq, &r.id, &r.key, JSON{&r.input}, &r.mode, &r.origin, &r.tenant, &r.trace, &r.cancelled, &r.used, &steerable, &open},
 		func() { waiting = append(waiting, r) }, RowsQuery, thread, maxQueued, limit); err != nil {
 		return nil, err
 	}
@@ -292,7 +294,7 @@ func MoveRows(ctx context.Context, t Tx, thread string, maxQueued, limit int) ([
 	var running model.Turn
 	used := map[string]bool{} // by the rows before
 	for _, r := range waiting {
-		d := store.Submitted{ID: r.id, Origin: r.origin, Created: true}
+		d := store.Submitted{ID: r.id, Origin: r.origin, Tenant: r.tenant, Created: true}
 		// The row, once it has led to something else.
 		gone := Stmt{Query: t.Dialect().Text(deleteRow), Args: []any{r.seq}}
 		var err error
@@ -307,7 +309,7 @@ func MoveRows(ctx context.Context, t Tx, thread string, maxQueued, limit int) ([
 					return nil, err
 				}
 			}
-			d.Origin = r.origin
+			d.Origin, d.Tenant = r.origin, r.tenant
 			out = append(out, d)
 			continue // the row stays, and leads to the first
 		case r.mode == model.SubmitSteer && steerable != "" && !r.cancelled:
@@ -318,7 +320,7 @@ func MoveRows(ctx context.Context, t Tx, thread string, maxQueued, limit int) ([
 			}
 			d.Turn, d.Steered = running, true
 			if err := t.All(ctx, gone, Stmt{Query: t.Dialect().Text(addSteer),
-				Args: []any{thread, steerable, Key(r.key), messages(r.input), r.id}}); err != nil {
+				Args: []any{thread, steerable, Key(r.key), messages(r.input), r.id, Optional(r.trace)}}); err != nil {
 				return nil, err
 			}
 		case r.origin == store.OriginAPI && maxQueued > 0 && open >= maxQueued && !r.cancelled:
@@ -329,10 +331,10 @@ func MoveRows(ctx context.Context, t Tx, thread string, maxQueued, limit int) ([
 			if _, err := do(ctx, t, refuseRow, []string{r.id}, store.RefusedBusy, full.Error()); err != nil {
 				return nil, err
 			}
-			out = append(out, refusedRow(r.id, r.origin, thread, r.key, full))
+			out = append(out, refusedRow(r.id, r.origin, r.tenant, thread, r.key, full))
 			continue // the key was not used
 		default:
-			if d.Turn, err = QueueTurn(ctx, t, thread, r.id, r.input, r.key, gone); err != nil {
+			if d.Turn, err = QueueTurn(ctx, t, thread, r.id, r.input, r.key, r.trace, gone); err != nil {
 				return nil, err
 			}
 			if r.cancelled {

@@ -19,8 +19,8 @@ import {
   toError,
 } from "../core/index.js";
 import type { Logger, RuntimeInfo } from "../core/index.js";
-import { checkURL, Conn, crashed } from "../wire/index.js";
-import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, Offer, Ref, Save } from "../wire/index.js";
+import { checkURL, Conn, crashed, untraced, within } from "../wire/index.js";
+import type { Accepted, Assignment, Deletion, End, Hello, LeaseState, MeterProvider, Offer, Ref, Save, TracerProvider } from "../wire/index.js";
 import { Hold, makeRoom } from "./hold.js";
 import type { Runtime, Session, Thread } from "./runtime.js";
 import { TurnRun } from "./turn.js";
@@ -69,6 +69,23 @@ export interface Config {
   runnerId?: string;
   /** Where the runner logs. By default it writes to stderr. */
   logger?: Logger;
+  /**
+   * Makes the runner's spans. The default is the global one of OpenTelemetry, which records nothing
+   * until the program sets another.
+   *
+   * Each run of a turn is a span "turn", in the trace of whoever submitted the turn, with a span
+   * below it for each step. The turn's span is the active one while `runTurn` runs, and the step's
+   * while a step's function does. So the spans of a model client that is instrumented are below the
+   * step that called it. That takes a context manager, which the SDK of OpenTelemetry for Node sets.
+   * No input, output or text of an error is in the runner's spans. aspec/devops/operations.md in the
+   * repository lists them all.
+   *
+   * Nothing that a provider does changes what becomes of a turn, and one that throws is as if there
+   * were none. But one that blocks holds up the whole process, so use one that sends in batches.
+   */
+  tracerProvider?: TracerProvider | undefined;
+  /** Makes the runner's metrics. The default is the global one of OpenTelemetry. */
+  meterProvider?: MeterProvider | undefined;
 }
 
 /**
@@ -92,7 +109,10 @@ export interface Config {
  * ```
  */
 export async function run(config: Config): Promise<void> {
-  await new Runner(config).run(config.signal);
+  const runner = new Runner(config);
+  // The program may have started the runner in a span of its own, which none of the runner's work
+  // belongs to.
+  await within(untraced(), () => runner.run(config.signal));
 }
 
 const invalid = (message: string) => new BotcoreError("invalid", message);
@@ -145,13 +165,14 @@ class Runner {
       const { replay = false, steer = false, park = false } = rt.capabilities ?? {};
       this.#hello.runtimes.push({ name: rt.name, version: rt.version ?? "", replay, steer, park });
     }
-    this.#conn = new Conn({ url, token });
+    this.#conn = new Conn({ url, token, tracerProvider: config.tracerProvider, meterProvider: config.meterProvider });
   }
 
   async run(signal: AbortSignal | undefined): Promise<void> {
     const stop = () => this.#running.end(signal?.reason === crashed ? crashed : new Error("the runner is stopping"));
     const undo = signal && onAbort(signal, stop);
     const beating = this.#heartbeats(this.#grace.signal);
+    this.#conn.telemetry.threadsMax(this.#hello.maxTurns);
     try {
       await this.#connect(this.#running.signal);
     } finally {
@@ -164,6 +185,7 @@ class Runner {
       // The leases are renewed until the last thread is given up.
       this.#grace.end(new Error("the runner has stopped"));
       await beating;
+      this.#conn.telemetry.threadsMax(-this.#hello.maxTurns);
       this.#conn.close();
     }
   }
@@ -171,9 +193,13 @@ class Runner {
   /** Keeps a work stream open until the signal ends. */
   async #connect(signal: AbortSignal): Promise<void> {
     for (let attempt = 0; !signal.aborted; attempt++) {
+      let opened = false;
       try {
         await this.#conn.work(signal, this.#hello, {
-          opened: () => (attempt = 0),
+          opened: () => {
+            attempt = 0;
+            opened = true;
+          },
           offer: (o) => this.#offered(o),
           cancel: (thread, turn) => this.#held.get(thread)?.cancelTurn(turn),
           wake: (thread) => this.#held.get(thread)?.woke(),
@@ -184,6 +210,7 @@ class Runner {
         if (hasCode(err, "denied") || hasCode(err, "unsupported_version") || hasCode(err, "invalid")) {
           throw new Error(`botcore refused the runner: ${errorText(toError(err))}`, { cause: err });
         }
+        if (opened) this.#conn.telemetry.reconnect();
         this.#log.warn("connection to botcore broke, reconnecting", { error: err });
         await sleep(backoff(attempt, minReconnect, maxReconnect), signal).catch(() => {});
       }
@@ -223,6 +250,7 @@ class Runner {
       h.before = old.closed;
     }
     this.#held.set(o.lease.thread, h);
+    this.#conn.telemetry.threadsHeld(1);
     this.#newLease.ring();
     this.#makeRoom();
     if (!runtime) {
@@ -233,6 +261,7 @@ class Runner {
         await this.#serve(h, runtime && o);
       } finally {
         h.release();
+        this.#conn.telemetry.threadsHeld(-1);
         if (this.#held.get(h.lease.thread) === h) this.#held.delete(h.lease.thread);
       }
     });
@@ -309,14 +338,27 @@ class Runner {
     session: Session | undefined,
     a: Assignment,
   ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
-    const turn = new TurnRun(h, a.turn);
+    const turn = new TurnRun(h, this.#conn.telemetry, a);
+    try {
+      return await this.#runTurn(h, session, turn, a);
+    } finally {
+      turn.finish();
+    }
+  }
+
+  async #runTurn(
+    h: Hold,
+    session: Session | undefined,
+    turn: TurnRun,
+    a: Assignment,
+  ): Promise<{ session: Session | undefined; offer?: Offer | undefined; unstarted: string; stay: boolean }> {
     let unstarted = a.turn.id;
     const err = await guard(async () => {
       turn.signal.throwIfAborted(); // a cancel can come before the turn does
       session ??= await this.#open(h, turn, a);
       turn.signal.throwIfAborted();
       unstarted = "";
-      await session.runTurn(turn);
+      await turn.within(() => session!.runTurn(turn));
     });
     // From here on nothing runs. A result can still be stored after the lease has run out, as long
     // as nobody else has the thread, and only botcore knows that.
@@ -328,8 +370,9 @@ class Runner {
     }
     if (!end) return { session, unstarted, stay: false };
     try {
-      return { session, offer: await this.#end(h, end), unstarted: "", stay: true };
+      return { session, offer: await this.#end(h, turn, end), unstarted: "", stay: true };
     } catch (err) {
+      turn.unconfirmed(err);
       if (hasCode(err, "lease_lost") || hasCode(h.owned.signal.reason, "lease_lost")) {
         h.loseLease();
         turn.log.warn("the thread was lost before the end of the turn was stored", { error: err });
@@ -554,16 +597,19 @@ class Runner {
   }
 
   /** Ends a turn and returns the offer of the next one, if there is one. */
-  async #end(h: Hold, end: End): Promise<Offer | undefined> {
+  async #end(h: Hold, turn: TurnRun, end: End): Promise<Offer | undefined> {
+    const calls = h.calls.under(turn.context);
     try {
-      return await h.calls.endTurn(h.owned.signal, end);
+      return await calls.endTurn(h.owned.signal, end);
     } catch (err) {
       if (!hasCode(err, "invalid") || end.status === "cancelled") throw err;
       // botcore won't store this result, one of the jobs or the error, for example because of a
       // zero character or its size. The turn can still end, with the reason. Otherwise it would
       // run again, only to end the same way.
       const why = end.status === "done" ? `storing the turn's result: ${errorText(toError(err))}` : (end.error ?? "");
-      return await h.calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
+      const offer = await calls.endTurn(h.owned.signal, { turn: end.turn, status: "failed", error: shortError(why) });
+      turn.refused(err);
+      return offer;
     }
   }
 

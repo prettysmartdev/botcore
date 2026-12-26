@@ -169,3 +169,27 @@ export interface ConnectedRunner {
   /** The protocol version that it speaks. */
   protocol: string;
 }
+
+/** Which tenants or runtimes to list. */
+export interface NameFilter {
+  /**
+   * Identifiers from the metrics or the traces, at most 100. Without any, all are listed that the grant
+   * covers. One that botcore doesn't know, or that the grant doesn't cover, is left out.
+   */
+  ids?: string[] | undefined;
+}
+
+/** A tenant that has or had a thread. */
+export interface Tenant {
+  /** The `tenant_id` of botcore's metrics. It is the same for as long as botcore keeps its database. */
+  id: string;
+  /** The first tier of the scope of its threads. */
+  name: string;
+}
+
+/** A runtime that has or had a thread. */
+export interface Runtime {
+  /** The `runtime_id` of botcore's metrics. It is the same for as long as botcore keeps its database. */
+  id: string;
+  name: string;
+}

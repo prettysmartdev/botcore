@@ -9,6 +9,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -62,7 +63,26 @@ func marked(outage bool, err error) error {
 type Database struct {
 	Store store.Store
 	close func() error
+	check func(context.Context) error
+	pools func() []Pool
 }
+
+// Pool is what a pool of connections looks like at a moment.
+type Pool struct {
+	Name             string // "main" on Postgres, and "write" and "read" on SQLite
+	InUse, Idle, Max int64
+	// Waits is how often something had to wait for a connection so far, and Waited
+	// for how long in all.
+	Waits  int64
+	Waited time.Duration
+}
+
+// Check asks the database for the version of botcore's tables. It is nil if that
+// is schema.Version, and else as an error of Open. It waits for no lock of botcore's.
+func (d *Database) Check(ctx context.Context) error { return d.check(ctx) }
+
+// Pools returns the pools of the store. It waits for nothing.
+func (d *Database) Pools() []Pool { return d.pools() }
 
 // Close ends the connections. No call to the store may be running. An error says
 // that some of a SQLite file stayed open.
@@ -93,23 +113,43 @@ func Open(ctx context.Context, url string, o Options) (*Database, error) {
 		if err != nil {
 			return nil, marked(sqlite.IsOutage(ctx, err), fmt.Errorf("can't open %s: %w", path, err))
 		}
-		if err := schema.CheckSQLite(ctx, s.DB()); err != nil {
-			_ = s.Close()
-			return nil, marked(sqlite.IsOutage(ctx, err), err)
+		check := func(ctx context.Context) error {
+			err := schema.CheckSQLite(ctx, s.Reader())
+			return marked(sqlite.IsOutage(ctx, err), err)
 		}
-		return &Database{Store: s, close: s.Close}, nil
+		if err := check(ctx); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		return &Database{Store: s, close: s.Close, check: check,
+			pools: func() []Pool { return []Pool{filePool("write", s.DB()), filePool("read", s.Reader())} }}, nil
 	}
 	pool, err := connect(ctx, url)
 	if err != nil {
 		return nil, err
 	}
-	if err := schema.CheckPostgres(ctx, pool); err != nil {
+	check := func(ctx context.Context) error {
+		err := schema.CheckPostgres(ctx, pool)
+		return marked(postgres.IsOutage(ctx, err), err)
+	}
+	if err := check(ctx); err != nil {
 		pool.Close()
-		return nil, marked(postgres.IsOutage(ctx, err), err)
+		return nil, err
 	}
 	s := postgres.New(pool)
 	s.SetTimeouts(o.IdleTimeout, o.LockTimeout)
-	return &Database{Store: s, close: func() error { s.Close(); pool.Close(); return nil }}, nil
+	return &Database{Store: s, close: func() error { s.Close(); pool.Close(); return nil }, check: check,
+		pools: func() []Pool {
+			p := pool.Stat()
+			return []Pool{{Name: "main", InUse: int64(p.AcquiredConns()), Idle: int64(p.IdleConns()), Max: int64(p.MaxConns()),
+				Waits: p.EmptyAcquireCount(), Waited: p.EmptyAcquireWaitTime()}}
+		}}, nil
+}
+
+func filePool(name string, db *sql.DB) Pool {
+	p := db.Stats()
+	return Pool{Name: name, InUse: int64(p.InUse), Idle: int64(p.Idle), Max: int64(p.MaxOpenConnections),
+		Waits: p.WaitCount, Waited: p.WaitDuration}
 }
 
 // Migrate brings botcore's own tables to schema.Version. A SQLite file that

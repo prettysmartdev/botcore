@@ -65,6 +65,8 @@ func TestFieldLimits(t *testing.T) {
 			&botcorev1.CommitStepRequest{Outbox: []*botcorev1.OutboxJob{{Data: make([]byte, 24)}}}},
 		{"page_token", maxPageToken, &botcorev1.ListThreadsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListThreadsRequest{PageToken: long(maxPageToken + 1)}},
 		{"page_token", maxPageToken, &botcorev1.ListTurnsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListTurnsRequest{PageToken: long(maxPageToken + 1)}},
+		{"page_token", maxPageToken, &botcorev1.ListTenantsRequest{PageToken: long(maxPageToken)}, &botcorev1.ListTenantsRequest{PageToken: long(maxPageToken + 1)}},
+		{"page_token", maxPageToken, &botcorev1.ListRuntimesRequest{PageToken: long(maxPageToken)}, &botcorev1.ListRuntimesRequest{PageToken: long(maxPageToken + 1)}},
 		{"under.tiers", 2, &botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{"a"}}}, &botcorev1.ListThreadsRequest{Under: &botcorev1.ScopePath{Tiers: []string{"a", "b", "c"}}}},
 		{"text", 24, &botcorev1.StreamTextRequest{Text: long(24)}, &botcorev1.StreamTextRequest{Text: long(25)}},
 		{"result", 21, &botcorev1.EndTurnRequest{Result: make([]byte, 21)}, &botcorev1.EndTurnRequest{Result: make([]byte, 22)}},

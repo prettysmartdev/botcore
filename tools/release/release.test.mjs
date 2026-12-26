@@ -74,6 +74,15 @@ test("a binary that doesn't know its version is found", () => {
   assert.throws(() => checkStamp(`{"version":"v0.1.0"}`, "v0.1.0", undefined), /its commit/);
 });
 
+// As a dependency, a program with another version of it would get two copies, and the SDK would not
+// see the providers that the program sets. trytelemetry.mjs installs the package to see that.
+test("the program and the SDK share the API of OpenTelemetry", () => {
+  const { dependencies, peerDependencies, peerDependenciesMeta } = JSON.parse(expected("sdk", "0.1.0", {}).get("package.json"));
+  assert.ok(peerDependencies["@opentelemetry/api"]);
+  assert.equal(dependencies["@opentelemetry/api"], undefined);
+  assert.equal(peerDependenciesMeta, undefined);
+});
+
 const dir = mkdtempSync(join(tmpdir(), "botcore-release-test-"));
 after(() => rmSync(dir, { recursive: true }));
 const commit = "c".repeat(40);

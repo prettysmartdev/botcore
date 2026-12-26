@@ -332,9 +332,17 @@ func toAssignment(a *wire.Assignment) *botcorev1.Assignment {
 		Thread: &botcorev1.ThreadInfo{
 			Id: string(a.Thread.ID), Scope: a.Thread.Scope, Runtime: a.Thread.Runtime, Refs: toRefs(a.Thread.Refs), LastSeq: a.Thread.LastSeq,
 		},
-		Turn:     &botcorev1.TurnInfo{Id: string(a.Turn.ID), Input: input},
+		Turn: &botcorev1.TurnInfo{Id: string(a.Turn.ID), Input: input, Attempt: int32(a.Turn.Attempt), Trace: toTrace(a.Turn.Trace),
+			RuntimeId: a.Turn.RuntimeID, TenantId: a.Turn.TenantID},
 		LeaseTtl: durationpb.New(a.TTL),
 	}
+}
+
+func toTrace(t wire.TraceContext) *botcorev1.TraceContext {
+	if t == (wire.TraceContext{}) {
+		return nil
+	}
+	return &botcorev1.TraceContext{Traceparent: t.Parent, Tracestate: t.State}
 }
 
 func fromMessages(in []*botcorev1.Message) []core.Message {

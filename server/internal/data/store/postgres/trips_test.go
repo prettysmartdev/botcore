@@ -241,7 +241,7 @@ func TestRoundTrips(t *testing.T) {
 
 	ok(begin(l, model.Step{TurnID: turn, Key: "q", Kind: model.KindAsk, State: model.StepBegun, Attempts: 1, Epoch: l.Epoch}))
 	count("Answer", 7, func() error {
-		refused, err := st.Answer(ctx, root, turn, "q", json.RawMessage(`1`))
+		refused, _, err := st.Answer(ctx, root, turn, "q", json.RawMessage(`1`))
 		if refused != "" {
 			t.Errorf("the answer was refused: %s", refused)
 		}

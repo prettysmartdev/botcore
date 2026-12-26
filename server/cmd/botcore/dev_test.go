@@ -54,7 +54,7 @@ func start(t *testing.T, env map[string]string, change func(*cli.Env), args ...s
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	p := &program{exit: make(chan int, 1), stop: stop}
-	e := cli.Env{Args: args, Getenv: func(k string) string { return env[k] }, Stdout: &p.out, Stderr: &p.log, Open: open, Probe: instance.Probe}
+	e := cli.Env{Args: args, Getenv: func(k string) string { return env[k] }, Stdout: &p.out, Stderr: &p.log, Open: new(binary).open, Probe: instance.Probe}
 	for k, v := range env {
 		e.Environ = append(e.Environ, k+"="+v)
 	}

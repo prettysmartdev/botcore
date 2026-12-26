@@ -54,7 +54,21 @@ type Bus interface {
 	Run(ctx context.Context)
 	// Flush tries once to send what still waits. It is for the time after Run.
 	Flush(ctx context.Context)
+	// State says whether this instance hears the others.
+	State() State
 }
+
+// State is how it stands with a bus.
+type State int32
+
+const (
+	// Starting: Run has not found out yet.
+	Starting State = iota
+	// Listening: whatever is published gets here, as far as the bus reaches.
+	Listening
+	// Polling: nothing does, and everybody has to look.
+	Polling
+)
 
 // The buses that the setting names.
 const (
@@ -92,6 +106,7 @@ type memory struct{ h Handler }
 func (b *memory) Publish(k Kind)          { b.h(k, true) }
 func (b *memory) Run(ctx context.Context) { <-ctx.Done() }
 func (b *memory) Flush(context.Context)   {}
+func (b *memory) State() State            { return Listening }
 
 // poll carries nothing, so everybody finds out by looking.
 type poll struct{}
@@ -99,3 +114,4 @@ type poll struct{}
 func (poll) Publish(Kind)            {}
 func (poll) Run(ctx context.Context) { <-ctx.Done() }
 func (poll) Flush(context.Context)   {}
+func (poll) State() State            { return Polling }

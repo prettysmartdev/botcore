@@ -26,10 +26,11 @@ func TestDevLog(t *testing.T) {
 			log.Debug(model.LogTurnEnded, "thread", "t1", "runtime", "echo", "status", "done", "duration", 1500*time.Millisecond)
 		}, "turn done      echo  thread t1  after 1.5s"},
 		{func() {
-			log.Debug(model.LogTurnEnded, "thread", "t1", "runtime", "echo", "status", "failed", "error", "no\n\x1b[31mmodel")
-		}, `turn failed    echo  thread t1  no  \[31mmodel`},
+			log.Debug(model.LogTurnEnded, "thread", "t1", "runtime", "echo", "status", "failed", "error_bytes", 8)
+		}, `turn failed    echo  thread t1  with an error of 8 bytes`},
 		{func() { log.Info("a runner has connected", "runtimes", []string{"echo"}, "empty", "") }, `a runner has connected  runtimes=\[echo\]`},
 		{func() { log.With("a", 1).WithGroup("g").Error("it broke", "err", errors.New("why")) }, "error: it broke  a=1  g.err=why"},
+		{func() { log.Info("one", "a", "no\n\x1b[31mmodel") }, `one  a=no  \[31mmodel`},
 		{func() { log.Info("a\u202eb\u2066c\u200fd\u2028e") }, "abcd e"},
 		{func() { log.Warn("nobody is there", "fix", "start one") }, "warning: nobody is there\n          Fix: start one"},
 	} {

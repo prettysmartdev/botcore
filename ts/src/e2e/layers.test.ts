@@ -17,6 +17,8 @@ test("the check of the layers", () => {
   const wire = "../wire/index.js";
   const guard = `import "../guard/acp.js";\n`;
   assert.deepEqual(check({ "acp/index.ts": guard + `import { run } from "../runtime/index.js";` }), []);
+  assert.deepEqual(check({ "wire/telemetry.ts": `import { context } from "@opentelemetry/api";` }), []);
+  assert.deepEqual(check({ "bff/a.ts": `import { active } from "../wire/telemetry.js";` }), []);
   assert.deepEqual(check({ "runtime/a.test.ts": `import { state } from "../wiretest/index.js";` }), []);
   for (const [name, code, want] of [
     ["core/a.ts", `import { Conn } from "../wire/index.js";`, /core may not import wire/],
@@ -25,6 +27,9 @@ test("the check of the layers", () => {
     ["runtime/a.ts", `const c = await import("@connectrpc/connect");`, /runtime may not use this package/],
     ["acp/a.ts", `import { TurnRun } from "../runtime/turn.js";`, /only the public API of runtime/],
     ["acp/a.ts", `import { openResponses } from "../openresponses/index.js";`, /acp may not import openresponses/],
+    ["bff/a.ts", `import { context } from "@opentelemetry/api";`, /bff may not use this package/],
+    ["client/a.ts", `import { context } from "@opentelemetry/api";`, /client may not use this package/],
+    ["wire/a.ts", `import { context } from "@opentelemetry/api";`, /only wire\/telemetry.ts may use this package/],
     ["bff/a.ts", `import { Conn } from "../wire/index.js";`, /bff may not import wire/],
     ["browser/a.ts", `import type { Client } from "../client/index.js";`, /browser may not import client/],
     ["browser/a.ts", `import { Buffer } from "node:buffer";`, /a browser doesn't have it/],
@@ -88,7 +93,7 @@ test("the check of what a layer passes on", () => {
   ] as const) {
     const problems = layer(name, code);
     assert.equal(problems.length, 1, code);
-    assert.match(problems[0]!, /src\/(client|wire)\/a\.ts: passes on .*: \1 may pass on (only core|no other layer)/);
+    assert.match(problems[0]!, /src\/(client\/a\.ts: passes on .*: client may pass on only core|wire\/a\.ts: passes on .*: wire may pass on only @opentelemetry\/api)$/);
   }
 });
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/conformance/runners/go/script"
+	"github.com/prettysmartdev/botcore/conformance/runners/go/telemetry"
 	"github.com/prettysmartdev/botcore/sdk/acp"
 	"github.com/prettysmartdev/botcore/sdk/openresponses"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
@@ -30,6 +31,7 @@ type config struct {
 	MaxTurns   int    `json:"max_turns"`
 	IdleMS     int    `json:"idle_ms"`
 	Runtimes   []spec `json:"runtimes"`
+	telemetry.Config
 }
 
 type spec struct {
@@ -83,11 +85,17 @@ func run(log *slog.Logger) error {
 		}
 		runtimes = append(runtimes, rt)
 	}
+	tracers, meters, flush, err := cfg.Config.Start()
+	if err != nil {
+		return err
+	}
+	defer flush()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 	return runtime.Run(ctx, runtime.Config{
 		URL: cfg.BotcoreURL, Token: cfg.Token, RunnerID: cfg.RunnerID, Runtimes: runtimes,
 		MaxThreads: cfg.MaxTurns, IdleTimeout: time.Duration(cfg.IdleMS) * time.Millisecond, Logger: log,
+		TracerProvider: tracers, MeterProvider: meters,
 	})
 }
 

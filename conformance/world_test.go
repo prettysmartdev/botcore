@@ -68,6 +68,7 @@ type ran struct {
 	Key            string `json:"key"`
 	Attempt        int    `json:"attempt"`
 	IdempotencyKey string `json:"idempotency_key"`
+	Span           string `json:"span"`
 }
 
 type toolCall struct {
@@ -325,7 +326,7 @@ func (w *world) launch(s sdk, id string, o options) (*runner, error) {
 	r.token = cmp.Or(o.token, w.d.token)
 	cfg := encode(map[string]any{
 		"botcore_url": cmp.Or(o.url, url), "suite_url": url + r.path, "token": r.token, "runner_id": w.runtime(id),
-		"max_turns": o.slots, "idle_ms": idle, "runtimes": runtimes,
+		"max_turns": o.slots, "idle_ms": idle, "runtimes": runtimes, "traces_url": w.d.telemetry.address(w.runtime(id), "traces"), "metrics_url": w.d.telemetry.address(w.runtime(id), "metrics"),
 	})
 	cmd := exec.Command(s.Run[0], s.Run[1:]...)
 	cmd.Dir = s.Dir

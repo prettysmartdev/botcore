@@ -1,6 +1,7 @@
 import type { Client, Grant, Selector } from "../client/index.js";
 import { BotcoreError, decodeExactJSON, defaultLogger, encodeJSON, onAbort } from "../core/index.js";
 import type { ErrorCode, Logger } from "../core/index.js";
+import { active, activeOr, within } from "../wire/telemetry.js";
 import { eventJSON, retryAfter } from "./format.js";
 import type { Problem } from "./format.js";
 import { OpenStreams, watch } from "./login.js";
@@ -73,6 +74,18 @@ export interface Config<C = undefined> {
   /** How long a stream may be quiet before it gets a heartbeat, in milliseconds. The default is 15 seconds. */
   heartbeat?: number | undefined;
   logger?: Logger | undefined;
+  /**
+   * Has the calls to botcore, and so the turns, go on in the trace that a browser names in the header
+   * "traceparent". Without it the header is ignored: whoever can log in could otherwise put spans
+   * into any trace of yours whose id they know, and decide which of them are kept and paid for. Set
+   * it if all users are your own, or if what is in front of the BFF replaces the header.
+   * "tracestate" is never taken from a browser.
+   *
+   * A span that is active when `handle` is called counts either way, before the header.
+   * Instrumentation of the HTTP server often makes one, and often trusts the header by itself. Either
+   * takes a context manager, which the SDK of OpenTelemetry for Node sets.
+   */
+  trustTraceparent?: boolean | undefined;
 }
 
 /** What is wrong with a request, and the status that says so. */
@@ -186,11 +199,16 @@ export class Bff<C = undefined> {
    */
   async handle(request: Request, ...[context]: C extends undefined ? [context?: C] : [context: C]): Promise<Response> {
     try {
-      return await this.#route(request, context as C);
+      return await within(this.#traced(request), () => this.#route(request, context as C));
     } catch (err) {
       const { status, problem, headers } = this.#refusal(err, request);
       return json(`{"error":${encodeJSON({ code: problem.code, message: problem.message })}}`, status, headers);
     }
+  }
+
+  /** The active context, with the span that the request's header names if that counts. */
+  #traced(request: Request) {
+    return this.#config.trustTraceparent ? activeOr(request.headers.get("traceparent") ?? "") : active();
   }
 
   async #route(request: Request, context: C): Promise<Response> {

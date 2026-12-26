@@ -6,7 +6,7 @@ Purpose: run persistent agents whose threads survive crashes, restarts and moves
 
 botcore queues turns, decides which process owns a thread, stores every output event and streams it to any number of readers. It does not contain agents, call models or manage sandboxes. Those belong to the runners that connect to it.
 
-The spec describes the finished system. What isn't built yet is marked "(planned)", with its issue where there is one, such as "(planned, #16)".
+The spec describes the finished system. What isn't built yet is marked "(planned)", with its issue where there is one, such as "(planned, #17)".
 
 What sets it apart:
 - Custom, ACP, Open Responses and Google AX (planned) agents behind one contract, each with stated guarantees.
@@ -50,7 +50,7 @@ The order is strict. In any trade-off of design or implementation, the item that
 
 ### Server
 Language: Go
-Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, Bubble Tea for the view in the terminal, OpenTelemetry (planned, #16)
+Frameworks: Connect (Protobuf), pgx for Postgres, modernc.org/sqlite for SQLite, Bubble Tea for the view in the terminal, OpenTelemetry for traces and metrics, and the Prometheus client for `/metrics`
 Guidance:
 - The server is its own Go module, so SDK users don't inherit its database drivers. It requires the SDK for `botcore tui` alone.
 - It keeps no state of its own between calls. Any instance can answer any call.
@@ -79,11 +79,13 @@ Guidance:
 | `conformance/` | The suite that drives each SDK as a separate process, on Postgres and on SQLite |
 | `example/` | A custom agent, a program that embeds botcore, and the failure tests |
 | `npm/cli/` | npm package `@botcore/cli`, which fetches and starts the binary |
+| `deploy/observability/` | A Grafana dashboard and Prometheus alerts for the server's metrics |
 | `docs/` | The quickstarts, for people outside this repository |
 | `tools/release/` | What packs and checks a release |
 | `tools/localrun/` | The test from an empty directory to a first reply |
 | `tools/layers/` | The check of the import rules |
 | `tools/outside/` | The check that the Go modules work without the rest of the repository |
+| `tools/observability/` | The check of the dashboard and the alerts. It isn't in `go.work`, because it needs much of Prometheus |
 | `go.work` | Joins the Go modules for work in the repository |
 
 # Best Practices
@@ -127,7 +129,7 @@ Purpose: runs botcore and its database
 Use-cases:
 - Deploy, upgrade, migrate and back up
 - Issue tokens and set limits
-- Watch queue age, takeovers and unknown outcomes (planned, #16)
+- Watch the queue, takeovers, unknown outcomes, the connections to the database and the health of each instance
 RBAC:
 - allowed: administration, including reading refs
 - disallowed: nothing within the deployment
