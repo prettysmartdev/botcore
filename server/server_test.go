@@ -19,6 +19,7 @@ import (
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	_ "modernc.org/sqlite"
 )
 
@@ -243,6 +244,56 @@ func TestRunLogs(t *testing.T) {
 	}
 }
 
+// The lines about a turn name its trace in the program's own log too.
+func TestLinesHaveTheTrace(t *testing.T) {
+	o := server.Options{DatabaseURL: "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")}
+	if err := server.Migrate(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer // read once Run has returned
+	o.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s, err := server.New(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := run(t, s)
+	c := botcorev1connect.NewClientServiceClient(piped(t, local(s)), "http://botcore")
+	const trace, span = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+	thread, err := c.CreateThread(t.Context(), asked(&botcorev1.CreateThreadRequest{Scope: []string{"acme"}, Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "rt"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := thread.Msg.GetThreadId()
+	submit := asked(&botcorev1.SubmitRequest{ThreadId: id, Input: []*botcorev1.Message{{Role: "user", Text: "x"}}})
+	submit.Header().Set("traceparent", "00-"+trace+"-"+span+"-01")
+	if _, err := c.Submit(t.Context(), submit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Cancel(t.Context(), asked(&botcorev1.CancelRequest{Target: &botcorev1.CancelRequest_ThreadId{ThreadId: id}})); err != nil {
+		t.Fatal(err)
+	}
+	await.Until(t, "the turn to end", func() bool {
+		turns, err := c.ListTurns(t.Context(), asked(&botcorev1.ListTurnsRequest{ThreadId: id}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := turns.Msg.GetTurns()
+		return len(all) == 1 && all[0].GetStatus() == botcorev1.TurnStatus_TURN_STATUS_CANCELLED
+	})
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "trace_id=" + trace + " span_id=" + span; strings.Count(log.String(), want) != 1 {
+		t.Errorf("the log has not one line with %s:\n%s", want, &log)
+	}
+}
+
+func asked[T any](m *T) *connect.Request[T] {
+	req := connect.NewRequest(m)
+	req.Header().Set("Botcore-Protocol-Version", "2")
+	return req
+}
+
 var errBroken = errors.New("the queue lost something")
 
 // brokenQueue fails when it is told to stop.
@@ -355,4 +406,29 @@ func TestStartErrors(t *testing.T) {
 	cancel()
 	err = server.Migrate(gone, server.Options{DatabaseURL: "postgres://u@127.0.0.1:1/db"})
 	check("Migrate after the context ended", err, context.Canceled, "canceled")
+}
+
+// The program gets the two for its own probes. They follow Run, and its handler for
+// the API doesn't have them.
+func TestHealth(t *testing.T) {
+	s := open(t, nil)
+	ask := func(h http.Handler) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/livez", nil))
+		return w.Code
+	}
+	if ask(s.Livez()) != 200 || ask(s.Readyz()) != 503 {
+		t.Error("before Run it isn't alive, or is ready")
+	}
+	stop := run(t, s)
+	await.Until(t, "it to be ready", func() bool { return ask(s.Readyz()) == 200 })
+	if status := ask(s.Handler()); status == 200 {
+		t.Error("the handler for the API answers /livez")
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+	if ask(s.Readyz()) != 503 {
+		t.Error("after Run it is ready")
+	}
 }

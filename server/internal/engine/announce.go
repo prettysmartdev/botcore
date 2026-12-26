@@ -13,6 +13,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/feed"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // announceWithin is how long it may take to announce a commit. Only the queue driver
@@ -68,6 +69,7 @@ func (e *Engine) heard(k bus.Kind, here bool) {
 	if here {
 		return
 	}
+	defer e.traceWake(k).End()
 	if k.Has(bus.Work) || k.Has(bus.Freed) && len(e.Runners.All()) > 0 {
 		e.Nudge(context.Background())
 	}
@@ -84,7 +86,10 @@ func (e *Engine) heard(k bus.Kind, here bool) {
 
 // Cancel marks turns as cancelled. Their runners hear of it from committed.
 func (e *Engine) Cancel(ctx context.Context, target model.CancelTarget) error {
-	_, err := e.st.Cancel(ctx, target)
+	// With an error, there can be turns that were cancelled all the same.
+	began := e.o.Tracer.Now()
+	running, err := e.st.Cancel(ctx, target)
+	e.traceCancel(ctx, began, running)
 	// What still waits in the inbox is only marked, which no commit reports. It ends
 	// when it is moved.
 	e.in.Expect(target.Thread + target.Tree)
@@ -114,7 +119,7 @@ func (e *Engine) tellCancelled(ctx context.Context, rn *dispatch.Runner, r store
 		return rn.Conn.Send(ctx, model.Work{Cancel: &model.WorkCancel{Thread: r.Thread, Turn: r.Turn}})
 	}, "runner", rn.ID, "thread", r.Thread)
 	if err != nil && !errors.Is(err, pace.ErrCaught) {
-		e.Runners.Drop(rn)
+		e.drop(rn, telemetry.DroppedStream)
 	}
 	return err
 }

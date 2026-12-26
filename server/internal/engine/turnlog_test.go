@@ -14,9 +14,9 @@ func TestTurnLog(t *testing.T) {
 	out := &output{}
 	l := newTurnLog(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	th := model.Thread{ID: "th", Runtime: "echo", Scope: model.Scope{"acme"}}
-	l.add([]store.TurnChange{{Thread: th, Turn: "a", Attempt: 1, Status: model.TurnRunning}, {Thread: th, Turn: "a", Status: model.TurnParked}})
-	l.add([]store.TurnChange{{Thread: th, Turn: "a", Attempt: 1, Status: model.TurnRunning}})
-	l.add([]store.TurnChange{{Thread: th, Turn: "a", Status: model.TurnFailed, Err: "no model"}, {Thread: th, Turn: "b", Status: model.TurnDone}})
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Start: store.Start{Attempt: 1}, Status: model.TurnRunning}, {Thread: th, Turn: "a", Status: model.TurnParked}})
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Start: store.Start{Attempt: 1}, Status: model.TurnRunning}})
+	l.add([]store.TurnChange{{Thread: th, Turn: "a", Status: model.TurnFailed, ErrorBytes: len("no model")}, {Thread: th, Turn: "b", Status: model.TurnDone}})
 	if n := len(out.lines(model.LogTurnStarted)); n != 2 {
 		t.Errorf("%d lines about starts", n)
 	}
@@ -27,7 +27,7 @@ func TestTurnLog(t *testing.T) {
 	if len(ends) != 2 {
 		t.Fatalf("the ends are %q", ends)
 	}
-	for _, want := range []string{"thread=th", "turn=a", "tenant=acme", "runtime=echo", "status=failed", "duration=", `error="no model"`} {
+	for _, want := range []string{"thread=th", "turn=a", "tenant=acme", "runtime=echo", "status=failed", "duration=", "error_bytes=8"} {
 		if !strings.Contains(ends[0], want) {
 			t.Errorf("%q doesn't have %s", ends[0], want)
 		}
@@ -46,7 +46,7 @@ func TestTurnLog(t *testing.T) {
 
 	// Without the level it remembers nothing.
 	quiet := newTurnLog(slog.New(slog.NewTextHandler(out, nil)))
-	quiet.add([]store.TurnChange{{Thread: th, Turn: "c", Attempt: 1, Status: model.TurnRunning}})
+	quiet.add([]store.TurnChange{{Thread: th, Turn: "c", Start: store.Start{Attempt: 1}, Status: model.TurnRunning}})
 	if len(quiet.started) != 0 || len(out.lines("turn=c")) != 0 {
 		t.Error("turns are logged at the info level")
 	}

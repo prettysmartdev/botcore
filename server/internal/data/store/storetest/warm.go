@@ -662,7 +662,7 @@ func testStepAge(t *suite) {
 	// A question that was given up takes no answer.
 	step.State = model.StepFailed
 	t.fenced(l, func(f store.Fenced) { t.ok(f.PutStep(t.ctx, step)) })
-	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+	refused, _, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerExpired)
 }
@@ -832,7 +832,7 @@ func testResume(t *suite) {
 	t.end(l, behind, model.TurnCancelled)
 	t.release(l, false)
 
-	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
+	_, _, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`1`))
 	t.ok(err)
 	why(true)
 	park()
@@ -899,7 +899,7 @@ func testParkedTurnWakes(t *suite) {
 		do     func(parked)
 	}{
 		{"answer", false, func(p parked) {
-			refused, err := t.s.Answer(t.ctx, p.thread, p.turn, "q", json.RawMessage(`1`))
+			refused, _, err := t.s.Answer(t.ctx, p.thread, p.turn, "q", json.RawMessage(`1`))
 			t.ok(err)
 			t.equal(refused, model.AnswerRefusal(""))
 		}},

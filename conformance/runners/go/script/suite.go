@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
@@ -25,6 +27,7 @@ type Ran struct {
 	Key            string `json:"key"`
 	Attempt        int    `json:"attempt"`
 	IdempotencyKey string `json:"idempotency_key"`
+	Span           string `json:"span,omitempty"`
 }
 
 // Note is the report that the runner called the runtime.
@@ -87,6 +90,9 @@ func (s Suite) post(ctx context.Context, path string, in any) ([]byte, error) {
 }
 
 func (s Suite) ran(ctx context.Context, r Ran) error {
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		r.Span = span.SpanID().String()
+	}
 	_, err := s.post(ctx, "/ran", r)
 	return err
 }

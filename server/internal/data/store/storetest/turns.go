@@ -114,7 +114,7 @@ func testListTurns(t *suite) {
 	})
 	one.Status, one.Attempts = model.TurnParked, 0 // parking begins the count again
 	is("parked", two, one)
-	refused, err := t.s.Answer(t.ctx, th, first, "f", json.RawMessage(`1`))
+	refused, _, err := t.s.Answer(t.ctx, th, first, "f", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerRefusal(""))
 	one.QuestionOpen = false

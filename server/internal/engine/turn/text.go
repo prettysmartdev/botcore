@@ -23,7 +23,9 @@ import (
 // is left out, so a repeat changes nothing.
 func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, offset int64, text string) (int64, error) {
 	var last int64
+	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		f = n.in(f)
 		last = f.Thread().LastSeq
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
@@ -54,6 +56,9 @@ func (t *Turns) Text(ctx context.Context, l model.Lease, turnID, key string, off
 		st.TextEnd = end
 		return f.PutStep(ctx, *st)
 	})
+	if err == nil {
+		n.texted(ctx)
+	}
 	return last, err
 }
 

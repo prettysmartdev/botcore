@@ -40,6 +40,9 @@ type Tuning struct {
 	WaitRetry time.Duration
 	// EventPage is how many events a page of a thread's log holds at most.
 	EventPage int
+	// MetricsInterval is how often the database is asked for the metrics that come from
+	// it. All scrapes get the last answer.
+	MetricsInterval time.Duration
 }
 
 // Tuned returns the values in use.
@@ -52,7 +55,7 @@ func Tuned() Tuning {
 		InboxIdle: 100 * time.Millisecond, InboxRetry: time.Second, SubmitWait: 10 * time.Second,
 		FeedPage: 500, FeedRecent: 4096, FeedQueue: 1024, FeedCheckpoint: 10 * time.Second,
 		BridgeRetry: time.Second, WaitRetry: time.Second,
-		EventPage: 500,
+		EventPage: 500, MetricsInterval: 15 * time.Second,
 	}
 }
 

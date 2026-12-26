@@ -65,6 +65,7 @@ type Store struct {
 	busy     time.Duration // how long a transaction waits for one of another process
 	// maxQueued is what SetLimits has set.
 	maxQueued int
+	names     ops.Names // of tenants and runtimes
 
 	clock clock
 
@@ -125,6 +126,7 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	read.SetMaxOpenConns(readers)
 	read.SetMaxIdleConns(readers)
 	s := &Store{write: write, read: read, path: path, busy: busy}
+	s.names.PageKey = s.PageKey
 	// The writer first: it creates the file and turns the log on.
 	for _, db := range []*sql.DB{write, read} {
 		if err := db.PingContext(ctx); err != nil {
@@ -134,6 +136,10 @@ func open(ctx context.Context, path string, create bool, busy time.Duration) (*S
 	}
 	return s, nil
 }
+
+// Reader is the pool of connections that only read. A read there doesn't wait for a
+// writer.
+func (s *Store) Reader() *sql.DB { return s.read }
 
 // Close closes the file. No call may be running: a connection that is in use
 // can't be closed, and then SQLite's -wal and -shm files may stay, which is an error.

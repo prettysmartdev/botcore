@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file botcore/v1/runtime.proto.
  */
 export const file_botcore_v1_runtime: GenFile = /*@__PURE__*/
-  fileDesc("Chhib3Rjb3JlL3YxL3J1bnRpbWUucHJvdG8SCmJvdGNvcmUudjEiOwoMQ2FwYWJpbGl0aWVzEg4KBnJlcGxheRgBIAEoCBINCgVzdGVlchgCIAEoCBIMCgRwYXJrGAMgASgIIlwKC1J1bnRpbWVJbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIuCgxjYXBhYmlsaXRpZXMYAyABKAsyGC5ib3Rjb3JlLnYxLkNhcGFiaWxpdGllcyJeCgtXb3JrUmVxdWVzdBIRCglydW5uZXJfaWQYASABKAkSKQoIcnVudGltZXMYAiADKAsyFy5ib3Rjb3JlLnYxLlJ1bnRpbWVJbmZvEhEKCW1heF90dXJucxgDIAEoBSKTAgoMV29ya1Jlc3BvbnNlEiwKCmFzc2lnbm1lbnQYASABKAsyFi5ib3Rjb3JlLnYxLkFzc2lnbm1lbnRIABIqCgZjYW5jZWwYAiABKAsyGC5ib3Rjb3JlLnYxLkNhbmNlbE5vdGljZUgAEiAKBHBpbmcYAyABKAsyEC5ib3Rjb3JlLnYxLlBpbmdIABImCgR3YWtlGAQgASgLMhYuYm90Y29yZS52MS5XYWtlTm90aWNlSAASLAoHZGVsZXRlZBgFIAEoCzIZLmJvdGNvcmUudjEuRGVsZXRlZE5vdGljZUgAEiYKBW9mZmVyGAYgASgLMhUuYm90Y29yZS52MS5UdXJuT2ZmZXJIAEIJCgdtZXNzYWdlIn0KCVR1cm5PZmZlchIgCgVsZWFzZRgBIAEoCzIRLmJvdGNvcmUudjEuTGVhc2USDwoHdHVybl9pZBgCIAEoCRIPCgdydW50aW1lGAMgASgJEiwKCWxlYXNlX3R0bBgEIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiKPAQoRQWNjZXB0VHVyblJlcXVlc3QSIAoFbGVhc2UYASABKAsyES5ib3Rjb3JlLnYxLkxlYXNlEg8KB3R1cm5faWQYAiABKAkSFwoPcnVudGltZV92ZXJzaW9uGAMgASgJEi4KDGNhcGFiaWxpdGllcxgEIAEoCzIYLmJvdGNvcmUudjEuQ2FwYWJpbGl0aWVzImYKEkFjY2VwdFR1cm5SZXNwb25zZRIqCgphc3NpZ25tZW50GAEgASgLMhYuYm90Y29yZS52MS5Bc3NpZ25tZW50EiQKBW9mZmVyGAIgASgLMhUuYm90Y29yZS52MS5UdXJuT2ZmZXIiqAEKCkFzc2lnbm1lbnQSIAoFbGVhc2UYASABKAsyES5ib3Rjb3JlLnYxLkxlYXNlEiYKBnRocmVhZBgCIAEoCzIWLmJvdGNvcmUudjEuVGhyZWFkSW5mbxIiCgR0dXJuGAMgASgLMhQuYm90Y29yZS52MS5UdXJuSW5mbxIsCglsZWFzZV90dGwYBCABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24ivwIKClRocmVhZEluZm8SCgoCaWQYASABKAkSDQoFc2NvcGUYAiADKAkSDwoHcnVudGltZRgDIAEoCRIuCgRyZWZzGAQgAygLMiAuYm90Y29yZS52MS5UaHJlYWRJbmZvLlJlZnNFbnRyeRIQCghsYXN0X3NlcRgFIAEoAxIRCglwYXJlbnRfaWQYBiABKAkSDwoHcm9vdF9pZBgHIAEoCRIyCgZsYWJlbHMYCCADKAsyIi5ib3Rjb3JlLnYxLlRocmVhZEluZm8uTGFiZWxzRW50cnkaPAoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRIeCgV2YWx1ZRgCIAEoCzIPLmJvdGNvcmUudjEuUmVmOgI4ARotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIksKCFR1cm5JbmZvEgoKAmlkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEg8KB2F0dGVtcHQYAyABKAUiMgoMQ2FuY2VsTm90aWNlEhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJIgYKBFBpbmciHwoKV2FrZU5vdGljZRIRCgl0aHJlYWRfaWQYASABKAkizQEKDURlbGV0ZWROb3RpY2USCgoCaWQYASABKAMSEQoJdGhyZWFkX2lkGAIgASgJEg8KB3J1bnRpbWUYAyABKAkSDQoFc2NvcGUYBCADKAkSMQoEcmVmcxgFIAMoCzIjLmJvdGNvcmUudjEuRGVsZXRlZE5vdGljZS5SZWZzRW50cnkSDAoEdGFrZRgGIAEoCRo8CglSZWZzRW50cnkSCwoDa2V5GAEgASgJEh4KBXZhbHVlGAIgASgLMg8uYm90Y29yZS52MS5SZWY6AjgBIqkCChBCZWdpblN0ZXBSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEgsKA2tleRgDIAEoCRIkCgZlZmZlY3QYBCABKA4yEi5ib3Rjb3JlLnYxLkVmZmVjdEgAEiIKA2FzaxgFIAEoCzITLmJvdGNvcmUudjEuQXNrU3BlY0gAEiYKBXNwYXduGAYgASgLMhUuYm90Y29yZS52MS5TcGF3blNwZWNIABIkCgRqb2luGAcgASgLMhQuYm90Y29yZS52MS5Kb2luU3BlY0gAEiYKBXN0ZWVyGAggASgLMhUuYm90Y29yZS52MS5TdGVlclNwZWNIABINCgVyZXJ1bhgJIAEoCEIGCgRzdGVwIhsKB0Fza1NwZWMSEAoIcXVlc3Rpb24YASABKAwiqQEKCVNwYXduU3BlYxIPCgdydW50aW1lGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEi0KBHJlZnMYAyADKAsyHy5ib3Rjb3JlLnYxLlNwYXduU3BlYy5SZWZzRW50cnkSCwoDYm90GAQgASgJGisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIh4KCEpvaW5TcGVjEhIKCnRocmVhZF9pZHMYASADKAkiCwoJU3RlZXJTcGVjIuYBChFCZWdpblN0ZXBSZXNwb25zZRIiCgNydW4YASABKAsyEy5ib3Rjb3JlLnYxLlN0ZXBSdW5IABImCgRkb25lGAIgASgLMhYuYm90Y29yZS52MS5TdGVwUmVzdWx0SAASKgoHdW5rbm93bhgDIAEoCzIXLmJvdGNvcmUudjEuU3RlcFVua25vd25IABIoCgZwYXJrZWQYBCABKAsyFi5ib3Rjb3JlLnYxLlN0ZXBQYXJrZWRIABIkCgR3YWl0GAUgASgLMhQuYm90Y29yZS52MS5TdGVwV2FpdEgAQgkKB291dGNvbWUiGgoHU3RlcFJ1bhIPCgdhdHRlbXB0GAEgASgFIk8KClN0ZXBSZXN1bHQSDwoFdmFsdWUYASABKAxIABImCgVlcnJvchgCIAEoCzIVLmJvdGNvcmUudjEuU3RlcEVycm9ySABCCAoGcmVzdWx0IhwKCVN0ZXBFcnJvchIPCgdtZXNzYWdlGAEgASgJIg0KC1N0ZXBVbmtub3duIgwKClN0ZXBQYXJrZWQiOgoIU3RlcFdhaXQSLgoLcmV0cnlfYWZ0ZXIYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24irAIKEUNvbW1pdFN0ZXBSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEgsKA2tleRgDIAEoCRImCgZyZXN1bHQYBCABKAsyFi5ib3Rjb3JlLnYxLlN0ZXBSZXN1bHQSJAoGZXZlbnRzGAUgAygLMhQuYm90Y29yZS52MS5OZXdFdmVudBI1CgRyZWZzGAYgAygLMicuYm90Y29yZS52MS5Db21taXRTdGVwUmVxdWVzdC5SZWZzRW50cnkSJQoGb3V0Ym94GAcgAygLMhUuYm90Y29yZS52MS5PdXRib3hKb2IaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiMgoITmV3RXZlbnQSDAoEdHlwZRgBIAEoCRIKCgJpZBgCIAEoCRIMCgRkYXRhGAMgASgMIjYKCU91dGJveEpvYhINCgVxdWV1ZRgBIAEoCRIMCgRraW5kGAIgASgJEgwKBGRhdGEYAyABKAwiJgoSQ29tbWl0U3RlcFJlc3BvbnNlEhAKCGxhc3Rfc2VxGAEgASgDIoUBChFTdHJlYW1UZXh0UmVxdWVzdBIgCgVsZWFzZRgBIAEoCzIRLmJvdGNvcmUudjEuTGVhc2USDwoHdHVybl9pZBgCIAEoCRIQCghzdGVwX2tleRgDIAEoCRIOCgZvZmZzZXQYBCABKAMSDAoEdGV4dBgFIAEoCRINCgVlYXJseRgGIAEoCCImChJTdHJlYW1UZXh0UmVzcG9uc2USEAoIbGFzdF9zZXEYASABKAMisQEKDkVuZFR1cm5SZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEiYKBnN0YXR1cxgDIAEoDjIWLmJvdGNvcmUudjEuVHVyblN0YXR1cxIOCgZyZXN1bHQYBCABKAwSDQoFZXJyb3IYBSABKAkSJQoGb3V0Ym94GAYgAygLMhUuYm90Y29yZS52MS5PdXRib3hKb2IiXQoPRW5kVHVyblJlc3BvbnNlEiQKBG5leHQYASABKAsyFi5ib3Rjb3JlLnYxLkFzc2lnbm1lbnQSJAoFb2ZmZXIYAiABKAsyFS5ib3Rjb3JlLnYxLlR1cm5PZmZlciJIChBIZWFydGJlYXRSZXF1ZXN0EhEKCXJ1bm5lcl9pZBgBIAEoCRIhCgZsZWFzZXMYAiADKAsyES5ib3Rjb3JlLnYxLkxlYXNlIjsKEUhlYXJ0YmVhdFJlc3BvbnNlEiYKBmxlYXNlcxgBIAMoCzIWLmJvdGNvcmUudjEuTGVhc2VTdGF0ZSKHAQoKTGVhc2VTdGF0ZRIRCgl0aHJlYWRfaWQYASABKAkSDAoEbG9zdBgCIAEoCBIZChFjYW5jZWxsZWRfdHVybl9pZBgDIAEoCRIPCgd3YWl0aW5nGAQgASgIEhcKD3J1bm5pbmdfdHVybl9pZBgFIAEoCRITCgtub3RfcmVuZXdlZBgGIAEoCCLBAQoPU2F2ZVJlZnNSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIzCgRyZWZzGAIgAygLMiUuYm90Y29yZS52MS5TYXZlUmVmc1JlcXVlc3QuUmVmc0VudHJ5Eg8KB3JlbGVhc2UYAyABKAgSGQoRdW5zdGFydGVkX3R1cm5faWQYBCABKAkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiJAoQU2F2ZVJlZnNSZXNwb25zZRIQCghsYXN0X3NlcRgBIAEoAyKSAQoPTmV4dFR1cm5SZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIXCg9ydW50aW1lX3ZlcnNpb24YAiABKAkSLgoMY2FwYWJpbGl0aWVzGAMgASgLMhguYm90Y29yZS52MS5DYXBhYmlsaXRpZXMSFAoMbGFzdF90dXJuX2lkGAQgASgJIl4KEE5leHRUdXJuUmVzcG9uc2USJAoEbmV4dBgBIAEoCzIWLmJvdGNvcmUudjEuQXNzaWdubWVudBIkCgVvZmZlchgCIAEoCzIVLmJvdGNvcmUudjEuVHVybk9mZmVyIkIKE0RlbGV0aW9uRG9uZVJlcXVlc3QSEQoJcnVubmVyX2lkGAEgASgJEgoKAmlkGAIgASgDEgwKBHRha2UYAyABKAkiFgoURGVsZXRpb25Eb25lUmVzcG9uc2UqWQoGRWZmZWN0EhYKEkVGRkVDVF9VTlNQRUNJRklFRBAAEg8KC0VGRkVDVF9QVVJFEAESFQoRRUZGRUNUX0lERU1QT1RFTlQQAhIPCgtFRkZFQ1RfT05DRRADMu0FCg5SdW50aW1lU2VydmljZRI7CgRXb3JrEhcuYm90Y29yZS52MS5Xb3JrUmVxdWVzdBoYLmJvdGNvcmUudjEuV29ya1Jlc3BvbnNlMAESSAoJQmVnaW5TdGVwEhwuYm90Y29yZS52MS5CZWdpblN0ZXBSZXF1ZXN0Gh0uYm90Y29yZS52MS5CZWdpblN0ZXBSZXNwb25zZRJLCgpDb21taXRTdGVwEh0uYm90Y29yZS52MS5Db21taXRTdGVwUmVxdWVzdBoeLmJvdGNvcmUudjEuQ29tbWl0U3RlcFJlc3BvbnNlEksKClN0cmVhbVRleHQSHS5ib3Rjb3JlLnYxLlN0cmVhbVRleHRSZXF1ZXN0Gh4uYm90Y29yZS52MS5TdHJlYW1UZXh0UmVzcG9uc2USQgoHRW5kVHVybhIaLmJvdGNvcmUudjEuRW5kVHVyblJlcXVlc3QaGy5ib3Rjb3JlLnYxLkVuZFR1cm5SZXNwb25zZRJICglIZWFydGJlYXQSHC5ib3Rjb3JlLnYxLkhlYXJ0YmVhdFJlcXVlc3QaHS5ib3Rjb3JlLnYxLkhlYXJ0YmVhdFJlc3BvbnNlEkUKCFNhdmVSZWZzEhsuYm90Y29yZS52MS5TYXZlUmVmc1JlcXVlc3QaHC5ib3Rjb3JlLnYxLlNhdmVSZWZzUmVzcG9uc2USSwoKQWNjZXB0VHVybhIdLmJvdGNvcmUudjEuQWNjZXB0VHVyblJlcXVlc3QaHi5ib3Rjb3JlLnYxLkFjY2VwdFR1cm5SZXNwb25zZRJFCghOZXh0VHVybhIbLmJvdGNvcmUudjEuTmV4dFR1cm5SZXF1ZXN0GhwuYm90Y29yZS52MS5OZXh0VHVyblJlc3BvbnNlElEKDERlbGV0aW9uRG9uZRIfLmJvdGNvcmUudjEuRGVsZXRpb25Eb25lUmVxdWVzdBogLmJvdGNvcmUudjEuRGVsZXRpb25Eb25lUmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9wcmV0dHlzbWFydGRldi9ib3Rjb3JlL3Byb3RvL2dlbi9ib3Rjb3JlL3YxO2JvdGNvcmV2MWIGcHJvdG8z", [file_botcore_v1_common, file_google_protobuf_duration]);
+  fileDesc("Chhib3Rjb3JlL3YxL3J1bnRpbWUucHJvdG8SCmJvdGNvcmUudjEiOwoMQ2FwYWJpbGl0aWVzEg4KBnJlcGxheRgBIAEoCBINCgVzdGVlchgCIAEoCBIMCgRwYXJrGAMgASgIIlwKC1J1bnRpbWVJbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIuCgxjYXBhYmlsaXRpZXMYAyABKAsyGC5ib3Rjb3JlLnYxLkNhcGFiaWxpdGllcyJeCgtXb3JrUmVxdWVzdBIRCglydW5uZXJfaWQYASABKAkSKQoIcnVudGltZXMYAiADKAsyFy5ib3Rjb3JlLnYxLlJ1bnRpbWVJbmZvEhEKCW1heF90dXJucxgDIAEoBSKTAgoMV29ya1Jlc3BvbnNlEiwKCmFzc2lnbm1lbnQYASABKAsyFi5ib3Rjb3JlLnYxLkFzc2lnbm1lbnRIABIqCgZjYW5jZWwYAiABKAsyGC5ib3Rjb3JlLnYxLkNhbmNlbE5vdGljZUgAEiAKBHBpbmcYAyABKAsyEC5ib3Rjb3JlLnYxLlBpbmdIABImCgR3YWtlGAQgASgLMhYuYm90Y29yZS52MS5XYWtlTm90aWNlSAASLAoHZGVsZXRlZBgFIAEoCzIZLmJvdGNvcmUudjEuRGVsZXRlZE5vdGljZUgAEiYKBW9mZmVyGAYgASgLMhUuYm90Y29yZS52MS5UdXJuT2ZmZXJIAEIJCgdtZXNzYWdlIn0KCVR1cm5PZmZlchIgCgVsZWFzZRgBIAEoCzIRLmJvdGNvcmUudjEuTGVhc2USDwoHdHVybl9pZBgCIAEoCRIPCgdydW50aW1lGAMgASgJEiwKCWxlYXNlX3R0bBgEIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiKPAQoRQWNjZXB0VHVyblJlcXVlc3QSIAoFbGVhc2UYASABKAsyES5ib3Rjb3JlLnYxLkxlYXNlEg8KB3R1cm5faWQYAiABKAkSFwoPcnVudGltZV92ZXJzaW9uGAMgASgJEi4KDGNhcGFiaWxpdGllcxgEIAEoCzIYLmJvdGNvcmUudjEuQ2FwYWJpbGl0aWVzImYKEkFjY2VwdFR1cm5SZXNwb25zZRIqCgphc3NpZ25tZW50GAEgASgLMhYuYm90Y29yZS52MS5Bc3NpZ25tZW50EiQKBW9mZmVyGAIgASgLMhUuYm90Y29yZS52MS5UdXJuT2ZmZXIiqAEKCkFzc2lnbm1lbnQSIAoFbGVhc2UYASABKAsyES5ib3Rjb3JlLnYxLkxlYXNlEiYKBnRocmVhZBgCIAEoCzIWLmJvdGNvcmUudjEuVGhyZWFkSW5mbxIiCgR0dXJuGAMgASgLMhQuYm90Y29yZS52MS5UdXJuSW5mbxIsCglsZWFzZV90dGwYBCABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24ivwIKClRocmVhZEluZm8SCgoCaWQYASABKAkSDQoFc2NvcGUYAiADKAkSDwoHcnVudGltZRgDIAEoCRIuCgRyZWZzGAQgAygLMiAuYm90Y29yZS52MS5UaHJlYWRJbmZvLlJlZnNFbnRyeRIQCghsYXN0X3NlcRgFIAEoAxIRCglwYXJlbnRfaWQYBiABKAkSDwoHcm9vdF9pZBgHIAEoCRIyCgZsYWJlbHMYCCADKAsyIi5ib3Rjb3JlLnYxLlRocmVhZEluZm8uTGFiZWxzRW50cnkaPAoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRIeCgV2YWx1ZRgCIAEoCzIPLmJvdGNvcmUudjEuUmVmOgI4ARotCgtMYWJlbHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIpsBCghUdXJuSW5mbxIKCgJpZBgBIAEoCRIiCgVpbnB1dBgCIAMoCzITLmJvdGNvcmUudjEuTWVzc2FnZRIPCgdhdHRlbXB0GAMgASgFEicKBXRyYWNlGAQgASgLMhguYm90Y29yZS52MS5UcmFjZUNvbnRleHQSEgoKcnVudGltZV9pZBgFIAEoCRIRCgl0ZW5hbnRfaWQYBiABKAkiNwoMVHJhY2VDb250ZXh0EhMKC3RyYWNlcGFyZW50GAEgASgJEhIKCnRyYWNlc3RhdGUYAiABKAkiMgoMQ2FuY2VsTm90aWNlEhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJIgYKBFBpbmciHwoKV2FrZU5vdGljZRIRCgl0aHJlYWRfaWQYASABKAkizQEKDURlbGV0ZWROb3RpY2USCgoCaWQYASABKAMSEQoJdGhyZWFkX2lkGAIgASgJEg8KB3J1bnRpbWUYAyABKAkSDQoFc2NvcGUYBCADKAkSMQoEcmVmcxgFIAMoCzIjLmJvdGNvcmUudjEuRGVsZXRlZE5vdGljZS5SZWZzRW50cnkSDAoEdGFrZRgGIAEoCRo8CglSZWZzRW50cnkSCwoDa2V5GAEgASgJEh4KBXZhbHVlGAIgASgLMg8uYm90Y29yZS52MS5SZWY6AjgBIqkCChBCZWdpblN0ZXBSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEgsKA2tleRgDIAEoCRIkCgZlZmZlY3QYBCABKA4yEi5ib3Rjb3JlLnYxLkVmZmVjdEgAEiIKA2FzaxgFIAEoCzITLmJvdGNvcmUudjEuQXNrU3BlY0gAEiYKBXNwYXduGAYgASgLMhUuYm90Y29yZS52MS5TcGF3blNwZWNIABIkCgRqb2luGAcgASgLMhQuYm90Y29yZS52MS5Kb2luU3BlY0gAEiYKBXN0ZWVyGAggASgLMhUuYm90Y29yZS52MS5TdGVlclNwZWNIABINCgVyZXJ1bhgJIAEoCEIGCgRzdGVwIhsKB0Fza1NwZWMSEAoIcXVlc3Rpb24YASABKAwiqQEKCVNwYXduU3BlYxIPCgdydW50aW1lGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEi0KBHJlZnMYAyADKAsyHy5ib3Rjb3JlLnYxLlNwYXduU3BlYy5SZWZzRW50cnkSCwoDYm90GAQgASgJGisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIh4KCEpvaW5TcGVjEhIKCnRocmVhZF9pZHMYASADKAkiCwoJU3RlZXJTcGVjIuYBChFCZWdpblN0ZXBSZXNwb25zZRIiCgNydW4YASABKAsyEy5ib3Rjb3JlLnYxLlN0ZXBSdW5IABImCgRkb25lGAIgASgLMhYuYm90Y29yZS52MS5TdGVwUmVzdWx0SAASKgoHdW5rbm93bhgDIAEoCzIXLmJvdGNvcmUudjEuU3RlcFVua25vd25IABIoCgZwYXJrZWQYBCABKAsyFi5ib3Rjb3JlLnYxLlN0ZXBQYXJrZWRIABIkCgR3YWl0GAUgASgLMhQuYm90Y29yZS52MS5TdGVwV2FpdEgAQgkKB291dGNvbWUiGgoHU3RlcFJ1bhIPCgdhdHRlbXB0GAEgASgFIk8KClN0ZXBSZXN1bHQSDwoFdmFsdWUYASABKAxIABImCgVlcnJvchgCIAEoCzIVLmJvdGNvcmUudjEuU3RlcEVycm9ySABCCAoGcmVzdWx0IhwKCVN0ZXBFcnJvchIPCgdtZXNzYWdlGAEgASgJIg0KC1N0ZXBVbmtub3duIgwKClN0ZXBQYXJrZWQiOgoIU3RlcFdhaXQSLgoLcmV0cnlfYWZ0ZXIYASABKAsyGS5nb29nbGUucHJvdG9idWYuRHVyYXRpb24irAIKEUNvbW1pdFN0ZXBSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEgsKA2tleRgDIAEoCRImCgZyZXN1bHQYBCABKAsyFi5ib3Rjb3JlLnYxLlN0ZXBSZXN1bHQSJAoGZXZlbnRzGAUgAygLMhQuYm90Y29yZS52MS5OZXdFdmVudBI1CgRyZWZzGAYgAygLMicuYm90Y29yZS52MS5Db21taXRTdGVwUmVxdWVzdC5SZWZzRW50cnkSJQoGb3V0Ym94GAcgAygLMhUuYm90Y29yZS52MS5PdXRib3hKb2IaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiMgoITmV3RXZlbnQSDAoEdHlwZRgBIAEoCRIKCgJpZBgCIAEoCRIMCgRkYXRhGAMgASgMIjYKCU91dGJveEpvYhINCgVxdWV1ZRgBIAEoCRIMCgRraW5kGAIgASgJEgwKBGRhdGEYAyABKAwiJgoSQ29tbWl0U3RlcFJlc3BvbnNlEhAKCGxhc3Rfc2VxGAEgASgDIoUBChFTdHJlYW1UZXh0UmVxdWVzdBIgCgVsZWFzZRgBIAEoCzIRLmJvdGNvcmUudjEuTGVhc2USDwoHdHVybl9pZBgCIAEoCRIQCghzdGVwX2tleRgDIAEoCRIOCgZvZmZzZXQYBCABKAMSDAoEdGV4dBgFIAEoCRINCgVlYXJseRgGIAEoCCImChJTdHJlYW1UZXh0UmVzcG9uc2USEAoIbGFzdF9zZXEYASABKAMisQEKDkVuZFR1cm5SZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIPCgd0dXJuX2lkGAIgASgJEiYKBnN0YXR1cxgDIAEoDjIWLmJvdGNvcmUudjEuVHVyblN0YXR1cxIOCgZyZXN1bHQYBCABKAwSDQoFZXJyb3IYBSABKAkSJQoGb3V0Ym94GAYgAygLMhUuYm90Y29yZS52MS5PdXRib3hKb2IiXQoPRW5kVHVyblJlc3BvbnNlEiQKBG5leHQYASABKAsyFi5ib3Rjb3JlLnYxLkFzc2lnbm1lbnQSJAoFb2ZmZXIYAiABKAsyFS5ib3Rjb3JlLnYxLlR1cm5PZmZlciJIChBIZWFydGJlYXRSZXF1ZXN0EhEKCXJ1bm5lcl9pZBgBIAEoCRIhCgZsZWFzZXMYAiADKAsyES5ib3Rjb3JlLnYxLkxlYXNlIjsKEUhlYXJ0YmVhdFJlc3BvbnNlEiYKBmxlYXNlcxgBIAMoCzIWLmJvdGNvcmUudjEuTGVhc2VTdGF0ZSKHAQoKTGVhc2VTdGF0ZRIRCgl0aHJlYWRfaWQYASABKAkSDAoEbG9zdBgCIAEoCBIZChFjYW5jZWxsZWRfdHVybl9pZBgDIAEoCRIPCgd3YWl0aW5nGAQgASgIEhcKD3J1bm5pbmdfdHVybl9pZBgFIAEoCRITCgtub3RfcmVuZXdlZBgGIAEoCCLBAQoPU2F2ZVJlZnNSZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIzCgRyZWZzGAIgAygLMiUuYm90Y29yZS52MS5TYXZlUmVmc1JlcXVlc3QuUmVmc0VudHJ5Eg8KB3JlbGVhc2UYAyABKAgSGQoRdW5zdGFydGVkX3R1cm5faWQYBCABKAkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiJAoQU2F2ZVJlZnNSZXNwb25zZRIQCghsYXN0X3NlcRgBIAEoAyKSAQoPTmV4dFR1cm5SZXF1ZXN0EiAKBWxlYXNlGAEgASgLMhEuYm90Y29yZS52MS5MZWFzZRIXCg9ydW50aW1lX3ZlcnNpb24YAiABKAkSLgoMY2FwYWJpbGl0aWVzGAMgASgLMhguYm90Y29yZS52MS5DYXBhYmlsaXRpZXMSFAoMbGFzdF90dXJuX2lkGAQgASgJIl4KEE5leHRUdXJuUmVzcG9uc2USJAoEbmV4dBgBIAEoCzIWLmJvdGNvcmUudjEuQXNzaWdubWVudBIkCgVvZmZlchgCIAEoCzIVLmJvdGNvcmUudjEuVHVybk9mZmVyIkIKE0RlbGV0aW9uRG9uZVJlcXVlc3QSEQoJcnVubmVyX2lkGAEgASgJEgoKAmlkGAIgASgDEgwKBHRha2UYAyABKAkiFgoURGVsZXRpb25Eb25lUmVzcG9uc2UqWQoGRWZmZWN0EhYKEkVGRkVDVF9VTlNQRUNJRklFRBAAEg8KC0VGRkVDVF9QVVJFEAESFQoRRUZGRUNUX0lERU1QT1RFTlQQAhIPCgtFRkZFQ1RfT05DRRADMu0FCg5SdW50aW1lU2VydmljZRI7CgRXb3JrEhcuYm90Y29yZS52MS5Xb3JrUmVxdWVzdBoYLmJvdGNvcmUudjEuV29ya1Jlc3BvbnNlMAESSAoJQmVnaW5TdGVwEhwuYm90Y29yZS52MS5CZWdpblN0ZXBSZXF1ZXN0Gh0uYm90Y29yZS52MS5CZWdpblN0ZXBSZXNwb25zZRJLCgpDb21taXRTdGVwEh0uYm90Y29yZS52MS5Db21taXRTdGVwUmVxdWVzdBoeLmJvdGNvcmUudjEuQ29tbWl0U3RlcFJlc3BvbnNlEksKClN0cmVhbVRleHQSHS5ib3Rjb3JlLnYxLlN0cmVhbVRleHRSZXF1ZXN0Gh4uYm90Y29yZS52MS5TdHJlYW1UZXh0UmVzcG9uc2USQgoHRW5kVHVybhIaLmJvdGNvcmUudjEuRW5kVHVyblJlcXVlc3QaGy5ib3Rjb3JlLnYxLkVuZFR1cm5SZXNwb25zZRJICglIZWFydGJlYXQSHC5ib3Rjb3JlLnYxLkhlYXJ0YmVhdFJlcXVlc3QaHS5ib3Rjb3JlLnYxLkhlYXJ0YmVhdFJlc3BvbnNlEkUKCFNhdmVSZWZzEhsuYm90Y29yZS52MS5TYXZlUmVmc1JlcXVlc3QaHC5ib3Rjb3JlLnYxLlNhdmVSZWZzUmVzcG9uc2USSwoKQWNjZXB0VHVybhIdLmJvdGNvcmUudjEuQWNjZXB0VHVyblJlcXVlc3QaHi5ib3Rjb3JlLnYxLkFjY2VwdFR1cm5SZXNwb25zZRJFCghOZXh0VHVybhIbLmJvdGNvcmUudjEuTmV4dFR1cm5SZXF1ZXN0GhwuYm90Y29yZS52MS5OZXh0VHVyblJlc3BvbnNlElEKDERlbGV0aW9uRG9uZRIfLmJvdGNvcmUudjEuRGVsZXRpb25Eb25lUmVxdWVzdBogLmJvdGNvcmUudjEuRGVsZXRpb25Eb25lUmVzcG9uc2VCQlpAZ2l0aHViLmNvbS9wcmV0dHlzbWFydGRldi9ib3Rjb3JlL3Byb3RvL2dlbi9ib3Rjb3JlL3YxO2JvdGNvcmV2MWIGcHJvdG8z", [file_botcore_v1_common, file_google_protobuf_duration]);
 
 /**
  * Capabilities are what a runtime declares. botcore falls back where one is
@@ -395,6 +395,29 @@ export type TurnInfo = Message<"botcore.v1.TurnInfo"> & {
    * @generated from field: int32 attempt = 3;
    */
   attempt: number;
+
+  /**
+   * Where the spans of this turn belong. It is the same for each run. Not set if
+   * the turn is not traced.
+   *
+   * @generated from field: botcore.v1.TraceContext trace = 4;
+   */
+  trace?: TraceContext | undefined;
+
+  /**
+   * What stands for the names of the thread's runtime and its tenant where names must
+   * not be, such as in metrics and traces. botcore's own have the same ones, and
+   * ListRuntimes and ListTenants find the names. Both are empty from a botcore that is
+   * older than the fields.
+   *
+   * @generated from field: string runtime_id = 5;
+   */
+  runtimeId: string;
+
+  /**
+   * @generated from field: string tenant_id = 6;
+   */
+  tenantId: string;
 };
 
 /**
@@ -403,6 +426,33 @@ export type TurnInfo = Message<"botcore.v1.TurnInfo"> & {
  */
 export const TurnInfoSchema: GenMessage<TurnInfo> = /*@__PURE__*/
   messageDesc(file_botcore_v1_runtime, 9);
+
+/**
+ * TraceContext names a span as the headers of the W3C do. It says nothing about
+ * what the runner may do, and one that can't be read is no reason to refuse work.
+ *
+ * @generated from message botcore.v1.TraceContext
+ */
+export type TraceContext = Message<"botcore.v1.TraceContext"> & {
+  /**
+   * @generated from field: string traceparent = 1;
+   */
+  traceparent: string;
+
+  /**
+   * Empty if there is none.
+   *
+   * @generated from field: string tracestate = 2;
+   */
+  tracestate: string;
+};
+
+/**
+ * Describes the message botcore.v1.TraceContext.
+ * Use `create(TraceContextSchema)` to create a new message.
+ */
+export const TraceContextSchema: GenMessage<TraceContext> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_runtime, 10);
 
 /**
  * CancelNotice says a running turn was cancelled. The same news comes with
@@ -427,7 +477,7 @@ export type CancelNotice = Message<"botcore.v1.CancelNotice"> & {
  * Use `create(CancelNoticeSchema)` to create a new message.
  */
 export const CancelNoticeSchema: GenMessage<CancelNotice> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 10);
+  messageDesc(file_botcore_v1_runtime, 11);
 
 /**
  * @generated from message botcore.v1.Ping
@@ -440,7 +490,7 @@ export type Ping = Message<"botcore.v1.Ping"> & {
  * Use `create(PingSchema)` to create a new message.
  */
 export const PingSchema: GenMessage<Ping> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 11);
+  messageDesc(file_botcore_v1_runtime, 12);
 
 /**
  * WakeNotice says a thread the runner holds between turns has a turn to
@@ -461,7 +511,7 @@ export type WakeNotice = Message<"botcore.v1.WakeNotice"> & {
  * Use `create(WakeNoticeSchema)` to create a new message.
  */
 export const WakeNoticeSchema: GenMessage<WakeNotice> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 12);
+  messageDesc(file_botcore_v1_runtime, 13);
 
 /**
  * DeletedNotice says a thread was deleted, with its last refs, so the
@@ -514,7 +564,7 @@ export type DeletedNotice = Message<"botcore.v1.DeletedNotice"> & {
  * Use `create(DeletedNoticeSchema)` to create a new message.
  */
 export const DeletedNoticeSchema: GenMessage<DeletedNotice> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 13);
+  messageDesc(file_botcore_v1_runtime, 14);
 
 /**
  * BeginStepRequest records the intent to run a step, or asks for the stored
@@ -591,7 +641,7 @@ export type BeginStepRequest = Message<"botcore.v1.BeginStepRequest"> & {
  * Use `create(BeginStepRequestSchema)` to create a new message.
  */
 export const BeginStepRequestSchema: GenMessage<BeginStepRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 14);
+  messageDesc(file_botcore_v1_runtime, 15);
 
 /**
  * @generated from message botcore.v1.AskSpec
@@ -610,7 +660,7 @@ export type AskSpec = Message<"botcore.v1.AskSpec"> & {
  * Use `create(AskSpecSchema)` to create a new message.
  */
 export const AskSpecSchema: GenMessage<AskSpec> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 15);
+  messageDesc(file_botcore_v1_runtime, 16);
 
 /**
  * @generated from message botcore.v1.SpawnSpec
@@ -648,7 +698,7 @@ export type SpawnSpec = Message<"botcore.v1.SpawnSpec"> & {
  * Use `create(SpawnSpecSchema)` to create a new message.
  */
 export const SpawnSpecSchema: GenMessage<SpawnSpec> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 16);
+  messageDesc(file_botcore_v1_runtime, 17);
 
 /**
  * @generated from message botcore.v1.JoinSpec
@@ -665,7 +715,7 @@ export type JoinSpec = Message<"botcore.v1.JoinSpec"> & {
  * Use `create(JoinSpecSchema)` to create a new message.
  */
 export const JoinSpecSchema: GenMessage<JoinSpec> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 17);
+  messageDesc(file_botcore_v1_runtime, 18);
 
 /**
  * SteerSpec takes the input that was sent to the running turn as steer and
@@ -682,7 +732,7 @@ export type SteerSpec = Message<"botcore.v1.SteerSpec"> & {
  * Use `create(SteerSpecSchema)` to create a new message.
  */
 export const SteerSpecSchema: GenMessage<SteerSpec> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 18);
+  messageDesc(file_botcore_v1_runtime, 19);
 
 /**
  * @generated from message botcore.v1.BeginStepResponse
@@ -739,7 +789,7 @@ export type BeginStepResponse = Message<"botcore.v1.BeginStepResponse"> & {
  * Use `create(BeginStepResponseSchema)` to create a new message.
  */
 export const BeginStepResponseSchema: GenMessage<BeginStepResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 19);
+  messageDesc(file_botcore_v1_runtime, 20);
 
 /**
  * @generated from message botcore.v1.StepRun
@@ -758,7 +808,7 @@ export type StepRun = Message<"botcore.v1.StepRun"> & {
  * Use `create(StepRunSchema)` to create a new message.
  */
 export const StepRunSchema: GenMessage<StepRun> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 20);
+  messageDesc(file_botcore_v1_runtime, 21);
 
 /**
  * @generated from message botcore.v1.StepResult
@@ -791,7 +841,7 @@ export type StepResult = Message<"botcore.v1.StepResult"> & {
  * Use `create(StepResultSchema)` to create a new message.
  */
 export const StepResultSchema: GenMessage<StepResult> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 21);
+  messageDesc(file_botcore_v1_runtime, 22);
 
 /**
  * @generated from message botcore.v1.StepError
@@ -808,7 +858,7 @@ export type StepError = Message<"botcore.v1.StepError"> & {
  * Use `create(StepErrorSchema)` to create a new message.
  */
 export const StepErrorSchema: GenMessage<StepError> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 22);
+  messageDesc(file_botcore_v1_runtime, 23);
 
 /**
  * @generated from message botcore.v1.StepUnknown
@@ -821,7 +871,7 @@ export type StepUnknown = Message<"botcore.v1.StepUnknown"> & {
  * Use `create(StepUnknownSchema)` to create a new message.
  */
 export const StepUnknownSchema: GenMessage<StepUnknown> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 23);
+  messageDesc(file_botcore_v1_runtime, 24);
 
 /**
  * @generated from message botcore.v1.StepParked
@@ -834,7 +884,7 @@ export type StepParked = Message<"botcore.v1.StepParked"> & {
  * Use `create(StepParkedSchema)` to create a new message.
  */
 export const StepParkedSchema: GenMessage<StepParked> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 24);
+  messageDesc(file_botcore_v1_runtime, 25);
 
 /**
  * @generated from message botcore.v1.StepWait
@@ -851,7 +901,7 @@ export type StepWait = Message<"botcore.v1.StepWait"> & {
  * Use `create(StepWaitSchema)` to create a new message.
  */
 export const StepWaitSchema: GenMessage<StepWait> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 25);
+  messageDesc(file_botcore_v1_runtime, 26);
 
 /**
  * CommitStepRequest stores a step's result, events, refs and outbox jobs in
@@ -901,7 +951,7 @@ export type CommitStepRequest = Message<"botcore.v1.CommitStepRequest"> & {
  * Use `create(CommitStepRequestSchema)` to create a new message.
  */
 export const CommitStepRequestSchema: GenMessage<CommitStepRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 26);
+  messageDesc(file_botcore_v1_runtime, 27);
 
 /**
  * @generated from message botcore.v1.NewEvent
@@ -930,7 +980,7 @@ export type NewEvent = Message<"botcore.v1.NewEvent"> & {
  * Use `create(NewEventSchema)` to create a new message.
  */
 export const NewEventSchema: GenMessage<NewEvent> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 27);
+  messageDesc(file_botcore_v1_runtime, 28);
 
 /**
  * OutboxJob is a job for an app's own queue. It is sent after the commit that
@@ -968,7 +1018,7 @@ export type OutboxJob = Message<"botcore.v1.OutboxJob"> & {
  * Use `create(OutboxJobSchema)` to create a new message.
  */
 export const OutboxJobSchema: GenMessage<OutboxJob> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 28);
+  messageDesc(file_botcore_v1_runtime, 29);
 
 /**
  * @generated from message botcore.v1.CommitStepResponse
@@ -985,7 +1035,7 @@ export type CommitStepResponse = Message<"botcore.v1.CommitStepResponse"> & {
  * Use `create(CommitStepResponseSchema)` to create a new message.
  */
 export const CommitStepResponseSchema: GenMessage<CommitStepResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 29);
+  messageDesc(file_botcore_v1_runtime, 30);
 
 /**
  * StreamTextRequest carries text that a step has produced, from offset on. A
@@ -1037,7 +1087,7 @@ export type StreamTextRequest = Message<"botcore.v1.StreamTextRequest"> & {
  * Use `create(StreamTextRequestSchema)` to create a new message.
  */
 export const StreamTextRequestSchema: GenMessage<StreamTextRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 30);
+  messageDesc(file_botcore_v1_runtime, 31);
 
 /**
  * @generated from message botcore.v1.StreamTextResponse
@@ -1056,7 +1106,7 @@ export type StreamTextResponse = Message<"botcore.v1.StreamTextResponse"> & {
  * Use `create(StreamTextResponseSchema)` to create a new message.
  */
 export const StreamTextResponseSchema: GenMessage<StreamTextResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 31);
+  messageDesc(file_botcore_v1_runtime, 32);
 
 /**
  * @generated from message botcore.v1.EndTurnRequest
@@ -1105,7 +1155,7 @@ export type EndTurnRequest = Message<"botcore.v1.EndTurnRequest"> & {
  * Use `create(EndTurnRequestSchema)` to create a new message.
  */
 export const EndTurnRequestSchema: GenMessage<EndTurnRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 32);
+  messageDesc(file_botcore_v1_runtime, 33);
 
 /**
  * @generated from message botcore.v1.EndTurnResponse
@@ -1133,7 +1183,7 @@ export type EndTurnResponse = Message<"botcore.v1.EndTurnResponse"> & {
  * Use `create(EndTurnResponseSchema)` to create a new message.
  */
 export const EndTurnResponseSchema: GenMessage<EndTurnResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 33);
+  messageDesc(file_botcore_v1_runtime, 34);
 
 /**
  * @generated from message botcore.v1.HeartbeatRequest
@@ -1155,7 +1205,7 @@ export type HeartbeatRequest = Message<"botcore.v1.HeartbeatRequest"> & {
  * Use `create(HeartbeatRequestSchema)` to create a new message.
  */
 export const HeartbeatRequestSchema: GenMessage<HeartbeatRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 34);
+  messageDesc(file_botcore_v1_runtime, 35);
 
 /**
  * @generated from message botcore.v1.HeartbeatResponse
@@ -1172,7 +1222,7 @@ export type HeartbeatResponse = Message<"botcore.v1.HeartbeatResponse"> & {
  * Use `create(HeartbeatResponseSchema)` to create a new message.
  */
 export const HeartbeatResponseSchema: GenMessage<HeartbeatResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 35);
+  messageDesc(file_botcore_v1_runtime, 36);
 
 /**
  * @generated from message botcore.v1.LeaseState
@@ -1229,7 +1279,7 @@ export type LeaseState = Message<"botcore.v1.LeaseState"> & {
  * Use `create(LeaseStateSchema)` to create a new message.
  */
 export const LeaseStateSchema: GenMessage<LeaseState> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 36);
+  messageDesc(file_botcore_v1_runtime, 37);
 
 /**
  * SaveRefsRequest stores refs outside a step, under the lease. A runner
@@ -1273,7 +1323,7 @@ export type SaveRefsRequest = Message<"botcore.v1.SaveRefsRequest"> & {
  * Use `create(SaveRefsRequestSchema)` to create a new message.
  */
 export const SaveRefsRequestSchema: GenMessage<SaveRefsRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 37);
+  messageDesc(file_botcore_v1_runtime, 38);
 
 /**
  * @generated from message botcore.v1.SaveRefsResponse
@@ -1290,7 +1340,7 @@ export type SaveRefsResponse = Message<"botcore.v1.SaveRefsResponse"> & {
  * Use `create(SaveRefsResponseSchema)` to create a new message.
  */
 export const SaveRefsResponseSchema: GenMessage<SaveRefsResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 38);
+  messageDesc(file_botcore_v1_runtime, 39);
 
 /**
  * NextTurnRequest asks for the next turn of a thread that the runner holds
@@ -1330,7 +1380,7 @@ export type NextTurnRequest = Message<"botcore.v1.NextTurnRequest"> & {
  * Use `create(NextTurnRequestSchema)` to create a new message.
  */
 export const NextTurnRequestSchema: GenMessage<NextTurnRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 39);
+  messageDesc(file_botcore_v1_runtime, 40);
 
 /**
  * @generated from message botcore.v1.NextTurnResponse
@@ -1357,7 +1407,7 @@ export type NextTurnResponse = Message<"botcore.v1.NextTurnResponse"> & {
  * Use `create(NextTurnResponseSchema)` to create a new message.
  */
 export const NextTurnResponseSchema: GenMessage<NextTurnResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 40);
+  messageDesc(file_botcore_v1_runtime, 41);
 
 /**
  * @generated from message botcore.v1.DeletionDoneRequest
@@ -1390,7 +1440,7 @@ export type DeletionDoneRequest = Message<"botcore.v1.DeletionDoneRequest"> & {
  * Use `create(DeletionDoneRequestSchema)` to create a new message.
  */
 export const DeletionDoneRequestSchema: GenMessage<DeletionDoneRequest> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 41);
+  messageDesc(file_botcore_v1_runtime, 42);
 
 /**
  * @generated from message botcore.v1.DeletionDoneResponse
@@ -1403,7 +1453,7 @@ export type DeletionDoneResponse = Message<"botcore.v1.DeletionDoneResponse"> & 
  * Use `create(DeletionDoneResponseSchema)` to create a new message.
  */
 export const DeletionDoneResponseSchema: GenMessage<DeletionDoneResponse> = /*@__PURE__*/
-  messageDesc(file_botcore_v1_runtime, 42);
+  messageDesc(file_botcore_v1_runtime, 43);
 
 /**
  * @generated from enum botcore.v1.Effect

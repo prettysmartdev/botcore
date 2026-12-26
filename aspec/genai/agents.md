@@ -84,6 +84,8 @@ func (s *Step) Interrupted() bool                   // the work may have broken 
   - A turn can have more than one, with the same input: one for each attempt, and one for each time it goes on after it was parked.
   - `turn.requeued` undoes the `turn.started` before it: the runner gave the turn back before it began.
   - A turn that was cancelled before it started has only `turn.ended`. That can come between the events of the turn that runs.
+- The context that a step's function gets has the span of the step, and that of `RunTurn` the span of the turn. So a model or tool client that is instrumented with OpenTelemetry appears below the step that called it, and the runtime has to do nothing for it but pass on the context. A span that the runtime begins itself between two steps goes below the turn, and the steps under it below that. [`operations.md`](../devops/operations.md) has the spans.
+- A step's key is a name. It must not hold a secret or anything of a user's, because every reader of the thread sees it, and botcore's log has it. It is in no span.
 - A runtime must not put a ref's value into an event, a result or an error: everyone who may read the thread gets those, and botcore can't tell, because refs are opaque to it.
 - The TypeScript SDK, and the Rust one (planned), offer the same contract in their own style.
 
@@ -92,6 +94,7 @@ In TypeScript:
 - Typed errors are `BotcoreError` with the code from the schema. A runtime lets the code `parked` out of `runTurn`, as it does `core.ErrParked` in Go.
 - `step` and `ask` return a decoded value. `step` returns what JSON kept of the result on the first run too, so a rerun sees the same.
 - `turn.send` and `step.send` are `Send`. A job that can't be encoded fails the step or the turn it was added to.
+- The span of the step, or of the turn, is the active one of OpenTelemetry instead of being in a context argument. That needs a context manager in the program, as its SDK for Node sets.
 - There is no in-memory transport. Only a Go program can embed botcore, so a TypeScript runner always connects to one.
 - An integer that a JavaScript number can't hold exactly is a `bigint`, in and out, up to 64 bits. A value that JSON can't carry, such as `NaN` or a `Map`, is an error instead of being dropped.
 - The runner renews its leases on Node's event loop. Code that blocks the loop for as long as a lease loses the thread.

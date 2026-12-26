@@ -1348,6 +1348,124 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 	}
 }
 
+// The names behind the identifiers of the metrics: a grant has its own tenant, and the
+// runtimes that a thread of this tenant has or had.
+func TestListNamesWithinTheGrant(t *testing.T) {
+	r := newAccessRig(t)
+	c := r.app.Commands
+	for _, tenant := range []string{"acme", "acme corp", "other"} {
+		r.thread("agent", tenant, "eng")
+	}
+	r.thread("writer", "other")
+	_, runner := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
+	type list func(ctx context.Context, id Identity, ids []string, limit int, page string) (NameList, *Error)
+	lists := map[string]list{"tenants": c.ListTenants, "runtimes": c.ListRuntimes}
+	all := func(do list, id Identity, ids ...string) (names, found []string) {
+		t.Helper()
+		for page := ""; ; {
+			got, e := do(t.Context(), id, ids, 1, page)
+			if e != nil || len(got.Names) > 1 {
+				t.Fatal(got, e)
+			}
+			for _, n := range got.Names {
+				names, found = append(names, n.Name), append(found, n.ID)
+			}
+			if page = got.Next; page == "" {
+				return names, found
+			}
+		}
+	}
+	for what, do := range lists {
+		for who, id := range map[string]Identity{"nobody": {}, "a runner": r.identify(runner), "a grant without read": r.identify(testToken, "write,decide;acme")} {
+			_, e := do(t.Context(), id, nil, 0, "")
+			code(t, "the "+what+" for "+who, e, CodeDenied)
+		}
+	}
+	tenants, tenantIDs := all(c.ListTenants, Local())
+	runtimes, runtimeIDs := all(c.ListRuntimes, Local())
+	if !slices.Equal(tenants, []string{"acme", "acme corp", "other"}) || !slices.Equal(runtimes, []string{"agent", "writer"}) {
+		t.Fatalf("an administrator gets the tenants %q and the runtimes %q", tenants, runtimes)
+	}
+	some := append(slices.Clone(tenantIDs), runtimeIDs[1], "t_000000000000", "other", "")
+	theirs := func(id Identity, who string, want []string) {
+		t.Helper()
+		if got, _ := all(c.ListRuntimes, id); !slices.Equal(got, want) {
+			t.Errorf("%s gets the runtimes %q; want %q", who, got, want)
+		}
+		for i, name := range runtimes {
+			got, e := c.ListRuntimes(t.Context(), id, runtimeIDs[i:i+1], 0, "")
+			if e != nil || got.Next != "" || (len(got.Names) == 1) != slices.Contains(want, name) {
+				t.Errorf("%s asks for %s and gets %+v, %v", who, name, got, e)
+			}
+		}
+	}
+	for _, grant := range []string{"read;acme", "read;acme/eng", "read,write;acme/nobody"} {
+		id := r.identify(testToken, grant)
+		for _, ids := range [][]string{nil, some} {
+			if got, _ := all(c.ListTenants, id, ids...); !slices.Equal(got, []string{"acme"}) {
+				t.Errorf("with the grant %q and the identifiers %q, the tenants are %q", grant, ids, got)
+			}
+		}
+		// Not a word that there is such a tenant.
+		if got, e := c.ListTenants(t.Context(), id, tenantIDs[1:], 0, ""); e != nil || len(got.Names) != 0 || got.Next != "" {
+			t.Errorf("with the grant %q, other tenants are %+v, %v", grant, got, e)
+		}
+		theirs(id, "the grant "+grant, []string{"agent"})
+	}
+	_, service := r.create(NewToken{Kind: "service", Scope: []string{"acme"}, Verbs: []string{"read"}})
+	theirs(r.identify(service), "a service token", []string{"agent"})
+	theirs(r.identify(testToken, "read;other"), "the grant of the other tenant", []string{"agent", "writer"})
+	theirs(r.identify(testToken, "read;nobody"), "a grant of a tenant without a thread", nil)
+	theirs(r.identify(testToken), "an admin token", runtimes)
+	if got, e := c.ListTenants(t.Context(), r.identify(testToken, "read;nobody"), nil, 0, ""); e != nil || len(got.Names) != 0 {
+		t.Errorf("a tenant without a thread is in the list: %+v, %v", got, e)
+	}
+	if got, _ := all(c.ListTenants, Local(), some...); !slices.Equal(got, tenants) {
+		t.Errorf("the tenants with these identifiers are %q", got)
+	}
+	if got, _ := all(c.ListRuntimes, Local(), some...); !slices.Equal(got, []string{"writer"}) {
+		t.Errorf("the runtimes with these identifiers are %q", got)
+	}
+
+	firstRuntime := func(id Identity) string {
+		t.Helper()
+		got, e := c.ListRuntimes(t.Context(), id, nil, 1, "")
+		if e != nil || got.Next == "" {
+			t.Fatalf("%+v, %v; want a page with a next one", got, e)
+		}
+		return got.Next
+	}
+	first, e := c.ListTenants(t.Context(), Local(), nil, 1, "")
+	if e != nil || first.Next == "" {
+		t.Fatalf("%+v, %v; want a page with a next one", first, e)
+	}
+	for what, do := range map[string]func() *Error{
+		"a token for other identifiers": func() *Error { _, e := c.ListTenants(t.Context(), Local(), some, 1, first.Next); return e },
+		"a token of another grant": func() *Error {
+			_, e := c.ListTenants(t.Context(), r.identify(testToken, "read;acme"), nil, 1, first.Next)
+			return e
+		},
+		"a token of an administrator's runtimes": func() *Error {
+			_, e := c.ListRuntimes(t.Context(), r.identify(testToken, "read;other"), nil, 1, firstRuntime(Local()))
+			return e
+		},
+		"a token of another tenant's runtimes": func() *Error {
+			_, e := c.ListRuntimes(t.Context(), r.identify(testToken, "read;acme"), nil, 1, firstRuntime(r.identify(testToken, "read;other")))
+			return e
+		},
+		"a token of the other list": func() *Error { _, e := c.ListRuntimes(t.Context(), Local(), nil, 1, first.Next); return e },
+		"no token":                  func() *Error { _, e := c.ListTenants(t.Context(), Local(), nil, 1, "%"); return e },
+		"a limit below zero":        func() *Error { _, e := c.ListRuntimes(t.Context(), Local(), nil, -1, ""); return e },
+		"too many identifiers":      func() *Error { _, e := c.ListRuntimes(t.Context(), Local(), make([]string, 101), 0, ""); return e },
+		"a zero byte":               func() *Error { _, e := c.ListTenants(t.Context(), Local(), []string{"a\x00"}, 0, ""); return e },
+	} {
+		code(t, what, do(), CodeInvalid)
+	}
+	if _, e := c.ListRuntimes(t.Context(), Local(), make([]string, 100), 0, ""); e != nil {
+		t.Errorf("100 identifiers: %v", e)
+	}
+}
+
 func TestListRunnersNeedsAnAdmin(t *testing.T) {
 	r := newAccessRig(t)
 	r.run()

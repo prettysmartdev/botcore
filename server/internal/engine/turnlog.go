@@ -8,11 +8,12 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
-// turnLog logs what became of turns, once it is committed: see store.Committed. It knows when a turn
-// started only if that was here, so a line without a duration is about one that
-// started at another instance or before the last start of this one.
+// turnLog logs what became of turns, once it is committed: see store.Committed. It
+// knows when a turn started only if that was here, so a line without a duration is
+// about one that started at another instance or before the last start of this one.
 type turnLog struct {
 	log *slog.Logger
 
@@ -33,22 +34,23 @@ func (l *turnLog) add(changes []store.TurnChange) {
 		return
 	}
 	for _, c := range changes {
+		ctx := telemetry.Resume(context.Background(), c.Trace)
 		attrs := []any{"thread", c.Thread.ID, "turn", c.Turn, "tenant", c.Thread.Scope.Tenant(), "runtime", c.Thread.Runtime}
 		switch c.Status {
 		case model.TurnRunning:
 			l.start(c.Turn)
-			l.log.Debug(model.LogTurnStarted, append(attrs, "attempt", c.Attempt)...)
+			l.log.DebugContext(ctx, model.LogTurnStarted, append(attrs, "attempt", c.Start.Attempt)...)
 		case model.TurnParked:
-			l.log.Debug(model.LogTurnParked, attrs...)
+			l.log.DebugContext(ctx, model.LogTurnParked, attrs...)
 		default:
 			attrs = append(attrs, "status", string(c.Status))
 			if took, ok := l.end(c.Turn); ok {
 				attrs = append(attrs, "duration", took.Round(time.Millisecond))
 			}
-			if c.Err != "" {
-				attrs = append(attrs, "error", c.Err)
+			if c.ErrorBytes > 0 {
+				attrs = append(attrs, "error_bytes", c.ErrorBytes)
 			}
-			l.log.Debug(model.LogTurnEnded, attrs...)
+			l.log.DebugContext(ctx, model.LogTurnEnded, attrs...)
 		}
 	}
 }

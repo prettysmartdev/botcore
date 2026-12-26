@@ -27,6 +27,15 @@ Authentication:
 - What a refusal looks like: a verb that is missing is `denied`. A thread outside of the scope is `not found`, like one that doesn't exist. A create and an `Under` selector outside of the scope are `denied`, because the caller named the scope itself.
 - An error in the token is `denied`, and so are a missing and a revoked one. Over HTTP these are status 401 (`unauthenticated`), and every other `denied` is 403. SDKs go by the code in the `ErrorDetail`, which is the same. A stream that its token opened ends with `denied` too. A runner or a reader then stops instead of connecting again.
 
+Traces:
+- A call can carry the context of a trace, in the headers `traceparent` and `tracestate` of the W3C. All calls take them. A submit and a spawn store it with the turn.
+- The SDKs send them. A client's calls have the span of the call, which is below the caller's active one. The calls of a turn have the span of the step, or else of the turn. Without a tracer in the program it is what was active or stored, so the trace isn't cut. The span is also the active one while the call is made, so an instrumentation of the HTTP client goes on below it. Its own span is then the one that botcore gets. `Work`, the heartbeats, `AcceptTurn` and `SaveRefs` have none, whatever is active: they belong to the runner. An instrumentation can begin traces of its own for them.
+- `TurnInfo` in the assignment has it as `trace`, so the runner's spans go into the turn's trace. If botcore makes spans itself, it is that of its `submit` span, and otherwise what the caller sent. It is empty if there is none, and an SDK that doesn't know the field ignores it.
+- `TurnInfo` also has `runtime_id` and `tenant_id`: the identifiers that botcore's metrics and spans have for the thread's runtime and tenant, whether or not this botcore has any metrics or traces itself. The SDKs put them into their telemetry instead of the names. They are empty from a botcore that is older than the fields. Then an SDK leaves them out of its spans, and its metric has `other`.
+- The context of a spawn is only linked: the child's turn has a trace of its own. If the call has none, the link goes to the parent's turn.
+- What can't be read counts as none and is no error. A `tracestate` of more than 512 bytes is left out.
+- It is a hint and nothing else. No access and no decision depends on it.
+
 Conventions:
 - Only plain calls and server streams are used, so everything works over HTTP/1.1.
 - Submits and spawns take a key. A repeat with the same key is a no-op that returns the first result. Keys that start with `child/` or `job/` are botcore's own, and a submit with one is refused: a child's result and a job from an app's queue arrive under them.
@@ -114,6 +123,7 @@ message Lease {
 | List threads, in pages | unary | `read` |
 | List a thread's turns with their steps, in pages | unary | `read` |
 | List the connected runners, in pages | unary | admin token, without a grant |
+| List the tenants, or the runtimes, with their identifiers in the metrics, in pages | unary | `read` |
 | Subscribe to a selector from a cursor | server stream | `read` |
 
 - Steer input goes to the running turn if its runtime can steer, and the answer says so. Otherwise it is queued as a turn.
@@ -160,12 +170,20 @@ message Lease {
 - **The order of steps** is the one in which the database sorts their keys. It is stable, so pages neither skip a step nor repeat one. Postgres sorts by its collation and SQLite by bytes, so the same keys can come in another order on the other: `a`, `B` or `B`, `a`. An app that needs one order sorts them itself.
 - Input that botcore has taken and not yet moved to the queue is no turn yet, as in `ListThreads`. A turn that is submitted while somebody goes through the pages isn't on those that follow.
 
-Pages, the same for all three:
-- For threads and runners, `limit` is 100 by default. More than 500 counts as 500.
+`ListTenants` and `ListRuntimes` give the names behind `tenant_id` and `runtime_id` in the metrics, which the traces have as `botcore.tenant.id` and `botcore.runtime.id`, and a turn that goes to a runner as `tenant_id` and `runtime_id`. Each entry has an `id` and a `name`, and nothing else.
+
+- **What is in them.** The tenant and the runtime of every thread that was created since the tables have version 103, also by a spawn, and of those that were there when they got it. They stay if the thread is deleted after that. A runtime is there once a thread names it, whether a runner serves it or not. The database stores the name in the transaction that creates the thread, also if that was an instance of an older version that was running when the tables were migrated. So every identifier that the metrics and the traces show has its name here from the start.
+- **Filter.** `ids` are identifiers, at most 100. More are `invalid`. Without any, the list has all. One that nothing has is left out, and so is one of the other kind.
+- **Rights.** They take `read`. An administrator gets all tenants and all runtimes. A grant gets only the tenant of its scope, and only the runtimes that a thread of that tenant has or had, wherever in the tenant it is. The identifier of any other one is left out, as if nothing had it, so nobody learns from the answer that it exists. Runner tokens are `denied`.
+- The BFF doesn't have them. A dashboard for people asks from its server.
+
+Pages, the same for all of them:
+- For all but turns, `limit` is 100 by default. More than 500 counts as 500.
 - `next_page_token` goes into the next request with the same filters or the same thread. Any other with it is `invalid`. It is sealed: only botcore can read it, and one that botcore didn't give out, or that was changed, is `invalid`. It works at any instance of the installation, and has no end of its own. Two tokens for the same place are different.
 - Only an empty `next_page_token` says that the list is over. A page can have few entries or none before that, because botcore looks at a limited number of threads for each.
+- Tenants and runtimes are sorted by the bytes of their names. One that is new meanwhile is on a later page or on none.
 - The order of threads and runners is botcore's own and stays the same from page to page. A thread that is there and fits all the time comes exactly once. One that changes meanwhile can be missing.
-- The SDKs also have a walk through all pages: `AllThreads`, `AllRunners` and `AllTurns` in Go, `allThreads`, `allRunners` and `allTurns` in TypeScript. The one for turns gives each turn with all of its steps.
+- The SDKs also have a walk through all pages: `AllThreads`, `AllRunners`, `AllTurns`, `AllTenants` and `AllRuntimes` in Go, and the same with a small `a` in TypeScript. The one for turns gives each turn with all of its steps.
 
 ### Subscribe
 
@@ -261,6 +279,7 @@ The app chooses the prefix of the paths. All bodies are JSON. A request is check
   2. Else, if there is a `Sec-Fetch-Site`, it has to be `same-origin` or `none`. A subdomain of the same site is refused too.
   3. Else, if there is an `Origin`, its host and port have to be those of the header `Host`. Browsers leave out `Sec-Fetch-Site` on a page without TLS. If a proxy changes `Host` there, the app lists its origin.
   4. A request with neither header doesn't come from a page of another site, because a browser sends `Origin` with every such POST.
+- The headers `traceparent` and `tracestate` are ignored. With `TrustTraceparent` (`trustTraceparent`) the calls to botcore go on in the trace that `traceparent` names, unless the app has begun a span itself. [`security.md`](security.md) says why that isn't the default.
 - The BFF sends no CORS headers, also to an origin in the list. The app does that in front of it.
 - Every answer, streams included, has the header `X-Content-Type-Options: nosniff`.
 - Creating and deleting threads is up to the app's own backend, with the client part.

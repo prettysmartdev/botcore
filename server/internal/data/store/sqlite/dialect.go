@@ -11,6 +11,7 @@ import (
 // dialect has SQLite's words for the operations that both stores share.
 var dialect = ops.New(ops.Dialect{
 	Now:      `:now`,
+	Began:    `:now`,
 	In:       `IN (SELECT value FROM json_each(%s))`,
 	Rows:     `SELECT value AS id FROM json_each(%s)`,
 	IsUnique: isUnique,
@@ -25,8 +26,8 @@ var dialect = ops.New(ops.Dialect{
 		`UPDATE signals SET cancelled = 1
 			WHERE thread_id IN (SELECT value FROM json_each($1)) AND kind = 'steer' AND used_at IS NULL AND $2 IS NULL`,
 		`UPDATE threads SET settle = 1, ` + makeReady + ` WHERE id IN (SELECT thread_id` + marked + `)`,
-		`SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
-			FROM (SELECT id, thread_id, n, status` + marked + `) m JOIN threads w ON w.id = m.thread_id
+		`SELECT w.id, w.tenant, coalesce(w.owner, ''), m.id, m.trace, coalesce(w.lease_until > :lease, 0) AND m.status = 'running'
+			FROM (SELECT id, thread_id, n, status, coalesce(trace_context, '') AS trace` + marked + `) m JOIN threads w ON w.id = m.thread_id
 			ORDER BY w.id, m.n`,
 	},
 	LeaveDeletions: `INSERT INTO deletions (thread_id, runtime, tenant, scope, refs, created_at, sent_until)
@@ -38,6 +39,7 @@ var dialect = ops.New(ops.Dialect{
 						AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.thread_id = t.id AND r.key = d.key))
 		), :now, t.lease_until -- null without an owner
 		FROM threads t WHERE t.id IN (SELECT value FROM json_each($1)) ORDER BY t.depth DESC, t.id`,
+	NameThread: nameThread,
 })
 
 // marked are the open turns of the threads $1, or of these just the turn $2.

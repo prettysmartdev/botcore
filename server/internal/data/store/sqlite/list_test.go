@@ -68,6 +68,26 @@ func TestListPlans(t *testing.T) {
 			t.Errorf("%s read a whole table:\n%s", what, got)
 		}
 	}
+	for _, tc := range []struct {
+		f    store.NameFilter
+		want string
+	}{
+		{store.NameFilter{}, "PRIMARY KEY (kind=? AND name>?)"},
+		{store.NameFilter{Name: "a"}, "PRIMARY KEY (kind=? AND name=?)"},
+		{store.NameFilter{IDs: []string{"t_a", "t_b"}}, "COVERING INDEX known_names_id (kind=? AND id=?"},
+	} {
+		tc.f.Kind = model.NameTenant
+		query, args := namesQuery(tc.f, "a", 10)
+		if got := plan(query, args...); !strings.Contains(got, tc.want) || strings.Contains(got, "SCAN known_names") {
+			t.Errorf("the names of %+v\ndon't use %s:\n%s", tc.f, tc.want, got)
+		}
+	}
+	for _, ids := range [][]string{nil, {"r_a", "r_b"}} {
+		query, args := namesQuery(store.NameFilter{Kind: model.NameRuntime, Tenant: "a", IDs: ids}, "a", 10)
+		if got := plan(query, args...); !strings.Contains(got, "PRIMARY KEY (tenant=? AND runtime") || strings.Contains(got, "SCAN known") {
+			t.Errorf("the runtimes of a tenant with the identifiers %q:\n%s", ids, got)
+		}
+	}
 	turns := plan(turnsQuery, id, 1<<62, 0, 11, "", 101)
 	for _, want := range []string{"sqlite_autoindex_turns_2 (thread_id=? AND n>? AND n<?)", "sqlite_autoindex_steps_1 (turn_id=? AND key>?)"} {
 		if !strings.Contains(turns, want) {

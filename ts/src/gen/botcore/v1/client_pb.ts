@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file botcore/v1/client.proto.
  */
 export const file_botcore_v1_client: GenFile = /*@__PURE__*/
-  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCKrAQoSTGlzdFRocmVhZHNSZXF1ZXN0EiQKBXVuZGVyGAEgASgLMhUuYm90Y29yZS52MS5TY29wZVBhdGgSDwoHcnVudGltZRgCIAEoCRIoCgZzdGF0dXMYAyABKA4yGC5ib3Rjb3JlLnYxLlRocmVhZFN0YXR1cxIRCglpZF9wcmVmaXgYBCABKAkSDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJaChNMaXN0VGhyZWFkc1Jlc3BvbnNlEioKB3RocmVhZHMYASADKAsyGS5ib3Rjb3JlLnYxLlRocmVhZFN1bW1hcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJItoCCg1UaHJlYWRTdW1tYXJ5EgoKAmlkGAEgASgJEg0KBXNjb3BlGAIgAygJEg8KB3J1bnRpbWUYAyABKAkSCwoDYm90GAQgASgJEhMKC2JvdF92ZXJzaW9uGAUgASgFEigKBnN0YXR1cxgGIAEoDjIYLmJvdGNvcmUudjEuVGhyZWFkU3RhdHVzEhgKEHVuZmluaXNoZWRfdHVybnMYByABKAUSFwoPcnVudGltZV92ZXJzaW9uGAggASgJEhUKDXF1ZXN0aW9uX29wZW4YCSABKAgSEQoJcnVubmVyX2lkGAogASgJEhUKDWxlYXNlX2V4cGlyZWQYCyABKAgSLgoKY3JlYXRlZF9hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJYWN0aXZlX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI3ChJMaXN0UnVubmVyc1JlcXVlc3QSDQoFbGltaXQYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCSJcChNMaXN0UnVubmVyc1Jlc3BvbnNlEiwKB3J1bm5lcnMYASADKAsyGy5ib3Rjb3JlLnYxLkNvbm5lY3RlZFJ1bm5lchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkipAIKD0Nvbm5lY3RlZFJ1bm5lchIKCgJpZBgBIAEoCRIQCgh0b2tlbl9pZBgCIAEoCRIpCghydW50aW1lcxgDIAMoCzIXLmJvdGNvcmUudjEuUnVudGltZUluZm8SDwoHdGVuYW50cxgEIAMoCRITCgttYXhfdGhyZWFkcxgFIAEoBRIUCgxoZWxkX3RocmVhZHMYBiABKAUSMAoMY29ubmVjdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtpbnN0YW5jZV9pZBgJIAEoCRIYChBwcm90b2NvbF92ZXJzaW9uGAogASgJIkgKEExpc3RUdXJuc1JlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEhIKCnBhZ2VfdG9rZW4YAyABKAkiVAoRTGlzdFR1cm5zUmVzcG9uc2USJgoFdHVybnMYASADKAsyFy5ib3Rjb3JlLnYxLlR1cm5TdW1tYXJ5EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSLNAgoLVHVyblN1bW1hcnkSCgoCaWQYASABKAkSJgoGc3RhdHVzGAIgASgOMhYuYm90Y29yZS52MS5UdXJuU3RhdHVzEhAKCGF0dGVtcHRzGAMgASgFEhcKD3J1bnRpbWVfdmVyc2lvbhgEIAEoCRIVCg1xdWVzdGlvbl9vcGVuGAUgASgIEi4KCmNyZWF0ZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnN0YXJ0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCGVuZGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBImCgVzdGVwcxgJIAMoCzIXLmJvdGNvcmUudjEuU3RlcFN1bW1hcnkSEgoKbW9yZV9zdGVwcxgKIAEoCSKmAQoLU3RlcFN1bW1hcnkSCwoDa2V5GAEgASgJEiIKBmVmZmVjdBgCIAEoDjISLmJvdGNvcmUudjEuRWZmZWN0EiYKBnN0YXR1cxgDIAEoDjIWLmJvdGNvcmUudjEuU3RlcFN0YXR1cxIQCghhdHRlbXB0cxgEIAEoBRIsCghiZWdhbl9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAqVwoKU3VibWl0TW9kZRIbChdTVUJNSVRfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNVQk1JVF9NT0RFX1FVRVVFEAESFQoRU1VCTUlUX01PREVfU1RFRVIQAiqHAQoNQW5zd2VyUmVmdXNhbBIeChpBTlNXRVJfUkVGVVNBTF9VTlNQRUNJRklFRBAAEhsKF0FOU1dFUl9SRUZVU0FMX0FOU1dFUkVEEAESGgoWQU5TV0VSX1JFRlVTQUxfRVhQSVJFRBACEh0KGUFOU1dFUl9SRUZVU0FMX1RVUk5fRU5ERUQQAyppCg5TdWJzY3JpYmVTdGFydBIfChtTVUJTQ1JJQkVfU1RBUlRfVU5TUEVDSUZJRUQQABIXChNTVUJTQ1JJQkVfU1RBUlRfTk9XEAESHQoZU1VCU0NSSUJFX1NUQVJUX0JFR0lOTklORxACKpQBCgxUaHJlYWRTdGF0dXMSHQoZVEhSRUFEX1NUQVRVU19VTlNQRUNJRklFRBAAEhYKElRIUkVBRF9TVEFUVVNfSURMRRABEhgKFFRIUkVBRF9TVEFUVVNfUVVFVUVEEAISGQoVVEhSRUFEX1NUQVRVU19SVU5OSU5HEAMSGAoUVEhSRUFEX1NUQVRVU19QQVJLRUQQBCqlAQoKU3RlcFN0YXR1cxIbChdTVEVQX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE1NURVBfU1RBVFVTX1JVTk5JTkcQARIUChBTVEVQX1NUQVRVU19ET05FEAISFgoSU1RFUF9TVEFUVVNfRkFJTEVEEAMSFwoTU1RFUF9TVEFUVVNfVU5LTk9XThAEEhoKFlNURVBfU1RBVFVTX1VORklOSVNIRUQQBTLrBgoNQ2xpZW50U2VydmljZRJRCgxDcmVhdGVUaHJlYWQSHy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QaIC5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlc3BvbnNlEj8KBlN1Ym1pdBIZLmJvdGNvcmUudjEuU3VibWl0UmVxdWVzdBoaLmJvdGNvcmUudjEuU3VibWl0UmVzcG9uc2USPwoGQW5zd2VyEhkuYm90Y29yZS52MS5BbnN3ZXJSZXF1ZXN0GhouYm90Y29yZS52MS5BbnN3ZXJSZXNwb25zZRI/CgZDYW5jZWwSGS5ib3Rjb3JlLnYxLkNhbmNlbFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkNhbmNlbFJlc3BvbnNlEj8KBkRlbGV0ZRIZLmJvdGNvcmUudjEuRGVsZXRlUmVxdWVzdBoaLmJvdGNvcmUudjEuRGVsZXRlUmVzcG9uc2USSwoKTGlzdEV2ZW50cxIdLmJvdGNvcmUudjEuTGlzdEV2ZW50c1JlcXVlc3QaHi5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXNwb25zZRI/CgZQdXRCb3QSGS5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlB1dEJvdFJlc3BvbnNlEj8KBkdldEJvdBIZLmJvdGNvcmUudjEuR2V0Qm90UmVxdWVzdBoaLmJvdGNvcmUudjEuR2V0Qm90UmVzcG9uc2USSgoJU3Vic2NyaWJlEhwuYm90Y29yZS52MS5TdWJzY3JpYmVSZXF1ZXN0Gh0uYm90Y29yZS52MS5TdWJzY3JpYmVSZXNwb25zZTABEk4KC0xpc3RUaHJlYWRzEh4uYm90Y29yZS52MS5MaXN0VGhyZWFkc1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RUaHJlYWRzUmVzcG9uc2USTgoLTGlzdFJ1bm5lcnMSHi5ib3Rjb3JlLnYxLkxpc3RSdW5uZXJzUmVxdWVzdBofLmJvdGNvcmUudjEuTGlzdFJ1bm5lcnNSZXNwb25zZRJICglMaXN0VHVybnMSHC5ib3Rjb3JlLnYxLkxpc3RUdXJuc1JlcXVlc3QaHS5ib3Rjb3JlLnYxLkxpc3RUdXJuc1Jlc3BvbnNlQkJaQGdpdGh1Yi5jb20vcHJldHR5c21hcnRkZXYvYm90Y29yZS9wcm90by9nZW4vYm90Y29yZS92MTtib3Rjb3JldjFiBnByb3RvMw", [file_botcore_v1_common, file_botcore_v1_runtime, file_google_protobuf_timestamp]);
+  fileDesc("Chdib3Rjb3JlL3YxL2NsaWVudC5wcm90bxIKYm90Y29yZS52MSK7AQoTQ3JlYXRlVGhyZWFkUmVxdWVzdBINCgVzY29wZRgBIAMoCRI7CgZsYWJlbHMYAiADKAsyKy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QuTGFiZWxzRW50cnkSEQoHcnVudGltZRgDIAEoCUgAEg0KA2JvdBgEIAEoCUgAGi0KC0xhYmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCBwoFYWdlbnQiKQoUQ3JlYXRlVGhyZWFkUmVzcG9uc2USEQoJdGhyZWFkX2lkGAEgASgJInkKDVN1Ym1pdFJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEiIKBWlucHV0GAIgAygLMhMuYm90Y29yZS52MS5NZXNzYWdlEgsKA2tleRgDIAEoCRIkCgRtb2RlGAQgASgOMhYuYm90Y29yZS52MS5TdWJtaXRNb2RlIkMKDlN1Ym1pdFJlc3BvbnNlEg8KB3R1cm5faWQYASABKAkSDwoHY3JlYXRlZBgCIAEoCBIPCgdzdGVlcmVkGAMgASgIIlAKDUFuc3dlclJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg8KB3R1cm5faWQYAiABKAkSCwoDa2V5GAMgASgJEg4KBmFuc3dlchgEIAEoDCJOCg5BbnN3ZXJSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIqCgdyZWZ1c2FsGAIgASgOMhkuYm90Y29yZS52MS5BbnN3ZXJSZWZ1c2FsIlQKDUNhbmNlbFJlcXVlc3QSEQoHdHVybl9pZBgBIAEoCUgAEhMKCXRocmVhZF9pZBgCIAEoCUgAEhEKB3RyZWVfaWQYAyABKAlIAEIICgZ0YXJnZXQiEAoOQ2FuY2VsUmVzcG9uc2UiMAoNRGVsZXRlUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSDAoEdHJlZRgCIAEoCCIQCg5EZWxldGVSZXNwb25zZSJqChFMaXN0RXZlbnRzUmVxdWVzdBIRCgl0aHJlYWRfaWQYASABKAkSEQoJYWZ0ZXJfc2VxGAIgASgDEg0KBWxpbWl0GAMgASgFEiAKBWxlYXNlGAQgASgLMhEuYm90Y29yZS52MS5MZWFzZSJJChJMaXN0RXZlbnRzUmVzcG9uc2USIQoGZXZlbnRzGAEgAygLMhEuYm90Y29yZS52MS5FdmVudBIQCghsYXN0X3NlcRgCIAEoAyKLAQoDQm90EgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoBRIPCgdydW50aW1lGAMgASgJEicKBHJlZnMYBCADKAsyGS5ib3Rjb3JlLnYxLkJvdC5SZWZzRW50cnkaKwoJUmVmc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEijgEKDVB1dEJvdFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIPCgdydW50aW1lGAIgASgJEjEKBHJlZnMYAyADKAsyIy5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QuUmVmc0VudHJ5GisKCVJlZnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIj8KDlB1dEJvdFJlc3BvbnNlEhwKA2JvdBgBIAEoCzIPLmJvdGNvcmUudjEuQm90Eg8KB2NyZWF0ZWQYAiABKAgiLgoNR2V0Qm90UmVxdWVzdBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAUiLgoOR2V0Qm90UmVzcG9uc2USHAoDYm90GAEgASgLMg8uYm90Y29yZS52MS5Cb3QihwEKCFNlbGVjdG9yEhMKCXRocmVhZF9pZBgBIAEoCUgAEhEKB3RyZWVfaWQYAiABKAlIABImCgV1bmRlchgDIAEoCzIVLmJvdGNvcmUudjEuU2NvcGVQYXRoSAASIwoGYW55X29mGAQgASgLMhEuYm90Y29yZS52MS5BbnlPZkgAQgYKBHJ1bGUiGgoJU2NvcGVQYXRoEg0KBXRpZXJzGAEgAygJIjAKBUFueU9mEicKCXNlbGVjdG9ycxgBIAMoCzIULmJvdGNvcmUudjEuU2VsZWN0b3IidQoQU3Vic2NyaWJlUmVxdWVzdBImCghzZWxlY3RvchgBIAEoCzIULmJvdGNvcmUudjEuU2VsZWN0b3ISDgoGY3Vyc29yGAIgASgJEikKBXN0YXJ0GAMgASgOMhouYm90Y29yZS52MS5TdWJzY3JpYmVTdGFydCLTAQoRU3Vic2NyaWJlUmVzcG9uc2USDgoGY3Vyc29yGAEgASgJEiIKBWV2ZW50GAIgASgLMhEuYm90Y29yZS52MS5FdmVudEgAEisKCmVhcmx5X3RleHQYAyABKAsyFS5ib3Rjb3JlLnYxLkVhcmx5VGV4dEgAEiwKCmNoZWNrcG9pbnQYBCABKAsyFi5ib3Rjb3JlLnYxLkNoZWNrcG9pbnRIABIkCgZyZWxvYWQYBSABKAsyEi5ib3Rjb3JlLnYxLlJlbG9hZEgAQgkKB21lc3NhZ2UicAoJRWFybHlUZXh0EhEKCXRocmVhZF9pZBgBIAEoCRIPCgd0dXJuX2lkGAIgASgJEhAKCHN0ZXBfa2V5GAMgASgJEg8KB2F0dGVtcHQYBCABKAUSDgoGb2Zmc2V0GAUgASgDEgwKBHRleHQYBiABKAkiGgoKQ2hlY2twb2ludBIMCgRsaXZlGAEgASgIIggKBlJlbG9hZCKrAQoSTGlzdFRocmVhZHNSZXF1ZXN0EiQKBXVuZGVyGAEgASgLMhUuYm90Y29yZS52MS5TY29wZVBhdGgSDwoHcnVudGltZRgCIAEoCRIoCgZzdGF0dXMYAyABKA4yGC5ib3Rjb3JlLnYxLlRocmVhZFN0YXR1cxIRCglpZF9wcmVmaXgYBCABKAkSDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJaChNMaXN0VGhyZWFkc1Jlc3BvbnNlEioKB3RocmVhZHMYASADKAsyGS5ib3Rjb3JlLnYxLlRocmVhZFN1bW1hcnkSFwoPbmV4dF9wYWdlX3Rva2VuGAIgASgJItoCCg1UaHJlYWRTdW1tYXJ5EgoKAmlkGAEgASgJEg0KBXNjb3BlGAIgAygJEg8KB3J1bnRpbWUYAyABKAkSCwoDYm90GAQgASgJEhMKC2JvdF92ZXJzaW9uGAUgASgFEigKBnN0YXR1cxgGIAEoDjIYLmJvdGNvcmUudjEuVGhyZWFkU3RhdHVzEhgKEHVuZmluaXNoZWRfdHVybnMYByABKAUSFwoPcnVudGltZV92ZXJzaW9uGAggASgJEhUKDXF1ZXN0aW9uX29wZW4YCSABKAgSEQoJcnVubmVyX2lkGAogASgJEhUKDWxlYXNlX2V4cGlyZWQYCyABKAgSLgoKY3JlYXRlZF9hdBgMIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJYWN0aXZlX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI3ChJMaXN0UnVubmVyc1JlcXVlc3QSDQoFbGltaXQYASABKAUSEgoKcGFnZV90b2tlbhgCIAEoCSJcChNMaXN0UnVubmVyc1Jlc3BvbnNlEiwKB3J1bm5lcnMYASADKAsyGy5ib3Rjb3JlLnYxLkNvbm5lY3RlZFJ1bm5lchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkipAIKD0Nvbm5lY3RlZFJ1bm5lchIKCgJpZBgBIAEoCRIQCgh0b2tlbl9pZBgCIAEoCRIpCghydW50aW1lcxgDIAMoCzIXLmJvdGNvcmUudjEuUnVudGltZUluZm8SDwoHdGVuYW50cxgEIAMoCRITCgttYXhfdGhyZWFkcxgFIAEoBRIUCgxoZWxkX3RocmVhZHMYBiABKAUSMAoMY29ubmVjdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIrCgdzZWVuX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtpbnN0YW5jZV9pZBgJIAEoCRIYChBwcm90b2NvbF92ZXJzaW9uGAogASgJIkgKEExpc3RUdXJuc1JlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEg0KBWxpbWl0GAIgASgFEhIKCnBhZ2VfdG9rZW4YAyABKAkiVAoRTGlzdFR1cm5zUmVzcG9uc2USJgoFdHVybnMYASADKAsyFy5ib3Rjb3JlLnYxLlR1cm5TdW1tYXJ5EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSLNAgoLVHVyblN1bW1hcnkSCgoCaWQYASABKAkSJgoGc3RhdHVzGAIgASgOMhYuYm90Y29yZS52MS5UdXJuU3RhdHVzEhAKCGF0dGVtcHRzGAMgASgFEhcKD3J1bnRpbWVfdmVyc2lvbhgEIAEoCRIVCg1xdWVzdGlvbl9vcGVuGAUgASgIEi4KCmNyZWF0ZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnN0YXJ0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCGVuZGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBImCgVzdGVwcxgJIAMoCzIXLmJvdGNvcmUudjEuU3RlcFN1bW1hcnkSEgoKbW9yZV9zdGVwcxgKIAEoCSKmAQoLU3RlcFN1bW1hcnkSCwoDa2V5GAEgASgJEiIKBmVmZmVjdBgCIAEoDjISLmJvdGNvcmUudjEuRWZmZWN0EiYKBnN0YXR1cxgDIAEoDjIWLmJvdGNvcmUudjEuU3RlcFN0YXR1cxIQCghhdHRlbXB0cxgEIAEoBRIsCghiZWdhbl9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiRAoSTGlzdFRlbmFudHNSZXF1ZXN0Eg0KBWxpbWl0GAEgASgFEhIKCnBhZ2VfdG9rZW4YAiABKAkSCwoDaWRzGAMgAygJIlMKE0xpc3RUZW5hbnRzUmVzcG9uc2USIwoHdGVuYW50cxgBIAMoCzISLmJvdGNvcmUudjEuVGVuYW50EhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIiCgZUZW5hbnQSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCSJFChNMaXN0UnVudGltZXNSZXF1ZXN0Eg0KBWxpbWl0GAEgASgFEhIKCnBhZ2VfdG9rZW4YAiABKAkSCwoDaWRzGAMgAygJIlYKFExpc3RSdW50aW1lc1Jlc3BvbnNlEiUKCHJ1bnRpbWVzGAEgAygLMhMuYm90Y29yZS52MS5SdW50aW1lEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIjCgdSdW50aW1lEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkqVwoKU3VibWl0TW9kZRIbChdTVUJNSVRfTU9ERV9VTlNQRUNJRklFRBAAEhUKEVNVQk1JVF9NT0RFX1FVRVVFEAESFQoRU1VCTUlUX01PREVfU1RFRVIQAiqHAQoNQW5zd2VyUmVmdXNhbBIeChpBTlNXRVJfUkVGVVNBTF9VTlNQRUNJRklFRBAAEhsKF0FOU1dFUl9SRUZVU0FMX0FOU1dFUkVEEAESGgoWQU5TV0VSX1JFRlVTQUxfRVhQSVJFRBACEh0KGUFOU1dFUl9SRUZVU0FMX1RVUk5fRU5ERUQQAyppCg5TdWJzY3JpYmVTdGFydBIfChtTVUJTQ1JJQkVfU1RBUlRfVU5TUEVDSUZJRUQQABIXChNTVUJTQ1JJQkVfU1RBUlRfTk9XEAESHQoZU1VCU0NSSUJFX1NUQVJUX0JFR0lOTklORxACKpQBCgxUaHJlYWRTdGF0dXMSHQoZVEhSRUFEX1NUQVRVU19VTlNQRUNJRklFRBAAEhYKElRIUkVBRF9TVEFUVVNfSURMRRABEhgKFFRIUkVBRF9TVEFUVVNfUVVFVUVEEAISGQoVVEhSRUFEX1NUQVRVU19SVU5OSU5HEAMSGAoUVEhSRUFEX1NUQVRVU19QQVJLRUQQBCqlAQoKU3RlcFN0YXR1cxIbChdTVEVQX1NUQVRVU19VTlNQRUNJRklFRBAAEhcKE1NURVBfU1RBVFVTX1JVTk5JTkcQARIUChBTVEVQX1NUQVRVU19ET05FEAISFgoSU1RFUF9TVEFUVVNfRkFJTEVEEAMSFwoTU1RFUF9TVEFUVVNfVU5LTk9XThAEEhoKFlNURVBfU1RBVFVTX1VORklOSVNIRUQQBTKOCAoNQ2xpZW50U2VydmljZRJRCgxDcmVhdGVUaHJlYWQSHy5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlcXVlc3QaIC5ib3Rjb3JlLnYxLkNyZWF0ZVRocmVhZFJlc3BvbnNlEj8KBlN1Ym1pdBIZLmJvdGNvcmUudjEuU3VibWl0UmVxdWVzdBoaLmJvdGNvcmUudjEuU3VibWl0UmVzcG9uc2USPwoGQW5zd2VyEhkuYm90Y29yZS52MS5BbnN3ZXJSZXF1ZXN0GhouYm90Y29yZS52MS5BbnN3ZXJSZXNwb25zZRI/CgZDYW5jZWwSGS5ib3Rjb3JlLnYxLkNhbmNlbFJlcXVlc3QaGi5ib3Rjb3JlLnYxLkNhbmNlbFJlc3BvbnNlEj8KBkRlbGV0ZRIZLmJvdGNvcmUudjEuRGVsZXRlUmVxdWVzdBoaLmJvdGNvcmUudjEuRGVsZXRlUmVzcG9uc2USSwoKTGlzdEV2ZW50cxIdLmJvdGNvcmUudjEuTGlzdEV2ZW50c1JlcXVlc3QaHi5ib3Rjb3JlLnYxLkxpc3RFdmVudHNSZXNwb25zZRI/CgZQdXRCb3QSGS5ib3Rjb3JlLnYxLlB1dEJvdFJlcXVlc3QaGi5ib3Rjb3JlLnYxLlB1dEJvdFJlc3BvbnNlEj8KBkdldEJvdBIZLmJvdGNvcmUudjEuR2V0Qm90UmVxdWVzdBoaLmJvdGNvcmUudjEuR2V0Qm90UmVzcG9uc2USSgoJU3Vic2NyaWJlEhwuYm90Y29yZS52MS5TdWJzY3JpYmVSZXF1ZXN0Gh0uYm90Y29yZS52MS5TdWJzY3JpYmVSZXNwb25zZTABEk4KC0xpc3RUaHJlYWRzEh4uYm90Y29yZS52MS5MaXN0VGhyZWFkc1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RUaHJlYWRzUmVzcG9uc2USTgoLTGlzdFJ1bm5lcnMSHi5ib3Rjb3JlLnYxLkxpc3RSdW5uZXJzUmVxdWVzdBofLmJvdGNvcmUudjEuTGlzdFJ1bm5lcnNSZXNwb25zZRJICglMaXN0VHVybnMSHC5ib3Rjb3JlLnYxLkxpc3RUdXJuc1JlcXVlc3QaHS5ib3Rjb3JlLnYxLkxpc3RUdXJuc1Jlc3BvbnNlEk4KC0xpc3RUZW5hbnRzEh4uYm90Y29yZS52MS5MaXN0VGVuYW50c1JlcXVlc3QaHy5ib3Rjb3JlLnYxLkxpc3RUZW5hbnRzUmVzcG9uc2USUQoMTGlzdFJ1bnRpbWVzEh8uYm90Y29yZS52MS5MaXN0UnVudGltZXNSZXF1ZXN0GiAuYm90Y29yZS52MS5MaXN0UnVudGltZXNSZXNwb25zZUJCWkBnaXRodWIuY29tL3ByZXR0eXNtYXJ0ZGV2L2JvdGNvcmUvcHJvdG8vZ2VuL2JvdGNvcmUvdjE7Ym90Y29yZXYxYgZwcm90bzM", [file_botcore_v1_common, file_botcore_v1_runtime, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message botcore.v1.CreateThreadRequest
@@ -1275,6 +1275,187 @@ export const StepSummarySchema: GenMessage<StepSummary> = /*@__PURE__*/
   messageDesc(file_botcore_v1_client, 34);
 
 /**
+ * @generated from message botcore.v1.ListTenantsRequest
+ */
+export type ListTenantsRequest = Message<"botcore.v1.ListTenantsRequest"> & {
+  /**
+   * At most this many. 0 means the server's default.
+   *
+   * @generated from field: int32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * The next_page_token of the page before, with the same ids. Empty for the first
+   * page.
+   *
+   * @generated from field: string page_token = 2;
+   */
+  pageToken: string;
+
+  /**
+   * Only the tenants with these identifiers, at most 100. Empty means all. One that
+   * leads to no name, or to one outside of the grant, is left out of the answer, and
+   * is no error.
+   *
+   * @generated from field: repeated string ids = 3;
+   */
+  ids: string[];
+};
+
+/**
+ * Describes the message botcore.v1.ListTenantsRequest.
+ * Use `create(ListTenantsRequestSchema)` to create a new message.
+ */
+export const ListTenantsRequestSchema: GenMessage<ListTenantsRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 35);
+
+/**
+ * @generated from message botcore.v1.ListTenantsResponse
+ */
+export type ListTenantsResponse = Message<"botcore.v1.ListTenantsResponse"> & {
+  /**
+   * In the order of the names, byte by byte.
+   *
+   * @generated from field: repeated botcore.v1.Tenant tenants = 1;
+   */
+  tenants: Tenant[];
+
+  /**
+   * Empty on the last page.
+   *
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListTenantsResponse.
+ * Use `create(ListTenantsResponseSchema)` to create a new message.
+ */
+export const ListTenantsResponseSchema: GenMessage<ListTenantsResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 36);
+
+/**
+ * Tenant is the first tier of the scope of a thread. A tenant is listed once it has
+ * had a thread, also after that was deleted.
+ *
+ * @generated from message botcore.v1.Tenant
+ */
+export type Tenant = Message<"botcore.v1.Tenant"> & {
+  /**
+   * The value of the label tenant_id in the metrics and of the attribute
+   * botcore.tenant.id in the traces, such as "t_lmqmuyzth33n". It is a keyed hash of
+   * the name, which is the same in all of an installation.
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message botcore.v1.Tenant.
+ * Use `create(TenantSchema)` to create a new message.
+ */
+export const TenantSchema: GenMessage<Tenant> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 37);
+
+/**
+ * @generated from message botcore.v1.ListRuntimesRequest
+ */
+export type ListRuntimesRequest = Message<"botcore.v1.ListRuntimesRequest"> & {
+  /**
+   * At most this many. 0 means the server's default.
+   *
+   * @generated from field: int32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * The next_page_token of the page before, with the same ids. Empty for the first
+   * page.
+   *
+   * @generated from field: string page_token = 2;
+   */
+  pageToken: string;
+
+  /**
+   * Only the runtimes with these identifiers, at most 100. Empty means all. One that
+   * leads to no name, or to one that no thread of the grant's tenant has or had, is
+   * left out of the answer, and is no error.
+   *
+   * @generated from field: repeated string ids = 3;
+   */
+  ids: string[];
+};
+
+/**
+ * Describes the message botcore.v1.ListRuntimesRequest.
+ * Use `create(ListRuntimesRequestSchema)` to create a new message.
+ */
+export const ListRuntimesRequestSchema: GenMessage<ListRuntimesRequest> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 38);
+
+/**
+ * @generated from message botcore.v1.ListRuntimesResponse
+ */
+export type ListRuntimesResponse = Message<"botcore.v1.ListRuntimesResponse"> & {
+  /**
+   * In the order of the names, byte by byte.
+   *
+   * @generated from field: repeated botcore.v1.Runtime runtimes = 1;
+   */
+  runtimes: Runtime[];
+
+  /**
+   * Empty on the last page.
+   *
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message botcore.v1.ListRuntimesResponse.
+ * Use `create(ListRuntimesResponseSchema)` to create a new message.
+ */
+export const ListRuntimesResponseSchema: GenMessage<ListRuntimesResponse> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 39);
+
+/**
+ * Runtime is one that a thread was created with. It is listed once there was such a
+ * thread, also after that was deleted, and whether or not a runner has ever had it.
+ *
+ * @generated from message botcore.v1.Runtime
+ */
+export type Runtime = Message<"botcore.v1.Runtime"> & {
+  /**
+   * The value of the label runtime_id in the metrics and of the attribute
+   * botcore.runtime.id in the traces, such as "r_txkeqhiinajd".
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message botcore.v1.Runtime.
+ * Use `create(RuntimeSchema)` to create a new message.
+ */
+export const RuntimeSchema: GenMessage<Runtime> = /*@__PURE__*/
+  messageDesc(file_botcore_v1_client, 40);
+
+/**
  * SubmitMode says what happens to input that arrives while a turn runs.
  *
  * @generated from enum botcore.v1.SubmitMode
@@ -1608,6 +1789,29 @@ export const ClientService: GenService<{
     methodKind: "unary";
     input: typeof ListTurnsRequestSchema;
     output: typeof ListTurnsResponseSchema;
+  },
+  /**
+   * Lists the names of tenants, with the identifiers that they have in botcore's
+   * metrics, a page at a time. It needs the verb read. A grant covers one tenant,
+   * that of its scope, and the list has no other. Only an administrator gets all.
+   *
+   * @generated from rpc botcore.v1.ClientService.ListTenants
+   */
+  listTenants: {
+    methodKind: "unary";
+    input: typeof ListTenantsRequestSchema;
+    output: typeof ListTenantsResponseSchema;
+  },
+  /**
+   * The same for runtimes. It needs the verb read. A grant gets those that a thread
+   * of its tenant has or had, and only an administrator gets all.
+   *
+   * @generated from rpc botcore.v1.ClientService.ListRuntimes
+   */
+  listRuntimes: {
+    methodKind: "unary";
+    input: typeof ListRuntimesRequestSchema;
+    output: typeof ListRuntimesResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_botcore_v1_client, 0);

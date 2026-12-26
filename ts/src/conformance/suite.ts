@@ -1,3 +1,5 @@
+import { context, trace } from "@opentelemetry/api";
+
 import type { Ref } from "@botcore/sdk/runtime";
 
 /** What the runner reports when the SDK called the runtime. */
@@ -38,7 +40,8 @@ export class Suite {
 
   /** Says that the work of a step is about to be done. */
   async ran(work: { thread: string; turn: string; key: string; attempt: number; idempotency_key: string }, signal?: AbortSignal): Promise<void> {
-    await this.#post("/ran", work, signal);
+    const span = trace.getSpanContext(context.active())?.spanId;
+    await this.#post("/ran", { ...work, span }, signal);
   }
 
   /** Waits until a gate is open. */

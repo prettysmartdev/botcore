@@ -125,7 +125,8 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": o.token,
-		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams})))
+		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams,
+		"traces_url": w.d.telemetry.address(w.runtime(name), "traces"), "metrics_url": w.d.telemetry.address(w.runtime(name), "metrics")})))
 	cmd.Stdout = c
 	var err error
 	if c.in, err = cmd.StdinPipe(); err != nil {
@@ -382,6 +383,7 @@ func (w *world) relay(token string) *relay {
 		if got := req.Header.Get(versionHeader); got != protocolVersion {
 			w.complain("the client sent %s with protocol version %q", req.URL.Path, got)
 		}
+		w.d.telemetry.secret(req.Header.Get("Botcore-Grant"))
 		if err := r.takeFault(); err != nil {
 			_ = connect.NewErrorWriter().Write(rw, req, err)
 			return

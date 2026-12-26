@@ -38,6 +38,13 @@ service ClientService {
   // Lists the turns of a thread with their steps, the newest turn first, a page
   // at a time. It needs the verb read.
   rpc ListTurns(ListTurnsRequest) returns (ListTurnsResponse);
+  // Lists the names of tenants, with the identifiers that they have in botcore's
+  // metrics, a page at a time. It needs the verb read. A grant covers one tenant,
+  // that of its scope, and the list has no other. Only an administrator gets all.
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  // The same for runtimes. It needs the verb read. A grant gets those that a thread
+  // of its tenant has or had, and only an administrator gets all.
+  rpc ListRuntimes(ListRuntimesRequest) returns (ListRuntimesResponse);
 }
 
 message CreateThreadRequest {
@@ -465,4 +472,61 @@ message StepSummary {
   int32 attempts = 4;
   // When it first began.
   google.protobuf.Timestamp began_at = 5;
+}
+
+message ListTenantsRequest {
+  // At most this many. 0 means the server's default.
+  int32 limit = 1;
+  // The next_page_token of the page before, with the same ids. Empty for the first
+  // page.
+  string page_token = 2;
+  // Only the tenants with these identifiers, at most 100. Empty means all. One that
+  // leads to no name, or to one outside of the grant, is left out of the answer, and
+  // is no error.
+  repeated string ids = 3;
+}
+
+message ListTenantsResponse {
+  // In the order of the names, byte by byte.
+  repeated Tenant tenants = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+// Tenant is the first tier of the scope of a thread. A tenant is listed once it has
+// had a thread, also after that was deleted.
+message Tenant {
+  // The value of the label tenant_id in the metrics and of the attribute
+  // botcore.tenant.id in the traces, such as "t_lmqmuyzth33n". It is a keyed hash of
+  // the name, which is the same in all of an installation.
+  string id = 1;
+  string name = 2;
+}
+
+message ListRuntimesRequest {
+  // At most this many. 0 means the server's default.
+  int32 limit = 1;
+  // The next_page_token of the page before, with the same ids. Empty for the first
+  // page.
+  string page_token = 2;
+  // Only the runtimes with these identifiers, at most 100. Empty means all. One that
+  // leads to no name, or to one that no thread of the grant's tenant has or had, is
+  // left out of the answer, and is no error.
+  repeated string ids = 3;
+}
+
+message ListRuntimesResponse {
+  // In the order of the names, byte by byte.
+  repeated Runtime runtimes = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+// Runtime is one that a thread was created with. It is listed once there was such a
+// thread, also after that was deleted, and whether or not a runner has ever had it.
+message Runtime {
+  // The value of the label runtime_id in the metrics and of the attribute
+  // botcore.runtime.id in the traces, such as "r_txkeqhiinajd".
+  string id = 1;
+  string name = 2;
 }

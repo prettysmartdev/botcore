@@ -141,6 +141,9 @@ type Turn struct {
 	// Resume is set on a parked turn once something it may wait for has
 	// happened.
 	Resume bool
+	// Trace is the trace context that the turn's spans go under, as package
+	// telemetry writes it. Empty if there is none. Nothing is decided by it.
+	Trace  string
 	Result json.RawMessage
 	Error  string
 	// Refused is set for a submit in an app's own transaction whose thread was

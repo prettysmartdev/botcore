@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 const (
@@ -37,6 +39,9 @@ type notify struct {
 	heard *limited // for what others send
 	log   *slog.Logger
 	me    string
+	state atomic.Int32 // a State
+	// metrics is off if it is nil.
+	metrics *telemetry.Metrics
 
 	mu      sync.Mutex
 	waiting Kind // to be sent
@@ -50,6 +55,8 @@ type notify struct {
 func newNotify(n store.Notifier, h Handler, log *slog.Logger) *notify {
 	return &notify{n: n, h: h, heard: newLimited(h), log: log, me: rand.Text()[:senderLen], signal: pace.NewNudge()}
 }
+
+func (b *notify) State() State { return State(b.state.Load()) }
 
 func (b *notify) Publish(k Kind) {
 	b.h(k, true)
@@ -78,6 +85,9 @@ func (b *notify) listen(ctx context.Context) {
 		listen := func() error {
 			return b.n.Listen(ctx, func() {
 				since = time.Now()
+				if State(b.state.Swap(int32(Listening))) == Polling {
+					b.metrics.BusReconnected(ctx)
+				}
 				if attempt > 0 {
 					b.log.Info("bus: listening again")
 				}
@@ -88,6 +98,9 @@ func (b *notify) listen(ctx context.Context) {
 		err := pace.Caught(b.log, "listening to other instances", listen)
 		if ctx.Err() != nil {
 			return
+		}
+		if State(b.state.Swap(int32(Polling))) != Polling {
+			b.metrics.BusFellBack(ctx)
 		}
 		if attempt == 0 || !since.IsZero() {
 			b.log.Warn("bus: this instance can't hear others; until it can, it looks at the database instead", "err", err)
@@ -111,6 +124,7 @@ func (b *notify) receive(s string) {
 		return
 	}
 	if from != b.me {
+		b.metrics.BusReceived(context.Background())
 		b.heard.take(k)
 	}
 }
@@ -153,6 +167,7 @@ func (b *notify) send(ctx context.Context) {
 		})
 		if err == nil {
 			attempt = 0
+			b.metrics.BusSent(ctx)
 			pace.Sleep(ctx, sendGap)
 			continue
 		}
@@ -185,6 +200,8 @@ func (b *notify) Flush(ctx context.Context) {
 	}
 	if err != nil {
 		b.log.Warn("bus: can't tell other instances of the last changes; they look at the database instead", "err", err)
+	} else {
+		b.metrics.BusSent(ctx)
 	}
 }
 

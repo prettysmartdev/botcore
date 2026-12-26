@@ -23,6 +23,8 @@ type Offer struct {
 	Runtime string
 	// TTL is how long the lease lasts if it is not extended.
 	TTL time.Duration
+	// Trace is the turn's.
+	Trace string
 }
 
 // Assignment gives a runner a thread and the turn to run.
@@ -33,6 +35,9 @@ type Assignment struct {
 	Turn    Turn
 	Attempt int
 	TTL     time.Duration
+	// TenantID and RuntimeID stand for the names of the thread's. Who hands the
+	// assignment out sets them.
+	TenantID, RuntimeID string
 }
 
 // Outcome is the answer to BeginStep. Exactly one field is set.

@@ -15,7 +15,8 @@ import {
   toError,
 } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
-import type { Begin, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
+import { aborted, ofTurn, within } from "../wire/index.js";
+import type { Assignment, Begin, Context, End, Fate, Held, Job, Outcome, Result, Span, StepSpan, Telemetry } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
 import type { CallOptions, Child, ChildResult, Effect, Question, StepFunction, Turn } from "./runtime.js";
@@ -42,9 +43,19 @@ export class TurnRun implements Turn {
   #unanswered = false;
   /** conclude has decided that the turn has to run again. */
   dropped = false;
+  readonly #telemetry: Telemetry;
+  readonly #span: Span;
+  /** What every span of the turn says. */
+  readonly #about: { thread: string; turn: string; tenantId: string | undefined; runtimeId: string | undefined };
+  // What became of the turn here, for the telemetry, and why.
+  #status: Fate = "failed";
+  #failure: unknown;
 
-  constructor(hold: Hold, info: TurnInfo) {
+  constructor(hold: Hold, telemetry: Telemetry, { thread, turn: info }: Assignment) {
     this.id = info.id;
+    this.#telemetry = telemetry;
+    this.#about = { thread: thread.id, turn: info.id, tenantId: info.tenantId, runtimeId: info.runtimeId };
+    this.#span = telemetry.turn(info.trace, { ...this.#about, attempt: info.attempt });
     this.#input = info.input;
     this.#hold = hold;
     this.log = hold.log.with({ turn: info.id });
@@ -58,6 +69,40 @@ export class TurnRun implements Turn {
 
   get input(): Message[] {
     return this.#input.map((m) => ({ ...m }));
+  }
+
+  /** Has the span of the turn. */
+  get context(): Context {
+    return this.#span.context;
+  }
+
+  /** Runs fn with the span of the turn as the active one. */
+  within<T>(fn: () => T): T {
+    return within(this.context, fn);
+  }
+
+  /**
+   * Ends the span of the turn, when nothing more happens with it here. So it lasts as long as the turn
+   * was on this runner, and not while it is parked.
+   */
+  finish(): void {
+    this.#span.end(this.#status, this.#failure);
+    this.#telemetry.turnEnded(this.#about.runtimeId, this.#status);
+  }
+
+  /** Notes that the turn's end could not be stored. */
+  unconfirmed(err: unknown): void {
+    this.#ended(hasCode(err, "lease_lost") ? "lost" : "unknown", err);
+  }
+
+  /** Notes that botcore refused the turn's end and stored a failure instead. */
+  refused(err: unknown): void {
+    this.#ended("failed", this.#failure ?? err);
+  }
+
+  #ended(status: Fate, why?: unknown): void {
+    this.#status = status;
+    this.#failure = why;
   }
 
   setResult(value: unknown): void {
@@ -86,22 +131,29 @@ export class TurnRun implements Turn {
     if (hasCode(reason, "parked") || hasCode(err, "parked")) {
       this.log.debug("turn parked");
       this.#hold.handedBack();
+      this.#ended("parked");
       return undefined;
     }
     if (this.#hold.owned.ended || hasCode(err, "lease_lost")) {
       this.log.warn("lease lost, dropping the turn");
       this.#hold.loseLease();
+      this.#ended("lost", leaseLost);
       return undefined;
     }
     if (!err) {
       const end = this.#done();
       return end.status === "failed" ? this.#failed(end) : end;
     }
-    if (hasCode(reason, "cancelled")) return { turn: this.id, status: "cancelled" };
+    if (hasCode(reason, "cancelled")) {
+      this.#ended("cancelled");
+      return { turn: this.id, status: "cancelled" };
+    }
     if (stopped) {
       this.log.info("runner is stopping, leaving the turn to another one");
+      this.#ended("stopped");
       return undefined;
     }
+    this.#ended("failed", err);
     return this.#failed({ turn: this.id, status: "failed", error: errorText(err) }, err);
   }
 
@@ -114,6 +166,7 @@ export class TurnRun implements Turn {
     }
     this.log.warn(`dropping the turn, so that it runs again: ${why}`, { error });
     this.dropped = true;
+    this.#ended("lost", leaseLost); // for the telemetry it didn't fail either
     return undefined;
   }
 
@@ -143,23 +196,30 @@ export class TurnRun implements Turn {
   #done(): End {
     const end: End = { turn: this.id, status: "done" };
     const wrong: string[] = [];
+    let failure: unknown = this.#jobFailure;
     try {
       if (this.#result) end.result = encodeJSON(this.#result.value);
     } catch (thrown) {
+      failure = thrown;
       wrong.push(`encoding the turn's result: ${errorText(toError(thrown))}`);
     }
     if (this.#jobFailure) wrong.push(errorText(this.#jobFailure));
-    if (wrong.length > 0) return { turn: this.id, status: "failed", error: wrong.join("\n") };
+    if (wrong.length > 0) {
+      this.#ended("failed", failure);
+      return { turn: this.id, status: "failed", error: wrong.join("\n") };
+    }
+    this.#ended("done");
     if (this.#jobs.length > 0) end.outbox = this.#jobs;
     return end;
   }
 
   async *history(after = 0, options?: CallOptions): AsyncGenerator<Event, void, undefined> {
     const lifetime = this.#bind(options);
+    const ctx = ofTurn(this.context);
     try {
       for (;;) {
         lifetime.signal.throwIfAborted();
-        const page = this.call((calls) => calls.listEvents(lifetime.signal, this.#hold.lease.thread, after, historyPage));
+        const page = this.call(ctx, (calls) => calls.listEvents(lifetime.signal, this.#hold.lease.thread, after, historyPage));
         const { events, lastSeq } = await page.catch((err: unknown) => {
           this.#limited(lifetime.signal, err);
           throw err;
@@ -181,12 +241,12 @@ export class TurnRun implements Turn {
   }
 
   /**
-   * Makes a call under the lease, and acts on the errors that end the turn. One that is final isn't
-   * made again when it gets no answer.
+   * Makes a call under the lease, for the span in ctx, and acts on the errors that end the turn. One
+   * that is final isn't made again when it gets no answer.
    */
-  async call<T>(fn: (calls: Held) => Promise<T>, final = true): Promise<T> {
+  async call<T>(ctx: Context, fn: (calls: Held) => Promise<T>, final = true): Promise<T> {
     try {
-      return await fn(this.#hold.calls);
+      return await fn(this.#hold.calls.under(ctx));
     } catch (err) {
       if (hasCode(err, "lease_lost")) this.#hold.loseLease();
       else if (hasCode(err, "parked")) this.#hold.park();
@@ -206,18 +266,20 @@ export class TurnRun implements Turn {
   }
 
   /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
-  early(signal: AbortSignal, key: string, offset: number, text: string): Promise<void> {
-    return this.#hold.calls.earlyText(signal, this.id, key, offset, text);
+  early(ctx: Context, signal: AbortSignal, key: string, offset: number, text: string): Promise<void> {
+    return this.#hold.calls.under(ctx).earlyText(signal, this.id, key, offset, text);
   }
 
   /**
    * Tells botcore that a step begins. again says that botcore has answered the same before, with
    * nothing but to wait.
    */
-  async #begin(signal: AbortSignal, key: string, step: Begin["step"], { rerun = false, again = false } = {}): Promise<Outcome> {
+  async #begin(
+    ctx: Context, signal: AbortSignal, key: string, step: Begin["step"], { rerun = false, again = false } = {},
+  ): Promise<Outcome> {
     signal.throwIfAborted();
     try {
-      return await this.call((calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
+      return await this.call(ctx, (calls) => calls.beginStep(signal, { turn: this.id, key, step, rerun }));
     } catch (err) {
       if (!again) this.#limited(signal, err);
       throw err;
@@ -240,6 +302,34 @@ export class TurnRun implements Turn {
     }
   }
 
+  /** What became of a step that threw. Its signal ends with the turn's, or when the runtime gives the step up. */
+  #fate(signal: AbortSignal, err: unknown): Fate {
+    const reason: unknown = this.signal.reason;
+    if (hasCode(err, "parked") || hasCode(reason, "parked")) return "parked";
+    if (hasCode(err, "lease_lost") || this.#hold.owned.ended) return "lost";
+    if (hasCode(err, "outcome_unknown")) return "unknown";
+    if (hasCode(reason, "cancelled")) return "cancelled";
+    if (this.signal.aborted) return "stopped";
+    return aborted(signal, err) ? "cancelled" : "failed";
+  }
+
+  /** Runs fn in the span of a step, below the active one if that is of this turn. fn returns what became of it too. */
+  async #inSpan<T>(
+    name: StepSpan, effect: Effect | undefined, signal: AbortSignal, fn: (span: Span) => Promise<{ value: T; status: Fate }>,
+  ): Promise<T> {
+    const about = { ...this.#about, ...(effect && { effect }) };
+    const span = this.#telemetry.step(ofTurn(this.context), name, about);
+    let came: { value: T; status: Fate };
+    try {
+      came = await fn(span);
+    } catch (err) {
+      span.end(this.#fate(signal, err), err);
+      throw err;
+    }
+    span.end(came.status);
+    return came.value;
+  }
+
   /**
    * Begins a step whose work botcore does, and asks again for as long as botcore says
    * to wait. It returns the stored JSON, decoded.
@@ -247,11 +337,13 @@ export class TurnRun implements Turn {
   async #await(key: string, step: Begin["step"], options: CallOptions | undefined): Promise<unknown> {
     const lifetime = this.#bind(options);
     try {
-      for (let again = false; ; again = true) {
-        const o = await this.#begin(lifetime.signal, key, step, { again });
-        if (o.decision !== "wait") return decode(this.#settle(key, o));
-        await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, lifetime.signal);
-      }
+      return await this.#inSpan(step.kind, undefined, lifetime.signal, async (span) => {
+        for (let again = false; ; again = true) {
+          const o = await this.#begin(span.context, lifetime.signal, key, step, { again });
+          if (o.decision !== "wait") return { value: decode(this.#settle(key, o)), status: "done" };
+          await sleep(o.retryAfter > 0 ? o.retryAfter : 1_000, lifetime.signal);
+        }
+      });
     } finally {
       lifetime.end(undefined);
     }
@@ -306,26 +398,29 @@ export class TurnRun implements Turn {
   async #step(key: string, effect: Effect, fn: StepFunction<unknown>, options: CallOptions | undefined): Promise<unknown> {
     const lifetime = this.#bind(options);
     try {
-      return decode(await this.#runStep(lifetime.signal, key, effect, fn));
+      return decode(await this.#inSpan("step", effect, lifetime.signal, (span) => this.#runStep(span, lifetime.signal, key, effect, fn)));
     } finally {
       lifetime.end(new Error("the step is over"));
     }
   }
 
-  async #runStep(signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>): Promise<string> {
+  async #runStep(
+    span: Span, signal: AbortSignal, key: string, effect: Effect, fn: StepFunction<unknown>,
+  ): Promise<{ value: string; status: Fate }> {
     // Only here it is known whether this is a second run of the step or the answer to the
     // first call got lost.
-    const o = await this.#begin(signal, key, { kind: "step", effect }, { rerun: this.#began.has(key) });
-    if (o.decision !== "run") return this.#settle(key, o);
+    const o = await this.#begin(span.context, signal, key, { kind: "step", effect }, { rerun: this.#began.has(key) });
+    if (o.decision !== "run") return { value: this.#settle(key, o), status: "replayed" };
     if (effect === "once" && this.#began.has(key)) throw outcomeUnknown(key);
     this.#began.add(key);
+    span.set({ attempt: o.attempt });
 
-    const step = new StepRun(this, key, o.attempt, signal);
+    const step = new StepRun(this, span.context, key, o.attempt, signal);
     let value: string;
     try {
       let result: unknown;
       try {
-        result = await fn(step);
+        result = await within(span.context, () => fn(step));
       } finally {
         await step.stop();
       }
@@ -355,7 +450,7 @@ export class TurnRun implements Turn {
       throw new Error(`storing the result of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
     }
     if (flushed) throw flushed;
-    return value;
+    return { value, status: "done" };
   }
 
   /** Stores the failure of a step if that is due, and returns the error to throw. */
@@ -410,9 +505,11 @@ export class TurnRun implements Turn {
    */
   #commit(step: StepRun, result: Result): Promise<void> {
     const added = "error" in result ? { events: [], refs: {}, outbox: [] } : { events: step.events, refs: step.refs, outbox: step.jobs };
-    return this.call((calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
+    return this.call(step.context, (calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
   }
 }
+
+const leaseLost = new BotcoreError("lease_lost");
 
 function outcomeUnknown(key: string): BotcoreError {
   return new BotcoreError("outcome_unknown", `step ${quote(key)} began earlier and never reported back, so its outcome is unknown`);

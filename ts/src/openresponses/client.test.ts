@@ -4,6 +4,10 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { context, trace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+
 import { decodeJSON, hasCode } from "../core/index.js";
 import { normal, rounds } from "../openresponsestest/index.js";
 import type { Reply } from "../openresponsestest/index.js";
@@ -283,4 +287,22 @@ test("ModelCallError says what the endpoint said", async (t) => {
     assert.deepEqual([err.status, err.type, err.code, err.param, err.detail], [429, "invalid_request_error", "", "", "slow down"]);
     return true;
   });
+});
+
+test("the model is called in the span of its step", async (t) => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const exporter = new InMemorySpanExporter();
+  trace.setGlobalTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] }));
+  t.after(() => (trace.disable(), context.disable()));
+  const during: (string | undefined)[] = [];
+  const { agent } = await serve(t, rounds({ text: "ok" }), {
+    fetch: (input, init) => {
+      during.push(trace.getSpanContext(context.active())?.spanId);
+      return fetch(input, init);
+    },
+  });
+  await run(await start(t, agent), "hi", "done");
+  const steps = exporter.getFinishedSpans().filter((s) => s.name === "step").map((s) => s.spanContext().spanId);
+  assert.equal(during.length, 1);
+  assert.ok(steps.includes(during[0]!), "the call is in no step");
 });

@@ -119,7 +119,7 @@ func testListStatus(t *suite) {
 		t.ok(f.Release(t.ctx, false))
 	})
 	is("parked", model.ThreadSummary{Status: model.ThreadParked, Unfinished: 2, RuntimeVersion: "v1", QuestionOpen: true})
-	refused, err := t.s.Answer(t.ctx, id, first, "q", json.RawMessage(`1`))
+	refused, _, err := t.s.Answer(t.ctx, id, first, "q", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerRefusal(""))
 	is("answered", model.ThreadSummary{Status: model.ThreadParked, Unfinished: 2, RuntimeVersion: "v1"})
@@ -403,17 +403,19 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	undo := []string{`DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
-		`CREATE INDEX threads_scope ON threads (scope)`, `DELETE FROM botcore_schema WHERE version > 100`}
+	// This build can't create one once the tables are older.
+	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	undo := []string{undoNames(db), `DROP TABLE known_names`, `DROP TABLE known_runtimes`, `DROP TABLE runners`, `DROP TABLE installation`, `DROP INDEX threads_runtime`, `DROP INDEX threads_scope`,
+		`CREATE INDEX threads_scope ON threads (scope)`, `ALTER TABLE inbox DROP COLUMN trace_context`, `ALTER TABLE turns DROP COLUMN trace_context`,
+		`ALTER TABLE signals DROP COLUMN trace_context`, `DELETE FROM botcore_schema WHERE version > 100`}
 	if db.Pool() != nil {
 		undo = append(undo, `DROP INDEX turns_status`)
 	}
 	for _, q := range undo {
 		db.Exec(t, q)
-	}
-	th, err := db.Store.CreateThread(ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r"})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if err := db.Check(ctx); err == nil || !strings.Contains(err.Error(), "version 100") {
 		t.Fatalf("Check before the migration: %v; want one that names version 100", err)
@@ -432,6 +434,12 @@ func testUpgrade(t *testing.T, db *dbtest.DB) {
 	}
 	if err := db.Store.PutRunners(ctx, []store.RunnerSeen{{ConnectedRunner: model.ConnectedRunner{Owner: "a", Conn: "c"}}}); err != nil {
 		t.Error(err)
+	}
+	for kind, name := range map[model.NameKind]string{model.NameTenant: "acme", model.NameRuntime: "r"} {
+		names, err := db.Store.KnownNames(ctx, store.NameFilter{Kind: kind}, "", 10)
+		if err != nil || len(names) != 1 || names[0].Name != name {
+			t.Errorf("the names of the kind %s are %v, %v", kind, names, err)
+		}
 	}
 }
 

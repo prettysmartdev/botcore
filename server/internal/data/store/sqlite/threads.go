@@ -19,18 +19,18 @@ func (s *Store) CreateThread(ctx context.Context, n store.NewThread) (model.Thre
 }
 
 // Answer implements store.Store.
-func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, err error) {
+func (s *Store) Answer(ctx context.Context, thread, turn, question string, answer json.RawMessage) (refused model.AnswerRefusal, trace string, err error) {
 	if err := model.CheckAnswer(answer); err != nil {
-		return "", err
+		return "", "", err
 	}
 	err = s.inTx(ctx, func(t *txn) error {
 		if err := ops.CheckThread(ctx, t, thread); err != nil {
 			return err
 		}
-		refused, err = ops.Answer(ctx, t, thread, turn, question, answer)
+		refused, trace, err = ops.Answer(ctx, t, thread, turn, question, answer)
 		return err
 	})
-	return refused, err
+	return refused, trace, err
 }
 
 // Cancel implements store.Store.

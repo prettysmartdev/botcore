@@ -177,6 +177,32 @@ func (r *rig) newRunnerGetsBoth(runtime string) bool {
 	return atOnce
 }
 
+// A runner that doesn't answer an offer loses its stream before it can get a lost
+// turn. It gets both turns once it has dialed in again.
+func TestLostTurnWaitsForAStream(t *testing.T) {
+	r := newRig(t, short)
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, id := r.submit("agent")
+	rn.assignment()
+	rn.remove()
+	r.expired(thread, 0)
+	other := r.connect("r2", "agent", "v1", 1) // the offer takes its only slot
+	_, fresh := r.submit("agent")
+	if o := other.offer(); o.Turn != fresh {
+		t.Fatalf("got turn %s; want the new one", o.Turn)
+	}
+	await.Until(t, "the runner to lose its stream", func() bool { return other.dropped.Load() == 1 })
+	r.attach(other, "agent", "v1", 5)
+	got := map[string]int{}
+	for range 2 {
+		a := other.assignment()
+		got[a.Turn.ID] = a.Attempt
+	}
+	if got[fresh] != 1 || got[id] != 2 {
+		t.Errorf("got the turns and attempts %v; want the first of %s and the second of %s", got, fresh, id)
+	}
+}
+
 // An instance without a runner leaves a lost turn to one that has a runner.
 func TestLostTurnGoesToAnotherInstance(t *testing.T) {
 	r := newRig(t, short)

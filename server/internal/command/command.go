@@ -23,6 +23,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Options are the command layer's limits. All of them are needed.
@@ -35,6 +36,11 @@ type Options struct {
 	// limit, and the most it may ask for.
 	PageSize int
 	Logger   *slog.Logger
+	// tracer and metrics are off if they are nil.
+	tracer  *telemetry.Tracer
+	metrics *telemetry.Metrics
+	// installation is made if it is nil.
+	installation *installation
 }
 
 // Commands runs operations.
@@ -44,7 +50,7 @@ type Commands struct {
 	o       Options
 	log     *slog.Logger
 	tenants *tenants.Gauge
-	sealer  *sealer
+	install *installation
 }
 
 // newCommands checks the options.
@@ -61,7 +67,11 @@ func newCommands(st store.Store, eng *engine.Engine, o Options) (*Commands, erro
 	if o.Logger == nil {
 		return nil, errors.New("the operations need a logger")
 	}
-	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), sealer: &sealer{st: st}}, nil
+	if o.installation == nil {
+		o.installation = &installation{st: st}
+	}
+	o.metrics.TenantLimit(context.Background(), o.MaxTenant)
+	return &Commands{st: st, eng: eng, o: o, log: o.Logger, tenants: tenants.New(o.MaxTenant), install: o.installation}, nil
 }
 
 // reach refuses a thread, or the thread of a turn, that is outside of what the
@@ -90,7 +100,7 @@ func (c *Commands) reach(ctx context.Context, id Identity, op string, v Verb, th
 }
 
 func (c *Commands) fail(ctx context.Context, op string, err error) *Error {
-	return errorFrom(ctx, c.log, op, err)
+	return counted(ctx, c.o.metrics, err, errorFrom(ctx, c.log, op, err))
 }
 
 func invalid(format string, args ...any) *Error {
@@ -167,10 +177,12 @@ func (c *Commands) Answer(ctx context.Context, id Identity, thread, turnID, key 
 	if e := c.reach(ctx, id, "answer", model.VerbDecide, thread, ""); e != nil {
 		return "", e
 	}
-	refused, err := c.st.Answer(ctx, thread, turnID, key, answer)
+	began := c.o.tracer.Now()
+	refused, trace, err := c.st.Answer(ctx, thread, turnID, key, answer)
 	if err != nil {
 		return "", c.fail(ctx, "answer", err)
 	}
+	c.traceAnswer(ctx, began, trace, thread, turnID)
 	return refused, nil
 }
 
@@ -342,11 +354,18 @@ func (c *Commands) AcceptTurn(ctx context.Context, id Identity, l model.Lease, t
 	if e := checkCaps("the runtime", rt.Caps); e != nil {
 		return nil, nil, e
 	}
+	key, err := c.install.get(ctx) // before the turn starts, because this can fail
+	if err != nil {
+		return nil, nil, c.fail(ctx, "accept turn", err)
+	}
 	a, next, err := c.eng.Accept(ctx, l, turnID, rt)
 	if err != nil {
 		return nil, nil, c.fail(ctx, "accept turn", err)
 	}
-	return id.own(a), id.ownOffer(next), nil
+	if a = id.own(a); a != nil {
+		a.TenantID, a.RuntimeID = key.ids.Tenant(a.Thread.Scope.Tenant()), key.ids.Runtime(a.Thread.Runtime)
+	}
+	return a, id.ownOffer(next), nil
 }
 
 // WithdrawOffer takes back an offer that the runner may never have got, because
@@ -372,7 +391,7 @@ func (c *Commands) BeginStep(ctx context.Context, id Identity, l model.Lease, tu
 	out, err := c.eng.BeginStep(ctx, l, turnID, key, spec, spawnable)
 	var no *turn.NotSpawnable
 	if errors.As(err, &no) {
-		c.log.WarnContext(ctx, "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
+		c.log.WarnContext(inTurn(ctx, no.Trace), "a spawn was refused; to allow it, give the runner a token that names the runtime with --spawn",
 			"runtime", no.On, "bot", no.Bot, "step", no.Key, "thread", l.Thread, "turn", turnID, "runner", runner, "token", id.tokenName())
 	}
 	if err != nil {

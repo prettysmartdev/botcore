@@ -88,7 +88,9 @@ type ThreadPage struct {
 // read. The order is up to botcore and stays the same from page to page: a thread
 // that is there and fits all the time is listed once. AllThreads goes through all
 // pages.
-func (c *Client) ListThreads(ctx context.Context, f ThreadFilter, o PageOptions) (ThreadPage, error) {
+func (c *Client) ListThreads(ctx context.Context, f ThreadFilter, o PageOptions) (_ ThreadPage, err error) {
+	ctx, span := c.call(ctx, wire.SpanListThreads, wire.Attrs{})
+	defer span.EndCall(ctx, &err)
 	threads, next, err := c.conn.ListThreads(ctx, wire.ThreadQuery{Under: f.Under, Runtime: f.Runtime, Status: string(f.Status),
 		IDPrefix: f.IDPrefix, Limit: o.Limit, Page: o.Page})
 	page := ThreadPage{Next: next}
@@ -150,7 +152,9 @@ type RunnerPage struct {
 // needs an admin token and no grant. A runner is in the list a moment after it
 // connects and gone a moment after it leaves. If its instance died, it stays for up
 // to 30 seconds. AllRunners goes through all pages.
-func (c *Client) ListRunners(ctx context.Context, o PageOptions) (RunnerPage, error) {
+func (c *Client) ListRunners(ctx context.Context, o PageOptions) (_ RunnerPage, err error) {
+	ctx, span := c.call(ctx, wire.SpanListRunners, wire.Attrs{})
+	defer span.EndCall(ctx, &err)
 	runners, next, err := c.conn.ListRunners(ctx, o.Limit, o.Page)
 	page := RunnerPage{Next: next}
 	for _, r := range runners {
@@ -176,10 +180,11 @@ func (c *Client) AllRunners(ctx context.Context) iter.Seq2[ConnectedRunner, erro
 // all goes through the pages of a list.
 func all[T any](read func(page string) ([]T, string, error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
+		var none T
+		seen := seenPages{}
 		for page := ""; ; {
 			found, next, err := read(page)
 			if err != nil {
-				var none T
 				yield(none, err)
 				return
 			}
@@ -191,6 +196,22 @@ func all[T any](read func(page string) ([]T, string, error)) iter.Seq2[T, error]
 			if page = next; page == "" {
 				return
 			}
+			if err := seen.add(page); err != nil {
+				yield(none, err)
+				return
+			}
 		}
 	}
+}
+
+// seenPages are the pages that somebody has read of a list. Botcore never names one
+// twice. If it did, reading on would never end.
+type seenPages map[string]bool
+
+func (s seenPages) add(page string) error {
+	if s[page] {
+		return &core.Error{Code: core.CodeInternal, Message: "botcore named a page of the list again that was read already"}
+	}
+	s[page] = true
+	return nil
 }

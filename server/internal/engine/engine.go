@@ -28,6 +28,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/outbox"
 	"github.com/prettysmartdev/botcore/server/internal/engine/queue"
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Options configure an engine. All of them are needed, but for those that say
@@ -66,6 +67,9 @@ type Options struct {
 	CatchUps, TenantCatchUps int
 	Tuning                   config.Tuning
 	Logger                   *slog.Logger
+	// Metrics and Tracer are off if they are nil.
+	Metrics *telemetry.Metrics
+	Tracer  *telemetry.Tracer
 }
 
 // Engine is one instance's mechanics.
@@ -102,29 +106,35 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, fmt.Errorf("the number of workers must be at least 1")
 	}
 	if err := cmp.Or(config.Need("the sweep interval", o.SweepInterval), config.Need("the time until a turn without a runner is logged", o.NoRunnerAfter), config.Need("the deletion redelivery time", o.DeletionRedelivery),
-		config.Need("the number of deletions that are sent at once", o.Tuning.DeletionBatch)); err != nil {
+		config.Need("the number of deletions that are sent at once", o.Tuning.DeletionBatch),
+		config.Need("the interval of the metrics that come from the database", o.Tuning.MetricsInterval)); err != nil {
 		return nil, err
 	}
 	if o.Logger == nil {
 		return nil, errors.New("the engine needs a logger")
 	}
 	st.SetLease(o.LeaseTTL)
+	if o.Metrics != nil || o.Tracer != nil {
+		st = &measured{Store: st, metrics: o.Metrics, tracer: o.Tracer}
+	}
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
-		WaitRetry: o.Tuning.WaitRetry, AskLimit: o.AskHoldLimit, Logger: o.Logger})
+		WaitRetry: o.Tuning.WaitRetry, AskLimit: o.AskHoldLimit, Logger: o.Logger, Tracer: o.Tracer})
 	if err != nil {
 		return nil, err
 	}
 	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), joined: pace.NewNudge(),
 		turns: newTurnLog(o.Logger), waits: newWaiting(o.NoRunnerAfter), outage: outage}
 	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
-		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})
+		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger,
+		Tracer: o.Tracer, Metrics: o.Metrics})
 	if err != nil {
 		return nil, err
 	}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
+	bus.Measure(e.bus, o.Metrics)
 	outage.over = func() { e.Nudge(context.Background()) }
 	e.offers = newOffers(outage.over)
 	id := make([]byte, 6)
@@ -133,17 +143,19 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
 	e.q, err = queue.New(st, queue.Options{Sweep: o.SweepInterval, Batch: o.Tuning.QueueBatch, PerTenant: o.Tuning.QueuePerTenant,
-		Runtimes: e.available, Runners: e.Runners.IDs, Paused: e.offers.paused, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
+		Runtimes: e.available, Runners: e.Runners.IDs, Paused: e.offers.paused, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger, Tracer: o.Tracer})
 	if err != nil {
 		return nil, err
 	}
 	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
-		Batch: o.Tuning.OutboxBatch, Retry: o.Tuning.OutboxRetry, RetryMost: o.Tuning.OutboxRetryMost, Logger: o.Logger})
+		Batch: o.Tuning.OutboxBatch, Retry: o.Tuning.OutboxRetry, RetryMost: o.Tuning.OutboxRetryMost, Logger: o.Logger,
+		Tracer: o.Tracer, Metrics: o.Metrics})
 	if err != nil {
 		return nil, err
 	}
 	e.in, err = inbox.New(st, inbox.Options{Idle: min(o.Tuning.InboxIdle, o.SweepInterval), Retry: o.Tuning.InboxRetry, Wait: o.Tuning.SubmitWait,
-		Threads: o.Tuning.InboxThreads, Rows: o.Tuning.InboxRows, Workers: o.Tuning.InboxWorkers, Logger: o.Logger})
+		Threads: o.Tuning.InboxThreads, Rows: o.Tuning.InboxRows, Workers: o.Tuning.InboxWorkers, Logger: o.Logger,
+		Tracer: o.Tracer, Metrics: o.Metrics})
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +178,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	wg.Go(func() { e.Feed.Run(ctx) })
 	wg.Go(func() { e.reportWaiting(ctx) })
 	wg.Go(func() { e.writePresence(ctx) })
+	wg.Go(func() { e.sampling(ctx) })
 	wg.Go(func() {
 		e.outage.watch(ctx, func(ctx context.Context) error {
 			_, err := within(ctx, func(ctx context.Context) (map[string]int, error) { return e.st.HeldBy(ctx, nil) })
@@ -176,6 +189,11 @@ func (e *Engine) Run(ctx context.Context) error {
 	defer cancel()
 	return e.q.Run(ctx, e.o.Workers, e.look)
 }
+
+// Connected reports whether the bus is as good as it gets for now: it hears the
+// other instances, or has found that it can't, and the instance looks at the
+// database instead. It is false for a moment after Run has begun.
+func (e *Engine) Connected() bool { return e.bus.State() != bus.Starting }
 
 // Flush tells the other instances what was committed while Run was ending and
 // after it. Without it they find it with a poll, a sweep or a heartbeat. No call
@@ -352,7 +370,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// that let go of an idle thread ran nothing, so that says nothing
 		// about it.
 		if rn := e.Runners.ByID(p.Owner); rn != nil && (!p.Accepted || began.Sub(rn.Connected()) > p.ExpiredFor) {
-			e.Runners.Drop(rn)
+			e.drop(rn, telemetry.DroppedLease)
 		}
 	}
 	if blameless {
@@ -394,6 +412,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		if working.Err() != nil {
 			return nil // it has claimed nothing yet
 		}
+		claiming := e.o.Tracer.Now()
 		lease, err := e.claimFor(ctx, rn, w.Thread, p)
 		if err != nil {
 			e.offers.failed(w.Thread, rn.ID) // it may be claimed all the same
@@ -420,6 +439,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			err := pace.Caught(e.log, "sending an offer", func() error { return rn.Conn.Send(ctx, model.Work{Offer: of}) },
 				"runner", rn.ID, "thread", w.Thread)
 			if err != nil {
+				e.Turns.Offered(claiming, of, turn.OfferUndelivered)
 				if errors.Is(err, pace.ErrCaught) {
 					// It says nothing about the runner.
 					e.offers.goesBack(w.Thread, rn.ID, p, true)
@@ -427,13 +447,15 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 				} else {
 					// The runner never saw the offer, so the thread goes back. The
 					// runner goes first, or it would be offered the turn again.
-					e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
-					e.Runners.Drop(rn)
+					e.log.WarnContext(telemetry.Resume(ctx, of.Trace), "engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+					e.drop(rn, telemetry.DroppedStream)
 				}
 				// If this fails, the lease runs out soon.
 				if _, err := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Withdraw(ctx, *lease) }); err != nil {
 					return err
 				}
+			} else {
+				e.Turns.Offered(claiming, of, turn.OfferClaimed)
 			}
 		}
 		if handed {

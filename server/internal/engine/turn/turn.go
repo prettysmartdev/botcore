@@ -18,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tree"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Options are the engine's limits. All of them are needed.
@@ -32,6 +33,8 @@ type Options struct {
 	// Then the ask fails.
 	AskLimit time.Duration
 	Logger   *slog.Logger
+	// Tracer is off if it is nil.
+	Tracer *telemetry.Tracer
 }
 
 // Turns runs turns on a store.
@@ -109,6 +112,7 @@ func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt mod
 	var lost *model.Turn // that this runner takes over
 	var th model.Thread
 	unfit := false
+	began := t.o.Tracer.Now()
 	err := t.settling(ctx, l, &rt, func(f store.Fenced, head *model.Turn) (err error) {
 		out, next, lost, th, unfit = nil, nil, nil, f.Thread(), false
 		switch {
@@ -139,8 +143,9 @@ func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt mod
 		return nil, nil, fmt.Errorf("%w: turn %s of thread %s began on another version of its runtime, so the thread was given up",
 			model.ErrLeaseLost, turnID, l.Thread)
 	}
+	t.Offered(began, next, OfferHeld)
 	if lost != nil {
-		t.o.Logger.Warn("turn: a turn lost its runner, and another one takes it over", append(about(th, lost), "runner", l.Owner)...)
+		t.o.Logger.WarnContext(telemetry.Resume(ctx, lost.Trace), "turn: a turn lost its runner, and another one takes it over", append(about(th, lost), "runner", l.Owner)...)
 	}
 	return out, next, nil
 }
@@ -161,7 +166,7 @@ func (t *Turns) settling(ctx context.Context, l model.Lease, rt *model.RuntimeIn
 		return fn(f, head)
 	})
 	if err == nil && failed != nil {
-		t.o.Logger.Warn("turn: a turn lost its runner for the last time and has failed", append(about(th, failed), "max_attempts", t.o.MaxAttempts)...)
+		t.o.Logger.WarnContext(telemetry.Resume(ctx, failed.Trace), "turn: a turn lost its runner for the last time and has failed", append(about(th, failed), "max_attempts", t.o.MaxAttempts)...)
 	}
 	return err
 }
@@ -235,7 +240,7 @@ func fits(head *model.Turn, rt model.RuntimeInfo) bool {
 }
 
 func offer(f store.Fenced, l model.Lease, head *model.Turn, ttl time.Duration) *model.Offer {
-	return &model.Offer{Lease: l, Turn: head.ID, Runtime: f.Thread().Runtime, TTL: ttl}
+	return &model.Offer{Lease: l, Turn: head.ID, Runtime: f.Thread().Runtime, TTL: ttl, Trace: head.Trace}
 }
 
 // keepIdle has the owner keep the thread with no turn running, and offers it the head
@@ -279,15 +284,15 @@ func (t *Turns) Withdraw(ctx context.Context, l model.Lease) error {
 }
 
 func (t *Turns) start(ctx context.Context, f store.Fenced, l model.Lease, head model.Turn, rt model.RuntimeInfo) (*model.Assignment, error) {
-	n, err := f.StartTurn(ctx, head.ID, rt.Version, rt.Caps)
+	started, err := f.StartTurn(ctx, head.ID, rt.Version, rt.Caps)
 	if err != nil {
 		return nil, err
 	}
-	last, err := f.Append(ctx, head.ID, "", event(model.EventTurnStarted, map[string]any{"attempt": n, "input": list(head.Input)}))
+	last, err := f.Append(ctx, head.ID, "", event(model.EventTurnStarted, map[string]any{"attempt": started.Attempt, "input": list(head.Input)}))
 	if err != nil {
 		return nil, err
 	}
-	return t.assignment(ctx, f, l, head, n, last)
+	return t.assignment(ctx, f, l, head, started.Attempt, last)
 }
 
 func (t *Turns) assignment(ctx context.Context, f store.Fenced, l model.Lease, head model.Turn, attempt int, lastSeq int64) (*model.Assignment, error) {
@@ -371,6 +376,7 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 		return nil, err
 	}
 	var out *model.Offer
+	began := t.o.Tracer.Now()
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) error {
 		out = nil
 		cur, err := f.Turn(ctx, turnID)
@@ -401,6 +407,7 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 	if err != nil {
 		return nil, err
 	}
+	t.Offered(began, out, OfferHeld)
 	return out, nil
 }
 
@@ -409,6 +416,7 @@ func (t *Turns) End(ctx context.Context, l model.Lease, turnID string, status mo
 // request that arrives late does no harm.
 func (t *Turns) Next(ctx context.Context, l model.Lease, rt model.RuntimeInfo) (*model.Offer, error) {
 	var out *model.Offer
+	began := t.o.Tracer.Now()
 	err := t.st.FencedTree(ctx, l, func(f store.Fenced) (err error) {
 		out, err = t.next(ctx, f, l, &rt)
 		return err
@@ -416,6 +424,7 @@ func (t *Turns) Next(ctx context.Context, l model.Lease, rt model.RuntimeInfo) (
 	if err != nil {
 		return nil, err
 	}
+	t.Offered(began, out, OfferHeld)
 	return out, nil
 }
 
@@ -447,8 +456,12 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 	}
 	var out model.Outcome
 	var refused error // which is stored too
+	var child telemetry.Span
+	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
-		out, refused = model.Outcome{}, nil
+		f = n.in(f)
+		// The span of a try that was rolled back is never ended, and so not recorded.
+		out, refused, child = model.Outcome{}, nil, telemetry.Span{}
 		cur, err := f.Turn(ctx, turnID)
 		if err != nil {
 			return err
@@ -479,7 +492,7 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		case model.KindAsk:
 			out, err = t.beginAsk(ctx, f, l, cur, key, st, spec.Ask)
 		case model.KindSpawn:
-			out, refused, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spawnable)
+			out, child, refused, err = t.beginSpawn(ctx, f, l, cur, key, spec.Spawn, spawnable)
 		case model.KindJoin:
 			out, err = t.beginJoin(ctx, f, l, cur, key, st, spec.Join)
 		case model.KindSteer:
@@ -489,6 +502,10 @@ func (t *Turns) Begin(ctx context.Context, l model.Lease, turnID, key string, sp
 		}
 		return err
 	})
+	if err == nil {
+		child.End()
+		n.begun(ctx, kind, spec.Effect, out, refused, child)
+	}
 	if err = cmp.Or(err, refused); err != nil {
 		return model.Outcome{}, err
 	}
@@ -614,42 +631,53 @@ func (t *Turns) beginSteer(ctx context.Context, f store.Fenced, l model.Lease, c
 
 // beginSpawn starts a child. If a limit is reached, it stores that as the outcome
 // of the step, and refused says so: a rerun must not get a child where this run
-// got none, however many have finished by then.
-func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *model.Spawn, spawnable func(string) bool) (out model.Outcome, refused, err error) {
+// got none, however many have finished by then. submit is the first span of the child's
+// turn, which is to be ended after the commit.
+func (t *Turns) beginSpawn(ctx context.Context, f store.Fenced, l model.Lease, cur model.Turn, key string, sp *model.Spawn, spawnable func(string) bool) (out model.Outcome, submit telemetry.Span, refused, err error) {
 	// The checks are model's. The words of both refusals are older than those there,
 	// and callers know them.
 	if model.CheckAgent(sp.Runtime, sp.Bot) != nil {
-		return model.Outcome{}, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
+		return model.Outcome{}, submit, nil, fmt.Errorf("%w: spawn %q needs a runtime or a bot, and not both", model.ErrInvalid, key)
 	}
 	if k, long := model.LongRef(sp.Refs); long {
-		return model.Outcome{}, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(sp.Refs[k]), model.MaxRefBytes)
+		return model.Outcome{}, submit, nil, fmt.Errorf("%w: ref %q is %d bytes; the limit is %d", model.ErrInvalid, k, len(sp.Refs[k]), model.MaxRefBytes)
 	}
 	liveChildren, liveThreads, err := f.TreeSize(ctx)
 	if err != nil {
-		return model.Outcome{}, nil, err
+		return model.Outcome{}, submit, nil, err
 	}
 	if over := tree.CheckSpawn(t.o.Tree, f.Thread().Depth, liveChildren, liveThreads); over != nil {
 		s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepFailed, Attempts: 1, Epoch: l.Epoch, Error: over.Error()}
-		return model.Outcome{}, overLimit(s.Error), f.PutStep(ctx, s)
+		return model.Outcome{}, submit, overLimit(s.Error), f.PutStep(ctx, s)
 	}
-	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs})
+	// The call can say in which span of the runner's it was made. If it doesn't, the
+	// child's trace leads to the turn as a whole. Without a Tracer here, the child
+	// goes on in the parent's trace, because nobody can make the link.
+	from := ctx
+	if telemetry.Stored(ctx) == "" {
+		from = telemetry.Resume(ctx, cur.Trace)
+	}
+	from, submit = t.o.Tracer.SubmitChild(from, telemetry.Attrs{Origin: telemetry.OriginChild, Tenant: f.Thread().Scope.Tenant()})
+	child, err := f.Spawn(ctx, store.NewChild{Turn: cur.ID, Key: key, Runtime: sp.Runtime, Bot: sp.Bot, Input: sp.Input, Refs: sp.Refs,
+		Trace: telemetry.Stored(from)})
 	if err != nil {
-		return model.Outcome{}, nil, err
+		return model.Outcome{}, submit, nil, err
 	}
+	submit.Set(telemetry.Attrs{Thread: child.ID, Runtime: child.Runtime})
 	// Only now is the runtime of a bot known. The error undoes the child.
 	if spawnable != nil && !spawnable(child.Runtime) {
-		return model.Outcome{}, nil, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime}
+		return model.Outcome{}, submit, nil, &NotSpawnable{Key: key, Runtime: sp.Runtime, Bot: sp.Bot, On: child.Runtime, Trace: cur.Trace}
 	}
 	value, _ := json.Marshal(map[string]string{"thread_id": child.ID})
 	s := model.Step{TurnID: cur.ID, Key: key, Kind: model.KindSpawn, State: model.StepDone, Attempts: 1, Epoch: l.Epoch, Value: value}
 	if err := f.PutStep(ctx, s); err != nil {
-		return model.Outcome{}, nil, err
+		return model.Outcome{}, submit, nil, err
 	}
 	ev := event(model.EventChildSpawned, map[string]any{"key": key, "thread_id": child.ID})
 	if _, err := f.Append(ctx, cur.ID, key, ev); err != nil {
-		return model.Outcome{}, nil, err
+		return model.Outcome{}, submit, nil, err
 	}
-	return model.Outcome{Done: &s}, nil, nil
+	return model.Outcome{Done: &s}, submit, nil, nil
 }
 
 // overLimit is the refusal of a spawn from what its step has stored.
@@ -665,6 +693,7 @@ type NotSpawnable struct {
 	Key          string
 	Runtime, Bot string // as the turn asked
 	On           string // the runtime of the child, also for a bot
+	Trace        string // that of the turn that asked, for the log
 }
 
 func (e *NotSpawnable) Error() string {
@@ -743,7 +772,9 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		return 0, err
 	}
 	var last int64
+	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		f = n.in(f)
 		last = f.Thread().LastSeq
 		st, err := f.Step(ctx, turnID, key)
 		if err != nil {
@@ -787,6 +818,9 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 		}
 		return nil
 	})
+	if err == nil {
+		n.committed(ctx)
+	}
 	return last, err
 }
 
@@ -798,7 +832,9 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 // says that the start was undone.
 func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, error) {
 	var last int64
+	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
+		f = n.in(f)
 		last = f.Thread().LastSeq
 		if err := f.SaveRefs(ctx, refs); err != nil || !release {
 			return err
@@ -818,6 +854,9 @@ func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]str
 		}
 		return f.Release(ctx, head != nil)
 	})
+	if err == nil {
+		n.requeued(ctx, unstarted)
+	}
 	return last, err
 }
 

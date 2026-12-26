@@ -6,12 +6,15 @@ import (
 	"log/slog"
 	"strings"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/database"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/data/tenants"
+	"github.com/prettysmartdev/botcore/server/internal/telemetry"
 )
 
 // Submitted says where submitted input went.
@@ -86,13 +89,19 @@ func (c *Commands) SubmitIn(ctx context.Context, id Identity, tx driver.Tx, thre
 }
 
 // submit is SubmitIn with any key.
-func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
+func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (out Submitted, e *Error) {
 	in, e := submission(id, thread, input, key, mode)
 	if e != nil {
 		return Submitted{}, e
 	}
-	in.MaxQueued, in.Room = c.o.MaxQueued, c.tenants.Room
+	ctx, span := traceSubmit(ctx, c.o.tracer, &in, tx != nil)
 	var s store.Submitted
+	defer func() { endSubmit(span, thread, s.Tenant, out, e, tx != nil) }()
+	in.MaxQueued, in.Room = c.o.MaxQueued, c.tenants.Room
+	var limit *string
+	if c.o.metrics != nil {
+		in.Room, limit = watchedRoom(in.Room)
+	}
 	var err error
 	if tx == nil {
 		s, err = c.eng.Submit(ctx, thread, in)
@@ -100,9 +109,45 @@ func (c *Commands) submit(ctx context.Context, id Identity, tx driver.Tx, thread
 		c.eng.ExpectSubmit()
 	}
 	if err != nil {
+		c.busy(ctx, limit, err)
 		return Submitted{}, c.fail(ctx, "submit", err)
 	}
 	return submitted(s), nil
+}
+
+// traceSubmit begins the first span of a turn, and has the turn go on below it. If
+// nothing is traced here, that is below the caller's span. joined says that the
+// submit is in the caller's transaction. The span doesn't name the thread before the
+// submit has succeeded: until then it can be any text of the caller's.
+func traceSubmit(ctx context.Context, t *telemetry.Tracer, in *store.Submission, joined bool) (context.Context, telemetry.Span) {
+	a := telemetry.Attrs{Mode: string(in.Mode), Origin: telemetry.OriginAPI}
+	if joined {
+		a.Origin = telemetry.OriginApp
+	}
+	for _, m := range in.Input {
+		a.InputBytes += len(m.Text)
+	}
+	ctx, span := t.Submit(ctx, a)
+	in.Trace = telemetry.Stored(ctx)
+	return ctx, span
+}
+
+func endSubmit(span telemetry.Span, thread, tenant string, s Submitted, e *Error, joined bool) {
+	defer span.End()
+	if e != nil {
+		span.Fail(e.Code.Label())
+		return
+	}
+	a := telemetry.Attrs{Thread: thread, Turn: s.Turn, Tenant: tenant, Outcome: "queued"}
+	switch {
+	case !s.Created:
+		a.Outcome = "repeated"
+	case s.Steered:
+		a.Outcome = "steered"
+	case joined:
+		a.Outcome = "pending" // until the commit
+	}
+	span.Set(a)
 }
 
 // InAppTxOptions configure InAppTx.
@@ -119,6 +164,8 @@ type InAppTxOptions struct {
 	// transaction's search_path doesn't have it.
 	Schema string
 	Logger *slog.Logger
+	// TracerProvider gets a span for each submit. Nil means none.
+	TracerProvider trace.TracerProvider
 }
 
 // InAppTx is the submit operation in an app's own transaction, for a program that
@@ -128,6 +175,7 @@ type InAppTx struct {
 	id      Identity
 	db      database.InAppTx
 	tenants *tenants.Gauge
+	tracer  *telemetry.Tracer
 }
 
 // NewInAppTx checks the options.
@@ -147,11 +195,13 @@ func NewInAppTx(o InAppTxOptions) (*InAppTx, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
+	o.Logger = slog.New(telemetry.LogHandler(o.Logger.Handler()))
 	id, err := localWith(o.Grant)
 	if err != nil {
 		return nil, err
 	}
-	return &InAppTx{o: o, id: id, db: database.InAppTx{Schema: o.Schema}, tenants: tenants.New(o.MaxTenant)}, nil
+	return &InAppTx{o: o, id: id, db: database.InAppTx{Schema: o.Schema}, tenants: tenants.New(o.MaxTenant),
+		tracer: telemetry.NewTracer(o.TracerProvider, 0, nil)}, nil
 }
 
 // localWith is Local with a grant, if there is one.
@@ -167,7 +217,7 @@ func localWith(g *Grant) (Identity, error) {
 }
 
 // Submit does what Commands.SubmitIn does, under the grant in the options.
-func (a *InAppTx) Submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (Submitted, *Error) {
+func (a *InAppTx) Submit(ctx context.Context, tx driver.Tx, thread string, input []model.Message, key string, mode model.SubmitMode) (out Submitted, e *Error) {
 	if tx == nil {
 		return Submitted{}, invalid("submit needs the transaction to join")
 	}
@@ -178,6 +228,8 @@ func (a *InAppTx) Submit(ctx context.Context, tx driver.Tx, thread string, input
 	if e != nil {
 		return Submitted{}, e
 	}
+	ctx, span := traceSubmit(ctx, a.tracer, &in, true)
+	defer func() { endSubmit(span, thread, "", out, e, true) }()
 	in.MaxQueued, in.Room = a.o.MaxQueued, a.tenants.Room
 	s, err := a.db.Submit(ctx, tx, thread, in)
 	if err != nil {
