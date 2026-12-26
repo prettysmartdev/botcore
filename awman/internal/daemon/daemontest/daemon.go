@@ -67,15 +67,16 @@ type Daemon struct {
 	keys     map[string]*answer
 
 	// What the test has set.
-	agent       Agent
-	setup       func(ctx context.Context, s Session) error
-	maxJobs     int
-	holdLaunch  bool
-	slowCancel  time.Duration
-	leaveCancel bool
-	lateEvents  bool
-	failPush    *Failure
-	loseAnswers int
+	agent        Agent
+	setup        func(ctx context.Context, s Session) error
+	maxJobs      int
+	holdLaunch   bool
+	slowCancel   time.Duration
+	leaveCancel  bool
+	refuseResume string
+	lateEvents   bool
+	failPush     *Failure
+	loseAnswers  int
 }
 
 // session is awman's record of a clone.
@@ -228,6 +229,15 @@ func (d *Daemon) SlowCancel(wait time.Duration) {
 // ends while its agent goes on, and awman says so.
 func (d *Daemon) LeaveSandbox(on bool) {
 	d.set(func() { d.leaveCancel = on })
+}
+
+// RefuseResume has awman refuse every command that is to go on in a
+// conversation, with the given code and before it starts anything. awman does
+// that with native_capability_unavailable when it can't hand a conversation to
+// the agent any more, for example after a run that it lost. An empty code ends
+// it.
+func (d *Daemon) RefuseResume(code string) {
+	d.set(func() { d.refuseResume = code })
 }
 
 // LateEvents keeps the events of a command back until it has ended. awman does
