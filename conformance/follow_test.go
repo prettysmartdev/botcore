@@ -82,7 +82,7 @@ func (th *thread) replayed() (all []*botcorev1.SubscribeResponse) {
 		Selector: &botcorev1.Selector{Rule: &botcorev1.Selector_ThreadId{ThreadId: th.id}},
 		Start:    botcorev1.SubscribeStart_SUBSCRIBE_START_BEGINNING,
 	})
-	req.Header().Set("Authorization", "Bearer "+token)
+	req.Header().Set("Authorization", "Bearer "+th.w.d.token)
 	req.Header().Set(versionHeader, protocolVersion)
 	stream, err := th.w.api.Subscribe(th.w.ctx, req)
 	if err != nil {
@@ -370,7 +370,7 @@ func TestConformanceFollowVoid(t *testing.T) {
 		browser := c.listen(grant{Scope: []string{"acme"}, Verbs: []string{"read"}}, "tree="+th.id+"&start=beginning", "")
 		turn := th.run(slow("say", "never", 30))
 		browser.await("stored text", func(e sse) bool { return strings.Contains(e.data, "step.text") })
-		a.kill()
+		a.Kill()
 		w.start(s, "b", options{})
 		void := browser.await("that text is void", func(e sse) bool { return e.name == "void" })
 		w.open("never")
@@ -408,18 +408,18 @@ func TestConformanceFollowReload(t *testing.T) {
 		login := grant{Scope: []string{"acme"}, Verbs: []string{"read"}}
 		first := c.listen(login, "thread="+th.id, "").await("a checkpoint", func(e sse) bool { return e.name == "checkpoint" })
 
-		d.process().kill()
+		d.Crash()
 		// While botcore is away, the BFF says so.
 		if got, _ := c.request(&grant{Scope: []string{"acme"}, Verbs: []string{"write"}}, "POST", "/threads/"+th.id+"/submit", "application/json",
 			`{"text":"[]"}`); got != "503 unavailable" {
 			t.Errorf("a submit while botcore is down: %s", got)
 		}
 		raise := exec.Command(d.programs.botcore, "generation", "raise")
-		raise.Env = d.cmd().Env
+		raise.Env = d.env
 		if out, err := raise.CombinedOutput(); err != nil {
 			t.Fatalf("generation raise: %v\n%s", err, out)
 		}
-		d.start()
+		d.Start()
 
 		c.awaitUpdate("all", "reload", func(u updated) bool { return u.Type == "reload" && u.Cursor != "" })
 		browser := c.listen(login, "thread="+th.id, first[0].id)

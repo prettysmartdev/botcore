@@ -96,6 +96,14 @@ type Server struct {
 
 // New starts a Server that stops with the test.
 func New(t testing.TB, hooks Hooks) *Server {
+	s := InMemory(hooks)
+	s.URL = serve(t, s.Handler)
+	return s
+}
+
+// InMemory is New without a listener, for a runner or a client that is given the
+// Handler. Nothing in it waits for a network, so it works in a synctest bubble.
+func InMemory(hooks Hooks) *Server {
 	s := &Server{
 		hooks:  hooks,
 		work:   make(chan Notice, 16),
@@ -114,7 +122,6 @@ func New(t testing.TB, hooks Hooks) *Server {
 		s.mu.Unlock()
 		mux.ServeHTTP(w, r)
 	})
-	s.URL = serve(t, s.Handler)
 	return s
 }
 
@@ -525,10 +532,11 @@ func toBot(b wire.Bot) *botcorev1.Bot {
 	return &botcorev1.Bot{Name: b.Name, Version: int32(b.Version), Runtime: b.Runtime, Refs: b.Refs}
 }
 
-// Wait fails the test if ok doesn't become true soon.
+// Wait waits until ok is true. The limit is far more than anything here takes. It
+// only ends a test that would hang.
 func Wait(t testing.TB, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

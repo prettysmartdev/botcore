@@ -3,7 +3,6 @@ package example_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +22,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/openresponses"
 	ort "github.com/prettysmartdev/botcore/sdk/openresponses/openresponsestest"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // The tests in this file run the Open Responses runtime against a real botcore
@@ -40,9 +39,7 @@ func orBinary(t *testing.T) string {
 	binaries(t) // makes buildDir
 	out := filepath.Join(buildDir, "orrunner")
 	orBuildOnce.Do(func() {
-		if b, err := exec.Command("go", "build", "-o", out, "./cmd/orrunner").CombinedOutput(); err != nil {
-			orBuildErr = fmt.Errorf("building orrunner: %v\n%s", err, b)
-		}
+		orBuildErr = testkit.Build(testkit.Program{Out: out, Pkg: "./cmd/orrunner"})
 	})
 	if orBuildErr != nil {
 		t.Fatal(orBuildErr)
@@ -88,7 +85,7 @@ func newORWorld(ctx context.Context, t *testing.T, e *env, name string, script o
 			t.Logf("---- runners of %s\n%s", name, b[max(0, len(b)-6000):])
 		}
 	})
-	w.env = append(os.Environ(), "BOTCORE_URL="+e.urls[0], "BOTCORE_TOKEN="+token,
+	w.env = append(os.Environ(), "EXAMPLE_END_WITH_STDIN=1", "BOTCORE_URL="+e.urls[0], "BOTCORE_TOKEN="+e.token,
 		"ORRUNNER_NAME="+name, "ORRUNNER_MODEL_URL="+model.URL, "ORRUNNER_SERVICES_URL="+svc.URL, "ORRUNNER_GATE_URL="+gate.URL)
 	return w
 }
@@ -97,33 +94,26 @@ func newORWorld(ctx context.Context, t *testing.T, e *env, name string, script o
 // channel is closed when it is gone.
 func (w *orWorld) runner(vars ...string) (dead <-chan struct{}) {
 	w.t.Helper()
-	log, err := os.OpenFile(w.logs, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	cmd := exec.Command(orBinary(w.t))
 	cmd.Env = append(slices.Clone(w.env), vars...)
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Start(); err != nil {
+	p, err := testkit.Start(cmd, w.logs)
+	if err != nil {
 		w.t.Fatal(err)
 	}
 	gone := make(chan struct{})
 	var stopping atomic.Bool
 	go func() {
 		defer close(gone)
-		defer log.Close()
-		var exit *exec.ExitError
-		if errors.As(cmd.Wait(), &exit) && !stopping.Load() {
-			if s, ok := exit.Sys().(syscall.WaitStatus); ok && s.Signal() == syscall.SIGKILL {
-				w.mu.Lock()
-				w.killed = true
-				w.mu.Unlock()
-			}
+		<-p.Dead()
+		if p.Killed() && !stopping.Load() {
+			w.mu.Lock()
+			w.killed = true
+			w.mu.Unlock()
 		}
 	}()
 	w.t.Cleanup(func() {
 		stopping.Store(true)
-		_ = cmd.Process.Kill()
+		p.Kill()
 		<-gone
 	})
 	return gone
@@ -409,12 +399,12 @@ func TestFailureOpenResponsesVersion(t *testing.T) {
 	turn := must(w.c.Submit(ctx, w.th, client.Input{Text: "order"}))(t).Turn
 	recv(ctx, t, "the first runner to die", dead)
 	w.runner("ORRUNNER_VERSION=2")
-	// The other version is connected and works, as another thread shows. The
-	// lease of the dead runner has run out by the end of this.
+	time.Sleep(2 * time.Second) // the lease of the dead runner has run out by then
+	// The other version is connected and works, as another thread shows. botcore has
+	// looked for work since the lease ran out, then.
 	other := must(w.c.Create(ctx, client.NewThread{Scope: core.Scope{"acme"}, Runtime: w.name}))(t)
 	hello := must(w.c.Submit(ctx, other, client.Input{Text: "hello"}))(t).Turn
 	wantEnd(ctx, t, w.c, other, hello, "done")
-	time.Sleep(3 * time.Second)
 	evs := must(readLog(ctx, w.c, w.th))(t)
 	if n := countStarts(evs, turn); n != 1 {
 		t.Fatalf("the turn started %d times, want 1: only the other version is there", n)

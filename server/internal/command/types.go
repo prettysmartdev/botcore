@@ -1,44 +1,20 @@
 package command
 
 import (
-	"github.com/prettysmartdev/botcore/server/internal/data/config"
-	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
+	"context"
+
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
-// The variables that set limits, for the errors that say so.
-const (
-	EnvMaxInput  = config.EnvMaxInput
-	EnvMaxResult = config.EnvMaxResult
-	EnvMaxEvent  = config.EnvMaxEvent
-	EnvMaxOutbox = config.EnvMaxOutbox
-	EnvMaxText   = config.EnvMaxText
-)
+// The values that a frontend passes in and gets back are in model, and the settings
+// in config. This package names no type of the layers below it in what it exports.
+// What a frontend implements for them is declared here and in subscribe.go, with the
+// methods that they ask for.
 
-// The values a frontend passes in and gets back. They are defined in the
-// layers below; a frontend names them through this package only.
-type (
-	Limits = config.Limits
-
-	CancelTarget = store.CancelTarget
-	ThreadFilter = store.ThreadFilter
-	LeaseState   = store.LeaseState
-
-	Assignment  = turn.Assignment
-	Offer       = turn.Offer
-	RuntimeInfo = turn.Runtime
-	StepSpec    = turn.Spec
-	StepOutcome = turn.Outcome
-	AskSpec     = turn.Ask
-	SpawnSpec   = turn.Spawn
-	JoinSpec    = turn.Join
-	SteerSpec   = turn.Steer
-
-	// RunnerConn is implemented by the frontend that holds a runner's
-	// stream.
-	RunnerConn   = dispatch.RunnerConn
-	RunnerWork   = dispatch.Work
-	RunnerCancel = dispatch.Cancel
-	RunnerWake   = dispatch.Wake
-)
+// RunnerConn sends work to one connected runner. The frontend that holds the
+// runner's stream implements it. Send never blocks: if the runner is not taking
+// messages, it fails. A Send that failed sent nothing. If the stream ends with an
+// offer that the runner may not have got, the frontend withdraws it.
+type RunnerConn interface {
+	Send(ctx context.Context, w model.Work) error
+}

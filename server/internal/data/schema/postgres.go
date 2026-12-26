@@ -24,7 +24,7 @@ type PostgresQuerier interface {
 // another one after that. Several instances may call it at once:
 // one migrates and the others wait and find nothing to do. A database that
 // is newer than Version, or has a layout from before the first migration, is a
-// VersionError and is left alone. It returns the versions that it applied, in
+// model.SchemaError and is left alone. It returns the versions that it applied, in
 // order, and none if the tables were at Version already.
 func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
 	var applied []int
@@ -97,7 +97,7 @@ func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) 
 	return applied, nil
 }
 
-// CheckPostgres returns a VersionError if the database is not at Version.
+// CheckPostgres returns a model.SchemaError if the database is not at Version.
 func CheckPostgres(ctx context.Context, conn PostgresQuerier) error {
 	return checkVersion(installedPostgres(ctx, conn))
 }

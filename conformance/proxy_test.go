@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // Everything a runner says to botcore passes through the suite. That is what
@@ -64,6 +65,11 @@ type network struct {
 	refusals []error
 }
 
+// errStranger is botcore's answer to a token that it doesn't know. The runners and
+// clients of a run that was interrupted can come here. They get it too, and
+// nothing about them counts.
+var errStranger = coded(connect.CodeUnauthenticated, botcorev1.ErrorCode_ERROR_CODE_DENIED)
+
 // isolation is how much a runner that botcore no longer hears from notices.
 type isolation int
 
@@ -79,6 +85,7 @@ const (
 // wiring is the state of one runner's connection.
 type wiring struct {
 	net     network
+	path    string        // of the calls to the suite; a runner of another run doesn't know it
 	started chan struct{} // closed when the process is known
 
 	mu        sync.Mutex
@@ -86,6 +93,8 @@ type wiring struct {
 	cut       chan struct{} // closed when the work stream has to end
 	beats     int           // heartbeats that botcore answered
 	beat      answer        // the last such answer
+	beaten    time.Time     // when it came
+	silence   time.Duration // the longest time between two of them
 	seen      map[string]int
 	turns     map[string][]string // the turns seen, by thread
 	trace     []string
@@ -106,7 +115,7 @@ type answer struct {
 }
 
 func newWiring(n network) *wiring {
-	return &wiring{net: n, started: make(chan struct{}), cut: make(chan struct{}), seen: map[string]int{}, turns: map[string][]string{}, noticed: map[string][]string{}}
+	return &wiring{net: n, path: "/" + testkit.Token("suite"), started: make(chan struct{}), cut: make(chan struct{}), seen: map[string]int{}, turns: map[string][]string{}, noticed: map[string][]string{}}
 }
 
 // direct is the suite's own client. It must not use a proxy from the
@@ -123,7 +132,7 @@ func (r *runner) listen() (*http.Server, string, error) {
 	protocols.SetUnencryptedHTTP2(true)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", r.forward)
-	mux.Handle("/suite/", http.StripPrefix("/suite", http.HandlerFunc(r.serve)))
+	mux.Handle(r.path+"/", http.StripPrefix(r.path, http.HandlerFunc(r.serve)))
 	srv := &http.Server{Handler: mux, Protocols: protocols}
 	go func() { _ = srv.Serve(ln) }()
 	return srv, "http://" + ln.Addr().String(), nil
@@ -144,6 +153,18 @@ func (r *runner) isolate(how isolation) {
 		close(r.cut)
 		return true
 	})
+}
+
+// starved says of a scenario that failed if botcore went longer than a lease
+// without a heartbeat of this runner. If nothing was to cut it off, the machine was
+// too slow for the scenario.
+func (r *runner) starved() {
+	r.wiring.mu.Lock()
+	defer r.wiring.mu.Unlock()
+	if r.isolation == connected && r.silence > r.w.d.lease {
+		r.w.t.Logf("%s had no heartbeat answered for %v, and a lease lasts %v: it lost its threads, or it held none for so long",
+			r.id, r.silence.Round(time.Millisecond), r.w.d.lease)
+	}
 }
 
 func (r *runner) refusals(method string) (n int) {
@@ -177,6 +198,10 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	header := req.Header.Clone()
+	if foreign(header, r.token) {
+		_ = connect.NewErrorWriter().Write(w, req, errStranger)
+		return
+	}
 	if got := header.Get("Authorization"); got != "Bearer "+r.token {
 		r.w.complain("runner %s sent %s with Authorization %q", r.id, method, got)
 	}
@@ -258,7 +283,11 @@ func (r *runner) forward(w http.ResponseWriter, req *http.Request) {
 	}
 	r.wiring.mu.Lock()
 	if method == "Heartbeat" && a.status == http.StatusOK {
-		r.beats, r.beat = r.beats+1, a
+		now := time.Now()
+		if r.beats > 0 {
+			r.silence = max(r.silence, now.Sub(r.beaten))
+		}
+		r.beats, r.beat, r.beaten = r.beats+1, a, now
 	}
 	if r.isolation != connected && a.status != http.StatusOK {
 		if method == "StreamText" && point == "" {
@@ -466,7 +495,7 @@ func (r *runner) reach(when, point string) {
 	r.trace = append(r.trace, point)
 	r.wiring.mu.Unlock()
 	if point == r.net.killAt || r.net.at != nil && r.net.at(point) {
-		r.kill()
+		r.Kill()
 		panic(http.ErrAbortHandler)
 	}
 	if r.net.lose != nil && r.net.lose(point) {

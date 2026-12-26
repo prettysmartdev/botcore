@@ -3,13 +3,13 @@ package example_test
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/client"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // The runner in the README is the program that this test compiles and runs.
@@ -23,10 +23,10 @@ func TestReadmeRunner(t *testing.T) {
 
 	e := newEnv(t, envOptions{})
 	bin := filepath.Join(e.dir, "minimal")
-	if out, err := exec.Command("go", "build", "-o", bin, "./cmd/minimal").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	if err := testkit.Build(testkit.Program{Out: bin, Pkg: "./cmd/minimal"}); err != nil {
+		t.Fatal(err)
 	}
-	p := &proc{name: "minimal", path: bin, log: filepath.Join(e.dir, "minimal.log"), env: []string{"BOTCORE_URL=" + e.urls[0], "BOTCORE_TOKEN=" + token}}
+	p := &proc{name: "minimal", path: bin, log: filepath.Join(e.dir, "minimal.log"), env: []string{"BOTCORE_URL=" + e.urls[0], "BOTCORE_TOKEN=" + e.token}}
 	p.run(t)
 	e.runners = append(e.runners, p)
 

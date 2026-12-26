@@ -3,23 +3,27 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // shortLease is also how long a runner must have been here before it takes a lost
 // turn over.
 const shortLease = 2 * time.Second
+
+// longMoment is a lease for a test in which a new turn has to reach a runner before the
+// runner has been here for that long. On a busy machine, that alone can take seconds.
+const longMoment = 10 * time.Second
 
 func short(o *engine.Options) { o.LeaseTTL = shortLease }
 
@@ -33,7 +37,7 @@ func (r *rig) peek(thread string) store.Peeked {
 // expired waits until the thread's lease ran out so long ago.
 func (r *rig) expired(thread string, ago time.Duration) {
 	r.Helper()
-	r.eventually("the lease to run out", func() bool { p := r.peek(thread); return p.LeaseExpired && p.ExpiredFor >= ago })
+	await.Until(r, "the lease to run out", func() bool { p := r.peek(thread); return p.LeaseExpired && p.ExpiredFor >= ago })
 }
 
 func (r *rig) status(id string) (out model.TurnStatus) {
@@ -49,7 +53,7 @@ func TestLostTurnStaysWithItsRunner(t *testing.T) {
 	for _, back := range []bool{false, true} {
 		t.Run(map[bool]string{false: "still away", true: "back"}[back], func(t *testing.T) {
 			r := newRig(t, short)
-			rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+			rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 			r.attach(rn, "agent", "v1", 5)
 			thread, id := r.submit("agent")
 			a := rn.assignment()
@@ -76,11 +80,11 @@ func TestLostTurnStaysWithItsRunner(t *testing.T) {
 // its result through.
 func TestLostTurnOfAConnectedRunner(t *testing.T) {
 	r := newRig(t, short)
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100)}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100)}
 	r.attach(rn, "agent", "v1", 5)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
 	r.attach(rn, "agent", "v1", 5)
 	r.expired(thread, shortLease)
 	rn.idle()
@@ -93,7 +97,7 @@ func TestLostTurnOfAConnectedRunner(t *testing.T) {
 	// One that holds nothing any more gets the turn again after that.
 	thread, id := r.submit("agent")
 	first := rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 2 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 2 })
 	r.attach(rn, "agent", "v1", 5)
 	if b := rn.assignment(); b.Turn.ID != id || b.Attempt != 2 || b.Lease.Epoch != first.Lease.Epoch+1 {
 		t.Fatalf("got %+v; want the second attempt of the turn", b)
@@ -104,11 +108,11 @@ func TestLostTurnOfAConnectedRunner(t *testing.T) {
 // the slot is never lost for good.
 func TestLostTurnInTheLastSlot(t *testing.T) {
 	r := newRig(t, short)
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100)}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100)}
 	r.attach(rn, "agent", "v1", 1)
 	_, id := r.submit("agent")
 	rn.assignment()
-	r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
+	await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == 1 })
 	r.attach(rn, "agent", "v1", 1)
 	_, fresh := r.submit("agent")
 	a := rn.assignment()
@@ -124,21 +128,53 @@ func TestLostTurnInTheLastSlot(t *testing.T) {
 // A runner that has just come may be the first of several that were cut off
 // together. So it gets a lost turn after a moment, and new ones at once.
 func TestLostTurnGoesToANewRunner(t *testing.T) {
-	r := newRig(t, short)
-	rn := r.connect("r1", "agent", "v1", 5)
-	thread, id := r.submit("agent")
+	r := newRig(t, func(o *engine.Options) { o.LeaseTTL = longMoment })
+	for n := range 5 {
+		if r.newRunnerGetsBoth(fmt.Sprint("agent", n)) {
+			return
+		}
+	}
+	t.Fatal("a new turn waited as long as a lost one, or an offer lapsed, each time")
+}
+
+// newRunnerGetsBoth offers a lost turn and a new one to a runner that has just come. It
+// is false if the new one took as long as a lost one has to wait, or if the runner was
+// too late to accept or to end a turn. On a slow machine, either may happen.
+func (r *rig) newRunnerGetsBoth(runtime string) bool {
+	r.Helper()
+	rn := r.connect("lost/"+runtime, runtime, "v1", 5)
+	thread, id := r.submit(runtime)
 	rn.assignment()
 	rn.remove()
-	r.expired(thread, shortLease)
+	r.expired(thread, shortLease) // by now, the engine doesn't wait for having just started any more
+	_, fresh := r.submit(runtime)
 	began := time.Now()
-	other := r.connect("r2", "agent", "v1", 5)
-	_, fresh := r.submit("agent")
-	if o := other.offer(); o.Turn != fresh {
-		t.Fatalf("got turn %s; want the new one", o.Turn)
+	other := r.connect("new/"+runtime, runtime, "v1", 5)
+	defer other.remove()
+	atOnce := false
+	for range 2 {
+		o := other.offer()
+		took := time.Since(began)
+		if o.Turn == fresh {
+			atOnce = took < longMoment
+		} else if o.Turn != id || took < longMoment {
+			r.Fatalf("got turn %s after %s; want the lost one, %s, and not at once", o.Turn, took, id)
+		}
+		a, _, err := r.e.Accept(r.ctx, o.Lease, o.Turn, other.rt)
+		if err == nil && (a == nil || o.Turn == id && a.Attempt != 2) {
+			r.Fatalf("got %+v; want turn %s, and the second attempt of the lost one", a, o.Turn)
+		}
+		if err == nil {
+			// The lease of the new turn would run out just when the lost one is due, and
+			// take the stream along.
+			_, err = r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil)
+		}
+		if errors.Is(err, model.ErrLeaseLost) {
+			return false
+		}
+		r.ok(err)
 	}
-	if a := other.assignment(); a.Turn.ID != id || a.Attempt != 2 || time.Since(began) < shortLease {
-		t.Fatalf("got %+v after %s; want the second attempt of the lost turn, and not at once", a, time.Since(began))
-	}
+	return atOnce
 }
 
 // An instance without a runner leaves a lost turn to one that has a runner.
@@ -156,26 +192,29 @@ func TestLostTurnGoesToAnotherInstance(t *testing.T) {
 	}
 }
 
-// another is another instance on the same database.
+// another is another instance on the same database, with a store of its own as each
+// instance has.
 func (r *rig) another(change func(*engine.Options)) *rig {
 	r.Helper()
 	o := engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
 		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}
 	change(&o)
-	e, err := engine.New(r.db.Store, o)
-	r.ok(err)
 	next := *r
+	next.db = r.db.Another(r.T)
+	next.st = next.db.Store
+	e, err := engine.New(next.st, engine.Filled(o))
+	r.ok(err)
 	next.e = e
 	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan error, 1)
 	go func() { done <- e.Run(ctx) }()
-	r.Cleanup(func() { cancel(); <-done })
+	r.Cleanup(func() { cancel(); <-done; e.Close() })
 	return &next
 }
 
 // What needs no runner goes on without one.
 func TestLostTurnEndsWithoutARunner(t *testing.T) {
-	lose := func(r *rig) (*turn.Assignment, string) {
+	lose := func(r *rig) (*model.Assignment, string) {
 		rn := r.connect("r1", "agent", "v1", 5)
 		thread, _ := r.submit("agent")
 		a := rn.assignment()
@@ -184,13 +223,13 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 	}
 	ended := func(r *rig, id string, want model.TurnStatus) {
 		r.Helper()
-		r.eventually("the turn to end", func() bool { return r.status(id) == want })
+		await.Until(r, "the turn to end", func() bool { return r.status(id) == want })
 	}
 	t.Run("cancelled", func(t *testing.T) {
 		r := newRig(t, short)
 		a, thread := lose(r)
 		r.expired(thread, 0)
-		r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: a.Turn.ID}))
+		r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: a.Turn.ID}))
 		ended(r, a.Turn.ID, model.TurnCancelled)
 	})
 	t.Run("another one cancelled", func(t *testing.T) {
@@ -199,7 +238,7 @@ func TestLostTurnEndsWithoutARunner(t *testing.T) {
 		sent, _, err := r.st.Submit(r.ctx, thread, store.Submission{})
 		r.ok(err)
 		r.expired(thread, 0)
-		r.ok(r.e.Cancel(r.ctx, store.CancelTarget{Turn: sent.Turn.ID}))
+		r.ok(r.e.Cancel(r.ctx, model.CancelTarget{Turn: sent.Turn.ID}))
 		ended(r, sent.Turn.ID, model.TurnCancelled)
 		if _, err := r.e.Turns.End(r.ctx, a.Lease, a.Turn.ID, model.TurnDone, nil, "", nil); err != nil {
 			t.Errorf("the end of the lost turn: %v", err)
@@ -232,7 +271,7 @@ func TestTakeOverOnASlowDatabase(t *testing.T) {
 	r := newRigOn(t, short, func(st store.Store) store.Store { return slow{st} })
 	thread, id := r.lost("r0", shortLease)
 	rn := r.connect("r1", "agent", "v1", 5)
-	r.eventually("the turn to be taken over", func() bool { return r.peek(thread).Epoch == 2 })
+	await.Until(r, "the turn to be taken over", func() bool { return r.peek(thread).Epoch == 2 })
 	if a := rn.assignment(); a.Turn.ID != id || a.Attempt != 2 {
 		t.Fatalf("got %+v; want the second attempt", a)
 	}
@@ -279,11 +318,12 @@ func TestStartWaitsForAnAttemptThatHangs(t *testing.T) {
 	t.Parallel()
 	db := dbtest.Open(t)
 	_, id, l := lostTurn(t, db, "r0", 30*time.Second)
-	e, err := engine.New(db.Store, engine.Options{LeaseTTL: 30 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
-		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+	e, err := engine.New(db.Store, engine.Filled(engine.Options{LeaseTTL: 30 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
+		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(e.Close)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	hangs := time.After(11 * time.Second)

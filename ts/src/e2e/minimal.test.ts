@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { after, test } from "node:test";
 
-import { bin, inRepository, required, text, token, World } from "./harness.js";
+import { bin, inRepository, required, text, World } from "./harness.js";
 
 const world = new World("sqlite");
 after(() => world.stop());
@@ -16,7 +16,7 @@ test("the README has ts/src/e2e/minimal.ts", () => {
 
 test("it answers", { skip: !existsSync(bin) && !required && `${bin} is not there` }, async () => {
   await world.start();
-  const runner = world.script("minimal.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: token });
+  const runner = world.script("minimal.js", { BOTCORE_URL: world.url, BOTCORE_TOKEN: world.token });
   const thread = await world.thread("echo");
   assert.equal((await world.end(thread, await world.submit(thread, "hello"))).status, "done");
   const reply = (await world.events(thread)).filter((e) => e.type === "step.text").map((e) => JSON.parse(text(e.data)).text);

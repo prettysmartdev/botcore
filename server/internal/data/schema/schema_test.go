@@ -2,6 +2,7 @@ package schema
 
 import (
 	"errors"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"testing"
 )
 
@@ -23,14 +24,14 @@ func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
 				t.Errorf("%s at version %d needs %d migrations, %v; want %d", database, found, len(left), err, Version-found)
 			}
 		}
-		for found, want := range map[int]error{1: ErrOldLayout, 11: ErrOldLayout, 99: ErrOldLayout, Version + 1: ErrNewer} {
+		for found, want := range map[int]error{1: model.ErrOldLayout, 11: model.ErrOldLayout, 99: model.ErrOldLayout, Version + 1: model.ErrSchemaTooNew} {
 			_, err := migrations(database, found)
 			for _, err := range []error{err, checkVersion(found, nil)} {
-				var wrong *VersionError
+				var wrong *model.SchemaError
 				if !errors.As(err, &wrong) || wrong.Found != found {
-					t.Errorf("%s at version %d: %v; want a VersionError that names it", database, found, err)
+					t.Errorf("%s at version %d: %v; want a model.SchemaError that names it", database, found, err)
 				}
-				for _, kind := range []error{ErrNotMigrated, ErrNewer, ErrOldLayout} {
+				for _, kind := range []error{model.ErrNotMigrated, model.ErrSchemaTooNew, model.ErrOldLayout} {
 					if errors.Is(err, kind) != (kind == want) {
 						t.Errorf("%s at version %d: %q is %q: %v", database, found, err, kind, kind != want)
 					}
@@ -38,7 +39,7 @@ func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
 			}
 		}
 	}
-	if err := checkVersion(0, nil); !errors.Is(err, ErrNotMigrated) || errors.Is(err, ErrOldLayout) {
-		t.Errorf("without tables: %v; want ErrNotMigrated", err)
+	if err := checkVersion(0, nil); !errors.Is(err, model.ErrNotMigrated) || errors.Is(err, model.ErrOldLayout) {
+		t.Errorf("without tables: %v; want model.ErrNotMigrated", err)
 	}
 }

@@ -39,19 +39,19 @@ func TestListPlans(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000000"
 	eng := model.Scope{"acme", "eng"}
 	for _, tc := range []struct {
-		f             store.ThreadFilter
+		f             model.ThreadFilter
 		first, second string
 	}{
-		{store.ThreadFilter{}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
-		{store.ThreadFilter{Status: model.ThreadIdle}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
-		{store.ThreadFilter{IDPrefix: "abcd", Under: eng}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
-		{store.ThreadFilter{Under: eng, IDPrefix: "abc"}, "threads_scope (scope>? AND scope<?)", ""},
-		{store.ThreadFilter{Runtime: "r"}, "threads_runtime (runtime=?)", "threads_runtime (runtime=? AND id>?)"},
-		{store.ThreadFilter{Status: model.ThreadParked}, "turns_tenant (status=?)", "turns_tenant (status=? AND (tenant,thread_id)>(?,?))"},
-		{store.ThreadFilter{Status: model.ThreadQueued, Under: eng}, "turns_tenant (status=? AND tenant=?", ""},
+		{model.ThreadFilter{}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{model.ThreadFilter{Status: model.ThreadIdle}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{model.ThreadFilter{IDPrefix: "abcd", Under: eng}, "sqlite_autoindex_threads_1 (id>? AND id<?)", ""},
+		{model.ThreadFilter{Under: eng, IDPrefix: "abc"}, "threads_scope (scope>? AND scope<?)", ""},
+		{model.ThreadFilter{Runtime: "r"}, "threads_runtime (runtime=?)", "threads_runtime (runtime=? AND id>?)"},
+		{model.ThreadFilter{Status: model.ThreadParked}, "turns_tenant (status=?)", "turns_tenant (status=? AND (tenant,thread_id)>(?,?))"},
+		{model.ThreadFilter{Status: model.ThreadQueued, Under: eng}, "turns_tenant (status=? AND tenant=?", ""},
 	} {
 		for _, after := range []store.ThreadPlace{{}, {Key: "acme/eng/", ID: id}} {
-			query, args := walkQuery(tc.f, tc.f.Walk(), after, 10)
+			query, args := walkQuery(tc.f, store.WalkOf(tc.f), after, 10)
 			want := tc.first
 			if after.ID != "" && tc.second != "" {
 				want = tc.second

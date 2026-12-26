@@ -8,14 +8,6 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
-// ThreadFilter says which threads to list: those that fit all that is set.
-type ThreadFilter struct {
-	Under    model.Scope
-	Runtime  string
-	Status   model.ThreadStatus
-	IDPrefix string
-}
-
 // ThreadPlace is where a list of threads goes on. The zero value is the start.
 type ThreadPlace struct {
 	Key string // what the walk is ordered by before the id, if anything
@@ -56,8 +48,8 @@ type WalkedThread struct {
 	Outside bool
 }
 
-// Walk picks the walk that finds the fewest threads that don't fit.
-func (f ThreadFilter) Walk() ThreadWalk {
+// WalkOf picks the walk that finds the fewest threads that don't fit.
+func WalkOf(f model.ThreadFilter) ThreadWalk {
 	active := f.Status != "" && f.Status != model.ThreadIdle
 	switch {
 	// Among ids, which are random, four digits leave one thread in 65536.
@@ -74,11 +66,11 @@ func (f ThreadFilter) Walk() ThreadWalk {
 }
 
 // exact reports whether all that the walk finds fits.
-func (f ThreadFilter) exact(w ThreadWalk) bool {
+func exact(f model.ThreadFilter, w ThreadWalk) bool {
 	return f.Status == "" && (len(f.Under) == 0 || w == WalkScope) && (f.Runtime == "" || w == WalkRuntime) && (f.IDPrefix == "" || w == WalkIDs)
 }
 
-func (f ThreadFilter) fits(s model.ThreadSummary) bool {
+func fits(f model.ThreadFilter, s model.ThreadSummary) bool {
 	return (len(f.Under) == 0 || f.Under.Contains(s.Scope)) && (f.Runtime == "" || f.Runtime == s.Runtime) &&
 		(f.Status == "" || f.Status == s.Status) && strings.HasPrefix(s.ID, strings.ToLower(f.IDPrefix))
 }
@@ -88,7 +80,7 @@ const LowestID = "00000000-0000-0000-0000-000000000000"
 
 // IDRange returns the first and the last id that could begin with the prefix. False
 // if none can.
-func (f ThreadFilter) IDRange() (from, to string, ok bool) {
+func IDRange(f model.ThreadFilter) (from, to string, ok bool) {
 	const highest = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 	p := strings.ToLower(f.IDPrefix)
 	if len(p) > len(LowestID) {
@@ -108,15 +100,15 @@ const threadReads = 250
 
 // ListThreads makes a page of a list. walk returns the n threads that come after
 // a place in its order, or all if there are fewer, and read the summaries of the threads that are still there.
-func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
+func ListThreads(f model.ThreadFilter, after ThreadPlace, limit int,
 	walk func(w ThreadWalk, after ThreadPlace, n int) ([]WalkedThread, error),
 	read func(ids []string) ([]model.ThreadSummary, error),
 ) (page ThreadPage, err error) {
-	if _, _, ok := f.IDRange(); !ok || limit < 1 {
+	if _, _, ok := IDRange(f); !ok || limit < 1 {
 		return page, nil
 	}
-	w, looks := f.Walk(), limit+1
-	if !f.exact(w) {
+	w, looks := WalkOf(f), limit+1
+	if !exact(f, w) {
 		looks = max(looks, threadLooks)
 	}
 	walked, err := walk(w, after, looks)
@@ -146,7 +138,7 @@ func ListThreads(f ThreadFilter, after ThreadPlace, limit int,
 			byID[s.ID] = s
 		}
 		for i, t := range some {
-			if s, ok := byID[t.ID]; ok && f.fits(s) {
+			if s, ok := byID[t.ID]; ok && fits(f, s) {
 				page.Threads = append(page.Threads, s)
 			}
 			if len(page.Threads) == limit {

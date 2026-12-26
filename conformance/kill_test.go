@@ -47,7 +47,7 @@ func playOrder(w *world, s, next sdk, n network) *runner {
 	var once sync.Once
 	successor := func() bool {
 		select {
-		case <-first.dead:
+		case <-first.Dead():
 			once.Do(func() { w.start(next, "b", options{slots: 1}) })
 			return true
 		default:
@@ -104,7 +104,7 @@ func orderPoints(t *testing.T, d *deployment, s sdk) []string {
 // finished step isn't done again, and a once step never is.
 func TestConformanceKilledAtEveryBoundary(t *testing.T) {
 	t.Parallel()
-	d := deploy(t, settings{lease: 3 * time.Second})
+	d := deploy(t, settings{lease: shortLease})
 	eachSDK(t, func(t *testing.T, s sdk) {
 		points := orderPoints(t, d, s)
 		t.Logf("%d points", len(points))
@@ -202,10 +202,10 @@ func TestConformanceOutcomeUnknown(t *testing.T) {
 		failed := failing.run(op{"op": "step", "key": "pay", "effect": "once", "gate": "never"})
 		w.awaitRun(turn, "pay", 1)
 		w.awaitRun(failed, "pay", 1)
-		a.kill()
+		a.Kill()
 		b := w.start(s, "b", options{})
 		w.awaitRun(turn, "hold", 1)
-		b.kill()
+		b.Kill()
 		w.start(s, "c", options{})
 		w.awaitRun(turn, "hold", 2)
 		w.open("hold")
@@ -264,10 +264,10 @@ func TestConformanceRandomKills(t *testing.T) {
 				}
 				starts.Add(1)
 				select {
-				case <-r.dead:
+				case <-r.Dead():
 				case <-time.After(time.Duration(300+rand.IntN(2500)) * time.Millisecond):
 					kills.Add(1)
-					r.kill()
+					r.Kill()
 				case <-w.ctx.Done():
 					return
 				}

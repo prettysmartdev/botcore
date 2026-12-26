@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 const tokenCols = `id, kind, name, hash, scope, verbs, runtimes, tenants, spawns, created_at, coalesce(revoked_at, 0)`
@@ -15,8 +16,8 @@ func (c *conn) tokens(ctx context.Context, query string, args ...any) ([]model.T
 	var t model.Token
 	var scope string
 	var created, revoked int64
-	err := c.each(ctx, []any{&t.ID, &t.Kind, &t.Name, &t.Hash, &scope, fromJSON{&t.Grant.Verbs},
-		fromJSON{&t.Serves.Runtimes}, fromJSON{&t.Serves.Tenants}, fromJSON{&t.Serves.Spawns}, &created, &revoked}, func() {
+	err := c.Each(ctx, []any{&t.ID, &t.Kind, &t.Name, &t.Hash, &scope, ops.JSON{To: &t.Grant.Verbs},
+		ops.JSON{To: &t.Serves.Runtimes}, ops.JSON{To: &t.Serves.Tenants}, ops.JSON{To: &t.Serves.Spawns}, &created, &revoked}, func() {
 		t.Grant.Scope, t.CreatedAt, t.RevokedAt = nil, time.UnixMicro(created), time.Time{}
 		if scope != "" {
 			t.Grant.Scope = model.ParseScope(scope)
@@ -51,7 +52,7 @@ func (s *Store) RevokeToken(ctx context.Context, id string) (model.Token, error)
 func (s *Store) changeToken(ctx context.Context, id, query string, args ...any) (model.Token, error) {
 	var out []model.Token
 	err := s.inTx(ctx, func(t *txn) (err error) {
-		out, err = t.tokens(ctx, query, append([]any{ident(id)}, args...)...)
+		out, err = t.tokens(ctx, query, append([]any{ops.Ident(id)}, args...)...)
 		return err
 	})
 	return oneToken(id, out, err)
@@ -59,7 +60,7 @@ func (s *Store) changeToken(ctx context.Context, id, query string, args ...any) 
 
 // Token implements store.Store.
 func (s *Store) Token(ctx context.Context, id string) (model.Token, error) {
-	out, err := s.reader().tokens(ctx, `SELECT `+tokenCols+` FROM tokens WHERE id = $1`, ident(id))
+	out, err := s.reader().tokens(ctx, `SELECT `+tokenCols+` FROM tokens WHERE id = $1`, ops.Ident(id))
 	return oneToken(id, out, dbErr(ctx, err))
 }
 
@@ -68,7 +69,7 @@ func oneToken(id string, found []model.Token, err error) (model.Token, error) {
 		return model.Token{}, err
 	}
 	if len(found) == 0 {
-		return model.Token{}, notFound("token", id)
+		return model.Token{}, ops.NotFound("token", id)
 	}
 	return found[0], nil
 }

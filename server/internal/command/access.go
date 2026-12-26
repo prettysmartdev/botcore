@@ -17,8 +17,8 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
 
 // The values of access that a frontend and the public packages name.
@@ -203,16 +203,16 @@ func (id Identity) lease(l *model.Lease) *Error {
 
 // ownConn gives a runner its leases with the id that it knows itself by.
 type ownConn struct {
-	dispatch.RunnerConn
+	RunnerConn
 	id Identity
 }
 
-func (c ownConn) Send(ctx context.Context, w dispatch.Work) error {
+func (c ownConn) Send(ctx context.Context, w model.Work) error {
 	w.Offer = c.id.ownOffer(w.Offer)
 	return c.RunnerConn.Send(ctx, w)
 }
 
-func (id Identity) own(a *Assignment) *Assignment {
+func (id Identity) own(a *model.Assignment) *model.Assignment {
 	if a == nil {
 		return nil
 	}
@@ -221,7 +221,7 @@ func (id Identity) own(a *Assignment) *Assignment {
 	return &out
 }
 
-func (id Identity) ownOffer(o *Offer) *Offer {
+func (id Identity) ownOffer(o *model.Offer) *model.Offer {
 	if o == nil {
 		return nil
 	}
@@ -260,8 +260,8 @@ type Access struct {
 	bootstrap []byte
 	limits    config.Limits
 	log       *slog.Logger
-	// life is the instance's. No goroutine of Access outlasts it.
-	life context.Context
+	// beside has the goroutine that looks after watched. It is the instance's.
+	beside *pace.Tasks
 
 	ttl    time.Duration
 	mu     sync.Mutex
@@ -272,15 +272,15 @@ type Access struct {
 	// one goroutine looks after all of them until stop. Each new one wakes it.
 	watched map[string]map[*func()]struct{}
 	stop    context.CancelFunc
-	added   chan struct{}
+	added   pace.Nudge
 	// streams counts the calls that last, by their token's id. That of the
 	// bootstrap token is empty.
 	streams map[string]int
 	tries   *tries
-	// holdBack is how long a refusal waits if its address had too many.
-	holdBack time.Duration
+	// refusalDelay is how long a refusal waits if its address had too many.
+	refusalDelay time.Duration
 	// looking has room for the reads of unknown ids that may go on at once.
-	looking chan struct{}
+	looking pace.Places
 	// refused logs the tokens that weren't let in.
 	refused *refusals
 }
@@ -290,13 +290,13 @@ type cached struct {
 	read  time.Time
 }
 
-// NewAccess checks calls against the tokens in the store. bootstrap is an admin
+// newAccess checks calls against the tokens in the store. bootstrap is an admin
 // token besides those, or empty.
-func NewAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
-	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, life: context.Background(), ttl: tokenTTL, tokens: map[string]cached{},
+func newAccess(st store.Store, bootstrap string, log *slog.Logger) *Access {
+	a := &Access{st: st, limits: config.Limits{}.OrDefault(), log: log, beside: pace.NewTasks(), ttl: tokenTTL, tokens: map[string]cached{},
 		watched: map[string]map[*func()]struct{}{}, streams: map[string]int{},
 		missing: map[string]time.Time{}, tries: newTries(),
-		holdBack: refusalWait, looking: make(chan struct{}, looksAtOnce)}
+		refusalDelay: refusalWait, looking: pace.NewPlaces(looksAtOnce)}
 	a.refused = newRefusals(log)
 	if bootstrap != "" {
 		h := sha256.Sum256([]byte(bootstrap))
@@ -317,7 +317,7 @@ func (a *Access) Closed(ctx context.Context) bool {
 
 // Limits are what a caller may send to this instance. The frontend that reads a
 // message checks it against them, before anything is done with it.
-func (a *Access) Limits() Limits { return a.limits }
+func (a *Access) Limits() config.Limits { return a.limits }
 
 // Credentials are what a call carries.
 type Credentials struct {
@@ -343,7 +343,7 @@ func (a *Access) Identify(ctx context.Context, c Credentials) (Identity, *Error)
 	if e := checkVersion(c.Version); e != nil {
 		return Identity{}, e
 	}
-	if c.Token == DevToken && c.Origin != "" {
+	if c.Token == config.DevToken && c.Origin != "" {
 		// Everybody knows this token, and a page of any site can bring the browser of
 		// a developer to call the developer's own machine.
 		return Identity{}, &Error{Code: CodeDenied, Message: "botcore dev takes no calls from browsers",
@@ -399,10 +399,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	wrong := func(why string) (Identity, *Error) {
 		a.refused.add(from, why, name)
 		if a.tries.wrong(from) {
-			select {
-			case <-time.After(a.holdBack):
-			case <-ctx.Done():
-			}
+			pace.Sleep(ctx, a.refusalDelay)
 		}
 		return Identity{}, refused
 	}
@@ -412,7 +409,7 @@ func (a *Access) identify(ctx context.Context, token, from string) (Identity, *E
 	}
 	if !stored {
 		name = "" // who knows what it is
-		if token == DevToken {
+		if token == config.DevToken {
 			refused.Fix = "this is the token of \"botcore dev\", which no other botcore takes; send one that \"botcore token create\" printed"
 		}
 		return wrong("wrong")
@@ -443,12 +440,10 @@ func (a *Access) find(ctx context.Context, id string) (model.Token, error) {
 		return t, err
 	}
 	if !known {
-		select {
-		case a.looking <- struct{}{}:
-			defer func() { <-a.looking }()
-		case <-ctx.Done():
-			return model.Token{}, ctx.Err()
+		if err := a.looking.Take(ctx); err != nil {
+			return model.Token{}, err
 		}
+		defer a.looking.Give()
 		// Another call may have found out meanwhile.
 		if t, _, err, done := a.remembered(id); done {
 			return t, err
@@ -511,10 +506,17 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.watched) == 0 {
-		var ctx context.Context
-		ctx, a.stop = context.WithCancel(a.life)
-		a.added = make(chan struct{}, 1)
-		go a.lookAfter(ctx, a.added)
+		ctx, stop := context.WithCancel(context.Background())
+		added := pace.NewNudge()
+		a.stop, a.added = stop, added
+		// It looks at once, when this call is on the list. After the end of the
+		// instance nobody does.
+		a.beside.Go(func(life context.Context) {
+			defer context.AfterFunc(life, stop)()
+			a.lookAfter(ctx, added)
+		})
+	} else {
+		a.added.Poke()
 	}
 	calls := a.watched[token]
 	if calls == nil {
@@ -523,10 +525,6 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 	}
 	me := &revoked
 	calls[me] = struct{}{}
-	select {
-	case a.added <- struct{}{}:
-	default:
-	}
 	return func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -548,17 +546,9 @@ func (a *Access) watch(token string, revoked func()) (leave func()) {
 // an answer, nobody knows of a revocation. The calls go on for as long as that
 // lasts, because ending them would turn every outage of the database into one of
 // all runners. The log says so, once when it starts and once when it ends.
-func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
-	t := time.NewTicker(a.ttl)
-	defer t.Stop()
+func (a *Access) lookAfter(ctx context.Context, added pace.Nudge) {
 	var blind time.Time // since when there is no answer
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		case <-added:
-		}
+	pace.Poller{Every: a.ttl, Nudge: added, Log: a.log, Doing: "checking the tokens of open streams"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		a.mu.Lock()
 		ids := slices.Collect(maps.Keys(a.watched))
 		a.mu.Unlock()
@@ -570,7 +560,7 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 				blind = time.Now()
 				a.log.Warn("the tokens of open streams can't be checked: a revoked one goes on until they can", "tokens", len(ids), "err", err.Error())
 			}
-			continue
+			return false, err
 		}
 		if !blind.IsZero() {
 			a.log.Info("the tokens of open streams are checked again", "after", time.Since(blind).Round(time.Millisecond))
@@ -595,7 +585,8 @@ func (a *Access) lookAfter(ctx context.Context, added <-chan struct{}) {
 		for _, end := range ended {
 			end()
 		}
-	}
+		return false, nil
+	})
 }
 
 // A token is "bct_", its id, "_" and its secret. The id finds the row and is no

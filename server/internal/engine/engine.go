@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
@@ -27,7 +30,8 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
-// Options configure an engine.
+// Options configure an engine. All of them are needed, but for those that say
+// otherwise. The settings and config.Tuned have the values.
 type Options struct {
 	LeaseTTL      time.Duration
 	SweepInterval time.Duration
@@ -35,35 +39,32 @@ type Options struct {
 	MaxAttempts   int
 	Tree          model.TreeLimits
 	// AskHoldLimit is how long a question may hold a runner whose runtime
-	// can't park. 0 means the default.
+	// can't park.
 	AskHoldLimit time.Duration
 	// DeletionRedelivery is how long a runner has to confirm a deletion
-	// before it is sent again. 0 means a minute.
+	// before it is sent again.
 	DeletionRedelivery time.Duration
 	// Queue carries the wakes instead of the built-in queue. The engine sweeps
-	// over ready threads besides, whatever the driver does.
+	// over ready threads besides, whatever the driver does. It can be nil.
 	Queue driver.Queue
-	// Outbox is where the jobs in the outbox go.
+	// Outbox is where the jobs in the outbox go. Without a target they wait.
 	Outbox []outbox.Target
-	// OutboxRedelivery is how long an instance has the jobs it took to send. 0
-	// means a minute.
+	// OutboxRedelivery is how long an instance has the jobs it took to send.
 	OutboxRedelivery time.Duration
-	// SubmitWait is how long a submit waits at most for a locked thread. 0 means the
-	// default of package inbox.
-	SubmitWait time.Duration
 	// Bus names the bus between instances. Empty is the best one that the
 	// database has.
 	Bus string
 	// PollInterval is how often to look for events for live readers without
-	// being told. 0 means a second.
+	// being told.
 	PollInterval time.Duration
 	// NoRunnerAfter is how long a turn waits before the log says that no runner here
-	// serves its runtime. 0 means 10 seconds.
+	// serves its runtime.
 	NoRunnerAfter time.Duration
 	// CatchUps is how many reads of the database for single live readers may run
-	// at once, and TenantCatchUps how many of them for one tenant. 0 means the
-	// defaults of the feed.
+	// at once, and TenantCatchUps how many of them for one tenant. 0 is a share of
+	// what there is.
 	CatchUps, TenantCatchUps int
+	Tuning                   config.Tuning
 	Logger                   *slog.Logger
 }
 
@@ -82,9 +83,10 @@ type Engine struct {
 	log   *slog.Logger
 	owner string // this instance, as the owner of threads it settles itself
 
-	deletions chan struct{} // says to look for deletions now
-	cancels   chan struct{} // the same for running turns that were cancelled
-	joined    chan struct{} // says that a runner has connected or left
+	deletions pace.Nudge // says to look for deletions now
+	cancels   pace.Nudge // the same for running turns that were cancelled
+	joined    pace.Nudge // says that a runner has connected or left
+	turns     *turnLog
 	waits     *waiting
 	offers    *offers
 	outage    *outage
@@ -93,38 +95,36 @@ type Engine struct {
 // ownerPrefix begins the name under which an instance owns threads.
 const ownerPrefix = "botcore/"
 
-// New checks the options and connects the parts. Nothing runs until Run.
+// New checks the options and connects the parts. Nothing runs until Run or a call.
+// Close has to follow.
 func New(st store.Store, o Options) (*Engine, error) {
 	if o.Workers < 1 {
 		return nil, fmt.Errorf("the number of workers must be at least 1")
 	}
+	if err := cmp.Or(config.Need("the sweep interval", o.SweepInterval), config.Need("the time until a turn without a runner is logged", o.NoRunnerAfter), config.Need("the deletion redelivery time", o.DeletionRedelivery),
+		config.Need("the number of deletions that are sent at once", o.Tuning.DeletionBatch)); err != nil {
+		return nil, err
+	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
-	}
-	if o.SweepInterval <= 0 {
-		o.SweepInterval = time.Second
-	}
-	if o.DeletionRedelivery <= 0 {
-		o.DeletionRedelivery = time.Minute
+		return nil, errors.New("the engine needs a logger")
 	}
 	st.SetLease(o.LeaseTTL)
 	outage := newOutage(o.LeaseTTL, nil, o.Logger)
-	told := &announced{Store: st, asked: outage.asked, turns: newTurnLog(o.Logger)}
-	st = told
 	turns, err := turn.New(st, turn.Options{LeaseTTL: o.LeaseTTL, MaxAttempts: o.MaxAttempts, Tree: o.Tree,
-		HoldLimit: o.AskHoldLimit, Logger: o.Logger})
+		WaitRetry: o.Tuning.WaitRetry, AskLimit: o.AskHoldLimit, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: make(chan struct{}, 1), cancels: make(chan struct{}, 1), joined: make(chan struct{}, 1), waits: newWaiting(), outage: outage,
-		Feed: feed.New(st, feed.Options{Poll: o.PollInterval, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})}
-	if o.NoRunnerAfter > 0 {
-		e.waits.after = o.NoRunnerAfter
+	e := &Engine{Turns: turns, Runners: dispatch.NewRegistry(outage.wait), st: st, o: o, log: o.Logger, deletions: pace.NewNudge(), cancels: pace.NewNudge(), joined: pace.NewNudge(),
+		turns: newTurnLog(o.Logger), waits: newWaiting(o.NoRunnerAfter), outage: outage}
+	e.Feed, err = feed.New(st, feed.Options{Poll: o.PollInterval, Checkpoint: o.Tuning.FeedCheckpoint, Page: o.Tuning.FeedPage,
+		Recent: o.Tuning.FeedRecent, Queue: o.Tuning.FeedQueue, CatchUps: o.CatchUps, TenantCatchUps: o.TenantCatchUps, Logger: o.Logger})
+	if err != nil {
+		return nil, err
 	}
 	if e.bus, err = bus.New(o.Bus, st.Notifier(), e.heard, o.Logger); err != nil {
 		return nil, err
 	}
-	told.bus, told.cancelled = e.bus, e.childrenCancelled
 	outage.over = func() { e.Nudge(context.Background()) }
 	e.offers = newOffers(outage.over)
 	id := make([]byte, 6)
@@ -132,23 +132,22 @@ func New(st store.Store, o Options) (*Engine, error) {
 		return nil, err
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
-	e.q = queue.New(st, queue.Options{Sweep: o.SweepInterval, Runtimes: e.available,
-		Runners: e.Runners.IDs, Driver: o.Queue, Logger: o.Logger})
-	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
-		Retry: o.SweepInterval, Logger: o.Logger})
+	e.q, err = queue.New(st, queue.Options{Sweep: o.SweepInterval, Batch: o.Tuning.QueueBatch, PerTenant: o.Tuning.QueuePerTenant,
+		Runtimes: e.available, Runners: e.Runners.IDs, Paused: e.offers.paused, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}
-	e.in = inbox.New(st, inbox.Options{Idle: min(inbox.DefaultIdle, o.SweepInterval), Retry: o.SweepInterval, Wait: o.SubmitWait, Logger: o.Logger,
-		Elsewhere: func() { e.bus.Publish(bus.Decided) }, Cancelled: e.tellRunning})
-	noted := noting{e.q, e.waits}
-	if o.Queue == nil {
-		// A wake that stays in this process also goes to the other instances,
-		// which may have the runner that is free. A driver reaches them itself.
-		st.SetQueue(tellingQueue{noted, e.bus})
-	} else {
-		st.SetQueue(noted)
+	e.out, err = outbox.New(st, outbox.Options{Targets: o.Outbox, Sweep: o.SweepInterval, Redelivery: o.OutboxRedelivery,
+		Batch: o.Tuning.OutboxBatch, Retry: o.Tuning.OutboxRetry, RetryMost: o.Tuning.OutboxRetryMost, Logger: o.Logger})
+	if err != nil {
+		return nil, err
 	}
+	e.in, err = inbox.New(st, inbox.Options{Idle: min(o.Tuning.InboxIdle, o.SweepInterval), Retry: o.Tuning.InboxRetry, Wait: o.Tuning.SubmitWait,
+		Threads: o.Tuning.InboxThreads, Rows: o.Tuning.InboxRows, Workers: o.Tuning.InboxWorkers, Logger: o.Logger})
+	if err != nil {
+		return nil, err
+	}
+	st.SetAnnouncer(e.committed)
 	return e, nil
 }
 
@@ -186,25 +185,33 @@ func (e *Engine) Flush(ctx context.Context) {
 	e.bus.Flush(ctx)
 }
 
+// Close returns when nothing goes on for calls that have ended. The caller closes the
+// store after it. No call may be open any more, and Run has to have returned.
+func (e *Engine) Close() {
+	e.in.Close()
+	e.Turns.Close()
+}
+
 // Connect registers a runner until the returned function is called, and
 // looks for what waits for it.
 func (e *Engine) Connect(ctx context.Context, rn *dispatch.Runner) (remove func()) {
 	leave := e.Runners.Add(rn)
+	defer func() {
+		if remove == nil {
+			leave() // it broke off, and nobody else could
+		}
+	}()
 	e.Nudge(ctx)
 	e.nudgeDeletions()
-	poke(e.joined)
+	e.joined.Poke()
 	// From then on it can take over what others have lost.
 	later := time.AfterFunc(time.Until(rn.Known().Add(e.outage.wait)), e.outage.over)
 	return func() {
 		later.Stop()
 		leave()
-		poke(e.joined)
+		e.joined.Poke()
 	}
 }
-
-// JobsStored says that jobs were committed to the outbox, so that they are
-// sent now.
-func (e *Engine) JobsStored(jobs []model.OutboxJob) { e.out.Stored(jobs) }
 
 // Submit stores input and returns once it is decided what becomes of it: a turn,
 // input for the running one, or a refusal. While its thread is locked it waits,
@@ -214,70 +221,55 @@ func (e *Engine) Submit(ctx context.Context, thread string, s store.Submission) 
 	return e.in.Submit(ctx, thread, s)
 }
 
-// ExpectSubmit says that a transaction with a submit is about to be committed.
+// ExpectSubmit says that a transaction with a submit is about to be committed. An
+// app commits that one, so the store can't announce it.
 func (e *Engine) ExpectSubmit() { e.in.Expect("") }
 
-// Delete removes a thread, or with tree, the thread and all below it, and
-// tells the runtimes.
+// Delete removes a thread, or with tree, the thread and all below it. The runtimes
+// are told after the commit.
 func (e *Engine) Delete(ctx context.Context, thread string, tree bool) error {
-	if err := e.st.Delete(ctx, thread, tree); err != nil {
-		return err
-	}
-	e.nudgeDeletions()
-	return nil
+	return e.st.Delete(ctx, thread, tree)
 }
 
-func (e *Engine) nudgeDeletions() { poke(e.deletions) }
+func (e *Engine) nudgeDeletions() { e.deletions.Poke() }
 
 // deliver sends deletions to runners when nudged and at every sweep
 // interval.
 func (e *Engine) deliver(ctx context.Context) {
-	t := time.NewTicker(e.o.SweepInterval)
-	defer t.Stop()
-	for {
-		if err := e.sendDeletions(ctx); err != nil && ctx.Err() == nil {
+	pace.Poller{Every: e.o.SweepInterval, Nudge: e.deletions, Log: e.log, Doing: "delivering deletions"}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+		more, err = e.sendDeletions(ctx)
+		if err != nil && ctx.Err() == nil {
 			e.log.Error("engine: delivering deletions", "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.deletions:
-		case <-t.C:
-		}
-	}
+		return more, err
+	})
 }
 
-// deletionBatch is few enough for a runner's stream to take at once.
-const deletionBatch = 16
-
-// sendDeletions sends each deletion that is due to one runner here that
-// offers its runtime. One that can't be sent, or that nobody confirms, is
-// due again after the redelivery time.
-func (e *Engine) sendDeletions(ctx context.Context) error {
+// sendDeletions sends a batch of the deletions that are due, each to one runner
+// here that offers its runtime, and says whether there may be more. One that can't
+// be sent, or that nobody confirms, is due again after the redelivery time.
+func (e *Engine) sendDeletions(ctx context.Context) (more bool, err error) {
 	offers := unique(e.Runners.All())
 	if len(offers) == 0 {
-		return nil
+		return false, nil
 	}
-	for {
-		asking, cancel := store.Within(ctx)
-		due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, deletionBatch)
-		cancel()
-		if err != nil {
-			return err
-		}
-		sent := 0
-		for _, d := range due {
-			for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
-				if rn.Conn.Send(ctx, dispatch.Work{Deleted: &d}) == nil {
-					sent++
-					break
-				}
+	asking, cancel := store.Within(ctx)
+	due, err := e.st.TakeDeletions(asking, offers, e.o.DeletionRedelivery, e.o.Tuning.DeletionBatch)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	sent := 0
+	for _, d := range due {
+		for _, rn := range e.Runners.For(d.Runtime, "", d.Scope.Tenant()) {
+			if rn.Conn.Send(ctx, model.Work{Deleted: &d}) == nil {
+				sent++
+				break
 			}
 		}
-		if sent < deletionBatch {
-			return nil // that was all, or the streams are full
-		}
 	}
+	// With fewer, that was all, or the streams are full.
+	return sent == e.o.Tuning.DeletionBatch, nil
 }
 
 // available lists what the connected runners that have a free slot offer.
@@ -375,7 +367,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 		// itself. If it is connected elsewhere, or this fails, it hears of
 		// the turn with its next heartbeat.
 		if rn := e.Runners.ByID(p.Owner); rn != nil {
-			_ = rn.Conn.Send(ctx, dispatch.Work{Wake: &dispatch.Wake{Thread: w.Thread}})
+			_ = rn.Conn.Send(ctx, model.Work{Wake: &model.WorkWake{Thread: w.Thread}})
 		}
 		return nil
 	}
@@ -398,7 +390,7 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 	ctx, done := finishing(ctx)
 	defer done()
 	here := e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)
-	for _, rn := range e.offers.order(w.Thread, p.Head, e.takers(p, here)) {
+	for _, rn := range e.offers.order(w.Thread, p, e.takers(p, here)) {
 		if working.Err() != nil {
 			return nil // it has claimed nothing yet
 		}
@@ -418,22 +410,34 @@ func (e *Engine) look(ctx context.Context, w driver.Wake) error {
 			}
 			// The runner knows nothing of it, so the thread goes back. If that
 			// fails too, the lease runs out soon, and nobody is to blame.
-			e.offers.failed(w.Thread, rn.ID)
+			e.offers.goesBack(w.Thread, rn.ID, p, false)
 			_, back := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Turns.Withdraw(ctx, *lease) })
 			return errors.Join(err, back)
 		}
+		handed := true
 		if of != nil {
 			e.offers.made(of)
-			if err := rn.Conn.Send(ctx, dispatch.Work{Offer: of}); err != nil {
-				// The runner never saw the offer, so the thread goes back. The
-				// runner goes first, or it would be offered the turn again.
-				e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
-				e.Runners.Drop(rn)
+			err := pace.Caught(e.log, "sending an offer", func() error { return rn.Conn.Send(ctx, model.Work{Offer: of}) },
+				"runner", rn.ID, "thread", w.Thread)
+			if err != nil {
+				if errors.Is(err, pace.ErrCaught) {
+					// It says nothing about the runner.
+					e.offers.goesBack(w.Thread, rn.ID, p, true)
+					handed = false
+				} else {
+					// The runner never saw the offer, so the thread goes back. The
+					// runner goes first, or it would be offered the turn again.
+					e.log.Warn("engine: offering a turn to a runner", "runner", rn.ID, "thread", w.Thread, "err", err)
+					e.Runners.Drop(rn)
+				}
 				// If this fails, the lease runs out soon.
 				if _, err := within(ctx, func(ctx context.Context) (any, error) { return nil, e.Withdraw(ctx, *lease) }); err != nil {
 					return err
 				}
 			}
+		}
+		if handed {
+			e.offers.handedOver(w.Thread)
 		}
 		// More may be ready now.
 		e.Nudge(ctx)
@@ -498,7 +502,13 @@ func (e *Engine) takers(p store.Peeked, runners []*dispatch.Runner) []*dispatch.
 // claimFor claims a thread for a runner if the runner has a free slot, or if the
 // thread takes one of its slots already: a turn that it accepted and lost.
 // Nil means it has none, or the thread is not claimable.
-func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (*model.Lease, error) {
+func (e *Engine) claimFor(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (l *model.Lease, err error) {
+	// It is caught here, so that look treats it as a claim that failed.
+	err = pace.Caught(e.log, "claiming a thread", func() error { l, err = e.claimLocked(ctx, rn, thread, p); return err }, "thread", thread)
+	return l, err
+}
+
+func (e *Engine) claimLocked(ctx context.Context, rn *dispatch.Runner, thread string, p store.Peeked) (*model.Lease, error) {
 	rn.Claiming.Lock()
 	defer rn.Claiming.Unlock()
 	held, err := within(ctx, func(ctx context.Context) (int, error) { return e.st.Held(ctx, rn.ID) })
@@ -522,12 +532,17 @@ func (e *Engine) claim(ctx context.Context, thread, owner string) (*model.Lease,
 	})
 }
 
-func (e *Engine) offer(ctx context.Context, l model.Lease, rt *turn.Runtime) (*turn.Offer, error) {
-	return within(ctx, func(ctx context.Context) (*turn.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+func (e *Engine) offer(ctx context.Context, l model.Lease, rt *model.RuntimeInfo) (of *model.Offer, err error) {
+	// It is caught here, so that look gives the thread back.
+	err = pace.Caught(e.log, "offering a turn", func() (err error) {
+		of, err = within(ctx, func(ctx context.Context) (*model.Offer, error) { return e.Turns.Offer(ctx, l, rt) })
+		return err
+	}, "thread", l.Thread)
+	return of, err
 }
 
 // Accept starts a turn for the runner that it was offered to.
-func (e *Engine) Accept(ctx context.Context, l model.Lease, turnID string, rt turn.Runtime) (*turn.Assignment, *turn.Offer, error) {
+func (e *Engine) Accept(ctx context.Context, l model.Lease, turnID string, rt model.RuntimeInfo) (*model.Assignment, *model.Offer, error) {
 	a, next, err := e.Turns.Accept(ctx, l, turnID, rt)
 	if err == nil {
 		e.offers.accepted(l)

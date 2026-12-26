@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -25,6 +27,7 @@ import (
 // Run runs the suite. open returns an empty database, without botcore's
 // tables, and cleans up after the test it is given.
 func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
+	runStress(t, open)
 	for _, tc := range []struct {
 		name string
 		fn   func(*suite)
@@ -37,7 +40,9 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"BadValues", testBadValues},
 		{"StaleOwnerCannotWrite", testStaleOwner},
 		{"FencedRollsBack", testRollback},
+		{"MistakeHoldsNothing", testMistake},
 		{"FailedStatementRollsBack", testFailedStatement},
+		{"RefusedWriteRollsBack", testRefusedWrite},
 		{"Claim", testClaim},
 		{"ClaimDuringATransaction", testClaimDuringTx},
 		{"Ready", testReady},
@@ -60,10 +65,12 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"OfferedAndLostCount", testOfferedAndLostCount},
 		{"CancelChildren", testCancelChildren},
 		{"NotifyNeedsTree", testNotifyNeedsTree},
+		{"TreeRules", testTreeRules},
 		{"Refs", testRefs},
 		{"Delete", testDelete},
 		{"DeletedChild", testDeletedChild},
 		{"WakeAfterCommit", testWake},
+		{"Committed", testCommitted},
 		{"ReadyLater", testReadyLater},
 		{"SubmitIn", testSubmitIn},
 		{"SubmitInFails", testSubmitInFails},
@@ -88,6 +95,7 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"SteerRow", testSteerRow},
 		{"InboxLongKey", testLongKeyInInbox},
 		{"InboxRepeat", testRepeatInInbox},
+		{"InboxRepeatBesideRow", testRepeatBesideRow},
 		{"InboxRepeatedSteer", testRepeatedSteer},
 		{"InboxMovers", testMoveRace},
 		{"Outbox", testOutbox},
@@ -149,11 +157,6 @@ func Run(t *testing.T, open func(t *testing.T) *dbtest.DB) {
 		{"ListTurnsPages", testListTurnsPages},
 		{"ListTurnsLongKeys", testListTurnsLongKeys},
 		{"Runners", testRunners},
-		{"StressFeed", stressFeed},
-		{"StressOneOwnerNoGaps", stressOwners},
-		{"StressLockOrder", stressLockOrder},
-		{"StressSpawnAgainstCancel", stressSpawnCancel},
-		{"StressTreeLimit", stressTreeLimit},
 		{"StressSharedDatabase", stressShared},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,6 +193,8 @@ type suite struct {
 	ctx context.Context
 	s   store.Store
 	db  *dbtest.DB
+
+	still *time.Timer // see progress; nil if the test has a limit as a whole
 }
 
 const (
@@ -206,6 +211,9 @@ var (
 func (t *suite) ok(err error) {
 	t.Helper()
 	if err != nil {
+		if why := context.Cause(t.ctx); why != nil && !errors.Is(err, why) {
+			err = fmt.Errorf("%w: %w", why, err)
+		}
 		t.Fatal(err)
 	}
 }
@@ -261,6 +269,28 @@ func (t *suite) claim(thread, owner string, ttl time.Duration) model.Lease {
 		t.Fatalf("thread %s is not claimable", thread)
 	}
 	return *l
+}
+
+// expired waits until the leases on threads have run out, by the database's clock.
+func (t *suite) expired(threads ...string) {
+	t.Helper()
+	for _, id := range threads {
+		await.Until(t, "the lease to run out", func() bool { return t.peek(id).LeaseExpired })
+	}
+}
+
+// renewFor has a lease end after ttl from now, also if it had longer.
+func (t *suite) renewFor(l model.Lease, ttl time.Duration) {
+	t.Helper()
+	_, err := t.s.Renew(t.ctx, []model.Lease{l}, ttl)
+	t.ok(err)
+}
+
+// redeliver makes every deletion due again that was handed out, as if the time to
+// confirm it had gone by.
+func (t *suite) redeliver() {
+	t.Helper()
+	t.db.Exec(t, `UPDATE deletions SET sent_until = $1 WHERE take IS NOT NULL`, t.db.Time(time.Now().Add(-time.Second)))
 }
 
 func (t *suite) notClaimable(thread string) {
@@ -394,6 +424,11 @@ func testCreateThread(t *suite) {
 	t.is(err, model.ErrInvalid)
 	_, err = t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Bot: "nobody"})
 	t.is(err, model.ErrNotFound)
+	// With both, one of them would be dropped without a word.
+	_, _, err = t.s.PutBot(t.ctx, "helper", "r2", nil)
+	t.ok(err)
+	_, err = t.s.CreateThread(t.ctx, store.NewThread{Scope: model.Scope{"acme"}, Runtime: "r1", Bot: "helper"})
+	t.is(err, model.ErrInvalid)
 }
 
 func testSubmit(t *suite) {
@@ -486,15 +521,15 @@ func testUnknownIDs(t *suite) {
 		t.is(t.s.Fenced(t.ctx, model.Lease{Thread: id, Epoch: 1, Owner: "w1"}, nil), model.ErrLeaseLost)
 		states, err := t.s.Renew(t.ctx, []model.Lease{{Thread: id, Epoch: 1, Owner: "w1"}}, long)
 		t.ok(err)
-		t.equal(states, []store.LeaseState{{Thread: id, Lost: true}})
+		t.equal(states, []model.LeaseState{{Thread: id, Lost: true}})
 		if id != "" { // empty means the field is not set
-			for _, target := range []store.CancelTarget{{Turn: id}, {Thread: id}, {Tree: id}} {
+			for _, target := range []model.CancelTarget{{Turn: id}, {Thread: id}, {Tree: id}} {
 				_, err = t.s.Cancel(t.ctx, target)
 				t.is(err, model.ErrNotFound)
 			}
 		}
 	}
-	for _, target := range []store.CancelTarget{{}, {Turn: turn, Thread: l.Thread}} {
+	for _, target := range []model.CancelTarget{{}, {Turn: turn, Thread: l.Thread}} {
 		_, err := t.s.Cancel(t.ctx, target)
 		t.is(err, model.ErrInvalid)
 	}
@@ -587,7 +622,7 @@ func testStaleOwner(t *suite) {
 	turn := t.submit(thread)
 	old := t.claim(thread, "w1", short)
 	t.start(old, turn)
-	time.Sleep(10 * short)
+	t.expired(thread)
 
 	// The lease ran out, but nobody took over: the owner may still write.
 	t.fenced(old, func(f store.Fenced) {
@@ -623,6 +658,26 @@ func testStaleOwner(t *suite) {
 	t.is(t.s.Fenced(t.ctx, model.Lease{Thread: thread, Epoch: now.Epoch}, nil), model.ErrLeaseLost)
 	t.ok(t.s.Delete(t.ctx, thread, false))
 	t.is(t.s.Fenced(t.ctx, now, nil), model.ErrLeaseLost)
+}
+
+// A write that panics stores nothing, and leaves no lock and no connection behind.
+func testMistake(t *suite) {
+	parent, turn := t.running("acme", "w1")
+	l := t.claim(t.spawn(parent, turn, "k").ID, "w2", long)
+	for range 20 { // more than there are connections
+		for _, write := range []func(context.Context, model.Lease, func(store.Fenced) error) error{t.s.Fenced, t.s.FencedTree} {
+			func() {
+				defer func() { t.equal(recover(), "a mistake of the test") }()
+				_ = write(t.ctx, l, func(f store.Fenced) error {
+					_, err := f.Append(t.ctx, "", "", model.NewEvent{Type: "x"})
+					t.ok(err)
+					panic("a mistake of the test")
+				})
+			}()
+		}
+	}
+	t.fencedTree(l, func(f store.Fenced) { t.equal(f.Thread().LastSeq, int64(0)) })
+	t.ok(t.s.Delete(t.ctx, l.Thread, false))
 }
 
 func testRollback(t *suite) {
@@ -711,14 +766,15 @@ func testGivingUp(t *suite) {
 func testClaim(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
-	first := t.claim(thread, "w1", time.Second)
+	first := t.claim(thread, "w1", long)
 	t.equal(first.Epoch, int64(1))
 	t.notClaimable(thread)
 	held, err := t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 1)
 
-	time.Sleep(1100 * time.Millisecond)
+	t.renewFor(first, short)
+	t.expired(thread)
 	held, err = t.s.Held(t.ctx, "w1")
 	t.ok(err)
 	t.equal(held, 0)
@@ -732,7 +788,7 @@ func testClaim(t *suite) {
 	t.notClaimable(thread)
 	t.submit(thread)
 	t.claim(thread, "w4", short)
-	time.Sleep(10 * short)
+	t.expired(thread)
 
 	t.equal(t.isReady(thread, "r1"), true)
 
@@ -761,7 +817,7 @@ func testClaimDuringTx(t *suite) {
 	thread := t.thread("acme")
 	t.submit(thread)
 	l := t.claim(thread, "w1", short)
-	time.Sleep(10 * short)
+	t.expired(thread)
 	var claimed *model.Lease
 	done := make(chan error, 1)
 	t.fenced(l, func(f store.Fenced) {
@@ -793,7 +849,7 @@ func testReady(t *suite) {
 	t.equal(t.isReady(thread, "r2", "r1"), true)
 
 	// 2: marked for settling, whatever the runtime. A claim clears it.
-	_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+	_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: thread})
 	t.ok(err)
 	t.equal(t.isReady(thread), true)
 	p, err := t.s.Peek(t.ctx, thread)
@@ -811,12 +867,12 @@ func testReady(t *suite) {
 
 	// 3: a lease that ran out. A few are listed whatever the runtime.
 	t.claim(thread, "w1", short)
-	time.Sleep(10 * short)
+	await.Until(t, "the lease to have run out a while ago", func() bool { return t.peek(thread).ExpiredFor >= 5*short })
 	t.equal(t.isReady(thread), true)
 	p, err = t.s.Peek(t.ctx, thread)
 	t.ok(err)
 	if p.ExpiredFor < 5*short || p.ExpiredFor > time.Minute {
-		t.Errorf("a lease of %s that began %s ago has run out %s ago", short, 10*short, p.ExpiredFor)
+		t.Errorf("a lease of %s that began a moment ago has run out %s ago", short, p.ExpiredFor)
 	}
 	p.ExpiredFor = 0
 	t.equal(p, store.Peeked{Tenant: "acme", Runtime: "r1", Owned: true, Owner: "w1", Epoch: 2, LeaseExpired: true, Ready: true, Head: turn})
@@ -907,14 +963,18 @@ func testReadyEngine(t *suite) {
 		thread := t.thread("acme")
 		t.submit(thread)
 		if i%2 == 0 {
-			_, err := t.s.Cancel(t.ctx, store.CancelTarget{Thread: thread})
+			_, err := t.s.Cancel(t.ctx, model.CancelTarget{Thread: thread})
 			t.ok(err)
 		} else {
 			t.claim(thread, "w1", short)
 		}
 		want[thread] = true
 	}
-	time.Sleep(10 * short)
+	for thread := range want {
+		if t.peek(thread).Owned {
+			t.expired(thread)
+		}
+	}
 	plain := t.thread("acme")
 	t.submit(plain)
 
@@ -960,7 +1020,7 @@ func testReadyLost(t *suite) {
 	}
 	others[lose("r1", "v2")] = true // it goes on with that version only
 	served := map[string]bool{lose("r1", "v1"): true, lose("r1", ""): true}
-	time.Sleep(10 * short)
+	t.expired(slices.Concat(slices.Collect(maps.Keys(others)), slices.Collect(maps.Keys(served)))...)
 	seen := map[string]bool{}
 	for range 1000 {
 		n, mine := 0, 0
@@ -995,19 +1055,19 @@ func testRenew(t *suite) {
 	between := t.idle("w1")
 	_, err := t.s.Renew(t.ctx, []model.Lease{between}, short)
 	t.ok(err)
-	time.Sleep(10 * short)
+	t.expired(queued, between.Thread)
 
-	running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: turn})
+	running, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: turn})
 	t.ok(err)
 	t.equal(running, []store.RunningTurn{{Thread: cancelled.Thread, Turn: turn, Owner: "w1"}})
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Thread: queued})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Thread: queued})
 	t.ok(err)
 
 	stale := plain
 	stale.Epoch--
 	states, err := t.s.Renew(t.ctx, []model.Lease{plain, cancelled, lost, stale, offered, between}, long)
 	t.ok(err)
-	t.equal(states, []store.LeaseState{
+	t.equal(states, []model.LeaseState{
 		{Thread: plain.Thread, RunningTurn: plainTurn},
 		{Thread: cancelled.Thread, CancelledTurn: turn, RunningTurn: turn},
 		{Thread: lost.Thread, Lost: true},
@@ -1021,7 +1081,7 @@ func testRenew(t *suite) {
 	// A turn that an earlier owner left running doesn't run under this lease.
 	t.release(plain, true)
 	plain = t.claim(plain.Thread, "w2", long)
-	t.equal(t.renew(plain), store.LeaseState{Thread: plain.Thread, NotRenewed: true})
+	t.equal(t.renew(plain), model.LeaseState{Thread: plain.Thread, NotRenewed: true})
 
 	states, err = t.s.Renew(t.ctx, nil, long)
 	t.ok(err)
@@ -1036,7 +1096,7 @@ func testRenewBesideALock(t *suite) {
 	free, _ := t.running("acme", "w1")
 	leases := []model.Lease{locked, free}
 	type answer struct {
-		states []store.LeaseState
+		states []model.LeaseState
 		err    error
 	}
 	answers := make(chan answer, 1)
@@ -1069,6 +1129,34 @@ func testRenewBesideALock(t *suite) {
 	t.equal(got.states[0].NotRenewed, during)
 	t.equal(during, t.db.Pool() != nil)
 	t.equal(t.renew(locked).NotRenewed, false) // it goes on once the transaction is over
+}
+
+// A start or a spawn that a unique index refuses can't be passed over: nothing that
+// the transaction did is stored, although its function returns no error.
+func testRefusedWrite(t *suite) {
+	l, turn := t.running("acme", "w1")
+	second := t.submit(l.Thread)
+	t.spawn(l, turn, "used")
+	for name, refused := range map[string]func(store.Fenced) error{
+		"start": func(f store.Fenced) error { _, err := f.StartTurn(t.ctx, second, "v1", full); return err },
+		"spawn": func(f store.Fenced) error {
+			_, err := f.Spawn(t.ctx, store.NewChild{Turn: turn, Key: "used", Runtime: "r1"})
+			return err
+		},
+	} {
+		if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error {
+			t.ok(f.PutStep(t.ctx, model.Step{TurnID: turn, Key: name}))
+			t.is(refused(f), model.ErrInvalid)
+			return nil
+		}); err == nil {
+			t.Errorf("%s: the transaction with the refused write was committed", name)
+		}
+		t.fenced(l, func(f store.Fenced) {
+			step, err := f.Step(t.ctx, turn, name)
+			t.ok(err)
+			t.equal(step, (*model.Step)(nil))
+		})
+	}
 }
 
 func testTurnLifecycle(t *suite) {
@@ -1197,6 +1285,18 @@ func testAnswer(t *suite) {
 	t.is(err, model.ErrNotFound) // another thread's question
 	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", nil)
 	t.is(err, model.ErrInvalid)
+	_, err = t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`{`))
+	t.is(err, model.ErrInvalid)
+	// The form of an id tells nobody more than that there is no such question.
+	for name, id := range map[string]string{"unknown turn": "00000000-0000-4000-8000-000000000000", "malformed turn": "nope"} {
+		t.Run(name, func(tt *testing.T) {
+			s := *t
+			s.T = tt
+			_, err := s.s.Answer(s.ctx, l.Thread, id, "q", json.RawMessage(`1`))
+			s.is(err, model.ErrNotFound)
+			s.equal(err.Error(), fmt.Sprintf("not found: turn %s of thread %s has not asked a question %q", id, l.Thread, "q"))
+		})
+	}
 	t.notClaimable(l.Thread)
 
 	refused, err := t.s.Answer(t.ctx, l.Thread, turn, "q", json.RawMessage(`"yes"`))
@@ -1224,8 +1324,7 @@ func testAnswer(t *suite) {
 		t.ok(f.EndTurn(t.ctx, turn, model.TurnDone, nil, ""))
 		t.ok(f.Release(t.ctx, false))
 	})
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	refused, err = t.s.Answer(t.ctx, l.Thread, turn, "late", json.RawMessage(`1`))
 	t.ok(err)
 	t.equal(refused, model.AnswerTurnEnded)
@@ -1250,7 +1349,7 @@ func testCancel(t *suite) {
 	second := t.submit(l.Thread)
 
 	// One turn, which is queued: its neighbours are left alone.
-	running, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: second})
+	running, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: second})
 	t.ok(err)
 	t.equal(len(running), 0)
 	t.equal(t.turn(l, first).CancelRequested, false)
@@ -1259,7 +1358,7 @@ func testCancel(t *suite) {
 
 	// The whole thread, twice.
 	for range 2 {
-		running, err = t.s.Cancel(t.ctx, store.CancelTarget{Thread: l.Thread})
+		running, err = t.s.Cancel(t.ctx, model.CancelTarget{Thread: l.Thread})
 		t.ok(err)
 		t.equal(running, []store.RunningTurn{{Thread: l.Thread, Turn: first, Owner: "w1"}})
 	}
@@ -1271,7 +1370,7 @@ func testCancel(t *suite) {
 		t.ok(f.Release(t.ctx, false))
 	})
 	t.equal(t.isReady(l.Thread), true) // the cancel is still to be done
-	running, err = t.s.Cancel(t.ctx, store.CancelTarget{Turn: first})
+	running, err = t.s.Cancel(t.ctx, model.CancelTarget{Turn: first})
 	t.ok(err)
 	t.equal(len(running), 0)
 	t.equal(t.isReady(l.Thread), true)
@@ -1283,7 +1382,7 @@ func testCancel(t *suite) {
 		t.ok(f.EndTurn(t.ctx, second, model.TurnCancelled, nil, ""))
 		t.ok(f.Release(t.ctx, false))
 	})
-	for _, target := range []store.CancelTarget{{Turn: first}, {Thread: l.Thread}, {Tree: l.Thread}} {
+	for _, target := range []model.CancelTarget{{Turn: first}, {Thread: l.Thread}, {Tree: l.Thread}} {
 		_, err = t.s.Cancel(t.ctx, target)
 		t.ok(err)
 	}
@@ -1311,7 +1410,7 @@ func testCancelledTurns(t *suite) {
 	t.equal(len(cancelled()), 0)
 	// The running turn is not in the list, and the last cancel isn't first.
 	for _, id := range []string{queued[3], first, queued[1]} {
-		_, err := t.s.Cancel(t.ctx, store.CancelTarget{Turn: id})
+		_, err := t.s.Cancel(t.ctx, model.CancelTarget{Turn: id})
 		t.ok(err)
 	}
 	t.equal(cancelled(), []string{queued[1], queued[3]})
@@ -1335,13 +1434,13 @@ func testCancelTree(t *suite) {
 	t.equal([]any{leaf.Depth, leaf.ParentID, leaf.RootID}, []any{2, mid.ID, root.Thread})
 
 	// From the middle: the root is not touched.
-	running, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: mid.ID})
+	running, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: mid.ID})
 	t.ok(err)
 	t.equal(running, []store.RunningTurn{{Thread: mid.ID, Turn: midTurn, Owner: "w2"}})
 	t.equal(t.turn(root, rootTurn).CancelRequested, false)
 	t.equal(t.isReady(leaf.ID), true) // marked for settling, so no runtime needed
 
-	running, err = t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
+	running, err = t.s.Cancel(t.ctx, model.CancelTarget{Tree: root.Thread})
 	t.ok(err)
 	t.equal(len(running), 2)
 	t.equal(t.turn(root, rootTurn).CancelRequested, true)
@@ -1455,16 +1554,18 @@ func testCancelChildren(t *suite) {
 	if err := t.s.Fenced(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }); err == nil {
 		t.Fatal("CancelChildren worked without FencedTree")
 	}
-	cancel := func(running bool) {
+	h := t.listen()
+	cancel := func(running ...store.RunningTurn) {
 		t.Helper()
-		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
-			t.equal(f.CancelledRunning(), false)
-			err := f.CancelChildren(t.ctx, turn)
-			t.equal(f.CancelledRunning(), running)
-			return err
-		}))
+		h.all()
+		t.ok(t.s.FencedTree(t.ctx, l, func(f store.Fenced) error { return f.CancelChildren(t.ctx, turn) }))
+		var said []store.RunningTurn
+		for _, did := range h.all() {
+			said = append(said, did.Running...)
+		}
+		t.equal(said, running)
 	}
-	cancel(false) // they are queued
+	cancel() // they are queued
 	for id, want := range map[string]bool{mine.ID: true, other.ID: false} {
 		t.equal(t.isReady(id), want)
 		cl := t.claim(id, "w2", long)
@@ -1483,7 +1584,7 @@ func testCancelChildren(t *suite) {
 		head = turn.ID
 	})
 	t.start(runs, head)
-	cancel(true)
+	cancel(store.RunningTurn{Thread: runs.Thread, Turn: head, Owner: "w3"})
 	got, err := t.s.CancelledOf(t.ctx, []string{"w3"})
 	t.ok(err)
 	t.equal(got, []store.RunningTurn{{Thread: runs.Thread, Turn: head, Owner: "w3"}})
@@ -1548,8 +1649,7 @@ func testDelete(t *suite) {
 // A parent that waits for a child wakes up when the child is deleted, and
 // finds it cancelled.
 func testDeletedChild(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	l, turn := t.running("acme", "w1")
 	var ids []string
 	for _, tree := range []bool{false, true} {
@@ -1599,32 +1699,42 @@ func testDeletedChild(t *suite) {
 	t.equal(len(q.take()), 0)
 }
 
-// lossyQueue records the wakes it gets, and fails every one.
-type lossyQueue struct {
-	mu    sync.Mutex
-	wakes []driver.Wake
+// heard keeps what the store announces.
+type heard struct {
+	mu  sync.Mutex
+	did []store.Committed
 }
 
-func (q *lossyQueue) Info() driver.QueueInfo                      { return driver.QueueInfo{Name: "lossy"} }
-func (q *lossyQueue) Run(context.Context, int, driver.Next) error { return nil }
-func (q *lossyQueue) Wake(_ context.Context, w driver.Wake) error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.wakes = append(q.wakes, w)
-	return errors.New("lost")
+// listen has the store announce to what it returns.
+func (t *suite) listen() *heard {
+	h := &heard{}
+	t.s.SetAnnouncer(func(_ context.Context, did store.Committed) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.did = append(h.did, did)
+	})
+	return h
 }
 
-func (q *lossyQueue) take() []driver.Wake {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	w := q.wakes
-	q.wakes = nil
-	return w
+// all returns what was announced since the last call.
+func (h *heard) all() []store.Committed {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	did := h.did
+	h.did = nil
+	return did
+}
+
+// take is all for a test that only looks at the wakes.
+func (h *heard) take() (wakes []driver.Wake) {
+	for _, did := range h.all() {
+		wakes = append(wakes, did.Wakes...)
+	}
+	return wakes
 }
 
 func testWake(t *suite) {
-	q := &lossyQueue{}
-	t.s.SetQueue(q)
+	q := t.listen()
 	woken := func(what string, threads ...string) {
 		t.Helper()
 		var want []driver.Wake
@@ -1637,7 +1747,7 @@ func testWake(t *suite) {
 	}
 	thread := t.thread("acme")
 	woken("CreateThread")
-	turn := t.submit(thread) // stored, although the wake fails
+	turn := t.submit(thread)
 	woken("Submit", thread)
 	_, _, err := t.s.Submit(t.ctx, thread, store.Submission{MaxQueued: 1})
 	t.is(err, model.ErrBusy)
@@ -1669,7 +1779,7 @@ func testWake(t *suite) {
 		t.ok(err)
 		woken("Answer", want...)
 	}
-	_, err = t.s.Cancel(t.ctx, store.CancelTarget{Tree: thread})
+	_, err = t.s.Cancel(t.ctx, model.CancelTarget{Tree: thread})
 	t.ok(err)
 	woken("Cancel", thread) // the child's turn has ended
 	t.is(t.s.Fenced(t.ctx, l, func(f store.Fenced) error {

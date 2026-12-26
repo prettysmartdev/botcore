@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -37,8 +37,8 @@ type line struct {
 // for it in a round. Many that wait for a runtime need one line together.
 const waitingOf = 100
 
-func newWaiting() *waiting {
-	return &waiting{after: 10 * time.Second, again: time.Minute, since: map[string]time.Time{}, logged: map[served]line{}}
+func newWaiting(after time.Duration) *waiting {
+	return &waiting{after: after, again: time.Minute, since: map[string]time.Time{}, logged: map[served]line{}}
 }
 
 // woken notes a thread that has work.
@@ -97,31 +97,15 @@ func (w *waiting) tell(s served, thread string) bool {
 	return true
 }
 
-// noting passes wakes on to a queue and notes their threads.
-type noting struct {
-	driver.Queue
-	w *waiting
-}
-
-func (q noting) Wake(ctx context.Context, w driver.Wake) error {
-	q.w.woken(w.Thread)
-	return q.Queue.Wake(ctx, w)
-}
-
 // reportWaiting logs what waits for a runner that isn't here, until ctx ends.
 func (e *Engine) reportWaiting(ctx context.Context) {
-	t := time.NewTicker(max(e.waits.after/5, time.Millisecond))
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
+	pace.Poller{Every: max(e.waits.after/5, time.Millisecond), Log: e.log, Doing: "looking for turns that wait for a runner"}.Run(ctx, func(ctx context.Context) (bool, error) {
 		for _, thread := range e.waits.due() {
-			asking, cancel := store.Within(ctx)
-			p, err := e.st.Peek(asking, thread)
-			cancel()
+			var p store.Peeked
+			err := pace.Caught(e.log, "looking at a thread that waits for a runner", func() (err error) {
+				p, err = within(ctx, func(ctx context.Context) (store.Peeked, error) { return e.st.Peek(ctx, thread) })
+				return err
+			}, "thread", thread)
 			if err != nil || !p.Ready || p.Owned && !p.LeaseExpired || len(e.Runners.For(p.Runtime, p.RuntimeVersion, p.Tenant)) > 0 {
 				// It runs, or it only waits for a free slot. An error is for
 				// others to tell.
@@ -137,7 +121,8 @@ func (e *Engine) reportWaiting(ctx context.Context) {
 				e.log.Warn("engine: a turn waits, and no runner that is connected here serves its runtime", attrs...)
 			}
 		}
-	}
+		return false, nil
+	})
 }
 
 // connected lists the runtimes that the runners here offer.

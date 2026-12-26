@@ -119,12 +119,23 @@ func Postgres(t testing.TB) *DB {
 	return &DB{Store: st, URL: url, pool: pool, app: &Conn{pool: pool}}
 }
 
-// Another is the same Postgres database with a store of its own, for a second
-// instance: a store has one queue, so two instances can't share one.
+// Another is the same database with a store of its own, for a second instance: a
+// store has one announcer, so two instances can't share one.
 func (d *DB) Another(t testing.TB) *DB {
 	t.Helper()
+	out := *d
 	if d.pool == nil {
-		t.Fatal("only Postgres has several instances")
+		st, err := sqlite.Open(t.Context(), strings.TrimPrefix(d.URL, "sqlite:"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := st.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		out.Store = st
+		return &out
 	}
 	cfg := d.pool.Config()
 	cfg.MaxConns = 4
@@ -135,7 +146,6 @@ func (d *DB) Another(t testing.TB) *DB {
 	t.Cleanup(pool.Close)
 	st := postgres.New(pool)
 	t.Cleanup(st.Close)
-	out := *d
 	out.Store = st
 	return &out
 }

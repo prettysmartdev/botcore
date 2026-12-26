@@ -13,7 +13,7 @@ import (
 // connection do: then several instances may call it at once, and one
 // migrates while the others wait and find nothing to do. A database that is
 // newer than Version, or has a layout from before the first migration, is a
-// VersionError and is left alone. It returns the versions that it applied, in
+// model.SchemaError and is left alone. It returns the versions that it applied, in
 // order, and none if the tables were at Version already.
 func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
 	applied, err := migrateSQLite(ctx, db)
@@ -24,7 +24,14 @@ func MigrateSQLite(ctx context.Context, db *sql.DB) ([]int, error) {
 }
 
 func migrateSQLite(ctx context.Context, db *sql.DB) (applied []int, _ error) {
-	tx, err := db.BeginTx(ctx, nil)
+	// Closing the connection waits for a rollback that the end of ctx began in the
+	// background, so the caller can close the database.
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	tx, err := c.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +72,7 @@ type SQLiteQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// CheckSQLite returns a VersionError if the database is not at Version.
+// CheckSQLite returns a model.SchemaError if the database is not at Version.
 func CheckSQLite(ctx context.Context, db SQLiteQuerier) error {
 	return checkVersion(installedSQLite(ctx, db))
 }

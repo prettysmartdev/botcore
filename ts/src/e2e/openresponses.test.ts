@@ -17,7 +17,7 @@ import { SubmitMode } from "../gen/botcore/v1/client_pb.js";
 import * as pb from "../gen/botcore/v1/runtime_pb.js";
 import { Endpoint } from "../openresponsestest/index.js";
 import type { Script } from "../openresponsestest/index.js";
-import { ended, inRepository, listen, required, skip, token, user, World } from "./harness.js";
+import { ended, inRepository, listen, required, skip, user, World } from "./harness.js";
 
 const world = new World();
 const temp = mkdtempSync(join(tmpdir(), "botcore-ts-"));
@@ -138,7 +138,7 @@ async function play(t: TestContext, name: string, { script, turns: inputs, answe
   const proxy = new Proxy(killAt);
   const servicesUrl = await listen(services);
   const env = {
-    BOTCORE_URL: await proxy.start(), BOTCORE_TOKEN: token,
+    BOTCORE_URL: await proxy.start(), BOTCORE_TOKEN: world.token,
     ORRUNNER_NAME: name, ORRUNNER_MODEL_URL: model.url, ORRUNNER_SERVICES_URL: servicesUrl, ORRUNNER_GATE_URL: `${servicesUrl}/gate`,
   };
   start ??= (env) => world.script("orrunner.js", env);

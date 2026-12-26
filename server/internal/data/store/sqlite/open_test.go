@@ -14,6 +14,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 func openTest(t *testing.T, path string, busy time.Duration) *Store {
@@ -196,6 +197,7 @@ func TestQueryPlans(t *testing.T) {
 		{`SELECT id FROM threads WHERE runtime = 'r' AND tenant = 'x' AND ` + unowned + ` AND ready_at <= :now ORDER BY ready_at LIMIT 4`,
 			"SEARCH threads USING INDEX threads_runnable (runtime=? AND tenant=? AND ready_at>? AND ready_at<?)", nil},
 		{`SELECT count(*) FROM turns WHERE tenant = 'x' AND ` + openTurn, "turns_tenant", nil},
+		{`SELECT 1 FROM turns WHERE thread_id = 'x' AND ` + ops.Parked, "turns_one_active", nil},
 		{`SELECT ` + headVersion + ` FROM threads WHERE id = 'x'`, "turns_open", nil},
 		{admitQuery, "turns_open", []any{"x", 10, "k"}},
 		{admitQuery, "inbox_waiting", []any{"x", 10, "k"}},
@@ -205,6 +207,10 @@ func TestQueryPlans(t *testing.T) {
 		{rowsQuery, "inbox_waiting", []any{"x", 10, 16}},
 		{rowsQuery, "signals_steer_key", []any{"x", 10, 16}},
 		{foundQuery, "signals_submit_id", []any{`["x"]`}},
+		// A thread can have had many children, so these go by the ids.
+		{dialect.Text(ops.ChildResults), "threads_1 (id=?)", []any{`["x"]`}},
+		{dialect.Text(ops.SpawnedBy), "threads_1 (id=?)", []any{`["x"]`}},
+		{busyChildren, "turns_live (root_id=? AND parent_id=?)", []any{"x", "y"}},
 	} {
 		args, err := bind(&s.clock, tc.query, tc.args)
 		if err != nil {

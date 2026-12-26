@@ -7,12 +7,13 @@ import (
 
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // The page token after a step fits into the next request, however long the key is
 // and whatever is in it.
 func TestTurnsWithTheLongestKeys(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	caps := &botcorev1.Capabilities{}
 	work := s.work(t, "r1", caps)
 	for _, in := range []string{"<", "\x01", "\"", "\u2028"} {

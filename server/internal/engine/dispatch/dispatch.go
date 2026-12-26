@@ -13,25 +13,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
-
-// Work is something to send to a runner. Exactly one field is set.
-type Work struct {
-	Offer   *turn.Offer
-	Cancel  *Cancel
-	Wake    *Wake
-	Deleted *model.Deletion
-}
-
-// Cancel says a running turn was cancelled.
-type Cancel struct {
-	Thread string
-	Turn   string
-}
-
-// Wake says a thread the runner holds between turns has a turn to run.
-type Wake struct{ Thread string }
 
 // RunnerConn sends work to one connected runner. The frontend that holds
 // the runner's stream implements it. Send never blocks: if the runner is
@@ -39,13 +21,13 @@ type Wake struct{ Thread string }
 // ends with an offer that the runner may not have got, the frontend withdraws
 // it.
 type RunnerConn interface {
-	Send(ctx context.Context, w Work) error
+	Send(ctx context.Context, w model.Work) error
 }
 
 // Runner is one connected runner.
 type Runner struct {
 	ID       string
-	Runtimes map[string]turn.Runtime
+	Runtimes map[string]model.RuntimeInfo
 	// Tenants are those whose threads the runner may have. Nil means all. The
 	// runner gets nothing about any other: no turn, no wake and no deletion.
 	Tenants  []string
@@ -96,6 +78,7 @@ func NewRegistry(keep time.Duration) *Registry {
 // stream the runner gave up on, so it is dropped.
 func (r *Registry) Add(rn *Runner) (remove func()) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for old := range r.runners {
 		if old.ID == rn.ID {
 			r.removeLocked(old)
@@ -110,7 +93,6 @@ func (r *Registry) Add(rn *Runner) (remove func()) {
 		delete(r.left, rn.ID)
 	}
 	r.runners[rn] = struct{}{}
-	r.mu.Unlock()
 	return func() {
 		r.mu.Lock()
 		r.removeLocked(rn)
@@ -193,11 +175,11 @@ func (rn *Runner) Offers() []store.RuntimeVersion {
 // in again.
 func (r *Registry) Drop(rn *Runner) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, ok := r.runners[rn]; ok {
 		r.removeLocked(rn)
 		rn.drop()
 	}
-	r.mu.Unlock()
 }
 
 func (rn *Runner) drop() {

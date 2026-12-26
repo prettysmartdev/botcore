@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -36,13 +38,15 @@ func small(t *testing.T, conns int32) (*rig, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 	st := postgres.New(pool)
 	t.Cleanup(st.Close)
-	e, err := engine.New(st, engine.Options{LeaseTTL: time.Hour, Workers: 1, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
-		SubmitWait: 2 * time.Minute, Logger: slog.New(slog.DiscardHandler)})
+	tuning := config.Tuned()
+	tuning.SubmitWait = 2 * time.Minute
+	e, err := engine.New(st, engine.Filled(engine.Options{LeaseTTL: time.Hour, Workers: 1, MaxAttempts: 3, Tree: model.DefaultTreeLimits,
+		Tuning: tuning, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
+	t.Cleanup(func() { cancel(); e.Close() })
 	return &rig{T: t, ctx: ctx, db: db, st: st, e: e}, pool
 }
 
@@ -65,7 +69,7 @@ func (r *rig) whileLocked(threads []string, each int, fn func()) {
 				})
 			}
 		}
-		r.eventually("all submits to wait", func() bool {
+		await.Until(r, "all submits to wait", func() bool {
 			var n int
 			r.db.Row(r, []any{&n}, `SELECT count(*) FROM inbox WHERE decided_at IS NULL`)
 			return n == len(threads)*each
@@ -104,7 +108,7 @@ func TestWaitingSubmitsHoldNoConnection(t *testing.T) {
 			}
 		}
 		t.Logf("%d of %d samples found no connection in use, and the most were %d", none, samples, most)
-		r.eventually("no connection to be in use", func() bool { return pool.Stat().AcquiredConns() == 0 })
+		await.Until(r, "no connection to be in use", func() bool { return pool.Stat().AcquiredConns() == 0 })
 		// It is nearly all of them on a machine that does nothing else.
 		if none*10 < samples {
 			t.Errorf("only %d of %d samples found no connection in use", none, samples)

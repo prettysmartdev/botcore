@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"connectrpc.com/connect"
-	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
-	"github.com/prettysmartdev/botcore/server/internal/command"
-	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 var threadStatuses = map[model.ThreadStatus]botcorev1.ThreadStatus{
@@ -32,7 +32,7 @@ func threadStatusIn(s botcorev1.ThreadStatus) model.ThreadStatus {
 func (s *clientServer) ListThreads(ctx context.Context, req *connect.Request[botcorev1.ListThreadsRequest]) (*connect.Response[botcorev1.ListThreadsResponse], error) {
 	id := caller(ctx)
 	m := req.Msg
-	f := command.ThreadFilter{Runtime: m.GetRuntime(), Status: threadStatusIn(m.GetStatus()), IDPrefix: m.GetIdPrefix()}
+	f := model.ThreadFilter{Runtime: m.GetRuntime(), Status: threadStatusIn(m.GetStatus()), IDPrefix: m.GetIdPrefix()}
 	if m.GetUnder() != nil { // one without tiers is a mistake, and not no filter
 		f.Under = append(model.Scope{}, m.GetUnder().GetTiers()...)
 	}

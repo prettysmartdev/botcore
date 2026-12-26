@@ -170,7 +170,7 @@ func TestSubmitWaits(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newStored()
 				s.locked["a"] = true
-				b := New(s, Options{Logger: quiet})
+				b := build(t, s, Options{Logger: quiet})
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				got := submitting(ctx, b, "a")
@@ -202,7 +202,7 @@ func TestSubmitWaits(t *testing.T) {
 		s.set(func() { s.blind = true }) // so the poll can't
 		time.Sleep(2 * time.Second)
 		s.set(func() { s.locked["a"] = false })
-		decided(t, <-got, 2*time.Second, 2*time.Second+tryMost)
+		decided(t, <-got, 2*time.Second, 2*time.Second+tryAgain.Most)
 		s.set(func() { s.blind = false })
 	})
 	in("told by a look", func(t *testing.T, s *stored, b *Inbox, _ context.Context, got <-chan answer) {
@@ -243,15 +243,15 @@ func TestSubmitWaits(t *testing.T) {
 	})
 	in("never decided", func(t *testing.T, s *stored, _ *Inbox, _ context.Context, got <-chan answer) {
 		a := <-got
-		if a.err != ErrNotInTime || !errors.Is(a.err, model.ErrUnavailable) || a.took != DefaultWait {
-			t.Errorf("got %+v, %v after %v; want %v after %v", a.Submitted, a.err, a.took, ErrNotInTime, DefaultWait)
+		if a.err != ErrNotInTime || !errors.Is(a.err, model.ErrUnavailable) || a.took != submitWait {
+			t.Errorf("got %+v, %v after %v; want %v after %v", a.Submitted, a.err, a.took, ErrNotInTime, submitWait)
 		}
 	})
 	in("decided at the last moment", func(t *testing.T, s *stored, _ *Inbox, _ context.Context, got <-chan answer) {
 		s.set(func() { s.blind = true })
-		time.Sleep(DefaultWait - time.Second)
+		time.Sleep(submitWait - time.Second)
 		s.set(func() { s.move("a", 1) })
-		decided(t, <-got, DefaultWait, DefaultWait+time.Millisecond)
+		decided(t, <-got, submitWait, submitWait+time.Millisecond)
 	})
 	in("the caller goes", func(t *testing.T, _ *stored, b *Inbox, _ context.Context, got <-chan answer) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -268,9 +268,9 @@ func TestSubmitWaits(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := newStored()
 			s.locked["a"] = true
-			b := New(s, Options{Logger: quiet})
+			b := build(t, s, Options{Logger: quiet})
 			for within, want := range map[time.Duration]time.Duration{
-				2500 * time.Millisecond: 2250 * time.Millisecond, 400 * time.Millisecond: 300 * time.Millisecond, time.Minute: DefaultWait} {
+				2500 * time.Millisecond: 2250 * time.Millisecond, 400 * time.Millisecond: 300 * time.Millisecond, time.Minute: submitWait} {
 				ctx, cancel := context.WithTimeout(t.Context(), within)
 				if a := <-submitting(ctx, b, "a"); a.err != ErrNotInTime || a.took != want || ctx.Err() != nil {
 					t.Errorf("a call with %v ended with %v after %v; want %v after %v", within, a.err, a.took, ErrNotInTime, want)
@@ -286,7 +286,7 @@ func TestSubmitWaits(t *testing.T) {
 	t.Run("many share one poll", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := newStored()
-			b := New(s, Options{Logger: quiet})
+			b := build(t, s, Options{Logger: quiet})
 			var all []<-chan answer
 			for i := range 200 {
 				thread := fmt.Sprint("t", i%40)
@@ -303,28 +303,6 @@ func TestSubmitWaits(t *testing.T) {
 				t.Errorf("200 submits asked %d times in 10 seconds; want about 60", s.asked)
 			}
 		})
-	})
-
-	t.Run("whom it tells", func(t *testing.T) {
-		s := newStored()
-		var elsewhere int
-		var cancelled []store.RunningTurn
-		b := New(s, Options{Logger: quiet, Elsewhere: func() { elsewhere++ },
-			Cancelled: func(_ context.Context, r []store.RunningTurn) { cancelled = append(cancelled, r...) }})
-		s.put("a", store.OriginApp)
-		if _, err := b.Look(t.Context()); err != nil || elsewhere != 0 {
-			t.Errorf("an app's row: %v, and others were told %d times; want never", err, elsewhere)
-		}
-		s.put("a", store.OriginAPI)
-		s.put("a", store.OriginAPI)
-		if _, err := b.Look(t.Context()); err != nil || elsewhere != 1 {
-			t.Errorf("rows of calls elsewhere: %v, and others were told %d times; want once", err, elsewhere)
-		}
-		running := store.RunningTurn{Thread: "a", Turn: "t", Owner: "w"}
-		b.decided(t.Context(), []store.Submitted{{ID: "x", Running: &running}})
-		if !slices.Equal(cancelled, []store.RunningTurn{running}) {
-			t.Errorf("told of the cancelled turns %v; want %v", cancelled, running)
-		}
 	})
 }
 
@@ -347,7 +325,7 @@ func TestSubmitAtTheStop(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newStored()
 				s.locked["a"] = true
-				b := New(s, Options{Logger: slog.New(slog.DiscardHandler)})
+				b := build(t, s, Options{Logger: slog.New(slog.DiscardHandler)})
 				got := submitting(t.Context(), b, "a")
 				synctest.Wait()
 				time.Sleep(3 * time.Second)
@@ -377,7 +355,7 @@ func TestSubmitAtTheStop(t *testing.T) {
 	}
 	t.Run("without a connection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			b := New(&noPlace{stored: newStored()}, Options{Logger: slog.New(slog.DiscardHandler)})
+			b := build(t, &noPlace{stored: newStored()}, Options{Logger: slog.New(slog.DiscardHandler)})
 			got := submitting(t.Context(), b, "a")
 			synctest.Wait()
 			time.Sleep(time.Second)

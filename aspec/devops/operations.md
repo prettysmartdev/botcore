@@ -34,6 +34,7 @@ Other settings have a flag and a `BOTCORE_` variable of the same name. `botcore 
 | `BOTCORE_ASK_HOLD_LIMIT` | 15m | How long a question may hold a runner whose runtime can't park, before it fails |
 | `BOTCORE_DELETION_REDELIVERY` | 1m | How long botcore waits for a runtime to confirm a deletion before it sends the notice again. Each further notice waits twice as long as the one before, up to 32 times this. It should be longer than a clean-up takes, because a confirmation counts only for the last notice. |
 | `BOTCORE_OUTBOX_REDELIVERY` | 1m | How long an instance keeps the jobs it took from the outbox before another one may send them. After a crash they wait this long. One send may take a quarter of it. |
+| `BOTCORE_SWEEP_INTERVAL` | 1s | How often an instance looks without being told for ready threads, for deletions to send and for jobs in the outbox. If it is under 100 ms, that is also how often it looks at the inbox at least. It doesn't say how long to wait after a failure: an inbox that can't be read and a bridge that stopped receiving are tried again after a second, and a job that was refused after a second and then twice as long each time, up to a minute. The instance that sent the job looks when it is due. If that one has stopped meanwhile, another one finds the job with its next look. |
 | `BOTCORE_NO_RUNNER_AFTER` | 10s, and 3s for `botcore dev` | How long a turn waits before the log says that no runner of this instance has its runtime |
 | `BOTCORE_POLL_INTERVAL` | 1s | How often an instance looks for new events for its live readers when the bus says nothing. Without a bus (`BOTCORE_BUS=poll`) this is how late a stored event can be. |
 | `BOTCORE_CATCH_UPS` | Half of the pool's size, and at least 2 | How many live readers that are behind may read the database at once on an instance. On SQLite the default is 4, and more than 6 count as 6. |
@@ -109,13 +110,13 @@ Stopping:
 - `botcore serve` stops on SIGTERM and SIGINT, and an embedded botcore when the context of `Run` ends. Both do the same, in this order:
   1. The engine takes no new work. A thread that it has just claimed for a runner is handed over or given back first, for which it has 3 seconds.
   2. New calls are refused with status 503, and the port closes.
-  3. The streams of runners and live readers end as unavailable. Turns that were offered on them and not accepted go back at once, uncounted. The SDKs connect again, to another instance if there is one.
+  3. The streams of runners and live readers end as unavailable. Turns that were offered on them and not accepted go back at once, uncounted. That may take 2 seconds, for example while another program locks the database. What isn't given back by then is offered again once its lease has run out, 10 seconds after the offer at most. The SDKs connect again, to another instance if there is one.
   4. Submits that wait for their thread are taken back and answered as unavailable at once. The other calls that are open have 3 seconds to finish. Those that are left are cut off, and the SDKs repeat them.
   5. It waits for the engine and for the bridges. A bridge that doesn't return when it is told to holds the end up, without a limit.
   6. It tells the other instances what the last calls have done, and gives that a second at most. If it fails, they find it a little later by themselves.
-  7. The database closes.
+  7. It ends the reads that calls shared, such as the one that looks for revoked tokens, waits for them, and closes the database.
 - That takes a few milliseconds if no call hangs, and seldom more than 7 seconds. Give it 10 or more before a SIGKILL. A kill loses nothing that was stored.
-- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed.
+- It also stops if its port or the engine fails. Then `botcore serve` ends with code 1 and says why. After a SIGTERM the code is 0, also if calls were cut off, unless something else failed. A SQLite file that can't be closed, because something still reads or writes it, is such a failure: the log says so, and the `-wal` and `-shm` files may stay. Nothing committed is lost, and the next start takes them up.
 - Runners go on with their turns meanwhile, if another instance answers before their leases run out.
 
 Database migrations:
@@ -158,7 +159,7 @@ Backup and restore:
 - botcore logs once per start if the database can't show every restore (`doesn't tell all that would show a restore`): a Postgres that doesn't tell its timeline, or a SQLite file anywhere but on Linux. Raise by hand after a restore or a promotion there.
 
 Logical replicas on Postgres:
-- The database refuses events that were not stored under the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
+- The database refuses events that were not stored under the append lock, which its error calls the feed's lock, because readers could skip them. The trigger that does it doesn't fire where `session_replication_role` is `replica`, which is how a subscription applies rows, nor where `pg_restore --disable-triggers` has turned it off. So nothing checks the events that come in these ways, and they have the positions of the database that they come from.
 - Run no instance on a logical replica while its subscription is active, also not for reads alone. It refuses live reads at first, but after a raise its readers would skip events silently.
 - To switch to the replica: stop the instances, let the subscription catch up and drop it, set the sequences of the identity columns past what is in their tables (logical replication leaves the sequences behind, and the inbox takes its order from one), raise the generation, and start the instances there.
 - Restore rows with `--disable-triggers` only while no instance runs, and raise the generation after it.
@@ -195,7 +196,7 @@ Advisory locks on Postgres. botcore takes these three and no others. They have t
 
 | Lock | Class | Second key | Taken |
 |---|---|---|---|
-| Feed | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
+| Append | `1651471459` | The oid of the `events` table | Shared, by every transaction that may store events, from its first statement to its end |
 | Migration | `1651471460` | The oid of the Postgres schema that the tables are in | Alone, by `botcore migrate`, until it is done |
 | Turn | `1651471461` | A hash of the thread's id: `uuid_hash(id)`, which `pg_locks` shows in `objid` as `uuid_hash(id)::bigint & 4294967295` | Shared, by a write to the thread, and alone by one that waits for it in Postgres. Until the transaction ends |
 
@@ -221,6 +222,7 @@ Log lines to know. botcore logs to stderr, one line each, with the cause of trou
 | `a submit was withdrawn` | Other transactions had its thread locked for the whole time that the call had. Nothing was stored, and the caller was told `unavailable`. |
 | `a submit could not be withdrawn` | The same, or the instance stopped, and the database couldn't be reached. The input may still become a turn, and the caller was told so. |
 | `a write had to wait for too long and was given up` | Other writes had the thread or one of its tree locked, or used all connections for writes, for as long as the call could wait. `err` says which. Nothing was stored, and the caller was told `unavailable`. The database itself is there. If it is about connections and comes often, raise `pool_max_conns` in the URL of the database. |
+| `a mistake in botcore was caught` | One look, thread or job failed because of a bug in botcore or in a driver. `doing` says at what, `stack` where in the code, and there is the `thread`, the `queue` or the `job` if it was about one. The rest goes on, and it is tried again as after any other failure, so a mistake that stays comes up again and again. A write that was stored has succeeded all the same, and live readers miss no event. Report it with the line. |
 | `the database is lost`, `the database is back` | One line each per outage. Everything else that fails only because of the outage is counted in the second one. |
 | `bus: this instance can't hear others`, `bus: can't tell other instances` | The connection for notifications broke. It is opened again by itself, and until then instances find things by polling. |
 | `bus: messages that are not botcore's were ignored` | Something else sends on botcore's notification channel. `messages` counts them, and there is one line a minute. |

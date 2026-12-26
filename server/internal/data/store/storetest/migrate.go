@@ -18,9 +18,9 @@ func testMigrate(t *testing.T, db *dbtest.DB) {
 	ctx := t.Context()
 	refused := func(what string, err error, found int) {
 		t.Helper()
-		var wrong *schema.VersionError
+		var wrong *model.SchemaError
 		if !errors.As(err, &wrong) || wrong.Found != found {
-			t.Fatalf("%s: %v; want a VersionError for version %d", what, err, found)
+			t.Fatalf("%s: %v; want a SchemaError for version %d", what, err, found)
 		}
 		for _, v := range []int{found, schema.Version} {
 			if !strings.Contains(err.Error(), fmt.Sprintf("version %d", v)) {
@@ -89,8 +89,8 @@ func testOldLayout(t *testing.T, db *dbtest.DB) {
 	}
 	for what, do := range map[string]func(context.Context) error{"Check": db.Check, "Migrate": db.Migrate} {
 		err := do(ctx)
-		var wrong *schema.VersionError
-		if !errors.Is(err, schema.ErrOldLayout) || errors.Is(err, schema.ErrNotMigrated) || !errors.As(err, &wrong) || wrong.Found != 7 {
+		var wrong *model.SchemaError
+		if !errors.Is(err, model.ErrOldLayout) || errors.Is(err, model.ErrNotMigrated) || !errors.As(err, &wrong) || wrong.Found != 7 {
 			t.Errorf("%s: %v; want ErrOldLayout for layout 7", what, err)
 		}
 		var n, version, versions int

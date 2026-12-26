@@ -14,15 +14,19 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 )
 
 // Store is what the outbox needs of the store.
@@ -42,7 +46,7 @@ type Target struct {
 	Send func(ctx context.Context, queue string, j driver.Job) error
 }
 
-// Options configure the outbox.
+// Options configure the outbox. All but Targets are needed.
 type Options struct {
 	Targets []Target
 	// Sweep is how often to look for jobs without being told of them.
@@ -51,44 +55,42 @@ type Options struct {
 	// long they wait for another one if it dies. A send may take a quarter of
 	// it.
 	Redelivery time.Duration
+	// Batch is how many jobs of a queue are taken at once.
+	Batch int
 	// Retry is how long a job waits after its first failure. The wait doubles
-	// with each further one, up to maxRetry.
-	Retry  time.Duration
-	Logger *slog.Logger
+	// with each further one, up to RetryMost.
+	Retry, RetryMost time.Duration
+	Logger           *slog.Logger
 }
 
-const (
-	maxRetry = time.Minute
-	batch    = 16
-	// storeTimeout is how long the store has to take jobs, or for the last word
-	// on one, when the instance is stopping.
-	storeTimeout = 5 * time.Second
-)
+// storeTimeout is how long the store has to take jobs, or for the last word on one,
+// when the instance is stopping.
+const storeTimeout = 5 * time.Second
+
+// together is how far apart the times of refused jobs may be for one look. It keeps
+// a whole batch that is refused from causing a look for each job.
+const together = 100 * time.Millisecond
 
 // Outbox delivers jobs.
 type Outbox struct {
 	st      Store
 	o       Options
-	nudge   map[string]chan struct{} // one for each queue with a target
+	nudge   map[string]pace.Nudge // one for each queue with a target
 	mu      sync.Mutex
 	unknown map[string]bool // queues without a target that were logged
 }
 
 // New checks the options. Nothing is sent until Run.
 func New(st Store, o Options) (*Outbox, error) {
-	if o.Sweep <= 0 {
-		o.Sweep = time.Second
-	}
-	if o.Redelivery <= 0 {
-		o.Redelivery = time.Minute
-	}
-	if o.Retry <= 0 {
-		o.Retry = time.Second
+	if err := cmp.Or(config.Need("the sweep interval", o.Sweep), config.Need("the outbox redelivery time", o.Redelivery),
+		config.Need("the number of jobs that are taken at once", o.Batch), config.Need("the first retry of a job", o.Retry),
+		config.Need("the longest wait of a job", o.RetryMost)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the outbox needs a logger")
 	}
-	b := &Outbox{st: st, o: o, unknown: map[string]bool{}, nudge: map[string]chan struct{}{}}
+	b := &Outbox{st: st, o: o, unknown: map[string]bool{}, nudge: map[string]pace.Nudge{}}
 	owner := map[string]string{}
 	for _, t := range o.Targets {
 		if t.Send == nil || len(t.Queues) == 0 {
@@ -99,30 +101,35 @@ func New(st Store, o Options) (*Outbox, error) {
 				return nil, fmt.Errorf("the bridge %q can't take the queue %q; it is empty or belongs to %q", t.Name, q, other)
 			}
 			owner[q] = t.Name
-			b.nudge[q] = make(chan struct{}, 1)
+			b.nudge[q] = pace.NewNudge()
 		}
 	}
 	return b, nil
 }
 
-// Stored says that jobs were just committed, so that they are sent now and
-// not with the next sweep.
-func (b *Outbox) Stored(jobs []model.OutboxJob) {
-	for _, j := range jobs {
-		if nudge := b.nudge[j.Queue]; nudge != nil {
-			select {
-			case nudge <- struct{}{}:
-			default:
-			}
+// Stored says that jobs were just committed to these queues, so that they are
+// sent now and not with the next sweep.
+func (b *Outbox) Stored(queues []string) {
+	for _, q := range queues {
+		if b.poke(q) {
 			continue
 		}
 		b.mu.Lock()
-		if !b.unknown[j.Queue] {
-			b.unknown[j.Queue] = true
-			b.o.Logger.Warn("outbox: no bridge here sends to this queue, so its jobs wait for an instance that has one", "queue", j.Queue)
+		if !b.unknown[q] {
+			b.unknown[q] = true
+			b.o.Logger.Warn("outbox: no bridge here sends to this queue, so its jobs wait for an instance that has one", "queue", q)
 		}
 		b.mu.Unlock()
 	}
+}
+
+// poke has the queue looked at now. It reports whether there is a target for it.
+func (b *Outbox) poke(queue string) bool {
+	nudge, ok := b.nudge[queue]
+	if ok {
+		nudge.Poke()
+	}
+	return ok
 }
 
 // Run delivers until ctx ends.
@@ -137,25 +144,13 @@ func (b *Outbox) Run(ctx context.Context) {
 }
 
 func (b *Outbox) run(ctx context.Context, t Target, queue string) {
-	tick := time.NewTicker(b.o.Sweep)
-	defer tick.Stop()
-	for {
-		for {
-			n, err := b.deliver(ctx, t, queue)
-			if err != nil && ctx.Err() == nil {
-				b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
-			}
-			if n < batch || ctx.Err() != nil {
-				break
-			}
+	pace.Poller{Every: b.o.Sweep, Nudge: b.nudge[queue], Log: b.o.Logger, Doing: "delivering the outbox"}.Run(ctx, func(ctx context.Context) (more bool, err error) {
+		n, err := b.deliver(ctx, t, queue)
+		if err != nil && ctx.Err() == nil {
+			b.o.Logger.Error("outbox: reading the outbox", "bridge", t.Name, "queue", queue, "err", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-b.nudge[queue]:
-		case <-tick.C:
-		}
-	}
+		return n >= b.o.Batch, err
+	})
 }
 
 // deliver sends the queue's jobs that are due, up to a batch, and returns how
@@ -167,13 +162,16 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 		return 0, err
 	}
 	limit := b.o.Redelivery / 4
+	var due []time.Time // when each that failed is sent again
+	defer func() { b.pokeAt(queue, due) }()
 	for i, e := range jobs {
 		if ctx.Err() != nil || time.Since(took)+limit >= b.o.Redelivery {
 			// The send might not end before another instance may take the job.
 			b.giveBack(ctx, jobs[i:])
 			break
 		}
-		err := b.send(ctx, limit, t, e)
+		err := pace.Caught(b.o.Logger, "sending a job", func() error { return b.send(ctx, limit, t, e) },
+			"bridge", t.Name, "queue", e.Queue, "job", e.ID)
 		if err == nil {
 			continue
 		}
@@ -184,10 +182,26 @@ func (b *Outbox) deliver(ctx context.Context, t Target, queue string) (int, erro
 		wait := b.wait(e.Attempts)
 		b.o.Logger.Warn("outbox: a job was not accepted and is sent again", "bridge", t.Name, "queue", e.Queue, "job", e.ID,
 			"attempt", e.Attempts, "again_in", wait, "err", err)
-		// If this fails, the job is due again after the redelivery time.
-		_ = b.retry(ctx, e, wait)
+		if b.retry(ctx, e, wait) != nil {
+			wait = b.o.Redelivery // it is still taken for that long
+		}
+		due = append(due, time.Now().Add(wait))
 	}
 	return len(jobs), nil
+}
+
+// pokeAt has the queue looked at when jobs are due, because the next sweep can be much
+// later. Those that are due within a moment share a look.
+func (b *Outbox) pokeAt(queue string, due []time.Time) {
+	slices.SortFunc(due, time.Time.Compare)
+	for len(due) > 0 {
+		n := 1
+		for n < len(due) && due[n].Sub(due[0]) <= together {
+			n++
+		}
+		time.AfterFunc(time.Until(due[n-1]), func() { b.poke(queue) })
+		due = due[n:]
+	}
 }
 
 // settling is a context for the short writes that say who has a job. They
@@ -203,7 +217,7 @@ func (b *Outbox) take(ctx context.Context, queue string) ([]model.OutboxEntry, e
 	}
 	ctx, cancel := settling(ctx)
 	defer cancel()
-	return b.st.TakeOutbox(ctx, []string{queue}, b.o.Redelivery, batch)
+	return b.st.TakeOutbox(ctx, []string{queue}, b.o.Redelivery, b.o.Batch)
 }
 
 func (b *Outbox) retry(ctx context.Context, e model.OutboxEntry, wait time.Duration) error {
@@ -239,10 +253,7 @@ func (b *Outbox) giveBack(ctx context.Context, jobs []model.OutboxEntry) {
 	}
 }
 
+// wait is how long a job waits after so many attempts.
 func (b *Outbox) wait(attempts int) time.Duration {
-	wait := b.o.Retry
-	for i := 1; i < attempts && wait < maxRetry; i++ {
-		wait *= 2
-	}
-	return min(wait, maxRetry)
+	return pace.Backoff{First: b.o.Retry, Most: b.o.RetryMost}.After(max(attempts, 1))
 }

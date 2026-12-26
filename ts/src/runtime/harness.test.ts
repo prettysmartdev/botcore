@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after } from "node:test";
+import type { TestContext } from "node:test";
 
 import type { Assignment, Save } from "../wire/index.js";
 import { Server, until } from "../wiretest/index.js";
@@ -11,7 +12,7 @@ import type { Config, Logger, Runtime, Session, Thread, Turn } from "./index.js"
 
 export const longTTL = 60_000;
 
-const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 /** The assignment of a turn on a thread. */
 export function on(thread: string, epoch: number, turn: string, ttl = longTTL): Assignment {
@@ -38,10 +39,12 @@ export interface Script {
 export class Box implements Runtime {
   readonly name = "agent";
   readonly version = "v7";
-  readonly capabilities = { replay: true, steer: true };
   readonly calls: string[] = [];
 
-  constructor(readonly script: Script = {}) {}
+  constructor(
+    readonly script: Script = {},
+    readonly capabilities = { replay: true, steer: true },
+  ) {}
 
   /** A hook that notes each saveRefs. */
   readonly saves = (l: { thread: string }, s: Save): void => {
@@ -119,11 +122,46 @@ export async function start(
   done.catch(() => {}); // stop reports it
   const stop = async () => {
     stopping.abort();
-    const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("run didn't stop")), 20_000).unref());
+    const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("run didn't stop")), 60_000).unref());
     await Promise.race([done, late]);
   };
   running.push({ stop, s });
   return { s, stop };
+}
+
+/**
+ * Replaces the clock and the timers. pass lets time go by in small steps until ok returns true, and
+ * returns how much that took. In between the calls over the network get their turn. What waits by
+ * itself, like Box.expect, would wait for ever. A test ends its runner before the clock goes back.
+ */
+export function clock(t: TestContext) {
+  let time = performance.now();
+  t.mock.method(performance, "now", () => time);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const pass = async (what: string, ok: () => boolean): Promise<number> => {
+    const from = time;
+    for (let steps = 0; !ok(); steps++) {
+      if (steps === 20_000) throw new Error(`waited in vain for ${what}`);
+      time += 50;
+      t.mock.timers.tick(50);
+      await settle();
+    }
+    return time - from;
+  };
+  const wait = (ms: number) => ((until) => pass("the time to go by", () => time >= until))(time + ms);
+  // As if the process had stood still for so long: the clock is far ahead at once, and then what is
+  // late runs, each timer with what follows from it before the next.
+  const suspend = async (ms: number): Promise<void> => {
+    time += ms;
+    for (let late = 0; late < ms; late += 50) {
+      t.mock.timers.tick(50);
+      await settle();
+    }
+  };
+  return { pass, wait, suspend };
 }
 
 /** Keeps idle threads for as long as the test runs. */

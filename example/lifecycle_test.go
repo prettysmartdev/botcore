@@ -11,6 +11,7 @@ import (
 	"github.com/prettysmartdev/botcore/example/probe"
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/testkit"
 )
 
 // Steer input reaches a running turn between its steps and is journaled: the
@@ -210,9 +211,16 @@ func TestDeletedReachesTheRuntime(t *testing.T) {
 	if err := probe.Shut(e.dir, "deleted-fails"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(ctx, t, "the clean-up to be confirmed", func() bool { return pending() == 0 })
+	testkit.Until(ctx, t, "the clean-up to be confirmed", func() bool { return pending() == 0 })
 	calls := e.calls(th)
-	time.Sleep(1300 * time.Millisecond) // longer than the redelivery time
+	// Nothing is left that could cause another notice, and what is on its way comes
+	// before the one of a thread that is deleted now.
+	next, turns := newThread(ctx, t, c, "probe", "say one")
+	wantEnd(ctx, t, c, next, turns[0], "done")
+	if err := c.Delete(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitCall(ctx, next, "deleted", 1)
 	if after := e.calls(th); len(after) != len(calls) {
 		t.Errorf("the runtime was called again after the confirmation: %+v", after[len(calls):])
 	}
@@ -253,14 +261,15 @@ func TestFailureTurnsResumeOnTheirVersion(t *testing.T) {
 	if ok := must(c.Answer(ctx, parked, b[0], "q", 1))(t).Accepted; !ok {
 		t.Error("the answer was not accepted")
 	}
-	time.Sleep(3 * time.Second) // the lease runs out, and nobody here can have the thread
-	if owner, _ := e.holding(ctx, crashed); owner == "" {
-		t.Error("botcore took the lost turn from its runner for nobody")
-	}
-	// The new version works through other threads and leaves these two alone.
+	time.Sleep(2 * time.Second) // the lease has run out by then, and nobody here can have the thread
+	// The new version works through other threads and leaves these two alone. This
+	// also shows that botcore has looked for work since then.
 	for i := range 5 {
 		th, turns := newThread(ctx, t, c, "probe", fmt.Sprintf("say %d", i))
 		wantEnd(ctx, t, c, th, turns[0], "done")
+	}
+	if owner, _ := e.holding(ctx, crashed); owner == "" {
+		t.Error("botcore took the lost turn from its runner for nobody")
 	}
 	for _, th := range []core.ThreadID{crashed, parked} {
 		if n := len(callsOf(e.calls(th), "run")); n != 1 {

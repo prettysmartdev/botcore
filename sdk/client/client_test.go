@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -228,6 +229,11 @@ func TestRetryable(t *testing.T) {
 	ended, end := context.WithCancel(t.Context())
 	end()
 	_, given := c.Submit(ended, "th", client.Input{Text: "hi"})
+	// Nobody listens there.
+	_, refused := client.New(client.Config{URL: "http://127.0.0.1:1"}).Submit(t.Context(), "th", client.Input{Text: "hi"})
+	if !errors.Is(refused, syscall.ECONNREFUSED) {
+		t.Errorf("got %v, want a refused connection", refused)
+	}
 	tests := []struct {
 		name                   string
 		err                    error
@@ -237,6 +243,7 @@ func TestRetryable(t *testing.T) {
 		{"another error", errors.New("x"), false, false},
 		{"the caller's own end", given, false, false},
 		{"unreachable", call(wiretest.ErrUnreachable), true, true},
+		{"connection refused", refused, true, true},
 		{"unavailable", call(core.ErrUnavailable), true, false},
 		{"busy", call(core.ErrBusy), true, false},
 		{"lease lost", call(core.ErrLeaseLost), false, false},

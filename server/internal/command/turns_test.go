@@ -59,7 +59,7 @@ func TestListTurnsPages(t *testing.T) {
 	}
 
 	other := r.thread("agent", "acme")
-	threads, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, "")
+	threads, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "")
 	if e != nil || threads.Next == "" {
 		t.Fatal(threads, e)
 	}

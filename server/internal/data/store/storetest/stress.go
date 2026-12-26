@@ -1,12 +1,14 @@
 package storetest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -14,6 +16,45 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
+
+// standstill is how long nothing may move in a stress test. A round takes a second
+// or two on a slow machine, and two that wait for each other wait for ever.
+const standstill = time.Minute
+
+var errStandstill = fmt.Errorf("nothing has moved for %v", standstill)
+
+// runStress runs the tests that race with themselves, one after the other. The rest
+// of the suite is parallel, so Go starts it when these are done, and nothing else of
+// the suite takes the machine from them. How long one takes is no failure, however
+// slow the machine is; only a standstill is.
+func runStress(t *testing.T, open func(t *testing.T) *dbtest.DB) {
+	for _, tc := range []struct {
+		name string
+		fn   func(*suite)
+	}{
+		{"StressFeed", stressFeed},
+		{"StressOneOwnerNoGaps", stressOwners},
+		{"StressLockOrder", stressLockOrder},
+		{"StressSpawnAgainstCancel", stressSpawnCancel},
+		{"StressTreeLimit", stressTreeLimit},
+		{"StressOwnThread", stressOwnThread},
+		{"StressOwnThreadDelete", stressOwnThreadDelete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			still := time.AfterFunc(standstill, func() { cancel(errStandstill) })
+			defer still.Stop()
+			db := open(t)
+			suite := &suite{T: t, ctx: ctx, s: db.Store, db: db, still: still}
+			suite.ok(db.Migrate(ctx))
+			tc.fn(suite)
+		})
+	}
+}
+
+// progress says that a stress test has moved. Any goroutine may call it.
+func (t *suite) progress() { t.still.Reset(standstill) }
 
 // mark is what the stress workers write in each event.
 type mark struct {
@@ -161,6 +202,7 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 			return err
 		}
 		ended.Add(1)
+		t.progress()
 	}
 }
 
@@ -171,6 +213,7 @@ func work(t *suite, l model.Lease, ended *atomic.Int64) error {
 func stressLockOrder(t *suite) {
 	const rounds, children = 150, 4
 	for round := range rounds {
+		t.progress()
 		parent, turn := t.running("acme", "w1")
 		if round%2 == 0 { // it can't park, so the children queue turns on it
 			t.fenced(parent, func(f store.Fenced) {
@@ -200,7 +243,7 @@ func stressLockOrder(t *suite) {
 					return f.EndTurn(t.ctx, turn, model.TurnDone, nil, "")
 				})
 			case children + 1:
-				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+				_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: parent.Thread})
 				return err
 			case children + 2:
 				_, err := t.s.Renew(t.ctx, leases, long)
@@ -221,6 +264,7 @@ func stressLockOrder(t *suite) {
 // cancelled by it.
 func stressSpawnCancel(t *suite) {
 	for round := range 40 {
+		t.progress()
 		parent, turn := t.running("acme", "w1")
 		var mu sync.Mutex
 		var before []string // spawned before the cancel took effect
@@ -228,7 +272,7 @@ func stressSpawnCancel(t *suite) {
 			if i == 4 {
 				time.Sleep(time.Duration(rand.IntN(4000)) * time.Microsecond)
 				if round%2 == 0 {
-					_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: parent.Thread})
+					_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: parent.Thread})
 					return err
 				}
 				return t.s.FencedTree(t.ctx, parent, func(f store.Fenced) error {
@@ -285,6 +329,7 @@ func stressSpawnCancel(t *suite) {
 func stressTreeLimit(t *suite) {
 	const rounds, children, limit, each = 40, 6, 16, 3
 	for range rounds {
+		t.progress()
 		root, rootTurn := t.running("acme", "w1")
 		leases := []model.Lease{root}
 		turns := []string{rootTurn}
@@ -306,7 +351,7 @@ func stressTreeLimit(t *suite) {
 			case 2 * children:
 				return t.s.FencedTree(t.ctx, root, func(f store.Fenced) error { return f.CancelChildren(t.ctx, rootTurn) })
 			case 2*children + 1:
-				_, err := t.s.Cancel(t.ctx, store.CancelTarget{Tree: root.Thread})
+				_, err := t.s.Cancel(t.ctx, model.CancelTarget{Tree: root.Thread})
 				return err
 			case 2*children + 2:
 				_, err := t.s.Renew(t.ctx, leases, long)
@@ -394,4 +439,71 @@ func stressShared(t *suite) {
 		}
 		return nil
 	})
+}
+
+// How often a write meets a delete of its own thread: in so many rounds, for each of
+// so many children at once, with so many tries.
+const ownRounds, ownChildren, ownTries = 150, 4, 3
+
+// ownThread calls fn at once for each try with each of a few new children, which w2
+// has claimed. other is a store of a second instance. It returns the number of
+// children.
+func ownThread(t *suite, fn func(other store.Store, l model.Lease, try int) error) int {
+	other, rounds := t.db.Another(t).Store, ownRounds
+	if !t.concurrent() {
+		rounds /= 10 // the writes come one after the other, whatever this does
+	}
+	for range rounds {
+		t.progress()
+		var leases []model.Lease
+		for range ownChildren {
+			// Each has a parent of its own, so that they don't wait for each other.
+			parent, turn := t.running("acme", "w1")
+			leases = append(leases, t.claim(t.spawn(parent, turn, "k").ID, "w2", long))
+		}
+		t.parallel(ownChildren*ownTries, func(i int) error {
+			return fn(other, leases[i%ownChildren], i/ownChildren)
+		})
+	}
+	return rounds * ownChildren
+}
+
+// stressOwnThread has one instance write to a child and its parent while another
+// deletes the child. The write has the child, or its lease is lost.
+func stressOwnThread(t *suite) {
+	ownThread(t, func(other store.Store, l model.Lease, try int) error {
+		if try == 0 {
+			return other.Delete(t.ctx, l.Thread, false)
+		}
+		err := t.s.FencedTree(t.ctx, l, func(f store.Fenced) error {
+			if got := f.Thread().ID; got != l.Thread {
+				return fmt.Errorf("the write has the thread %q; want %q", got, l.Thread)
+			}
+			_, err := f.Append(t.ctx, "", "", model.NewEvent{Type: "note"})
+			return err
+		})
+		if errors.Is(err, model.ErrLeaseLost) {
+			return nil
+		}
+		return err
+	})
+}
+
+// stressOwnThreadDelete has two instances delete the same child. One call does, and
+// the others find nothing.
+func stressOwnThreadDelete(t *suite) {
+	var deleted atomic.Int32
+	children := ownThread(t, func(other store.Store, l model.Lease, try int) error {
+		s := t.s
+		if try%2 == 0 {
+			s = other
+		}
+		err := s.Delete(t.ctx, l.Thread, try == 1)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		deleted.Add(1)
+		return err
+	})
+	t.equal(int(deleted.Load()), children)
 }

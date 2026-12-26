@@ -3,12 +3,14 @@ package turn
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -90,6 +92,7 @@ const (
 
 var (
 	errNoCheck = fmt.Errorf("%w: the database did not say in time whether early text may pass", model.ErrUnavailable)
+	errStopped = fmt.Errorf("%w: botcore has stopped", model.ErrUnavailable)
 	// errCrowded is no word about the database, and too common under load for a
 	// line in the log each time.
 	errCrowded = fmt.Errorf("newer pieces of early text took the place of this one: %w", context.DeadlineExceeded)
@@ -106,10 +109,17 @@ var (
 // waits is asked about next, and some always get through.
 type checks struct {
 	ask func(context.Context, []store.TextKey) ([]store.TextState, error)
+	log *slog.Logger
+	// tasks have the goroutine that asks. A call that ends doesn't wait for it.
+	tasks *pace.Tasks
 
 	mu      sync.Mutex
 	running bool
 	waiting []*piece // the oldest first
+}
+
+func newChecks(ask func(context.Context, []store.TextKey) ([]store.TextState, error), log *slog.Logger) *checks {
+	return &checks{ask: ask, log: log, tasks: pace.NewTasks()}
 }
 
 type piece struct {
@@ -132,11 +142,14 @@ func (c *checks) check(ctx context.Context, k store.TextKey) (store.TextState, e
 		c.waiting[0].answer(store.TextState{}, errCrowded)
 		c.waiting = slices.Delete(c.waiting, 0, 1)
 	}
-	c.waiting = append(c.waiting, p)
 	if !c.running {
+		if !c.tasks.Go(c.run) {
+			c.mu.Unlock()
+			return store.TextState{}, errStopped
+		}
 		c.running = true
-		go c.run()
 	}
+	c.waiting = append(c.waiting, p)
 	c.mu.Unlock()
 	select {
 	case <-p.done:
@@ -161,8 +174,8 @@ func (c *checks) take() []*piece {
 	return all
 }
 
-// run asks until nobody waits.
-func (c *checks) run() {
+// run asks until nobody waits. When life ends, all who wait get an error.
+func (c *checks) run(life context.Context) {
 	for {
 		batch := c.take()
 		if len(batch) == 0 {
@@ -172,9 +185,13 @@ func (c *checks) run() {
 		for i, p := range batch {
 			keys[i] = p.key
 		}
-		ctx, cancel := context.WithTimeoutCause(context.Background(), checkWithin, errNoCheck)
-		states, err := c.ask(ctx, keys)
+		ctx, cancel := context.WithTimeoutCause(life, checkWithin, errNoCheck)
+		var states []store.TextState
+		err := pace.Caught(c.log, "checking early text", func() (err error) { states, err = c.ask(ctx, keys); return err })
 		cancel()
+		if err != nil && life.Err() != nil {
+			err = errStopped
+		}
 		if err == nil {
 			for i, p := range batch {
 				p.answer(states[i], nil)

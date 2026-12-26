@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
@@ -23,8 +24,6 @@ var (
 )
 
 const (
-	// DefaultWait is how long a submit waits at most until it is decided.
-	DefaultWait = 10 * time.Second
 	// withdrawWithin is how long it may take to give up. The call can be over by
 	// then, and an instance that stops waits for its calls for 3 seconds.
 	withdrawWithin = time.Second
@@ -36,11 +35,10 @@ const (
 	pollOld   = 250 * time.Millisecond
 	young     = 500 * time.Millisecond
 	pollGap   = 5 * time.Millisecond
-	// A thread that somebody waits for is tried again after tryFirst, and then
-	// twice as long each time, up to tryMost.
-	tryFirst = 5 * time.Millisecond
-	tryMost  = 250 * time.Millisecond
 )
+
+// tryAgain is how long a thread that somebody waits for waits for the next try.
+var tryAgain = pace.Backoff{First: 5 * time.Millisecond, Most: 250 * time.Millisecond}
 
 // waits are the submits that wait to be decided. They have rows in the inbox, and
 // hold no connection. One goroutine asks and tries for all of them, for as long as
@@ -49,12 +47,11 @@ type waits struct {
 	mu    sync.Mutex
 	open  map[string]*waiter // by the id of the row
 	ended chan struct{}      // closed when the goroutine has; nil if none runs
-	poll  chan struct{}      // says to ask now
+	poll  pace.Nudge         // says to ask now
 
 	stop     sync.Once
 	stopping chan struct{} // closed by Stop
-	life     context.Context
-	end      context.CancelFunc
+	tasks    *pace.Tasks   // the goroutine
 }
 
 type waiter struct {
@@ -73,9 +70,7 @@ func (s *waits) stopped() bool {
 }
 
 func newWaits() *waits {
-	w := &waits{open: map[string]*waiter{}, poll: make(chan struct{}, 1), stopping: make(chan struct{})}
-	w.life, w.end = context.WithCancel(context.Background())
-	return w
+	return &waits{open: map[string]*waiter{}, poll: pace.NewNudge(), stopping: make(chan struct{}), tasks: pace.NewTasks()}
 }
 
 // Submit stores input and returns when it is decided. If that takes too long, or
@@ -84,7 +79,7 @@ func (b *Inbox) Submit(ctx context.Context, thread string, s store.Submission) (
 	began := time.Now()
 	s.Stopping = b.waits.stopping
 	own, others, err := b.st.Submit(ctx, thread, s)
-	b.decided(ctx, others)
+	b.decided(others)
 	if errors.Is(err, store.ErrNoConnection) && b.waits.stopped() {
 		err = ErrStopping
 	}
@@ -158,7 +153,7 @@ func (b *Inbox) giveUp(ctx context.Context, w *waiter, why error) (store.Submitt
 func (b *Inbox) Stop() { b.waits.stop.Do(func() { close(b.waits.stopping) }) }
 
 // Settle returns once nothing goes on for submits that waited, or when ctx ends.
-// It is for the time after the last call.
+// Then Close ends the rest. It is for the time after the last call.
 func (b *Inbox) Settle(ctx context.Context) {
 	b.waits.mu.Lock()
 	ended := b.waits.ended
@@ -169,18 +164,28 @@ func (b *Inbox) Settle(ctx context.Context) {
 	select {
 	case <-ended:
 	case <-ctx.Done():
-		b.waits.end()
 	}
+}
+
+// Close ends what goes on for submits that waited, and returns when that is over.
+// The caller closes the store after it.
+func (b *Inbox) Close() {
+	b.Stop()
+	b.waits.tasks.Close()
 }
 
 // Decided says that another instance has decided submits.
 func (b *Inbox) Decided() { b.waits.wake() }
 
+// Waits reports whether a call waits here for a row to be decided.
+func (b *Inbox) Waits(id string) bool {
+	b.waits.mu.Lock()
+	defer b.waits.mu.Unlock()
+	return b.waits.open[id] != nil
+}
+
 func (s *waits) wake() {
-	select {
-	case s.poll <- struct{}{}:
-	default:
-	}
+	s.poll.Poke()
 }
 
 func (b *Inbox) enter(w *waiter) {
@@ -188,9 +193,8 @@ func (b *Inbox) enter(w *waiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.open[w.id] = w
-	if s.ended == nil {
+	if s.ended == nil && s.tasks.Go(b.decide) {
 		s.ended = make(chan struct{})
-		go b.decide()
 	}
 	s.wake() // it may have been decided already
 }
@@ -205,41 +209,27 @@ func (b *Inbox) leave(w *waiter) {
 	}
 }
 
-// tell gives a decision to the call that waits for it, and reports whether there
-// is one here.
-func (s *waits) tell(d store.Submitted) bool {
+// tell gives a decision to the call that waits for it, if there is one here.
+func (s *waits) tell(d store.Submitted) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := s.open[d.ID]
 	if w == nil {
-		return false
+		return
 	}
 	delete(s.open, d.ID)
 	w.told <- d
-	return true
 }
 
-// decided passes on what became of rows that were decided here.
-func (b *Inbox) decided(ctx context.Context, rows []store.Submitted) {
-	elsewhere := false
-	var running []store.RunningTurn
+// decided gives what became of rows that were decided here to the calls that wait
+// for them here. Others hear of it from what the store announces.
+func (b *Inbox) decided(rows []store.Submitted) {
 	for _, d := range rows {
 		if errors.Is(d.Refused, model.ErrNotFound) {
 			b.o.Logger.Warn("inbox: the thread of a submit was deleted before the input got to the queue",
 				"thread", d.Turn.ThreadID, "turn", d.Turn.ID)
 		}
-		if d.Running != nil {
-			running = append(running, *d.Running)
-		}
-		if !b.waits.tell(d) && d.Origin == store.OriginAPI {
-			elsewhere = true
-		}
-	}
-	if elsewhere && b.o.Elsewhere != nil {
-		b.o.Elsewhere()
-	}
-	if len(running) > 0 && b.o.Cancelled != nil {
-		b.o.Cancelled(ctx, running)
+		b.waits.tell(d)
 	}
 }
 
@@ -247,11 +237,11 @@ func (b *Inbox) decided(ctx context.Context, rows []store.Submitted) {
 type try struct {
 	thread string
 	due    time.Time
-	wait   time.Duration
+	failed int // in a row
 }
 
-// decide asks for decisions, and tries to make them, until nobody waits.
-func (b *Inbox) decide() {
+// decide asks for decisions, and tries to make them, until nobody waits or life ends.
+func (b *Inbox) decide(life context.Context) {
 	s := b.waits
 	tries := map[string]*try{}
 	var polled time.Time
@@ -269,7 +259,7 @@ func (b *Inbox) decide() {
 				every = pollYoung
 			}
 		}
-		if len(ids) == 0 {
+		if len(ids) == 0 || life.Err() != nil {
 			close(s.ended)
 			s.ended = nil
 			s.mu.Unlock()
@@ -282,7 +272,7 @@ func (b *Inbox) decide() {
 		}
 		if now.Sub(polled) >= every {
 			soon = false
-			b.ask(ids)
+			_ = pace.Caught(b.o.Logger, "asking for decisions", func() error { b.ask(life, ids); return nil })
 			polled = time.Now()
 			continue // without those that are decided
 		}
@@ -298,7 +288,8 @@ func (b *Inbox) decide() {
 			t := tries[thread]
 			if t == nil {
 				// Submit has just found it locked.
-				t = &try{thread: thread, due: now.Add(tryFirst), wait: tryFirst}
+				t = &try{thread: thread, failed: 1}
+				t.due = now.Add(tryAgain.After(t.failed))
 				tries[thread] = t
 			}
 			if !t.due.After(now) {
@@ -309,16 +300,17 @@ func (b *Inbox) decide() {
 		}
 		if len(due) > 0 {
 			slices.SortFunc(due, func(a, b *try) int { return a.due.Compare(b.due) })
-			if b.try(due[:min(threadsAtOnce, len(due))]) {
+			if b.try(life, due[:min(b.o.Threads, len(due))]) {
 				soon = true
 			}
 			continue
 		}
 		timer := time.NewTimer(time.Until(next))
 		select {
-		case <-s.poll:
+		case <-s.poll.C():
 			soon = true
 		case <-timer.C:
+		case <-life.Done():
 		}
 		timer.Stop()
 	}
@@ -326,8 +318,8 @@ func (b *Inbox) decide() {
 
 // ask asks what became of the rows. An error is no news: the calls wait on, and
 // Look logs that the database is away.
-func (b *Inbox) ask(ids []string) {
-	asking, cancel := store.Within(b.waits.life)
+func (b *Inbox) ask(life context.Context, ids []string) {
+	asking, cancel := store.Within(life)
 	defer cancel()
 	found, err := b.st.Decisions(asking, ids)
 	if err != nil {
@@ -341,27 +333,23 @@ func (b *Inbox) ask(ids []string) {
 
 // try moves rows of the threads. It reports whether one of them has none, because
 // somebody else has decided them.
-func (b *Inbox) try(due []*try) (others bool) {
+func (b *Inbox) try(life context.Context, due []*try) (others bool) {
 	next := make(chan *try)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for range min(workers, len(due)) {
+	for range min(b.o.Workers, len(due)) {
 		wg.Go(func() {
 			for t := range next {
-				asking, cancel := store.Within(b.waits.life)
-				moved, err := b.st.MoveInbox(asking, t.thread, rows)
-				cancel()
-				b.decided(b.waits.life, moved)
-				if len(moved) > 0 {
-					t.wait = tryFirst
-				} else {
-					t.wait = min(2*t.wait, tryMost)
+				moved, err := b.move(life, t.thread)
+				if moved > 0 {
+					t.failed = 0
 				}
-				t.due = time.Now().Add(t.wait)
-				if len(moved) == rows {
+				t.failed++
+				t.due = time.Now().Add(tryAgain.After(t.failed))
+				if moved == b.o.Rows {
 					t.due = time.Now() // there may be more
 				}
-				if err == nil && len(moved) == 0 {
+				if err == nil && moved == 0 {
 					mu.Lock()
 					others = true
 					mu.Unlock()

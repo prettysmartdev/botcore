@@ -186,12 +186,12 @@ type Options struct {
 }
 
 // Submitter submits turns. It is safe for concurrent use.
-type Submitter struct{ op *command.Joined }
+type Submitter struct{ op *command.InAppTx }
 
 // New checks the options. It doesn't touch the database: the first Submit
 // checks that botcore's tables have the version this package was built for.
 func New(o Options) (*Submitter, error) {
-	op, err := command.NewJoined(command.JoinedOptions(o))
+	op, err := command.NewInAppTx(command.InAppTxOptions(o))
 	if err != nil {
 		return nil, err
 	}
@@ -243,19 +243,19 @@ type Result struct {
 }
 
 // Postgres is a transaction on Postgres for Submit and Turn.
-func Postgres(tx pgx.Tx) driver.Tx { return joined{tx} }
+func Postgres(tx pgx.Tx) driver.Tx { return appTx{tx} }
 
 // SQLite is a transaction on SQLite for Submit and Turn.
 func SQLite(tx *sql.Tx) driver.Tx {
 	if tx == nil {
-		return joined{}
+		return appTx{}
 	}
-	return joined{tx}
+	return appTx{tx}
 }
 
-type joined struct{ tx any }
+type appTx struct{ tx any }
 
-func (j joined) Driver() any { return j.tx }
+func (a appTx) Driver() any { return a.tx }
 
 // Submit adds a turn to a thread once tx is committed. Its errors are of the type *Error.
 func (s *Submitter) Submit(ctx context.Context, tx driver.Tx, in Input) (Result, error) {

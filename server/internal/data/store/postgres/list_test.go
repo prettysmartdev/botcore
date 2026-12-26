@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -45,20 +46,20 @@ func TestListPlans(t *testing.T) {
 	db.Row(t, []any{&id, &scope}, `SELECT id::text, scope FROM threads WHERE tenant = 't1' ORDER BY id LIMIT 1 OFFSET 3`)
 	narrow := model.ParseScope(scope)
 	for _, tc := range []struct {
-		f    store.ThreadFilter
+		f    model.ThreadFilter
 		most float64
 	}{
-		{store.ThreadFilter{}, page},
-		{store.ThreadFilter{Status: model.ThreadIdle}, page},
-		{store.ThreadFilter{IDPrefix: id[:4], Under: model.Scope{"t1"}}, page},
-		{store.ThreadFilter{Under: model.Scope{"t1"}}, page},
-		{store.ThreadFilter{Under: narrow, Runtime: "r1"}, page},
-		{store.ThreadFilter{Runtime: "r1"}, page},
-		{store.ThreadFilter{Status: model.ThreadQueued}, page},
-		{store.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"t1"}}, page},
+		{model.ThreadFilter{}, page},
+		{model.ThreadFilter{Status: model.ThreadIdle}, page},
+		{model.ThreadFilter{IDPrefix: id[:4], Under: model.Scope{"t1"}}, page},
+		{model.ThreadFilter{Under: model.Scope{"t1"}}, page},
+		{model.ThreadFilter{Under: narrow, Runtime: "r1"}, page},
+		{model.ThreadFilter{Runtime: "r1"}, page},
+		{model.ThreadFilter{Status: model.ThreadQueued}, page},
+		{model.ThreadFilter{Status: model.ThreadQueued, Under: model.Scope{"t1"}}, page},
 		// The threads outside of the scope count too.
-		{store.ThreadFilter{Status: model.ThreadQueued, Under: narrow}, page},
-		{store.ThreadFilter{IDPrefix: "0000", Under: narrow}, page},
+		{model.ThreadFilter{Status: model.ThreadQueued, Under: narrow}, page},
+		{model.ThreadFilter{IDPrefix: "0000", Under: narrow}, page},
 	} {
 		for _, after := range []store.ThreadPlace{{}, {Key: scope, ID: id}, {Key: "t1", ID: id}} {
 			queries, args := postgres.WalkQueries(tc.f, after, page)
@@ -112,12 +113,10 @@ func TestListMigrationBesideWriters(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- db.Migrate(ctx) }()
-			for waits := false; !waits; time.Sleep(10 * time.Millisecond) {
+			await.Until(t, "the migration to wait for it", func() (waits bool) {
 				db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'threads'::regclass), false) FROM pg_locks`)
-				if ctx.Err() != nil {
-					t.Fatal("the migration doesn't wait for it")
-				}
-			}
+				return waits
+			})
 			var version string
 			db.Row(t, []any{&version}, `SELECT max(version)::text FROM botcore_schema`)
 			if version != begins.waits {
@@ -178,12 +177,10 @@ func TestListMigrationLetsReadersIn(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- db.Migrate(ctx) }()
-	for began, waits := time.Now(), false; !waits; time.Sleep(10 * time.Millisecond) {
+	await.Until(t, "the migration to get to its end", func() (waits bool) {
 		db.Row(t, []any{&waits}, `SELECT coalesce(bool_or(NOT granted AND relation = 'botcore_schema'::regclass), false) FROM pg_locks`)
-		if time.Since(began) > 30*time.Second {
-			t.Fatal("the migration doesn't get to its end")
-		}
-	}
+		return waits
+	})
 	var modes []string
 	db.Row(t, []any{&modes}, `SELECT array_agg(DISTINCT mode) FROM pg_locks WHERE relation IN ('threads'::regclass, 'turns'::regclass) AND mode = 'AccessExclusiveLock'`)
 	if len(modes) > 0 {

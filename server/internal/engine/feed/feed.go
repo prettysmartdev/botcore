@@ -10,18 +10,20 @@
 package feed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/pace"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine/bus"
 )
@@ -53,7 +55,7 @@ type Start struct {
 	Tenant string
 }
 
-// Options configure a Feed. Zero values are the defaults.
+// Options configure a Feed. All of them are needed, but for those that say otherwise.
 type Options struct {
 	// Poll is how often to look for events without being told.
 	Poll time.Duration
@@ -66,10 +68,10 @@ type Options struct {
 	// Queue is how many events may wait for one reader.
 	Queue int
 	// CatchUps is how many reads of the database for single readers may run at
-	// once. By default the store says how many it has room for.
+	// once. If it is 0, the store says how many it has room for.
 	CatchUps int
-	// TenantCatchUps is how many of them may be for one tenant. The default is
-	// half, rounded up.
+	// TenantCatchUps is how many of them may be for one tenant. 0 means half of
+	// them, rounded up.
 	TenantCatchUps int
 	Logger         *slog.Logger
 }
@@ -80,9 +82,6 @@ const (
 	// staleAfter and two poll intervals are how old the last read may be for a
 	// reader to be told that it has everything, or to be served from memory.
 	staleAfter = 2 * time.Second
-	// waitMost is the most time between two looks at whether a transaction
-	// that holds the feed up has ended.
-	waitMost = 200 * time.Millisecond
 	// stalledAfter is when such a transaction is worth a line in the log.
 	stalledAfter = 10 * time.Second
 	// linger is how long the feed goes on being read without any reader, so
@@ -98,16 +97,24 @@ const (
 	recentBytes = 32 << 20
 )
 
+var (
+	// afterFailure is how long the next read of the log waits after one that failed.
+	afterFailure = pace.Backoff{First: readGap, Most: 5 * time.Second, Jitter: true}
+	// heldUp is the time between two looks at whether a transaction that holds the
+	// feed up has ended.
+	heldUp = pace.Backoff{First: readGap, Most: 200 * time.Millisecond}
+)
+
 // Feed serves the readers of one instance.
 type Feed struct {
 	st  store.Store
 	o   Options
 	log *slog.Logger
 
-	news    chan struct{} // something was stored
-	deleted chan struct{} // a thread was deleted
-	started chan struct{} // the first reader is here
-	turns   *turns        // for reads of single readers
+	news    pace.Nudge // something was stored
+	deleted pace.Nudge // a thread was deleted
+	started pace.Nudge // the first reader is here
+	turns   *turns     // for reads of single readers
 
 	mu sync.Mutex
 	// active says that the fields below follow the log. from is the place
@@ -140,6 +147,10 @@ type Feed struct {
 	// step that isn't known here, is dropped.
 	since  time.Time
 	serial uint64
+
+	// halfway says that a read of the next page didn't get to its end. Only follow
+	// uses it.
+	halfway bool
 }
 
 // item is an event, read once for all readers.
@@ -171,45 +182,31 @@ type step struct {
 
 func (s *step) end() int64 { return s.start + int64(len(s.buf)) }
 
-// New builds a Feed. Nothing is read until Run.
-func New(st store.Store, o Options) *Feed {
-	def := func(v *int, d int) {
-		if *v <= 0 {
-			*v = d
-		}
-	}
-	def(&o.Page, 500)
-	def(&o.Recent, 4096)
-	def(&o.Queue, 1024)
-	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
-	def(&o.TenantCatchUps, (o.CatchUps+1)/2)
-	if o.Poll <= 0 {
-		o.Poll = time.Second
-	}
-	if o.Checkpoint <= 0 {
-		o.Checkpoint = 10 * time.Second
+// New checks the options. Nothing is read until Run.
+func New(st store.Store, o Options) (*Feed, error) {
+	if err := cmp.Or(config.Need("the poll interval", o.Poll), config.Need("the time that a reader may hear nothing", o.Checkpoint),
+		config.Need("the number of events of one read", o.Page), config.Need("the number of events that are kept", o.Recent),
+		config.Need("the number of events that may wait for a reader", o.Queue)); err != nil {
+		return nil, err
 	}
 	if o.Logger == nil {
-		o.Logger = slog.Default()
+		return nil, errors.New("the feed needs a logger")
 	}
-	return &Feed{st: st, o: o, log: o.Logger, news: make(chan struct{}, 1), deleted: make(chan struct{}, 1),
-		started: make(chan struct{}, 1), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}
-}
-
-func poke(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
+	o.CatchUps = max(st.CatchUps(o.CatchUps), 1)
+	if o.TenantCatchUps <= 0 {
+		o.TenantCatchUps = (o.CatchUps + 1) / 2
 	}
+	return &Feed{st: st, o: o, log: o.Logger, news: pace.NewNudge(), deleted: pace.NewNudge(),
+		started: pace.NewNudge(), turns: newTurns(o.CatchUps, o.TenantCatchUps), readers: newIndex(), texts: map[stepKey]*step{}, gone: map[string]time.Time{}, ended: map[string]time.Time{}}, nil
 }
 
 // Heard takes a message of the bus. It is only a reason to look at the store.
 func (f *Feed) Heard(k bus.Kind) {
 	if k.Has(bus.Stored | bus.Deleted) {
-		poke(f.news)
+		f.news.Poke()
 	}
 	if k.Has(bus.Deleted) {
-		poke(f.deleted)
+		f.deleted.Poke()
 	}
 }
 
@@ -229,7 +226,7 @@ func (f *Feed) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-		case <-f.started:
+		case <-f.started.C():
 		}
 	}
 }
@@ -237,7 +234,7 @@ func (f *Feed) Run(ctx context.Context) {
 // follow reads what is new until there is no reader any more.
 func (f *Feed) follow(ctx context.Context) {
 	var failures int
-	var wait time.Duration // while an open transaction holds the feed up
+	var waits int // looks since an open transaction began to hold the feed up
 	var stalled, warned time.Time
 	var at model.Position
 	timer := time.NewTimer(0)
@@ -247,12 +244,16 @@ func (f *Feed) follow(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-		case <-f.news:
+		case <-f.news.C():
 		}
 		if !f.wanted() {
 			return
 		}
-		p, err := f.next(ctx)
+		var p store.Page
+		err := pace.Caught(f.log, "reading the log for all readers", func() (err error) { p, err = f.next(ctx); return err })
+		if f.halfway {
+			f.doubt()
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -260,26 +261,25 @@ func (f *Feed) follow(ctx context.Context) {
 		switch {
 		case err != nil:
 			f.failed("feed: reading the log for all readers", err)
-			next = min(readGap<<min(failures, 12), 5*time.Second)
-			next = next/2 + rand.N(next/2+1)
 			failures++
+			next = afterFailure.After(failures)
 		case p.More:
-			failures, wait, next = 0, 0, 0
+			failures, waits, next = 0, 0, 0
 		case p.Waiting():
 			failures = 0
-			wait = min(max(2*wait, readGap), waitMost)
-			next = min(wait, f.o.Poll)
+			waits++
 			now := time.Now()
 			if stalled.IsZero() || at != p.End {
 				// What held it up has ended, and now it is another one.
-				stalled, at, wait, next = now, p.End, readGap, readGap
+				stalled, at, waits = now, p.End, 1
 			} else if now.Sub(stalled) > stalledAfter && now.Sub(warned) > time.Minute {
 				warned = now
 				f.log.Warn("feed: a transaction that has been open for a while holds up stored events for all live readers; "+
 					"it stores events itself, and pg_locks shows it as a holder of an advisory lock whose classid is 1651471459", "for", now.Sub(stalled).Round(time.Second))
 			}
+			next = min(heldUp.After(waits), f.o.Poll)
 		default:
-			failures, wait, stalled = 0, 0, time.Time{}
+			failures, waits, stalled = 0, 0, time.Time{}
 		}
 		if !p.More || err != nil {
 			// News that comes within the gap shares the next read. After a
@@ -288,7 +288,7 @@ func (f *Feed) follow(ctx context.Context) {
 			if err != nil {
 				gap = next
 			}
-			pause(ctx, gap)
+			pace.Sleep(ctx, gap)
 			next -= gap
 		}
 		timer.Reset(max(next, 0))
@@ -331,10 +331,14 @@ func (f *Feed) noted(ctx context.Context, read func() (store.Page, error)) (stor
 func (f *Feed) askHistory(ctx context.Context) {
 	for ctx.Err() == nil {
 		asking, cancel := store.Within(ctx)
-		_, tracked, err := f.st.History(asking)
+		var tracked bool
+		err := pace.Caught(f.log, "asking whether the database can show a restore", func() (err error) {
+			_, tracked, err = f.st.History(asking)
+			return err
+		})
 		cancel()
 		if err != nil {
-			pause(ctx, f.o.Checkpoint) // the reads of the log say what is wrong
+			pace.Sleep(ctx, f.o.Checkpoint) // the reads of the log say what is wrong
 			continue
 		}
 		if !tracked {
@@ -342,15 +346,6 @@ func (f *Feed) askHistory(ctx context.Context) {
 				"run \"botcore generation raise\" after one")
 		}
 		return
-	}
-}
-
-func pause(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
 	}
 }
 
@@ -379,6 +374,20 @@ func (f *Feed) wanted() bool {
 // next reads the next page, gives it to the readers, and lets go of threads
 // that were deleted.
 func (f *Feed) next(ctx context.Context) (store.Page, error) {
+	if f.halfway {
+		// Nobody knows which readers have the events of that read. Each reads on in
+		// the database, from the last one that it was sent.
+		if err := f.reload(ctx); err != nil {
+			return store.Page{}, err
+		}
+	}
+	f.halfway = true
+	p, err := f.nextWhole(ctx)
+	f.halfway = false
+	return p, err
+}
+
+func (f *Feed) nextWhole(ctx context.Context) (store.Page, error) {
 	began := time.Now()
 	p, err := f.advance(ctx, began)
 	if err != nil || p.Generation == 0 {
@@ -390,7 +399,7 @@ func (f *Feed) next(ctx context.Context) (store.Page, error) {
 	if same {
 		return p, nil
 	}
-	poke(f.deleted) // the bus may have said nothing
+	f.deleted.Poke() // the bus may have said nothing
 	return p, f.forget(ctx, p.Deletes, began)
 }
 
@@ -411,7 +420,7 @@ func (f *Feed) confirm(began time.Time) {
 			f.offerTexts(r)
 		}
 		if r.waits {
-			poke(r.signal)
+			r.signal.Poke()
 		}
 	})
 }
@@ -441,12 +450,18 @@ func (f *Feed) current(goal **model.Position) bool {
 	return !f.to.Before(**goal)
 }
 
-// forget drops what is kept of threads that are gone, and what waits for a
-// reader. deletes is the store's count from before, as the read said that began
-// at began.
-func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error {
-	kept := map[string]bool{}
+// locked runs fn with f locked.
+func (f *Feed) locked(fn func()) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
+// threadsKept has the threads that something is kept of, or waits for a reader.
+func (f *Feed) threadsKept() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kept := map[string]bool{}
 	for _, it := range f.recent {
 		kept[it.ThreadID] = true
 	}
@@ -458,7 +473,14 @@ func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error
 			kept[it.ThreadID] = true
 		}
 	})
-	f.mu.Unlock()
+	return kept
+}
+
+// forget drops what is kept of threads that are gone, and what waits for a
+// reader. deletes is the store's count from before, as the read said that began
+// at began.
+func (f *Feed) forget(ctx context.Context, deletes int64, began time.Time) error {
+	kept := f.threadsKept()
 	gone, err := f.missing(ctx, slices.Collect(maps.Keys(kept)))
 	if err != nil {
 		return err
@@ -569,7 +591,8 @@ func (f *Feed) advance(ctx context.Context, began time.Time) (store.Page, error)
 	return p, nil
 }
 
-// reload starts over in a new generation, and so do all readers.
+// reload starts over at the end of the log. In a new generation all readers start over
+// too. In the same one, what they have is right, and each reads on after it.
 func (f *Feed) reload(ctx context.Context) error {
 	asking, cancel := store.Within(ctx)
 	p, err := f.noted(asking, func() (store.Page, error) { return f.st.Tail(asking, model.Position{}, 0) })
@@ -579,10 +602,16 @@ func (f *Feed) reload(ctx context.Context) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	why := errReload
+	if p.Generation == f.generation {
+		why = errBehind
+	}
+	// They leave before the feed's place moves. One that stayed would take the new place
+	// for its own, and miss what lies between.
+	f.readers.each(func(r *reader) { r.leave(why) })
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
 	f.since = time.Now()
 	f.confirmed = time.Time{} // until the next read
-	f.readers.each(func(r *reader) { r.leave(errReload) })
 	return nil
 }
 
@@ -603,27 +632,19 @@ func newItem(e store.Fed) *item {
 
 // watchDeleted ends the subscriptions that name a thread that is gone.
 func (f *Feed) watchDeleted(ctx context.Context) {
-	t := time.NewTicker(f.o.Checkpoint)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		case <-f.deleted:
-		}
-		f.mu.Lock()
-		ids := f.readers.named()
-		f.mu.Unlock()
+	pace.Poller{Every: f.o.Checkpoint, Nudge: f.deleted, Log: f.log, Doing: "looking for deleted threads"}.Run(ctx, func(ctx context.Context) (bool, error) {
+		var ids []string
+		f.locked(func() { ids = f.readers.named() })
 		gone, err := f.missing(ctx, ids)
 		if err != nil && ctx.Err() == nil {
 			f.failed("feed: looking for deleted threads", err)
 		}
-		f.mu.Lock()
-		for _, id := range gone {
-			f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
-		}
-		f.mu.Unlock()
-		pause(ctx, 10*readGap) // deletions come in crowds
-	}
+		f.locked(func() {
+			for _, id := range gone {
+				f.readers.naming(id, func(r *reader) { r.leave(model.NoThread(id)) })
+			}
+		})
+		pace.Sleep(ctx, 10*readGap) // deletions come in crowds
+		return false, err
+	})
 }

@@ -53,7 +53,8 @@ type Bridge interface {
 	// the job is gone exactly if the turn is stored. Where they aren't, tx is
 	// nil, fn has committed when it returns, and the job is removed after
 	// that. If fn fails, the same job comes again with the same ID, for as
-	// long as the queue's own rules on retries say.
+	// long as the queue's own rules on retries say. Receive returns once every
+	// call to fn has returned.
 	Receive(ctx context.Context, queue string, fn OnJob) error
 
 	// Send queues a job for the app's workers. It comes from the outbox,

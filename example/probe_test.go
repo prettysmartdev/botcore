@@ -3,7 +3,6 @@ package example_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/prettysmartdev/botcore/sdk/client"
 	"github.com/prettysmartdev/botcore/sdk/core"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
+	"github.com/prettysmartdev/botcore/testkit"
 	_ "modernc.org/sqlite" // and "sqlite"
 )
 
@@ -48,37 +47,12 @@ func (e *env) probeRunner(id string, o probeOptions) *proc {
 		o.idle = time.Hour
 	}
 	p := &proc{name: id, path: filepath.Join(buildDir, "probe"), log: filepath.Join(e.dir, "probe-"+id+".log"),
-		env: []string{"BOTCORE_URL=" + e.urls[o.instance], "BOTCORE_TOKEN=" + token, "PROBE_DIR=" + e.dir,
+		env: []string{"BOTCORE_URL=" + e.urls[o.instance], "BOTCORE_TOKEN=" + e.token, "PROBE_DIR=" + e.dir,
 			"PROBE_RUNNER=" + id, "PROBE_CAPS=" + o.caps, "PROBE_VERSION=" + o.version,
 			"PROBE_MAX_TURNS=" + fmt.Sprint(o.maxTurns), "PROBE_IDLE_TIMEOUT=" + o.idle.String()}}
 	p.run(e.t)
 	e.runners = append(e.runners, p)
 	return p
-}
-
-// terminate asks the process to stop, as a deploy does, and waits until it has.
-func (p *proc) terminate(t *testing.T) {
-	t.Helper()
-	p.mu.Lock()
-	p.stopped = true
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	p.mu.Unlock()
-	select {
-	case <-p.done:
-	case <-time.After(20 * time.Second):
-		t.Fatalf("%s didn't stop", p.name)
-	}
-}
-
-func eventually(ctx context.Context, t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for !ok() {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s", what)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 }
 
 func (e *env) open(gate string) {
@@ -109,7 +83,7 @@ func callsOf(calls []probe.Call, what string) (out []probe.Call) {
 func (e *env) awaitCall(ctx context.Context, th core.ThreadID, what string, n int) probe.Call {
 	e.t.Helper()
 	var got []probe.Call
-	eventually(ctx, e.t, fmt.Sprintf("call %d of %s", n, what), func() bool {
+	testkit.Until(ctx, e.t, fmt.Sprintf("call %d of %s", n, what), func() bool {
 		got = callsOf(e.calls(th), what)
 		return len(got) >= n
 	})
@@ -136,16 +110,7 @@ func wantValues(t *testing.T, what string, refs map[string]runtime.Ref, want map
 // row into dst. It returns how many there were.
 func (e *env) rows(ctx context.Context, query string, args, into []any, fn func()) (n int) {
 	e.t.Helper()
-	driver, dsn := "pgx", e.dsn
-	if path, ok := strings.CutPrefix(e.dsn, "sqlite:"); ok {
-		driver, dsn = "sqlite", "file:"+path+"?mode=rw&_pragma=busy_timeout(10000)"
-	}
-	db, err := sql.Open(driver, dsn)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	defer db.Close()
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		e.t.Fatalf("%s: %v", query, err)
 	}
@@ -190,7 +155,7 @@ func (e *env) holding(ctx context.Context, th core.ThreadID) (owner string, idle
 
 func (e *env) awaitIdle(ctx context.Context, th core.ThreadID, runner string) {
 	e.t.Helper()
-	eventually(ctx, e.t, "the thread to be idle on "+runner, func() bool {
+	testkit.Until(ctx, e.t, "the thread to be idle on "+runner, func() bool {
 		owner, idle := e.holding(ctx, th)
 		return owner == runner && idle
 	})
@@ -198,7 +163,7 @@ func (e *env) awaitIdle(ctx context.Context, th core.ThreadID, runner string) {
 
 func (e *env) awaitReleased(ctx context.Context, th core.ThreadID) {
 	e.t.Helper()
-	eventually(ctx, e.t, "the thread to be given up", func() bool {
+	testkit.Until(ctx, e.t, "the thread to be given up", func() bool {
 		owner, _ := e.holding(ctx, th)
 		return owner == ""
 	})

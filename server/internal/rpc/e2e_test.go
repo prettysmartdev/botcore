@@ -14,10 +14,13 @@ import (
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver/queuetest"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
+	"reflect"
 )
 
 const token = "token-of-the-tests"
@@ -31,33 +34,26 @@ type server struct {
 	client  botcorev1connect.ClientServiceClient
 }
 
-func newServer(t *testing.T, cfg command.Config, o command.AppOptions) *server {
+func newServer(t *testing.T, cfg config.Config, o command.AppOptions) *server {
 	t.Helper()
 	return newServerOn(t, dbtest.Open(t), cfg, o)
 }
 
 // newServerOn is another instance on a database.
-func newServerOn(t *testing.T, db *dbtest.DB, cfg command.Config, o command.AppOptions) *server {
+func newServerOn(t *testing.T, db *dbtest.DB, cfg config.Config, o command.AppOptions) *server {
 	t.Helper()
+	usual, _, err := config.Resolve(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	usual.LeaseTTL, usual.SweepInterval = 5*time.Second, 50*time.Millisecond
+	// What the test has set stays.
+	for i, v := range reflect.ValueOf(&cfg).Elem().Fields() {
+		if v.IsZero() {
+			v.Set(reflect.ValueOf(usual).FieldByIndex(i.Index))
+		}
+	}
 	cfg.Token = token
-	if cfg.LeaseTTL == 0 {
-		cfg.LeaseTTL = 5 * time.Second
-	}
-	if cfg.SweepInterval == 0 {
-		cfg.SweepInterval = 50 * time.Millisecond
-	}
-	if cfg.Workers == 0 {
-		cfg.Workers = 8
-	}
-	if cfg.MaxAttempts == 0 {
-		cfg.MaxAttempts = 5
-	}
-	if cfg.MaxQueued == 0 {
-		cfg.MaxQueued = 100
-	}
-	if cfg.Tree == (model.TreeLimits{}) {
-		cfg.Tree = model.DefaultTreeLimits
-	}
 	app, err := command.NewApp(db.Store, cfg, o)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +115,14 @@ func serveApp(t *testing.T, app *command.App) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = app.Run(ctx) }()
-	hs := httptest.NewUnstartedServer(rpc.NewHandler(app.Commands, app.Access, rpc.Options{}))
+	// The server doesn't wait for the calls of a connection that was cut off.
+	var calls sync.RWMutex
+	h := rpc.NewHandler(app.Commands, app.Access, rpc.Options{})
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.RLock()
+		defer calls.RUnlock()
+		h.ServeHTTP(w, r)
+	}))
 	hs.Config.BaseContext = nil
 	hs.Config.Protocols = new(http.Protocols) // as an instance has them
 	hs.Config.Protocols.SetHTTP1(true)
@@ -130,6 +133,10 @@ func serveApp(t *testing.T, app *command.App) string {
 		hs.CloseClientConnections()
 		hs.Close()
 		<-done
+		calls.Lock() // and lets none in any more
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
 	})
 	return hs.URL
 }
@@ -248,7 +255,7 @@ func ended(evs []*botcorev1.Event) int {
 // With every wake deleted, the sweep over ready threads still finishes
 // every turn, in order.
 func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{
+	s := newServer(t, config.Config{}, command.AppOptions{
 		Queue: queuetest.NewThrowaway(t, queuetest.Mode{Copies: 0})})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -275,16 +282,10 @@ func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 	}
 	for _, id := range ids {
 		var evs []*botcorev1.Event
-		for {
-			if evs = s.events(ctx, t, id); ended(evs) == turns {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("thread %s: %d of %d turns ended", id, ended(evs), turns)
-			case <-time.After(50 * time.Millisecond):
-			}
-		}
+		await.Until(t, fmt.Sprintf("%d turns of thread %s to end", turns, id), func() bool {
+			evs = s.events(ctx, t, id)
+			return ended(evs) == turns
+		})
 		n := 0
 		for _, e := range evs {
 			if e.GetType() == "message" {
@@ -299,7 +300,7 @@ func TestSweepFinishesEveryTurnWithoutWakes(t *testing.T) {
 
 // Every failure a caller can see carries a code.
 func TestErrorsCarryCodes(t *testing.T) {
-	s := newServer(t, command.Config{}, command.AppOptions{})
+	s := newServer(t, config.Config{}, command.AppOptions{})
 	ctx := context.Background()
 	code := func(err error) botcorev1.ErrorCode {
 		var ce *connect.Error

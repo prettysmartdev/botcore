@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
@@ -16,11 +17,11 @@ import (
 type Tokens struct {
 	st    store.Store
 	log   *slog.Logger
-	close func()
+	close func() error
 }
 
 // OpenTokens opens the configured database. The caller closes it.
-func OpenTokens(ctx context.Context, cfg Config, log *slog.Logger) (*Tokens, error) {
+func OpenTokens(ctx context.Context, cfg config.Config, log *slog.Logger) (*Tokens, error) {
 	db, err := openDatabase(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -29,7 +30,7 @@ func OpenTokens(ctx context.Context, cfg Config, log *slog.Logger) (*Tokens, err
 }
 
 // Close closes the database.
-func (t *Tokens) Close() { t.close() }
+func (t *Tokens) Close() error { return t.close() }
 
 // NewToken describes a token to create. A service token has the grant, and a
 // runner token names runtimes and tenants.

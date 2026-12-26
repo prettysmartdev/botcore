@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BotcoreError } from "../core/index.js";
-import { sleep } from "../wire/index.js";
+import { BotcoreError, sleep } from "../core/index.js";
 import type { Outcome } from "../wire/index.js";
 import { plain, Server, state, unreachable, until } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
-import { Box, done, Gate, longTTL, on, runTurn, start, untilStopped, warm } from "./harness.test.js";
+import { Box, clock, done, Gate, longTTL, on, runTurn, start, untilStopped, warm } from "./harness.test.js";
 import { custom, hasCode, run, StepError } from "./index.js";
 import type { Config, Thread, Turn } from "./index.js";
 
@@ -443,22 +442,27 @@ test("the lease is lost on commit", async () => {
   assert.deepEqual(s.saves, []);
 });
 
-test("a heartbeat says that the lease is lost", async () => {
+test("a heartbeat says that the lease is lost", async (t) => {
+  const { pass } = clock(t);
   let reason: unknown;
   const box = new Box({ run: (turn) => untilStopped(turn.signal).catch((err) => ((reason = err), Promise.reject(err))) });
-  const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { lost: true })] });
-  s.assign(on("th", 4, "turn", 300));
-  await box.closed();
+  const { s, stop } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { lost: true })] });
+  s.assign(on("th", 4, "turn"));
+  const took = await pass("the instance to close", () => box.calls.includes("close th"));
+  assert.ok(took < longTTL / 2, `it took ${took} ms, so the runner stopped by itself`);
   assert.ok(hasCode(reason, "lease_lost"));
   assert.deepEqual(s.ends, []);
+  await stop();
 });
 
-test("a cancel by heartbeat", async () => {
+test("a cancel by heartbeat", async (t) => {
+  const { pass } = clock(t);
   const box = new Box({ run: (turn) => untilStopped(turn.signal) });
-  const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { cancelled: "turn" })] });
-  s.assign(on("th", 4, "turn", 600));
-  await box.closed();
+  const { s, stop } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { cancelled: "turn" })] });
+  s.assign(on("th", 4, "turn"));
+  await pass("the instance to close", () => box.calls.includes("close th"));
   assert.deepEqual(s.ends, [{ turn: "turn", status: "cancelled" }]);
+  await stop();
 });
 
 test("a cancel by notice", async () => {
@@ -542,16 +546,18 @@ test("a step that nobody waits for can't take down the runner", async () => {
   assert.deepEqual(s.ends, [done]);
 });
 
-test("heartbeats keep the lease", async () => {
-  const box = new Box({ run: (turn) => sleep(2000, turn.signal) });
-  const { s } = await start(box);
-  s.assign(on("th", 4, "turn", 900));
-  await box.closed();
+test("heartbeats keep the lease", async (t) => {
+  const { pass } = clock(t);
+  const box = new Box({ run: (turn) => sleep(3 * longTTL, turn.signal) });
+  const { s, stop } = await start(box);
+  s.assign(on("th", 4, "turn"));
+  await pass("the instance to close", () => box.calls.includes("close th"));
   assert.deepEqual(s.ends, [done]);
+  await stop();
 });
 
-test("the runner stops work by itself when it can't renew the lease", async () => {
-  const ttl = 900;
+test("the runner stops work by itself when it can't renew the lease", async (t) => {
+  const { pass } = clock(t);
   let took = 0;
   let reason: unknown;
   const box = new Box({
@@ -561,33 +567,37 @@ test("the runner stops work by itself when it can't renew the lease", async () =
       took = performance.now() - begun;
     },
   });
-  const { s } = await start(box, { heartbeat: () => Promise.reject(unreachable) });
-  s.assign(on("th", 4, "turn", ttl));
-  await box.closed();
+  const { s, stop } = await start(box, { heartbeat: () => Promise.reject(unreachable) });
+  s.assign(on("th", 4, "turn"));
+  await pass("the instance to close", () => box.calls.includes("close th"));
   assert.ok(hasCode(reason, "lease_lost"));
-  assert.ok(took < ttl, `stopped only after ${took} ms, when the lease had run out`);
+  assert.ok(took > longTTL / 2 && took < longTTL, `stopped after ${took} ms of a lease of ${longTTL}`);
   assert.deepEqual(s.ends, []);
+  await stop();
 });
 
 // A heartbeat that could not extend the lease is no loss: the next one comes soon enough. But the
 // runner doesn't count on it either.
 test("a lease that is not renewed", async (t) => {
-  const ttl = 1200;
-  await t.test("once in a while", async () => {
+  await t.test("once in a while", async (t) => {
+    const { pass } = clock(t);
     let beats = 0;
-    const box = new Box({ run: (turn) => sleep(2 * ttl, turn.signal) });
-    const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: ++beats % 2 === 1 })] });
-    s.assign(on("th", 4, "turn", ttl));
-    await box.closed();
+    const box = new Box({ run: (turn) => sleep(3 * longTTL, turn.signal) });
+    const { s, stop } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: ++beats % 2 === 1 })] });
+    s.assign(on("th", 4, "turn"));
+    await pass("the instance to close", () => box.calls.includes("close th"));
     assert.deepEqual(s.ends, [done]);
+    await stop();
   });
-  await t.test("never", async () => {
+  await t.test("never", async (t) => {
+    const { pass } = clock(t);
     let reason: unknown;
     const box = new Box({ run: (turn) => untilStopped(turn.signal).catch((err) => (reason = err)) });
-    const { s } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: true })] });
-    s.assign(on("th", 4, "turn", ttl));
-    await box.closed();
+    const { s, stop } = await start(box, { heartbeat: ([l]) => [state(l!.thread, { notRenewed: true })] });
+    s.assign(on("th", 4, "turn"));
+    await pass("the instance to close", () => box.calls.includes("close th"));
     assert.ok(hasCode(reason, "lease_lost"));
+    await stop();
   });
 });
 

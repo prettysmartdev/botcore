@@ -7,6 +7,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // turnsQuery reads up to $4 turns of the thread $1 with the numbers $2 down to $3
@@ -34,7 +35,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 	var bad error
 	there, size := false, 0
 	err = s.reader().some(ctx, []any{&t.ID, &t.N, &t.Status, &t.Attempts, &t.RuntimeVersion, &t.QuestionOpen,
-		&created, &started, &ended, fromJSON{&raw}}, func() bool {
+		&created, &started, &ended, ops.JSON{To: &raw}}, func() bool {
 		if there = true; t.ID == "" {
 			return false
 		}
@@ -67,7 +68,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 		}
 		found = append(found, one)
 		return !full && bad == nil
-	}, turnsQuery, ident(thread), newest, oldest, limit+1, after.Step, steps+1)
+	}, turnsQuery, ops.Ident(thread), newest, oldest, limit+1, after.Step, steps+1)
 	if err == nil {
 		err = bad
 	}
@@ -75,7 +76,7 @@ func (s *Store) ListTurns(ctx context.Context, thread string, after store.TurnPl
 		return page, dbErr(ctx, err)
 	}
 	if !there {
-		return page, notFound("thread", thread)
+		return page, ops.NotFound("thread", thread)
 	}
 	return store.PageOfTurns(found, limit, steps), nil
 }

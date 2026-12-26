@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
 // devLog writes the log for a person: one line for each turn that starts or ends,
@@ -61,14 +61,14 @@ func (h *devLog) Handle(_ context.Context, r slog.Record) error {
 	}
 	var line, fix string
 	switch r.Message {
-	case command.LogTurnStarted:
+	case model.LogTurnStarted:
 		line = turnLine("started", take)
 		if n := take("attempt"); n != "1" {
 			line += "  attempt " + n
 		}
-	case command.LogTurnParked:
+	case model.LogTurnParked:
 		line = turnLine("waits", take) + "  for an answer or for its children"
-	case command.LogTurnEnded:
+	case model.LogTurnEnded:
 		line = turnLine(take("status"), take)
 		if d := take("duration"); d != "" {
 			line += "  after " + d

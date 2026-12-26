@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
 )
 
 // offerLapses makes offers run out soon, whoever has them.
@@ -59,7 +60,7 @@ func (l *log) String() string {
 func TestUnacceptedTurnIsNotCounted(t *testing.T) {
 	var out log
 	r := newRig(t, func(o *engine.Options) { o.Logger = slog.New(slog.NewTextHandler(&out, nil)) })
-	silent := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	silent := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(silent, "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	o := silent.offer()
@@ -67,9 +68,9 @@ func TestUnacceptedTurnIsNotCounted(t *testing.T) {
 		t.Fatalf("got the offer %+v; want turn %s for at most 10 s", o, id)
 	}
 	r.offerLapses(o.Lease)
-	r.eventually("the silent runner to lose its stream", func() bool { return silent.dropped.Load() == 1 })
+	await.Until(r, "the silent runner to lose its stream", func() bool { return silent.dropped.Load() == 1 })
 	silent.remove()
-	other := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	other := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(silent, "agent", "v1", 5)
 	r.attach(other, "agent", "v1", 5)
 	a := other.assignment()
@@ -100,7 +101,7 @@ func TestTurnIsOfferedAgain(t *testing.T) {
 		}
 		last = time.Now()
 		r.offerLapses(o.Lease)
-		r.eventually("the runner to lose its stream", func() bool { return rn.dropped.Load() == int32(n+1) })
+		await.Until(r, "the runner to lose its stream", func() bool { return rn.dropped.Load() == int32(n+1) })
 		rn.remove()
 		r.attach(rn, "agent", "v1", 5) // it dials in again
 	}
@@ -190,29 +191,63 @@ func TestStartWaitsForRunners(t *testing.T) {
 	}
 	db.Exec(t, `UPDATE threads SET lease_until = $2 WHERE id = $1`, th.ID, db.Time(time.Now().Add(-time.Hour)))
 
-	e, err := engine.New(db.Store, engine.Options{LeaseTTL: 2 * time.Second, SweepInterval: 20 * time.Millisecond, Workers: 2,
-		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
+	gate := &unsettled{Store: db.Store}
+	e, err := engine.New(gate, engine.Filled(engine.Options{LeaseTTL: longMoment, SweepInterval: 20 * time.Millisecond, Workers: 2,
+		MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	began := time.Now()
-	go func() { done <- e.Run(ctx) }()
+	go func() { done <- e.Run(running) }()
+	defer func() { stop(); <-done; e.Close() }()
 	r := &rig{T: t, ctx: ctx, db: db, st: db.Store, e: e}
-	rn := r.connect("r1", "agent", "v1", 5)
 	_, fresh := r.submit("agent")
-	if a := rn.assignment(); a.Turn.ID != fresh { // nobody waits for this one
+	came := time.Now()
+	rn := r.connect("r1", "agent", "v1", 5)
+	a := rn.assignment()
+	if a.Turn.ID != fresh { // nobody waits for this one
 		t.Fatalf("got turn %s; want %s", a.Turn.ID, fresh)
 	}
-	if o := rn.offer(); o.Turn != sent.Turn.ID || time.Since(began) < 2*time.Second {
-		t.Fatalf("got turn %s after %s; want %s after a lease's time", o.Turn, time.Since(began), sent.Turn.ID)
+	rn.finish(a)
+	await.Until(r, "the runner to have been here for long enough", func() bool { return time.Since(came) > longMoment })
+	r.barrier()
+	rn.idle()
+	gate.back.Store(true)
+	if o := rn.offer(); o.Turn != sent.Turn.ID {
+		t.Fatalf("got turn %s; want %s", o.Turn, sent.Turn.ID)
+	}
+}
+
+// The threads of a tenant that wait for a pause to be over keep no other thread of
+// it back, also if they are as many as a look takes of one tenant.
+func TestPausedThreadsKeepNoOtherBack(t *testing.T) {
+	later := time.Now().Add(time.Hour) // as if they had failed then, so no pause ends here
+	for name, pause := range map[string]func(e *engine.Engine, thread, turn string){
+		"after hand-overs that failed":  func(e *engine.Engine, thread, turn string) { e.WentBack(thread, turn, 1, later) },
+		"after offers that were let go": func(e *engine.Engine, thread, turn string) { e.Refused(thread, turn, "r1", later) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			for range config.Tuned().QueuePerTenant {
+				thread, turn := r.submit("agent")
+				pause(r.e, thread, turn)
+			}
+			rn := r.connect("r1", "agent", "v1", 5)
+			_, id := r.submit("agent")
+			if a := rn.assignment(); a.Turn.ID != id {
+				t.Errorf("got turn %s; want %s", a.Turn.ID, id)
+			}
+			rn.idle()
+		})
 	}
 }
 
 // away is a database that can be gone for a while.
 type away struct {
 	store.Store
-	gone atomic.Bool
+	gone  atomic.Bool
+	peeks atomic.Int64 // of any thread, while it is there
 }
 
 var errGone = errors.New("the database is gone")
@@ -222,6 +257,14 @@ func (a *away) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []
 		return nil, errGone
 	}
 	return a.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (a *away) Peek(ctx context.Context, thread string) (store.Peeked, error) {
+	p, err := a.Store.Peek(ctx, thread)
+	if !a.gone.Load() {
+		a.peeks.Add(1)
+	}
+	return p, err
 }
 
 func (a *away) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
@@ -238,15 +281,15 @@ func TestResultAfterAnOutage(t *testing.T) {
 	const lease = 10 * time.Second // the runner has that long to get through
 	db := &away{}
 	r := newRigOn(t, func(o *engine.Options) { o.LeaseTTL = lease }, func(st store.Store) store.Store { db.Store = st; return db })
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(rn, "agent", "v1", 5)
 	thread, id := r.submit("agent")
 	a := rn.assignment()
-	other := &runner{rig: r, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+	other := &runner{rig: r, id: "r2", work: make(chan model.Work, 100), bare: true}
 	r.attach(other, "agent", "v1", 5)
 
 	db.gone.Store(true)
-	r.eventually("the lease to run out", func() bool {
+	await.Until(r, "the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
 		return p.LeaseExpired
@@ -254,8 +297,14 @@ func TestResultAfterAnOutage(t *testing.T) {
 	if _, err := r.e.Turns.End(r.ctx, a.Lease, id, model.TurnDone, nil, "", nil); !errors.Is(err, errGone) {
 		t.Fatalf("got %v; want the outage", err)
 	}
+	looked := db.peeks.Load()
 	db.gone.Store(false)
-	time.Sleep(time.Second) // a runner's longest pause between two tries
+	// The time is for the length of the wait: one that is far too short is over by then.
+	back := time.Now()
+	await.Until(t, "the engine to look at the lost thread twice, and a second to go by", func() bool {
+		return db.peeks.Load() >= looked+2 && time.Since(back) >= time.Second
+	})
+	r.barrier() // what it did about it is done
 	rn.end(a)
 	other.idle()
 	evs, _, err := r.st.Events(r.ctx, thread, 0, 10)
@@ -270,14 +319,14 @@ func TestResultAfterAnOutage(t *testing.T) {
 func TestSlotAfterAnOutage(t *testing.T) {
 	db := &away{}
 	r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
-	rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+	rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 	r.attach(rn, "agent", "v1", 1)
 	thread, _ := r.submit("agent")
 	a := rn.assignment()
 	db.gone.Store(true)
 	_, err := r.st.Renew(r.ctx, []model.Lease{a.Lease}, time.Millisecond)
 	r.ok(err)
-	r.eventually("the lease to run out", func() bool {
+	await.Until(r, "the lease to run out", func() bool {
 		p, err := r.st.Peek(r.ctx, thread)
 		r.ok(err)
 		return p.LeaseExpired
@@ -331,7 +380,7 @@ func TestStopDuringTheHandOver(t *testing.T) {
 		t.Run(after, func(t *testing.T) {
 			db := &stopper{after: after}
 			r := newRigOn(t, nil, func(st store.Store) store.Store { db.Store = st; return db })
-			rn := &runner{rig: r, id: "r1", work: make(chan dispatch.Work, 100), bare: true}
+			rn := &runner{rig: r, id: "r1", work: make(chan model.Work, 100), bare: true}
 			r.attach(rn, "agent", "v1", 5)
 			stop := func() { // the streams end too
 				rn.gone.Store(true)
@@ -346,16 +395,8 @@ func TestStopDuringTheHandOver(t *testing.T) {
 				t.Fatalf("the thread is %+v after %d starts; want it claimed once, free, and its turn waiting", p, r.starts(thread))
 			}
 
-			e, err := engine.New(db.Store, engine.Options{LeaseTTL: time.Minute, SweepInterval: 20 * time.Millisecond, Workers: 2,
-				MaxAttempts: 3, Tree: model.DefaultTreeLimits, Logger: slog.New(slog.DiscardHandler)})
-			r.ok(err)
-			next := *r
-			next.e = e
-			ctx, cancel := context.WithCancel(r.ctx)
-			done := make(chan error, 1)
-			go func() { done <- e.Run(ctx) }()
-			t.Cleanup(func() { cancel(); <-done })
-			other := &runner{rig: &next, id: "r2", work: make(chan dispatch.Work, 100), bare: true}
+			next := r.another(func(*engine.Options) {})
+			other := &runner{rig: next, id: "r2", work: make(chan model.Work, 100), bare: true}
 			next.attach(other, "agent", "v1", 5)
 			if a := other.assignment(); a.Turn.ID != id || a.Attempt != 1 {
 				t.Fatalf("got %+v; want the first attempt of turn %s", a, id)

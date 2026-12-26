@@ -3,6 +3,7 @@ package instance
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -17,11 +18,15 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -49,27 +54,6 @@ func (o *output) String() string {
 }
 
 func (o *output) log() *slog.Logger { return slog.New(slog.NewTextHandler(o, nil)) }
-
-// until waits for a condition.
-func until(t *testing.T, what string, ok func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(patience); !ok(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited in vain for %s", what)
-		}
-	}
-}
-
-func wait[T any](t *testing.T, what string, c <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-c:
-		return v
-	case <-time.After(patience):
-		t.Fatalf("waited in vain for %s", what)
-		panic("unreachable")
-	}
-}
 
 // bridge is one that takes its time to stop.
 type bridge struct {
@@ -118,7 +102,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	t.Helper()
 	r := &rig{T: t, db: dbtest.Open(t), out: &output{}, ended: make(chan error, 1), closed: make(chan struct{}),
 		bridge: &bridge{started: make(chan struct{}), told: make(chan struct{}), release: make(chan struct{}), last: func() {}}}
-	cfg, _, err := command.ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+	cfg, _, err := config.Resolve([]string{"--listen=127.0.0.1:0"}, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_DATABASE_URL": r.db.URL}[k]
 	})
 	if err != nil {
@@ -131,15 +115,15 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	}
 	r.in.grace = 10 * patience
 	closeDB := r.in.close
-	r.in.close = func() {
+	r.in.close = func() error {
 		if !r.bridge.ended.Load() {
 			t.Error("the database closes while a bridge works")
 		}
 		if n := r.in.calls.count(); n > 0 {
 			t.Errorf("the database closes while %d calls are open", n)
 		}
-		closeDB()
-		close(r.closed)
+		defer close(r.closed)
+		return closeDB()
 	}
 	if prepare != nil {
 		prepare(r)
@@ -154,7 +138,7 @@ func newRig(t *testing.T, listen bool, o command.AppOptions, prepare func(*rig))
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop = stop
 	go func() { r.ended <- r.in.Run(ctx) }()
-	wait(t, "the bridge to start", r.bridge.started)
+	await.Get(t, "the bridge to start", r.bridge.started)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the log is\n%s", r.out)
@@ -169,7 +153,7 @@ func (r *rig) free() { close(r.bridge.release) }
 // result waits for Run. The database has to be closed then.
 func (r *rig) result() error {
 	r.Helper()
-	err := wait(r.T, "Run to return", r.ended)
+	err := await.Get(r.T, "Run to return", r.ended)
 	select {
 	case <-r.closed:
 	default:
@@ -199,7 +183,7 @@ func (r *rig) create() (finish func(), status chan string) {
 		_, _ = io.Copy(io.Discard, res.Body)
 		status <- res.Status
 	}()
-	until(r.T, "the call to begin", func() bool { return r.in.calls.count() > 0 })
+	await.Until(r.T, "the call to begin", func() bool { return r.in.calls.count() > 0 })
 	return func() {
 		_, _ = io.WriteString(w, `{"scope": ["acme"], "runtime": "rt"}`)
 		_ = w.Close()
@@ -221,8 +205,8 @@ func TestDatabaseOutlivesTheBridges(t *testing.T) {
 			}
 		}
 		r.stop()
-		wait(t, "the bridge to be told", r.bridge.told)
-		wait(t, "the calls to be over", r.in.calls.none)
+		await.Get(t, "the bridge to be told", r.bridge.told)
+		await.Get(t, "the calls to be over", r.in.calls.none)
 		select { // nothing may happen now, so this decides nothing that is right
 		case <-r.closed:
 		case err := <-r.ended:
@@ -243,14 +227,14 @@ func TestOpenCallsFinish(t *testing.T) {
 		r.free()
 		finish, status := r.create()
 		r.stop()
-		until(t, "calls to be refused", r.refusesCalls)
+		await.Until(t, "calls to be refused", r.refusesCalls)
 		w := httptest.NewRecorder()
 		r.in.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/", nil))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("a call that comes now: status %d", w.Code)
 		}
 		finish()
-		if got := wait(t, "the answer", status); got != "200 OK" {
+		if got := await.Get(t, "the answer", status); got != "200 OK" {
 			t.Errorf("the open call: %s", got)
 		}
 		if err := r.result(); err != nil {
@@ -282,14 +266,14 @@ func TestLastCallsAreAnnounced(t *testing.T) {
 		_ = r.db.Store.Notifier().Listen(ctx, func() { close(listening) }, func(p string) { heard <- p })
 	}()
 	defer func() { cancel(); <-done }()
-	wait(t, "the test to listen", listening)
+	await.Get(t, "the test to listen", listening)
 	th, e := r.in.app.Commands.CreateThread(t.Context(), command.Local(), []string{"acme"}, nil, "rt", "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	r.bridge.last = func() {
 		// Only the test's own connection is left.
-		until(t, "the bus to end", func() bool {
+		await.Until(t, "the bus to end", func() bool {
 			var n int
 			r.db.Row(t, []any{&n}, `SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'botcore_' || md5(current_schema()) || '/%'`)
 			return n == 1
@@ -304,7 +288,7 @@ func TestLastCallsAreAnnounced(t *testing.T) {
 		t.Error(err)
 	}
 	for {
-		if _, kinds, _ := strings.Cut(wait(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
+		if _, kinds, _ := strings.Cut(await.Get(t, "the notice of the delete", heard), ":"); strings.Contains(kinds, "d") {
 			return
 		}
 	}
@@ -421,7 +405,7 @@ func TestSlowCallsAreCutOff(t *testing.T) {
 				_ = res.Body.Close()
 			}
 		}()
-		wait(t, "the call to begin", began)
+		await.Get(t, "the call to begin", began)
 		r.stop()
 		if err := r.result(); err != nil {
 			t.Error(err)
@@ -452,9 +436,9 @@ func TestListenerFails(t *testing.T) {
 	if err := r.in.ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, "the bridge to be told", r.bridge.told)
+	await.Get(t, "the bridge to be told", r.bridge.told)
 	finish()
-	if got := wait(t, "the answer", status); got != "200 OK" {
+	if got := await.Get(t, "the answer", status); got != "200 OK" {
 		t.Errorf("the open call: %s", got)
 	}
 	r.free()
@@ -480,7 +464,7 @@ func TestShutdownErrorIsReported(t *testing.T) {
 	// Once a call has come through, the server has the listener.
 	finish, status := r.create()
 	finish()
-	wait(t, "the answer", status)
+	await.Get(t, "the answer", status)
 	r.stop()
 	if err := r.result(); !errors.Is(err, bad) {
 		t.Errorf("Run returned %v; want what closing the listener said", err)
@@ -511,7 +495,7 @@ func TestEngineFails(t *testing.T) {
 		q := &queue{fail: make(chan struct{})}
 		r := newRig(t, listen, command.AppOptions{Queue: q}, nil)
 		close(q.fail)
-		wait(t, "the bridge to be told", r.bridge.told)
+		await.Get(t, "the bridge to be told", r.bridge.told)
 		r.free()
 		if err := r.result(); !errors.Is(err, errQueue) {
 			t.Errorf("Run returned %v; want the queue's error", err)
@@ -537,6 +521,26 @@ func TestEngineFailsAtTheEnd(t *testing.T) {
 	})
 }
 
+// A database that didn't close as it should is an error, also of a stop that was
+// asked for.
+func TestCloseErrorIsReported(t *testing.T) {
+	ways(t, func(t *testing.T, listen bool) {
+		broken := errors.New("a connection is still in use")
+		r := newRig(t, listen, command.AppOptions{}, func(r *rig) {
+			closeDB := r.in.close
+			r.in.close = func() error { return errors.Join(closeDB(), broken) }
+		})
+		r.free()
+		r.stop()
+		if err := r.result(); !errors.Is(err, broken) {
+			t.Errorf("Run returned %v; want the database's error", err)
+		}
+		if log := r.out.String(); !strings.Contains(log, "level=ERROR") || !strings.Contains(log, broken.Error()) {
+			t.Error("the log doesn't say that the database didn't close")
+		}
+	})
+}
+
 // Whatever fails in Open, nothing stays open.
 func TestOpenFails(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -545,9 +549,7 @@ func TestOpenFails(t *testing.T) {
 	}
 	defer ln.Close()
 	db := dbtest.Open(t)
-	cfg, _, err := command.ResolveConfig([]string{"--listen=" + ln.Addr().String()}, func(k string) string {
-		return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k]
-	})
+	cfg, _, err := config.Resolve([]string{"--listen=" + ln.Addr().String()}, func(k string) string { return map[string]string{"BOTCORE_DATABASE_URL": db.URL}[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,10 +603,10 @@ func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
 				r.db.Row(t, []any{&got}, `SELECT count(*) FROM inbox WHERE decided_at IS NULL`)
 				return got == n
 			}
-			until(t, "the submit to wait", func() bool { return waiting(1) })
+			await.Until(t, "the submit to wait", func() bool { return waiting(1) })
 			began := time.Now()
 			r.stop()
-			if err := wait(t, "the answer", answer); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "stopping") {
+			if err := await.Get(t, "the answer", answer); connect.CodeOf(err) != connect.CodeUnavailable || !strings.Contains(err.Error(), "stopping") {
 				t.Errorf("the submit got %v; want unavailable, because botcore stops", err)
 			}
 			if err := r.result(); err != nil {
@@ -622,4 +624,82 @@ func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// locked keeps everybody else from writing to the thread, until the returned function
+// is called: another program has the file, or the thread's row.
+func (r *rig) locked(thread string) (unlock func()) {
+	r.Helper()
+	driver, dsn := "pgx", r.db.URL
+	if path, ok := strings.CutPrefix(r.db.URL, "sqlite:"); ok {
+		driver, dsn = "sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(10000)"
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		r.Fatal(err)
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err == nil {
+		_, err = tx.Exec(`UPDATE threads SET epoch = epoch WHERE id = $1`, thread)
+	}
+	if err != nil {
+		_ = db.Close()
+		r.Fatal(err)
+	}
+	unlock = sync.OnceFunc(func() { _ = tx.Rollback(); _ = db.Close() })
+	r.Cleanup(unlock)
+	return unlock
+}
+
+// An offer that can't be taken back holds no stop up for long, and the database closes
+// as it should. The thread's lease runs out, and then the turn is offered again.
+func TestOfferThatCantBeTakenBack(t *testing.T) {
+	for _, when := range []string{"the stop ends the stream", "the stream ends before the stop"} {
+		t.Run(when, func(t *testing.T) {
+			r := newRig(t, true, command.AppOptions{}, func(r *rig) { r.in.grace = stopTimeout })
+			r.free()
+			c, ctx := r.in.app.Commands, context.Background()
+			thread, e := c.CreateThread(ctx, command.Local(), []string{"acme"}, nil, "rt", "")
+			if e != nil {
+				t.Fatal(e)
+			}
+			req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 2, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt", Version: "v"}}})
+			req.Header().Set("Authorization", "Bearer "+testToken)
+			req.Header().Set(rpc.VersionHeader, command.ProtocolVersion)
+			working, leave := context.WithCancel(t.Context())
+			defer leave()
+			stream, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(working, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, e := c.Submit(ctx, command.Local(), thread, []model.Message{{Role: "user", Text: "hi"}}, "", model.SubmitQueue); e != nil {
+				t.Fatal(e)
+			}
+			for stream.Receive() && stream.Msg().GetOffer() == nil {
+			}
+			offer := stream.Msg().GetOffer()
+			if offer == nil {
+				t.Fatalf("the stream ended without an offer: %v", stream.Err())
+			}
+			unlock := r.locked(thread)
+			if when == "the stream ends before the stop" {
+				leave()
+			}
+			began := time.Now()
+			r.stop()
+			if err := r.result(); err != nil {
+				t.Errorf("Run returned %v; want nothing", err)
+			}
+			// It has 3 seconds for its calls, and 2 seconds are what this one takes.
+			if took := time.Since(began); took > 2*stopTimeout {
+				t.Errorf("the stop took %v", took)
+			}
+			unlock()
+			var owner, status string
+			r.db.Row(t, []any{&owner, &status}, `SELECT t.owner, u.status FROM threads t JOIN turns u ON u.thread_id = t.id WHERE t.id = $1`, thread)
+			if owner != "r1" || status != "queued" {
+				t.Errorf("the thread belongs to %q and its turn is %s; want r1 until the lease runs out, and queued", owner, status)
+			}
+		})
+	}
 }

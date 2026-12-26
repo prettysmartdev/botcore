@@ -110,7 +110,7 @@ func (c *Conn) Subscribe(ctx context.Context, s Subscribe, fn func(Update) bool)
 			return nil
 		case ctx.Err() != nil:
 			return context.Cause(ctx)
-		case !IsRetryable(err), first && (!isPassing(err) || time.Since(begun) > clientRetryFor):
+		case !IsRetryable(err), first && (!IsPassing(err) || time.Since(begun) > clientRetryFor):
 			return err
 		}
 		if err := Sleep(ctx, ReaderDelay(max(try, 0), rand.Float64)); err != nil {

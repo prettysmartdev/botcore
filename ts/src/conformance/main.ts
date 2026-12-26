@@ -60,6 +60,14 @@ function tool({ name, effect, approval = false, unknown = false }: ToolSpec): To
   return { name, effect, approval, run: call(false), ...(unknown && { unknown: call(true) }) };
 }
 
+// Nothing is written to it. It ends with the suite, also if that is killed.
+process.stdin.once("end", () => {
+  logger.error("the suite is gone");
+  process.exit(1);
+});
+process.stdin.resume();
+process.stdin.unref?.(); // the process ends with run. A file, as /dev/null is one, has no unref
+
 const stop = new AbortController();
 process.once("SIGTERM", () => stop.abort());
 // An error ends the process with the code 1.

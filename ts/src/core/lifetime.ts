@@ -23,7 +23,7 @@ export function onAbort(signal: AbortSignal, fn: () => void): () => boolean {
 }
 
 /** A signal that ends when it is told to, or with the first of its parents. */
-export class Scope {
+export class Lifetime {
   readonly #controller = new AbortController();
   readonly #undo: (() => boolean)[] = [];
   readonly signal: AbortSignal = this.#controller.signal;
@@ -40,7 +40,7 @@ export class Scope {
     return this.signal.aborted;
   }
 
-  /** Ends the scope. Only the first reason counts. */
+  /** Ends the lifetime. Only the first reason counts. */
   end(reason: unknown): void {
     if (this.ended) return;
     this.#detach();
@@ -55,6 +55,18 @@ export class Scope {
 /** Milliseconds on a clock that is never set back. */
 export function now(): number {
   return performance.now();
+}
+
+/** A moment on two clocks, in milliseconds. */
+export interface Moment {
+  /** On the one that is never set back and that timers go by. It can stand still while the machine is suspended. */
+  readonly up: number;
+  /** The time of day. It goes on then, but it can be set. */
+  readonly day: number;
+}
+
+export function moment(): Moment {
+  return { up: now(), day: Date.now() };
 }
 
 // A longer timer than this fires at once.

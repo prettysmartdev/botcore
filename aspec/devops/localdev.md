@@ -20,6 +20,9 @@ Local testing:
 - `make test` runs the unit tests of Go and TypeScript and the store suite on SQLite.
 - `make test-all` starts Postgres, then adds the same on Postgres, and the failure tests and the conformance suite on both databases.
 - `make conformance-sqlite` is the quickest check of a change to an SDK against a real botcore. It needs Go and Node, and no container.
+- `testkit/` starts the processes for the conformance suite and for the tests of `example/`: botcore at an address that nobody else can get, with a token of its own, and runners that end when their test does. So several runs can share a machine, and what an interrupted one leaves behind gets no work from the next. `ts/src/e2e` keeps the same rules.
+- A test waits for what it needs, not for a while: with `testkit.Until`, in the server's module with `await.Until`, and in the SDK's with `wiretest.Wait`. To show that something does not happen, it sends something later through the same path, counts how often the code has looked, or checks that nothing is left that could cause it.
+- `TEST_TIMEOUT` is how long the tests of one package may take in `make test` and `make test-db`. The default is 20 minutes, and `FAILURE_TIMEOUT` and `CONFORMANCE_TIMEOUT` are the same for theirs. On a slow machine they can be longer.
 - Tests use scripted model endpoints and a small test agent for ACP. They need no API keys. `make test-real` is the exception, see below.
 - Test storage behaviour against real databases, not mocks.
 

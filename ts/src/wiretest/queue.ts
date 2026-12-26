@@ -1,4 +1,4 @@
-import { onAbort } from "../wire/index.js";
+import { onAbort } from "../core/index.js";
 
 /** A list that one reader waits on. */
 export class Queue<T> {

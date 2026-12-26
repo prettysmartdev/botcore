@@ -37,7 +37,7 @@ func refsOut(in map[string]model.Ref) map[string]*botcorev1.Ref {
 	return out
 }
 
-func offerOut(o *command.Offer) *botcorev1.TurnOffer {
+func offerOut(o *model.Offer) *botcorev1.TurnOffer {
 	if o == nil {
 		return nil
 	}
@@ -48,7 +48,7 @@ func leaseOut(l model.Lease) *botcorev1.Lease {
 	return &botcorev1.Lease{ThreadId: l.Thread, Epoch: l.Epoch, RunnerId: l.Owner}
 }
 
-func assignmentOut(a *command.Assignment) *botcorev1.Assignment {
+func assignmentOut(a *model.Assignment) *botcorev1.Assignment {
 	if a == nil {
 		return nil
 	}
@@ -97,13 +97,13 @@ func (c *conn) close() []model.Lease {
 }
 
 // sent notes an offer.
-func (c *conn) sent(o *command.Offer) {
+func (c *conn) sent(o *model.Offer) {
 	now := time.Now()
 	c.offers = slices.DeleteFunc(c.offers, func(o sentOffer) bool { return !now.Before(o.until) })
 	c.offers = append(c.offers, sentOffer{o.Lease, now.Add(o.TTL)})
 }
 
-func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
+func (c *conn) Send(ctx context.Context, w model.Work) error {
 	var msg *botcorev1.WorkResponse
 	switch {
 	case w.Offer != nil:
@@ -143,9 +143,9 @@ func (c *conn) Send(ctx context.Context, w command.RunnerWork) error {
 
 func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1.WorkRequest], stream *connect.ServerStream[botcorev1.WorkResponse]) error {
 	id := caller(ctx)
-	hello := command.RunnerHello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns()), Runtimes: map[string]command.RuntimeInfo{}}
+	hello := command.RunnerHello{RunnerID: req.Msg.GetRunnerId(), MaxTurns: int(req.Msg.GetMaxTurns()), Runtimes: map[string]model.RuntimeInfo{}}
 	for _, rt := range req.Msg.GetRuntimes() {
-		hello.Runtimes[rt.GetName()] = command.RuntimeInfo{Version: rt.GetVersion(), Caps: capsIn(rt.GetCapabilities())}
+		hello.Runtimes[rt.GetName()] = model.RuntimeInfo{Version: rt.GetVersion(), Caps: capsIn(rt.GetCapabilities())}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -186,12 +186,21 @@ func (s *runtimeServer) Work(ctx context.Context, req *connect.Request[botcorev1
 	}
 }
 
+// handBackTime is how long it may take to take back the offers of one stream, and
+// stoppingTime how long that may go on after this instance was told to stop. Calls
+// have more than that then, so no stop waits for longer because of it.
+const (
+	handBackTime = 10 * time.Second
+	stoppingTime = 2 * time.Second
+)
+
 // handBack takes back what a runner was offered on a stream that has ended, so
 // that it goes elsewhere at once. Turns that the runner has accepted stay with it.
 func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, offered []model.Lease) {
 	// The stream's own context has ended.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handBackTime)
 	defer cancel()
+	defer context.AfterFunc(s.stopping, func() { time.AfterFunc(stoppingTime, cancel) })()
 	for _, l := range offered {
 		// If this fails, the offer's lease runs out soon.
 		_ = s.cmds.WithdrawOffer(ctx, id, l)
@@ -200,7 +209,7 @@ func (s *runtimeServer) handBack(ctx context.Context, id command.Identity, offer
 
 func (s *runtimeServer) AcceptTurn(ctx context.Context, req *connect.Request[botcorev1.AcceptTurnRequest]) (*connect.Response[botcorev1.AcceptTurnResponse], error) {
 	id := caller(ctx)
-	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
+	rt := model.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
 	a, next, cerr := s.cmds.AcceptTurn(ctx, id, leaseIn(req.Msg.GetLease()), req.Msg.GetTurnId(), rt)
 	if cerr != nil {
 		return nil, toConnect(cerr)
@@ -211,7 +220,7 @@ func (s *runtimeServer) AcceptTurn(ctx context.Context, req *connect.Request[bot
 func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botcorev1.BeginStepRequest]) (*connect.Response[botcorev1.BeginStepResponse], error) {
 	id := caller(ctx)
 	m := req.Msg
-	spec := command.StepSpec{Rerun: m.GetRerun()}
+	spec := model.StepSpec{Rerun: m.GetRerun()}
 	switch st := m.GetStep().(type) {
 	case *botcorev1.BeginStepRequest_Effect:
 		switch st.Effect {
@@ -223,14 +232,14 @@ func (s *runtimeServer) BeginStep(ctx context.Context, req *connect.Request[botc
 			spec.Effect = model.EffectOnce
 		}
 	case *botcorev1.BeginStepRequest_Ask:
-		spec.Ask = &command.AskSpec{Question: st.Ask.GetQuestion()}
+		spec.Ask = &model.Ask{Question: st.Ask.GetQuestion()}
 	case *botcorev1.BeginStepRequest_Spawn:
-		spec.Spawn = &command.SpawnSpec{Runtime: st.Spawn.GetRuntime(), Bot: st.Spawn.GetBot(),
+		spec.Spawn = &model.Spawn{Runtime: st.Spawn.GetRuntime(), Bot: st.Spawn.GetBot(),
 			Input: messagesIn(st.Spawn.GetInput()), Refs: st.Spawn.GetRefs()}
 	case *botcorev1.BeginStepRequest_Join:
-		spec.Join = &command.JoinSpec{Threads: st.Join.GetThreadIds()}
+		spec.Join = &model.Join{Threads: st.Join.GetThreadIds()}
 	case *botcorev1.BeginStepRequest_Steer:
-		spec.Steer = &command.SteerSpec{}
+		spec.Steer = &model.Steer{}
 	}
 	out, cerr := s.cmds.BeginStep(ctx, id, leaseIn(m.GetLease()), m.GetTurnId(), m.GetKey(), spec)
 	if cerr != nil {
@@ -320,7 +329,7 @@ func (s *runtimeServer) EndTurn(ctx context.Context, req *connect.Request[botcor
 
 func (s *runtimeServer) NextTurn(ctx context.Context, req *connect.Request[botcorev1.NextTurnRequest]) (*connect.Response[botcorev1.NextTurnResponse], error) {
 	id := caller(ctx)
-	rt := command.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
+	rt := model.RuntimeInfo{Version: req.Msg.GetRuntimeVersion(), Caps: capsIn(req.Msg.GetCapabilities())}
 	next, cerr := s.cmds.NextTurn(ctx, id, leaseIn(req.Msg.GetLease()), rt)
 	if cerr != nil {
 		return nil, toConnect(cerr)

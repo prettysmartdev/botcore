@@ -22,6 +22,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/instance"
 )
 
@@ -105,12 +106,12 @@ var (
 // errors.As. Found is the version of the tables, or 0 if there are none.
 type SchemaError = command.SchemaError
 
-func (o Options) config() (command.Config, error) {
+func (o Options) config() (config.Config, error) {
 	getenv := o.Getenv
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
-	cfg, _, err := command.ResolveConfig(nil, getenv)
+	cfg, _, err := config.Resolve(nil, getenv)
 	if o.DatabaseURL != "" {
 		cfg.DatabaseURL = o.DatabaseURL
 	}
@@ -123,7 +124,7 @@ func (o Options) config() (command.Config, error) {
 // os.Environ(), because New can't see a name that is spelt wrong. The error is
 // an ErrConfig. Names that begin with BOTCORE_TEST_ are left alone, and so are
 // BOTCORE_URL and what Kubernetes sets for a service called botcore.
-func CheckEnviron(environ []string) error { return command.CheckEnviron(environ) }
+func CheckEnviron(environ []string) error { return config.CheckEnviron(environ) }
 
 // Migrate brings botcore's own tables in the database to this version. Call it
 // before New. It does nothing if they are. Tables that it can't bring there stay

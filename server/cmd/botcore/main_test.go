@@ -13,11 +13,12 @@ import (
 	"testing"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 )
 
 // The binary listens where it is told to, and stops the way an instance does.
 func TestServe(t *testing.T) {
-	cfg, _, err := command.ResolveConfig([]string{"--listen=127.0.0.1:0"}, func(k string) string {
+	cfg, _, err := config.Resolve([]string{"--listen=127.0.0.1:0"}, func(k string) string {
 		return map[string]string{"BOTCORE_DATABASE_URL": "sqlite:" + filepath.Join(t.TempDir(), "botcore.db")}[k]
 	})
 	if err != nil {
@@ -68,7 +69,7 @@ func TestTUIWithoutATerminal(t *testing.T) {
 }
 
 // serve is what "botcore serve" does with an instance.
-func serve(ctx context.Context, cfg command.Config, log *slog.Logger) error {
+func serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	i, err := open(ctx, cfg, log)
 	if err != nil {
 		return err

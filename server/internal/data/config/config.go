@@ -118,7 +118,7 @@ func Settings() []Setting {
 			Help: "how long a runner's lease lasts without a heartbeat",
 			set:  duration(func(c *Config) *time.Duration { return &c.LeaseTTL }, time.Second)},
 		{Name: "sweep-interval", Env: "BOTCORE_SWEEP_INTERVAL", Default: "1s",
-			Help: "how often to look for ready threads without being woken",
+			Help: "how often to look for ready threads, deletions and jobs without being told",
 			set:  duration(func(c *Config) *time.Duration { return &c.SweepInterval }, 10*time.Millisecond)},
 		{Name: "workers", Env: "BOTCORE_WORKERS", Default: "8",
 			Help: "how many threads this instance looks at in parallel",
@@ -208,15 +208,12 @@ func positive(field func(*Config) *int) func(*Config, string) error {
 	}
 }
 
-// ErrInvalid is what every error about the configuration is, for errors.Is.
-var ErrInvalid = errors.New("bad configuration")
-
-// Invalid makes err an ErrInvalid. Its text stays the same.
+// Invalid makes err a model.ErrConfig. Its text stays the same.
 func Invalid(err error) error { return invalid{err} }
 
 type invalid struct{ error }
 
-func (e invalid) Unwrap() []error { return []error{e.error, ErrInvalid} }
+func (e invalid) Unwrap() []error { return []error{e.error, model.ErrConfig} }
 
 // TLS reads the certificate and its key. It is nil if there is none.
 func (c Config) TLS() (*tls.Config, error) {
@@ -232,7 +229,7 @@ func (c Config) TLS() (*tls.Config, error) {
 
 // Resolve reads the settings from flags, then the environment, then the
 // defaults. A flag wins over the environment. It returns the arguments
-// that are not flags. Any error but flag.ErrHelp is an ErrInvalid.
+// that are not flags. Any error but flag.ErrHelp is a model.ErrConfig.
 func Resolve(args []string, getenv func(string) string) (Config, []string, error) {
 	c, rest, err := resolve(args, getenv)
 	if err == nil {

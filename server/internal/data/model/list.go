@@ -22,6 +22,14 @@ func StatusOfThread(head TurnStatus) ThreadStatus {
 	return ThreadStatus(head)
 }
 
+// ThreadFilter says which threads to list: those that fit all that is set.
+type ThreadFilter struct {
+	Under    Scope
+	Runtime  string
+	Status   ThreadStatus
+	IDPrefix string
+}
+
 // ThreadSummary is a thread as a list shows it.
 type ThreadSummary struct {
 	ID         string

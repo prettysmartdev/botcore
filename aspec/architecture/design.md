@@ -60,6 +60,21 @@ graph TD
     end
 ```
 
+## Words with one meaning
+
+These could mean several things, and in the code each means one. `foundation.md` has the terms that users see.
+
+| Word | Means | What isn't called that |
+|---|---|---|
+| Feed | The stream of events across threads | The lock that a transaction takes before it stores events: the append lock |
+| Inbox | The table of submits, and what moves them to the queue | What an ACP agent sent during a prompt: its arrivals |
+| Slot | A place for a thread at a runner | Any other limit on what runs at once: places |
+| Hold | A runner holds a thread while it has the lease | To keep the lease with no turn running: keep idle. The time that a question may wait at a runner: the ask limit, except in the setting `BOTCORE_ASK_HOLD_LIMIT` |
+| Joined | The step `Join` has the results of a thread's children | A submit in the app's own transaction: in-app-tx |
+| Scope | The ordered path of tenancy tiers | What ends work with its parent in the TypeScript SDK: a lifetime |
+
+The error that Postgres raises for events that are stored without the append lock still calls it the feed's lock.
+
 ## Major Components
 
 ### Component 1:
@@ -100,7 +115,7 @@ Description and Scope:
   - A runner's write waits in Postgres until a third of its lease is over since it came. With a lease of 30 seconds, that is 7 seconds after 3 seconds of tries. Any other waits for a second at a time, with 2 seconds between the starts, for as long as it has. Meanwhile nobody else gets the threads that it has already, or the one that it waits for. If several instances have such a write for a thread, these go one after the other, before all that only try. Submits only try.
   - So a write gets its turn if what is before it ends in time. It doesn't if a transaction has the thread for longer than the write can wait.
 - **Values.** Both databases refuse the same text and JSON, zero bytes and numbers beyond what Postgres can hold included. JSON means the same when it is read back, but its text can differ, so nothing may compare or hash stored JSON as bytes.
-- **Lock order.** A transaction locks all the threads that it writes to before it writes, all of them or none. A write that ends a turn also needs the thread's parent and the children that have unfinished turns. The one that waits in Postgres locks the deepest thread first, and threads of one depth in the order of their ids. If one more thread turns out to be needed after that, it lets go of all and starts over. All others hold no lock while they wait. So none of this can deadlock, with one exception: the key of a turn lock is a hash of 32 bits, and two threads with the same one can break the order. Postgres then ends one of the two writes, and that is tried again.
+- **Lock order.** A transaction locks all the threads that it writes to before it writes, all of them or none. A write that ends a turn also needs the thread's parent and the children that have unfinished turns. The one that waits in Postgres locks the deepest thread first, and threads of one depth in the order of their ids. If one more thread turns out to be needed after that, it lets go of all and starts over. A write whose own thread is gone by then stores nothing, whichever others it has locked: its lease is lost, or the thread is not found. All others hold no lock while they wait. So none of this can deadlock, with one exception: the key of a turn lock is a hash of 32 bits, and two threads with the same one can break the order. Postgres then ends one of the two writes, and that is tried again.
   - Within an instance, writes that want the same thread take turns. Those of the thread's runner go first, because its lease can run out. Any other counts as much as a runner's once it has waited for a second.
   - A write that can't have its threads fails as unavailable and has changed nothing: after `BOTCORE_DB_LOCK_TIMEOUT`, and one of a runner after a third of a lease if that is less. It always ends a quarter of a second before the call's own time is up, or a quarter of what is left if that is less, so that the caller hears it.
   - A runner's write whose thread is deleted while it waits fails at once: its lease is lost.
@@ -154,6 +169,7 @@ type Queue interface {
 ```
 
 - The built-in driver claims from the store and takes a few threads per tenant, so a busy tenant can't starve the others.
+- A thread that waits here for a pause to be over, after a hand-over that failed or an offer that nobody accepted, is still ready and gets listed. So a look asks for as many more threads as wait like that, in all and of each tenant. They keep no other thread of their tenant back. It asks for twice as many in all at most. If more than that wait, the others of their tenant can wait for up to 10 seconds too.
 - Any other driver may lose or repeat a wake. A sweep over ready threads, which every instance runs whatever the driver, finds missed work, and a late wake finds nothing to do. So a lost wake costs up to a second by default (`BOTCORE_SWEEP_INTERVAL`).
 - A look for ready threads reads about as many as it lists, however many are ready. The index `threads_runnable` has the threads without an owner by runtime, tenant and time, and a look goes through it from tenant to tenant. On Postgres it draws the tenants from up to twice as many as one look takes, from a random place on. On SQLite each look goes on after the tenant where the last one ended. A tenant whose ready threads all wait for a runtime version that nobody here has costs more: its threads are gone through one by one.
 - The store provides one running turn per thread, turn order, completion and cancel. No driver has to.
@@ -167,7 +183,7 @@ Description and Scope:
   - A turn that no runner accepted goes back uncounted. The log says nothing of it, and it never fails for that. If the runner's stream ends, its offers go back at once. Otherwise, or if the instance died, they go back when their lease runs out.
   - Such a turn is offered again without a limit, first to runners that haven't let it go. If there are none, botcore waits before each new offer, from a tenth of a second up to 10 seconds, so that a runner at another instance can have the turn. The log has a warning each time a lease ran out like that, and when an offer has come back with a broken stream more than once.
   - A runner that never accepts can't keep a turn from the others for long. A heartbeat doesn't extend the lease of an offer that came with a claim, which lasts 10 seconds at most. An offer in the answer to `EndTurn` or `NextTurn` stands under the lease that the runner has. Heartbeats extend that until the turn has waited for one lease, so it can take two leases until somebody else gets the turn.
-  - If botcore itself fails between the claim and the offer, it gives the thread back, and the runner keeps its stream.
+  - If botcore itself fails between the claim and the offer, or at sending the offer, it gives the thread back, and the runner keeps its stream. Any other instance can have the thread at once. This one waits before it tries that thread again, from a tenth of a second up to 10 seconds if the failure stays. If it failed at sending, only that runner waits, and the others here can have the thread at once. The pause is short again once the thread was handed over, also by another instance.
   - A runner repeats its accept until botcore gives a definite answer, however long that takes: nothing of the turn runs meanwhile, and botcore may have started it. If it has to stop before that, it gives the turn back as one that never began.
   - A cancel can reach the runner before the answer to its accept does. The runner remembers it, and the runtime never hears of the turn.
   - A runner that dies after its accept was stored, and before it called the runtime, looks like one that began. So without replay that turn fails.
@@ -188,6 +204,18 @@ Description and Scope:
   - It is for the runtime's code, which may do what botcore can't refuse. So it is on while a turn runs, while the instance waits for the next one, and while it is paused.
   - It is off while the runner only talks to botcore: from the offer until the accept is answered, and from the end of the turn's work until botcore has the end. Then botcore says whether the thread is lost.
   - After the end of a turn it is on again at once, with what is left of the lease. If heartbeats fail from then on, the runner closes the idle instance, without a pause, before anybody else can have the thread. If more than two thirds had gone by before the end was stored, it counts from the next heartbeat that works.
+- **No failure without a lease:** a runner stores that a turn failed only if the failure is the turn's own. Otherwise it drops the turn as lost, whatever error the runtime returned, and the turn runs again. That is so in two cases:
+  - At least two thirds of the lease went by without a call that extended it, at some time since the turn was accepted. The process may have stood still, and then every call that was on its way, to botcore or to anybody else, fails at once when it goes on, maybe before the self-stop runs. The runner looks at the time of day as well, because the clock that timers use can stop with a suspended machine. The time of day decides only this, and never stops a turn: it can be set.
+  - A call of the turn gave up, after as long as a lease lasts, without a definite answer: botcore couldn't be reached or was unavailable. The lease may still stand, because the heartbeats arrived. A time limit that the runtime set for the call counts in the same way if it ends the call before botcore has answered. One that is over before the call is made doesn't, and neither does one on a wait, such as `Ask`, after botcore has said that there is nothing yet. A cancel by the runtime doesn't either, unless its cause is a time limit: it wanted the call no more. Neither does a try to store a part of a step's text that a later try makes up for.
+  - The runner gives the thread of a dropped turn back: it closes the instance, without a pause, and then releases the thread. The turn runs again at once, at any runner, and what this one still had on its way to botcore is refused from then on. The run counts as an attempt.
+  - A step's function that the runtime didn't wait for has been told to stop, but nothing makes it. Right after a drop, a `pure` or `idempotent` function can so overlap with its own rerun, which those effects allow. A `once` function isn't run again. A runtime avoids it if `RunTurn` waits for its steps.
+  - Nothing waits between the runs. A call without an answer takes a whole lease, so an outage uses up the attempts slowly. But if the runtime has a short time limit, and botcore is slow and not away, each run ends with that limit, and the attempts can be used up within seconds. The turn then fails with botcore's message.
+  - If botcore can't be told, or the self-stop has ended the turn already, the thread isn't released, and its lease isn't renewed any more. Late writes are refused once the thread is claimed again, not once the lease has run out. This has two costs. If no other runner can have the turn, it waits as long as any lost turn does, up to 75 seconds with the default lease. And when botcore offers the thread elsewhere, it takes the runner for dead and ends its work stream, which a healthy runner opens again.
+  - A turn whose runtime can't replay is not dropped. It would only fail later, with less of a reason. So its failure is stored as it is, and a `once` step's too. Only after the self-stop it fails as it does when a runner dies.
+  - A turn that had its last attempt is dropped like any other, because the runner doesn't know how many there are. It fails with botcore's message, and the runtime's error is only in the runner's log.
+  - A definite refusal of botcore's, such as `invalid`, `busy` or `internal`, is an answer: the runtime gets it, and the turn can fail with it. A turn that is done or cancelled ends as such, also past the end of the lease.
+  - In the first case, a `once` step whose work fails isn't stored as failed either. The runtime gets `outcome_unknown` at once, and so does a rerun, because nobody knows whether the work was done. A runtime that turns failures into results can ask the step whether it was interrupted. The Open Responses runtime does that for its tools.
+  - The server doesn't refuse the end of a turn because its lease has run out, as long as nobody else has claimed the thread. Without that, an outage would cost finished results.
 
 | Effect | On a rerun | Used for |
 |---|---|---|
@@ -313,6 +341,7 @@ Description and Scope:
   | A runner has a free slot again | The same as for a ready thread, if a runner is connected to it. A runner's calls can reach another instance than its stream, so the one that frees the slot may not be the one that can fill it. It is only sent if the runner has no stream at the instance that took the call. If that stream is dead and not yet known to be, the next sweep finds the thread. |
   | Submits that waited were decided | Asks at once what became of those that calls wait for here. It is only sent if the call doesn't wait at the instance that decided its submit. |
 
+- Commit first, announce second, in one place: the store reports what each commit did to one function of the engine, which sends the kinds for it. Only a free slot is sent by the operation that frees it. The write has succeeded by then. If something goes wrong in one part of that, the caller doesn't hear of it, the other parts go out, and the sweep, a poll or a heartbeat makes up for the rest.
 - A cancel is always sent, also if the runner has a stream at the instance that took the call: that stream can be dead, and the runner connected elsewhere.
 - An instance that stops sends once more, after its last calls, what they have committed. It takes a second at most for that.
 - Any message may get lost. The poll, the sweep and the heartbeats find the same things later, so a dead bus never fails a call. What couldn't be sent is sent when the bus is back, whatever its kind: since a message has no content, any number of them melt into one.
@@ -337,6 +366,7 @@ type Bridge interface {
   // Receive takes the jobs of a queue and calls fn for each, in a transaction
   // where the queue shares the store's database, else with a nil tx.
   // If fn fails, the same job comes again with the same ID.
+  // It returns once every call of fn has returned.
   Receive(ctx context.Context, queue string, fn OnJob) error
   // Send queues a job for the app's workers. It is called from the outbox,
   // and again with the same ID until it returns nil once.

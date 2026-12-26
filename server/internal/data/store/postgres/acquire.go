@@ -16,6 +16,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // Every write locks all the threads that it touches before it writes, all in one
@@ -26,7 +27,7 @@ import (
 // Such tries stand in no line of Postgres's, and where others want the threads
 // all the time, somebody may have them at each try. So there is a last resort:
 // after a while, one write of the instance at a time waits in Postgres. If it may
-// store events, it has the feed's lock and holds the feeds up from its first thread
+// store events, it has the append lock and holds the feeds up from its first thread
 // on until it has the last. Late events do less harm than a result that isn't
 // stored before the lease is over.
 //
@@ -63,6 +64,9 @@ type want struct {
 	// runs again once they are locked, and if there is one more then, the write
 	// starts over. Without list it is only line.
 	list string
+	// maybe says that list can leave out line although that is there. Any other list
+	// has line for as long as there is such a thread.
+	maybe bool
 	// parent says that list has the parent of line, whose turn a try shares too.
 	parent bool
 	// lease is the one that has to hold for line, if any.
@@ -75,7 +79,7 @@ func (w want) lost() error {
 	if w.lease != nil {
 		return leaseLost(*w.lease)
 	}
-	return notFound("thread", w.line)
+	return ops.NotFound("thread", w.line)
 }
 
 // holds reports whether the lease, if there has to be one, is that of a thread
@@ -89,14 +93,16 @@ func (w want) holds(epoch int64, owner string) bool {
 var errMissed = errors.New("one of the threads is locked, gone or new")
 
 // acquire runs fn at most once, in a transaction that has every wanted thread
-// locked. held are these threads, as they were then. It gives up with
+// locked. held are these threads, as they were then, and own is the write's own one
+// of them: without it, fn doesn't run. Only a want with maybe gets nil there, if its
+// thread is there and not on the list. It gives up with
 // store.ErrThreadsLocked or store.ErrNoConnection if it can't have them in time, and
 // then fn hasn't run.
 //
 // A try and its pause are short, so that a thread that gets free isn't left lying.
 // For a runner the time ends early enough for another call before the lease is
 // over, and for everybody before the call itself is over.
-func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []model.Thread) error) error {
+func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, own *model.Thread, held []model.Thread) error) error {
 	if !isID(w.line) {
 		return w.lost()
 	}
@@ -148,9 +154,6 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 				}
 			}
 			t, wanted, ran, err := s.try(ctx, waiting, w, insist, began.Add(most), fn)
-			if insist > 0 {
-				s.last.free()
-			}
 			wait = 0
 			switch {
 			case ran:
@@ -189,14 +192,18 @@ func (s *Store) acquire(ctx context.Context, w want, fn func(t *txn, held []mode
 	if err != nil {
 		return dbErr(ctx, err)
 	}
-	s.send(ctx, t)
+	s.committed(ctx, t)
 	return nil
 }
 
 // try is one try. ran is true if it got to fn, and then ids are the threads that
 // it had. If it is errMissed, ids are those that it wanted. It waits for them for
-// about insist, and not after until.
-func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, until time.Time, fn func(*txn, []model.Thread) error) (_ *txn, ids []string, ran bool, err error) {
+// about insist, and not after until. If insist is not 0, the caller has taken the
+// last resort, and this gives it back.
+func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, until time.Time, fn func(*txn, *model.Thread, []model.Thread) error) (_ *txn, ids []string, ran bool, err error) {
+	if insist > 0 {
+		defer s.last.free()
+	}
 	t, err := s.run(ctx, waiting, w.rank, w.begin, func(t *txn) (err error) {
 		if insist > 0 {
 			// The place for the transaction may have taken a while.
@@ -207,13 +214,17 @@ func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, 
 			return err
 		}
 		has := make(map[string]bool, len(held))
-		for _, th := range held {
+		var own *model.Thread
+		for i, th := range held {
 			has[th.ID] = true
-			// The lease's time is not checked: an owner whose lease ran out may
-			// go on writing until somebody else claims the thread.
-			if th.ID == w.line && !w.holds(th.Epoch, th.Owner) {
-				return w.lost()
+			if th.ID == w.line {
+				own = &held[i]
 			}
+		}
+		// The lease's time is not checked: an owner whose lease ran out may
+		// go on writing until somebody else claims the thread.
+		if own != nil && !w.holds(own.Epoch, own.Owner) {
+			return w.lost()
 		}
 		for _, id := range wanted {
 			if !has[id] {
@@ -224,7 +235,11 @@ func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, 
 		for _, th := range held {
 			ids = append(ids, th.ID)
 		}
-		if len(held) == 0 {
+		if own == nil && !w.maybe {
+			// It is gone. The others that are held say nothing about it.
+			return w.lost()
+		}
+		if len(held) == 0 { // a thread below is there only if this one is
 			var there bool
 			if err := t.QueryRow(ctx, `SELECT EXISTS (SELECT FROM threads WHERE id = $1)`, w.line).Scan(&there); err != nil {
 				return err
@@ -233,7 +248,7 @@ func (s *Store) try(ctx, waiting context.Context, w want, insist time.Duration, 
 			}
 		}
 		ran = true
-		return fn(t, held)
+		return fn(t, own, held)
 	})
 	return t, ids, ran, err
 }
@@ -315,7 +330,7 @@ func (t *txn) lock(ctx context.Context, w want, insist time.Duration) (held []mo
 		}
 	}
 	var b pgx.Batch
-	b.Queue(`SELECT `+threadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
+	b.Queue(`SELECT `+ops.ThreadCols+` FROM threads WHERE `+which+turn+` ORDER BY depth DESC, id FOR UPDATE SKIP LOCKED`, w.line).
 		Query(func(rows pgx.Rows) (err error) {
 			held, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Thread, error) { return scanThread(row) })
 			return err

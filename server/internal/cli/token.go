@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/command"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
 
@@ -61,7 +62,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		c, _, _ := find(strings.Fields(name))
 		return misused(fmt.Errorf("an argument is missing; it is %q", "botcore "+synopsis(c)))
 	}
-	cfg, _, err := command.ResolveConfig(nil, e.Getenv)
+	cfg, _, err := config.Resolve(nil, e.Getenv)
 	if err != nil {
 		return misused(err)
 	}
@@ -71,7 +72,7 @@ func token(ctx context.Context, e Env, name string, args []string) int {
 		if err != nil {
 			return err
 		}
-		defer t.Close()
+		defer func() { _ = t.Close() }() // what this did is committed
 		switch name {
 		case "token create":
 			n.Kind = pos[0]

@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 )
@@ -37,17 +40,39 @@ func TestBridgeStartsAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); b.run(ctx) }()
 	for range 3 {
-		select {
-		case q := <-calls:
-			if q != "in" {
-				t.Errorf("Receive was called for the queue %q", q)
-			}
-		case <-time.After(15 * time.Second):
-			t.Fatal("Receive was not called again")
+		if q := await.Get(t, "Receive to be called again", calls); q != "in" {
+			t.Errorf("Receive was called for the queue %q", q)
 		}
 	}
 	cancel()
 	<-done
+}
+
+// How often botcore looks for work has nothing to do with how long it waits after a
+// failure.
+func TestBridgeStartsAgainWhateverTheSweep(t *testing.T) {
+	cfg, _, err := config.Resolve(nil, func(k string) string { return map[string]string{"BOTCORE_SWEEP_INTERVAL": "1h"}[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := make(brittle)
+	app, err := NewApp(dbtest.Open(t).Store, cfg, AppOptions{Logger: slog.New(slog.DiscardHandler),
+		Bridges: []BridgeOptions{{Bridge: calls, Receive: []string{"in"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeApp(t, app) })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); app.bridges.run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for n := range 3 {
+		select {
+		case <-calls:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("Receive was called %d times; want it again after each failure", n)
+		}
+	}
 }
 
 // A job that can't become a turn is refused before it gets to the store.
@@ -68,9 +93,12 @@ func TestBridgeRefusesJobs(t *testing.T) {
 
 func TestCheckBridges(t *testing.T) {
 	q, st := make(brittle), dbtest.Open(t).Store
+	cfg, _, err := config.Resolve(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
 	build := func(all ...BridgeOptions) error {
-		_, err := NewApp(st, Config{Token: testToken, LeaseTTL: time.Second, SweepInterval: time.Second, Workers: 1,
-			MaxAttempts: 1, MaxQueued: 1, Tree: model.DefaultTreeLimits}, AppOptions{Bridges: all})
+		_, err := NewApp(st, cfg, AppOptions{Bridges: all})
 		return err
 	}
 	if err := build(BridgeOptions{Bridge: q, Receive: []string{"in", "in2"}, Send: []string{"out"}}); err != nil {
@@ -89,5 +117,30 @@ func TestCheckBridges(t *testing.T) {
 		if build(all...) == nil {
 			t.Errorf("NewApp accepted a bridge with %s", name)
 		}
+	}
+}
+
+// clumsy is a bridge that panics each time that it is told to receive.
+type clumsy struct{ brittle }
+
+func (c clumsy) Receive(ctx context.Context, queue string, on driver.OnJob) error {
+	_ = c.brittle.Receive(ctx, queue, on)
+	panic("a mistake of the test")
+}
+
+func TestMistakeInABridge(t *testing.T) {
+	calls, log := make(brittle), &strings.Builder{}
+	b := &bridges{all: []BridgeOptions{{Bridge: clumsy{calls}, Receive: []string{"in"}}}, ids: []Identity{Local()}, retry: time.Millisecond,
+		log: slog.New(slog.NewTextHandler(log, nil))}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); b.run(ctx) }()
+	for range 3 {
+		await.Get(t, "Receive to be called again", calls)
+	}
+	cancel()
+	<-done
+	if !strings.Contains(log.String(), "a mistake in botcore was caught") || !strings.Contains(log.String(), "queue=in") {
+		t.Errorf("the log says %q; want the mistake, with the queue", log)
 	}
 }

@@ -37,7 +37,7 @@ export interface PermissionRequest {
  * Holds what the agent sent until it is stored. It has no limit: what bounds it is that a turn
  * stops when botcore can't store for longer than its lease.
  */
-export class Inbox {
+export class Arrivals {
   readonly #items: Item[] = [];
   #closed = false;
   #arrived: (() => void) | undefined;
@@ -48,7 +48,7 @@ export class Inbox {
     this.#arrived?.();
   }
 
-  /** The oldest item, which stays in the inbox. */
+  /** The oldest item, which stays in the arrivals. */
   get first(): Item | undefined {
     return this.#items[0];
   }

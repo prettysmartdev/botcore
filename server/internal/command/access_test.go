@@ -8,16 +8,17 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
-	"github.com/prettysmartdev/botcore/server/internal/engine/dispatch"
-	"github.com/prettysmartdev/botcore/server/internal/engine/turn"
 )
 
 // accessRig is an instance and the tokens of its database.
@@ -27,6 +28,40 @@ type accessRig struct {
 	db  *dbtest.DB
 	st  store.Store
 	tok *Tokens
+
+	looks *looks         // what the app asks st
+	calls sync.WaitGroup // those that go on until the test ends
+}
+
+// closeApp closes an App whose calls have ended.
+func closeApp(t testing.TB, app *App) {
+	t.Helper()
+	if err := app.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+// looks counts what tells a test that something had its chance.
+type looks struct {
+	store.Store
+	ready, tokens atomic.Int64 // calls of Ready and of GoodTokens that are over
+}
+
+func (l *looks) Ready(ctx context.Context, rts []store.RuntimeVersion, runners []string, limit, perTenant int) ([]driver.Wake, error) {
+	defer l.ready.Add(1)
+	return l.Store.Ready(ctx, rts, runners, limit, perTenant)
+}
+
+func (l *looks) GoodTokens(ctx context.Context, ids []string) ([]string, error) {
+	defer l.tokens.Add(1)
+	return l.Store.GoodTokens(ctx, ids)
+}
+
+// more waits until n has grown by so many.
+func more(t testing.TB, what string, n *atomic.Int64, by int64) {
+	t.Helper()
+	from := n.Load()
+	await.Until(t, what, func() bool { return n.Load() >= from+by })
 }
 
 func newAccessRig(t *testing.T) *accessRig {
@@ -37,7 +72,7 @@ func newAccessRig(t *testing.T) *accessRig {
 // newLeasingRig is newAccessRig with a length for the leases.
 func newLeasingRig(t *testing.T, lease string) *accessRig {
 	t.Helper()
-	cfg, _, err := ResolveConfig(nil, func(k string) string {
+	cfg, _, err := config.Resolve(nil, func(k string) string {
 		return map[string]string{"BOTCORE_TOKEN": testToken, "BOTCORE_SWEEP_INTERVAL": "50ms", "BOTCORE_LEASE_TTL": lease}[k]
 	})
 	if err != nil {
@@ -45,12 +80,18 @@ func newLeasingRig(t *testing.T, lease string) *accessRig {
 	}
 	db := dbtest.Open(t)
 	st := db.Store
+	counts := &looks{Store: st}
 	log := slog.New(slog.DiscardHandler)
-	app, err := NewApp(st, cfg, AppOptions{Logger: log, TokenTTL: 100 * time.Millisecond})
+	app, err := NewApp(counts, cfg, AppOptions{Logger: log, TokenTTL: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}}
+	r := &accessRig{T: t, app: app, db: db, st: st, tok: &Tokens{st: st, log: log}, looks: counts}
+	t.Cleanup(func() {
+		r.calls.Wait() // the test's context has ended
+		closeApp(t, app)
+	})
+	return r
 }
 
 func (r *accessRig) create(n NewToken) (id, token string) {
@@ -131,7 +172,7 @@ func TestIdentify(t *testing.T) {
 	}
 
 	// Without BOTCORE_TOKEN, nothing but a stored token gets in.
-	bare := NewAccess(r.st, "", slog.New(slog.DiscardHandler))
+	bare := newAccess(r.st, "", slog.New(slog.DiscardHandler))
 	for _, token := range []string{"", testToken} {
 		_, e := bare.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "no bootstrap token", e, CodeUnauthenticated)
@@ -243,13 +284,13 @@ var clientOps = []struct {
 		return e
 	}},
 	{"cancel a turn", VerbWrite, func(ctx context.Context, c *Commands, id Identity, _, turn string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Turn: turn})
+		return c.Cancel(ctx, id, model.CancelTarget{Turn: turn})
 	}},
 	{"cancel a thread", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Thread: thread})
+		return c.Cancel(ctx, id, model.CancelTarget{Thread: thread})
 	}},
 	{"cancel a tree", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
-		return c.Cancel(ctx, id, CancelTarget{Tree: thread})
+		return c.Cancel(ctx, id, model.CancelTarget{Tree: thread})
 	}},
 	{"delete a tree", VerbWrite, func(ctx context.Context, c *Commands, id Identity, thread, _ string) *Error {
 		return c.Delete(ctx, id, thread, true)
@@ -397,17 +438,17 @@ func TestTokenOperationsNeedAnAdmin(t *testing.T) {
 }
 
 // mail takes what a runner is sent.
-type mail chan dispatch.Work
+type mail chan model.Work
 
-func (b mail) Send(_ context.Context, w dispatch.Work) error { b <- w; return nil }
+func (b mail) Send(_ context.Context, w model.Work) error { b <- w; return nil }
 
 func (r *accessRig) work(id Identity, name string, slots int, runtimes ...string) (mail, chan *Error) {
 	in, done := make(mail, 100), make(chan *Error, 1)
-	h := RunnerHello{RunnerID: name, MaxTurns: slots, Runtimes: map[string]RuntimeInfo{}}
+	h := RunnerHello{RunnerID: name, MaxTurns: slots, Runtimes: map[string]model.RuntimeInfo{}}
 	for _, rt := range runtimes {
-		h.Runtimes[rt] = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+		h.Runtimes[rt] = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 	}
-	go func() { done <- r.app.Commands.Work(r.Context(), id, h, in) }()
+	r.calls.Go(func() { done <- r.app.Commands.Work(r.Context(), id, h, in) })
 	return in, done
 }
 
@@ -418,19 +459,13 @@ func (r *accessRig) run() {
 	r.Cleanup(func() { cancel(); <-done })
 }
 
-func (r *accessRig) got(in mail) dispatch.Work {
+func (r *accessRig) got(in mail) model.Work {
 	r.Helper()
-	select {
-	case w := <-in:
-		return w
-	case <-time.After(15 * time.Second):
-		r.Fatal("the runner was sent nothing")
-		return dispatch.Work{}
-	}
+	return await.Get(r, "something for the runner", in)
 }
 
 // accept accepts a turn for the runner that was offered it.
-func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
+func (r *accessRig) accept(id Identity, o *model.Offer) *model.Assignment {
 	r.Helper()
 	if o == nil {
 		r.Fatal("the runner was offered nothing")
@@ -442,14 +477,16 @@ func (r *accessRig) accept(id Identity, o *Offer) *Assignment {
 	return a
 }
 
-var testRuntime = RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
+var testRuntime = model.RuntimeInfo{Version: "v1", Caps: model.Capabilities{Replay: true, Park: true}}
 
 func (r *accessRig) nothing(what string, in mail) {
 	r.Helper()
+	// Each look for work comes after what the one before it found was handed out.
+	more(r, "the app to look for work ten times", &r.looks.ready, 10)
 	select {
 	case w := <-in:
 		r.Errorf("%s: the runner was sent %+v", what, w)
-	case <-time.After(500 * time.Millisecond): // ten sweeps
+	default:
 	}
 }
 
@@ -503,7 +540,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 
 	// Another token's runner under the same id is another runner.
 	otherIn, _ := r.work(other, "same", 5, "agent")
-	var theirs *Offer
+	var theirs *model.Offer
 	var deletion *model.Deletion
 	for theirs == nil || deletion == nil {
 		w := r.got(otherIn)
@@ -525,7 +562,7 @@ func TestRunnerTokenGetsOnlyItsOwn(t *testing.T) {
 	calls := func(id Identity, l model.Lease, turnID string) map[string]*Error {
 		out := map[string]*Error{}
 		_, _, out["accept"] = c.AcceptTurn(ctx, id, l, turnID, testRuntime)
-		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", turn.Spec{Effect: model.EffectPure})
+		_, out["begin"] = c.BeginStep(ctx, id, l, turnID, "k", model.StepSpec{Effect: model.EffectPure})
 		_, out["text"] = c.StreamText(ctx, id, l, turnID, "k", 0, "x", false)
 		_, out["early text"] = c.StreamText(ctx, id, l, turnID, "k", 1, "y", true)
 		_, out["commit"] = c.CommitStep(ctx, id, l, turnID, "k", StepCommit{Value: json.RawMessage(`1`)})
@@ -651,7 +688,7 @@ func (r *accessRig) take(id Identity, thread, runner string) (_ model.Lease, tur
 	return *l, turnID
 }
 
-func spawned(t *testing.T, out turn.Outcome, e *Error) string {
+func spawned(t *testing.T, out model.Outcome, e *Error) string {
 	t.Helper()
 	if e != nil || out.Done == nil {
 		t.Fatalf("spawn: %+v, %v", out, e)
@@ -674,7 +711,7 @@ func TestRunnerReadsOnlyWhatItHolds(t *testing.T) {
 	_, twin := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	id := r.identify(token)
 	spawn := func(l model.Lease, turnID, key string) string {
-		out, e := c.BeginStep(ctx, id, l, turnID, key, turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}})
+		out, e := c.BeginStep(ctx, id, l, turnID, key, model.StepSpec{Spawn: &model.Spawn{Runtime: "agent", Input: hi}})
 		return spawned(t, out, e)
 	}
 	parent, parentTurn := r.heldBy(id, "r1")
@@ -739,28 +776,28 @@ func TestSpawnWithinTheToken(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		who, token string
-		child      turn.Spawn
+		child      model.Spawn
 		ok         bool
 	}{
-		{"plain", plain, turn.Spawn{Runtime: "agent"}, true},
-		{"plain", plain, turn.Spawn{Bot: "own-bot"}, true},
-		{"plain", plain, turn.Spawn{Runtime: "listed"}, false},
-		{"plain", plain, turn.Spawn{Bot: "listed-bot"}, false},
-		{"plain", plain, turn.Spawn{Bot: "other-bot"}, false},
-		{"listing", more, turn.Spawn{Runtime: "agent"}, true},
-		{"listing", more, turn.Spawn{Runtime: "listed"}, true},
-		{"listing", more, turn.Spawn{Bot: "listed-bot"}, true},
-		{"listing", more, turn.Spawn{Runtime: "secret-runtime"}, false},
-		{"listing", more, turn.Spawn{Runtime: "Listed"}, false},
-		{"listing", more, turn.Spawn{Bot: "other-bot"}, false},
-		{"admin", testToken, turn.Spawn{Runtime: "secret-runtime"}, true},
+		{"plain", plain, model.Spawn{Runtime: "agent"}, true},
+		{"plain", plain, model.Spawn{Bot: "own-bot"}, true},
+		{"plain", plain, model.Spawn{Runtime: "listed"}, false},
+		{"plain", plain, model.Spawn{Bot: "listed-bot"}, false},
+		{"plain", plain, model.Spawn{Bot: "other-bot"}, false},
+		{"listing", more, model.Spawn{Runtime: "agent"}, true},
+		{"listing", more, model.Spawn{Runtime: "listed"}, true},
+		{"listing", more, model.Spawn{Bot: "listed-bot"}, true},
+		{"listing", more, model.Spawn{Runtime: "secret-runtime"}, false},
+		{"listing", more, model.Spawn{Runtime: "Listed"}, false},
+		{"listing", more, model.Spawn{Bot: "other-bot"}, false},
+		{"admin", testToken, model.Spawn{Runtime: "secret-runtime"}, true},
 	} {
 		t.Run(tc.who+" "+tc.child.Runtime+tc.child.Bot, func(t *testing.T) {
 			id := r.identify(tc.token)
 			l, turnID := r.heldBy(id, "r")
 			before, logged := stored(), len(out.String())
 			tc.child.Input = hi
-			begun, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &tc.child})
+			begun, e := c.BeginStep(ctx, id, l, turnID, "s", model.StepSpec{Spawn: &tc.child})
 			if tc.ok {
 				spawned(t, begun, e)
 				if line := out.String()[logged:]; line != "" {
@@ -792,7 +829,7 @@ func TestSpawnWithinTheToken(t *testing.T) {
 				}
 			}
 			// The runner has the thread and the turn as before.
-			if _, e := c.BeginStep(ctx, id, l, turnID, "s", turn.Spec{Spawn: &turn.Spawn{Runtime: "agent", Input: hi}}); e != nil {
+			if _, e := c.BeginStep(ctx, id, l, turnID, "s", model.StepSpec{Spawn: &model.Spawn{Runtime: "agent", Input: hi}}); e != nil {
 				t.Errorf("another spawn after the refusal: %v", e)
 			}
 			if _, e := c.EndTurn(ctx, id, l, turnID, TurnEnd{Status: model.TurnDone}); e != nil {
@@ -811,7 +848,7 @@ func TestStoredSpawnIsNotCheckedAgain(t *testing.T) {
 	_, plain := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
 	first, second := r.identify(more), r.identify(plain)
 	l, turnID := r.heldBy(first, "r")
-	spec := turn.Spec{Spawn: &turn.Spawn{Runtime: "listed", Input: hi}}
+	spec := model.StepSpec{Spawn: &model.Spawn{Runtime: "listed", Input: hi}}
 	out, e := c.BeginStep(ctx, first, l, turnID, "s", spec)
 	child := spawned(t, out, e)
 	if _, e := c.SaveRefs(ctx, first, l, nil, true, ""); e != nil {
@@ -857,7 +894,7 @@ func TestTakeoverStaysWithinTheToken(t *testing.T) {
 			if err := f.EndTurn(ctx, head.ID, model.TurnDone, nil, ""); err != nil {
 				return err
 			}
-			return f.Hold(ctx, false)
+			return f.KeepIdle(ctx, false)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -902,17 +939,14 @@ func TestRevokedToken(t *testing.T) {
 		}
 	}
 	for _, done := range ended {
-		select {
-		case e := <-done:
-			code(t, "a connected runner", e, CodeUnauthenticated)
-			if e != nil && !strings.Contains(e.Message, "revoked") {
-				t.Errorf("it was told %v", e)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("a runner stayed connected with a revoked token")
+		e := await.Get(t, "a runner with a revoked token to be ended", done)
+		code(t, "a connected runner", e, CodeUnauthenticated)
+		if e != nil && !strings.Contains(e.Message, "revoked") {
+			t.Errorf("it was told %v", e)
 		}
 	}
-	time.Sleep(2 * r.app.Access.ttl)
+	time.Sleep(2 * r.app.Access.ttl) // as long as the cache may still know the service's token
+	more(t, "the tokens to be read twice", &r.looks.tokens, 2)
 	for _, token := range []string{service, runner, admin} {
 		_, e := r.app.Access.Identify(ctx, Credentials{Token: token, Version: ProtocolVersion})
 		code(t, "a revoked token", e, CodeUnauthenticated)
@@ -945,10 +979,11 @@ func TestTokensDuringAnOutage(t *testing.T) {
 	_, token := r.create(NewToken{Kind: "admin"})
 	id := r.identify(token)
 	a := r.app.Access
-	a.st = failing{r.st, model.ErrUnavailable}
+	down := &looks{Store: failing{r.st, model.ErrUnavailable}}
+	a.st = down
 	ctx, cancel := id.Watch(t.Context())
 	defer cancel()
-	time.Sleep(3 * a.ttl)
+	more(t, "the tokens to be read three times", &down.tokens, 3)
 	if ctx.Err() != nil {
 		t.Errorf("the call ended: %v", context.Cause(ctx))
 	}
@@ -958,13 +993,11 @@ func TestTokensDuringAnOutage(t *testing.T) {
 
 	// A token whose row is gone is no good either.
 	without := failing{r.st, fmt.Errorf("%w: gone", model.ErrNotFound)}
-	gone, cancelGone := (Identity{token: "x", access: NewAccess(without, "", slog.Default())}).Watch(t.Context())
+	b := newAccess(without, "", slog.Default())
+	defer b.beside.Close()
+	gone, cancelGone := (Identity{token: "x", access: b}).Watch(t.Context())
 	defer cancelGone()
-	select {
-	case <-gone.Done():
-	case <-time.After(10 * time.Second):
-		t.Error("the call went on without its token")
-	}
+	await.Get(t, "the call without its token to end", gone.Done())
 }
 
 // asked counts the reads of tokens.
@@ -987,7 +1020,8 @@ func (s *asked) GoodTokens(ctx context.Context, ids []string) ([]string, error) 
 func TestWatchesShareTheirReads(t *testing.T) {
 	r := newAccessRig(t)
 	st := &asked{Store: r.st}
-	a := NewAccess(st, "", slog.New(slog.DiscardHandler))
+	a := newAccess(st, "", slog.New(slog.DiscardHandler))
+	t.Cleanup(a.beside.Close)
 	a.ttl = 200 * time.Millisecond
 	watch := func(token string, n int) (calls []context.Context) {
 		id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
@@ -1004,9 +1038,9 @@ func TestWatchesShareTheirReads(t *testing.T) {
 	bad, badToken := r.create(NewToken{Kind: "admin"})
 	_, goodToken := r.create(NewToken{Kind: "admin"})
 	ends, stays := watch(badToken, 200), watch(goodToken, 200)
-	time.Sleep(a.ttl / 2)
+	more(t, "a first read", &st.many, 1)
 	one, many, began := st.one.Load(), st.many.Load(), time.Now()
-	time.Sleep(5 * a.ttl)
+	more(t, "five reads", &st.many, 5)
 	if n, most := st.many.Load()-many, int64(time.Since(began)/a.ttl)+2; n == 0 || n > most || st.one.Load() != one {
 		t.Errorf("%d reads of all tokens and %d of one while 400 calls went on; want at most %d and none", n, st.one.Load()-one, most)
 	}
@@ -1014,11 +1048,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, ctx := range ends {
-		select {
-		case <-ctx.Done():
-		case <-time.After(30 * time.Second):
-			t.Fatal("a call went on with a revoked token")
-		}
+		await.Get(t, "a call with a revoked token to end", ctx.Done())
 		var e *Error
 		if !errors.As(context.Cause(ctx), &e) || e.Code != CodeUnauthenticated {
 			t.Fatalf("the call ended with %v", context.Cause(ctx))
@@ -1032,7 +1062,7 @@ func TestWatchesShareTheirReads(t *testing.T) {
 }
 
 func TestTenantLimit(t *testing.T) {
-	cfg, _, err := ResolveConfig([]string{"--max-tenant-turns=2"}, func(string) string { return "" })
+	cfg, _, err := config.Resolve([]string{"--max-tenant-turns=2"}, func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1040,6 +1070,7 @@ func TestTenantLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { closeApp(t, app) })
 	submit := func(scope ...string) *Error {
 		th, e := app.Commands.CreateThread(t.Context(), Local(), scope, nil, "agent", "")
 		if e != nil {
@@ -1098,11 +1129,7 @@ func TestStreamsPerToken(t *testing.T) {
 	}
 	until := func(name string, want int) {
 		t.Helper()
-		for deadline := time.Now().Add(15 * time.Second); open(name) != want; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d streams of %q are open; want %d", open(name), name, want)
-			}
-		}
+		await.Until(t, fmt.Sprintf("%d open streams of %q", want, name), func() bool { return open(name) == want })
 	}
 	for _, token := range []string{one, testToken} {
 		id := r.identify(token)
@@ -1163,7 +1190,8 @@ func (s *flaky) GoodTokens(ctx context.Context, ids []string) ([]string, error) 
 func TestLogOfTokensThatCantBeChecked(t *testing.T) {
 	r := newAccessRig(t)
 	st, out := &flaky{Store: r.st}, &output{}
-	a := NewAccess(st, "", out.log())
+	a := newAccess(st, "", out.log())
+	t.Cleanup(a.beside.Close)
 	a.ttl = 20 * time.Millisecond
 	_, token := r.create(NewToken{Kind: "admin"})
 	id, e := a.Identify(t.Context(), Credentials{Token: token, Version: ProtocolVersion})
@@ -1174,11 +1202,7 @@ func TestLogOfTokensThatCantBeChecked(t *testing.T) {
 	defer cancel()
 	looks := func(n int64) {
 		t.Helper()
-		for from, began := st.looks.Load(), time.Now(); st.looks.Load() < from+n; time.Sleep(time.Millisecond) {
-			if time.Since(began) > 30*time.Second {
-				t.Fatal("nobody looks after the token")
-			}
-		}
+		more(t, "somebody to look after the token", &st.looks, n)
 	}
 	for n := 1; n <= 2; n++ {
 		st.down.Store(true)
@@ -1209,11 +1233,7 @@ func TestWatchEndsWithTheInstance(t *testing.T) {
 	run, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.app.Run(run) }()
-	for began := time.Now(); st.looks.Load() < 2; time.Sleep(time.Millisecond) {
-		if time.Since(began) > 30*time.Second {
-			t.Fatal("nobody looks after the token")
-		}
-	}
+	await.Until(t, "somebody to look after the token", func() bool { return st.looks.Load() >= 2 })
 	stop()
 	<-done
 	// One look can be on its way. Then there are no more, however long it takes.
@@ -1238,7 +1258,7 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 	eng, below := r.thread("agent", "acme", "eng"), r.thread("agent", "acme", "eng", "u1")
 	others := []string{r.thread("agent", "acme"), r.thread("agent", "acme", "engineering"), r.thread("agent", "other")}
 	_, runner := r.create(NewToken{Kind: "runner", Runtimes: []string{"agent"}, Tenants: []string{"acme"}})
-	list := func(id Identity, f ThreadFilter) (out []string, _ *Error) {
+	list := func(id Identity, f model.ThreadFilter) (out []string, _ *Error) {
 		t.Helper()
 		for page := ""; ; {
 			got, e := c.ListThreads(t.Context(), id, f, 1, page)
@@ -1255,7 +1275,7 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 		}
 	}
 	for what, id := range map[string]Identity{"nobody": {}, "a runner": r.identify(runner), "a grant without read": r.identify(testToken, "write,decide;acme/eng")} {
-		_, e := list(id, ThreadFilter{})
+		_, e := list(id, model.ThreadFilter{})
 		code(t, "a list for "+what, e, CodeDenied)
 	}
 	id := r.identify(testToken, "read;acme/eng")
@@ -1263,16 +1283,16 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 	slices.Sort(mine)
 	for _, tc := range []struct {
 		id   Identity
-		f    ThreadFilter
+		f    model.ThreadFilter
 		want []string
 	}{
-		{id, ThreadFilter{}, mine},
-		{id, ThreadFilter{Under: model.Scope{"acme", "eng"}, Runtime: "agent", Status: model.ThreadIdle}, mine},
-		{id, ThreadFilter{Under: model.Scope{"acme", "eng", "u1"}}, []string{below}},
-		{id, ThreadFilter{IDPrefix: eng[:8]}, []string{eng}},
-		{id, ThreadFilter{IDPrefix: others[0]}, nil}, // as for one that isn't there
-		{id, ThreadFilter{IDPrefix: others[2][:3]}, nil},
-		{r.identify(testToken, "read;other"), ThreadFilter{}, others[2:]},
+		{id, model.ThreadFilter{}, mine},
+		{id, model.ThreadFilter{Under: model.Scope{"acme", "eng"}, Runtime: "agent", Status: model.ThreadIdle}, mine},
+		{id, model.ThreadFilter{Under: model.Scope{"acme", "eng", "u1"}}, []string{below}},
+		{id, model.ThreadFilter{IDPrefix: eng[:8]}, []string{eng}},
+		{id, model.ThreadFilter{IDPrefix: others[0]}, nil}, // as for one that isn't there
+		{id, model.ThreadFilter{IDPrefix: others[2][:3]}, nil},
+		{r.identify(testToken, "read;other"), model.ThreadFilter{}, others[2:]},
 	} {
 		got, e := list(tc.id, tc.f)
 		if e != nil {
@@ -1286,40 +1306,43 @@ func TestListThreadsWithinTheGrant(t *testing.T) {
 			t.Errorf("%+v lists %v; want %v", tc.f, got, tc.want)
 		}
 	}
-	if got, e := list(Local(), ThreadFilter{}); e != nil || len(got) != 5 {
+	if got, e := list(Local(), model.ThreadFilter{}); e != nil || len(got) != 5 {
 		t.Errorf("an admin sees %v, %v; want all five", got, e)
 	}
 	for _, scope := range []model.Scope{{"acme"}, {"acme", "engineering"}, {"acme", "en"}, {"other"}} {
-		_, e := list(id, ThreadFilter{Under: scope})
+		_, e := list(id, model.ThreadFilter{Under: scope})
 		code(t, fmt.Sprintf("a list under %q", scope), e, CodeDenied)
 	}
 
 	// A page token gives nothing away and lets nobody in.
-	first, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, "")
+	first, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "")
 	if e != nil || first.Next == "" {
 		t.Fatalf("%+v, %v; want a page with a next one", first, e)
 	}
 	odd := pagePlace{Of: listOf("threads", model.Scope{"acme", "eng"}, "", model.ThreadStatus(""), ""), Key: []byte("a"), ID: "00000000-0000-0000-0000-000000000000"}
-	if got, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 100, sealed(t, c, odd)); e != nil || len(got.Threads) != 2 {
+	if got, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 100, sealed(t, c, odd)); e != nil || len(got.Threads) != 2 {
 		t.Errorf("a token that names a place outside of the grant gives %+v, %v", got, e)
 	}
 	odd.ID = "x"
 	for what, do := range map[string]func() *Error{
 		"a token for other filters": func() *Error {
-			_, e := c.ListThreads(t.Context(), id, ThreadFilter{Runtime: "agent"}, 1, first.Next)
+			_, e := c.ListThreads(t.Context(), id, model.ThreadFilter{Runtime: "agent"}, 1, first.Next)
 			return e
 		},
 		"a token of another grant": func() *Error {
-			_, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), ThreadFilter{}, 1, first.Next)
+			_, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), model.ThreadFilter{}, 1, first.Next)
 			return e
 		},
 		"a token of the other list": func() *Error { _, e := c.ListRunners(t.Context(), Local(), 1, first.Next); return e },
-		"no token":                  func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, "%"); return e },
-		"no id":                     func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, 1, sealed(t, c, odd)); return e },
-		"a limit below zero":        func() *Error { _, e := c.ListThreads(t.Context(), id, ThreadFilter{}, -1, ""); return e },
-		"an empty scope":            func() *Error { _, e := list(id, ThreadFilter{Under: model.Scope{}}); return e },
-		"an unknown status":         func() *Error { _, e := list(id, ThreadFilter{Status: "done"}); return e },
-		"a zero byte":               func() *Error { _, e := list(id, ThreadFilter{Runtime: "a\x00"}); return e },
+		"no token":                  func() *Error { _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, "%"); return e },
+		"no id": func() *Error {
+			_, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, 1, sealed(t, c, odd))
+			return e
+		},
+		"a limit below zero": func() *Error { _, e := c.ListThreads(t.Context(), id, model.ThreadFilter{}, -1, ""); return e },
+		"an empty scope":     func() *Error { _, e := list(id, model.ThreadFilter{Under: model.Scope{}}); return e },
+		"an unknown status":  func() *Error { _, e := list(id, model.ThreadFilter{Status: "done"}); return e },
+		"a zero byte":        func() *Error { _, e := list(id, model.ThreadFilter{Runtime: "a\x00"}); return e },
 	} {
 		code(t, what, do(), CodeInvalid)
 	}
@@ -1368,7 +1391,7 @@ func TestListRunnersNeedsAnAdmin(t *testing.T) {
 	thread := r.thread("agent", "acme")
 	r.submit(thread)
 	r.accept(r.identify(secret), r.got(in).Offer)
-	got, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), ThreadFilter{Status: model.ThreadRunning}, 0, "")
+	got, e := c.ListThreads(t.Context(), r.identify(testToken, "read;acme"), model.ThreadFilter{Status: model.ThreadRunning}, 0, "")
 	if e != nil || len(got.Threads) != 1 || got.Threads[0].Owner != "one" || got.Threads[0].LeaseExpired {
 		t.Errorf("the running threads are %+v, %v", got, e)
 	}

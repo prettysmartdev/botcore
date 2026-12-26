@@ -11,15 +11,16 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/schema"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
+	"github.com/prettysmartdev/botcore/server/internal/data/store/internal/ops"
 )
 
 // ListThreads implements store.Store.
-func (s *Store) ListThreads(ctx context.Context, f store.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
+func (s *Store) ListThreads(ctx context.Context, f model.ThreadFilter, after store.ThreadPlace, limit int) (store.ThreadPage, error) {
 	page, err := store.ListThreads(f, after, limit, func(w store.ThreadWalk, after store.ThreadPlace, n int) ([]store.WalkedThread, error) {
 		query, args := walkQuery(f, w, after, n)
 		var out []store.WalkedThread
 		var t store.WalkedThread
-		err := s.reader().each(ctx, []any{&t.Key, &t.ID, &t.Outside}, func() { out = append(out, t) }, query, args...)
+		err := s.reader().Each(ctx, []any{&t.Key, &t.ID, &t.Outside}, func() { out = append(out, t) }, query, args...)
 		return out, err
 	}, func(ids []string) ([]model.ThreadSummary, error) { return s.reader().summaries(ctx, ids) })
 	return page, dbErr(ctx, err)
@@ -39,7 +40,7 @@ func (s *Store) PageKey(ctx context.Context) ([]byte, error) {
 }
 
 func (s *Store) pageKey(ctx context.Context) (key []byte, err error) {
-	err = s.reader().each(ctx, []any{&key}, func() {}, schema.PageKeyQuery)
+	err = s.reader().Each(ctx, []any{&key}, func() {}, schema.PageKeyQuery)
 	return key, err
 }
 
@@ -47,7 +48,7 @@ func (s *Store) pageKey(ctx context.Context) (key []byte, err error) {
 // in its order. The last column says whether a thread is outside of the scope. Such a
 // thread counts towards n: to pass over it in the query would let one query read all
 // threads there are.
-func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) (string, []any) {
+func walkQuery(f model.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace, n int) (string, []any) {
 	var args []any
 	var where []string
 	bound := func(format string, with ...any) string {
@@ -98,7 +99,7 @@ func walkQuery(f store.ThreadFilter, w store.ThreadWalk, after store.ThreadPlace
 			and("id > %s", after.ID)
 		}
 	default:
-		first, last, _ := f.IDRange()
+		first, last, _ := store.IDRange(f)
 		and("id >= %s AND id <= %s", first, last)
 		if after.ID != "" {
 			and("id > %s", after.ID)
@@ -135,7 +136,7 @@ func (c *conn) summaries(ctx context.Context, ids []string) ([]model.ThreadSumma
 	var scope string
 	var head model.TurnStatus
 	var created, active int64
-	err := c.each(ctx, []any{&t.ID, &scope, &t.Runtime, &t.Bot, &t.BotVersion, &head, &t.Unfinished, &t.RuntimeVersion,
+	err := c.Each(ctx, []any{&t.ID, &scope, &t.Runtime, &t.Bot, &t.BotVersion, &head, &t.Unfinished, &t.RuntimeVersion,
 		&t.QuestionOpen, &t.Owner, &t.LeaseExpired, &created, &active}, func() {
 		t.Scope, t.Status = model.ParseScope(scope), model.StatusOfThread(head)
 		t.CreatedAt, t.ActiveAt = time.UnixMicro(created), time.UnixMicro(active)
@@ -161,7 +162,7 @@ func (s *Store) PutRunners(ctx context.Context, runners []store.RunnerSeen) erro
 			if r.Tenants != nil {
 				tenants = r.Tenants
 			}
-			if _, err := t.exec(ctx, `INSERT INTO runners
+			if _, err := t.Do(ctx, `INSERT INTO runners
 					(owner, conn, instance, token_id, runner_id, runtimes, tenants, max_turns, protocol, connected_at, seen_at)
 				VALUES ($2, $3, $4, $5, $6, $7, $8, $9, $10, :now - $11, :now)
 				ON CONFLICT (owner) DO UPDATE SET conn = excluded.conn, instance = excluded.instance, token_id = excluded.token_id,
@@ -169,7 +170,7 @@ func (s *Store) PutRunners(ctx context.Context, runners []store.RunnerSeen) erro
 					protocol = excluded.protocol, seen_at = excluded.seen_at,
 					connected_at = CASE WHEN runners.conn = excluded.conn THEN runners.connected_at ELSE excluded.connected_at END
 				WHERE runners.conn = excluded.conn OR runners.connected_at < excluded.connected_at OR NOT (`+seenLately+`)`,
-				runnerGone, key(r.Owner), r.Conn, r.Instance, r.Token, r.Name, list(r.Runtimes), tenants, r.MaxTurns, r.Protocol,
+				runnerGone, ops.Key(r.Owner), r.Conn, r.Instance, r.Token, r.Name, list(r.Runtimes), tenants, r.MaxTurns, r.Protocol,
 				r.For.Microseconds()); err != nil {
 				return err
 			}
@@ -185,7 +186,7 @@ func (s *Store) RemoveRunners(ctx context.Context, conns []store.RunnerConn) err
 	}
 	return s.inTx(ctx, func(t *txn) error {
 		for _, c := range conns {
-			if _, err := t.exec(ctx, `DELETE FROM runners WHERE owner = $1 AND conn = $2`, c.Owner, c.Conn); err != nil {
+			if _, err := t.Do(ctx, `DELETE FROM runners WHERE owner = $1 AND conn = $2`, c.Owner, c.Conn); err != nil {
 				return err
 			}
 		}
@@ -206,7 +207,7 @@ func (s *Store) ConnectedRunners(ctx context.Context, after string, limit int) (
 	var runtimes json.RawMessage
 	var connected, seen int64
 	var bad error
-	err := s.reader().each(ctx, []any{&r.Owner, &r.Conn, &r.Instance, &r.Token, &r.Name, fromJSON{&runtimes}, fromJSON{&r.Tenants},
+	err := s.reader().Each(ctx, []any{&r.Owner, &r.Conn, &r.Instance, &r.Token, &r.Name, ops.JSON{To: &runtimes}, ops.JSON{To: &r.Tenants},
 		&r.MaxTurns, &r.Protocol, &connected, &seen, &r.Held}, func() {
 		r.Runtimes = nil
 		if err := json.Unmarshal(runtimes, &r.Runtimes); err != nil {
@@ -225,11 +226,11 @@ func (s *Store) ConnectedRunners(ctx context.Context, after string, limit int) (
 // something to delete.
 func (s *Store) PurgeRunners(ctx context.Context) error {
 	var some bool
-	if err := s.reader().get(ctx, []any{&some}, `SELECT EXISTS (SELECT 1 FROM runners WHERE NOT (`+seenLately+`))`, runnerGone); err != nil || !some {
+	if err := s.reader().Get(ctx, []any{&some}, `SELECT EXISTS (SELECT 1 FROM runners WHERE NOT (`+seenLately+`))`, runnerGone); err != nil || !some {
 		return dbErr(ctx, err)
 	}
 	return s.inTx(ctx, func(t *txn) error {
-		_, err := t.exec(ctx, `DELETE FROM runners WHERE NOT (`+seenLately+`)`, runnerGone)
+		_, err := t.Do(ctx, `DELETE FROM runners WHERE NOT (`+seenLately+`)`, runnerGone)
 		return err
 	})
 }

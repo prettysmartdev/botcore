@@ -2,32 +2,15 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
+	"github.com/prettysmartdev/botcore/server/internal/data/store"
 )
 
-// What the log says about the life of a turn, at the debug level: "botcore
-// serve" can run thousands of turns a second, and "botcore dev" shows each.
-const (
-	LogTurnStarted = "engine: a turn started"
-	LogTurnParked  = "engine: a turn waits for an answer or for its children"
-	LogTurnEnded   = "engine: a turn ended"
-)
-
-// turnChange is something that a transaction did with a turn.
-type turnChange struct {
-	thread  model.Thread
-	turn    string
-	attempt int              // if it started
-	status  model.TurnStatus // running, parked or how it ended
-	err     string
-}
-
-// turnLog logs what became of turns, once it is committed. It knows when a turn
+// turnLog logs what became of turns, once it is committed: see store.Committed. It knows when a turn
 // started only if that was here, so a line without a duration is about one that
 // started at another instance or before the last start of this one.
 type turnLog struct {
@@ -45,27 +28,27 @@ func newTurnLog(log *slog.Logger) *turnLog {
 	return &turnLog{log: log, started: map[string]time.Time{}}
 }
 
-func (l *turnLog) add(changes []turnChange) {
+func (l *turnLog) add(changes []store.TurnChange) {
 	if len(changes) == 0 || !l.log.Enabled(context.Background(), slog.LevelDebug) {
 		return
 	}
 	for _, c := range changes {
-		attrs := []any{"thread", c.thread.ID, "turn", c.turn, "tenant", c.thread.Scope.Tenant(), "runtime", c.thread.Runtime}
-		switch c.status {
+		attrs := []any{"thread", c.Thread.ID, "turn", c.Turn, "tenant", c.Thread.Scope.Tenant(), "runtime", c.Thread.Runtime}
+		switch c.Status {
 		case model.TurnRunning:
-			l.start(c.turn)
-			l.log.Debug(LogTurnStarted, append(attrs, "attempt", c.attempt)...)
+			l.start(c.Turn)
+			l.log.Debug(model.LogTurnStarted, append(attrs, "attempt", c.Attempt)...)
 		case model.TurnParked:
-			l.log.Debug(LogTurnParked, attrs...)
+			l.log.Debug(model.LogTurnParked, attrs...)
 		default:
-			attrs = append(attrs, "status", string(c.status))
-			if took, ok := l.end(c.turn); ok {
+			attrs = append(attrs, "status", string(c.Status))
+			if took, ok := l.end(c.Turn); ok {
 				attrs = append(attrs, "duration", took.Round(time.Millisecond))
 			}
-			if c.err != "" {
-				attrs = append(attrs, "error", c.err)
+			if c.Err != "" {
+				attrs = append(attrs, "error", c.Err)
 			}
-			l.log.Debug(LogTurnEnded, attrs...)
+			l.log.Debug(model.LogTurnEnded, attrs...)
 		}
 	}
 }
@@ -90,25 +73,4 @@ func (l *turnLog) end(turn string) (time.Duration, bool) {
 	at, ok := l.started[turn]
 	delete(l.started, turn)
 	return time.Since(at), ok
-}
-
-func (f watched) StartTurn(ctx context.Context, turn, runtimeVersion string, caps model.Capabilities) (int, error) {
-	n, err := f.Fenced.StartTurn(ctx, turn, runtimeVersion, caps)
-	f.changed(turnChange{turn: turn, attempt: n, status: model.TurnRunning})
-	return n, err
-}
-
-func (f watched) ParkTurn(ctx context.Context, turn string) error {
-	f.changed(turnChange{turn: turn, status: model.TurnParked})
-	return f.Fenced.ParkTurn(ctx, turn)
-}
-
-func (f watched) EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error {
-	f.changed(turnChange{turn: turn, status: status, err: errMsg})
-	return f.Fenced.EndTurn(ctx, turn, status, result, errMsg)
-}
-
-func (f watched) changed(c turnChange) {
-	c.thread = f.Thread()
-	*f.turns = append(*f.turns, c)
 }

@@ -49,6 +49,9 @@ export function publisher({ version, commit, repository, token, run = start, wai
   // there and if it couldn't ask. Drafts are only in it for a token that may write.
   const releases = () => JSON.parse(must("gh", "api", "--paginate", "--slurp", `repos/${repository}/releases?per_page=100`)).flat();
 
+  /** Whether this version has a release that everybody can see. */
+  const released = () => releases().some((r) => r.tag_name === version && !r.draft);
+
   /** Whether this version is, among those that are public, what everybody should get. */
   const latest = () => isLatest(version, releases().filter((r) => !r.draft && !r.prerelease).map((r) => r.tag_name));
 
@@ -106,7 +109,7 @@ export function publisher({ version, commit, repository, token, run = start, wai
       const found = ["sdk", "cli"].map((name) => {
         const versions = onNPM(name);
         // Its checksums would be those of other files.
-        if (name === "cli" && versions.includes(number) && !releases().some((r) => r.tag_name === version && !r.draft)) {
+        if (name === "cli" && versions.includes(number) && !released()) {
           return `@botcore/cli ${number} is on npm, but the release that it fetches from isn't public. Take a new version`;
         }
         return version.includes("-") ? refusal(name, versions, "next") : undefined;
@@ -147,6 +150,8 @@ export function publisher({ version, commit, repository, token, run = start, wai
     },
 
     image(archive) {
+      // The job can run again long after the one that made the release, which may be gone since.
+      if (!released()) throw new Error(`the release ${version} isn't public, so its image isn't pushed either`);
       const image = `docker://ghcr.io/${repository.toLowerCase()}`;
       const there = run("skopeo", "inspect", "--config", `${image}:${number}`);
       if (there.ok) {
