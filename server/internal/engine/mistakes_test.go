@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/server/driver"
+	"github.com/prettysmartdev/botcore/server/driver/queuetest"
 	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -22,12 +23,15 @@ const caught = "a mistake in botcore was caught"
 // mistaken is a store that panics in the next call of one kind.
 type mistaken struct {
 	store.Store
-	in   string
-	left atomic.Int32
+	in     string
+	left   atomic.Int32
+	failed atomic.Int32
+	err    error // if set, the call fails with it instead
 }
 
 func (s *mistaken) call(name string) {
 	if name == s.in && s.left.Add(-1) >= 0 {
+		s.failed.Add(1)
 		panic("a mistake of the test in " + name)
 	}
 }
@@ -63,6 +67,10 @@ func (s *mistaken) Claim(ctx context.Context, thread, owner string, ttl time.Dur
 
 // FencedTree panics while the transaction is open.
 func (s *mistaken) FencedTree(ctx context.Context, l model.Lease, fn func(store.Fenced) error) error {
+	if s.err != nil && s.left.Add(-1) >= 0 {
+		s.failed.Add(1)
+		return s.err
+	}
 	return s.Store.FencedTree(ctx, l, func(f store.Fenced) error {
 		s.call("FencedTree")
 		return fn(f)
@@ -130,5 +138,28 @@ func TestMistakeEndsOneLook(t *testing.T) {
 				t.Errorf("got turn %s; want %s", a.Turn.ID, turn)
 			}
 		})
+	}
+}
+
+// deafQueue is a driver that panics at each wake.
+type deafQueue struct{ driver.Queue }
+
+func (deafQueue) Wake(context.Context, driver.Wake) error { panic("a mistake of the test") }
+
+// What is committed has succeeded, whatever goes wrong when it is announced. The
+// sweep finds the thread.
+func TestMistakeInAnAnnouncement(t *testing.T) {
+	log := &written{}
+	r := newRigOn(t, func(o *engine.Options) {
+		o.Queue = deafQueue{queuetest.NewThrowaway(t, queuetest.Modes[0])}
+		o.Logger = slog.New(slog.NewTextHandler(log, nil))
+	}, func(st store.Store) store.Store { return st })
+	rn := r.connect("r1", "agent", "v1", 5)
+	thread, turn := r.submit("agent")
+	if lines := log.lines(caught); len(lines) == 0 || !strings.Contains(lines[0], "thread="+thread) {
+		t.Errorf("the log says %q; want the mistake, with the thread", lines)
+	}
+	if a := rn.assignment(); a.Turn.ID != turn {
+		t.Errorf("got turn %s; want %s", a.Turn.ID, turn)
 	}
 }

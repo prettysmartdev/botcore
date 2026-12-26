@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -405,4 +406,34 @@ func TestAnnouncements(t *testing.T) {
 	does("a row whose call waits here", "work", submit(f, "here", model.SubmitQueue))
 	put(f, "00000000-0000-4000-8000-000000000003", store.OriginAPI)
 	does("one that waits here and one that waits elsewhere", "work decided", submit(f, "here", model.SubmitQueue))
+}
+
+// clumsy is a driver that panics at the wake of one thread.
+type clumsy struct {
+	*queuetest.Throwaway
+	woken []string
+}
+
+func (q *clumsy) Wake(_ context.Context, w driver.Wake) error {
+	if w.Thread == "a" {
+		panic("a mistake of the test")
+	}
+	q.woken = append(q.woken, w.Thread)
+	return nil
+}
+
+// A mistake in one part of an announcement keeps none of the others back.
+func TestMistakeInOnePartOfAnAnnouncement(t *testing.T) {
+	st, q := &given{telling: telling{Store: dbtest.Open(t).Store}}, &clumsy{Throwaway: queuetest.NewThrowaway(t, queuetest.Modes[0])}
+	e, err := New(st, Filled(Options{Workers: 1, LeaseTTL: time.Second, MaxAttempts: 1, Queue: q}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.announce(t.Context(), store.Committed{Wakes: []driver.Wake{{Thread: "a"}, {Thread: "b"}}, Events: true, Deleted: true})
+	if !slices.Equal(q.woken, []string{"b"}) {
+		t.Errorf("woken: %q; want b", q.woken)
+	}
+	if got := st.told(t, e); got != "stored deleted" {
+		t.Errorf("the others were told of %q; want what was stored and deleted", got)
+	}
 }

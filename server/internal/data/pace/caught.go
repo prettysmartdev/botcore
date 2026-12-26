@@ -1,13 +1,17 @@
 package pace
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
 )
 
+// ErrCaught is the error of a mistake that Caught has logged already.
+var ErrCaught = errors.New("a mistake in botcore")
+
 // Caught runs fn, and is for what goes on beside the calls: one thread, job or
-// look must not end the server for all others. If fn panics, that is an error, and
+// look must not end the server for all others. If fn panics, that is ErrCaught, and
 // one line in the log says so, with doing, the stack and about, such as the thread.
 // Whoever calls it treats that as any other failure of fn.
 //
@@ -15,8 +19,8 @@ import (
 func Caught(log *slog.Logger, doing string, fn func() error, about ...any) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			// Not as an error that it wraps: this is never what a caller expects.
-			err = fmt.Errorf("a mistake in botcore: %v", p)
+			// It doesn't wrap p, which could look like an error that a caller expects.
+			err = fmt.Errorf("%w: %v", ErrCaught, p)
 			log.With(about...).Error("a mistake in botcore was caught, and the rest goes on", "doing", doing, "err", err, "stack", string(debug.Stack()))
 		}
 	}()

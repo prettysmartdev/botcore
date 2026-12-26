@@ -23,8 +23,8 @@ func TestCaught(t *testing.T) {
 		t.Errorf("logged %q; want nothing", out.String())
 	}
 	err := Caught(log, "a thing", func() error { panic(errLook) }, "thread", "t1")
-	if err == nil || errors.Is(err, errLook) {
-		t.Errorf("got %v; want an error of its own", err)
+	if !errors.Is(err, ErrCaught) || errors.Is(err, errLook) {
+		t.Errorf("got %v; want ErrCaught alone", err)
 	}
 	line := out.String()
 	for _, want := range []string{"level=ERROR", "a mistake in botcore was caught", `doing="a thing"`, "thread=t1", errLook.Error(), "TestCaught"} {
