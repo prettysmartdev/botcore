@@ -58,8 +58,9 @@ type env struct {
 
 // machine is a host with an awman daemon and the runner beside it.
 type machine struct {
-	e      *env
-	dir    string
+	e   *env
+	dir string
+	// daemon is nil if the stand-in runs in the test's own process.
 	daemon *proc
 	runner *proc
 }
@@ -96,7 +97,8 @@ func newEnv(t *testing.T, lease time.Duration) *env {
 		e.addr = freeAddr(t)
 		e.botcore = &proc{name: "botcore", path: filepath.Join(bin, "botcore"), args: []string{"serve"},
 			log: filepath.Join(dir, "botcore.log"), env: []string{db, "BOTCORE_TOKEN=" + token, "BOTCORE_LISTEN=" + e.addr,
-				"BOTCORE_LEASE_TTL=" + lease.String(), "BOTCORE_SWEEP_INTERVAL=100ms", "BOTCORE_MAX_ATTEMPTS=5"}}
+				"BOTCORE_LEASE_TTL=" + lease.String(), "BOTCORE_SWEEP_INTERVAL=100ms", "BOTCORE_MAX_ATTEMPTS=5",
+				"BOTCORE_DELETION_REDELIVERY=2s"}}
 		e.start(e.botcore)
 		e.until("botcore to serve", func() bool { return e.botcore.said("botcore is serving") || !e.botcore.running() })
 		if e.botcore.running() {
@@ -121,7 +123,9 @@ func (e *env) close() {
 	}
 	e.ledger.close()
 	for _, m := range e.machines {
-		m.daemon.stop() // and with it the agents
+		if m.daemon != nil {
+			m.daemon.stop() // and with it the agents
+		}
 	}
 	for _, a := range e.ledger.alive() {
 		daemontest.KillGroup(a.pid)
@@ -162,19 +166,10 @@ func (e *env) start(p *proc) {
 func (e *env) addMachine(url string) *machine {
 	e.t.Helper()
 	bin, n := binaries(e.t), len(e.machines)
-	m := &machine{e: e, dir: filepath.Join(e.dir, fmt.Sprintf("m%d", n))}
-	if err := os.Mkdir(m.dir, 0o700); err != nil {
-		e.t.Fatal(err)
-	}
-	socket, config := filepath.Join(m.dir, "api.sock"), filepath.Join(m.dir, "runner.toml")
-	text := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 4\n[[runtime]]\nname = \"coder\"\nagent = \"claude\"\n", url, socket)
-	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
-		e.t.Fatal(err)
-	}
+	m := e.newMachine(url, "api.sock")
+	socket := filepath.Join(m.dir, "api.sock")
 	m.daemon = &proc{name: "awman", path: filepath.Join(bin, "fakeawman"), args: []string{m.dir, filepath.Join(bin, "fakeagent")},
 		log: filepath.Join(e.dir, fmt.Sprintf("awman-%d.log", n)), env: []string{"KILLTEST_LEDGER=" + e.ledger.srv.URL, "KILLTEST_STOP_TAKES=" + stopTakes.String()}}
-	m.runner = m.newRunner(fmt.Sprintf("runner-%d", n))
-	e.machines = append(e.machines, m)
 	e.start(m.daemon)
 	api, err := daemon.Dial(socket)
 	if err != nil {
@@ -183,6 +178,25 @@ func (e *env) addMachine(url string) *machine {
 	defer api.Close()
 	e.until("the daemon to answer", func() bool { _, err := api.Status(e.ctx); return err == nil })
 	e.start(m.runner)
+	return m
+}
+
+// newMachine makes a machine whose runner finds botcore at url and awman at the
+// socket in the machine's directory. Nothing is started.
+func (e *env) newMachine(url, socket string) *machine {
+	e.t.Helper()
+	n := len(e.machines)
+	m := &machine{e: e, dir: filepath.Join(e.dir, fmt.Sprintf("m%d", n))}
+	if err := os.Mkdir(m.dir, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	text := fmt.Sprintf("botcore = %q\nawman_socket = %q\nmax_threads = 4\n[[runtime]]\nname = \"coder\"\nagent = \"claude\"\n",
+		url, filepath.Join(m.dir, socket))
+	if err := os.WriteFile(filepath.Join(m.dir, "runner.toml"), []byte(text), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	m.runner = m.newRunner(fmt.Sprintf("runner-%d", n))
+	e.machines = append(e.machines, m)
 	return m
 }
 
@@ -348,8 +362,8 @@ func (e *env) wantEnd(tn *turn, status, text string) ending {
 // lost is in the error of a turn whose runner went away.
 const lost = "lost its runner"
 
-// ids matches awman's ids of sessions and commands.
-var ids = regexp.MustCompile(`(ses|cmd)_[0-9a-f]{8,}`)
+// ids matches awman's ids of sessions, commands and snapshots.
+var ids = regexp.MustCompile(`(ses|cmd)_[0-9a-f]{8,}|git-refs\.1\.[0-9a-f]+`)
 
 // finish runs one more turn on each thread, which has to end well, and then
 // checks everything that has to be so at the end of a test. The files are those
@@ -405,7 +419,7 @@ func (e *env) checkSecrets(th core.ThreadID) {
 		if err != nil {
 			e.t.Fatal(err)
 		}
-		for _, secret := range []string{repo, "secret-app", e.dir, "api.sock", buildDir, token, e.addr, "dial tcp"} {
+		for _, secret := range []string{repo, "secret-app", e.dir, "api.sock", "gate.sock", buildDir, token, e.addr, "dial tcp"} {
 			if strings.Contains(string(data), secret) {
 				e.t.Errorf("the log has %q: %s", secret, data)
 			}

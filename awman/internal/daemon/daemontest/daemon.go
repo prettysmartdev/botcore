@@ -66,6 +66,9 @@ type Daemon struct {
 	commands []*command
 	keys     map[string]*answer
 
+	// store is the remote side of the snapshots. It isn't part of the daemon.
+	store *store
+
 	// What the test has set.
 	agent         Agent
 	setup         func(ctx context.Context, s Session) error
@@ -78,6 +81,9 @@ type Daemon struct {
 	lateEvents    bool
 	failPush      *Failure
 	loseAnswers   int
+	snapshotsOff  bool
+	holdSnapshots bool
+	failSnapshots string
 }
 
 // session is awman's record of a clone.
@@ -87,11 +93,18 @@ type session struct {
 	labels                 map[string]string
 	status                 string
 	setup, setupError      string
-	setupStage             string
+	setupStage, setupCode  string
 	created                string
 	closed                 string
 	stopSetup              context.CancelFunc
 	profiles               map[string]*profile
+
+	files                     string // what the clone holds
+	snapshotKey, snapshotFrom string
+	// epoch is the highest lease epoch that the session has seen.
+	epoch uint64
+	// snapshots are those that the session knows, the latest last.
+	snapshots []*snapshot
 }
 
 // profile is where an agent keeps its conversations. awman has it once per
@@ -155,7 +168,7 @@ func Start(t testing.TB) *Daemon {
 func newDaemon(t host, dir string) *Daemon {
 	return &Daemon{
 		t: t, dir: dir, socket: filepath.Join(dir, "api.sock"),
-		changed: make(chan struct{}), keys: map[string]*answer{}, maxJobs: DefaultMaxJobs,
+		changed: make(chan struct{}), keys: map[string]*answer{}, store: newStore(), maxJobs: DefaultMaxJobs,
 		agent: func(context.Context, *Run) error { return nil },
 	}
 }
@@ -331,6 +344,7 @@ func (d *Daemon) Kill() {
 //     sandbox is stopped first.
 //   - A queued command stays queued.
 //   - A session that was being set up has failed, and is closed.
+//   - A pending snapshot has failed, with daemon_restarted.
 //
 // Of a running command, awman still has the events that somebody has read. The
 // others are lost, and new ones take their numbers.
@@ -339,6 +353,7 @@ func (d *Daemon) Restart() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, s := range d.sessions {
+		s.failPending("daemon_restarted", "awman stopped before the snapshot was stored")
 		if s.status != closed && s.setup != daemon.SetupReady {
 			if s.setup != daemon.SetupFailed {
 				s.setup, s.setupError, s.setupStage = daemon.SetupFailed, "Server restarted during session setup", "server_restart"
@@ -458,6 +473,8 @@ type Session struct {
 	// Status is "active", "closing" or "closed", and Setup as in
 	// daemon.Session.
 	Status, Setup string
+	// SnapshotKey and SnapshotFrom are empty for a session without them.
+	SnapshotKey, SnapshotFrom string
 }
 
 // Command is what a test can see of a command.

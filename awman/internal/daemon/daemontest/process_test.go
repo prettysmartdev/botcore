@@ -17,6 +17,12 @@ import (
 // their prompt.
 func shell(t *testing.T) (daemon.API, string) {
 	t.Helper()
+	d, dir := shellDaemon(t)
+	return d.Client(), dir
+}
+
+func shellDaemon(t *testing.T) (*Daemon, string) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "aw")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +38,7 @@ func shell(t *testing.T) (daemon.API, string) {
 		stop()
 		_ = os.RemoveAll(dir)
 	})
-	return d.Client(), dir
+	return d, dir
 }
 
 func TestProcessReports(t *testing.T) {
@@ -53,6 +59,36 @@ func TestProcessReports(t *testing.T) {
 	}
 	if got := strings.Join(said, ","); got != "a line,plain,bye" {
 		t.Errorf("the agent said %q", got)
+	}
+}
+
+// A process changes what its session's clone holds, and the next clone of the
+// branch has what it pushed.
+func TestProcessWritesFiles(t *testing.T) {
+	d, _ := shellDaemon(t)
+	c := d.Client()
+	clone := func() string {
+		s, err := c.CreateSession(t.Context(), newID("key"), daemon.NewSession{Repo: repo, Branch: "b", Push: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	first := clone()
+	write := `echo '{"files":"v1"}'`
+	if cmd := ended(t, c, submit(t, c, first, "p", write+`; exit 1`)); cmd.Status != daemon.Failed || d.Files(first) != "v1" {
+		t.Errorf("the command is %s, and the files are %q", cmd.Status, d.Files(first))
+	}
+	if got := d.Files(clone()); got != "" || d.Branch(repo, "b") != "" {
+		t.Errorf("a new clone has the files %q, which nobody pushed", got)
+	}
+	ended(t, c, submit(t, c, first, "p", write+`; echo '{"commit":"c0ffee"}'`))
+	if got := d.Files(clone()); got != "v1" || d.Branch(repo, "b") != "v1" {
+		t.Errorf("a new clone has the files %q, want those of the branch", got)
+	}
+	ended(t, c, submit(t, c, first, "p", `echo '{"files":""}'`))
+	if d.Files(first) != "" {
+		t.Errorf("the files are %q, want none", d.Files(first))
 	}
 }
 

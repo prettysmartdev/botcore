@@ -29,8 +29,9 @@ const (
 )
 
 // newHTTP makes the HTTP client for a socket. The socket is looked up for every
-// new connection, because a daemon that starts again may use another one.
-func newHTTP(socket func() (string, error)) *http.Client {
+// new connection, because a daemon that starts again may use another one. header
+// is how long awman may take to begin an answer, or 0 for no limit.
+func newHTTP(socket func() (string, error), header time.Duration) *http.Client {
 	var d net.Dialer
 	return &http.Client{
 		Transport: &http.Transport{
@@ -44,7 +45,7 @@ func newHTTP(socket func() (string, error)) *http.Client {
 			DisableCompression:    true,
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
-			ResponseHeaderTimeout: headerLimit,
+			ResponseHeaderTimeout: header,
 		},
 		// awman redirects nothing.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -60,6 +61,9 @@ type request struct {
 	header http.Header
 	// body is sent as JSON, unless it is nil.
 	body any
+	// wait is how much longer than usual the call may take, because awman was
+	// asked to wait before it answers.
+	wait time.Duration
 }
 
 // repeatable is the header of a request that net/http may send again if a
@@ -92,7 +96,11 @@ func (c *Client) send(ctx context.Context, r request) (*http.Response, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := c.http.Do(req)
+	via := c.http
+	if r.wait > 0 {
+		via = c.slow
+	}
+	res, err := via.Do(req)
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("asking awman: %w", ctx.Err())
 	}
@@ -109,7 +117,7 @@ func (c *Client) send(ctx context.Context, r request) (*http.Response, error) {
 // call makes a call and decodes its answer into out, unless out is nil. It
 // returns the status of the answer.
 func (c *Client) call(ctx context.Context, r request, out any) (int, error) {
-	limited, cancel := context.WithTimeoutCause(ctx, c.limit, errors.New("awman did not answer in time"))
+	limited, cancel := context.WithTimeoutCause(ctx, c.limit+r.wait, errors.New("awman did not answer in time"))
 	defer cancel()
 	res, err := c.send(limited, r)
 	if err != nil {

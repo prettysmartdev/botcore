@@ -122,6 +122,12 @@ func (l *ledger) expect(prompt string, th core.ThreadID) {
 	l.threads[prompt] = th
 }
 
+func (l *ledger) threadOf(prompt string) core.ThreadID {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.threads[prompt]
+}
+
 func (l *ledger) arrivals() []arrival {
 	l.mu.Lock()
 	defer l.mu.Unlock()
