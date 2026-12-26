@@ -126,7 +126,9 @@ type process struct {
 	submit     func(ctx context.Context, c daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error)
 	command    func(ctx context.Context, id string, next func() (daemon.Command, error)) (daemon.Command, error)
 	unfinished func(next func() ([]daemon.Command, error)) ([]daemon.Command, error)
-	events     func(daemon.Event) // sees each one before the runner does
+	events     func(daemon.Event)                     // sees each one before the runner does
+	release    func(ctx context.Context, keep string) // runs before a release reaches awman
+	create     func(daemon.Session) daemon.Session    // changes awman's answer
 
 	dead chan struct{}
 	once sync.Once
@@ -164,7 +166,13 @@ func (p *process) Sessions(ctx context.Context, labels map[string]string) ([]dae
 }
 
 func (p *process) CreateSession(ctx context.Context, key string, s daemon.NewSession) (daemon.Session, error) {
-	return through(ctx, p, func() (daemon.Session, error) { return p.API.CreateSession(ctx, key, s) })
+	return through(ctx, p, func() (daemon.Session, error) {
+		made, err := p.API.CreateSession(ctx, key, s)
+		if err == nil && p.create != nil {
+			made = p.create(made)
+		}
+		return made, err
+	})
 }
 
 func (p *process) Session(ctx context.Context, id string) (daemon.Session, error) {
@@ -615,6 +623,9 @@ func (p *process) SnapshotState(ctx context.Context, session, id string, wait ti
 func (p *process) ReleaseSnapshots(ctx context.Context, repo, key string, epoch uint64, keep string) (int, int, error) {
 	type counts struct{ removed, failed int }
 	c, err := through(ctx, p, func() (counts, error) {
+		if p.release != nil {
+			p.release(ctx, keep)
+		}
 		removed, failed, err := p.API.ReleaseSnapshots(ctx, repo, key, epoch, keep)
 		return counts{removed, failed}, err
 	})

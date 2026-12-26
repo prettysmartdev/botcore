@@ -43,8 +43,7 @@ type snaps struct {
 	// gone are the snapshots that were stored and then removed.
 	gone map[string]bool
 	// again are those that awman named as the newest after it had removed them.
-	// The runner can't tell, and what is right then is an open question for
-	// awman, so a ref that names one is logged and is no failure.
+	// awman never does: a session without changes gets a new snapshot then.
 	again map[string]bool
 	// lost are those that the test has removed behind awman's back.
 	lost   map[string]bool
@@ -208,7 +207,7 @@ func (h *host) passed(name string, req []byte, status int, answer []byte) {
 		switch {
 		case id == "" || here[id] || s.lost[id]:
 		case s.again[id]:
-			s.t.Logf("known: awman named a snapshot again that it had removed, and the ref of thread %s has it (after %q)", th, name)
+			s.t.Errorf("awman named a snapshot again that it had removed, and the ref of thread %s has it (after %q)", th, name)
 		default:
 			s.t.Errorf("after %q, the ref of thread %s is %q, which awman doesn't have stored; it has %v", name, th, id, h.d.Snapshots(repo, string(th)))
 		}
@@ -239,7 +238,8 @@ func (h *host) started(run *daemontest.Run, files string) {
 		if id := s.refs[s.ledger.threadOf(run.Prompt)][rt.RefSnapshot]; of.from != id {
 			s.t.Errorf("a new session starts from the snapshot %q, and the ref is %q", of.from, id)
 		}
-		if files != of.files {
+		// awman merges the branch into a snapshot that is older than it.
+		if files != of.files && !(of.from != "" && holds(files, of.files)) {
 			s.t.Errorf("the first agent of a new session found the files %s, want %s", files, of.files)
 		}
 	}
@@ -376,4 +376,19 @@ func (s *snaps) cancelled(th core.ThreadID, name string, need ...string) *turn {
 	}
 	s.wantEnd(tn, "cancelled", "")
 	return tn
+}
+
+// holds reports whether files have every file of want as it is there. A clone
+// that starts from a snapshot has more if its branch has moved on since.
+func holds(files, want string) bool {
+	var got, all map[string]json.RawMessage
+	if json.Unmarshal([]byte(files), &got) != nil || json.Unmarshal([]byte(want), &all) != nil {
+		return false
+	}
+	for name, file := range all {
+		if string(got[name]) != string(file) {
+			return false
+		}
+	}
+	return true
 }

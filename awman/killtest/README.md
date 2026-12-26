@@ -72,15 +72,12 @@ the test compares the two:
 | `TestLateRequestOfOldOwner` | A request reaches awman after another runner took the thread over |
 | `TestKillWhileDeleting` | The runner dies as it removes the snapshots of a deleted thread |
 | `TestCancelWhileSnapshotIsTaken`, `TestCancelBeforeGoodEndIsStored`, `TestSessionClosedAfterCancel`, `TestCancelledFirstTurnAfterMove` | Nobody dies, and a cancel or a closed session comes between a turn and the store of where its files are |
+| `TestReleasedSnapshotIsNamedAgain` | A turn fails without a change after its session's snapshot was removed |
 | `TestSnapshotsRandomly` | Five turns that end in different ways, with random kills and moves |
 
-`TestReleasedSnapshotIsNamedAgain` shows what is wrong and not settled yet, and is skipped: awman can name a
-snapshot again that it has removed. If that happens in a round of `TestSnapshotsRandomly`, the round logs
-it and ends. This runs the test, and it fails:
-
-```sh
-BOTCORE_AWMAN_KILL_KNOWN=1 go test -race -count=1 -v -run TestReleasedSnapshotIsNamedAgain ./killtest
-```
+`TestReleasedSnapshotIsNamedAgain` checks that awman never names a snapshot again that it has removed: a
+session without changes gets a new one. The stand-in also refuses a push to a branch that has moved on, and
+merges the branch into a clone that starts from an older snapshot, as awman does.
 
 ## How to run them
 

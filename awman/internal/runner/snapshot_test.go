@@ -57,9 +57,11 @@ func (f *fixture) wantSnapshot(files string) string {
 
 func (f *fixture) wantNoSnapshot() {
 	f.t.Helper()
-	if id, got := f.Refs()[RefSnapshot].Value, f.stored(); id != "" || len(got) != 0 {
-		f.t.Errorf("the ref is %q and awman has %+v, want no snapshot", id, got)
+	if id := f.Refs()[RefSnapshot].Value; id != "" {
+		f.t.Errorf("the ref is %q, want no snapshot", id)
 	}
+	// awman removes it after the turn, in the background.
+	f.until("awman to have no snapshot of the thread", func() bool { return len(f.stored()) == 0 })
 }
 
 // A turn that fails has its files on this machine only, so awman stores a
@@ -444,5 +446,85 @@ func TestOpenReleasesOlderSnapshots(t *testing.T) {
 	kept := f.Refs()[RefSnapshot].Value
 	if got := f.stored(); len(got) != 1 || got[0].ID != kept || got[0].Files != "v1" {
 		t.Errorf("awman has %+v and the ref is %q, want only this turn's snapshot", got, kept)
+	}
+}
+
+// A slow remote does not hold up a turn that is over: awman removes the
+// snapshot in the background. The next snapshot waits until that is done, so
+// that the clean-up can't remove it.
+func TestSlowReleaseHoldsUpNoTurn(t *testing.T) {
+	slow, reached := make(chan struct{}), make(chan struct{}, 8)
+	f := start(t, setup{api: func(_ *fixture, p *process) {
+		p.release = func(ctx context.Context, keep string) {
+			if keep != "" {
+				return
+			}
+			reached <- struct{}{}
+			select {
+			case <-slow:
+			case <-ctx.Done():
+			}
+		}
+	}})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	first := f.Submit("one")
+	<-reached // of the thread's opening
+	slow <- struct{}{}
+	f.end(first, runtimetest.Failed)
+	f.wantSnapshot("v1")
+	f.writes("two", "v2", nil)
+	f.must("two") // it ends while awman is still asked to remove the snapshot
+	<-reached
+	if got := f.stored(); len(got) == 0 {
+		t.Error("the snapshot is gone before awman was asked to remove it")
+	}
+	// The next turn fails, and its snapshot is not taken before the clean-up
+	// is over: that one names no snapshot, and would remove it.
+	ended := make(chan struct{})
+	f.agent("three", func(_ context.Context, run *daemontest.Run) error {
+		defer close(ended)
+		if err := run.Write("v3"); err != nil {
+			return err
+		}
+		return errors.New("the agent gave up")
+	})
+	turn := f.Submit("three")
+	f.untilClosed("the agent to end", ended)
+	time.Sleep(100 * time.Millisecond)
+	for _, s := range f.stored() {
+		if s.Files == "v3" {
+			t.Error("a snapshot was taken while a clean-up without one was under way")
+		}
+	}
+	close(slow)
+	f.end(turn, runtimetest.Failed)
+	f.wantSnapshot("v3")
+}
+
+// awman takes only so many releases at a time. The runner asks again.
+func TestReleaseWhileAwmanIsBusy(t *testing.T) {
+	f := start(t, setup{})
+	f.writes("one", "v1", errors.New("the agent gave up"))
+	f.fails("one", "failed in awman")
+	f.wantSnapshot("v1")
+	f.d.BusyReleases(3)
+	f.writes("two", "v2", nil)
+	f.must("two")
+	f.wantNoSnapshot()
+}
+
+// An awman that says it has snapshots and makes a clone without them would
+// start a thread from other files later. The turn fails instead.
+func TestCloneWithoutSnapshots(t *testing.T) {
+	f := start(t, setup{api: func(_ *fixture, p *process) {
+		p.create = func(s daemon.Session) daemon.Session { s.SnapshotKey = ""; return s }
+	}})
+	turn := f.fails("one", "a clone without snapshots")
+	f.wantNoLeak(turn, f.end(turn, runtimetest.Failed))
+	f.wantStarts("one", 0)
+	for _, made := range f.d.Sessions() {
+		if made.Status != "closed" {
+			t.Errorf("the clone without snapshots is left %s", made.Status)
+		}
 	}
 }

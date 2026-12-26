@@ -107,6 +107,37 @@ func TestSnapshotUnchanged(t *testing.T) {
 	}
 }
 
+// A snapshot that was released is never named again: a session that has not
+// changed since gets a new one.
+func TestSnapshotUnchangedAfterARelease(t *testing.T) {
+	d := Start(t)
+	c := d.Client()
+	id := newSnapshots(t, c, "")
+	first := save(t, d, c, id, "one", waiting(1))
+	if removed, failed, err := c.ReleaseSnapshots(t.Context(), repo, key, 1, ""); removed != 1 || failed != 0 || err != nil {
+		t.Fatalf("the release: %d, %d, %v", removed, failed, err)
+	}
+	s := save(t, d, c, id, "one", waiting(1))
+	if !s.Changed || s.ID == first.ID || s.State != daemon.SnapshotStored {
+		t.Errorf("after the release: %+v, want a new snapshot", s)
+	}
+	if got := d.Snapshots(repo, key); len(got) != 1 || got[0].ID != s.ID {
+		t.Errorf("awman has %+v", got)
+	}
+}
+
+func TestBusyReleases(t *testing.T) {
+	d := Start(t)
+	c := d.Client()
+	d.BusyReleases(1)
+	if _, _, err := c.ReleaseSnapshots(t.Context(), repo, key, 1, ""); daemon.Code(err) != "worker_busy" {
+		t.Errorf("the first release: %v, want worker_busy", err)
+	}
+	if _, _, err := c.ReleaseSnapshots(t.Context(), repo, key, 1, ""); err != nil {
+		t.Errorf("the second release: %v", err)
+	}
+}
+
 func TestSnapshotPruning(t *testing.T) {
 	d := Start(t)
 	c := d.Client()

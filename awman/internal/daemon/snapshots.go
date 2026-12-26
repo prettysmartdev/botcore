@@ -16,6 +16,9 @@ const (
 	// saveLimit is the same for a snapshot that is only saved on this machine,
 	// and for removing snapshots. Either can be a lot of work.
 	saveLimit = time.Minute
+	// releaseLimit is for the answer to a release. awman takes up to two
+	// minutes for it when the remote is slow.
+	releaseLimit = 150 * time.Second
 	// maxStateWait is the longest that awman waits for a final state.
 	maxStateWait = 30 * time.Second
 )
@@ -84,7 +87,7 @@ func (c *Client) ReleaseSnapshots(ctx context.Context, repo, key string, epoch u
 	}
 	var w wireReleased
 	if _, err := c.call(ctx, request{
-		method: "POST", path: "/worker/snapshots/release", header: repeatable(), wait: saveLimit, body: body,
+		method: "POST", path: "/worker/snapshots/release", header: repeatable(), wait: releaseLimit, body: body,
 	}, &w); err != nil {
 		return 0, 0, err
 	}

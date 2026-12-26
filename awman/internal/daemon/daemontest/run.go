@@ -390,8 +390,13 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 		case d.failPush != nil:
 			result["pushed"] = nil
 			fail("push", d.failPush.Code, d.failPush.Message)
+		case d.store.branch(branch{c.session.repo, c.session.branch}) != c.session.remote:
+			// Someone else pushed to the branch since this clone had it.
+			result["pushed"] = nil
+			fail("push", "push_failed", "the remote rejected the push (non-fast-forward)")
 		default:
 			d.store.pushed(branch{c.session.repo, c.session.branch}, c.session.files)
+			c.session.remote = c.session.files
 			result["pushed"] = map[string]any{"remote": "origin", "branch": c.session.branch, "sha": r.commit}
 		}
 	}

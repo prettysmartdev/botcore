@@ -84,6 +84,7 @@ type Daemon struct {
 	snapshotsOff  bool
 	holdSnapshots bool
 	failSnapshots string
+	busyReleases  int
 }
 
 // session is awman's record of a clone.
@@ -100,6 +101,7 @@ type session struct {
 	profiles               map[string]*profile
 
 	files                     string // what the clone holds
+	remote                    string // what its branch held on the remote when the clone last had it
 	snapshotKey, snapshotFrom string
 	// epoch is the highest lease epoch that the session has seen.
 	epoch uint64

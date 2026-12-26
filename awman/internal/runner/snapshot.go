@@ -59,6 +59,15 @@ func (s *session) take(turn context.Context) (id string, ok bool, err error) {
 	}
 	ctx, done := context.WithTimeout(context.WithoutCancel(turn), s.rt.o.SnapshotWait)
 	defer done()
+	// A clean-up that names no snapshot would remove the one that is taken
+	// here, so it is over first.
+	if s.tidying != nil {
+		select {
+		case <-s.tidying:
+		case <-ctx.Done():
+			return "", true, errors.New("awman was still removing the thread's older snapshots, so no new one was taken")
+		}
+	}
 	// Named as kept is only what botcore has stored.
 	snap, err := s.rt.api.TakeSnapshot(ctx, s.id, daemon.TakeSnapshot{Epoch: s.epoch(), Wait: true, Stored: s.snapshot})
 	if daemon.Code(err) == noSnapshots {
@@ -157,18 +166,45 @@ func (s *session) point(st *runtime.Step) (stored func()) {
 	}
 }
 
-// release tells awman which of the thread's snapshots is still needed: keep,
-// or none if it is empty. awman removes the others, and never one of a later
-// owner. It can't fail anything: what wasn't removed goes the next time.
+// busy is awman's code for too many requests of one kind at a time.
+const busy = "worker_busy"
+
+// tidy tells awman which of the thread's snapshots is still needed: keep, or
+// none if it is empty. It does so in the background, since a slow remote must
+// not hold up a turn that is over, and one clean-up at a time, in their order.
+func (s *session) tidy(keep string) {
+	before, done := s.tidying, make(chan struct{})
+	s.tidying = done
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		ctx, stop := context.WithTimeout(context.Background(), s.rt.o.ReleaseWait)
+		defer stop()
+		s.release(ctx, keep)
+	}()
+}
+
+// release asks awman to remove the thread's snapshots but keep. awman removes
+// never one of a later owner. It can't fail anything: what wasn't removed goes
+// the next time.
 func (s *session) release(ctx context.Context, keep string) {
 	if on, err := s.rt.capable(ctx); err != nil || !on {
 		return
 	}
-	removed, failed, err := s.rt.api.ReleaseSnapshots(ctx, s.thread.Refs[RefRepo].Value, string(s.thread.ID), s.epoch(), keep)
-	switch {
-	case err != nil:
-		s.log.Warn("awman did not remove the thread's older snapshots; the next call does", "error", clean(err))
-	case failed > 0:
-		s.log.Warn("awman could not remove some of the thread's older snapshots; the next call does", "removed", removed, "left", failed)
+	wait := s.rt.o.Poll
+	for {
+		removed, failed, err := s.rt.api.ReleaseSnapshots(ctx, s.thread.Refs[RefRepo].Value, string(s.thread.ID), s.epoch(), keep)
+		switch {
+		case daemon.Code(err) == busy && sleep(ctx, wait) == nil:
+			wait = min(2*wait, 10*time.Second)
+			continue
+		case err != nil:
+			s.log.Warn("awman did not remove the thread's older snapshots; the next call does", "error", clean(err))
+		case failed > 0:
+			s.log.Warn("awman could not remove some of the thread's older snapshots; the next call does", "removed", removed, "left", failed)
+		}
+		return
 	}
 }

@@ -58,6 +58,26 @@ func TestKillAroundSnapshot(t *testing.T) {
 			return tn
 		}
 	}
+	// cleaning kills it while awman removes the snapshot after a good turn. That
+	// goes on in the background, so the turn is over first, however slow the
+	// remote is.
+	cleaning := func(w when) func(*killing) *turn {
+		return func(k *killing) *turn {
+			kill, dead := k.h.kills()
+			over := make(chan struct{})
+			k.h.awman.on(w, release, func(r *http.Request) bool {
+				<-over
+				return kill(r)
+			})
+			tn := k.submit(k.th.thread, work("two", good, "one"))
+			if end := k.end(tn); end.Status != "done" {
+				k.t.Errorf("the turn is %s (%s) while awman still removes its snapshot, want done", end.Status, end.Error)
+			}
+			close(over)
+			k.recv("the kill", dead)
+			return tn
+		}
+	}
 	// pausing kills it while it gives the thread up after a cancelled turn, whose
 	// snapshot nothing names until then.
 	pausing := func(w when) func(*killing) *turn {
@@ -124,8 +144,8 @@ func TestKillAroundSnapshot(t *testing.T) {
 		{"failed/after the end is stored", ending(fails, toBotcore, answered, commit+stepEnd), second},
 		{"good/before the end is stored", ending(good, toBotcore, arrives, commit+stepEnd), first},
 		{"good/after the end is stored", ending(good, toBotcore, answered, commit+stepEnd), none},
-		{"good/before the release", ending(good, toAwman, arrives, release), none},
-		{"good/after the release", ending(good, toAwman, answered, release), none},
+		{"good/before the release", cleaning(arrives), none},
+		{"good/after the release", cleaning(answered), none},
 		{"cancelled/before the request", ending(stuck, toAwman, arrives, take), first},
 		{"cancelled/after awman stored it", ending(stuck, toAwman, answered, take), first},
 		{"cancelled/before the refs are stored", pausing(arrives), first},
@@ -162,14 +182,16 @@ func TestKillAroundSnapshot(t *testing.T) {
 				}
 				end := s.end(tn)
 				t.Logf("the turn is %s (%s)", end.Status, end.Error)
-				if end.Status == "done" {
-					t.Error("the turn is done, and its runner died before it could say so")
+				// The clean-up after a good turn is in the background: the turn
+				// is over before it, and a kill during it changes nothing.
+				if after := strings.HasSuffix(tc.name, "the release") && strings.HasPrefix(tc.name, "good/"); (end.Status == "done") != after {
+					t.Errorf("the turn is %s; want it done only if its runner died after it said so", end.Status)
 				}
 				// The first turn's files are in the ref's snapshot, or on the branch
 				// that the second one pushed.
 				next := s.submit(tn.thread, work("next", good, "one"))
 				s.wantDone(next)
-				if b, _ := s.ran(next); where != "same machine" && b.files != files && tc.ref != none {
+				if b, _ := s.ran(next); where != "same machine" && !holds(b.files, files) && tc.ref != none {
 					t.Errorf("on the other machine, the turn found the files %s, want %s", b.files, files)
 				}
 				s.check()
@@ -458,7 +480,15 @@ func TestLateRequestOfOldOwner(t *testing.T) {
 
 			s.addHost()
 			three := s.submit(one.thread, work("three", fails, "one"))
-			s.wantEnd(two, "failed", lost)
+			if tc.request == release {
+				// The clean-up is in the background, so the turn may have said
+				// that it is done before the runner lost the thread.
+				if end := s.end(two); end.Status != "done" {
+					s.wantEnd(two, "failed", lost)
+				}
+			} else {
+				s.wantEnd(two, "failed", lost)
+			}
 			s.wantEnd(three, "failed", "(agent_turn_failed)")
 			id := s.wantKept(three, s.left(three))
 			close(let)
@@ -593,10 +623,6 @@ func TestSnapshotsRandomly(t *testing.T) {
 			}
 			if known = !killed; known {
 				expect = s.left(tn)
-			}
-			if s.isAgain(ref) {
-				t.Log("known: awman named a snapshot that it had removed, so this round is over")
-				return
 			}
 			switch {
 			case over.Status == "done":

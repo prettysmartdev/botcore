@@ -83,6 +83,9 @@ type Options struct {
 	// SnapshotWait is how long the runner waits for awman to store a snapshot
 	// of a turn's files. The default is 20 seconds.
 	SnapshotWait time.Duration
+	// ReleaseWait is for how long the runner goes on asking awman to remove a
+	// thread's older snapshots, in the background. The default is 5 minutes.
+	ReleaseWait time.Duration
 	// DaemonWait is for how long the awman daemon may be away during a turn
 	// before the turn fails. The default is 30 seconds.
 	DaemonWait time.Duration
@@ -101,6 +104,7 @@ func (o Options) withDefaults() Options {
 	def(&o.CancelWait, 8*time.Second)
 	def(&o.StopWait, 20*time.Second)
 	def(&o.SnapshotWait, 20*time.Second)
+	def(&o.ReleaseWait, 5*time.Minute)
 	def(&o.Chase, time.Hour)
 	def(&o.DaemonWait, 30*time.Second)
 	if o.Logger == nil {
@@ -186,7 +190,7 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 		return nil, err
 	}
 	// What a lost machine left behind goes, wherever the thread goes on.
-	s.release(ctx, s.snapshot)
+	s.tidy(s.snapshot)
 	if sess, conv, ok := strings.Cut(th.Refs[RefConversation].Value, " "); ok && sess == id {
 		s.stored = conv
 		if s.conversation == "" {
@@ -360,6 +364,14 @@ func (r *Runtime) create(ctx context.Context, th runtime.Thread, req daemon.NewS
 		}
 		if err != nil {
 			return "", fmt.Errorf("asking awman for a clone: %w", clean(err))
+		}
+		if req.SnapshotKey != "" && s.SnapshotKey == "" {
+			// An awman without snapshots takes no notice of the request for
+			// them, and would start this clone from other files.
+			if err := r.api.CloseSession(ctx, s.ID); err != nil {
+				log.Warn("could not close a session that has no snapshots", "session", s.ID, "error", err)
+			}
+			return "", errors.New("awman made a clone without snapshots, though it says that it has them")
 		}
 		if last = r.ready(ctx, s.ID, log); last == nil {
 			return s.ID, nil

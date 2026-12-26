@@ -41,6 +41,9 @@ type snapshot struct {
 	// daemons have an order.
 	number        uint64
 	code, message string // of the failure
+	// base is what the session's branch held on the remote when the session
+	// last had it: what the snapshot's files are a change of.
+	base string
 }
 
 // older orders snapshots as awman does: a higher epoch is always newer.
@@ -191,6 +194,12 @@ func (d *Daemon) HoldSnapshots(on bool) {
 	})
 }
 
+// BusyReleases has awman refuse the next n requests to release snapshots, as it
+// does when too many are under way.
+func (d *Daemon) BusyReleases(n int) {
+	d.set(func() { d.busyReleases = n })
+}
+
 // FailSnapshots has every snapshot that ends from now on fail with a code, such
 // as push_failed. An empty code ends it.
 func (d *Daemon) FailSnapshots(code string) {
@@ -333,8 +342,10 @@ func (s *session) enableSnapshots(key string, from *string) (int, any) {
 // with.
 func (d *Daemon) fetch(s *session) {
 	s.setup = daemon.SetupReady
+	now := d.store.branch(branch{s.repo, s.branch})
+	s.remote = now
 	if s.snapshotFrom == "" {
-		s.files = d.store.branch(branch{s.repo, s.branch})
+		s.files = now
 		return
 	}
 	n, ok := d.store.find(s.repo, s.snapshotFrom)
@@ -343,8 +354,10 @@ func (d *Daemon) fetch(s *session) {
 		s.setupCode, s.setupError = "snapshot_not_found", "the snapshot to start from could not be fetched"
 		return
 	}
-	s.files = n.Files
-	if id, _, _ := parseID(n.ID); id.key == keyHash(s.snapshotKey) {
+	// The branch can have moved on since the snapshot was taken. awman then
+	// merges the two, so that the session can push.
+	s.files = merge(n.base, n.Files, now)
+	if id, _, _ := parseID(n.ID); id.key == keyHash(s.snapshotKey) && s.files == n.Files {
 		s.snapshots = append(s.snapshots, &n)
 	}
 }
@@ -477,11 +490,16 @@ func (d *Daemon) takeSnapshot(r *http.Request) (int, any) {
 		n = s.snapshots[len(s.snapshots)-1]
 	}
 	changed := n == nil || n.Files != s.files || n.State == daemon.SnapshotFailed
+	if !changed && n.State == daemon.SnapshotStored {
+		// One that was released is never named again.
+		_, there := d.store.find(s.repo, n.ID)
+		changed = !there
+	}
 	var out map[string]any
 	if changed {
 		n = &snapshot{number: d.store.number(), StoredSnapshot: StoredSnapshot{
 			ID: snapshotID(s.snapshotKey, epoch), State: daemon.SnapshotPending, Files: s.files, Session: s.id, Epoch: epoch,
-		}}
+		}, base: s.remote}
 		s.snapshots = append(s.snapshots, n)
 		// Whoever doesn't wait hears that it is pending, however fast it goes.
 		out = n.record()
@@ -559,6 +577,10 @@ func (d *Daemon) releaseSnapshots(r *http.Request) (int, any) {
 	case json.Unmarshal(in.Keep, &keep) != nil:
 		return refuse(400, "invalid_request", "keep must be a snapshot id or null")
 	}
+	if d.busyReleases > 0 {
+		d.busyReleases--
+		return refuse(409, "worker_busy", "too many requests of this kind are under way")
+	}
 	p, from := place{in.Repo, in.Key}, ""
 	if keep != nil {
 		if status, refusal := checkKept(*keep, in.Key); status != 0 {
@@ -574,4 +596,33 @@ func (d *Daemon) releaseSnapshots(r *http.Request) (int, any) {
 		return refuse(404, "snapshot_not_found", "the snapshot in keep is not stored any more")
 	}
 	return 200, map[string]any{"removed": removed, "failed": 0}
+}
+
+// merge brings what a branch holds now into files that were a change of what
+// it held before. Files that are a JSON object are merged name by name, and the
+// change wins; others are put one after the other.
+func merge(before, changed, now string) string {
+	switch {
+	case now == before:
+		return changed
+	case changed == before:
+		return now
+	}
+	var was, mine, theirs map[string]json.RawMessage
+	if json.Unmarshal([]byte(changed), &mine) != nil || json.Unmarshal([]byte(now), &theirs) != nil {
+		return changed + "+" + now
+	}
+	_ = json.Unmarshal([]byte(before), &was)
+	for name, file := range mine {
+		if old, there := was[name]; !there || string(old) != string(file) {
+			theirs[name] = file
+		}
+	}
+	for name := range was {
+		if _, there := mine[name]; !there {
+			delete(theirs, name)
+		}
+	}
+	out, _ := json.Marshal(theirs)
+	return string(out)
 }

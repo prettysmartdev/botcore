@@ -126,3 +126,40 @@ func TestProcessGroupEnds(t *testing.T) {
 		})
 	}
 }
+
+// Two clones of a branch: the second can't push once the first has, and a
+// clone that starts from a snapshot of older files gets the branch merged in.
+func TestPushToABranchThatMovedOn(t *testing.T) {
+	d, _ := shellDaemon(t)
+	c := d.Client()
+	clone := func(from string) string {
+		s, err := c.CreateSession(t.Context(), newID("key"), daemon.NewSession{
+			Repo: repo, Branch: "b", Push: true, SnapshotKey: "k", SnapshotFrom: from,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	push := func(session, files string) daemon.Command {
+		return ended(t, c, submit(t, c, session, "p", `echo '{"files":"`+files+`"}'; echo '{"commit":"c0ffee"}'`))
+	}
+	first, second := clone(""), clone("")
+	if cmd := push(first, `{\"a\":1}`); cmd.Status != daemon.Done {
+		t.Fatalf("the first push: %s", cmd.Status)
+	}
+	if cmd := push(second, `{\"b\":2}`); cmd.Status != daemon.Failed || d.Branch(repo, "b") != `{"a":1}` {
+		t.Errorf("the push of an older clone: %s, and the branch has %q", cmd.Status, d.Branch(repo, "b"))
+	}
+	snap, err := c.TakeSnapshot(t.Context(), second, daemon.TakeSnapshot{Wait: true})
+	if err != nil || snap.State != daemon.SnapshotStored {
+		t.Fatalf("the snapshot: %+v, %v", snap, err)
+	}
+	third := clone(snap.ID)
+	if got := d.Files(third); got != `{"a":1,"b":2}` {
+		t.Errorf("the clone from the snapshot has %q, want the branch merged in", got)
+	}
+	if cmd := push(third, `{\"a\":1,\"b\":3}`); cmd.Status != daemon.Done || d.Branch(repo, "b") != `{"a":1,"b":3}` {
+		t.Errorf("the push after the merge: %s, and the branch has %q", cmd.Status, d.Branch(repo, "b"))
+	}
+}

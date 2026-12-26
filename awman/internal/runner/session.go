@@ -40,6 +40,10 @@ type session struct {
 	// store it when it ended. Empty says that the branch has all there is. It
 	// is stored with the next step that can be, or by Pause.
 	want *string
+
+	// tidying is closed once no clean-up of snapshots is under way. Only the
+	// goroutine of the thread's turns reads and sets it.
+	tidying chan struct{}
 }
 
 // errRerun says that awman started a command a second time.
@@ -381,7 +385,7 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	}
 	if well {
 		// A thread that rests after finished work has no snapshot.
-		s.release(ctx, "")
+		s.tidy("")
 	}
 	return outcome
 }
