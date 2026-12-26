@@ -293,6 +293,25 @@ func TestOptionsReachTheSource(t *testing.T) {
 	})
 }
 
+// The threads that are left alone for a moment take no place from others, and however
+// many they are, a look takes at most twice as many.
+func TestPausedThreadsAreListedBesides(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src, paused := &source{}, 3
+		q, _ := start(t, src, queue.Options{Batch: 7, PerTenant: 2, Paused: func() int { return paused }}, 1, nothing)
+		src.looked(t, 1)
+		if want := [2]int{10, 5}; src.limits != want {
+			t.Errorf("with 3 of them, the limits are %v; want %v", src.limits, want)
+		}
+		paused = 1000
+		wake(t, q)
+		src.looked(t, 2)
+		if want := [2]int{14, 9}; src.limits != want {
+			t.Errorf("with 1000 of them, the limits are %v; want %v", src.limits, want)
+		}
+	})
+}
+
 // stuck is a source whose looks hang until their context ends.
 type stuck struct{ looks chan struct{} }
 

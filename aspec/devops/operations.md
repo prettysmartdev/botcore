@@ -110,7 +110,7 @@ Stopping:
 - `botcore serve` stops on SIGTERM and SIGINT, and an embedded botcore when the context of `Run` ends. Both do the same, in this order:
   1. The engine takes no new work. A thread that it has just claimed for a runner is handed over or given back first, for which it has 3 seconds.
   2. New calls are refused with status 503, and the port closes.
-  3. The streams of runners and live readers end as unavailable. Turns that were offered on them and not accepted go back at once, uncounted. The SDKs connect again, to another instance if there is one.
+  3. The streams of runners and live readers end as unavailable. Turns that were offered on them and not accepted go back at once, uncounted. That may take 2 seconds, for example while another program locks the database. What isn't given back by then is offered again once its lease has run out, 10 seconds after the offer at most. The SDKs connect again, to another instance if there is one.
   4. Submits that wait for their thread are taken back and answered as unavailable at once. The other calls that are open have 3 seconds to finish. Those that are left are cut off, and the SDKs repeat them.
   5. It waits for the engine and for the bridges. A bridge that doesn't return when it is told to holds the end up, without a limit.
   6. It tells the other instances what the last calls have done, and gives that a second at most. If it fails, they find it a little later by themselves.

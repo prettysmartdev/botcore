@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -288,4 +289,27 @@ func TestMistakeInTheMiddleOfAPage(t *testing.T) {
 		r.notReloaded(s)
 		r.events(s, "1", "2", "3", "4", "5")
 	}
+}
+
+// If the feed fails again at having its readers start over, a reader that wakes
+// meanwhile doesn't take the end of the log for its place.
+func TestMistakeWhenReadersStartOver(t *testing.T) {
+	st := &restorable{}
+	r, log := newRestorable(t, st)
+	a, b := r.thread("acme"), r.thread("acme")
+	r.add(a, ev("1"))
+	s := r.follow(acme, feed.Start{Beginning: true})
+	r.events(s, "1")
+	r.live(s)
+	inPage, inReload := r.feed.Stumble(b), r.feed.StumbleAtReload()
+	r.add(b, ev("2"))
+	await.Until(r, "both mistakes", func() bool { return log.count("a mistake in botcore was caught") > 1 })
+	r.early(a, "s", 1, 0, "text") // which wakes the reader
+	r.until(s, "the early text", func() bool { return s.early > 0 })
+	inPage()
+	inReload()
+	r.add(a, ev("3"))
+	r.until(s, "the last event", func() bool { return s.reloads > 0 || slices.Contains(s.got, "3") })
+	r.notReloaded(s)
+	r.events(s, "1", "2", "3")
 }

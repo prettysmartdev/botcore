@@ -606,10 +606,12 @@ func (f *Feed) reload(ctx context.Context) error {
 	if p.Generation == f.generation {
 		why = errBehind
 	}
+	// They leave before the feed's place moves. One that stayed would take the new place
+	// for its own, and miss what lies between.
+	f.readers.each(func(r *reader) { r.leave(why) })
 	f.generation, f.from, f.to, f.recent, f.bytes, f.texts = p.Generation, p.End, p.End, nil, 0, map[stepKey]*step{}
 	f.since = time.Now()
 	f.confirmed = time.Time{} // until the next read
-	f.readers.each(func(r *reader) { r.leave(why) })
 	return nil
 }
 

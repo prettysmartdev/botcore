@@ -3,6 +3,7 @@ package instance
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
 	"github.com/prettysmartdev/botcore/proto/gen/botcore/v1/botcorev1connect"
 	"github.com/prettysmartdev/botcore/server/driver"
@@ -24,6 +26,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
+	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/rpc"
 )
 
@@ -621,4 +624,82 @@ func TestWaitingSubmitsEndAtTheStop(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// locked keeps everybody else from writing to the thread, until the returned function
+// is called: another program has the file, or the thread's row.
+func (r *rig) locked(thread string) (unlock func()) {
+	r.Helper()
+	driver, dsn := "pgx", r.db.URL
+	if path, ok := strings.CutPrefix(r.db.URL, "sqlite:"); ok {
+		driver, dsn = "sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(10000)"
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		r.Fatal(err)
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err == nil {
+		_, err = tx.Exec(`UPDATE threads SET epoch = epoch WHERE id = $1`, thread)
+	}
+	if err != nil {
+		_ = db.Close()
+		r.Fatal(err)
+	}
+	unlock = sync.OnceFunc(func() { _ = tx.Rollback(); _ = db.Close() })
+	r.Cleanup(unlock)
+	return unlock
+}
+
+// An offer that can't be taken back holds no stop up for long, and the database closes
+// as it should. The thread's lease runs out, and then the turn is offered again.
+func TestOfferThatCantBeTakenBack(t *testing.T) {
+	for _, when := range []string{"the stop ends the stream", "the stream ends before the stop"} {
+		t.Run(when, func(t *testing.T) {
+			r := newRig(t, true, command.AppOptions{}, func(r *rig) { r.in.grace = stopTimeout })
+			r.free()
+			c, ctx := r.in.app.Commands, context.Background()
+			thread, e := c.CreateThread(ctx, command.Local(), []string{"acme"}, nil, "rt", "")
+			if e != nil {
+				t.Fatal(e)
+			}
+			req := connect.NewRequest(&botcorev1.WorkRequest{RunnerId: "r1", MaxTurns: 2, Runtimes: []*botcorev1.RuntimeInfo{{Name: "rt", Version: "v"}}})
+			req.Header().Set("Authorization", "Bearer "+testToken)
+			req.Header().Set(rpc.VersionHeader, command.ProtocolVersion)
+			working, leave := context.WithCancel(t.Context())
+			defer leave()
+			stream, err := botcorev1connect.NewRuntimeServiceClient(http.DefaultClient, r.url).Work(working, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, e := c.Submit(ctx, command.Local(), thread, []model.Message{{Role: "user", Text: "hi"}}, "", model.SubmitQueue); e != nil {
+				t.Fatal(e)
+			}
+			for stream.Receive() && stream.Msg().GetOffer() == nil {
+			}
+			offer := stream.Msg().GetOffer()
+			if offer == nil {
+				t.Fatalf("the stream ended without an offer: %v", stream.Err())
+			}
+			unlock := r.locked(thread)
+			if when == "the stream ends before the stop" {
+				leave()
+			}
+			began := time.Now()
+			r.stop()
+			if err := r.result(); err != nil {
+				t.Errorf("Run returned %v; want nothing", err)
+			}
+			// It has 3 seconds for its calls, and 2 seconds are what this one takes.
+			if took := time.Since(began); took > 2*stopTimeout {
+				t.Errorf("the stop took %v", took)
+			}
+			unlock()
+			var owner, status string
+			r.db.Row(t, []any{&owner, &status}, `SELECT t.owner, u.status FROM threads t JOIN turns u ON u.thread_id = t.id WHERE t.id = $1`, thread)
+			if owner != "r1" || status != "queued" {
+				t.Errorf("the thread belongs to %q and its turn is %s; want r1 until the lease runs out, and queued", owner, status)
+			}
+		})
+	}
 }
