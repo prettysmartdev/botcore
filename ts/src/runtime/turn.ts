@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { BotcoreError, decodeJSON, encodeJSON, errorText, hasCode, quote, shortError, toError } from "../core/index.js";
 import type { Event, Log, Message } from "../core/index.js";
-import { Scope, sleep } from "../wire/index.js";
+import { isUnreachable, Scope, sleep } from "../wire/index.js";
 import type { Begin, End, Held, Job, Outcome, Result, TurnInfo } from "../wire/index.js";
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
@@ -84,7 +84,7 @@ export class TurnRun implements Turn {
       return undefined;
     }
     this.log.warn("turn failed", { error: err });
-    return { turn: this.id, status: "failed", error: errorText(err) };
+    return { turn: this.id, status: "failed", error: storedText(err) };
   }
 
   #done(): End {
@@ -298,7 +298,7 @@ export class TurnRun implements Turn {
    * error.
    */
   async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
-    let message = errorText(failure);
+    let message = storedText(failure);
     try {
       try {
         await this.#commit(step, { error: message });
@@ -321,6 +321,18 @@ export class TurnRun implements Turn {
     const added = "error" in result ? { events: [], refs: {}, outbox: [] } : { events: step.events, refs: step.refs, outbox: step.jobs };
     return this.call((calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
   }
+}
+
+/** The stored text of an error that says that botcore couldn't be reached. The SDK for Go stores the same. */
+const unreached = "can't reach botcore";
+
+/**
+ * The text of an error as it goes into a thread's log, where everyone who can read the thread sees
+ * it. An error that says that botcore couldn't be reached names the address that was tried, which
+ * is for the runner's own log, so only a fixed text is stored of it.
+ */
+function storedText(err: Error): string {
+  return isUnreachable(err) ? unreached : errorText(err);
 }
 
 function outcomeUnknown(key: string): BotcoreError {

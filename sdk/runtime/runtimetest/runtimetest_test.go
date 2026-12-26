@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/internal/wire"
 	"github.com/prettysmartdev/botcore/sdk/runtime"
 	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
 )
@@ -514,5 +516,42 @@ func TestSpawnsAreRefused(t *testing.T) {
 			}
 			wantDone(t, th.Wait(th.Submit("go on")))
 		})
+	}
+}
+
+// An error that says that botcore couldn't be reached names the address that
+// was tried. Everyone who can read the thread sees a turn's error and a step's,
+// so only a fixed text is stored of it.
+func TestUnreachedIsStoredWithoutTheAddress(t *testing.T) {
+	unreached := func() error {
+		return fmt.Errorf("storing the result of step %q: %w", "k", &wire.TransportError{Err: errors.New("unavailable: dial tcp 10.1.2.3:8443: connect: connection refused")})
+	}
+	rt := runtime.Custom("agent", runtime.Capabilities{}, func(ctx context.Context, tn runtime.Turn) error {
+		if tn.Input()[0].Text == "step" {
+			_, err := tn.Step(ctx, "once", runtime.Once, func(context.Context, *runtime.Step) (any, error) { return nil, unreached() })
+			var stored *runtime.StepError
+			if !errors.As(err, &stored) {
+				return fmt.Errorf("the step returned %v", err)
+			}
+			return nil
+		}
+		return unreached()
+	})
+	th := runtimetest.Start(t, rt, runtimetest.Config{})
+	if end := th.Wait(th.Submit("turn")); end.Status != runtimetest.Failed || end.Error != wire.Unreached {
+		t.Errorf("the turn ended as %+v, want it failed with %q", end, wire.Unreached)
+	}
+	turn := th.Submit("step")
+	wantDone(t, th.Wait(turn))
+	if steps := th.Steps(turn); len(steps) != 1 || steps[0].Error != wire.Unreached {
+		t.Errorf("the step is stored as %+v, want the error %q", steps, wire.Unreached)
+	}
+	// Any other error is stored as it is.
+	other := runtime.Custom("agent", runtime.Capabilities{}, func(context.Context, runtime.Turn) error {
+		return errors.New("the agent at 10.1.2.3 said no")
+	})
+	th = runtimetest.Start(t, other, runtimetest.Config{})
+	if end := th.Wait(th.Submit("turn")); end.Error != "the agent at 10.1.2.3 said no" {
+		t.Errorf("the turn ended as %+v", end)
 	}
 }
