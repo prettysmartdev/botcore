@@ -150,6 +150,39 @@ test("a stored once step without an answer", async (t) => {
   }
 });
 
+// What is stored of a step that couldn't reach botcore has no address in it, and neither has what the
+// turn gets. So the runner's log has it, whether the failure is stored or not.
+test("the address of an unreachable botcore is logged", async (t) => {
+  const address = "connect ECONNREFUSED 10.1.2.3:8443";
+  for (const [name, stored, broken] of [["stored", true, false], ["not stored", false, false], ["an error that breaks in the log", true, true]] as const) {
+    await t.test(name, async (t) => {
+      const { pass } = clock(t);
+      const failure = Object.assign(new Error("asking botcore", { cause: new TransportError(address) }), { more: 1 });
+      if (broken) Object.defineProperty(failure, "more", { get: () => assert.fail("not now"), enumerable: true });
+      const box = new Box({ run: async (turn) => void (await turn.step("pay", "once", () => Promise.reject(failure)).catch(() => {})) });
+      const said: unknown[] = [];
+      const warn: Logger["warn"] = (message, fields) => {
+        if (message !== "a step failed because botcore couldn't be reached") return;
+        const { step, error } = fields!;
+        if (error instanceof Error) JSON.stringify(error);
+        said.push([step, error]);
+      };
+      const commit = () => (stored ? undefined : Promise.reject(new BotcoreError("internal")));
+      const { s, stop } = await start(box, { commit }, { logger: { ...silent, warn } });
+      s.assign(on("th", 4, "turn"));
+      await pass("the turn to end", () => s.ends.length > 0);
+      assert.deepEqual(s.ends, [done]);
+      if (stored) assert.deepEqual(s.commits.map((c) => c.result), [{ error: "can't reach botcore" }]);
+      assert.equal(said.length, 1);
+      const [step, error] = said[0] as [string, unknown];
+      assert.equal(step, "pay");
+      if (broken) assert.equal(error, "asking botcore");
+      else assert.equal(error, failure);
+      await stop();
+    });
+  }
+});
+
 // The failure of a step can't be stored, and is a part of the turn's error then. That is stored too, so
 // the address of botcore must not be in it.
 test("a failure that can't be stored has no address in it", async (t) => {

@@ -512,6 +512,17 @@ export class TurnRun implements Turn {
       }
     }
     let message = storedText(failure);
+    if (isUnreachable(failure)) {
+      // Nobody else gets the error itself, with the address that was tried.
+      const said = "a step failed because botcore couldn't be reached";
+      try {
+        this.log.warn(said, { step: step.key, error: failure });
+      } catch {
+        // The logger read more of the error than its text and its causes, and that broke. The
+        // failure has to be stored anyway.
+        this.log.warn(said, { step: step.key, error: errorText(failure) });
+      }
+    }
     try {
       try {
         await this.#commit(step, { error: message });

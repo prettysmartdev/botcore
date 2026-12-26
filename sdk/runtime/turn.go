@@ -622,6 +622,14 @@ func (t *turn) storeFailure(s *Step, withText bool, err error) error {
 		}
 	}
 	message := wire.StoredText(err) // as every rerun gets it
+	if wire.IsTransport(err) {
+		// Nobody else gets the error itself, with the address that was tried. The guard is
+		// for its methods, which the logger calls: the failure has to be stored anyway.
+		_ = guard(t.log, func() error {
+			t.log.Warn("a step failed because botcore couldn't be reached", "step", s.key, "error", err)
+			return nil
+		})
+	}
 	cerr := t.commit(s, wire.Result{Failed: true, Error: message})
 	if short := wire.ShortError(message); errors.Is(cerr, core.ErrInvalid) && short != message {
 		message = short

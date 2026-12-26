@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -262,6 +263,95 @@ func TestFailureThatIsNotStoredHasNoAddress(t *testing.T) {
 			t.Errorf("the turn ends as %+v, want %q in the place of the address", end, wire.Unreached)
 		}
 	})
+}
+
+// moody is an error of an unreachable botcore whose text can't be read while it is logged.
+type moody struct {
+	*wire.TransportError
+	logging *bool
+}
+
+func (m moody) Unwrap() error { return m.TransportError }
+func (m moody) Error() string {
+	if *m.logging {
+		panic("not now")
+	}
+	return m.TransportError.Error()
+}
+
+// reading is a log that reads the errors that it gets, as those that write text do.
+type reading struct {
+	entries
+	logging bool
+	said    []string
+}
+
+func (l *reading) Handle(ctx context.Context, r slog.Record) error {
+	l.logging = true
+	defer func() { l.logging = false }()
+	r.Attrs(func(a slog.Attr) bool {
+		if err, ok := a.Value.Any().(error); ok {
+			_ = l.entries.Handle(ctx, r)
+			l.said = append(l.said, r.Message+": "+err.Error())
+		}
+		return true
+	})
+	return nil
+}
+func (l *reading) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+// What is stored of a step that couldn't reach botcore has no address in it, and neither
+// has what the turn gets. So the runner's log has it, whether the failure is stored or not.
+func TestAddressIsLogged(t *testing.T) {
+	const message = "a step failed because botcore couldn't be reached"
+	for _, tc := range []struct {
+		name          string
+		commit        error
+		broken        bool
+		commits, said int
+	}{
+		{"stored", nil, false, 1, 1},
+		{"not stored", core.ErrInternal, false, 0, 1},
+		{"an error that breaks in the log", nil, true, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				s := wiretest.InMemory(wiretest.Hooks{Commit: func(wire.Commit) error { return tc.commit }})
+				log := &reading{}
+				unreached := &wire.TransportError{Err: errors.New("dial tcp 10.1.2.3:8443: connection refused")}
+				a := &agent{run: func(ctx context.Context, tn runtime.Turn) error {
+					_, _ = tn.Step(ctx, "pay", runtime.Once, func(context.Context, *runtime.Step) (any, error) {
+						if tc.broken {
+							return nil, moody{unreached, &log.logging}
+						}
+						return nil, fmt.Errorf("asking botcore: %w", unreached)
+					})
+					return nil
+				}}
+				stop := start(t, s, a, func(c *runtime.Config) { c.Logger = slog.New(log) })
+				s.Assign(assignment("turn", longTTL))
+				time.Sleep(3 * time.Minute)
+				wiretest.Wait(t, "the turn to end", func() bool { return len(s.Ends()) == 1 })
+				stop()
+				wantDone(t, s)
+				if tc.commits == 1 {
+					equal(t, "commits", s.Commits(), []wire.Commit{{Turn: "turn", Key: "pay", Result: wire.Result{Failed: true, Error: wire.Unreached}}})
+				}
+				if !log.has(slog.LevelWarn, message) {
+					t.Error("the runner's log doesn't say that botcore couldn't be reached")
+				}
+				said := 0
+				for _, line := range log.said {
+					if strings.HasPrefix(line, message) && strings.Contains(line, "10.1.2.3:8443") {
+						said++
+					}
+				}
+				if said != tc.said {
+					t.Errorf("the address is in the log %d times, want %d: %q", said, tc.said, log.said)
+				}
+			})
+		})
+	}
 }
 
 // The machine was suspended while the last text was on its way. If botcore takes the
