@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -245,6 +246,7 @@ func (d *Daemon) listCommands(r *http.Request) (int, any) {
 			out = append(out, c.record())
 		}
 	}
+	slices.Reverse(out) // awman lists the newest first
 	return paged(q, out)
 }
 

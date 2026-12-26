@@ -1,0 +1,92 @@
+//go:build unix
+
+package daemontest
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+)
+
+// shell starts a stand-in, as a program does, whose agents are shells that run
+// their prompt.
+func shell(t *testing.T) (daemon.API, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "aw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, stop := New(dir, func(err error) { t.Error(err) }, func(d *Daemon) {
+		d.Agent(Process(func(run *Run) (*exec.Cmd, error) {
+			cmd := exec.Command("/bin/sh", "-c", run.Prompt)
+			cmd.Dir = dir
+			return cmd, nil
+		}))
+	})
+	t.Cleanup(func() {
+		stop()
+		_ = os.RemoveAll(dir)
+	})
+	return d.Client(), dir
+}
+
+func TestProcessReports(t *testing.T) {
+	c, _ := shell(t)
+	id := submit(t, c, newSession(t, c), "p", `echo '{"output":"a line"}'; echo plain; echo '{"commit":"c0ffee"}'; echo '{"message":"bye"}'`)
+	cmd := ended(t, c, id)
+	if cmd.Status != daemon.Done || cmd.Result.Message != "bye" || cmd.Result.Commit != "c0ffee" || !cmd.Result.Pushed {
+		t.Errorf("the command is %+v with %+v", cmd, cmd.Result)
+	}
+	var said []string
+	for ev, err := range c.Events(t.Context(), id, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == daemon.EventOutput {
+			said = append(said, ev.Text)
+		}
+	}
+	if got := strings.Join(said, ","); got != "a line,plain,bye" {
+		t.Errorf("the agent said %q", got)
+	}
+}
+
+// Both ways to end a sandbox take what the agent has started with it.
+func TestProcessGroupEnds(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, c daemon.API, id string, group int){
+		"cancelled": func(t *testing.T, c daemon.API, id string, _ int) {
+			if err := c.Cancel(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"killed": func(_ *testing.T, _ daemon.API, _ string, group int) { KillGroup(group) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, dir := shell(t)
+			id := submit(t, c, newSession(t, c), "p", `sleep 60 & echo $$ > pid.new; mv pid.new pid; wait`)
+			var group int
+			wait(t, "the agent to start", func() bool {
+				data, err := os.ReadFile(filepath.Join(dir, "pid"))
+				group, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				return err == nil
+			})
+			if !GroupAlive(group) {
+				t.Fatal("the agent is not alive")
+			}
+			end(t, c, id, group)
+			cmd := ended(t, c, id)
+			if GroupAlive(group) {
+				t.Error("a process of the sandbox outlived the command")
+			}
+			want := map[string]string{"cancelled": daemon.Cancelled, "killed": daemon.Failed}[name]
+			if cmd.Status != want || cmd.Result.Sandbox != daemon.SandboxGone {
+				t.Errorf("the command is %s with %+v", cmd.Status, cmd.Result)
+			}
+		})
+	}
+}

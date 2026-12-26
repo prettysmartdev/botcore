@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,17 +46,25 @@ var conversationRefused = map[string]bool{
 }
 
 // after gives the context for what is left to do when a turn is over and its
-// own context may be too: stopping the command. It lasts for CancelWait from
-// its first use.
+// own context may be too: stopping the command. It lasts from its first use:
+// for CancelWait if the runner has lost the thread by then, since another
+// runner may be about to take it, and for StopWait otherwise.
 type after struct {
-	wait time.Duration
+	turn context.Context
+	o    Options
 	once sync.Once
 	ctx  context.Context
 	end  context.CancelFunc
 }
 
 func (a *after) context() context.Context {
-	a.once.Do(func() { a.ctx, a.end = context.WithTimeout(context.Background(), a.wait) })
+	a.once.Do(func() {
+		wait := a.o.StopWait
+		if errors.Is(context.Cause(a.turn), core.ErrLeaseLost) {
+			wait = a.o.CancelWait
+		}
+		a.ctx, a.end = context.WithTimeout(context.Background(), wait)
+	})
 	return a.ctx
 }
 
@@ -64,6 +73,10 @@ func (a *after) close() { a.context(); a.end() }
 // RunTurn runs the turn's input as one awman command and stores what the agent
 // does. It never starts a command for a turn that has had one.
 func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
+	return s.unreached(s.run(ctx, t))
+}
+
+func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	prompt := s.prompt(t.Input())
 	size := len(prompt)
 	if strings.HasPrefix(prompt, "-") {
@@ -77,7 +90,7 @@ func (s *session) RunTurn(ctx context.Context, t runtime.Turn) error {
 	if err := s.repair(ctx); err != nil {
 		return err
 	}
-	late := &after{wait: s.rt.o.CancelWait}
+	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
 	var forgot, closed bool // what was done to get a refused command through
@@ -188,8 +201,9 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		cmd     daemon.Command
 		unknown bool // nobody knows whether awman has the command
 	)
-	// Once: if this step began and the turn ever ran again, it would fail here
-	// instead of giving the agent the same prompt twice.
+	// Once: if this step began and never ended, and the turn ever ran again, it
+	// would fail here instead of giving the agent the same prompt twice. If the
+	// step had ended, the check after it does the same.
 	_, err = t.Step(ctx, start, runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 		// The request is not dropped when the turn has to stop: awman may have
 		// read it by then, and would run a command that nobody knows of. So the
@@ -221,11 +235,16 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		switch {
 		case cmd.ID != "":
 			// The command runs, and botcore doesn't know. Nobody would follow it.
-			s.stop(late.context(), cmd.ID)
+			s.stop(late.context(), t.ID(), cmd.ID)
 		case unknown:
 			s.sweep(late.context(), t.ID())
 		}
 		return end, recovered, err
+	}
+	if cmd.ID == "" {
+		// The step did not run: botcore answered with what it stored of an
+		// earlier run of this turn. That run had its command.
+		return end, recovered, errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
 
@@ -249,14 +268,14 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	lost := <-followed
 	switch {
 	case ctx.Err() != nil:
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		return end, recovered, context.Cause(ctx)
 	case failed != nil:
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		return end, recovered, failed
 	case lost != nil:
 		log.Error("lost the command", "error", lost)
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		if errors.Is(lost, errRerun) {
 			return end, recovered, errRerun
 		}
@@ -265,7 +284,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 
 	end, err = s.ended(ctx, cmd.ID)
 	if err != nil {
-		s.stop(late.context(), cmd.ID)
+		s.stop(late.context(), t.ID(), cmd.ID)
 		if ctx.Err() != nil {
 			return end, recovered, context.Cause(ctx)
 		}
@@ -330,6 +349,27 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 	return outcome
 }
 
+// unreached makes a turn's error fit for the thread's log. If botcore could
+// not be reached, the error names the address that was tried, which is the
+// operator's to know. The error keeps its kind and loses that text, and the
+// runner's log gets it.
+func (s *session) unreached(err error) error {
+	// The SDK's own type for this is internal to it. What names an address is
+	// an error of the network inside.
+	var network net.Error
+	if !errors.Is(err, core.ErrUnavailable) && !errors.As(err, &network) {
+		return err
+	}
+	s.log.Error("botcore could not be reached", "error", err)
+	return unreached{err}
+}
+
+// unreached is an error of the SDK without its text.
+type unreached struct{ err error }
+
+func (unreached) Error() string   { return "the runner could not reach botcore to store the turn's work" }
+func (u unreached) Unwrap() error { return u.err }
+
 // ref is the value of RefConversation for a conversation of this session.
 func (s *session) ref(conversation string) string {
 	if conversation == "" {
@@ -388,6 +428,10 @@ func profile(id core.ThreadID) string {
 // one, the thread gets a new clone. Then everything that still runs in it is
 // stopped.
 func (s *session) repair(ctx context.Context) error {
+	return s.rt.patient(ctx, func() error { return s.repairOnce(ctx) })
+}
+
+func (s *session) repairOnce(ctx context.Context) error {
 	sess, err := s.rt.api.Session(ctx, s.id)
 	switch {
 	case daemon.NotFound(err), err == nil && sess.Closing:
@@ -467,13 +511,14 @@ func (s *session) sweep(ctx context.Context, turn core.TurnID) {
 		left, err := s.rt.api.Unfinished(ctx, s.id)
 		for _, c := range left {
 			if c.Labels[LabelTurn] == string(turn) {
-				s.stop(ctx, c.ID)
+				s.stop(ctx, turn, c.ID)
 				return
 			}
 		}
 		if sleep(ctx, s.rt.o.Poll) != nil {
 			if err != nil {
-				s.log.Error("could not find out whether awman has the turn's command; if it has, the next turn stops it", "error", err)
+				s.log.Error("could not find out whether awman has the turn's command; the runner goes on looking for it", "error", err)
+				s.rt.chase(s.id, turn, "", s.log)
 			}
 			return
 		}
@@ -507,15 +552,22 @@ func (s *session) ended(ctx context.Context, id string) (daemon.Command, error) 
 // stop cancels a command and waits until awman says that it has ended, for as
 // long as ctx lasts. What it can't stop, the next turn or the next owner
 // stops in quiet.
-func (s *session) stop(ctx context.Context, id string) {
+func (s *session) stop(ctx context.Context, turn core.TurnID, id string) {
 	log := s.log.With("command", id)
 	for {
 		err := s.rt.api.Cancel(ctx, id)
 		if err == nil || daemon.NotFound(err) {
 			break
 		}
-		if daemon.Code(err) != "" || sleep(ctx, s.rt.o.Poll) != nil {
+		if daemon.Code(err) != "" {
 			log.Error("could not cancel the command; its sandbox may still run", "error", err)
+			return
+		}
+		if sleep(ctx, s.rt.o.Poll) != nil {
+			// awman is away. It still has the command, and can start it or go
+			// on with it when it is back.
+			log.Error("could not cancel the command, since awman is away; the runner goes on trying", "error", err)
+			s.rt.chase(s.id, turn, id, log)
 			return
 		}
 	}
