@@ -133,7 +133,7 @@ func New(st store.Store, o Options) (*Engine, error) {
 	}
 	e.owner = ownerPrefix + hex.EncodeToString(id)
 	e.q, err = queue.New(st, queue.Options{Sweep: o.SweepInterval, Batch: o.Tuning.QueueBatch, PerTenant: o.Tuning.QueuePerTenant,
-		Runtimes: e.available, Runners: e.Runners.IDs, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
+		Runtimes: e.available, Runners: e.Runners.IDs, Paused: e.offers.paused, Asked: outage.asked, Driver: o.Queue, Logger: o.Logger})
 	if err != nil {
 		return nil, err
 	}

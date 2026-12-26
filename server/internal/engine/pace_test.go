@@ -202,3 +202,21 @@ func TestHowLongAThreadThatWentBackWaits(t *testing.T) {
 		}
 	})
 }
+
+// A thread counts as paused until its pause is over, and once if it has two.
+func TestHowManyThreadsArePaused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOffers(func() {})
+		p := store.Peeked{Owner: "r", LeaseExpired: true, Head: "turn"}
+		o.goesBack("a", "r")
+		o.lapsed("a", p)
+		o.lapsed("b", p)
+		o.lapsed("b", p)
+		for _, want := range []int{2, 1, 0} {
+			if got := o.paused(); got != want {
+				t.Errorf("%d threads are paused; want %d", got, want)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+}

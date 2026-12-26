@@ -39,6 +39,10 @@ type Options struct {
 	Runtimes func(context.Context) []store.RuntimeVersion
 	// Runners says which runners are connected to this instance now.
 	Runners func() []string
+	// Paused is how many ready threads this instance leaves alone for a moment. They are
+	// listed too, so each look takes as many more, but at most twice as many in all. It
+	// doesn't have to be set.
+	Paused func() int
 	// Asked hears what became of each look at the store: nil if it answered. It
 	// doesn't have to be set.
 	Asked func(error)
@@ -130,10 +134,14 @@ func (q *Builtin) Run(ctx context.Context, n int, next driver.Next) error {
 func (q *Builtin) sweep(ctx context.Context, n int, next driver.Next) {
 	places := pace.NewPlaces(n)
 	pace.Poller{Every: q.opts.Sweep, Nudge: q.nudge, Log: q.opts.Logger, Doing: "looking for ready threads"}.Run(ctx, func(ctx context.Context) (bool, error) {
+		more := 0
+		if q.opts.Paused != nil {
+			more = min(q.opts.Paused(), q.opts.Batch)
+		}
 		asking, cancel := store.Within(ctx)
 		var wakes []driver.Wake
 		err := pace.Caught(q.opts.Logger, "listing ready threads", func() (err error) {
-			wakes, err = q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch, q.opts.PerTenant)
+			wakes, err = q.src.Ready(asking, q.opts.Runtimes(asking), q.opts.Runners(), q.opts.Batch+more, q.opts.PerTenant+more)
 			return err
 		})
 		cancel()

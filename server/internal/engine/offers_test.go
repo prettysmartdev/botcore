@@ -12,6 +12,7 @@ import (
 
 	"github.com/prettysmartdev/botcore/server/driver"
 	"github.com/prettysmartdev/botcore/server/internal/await"
+	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/dbtest"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
@@ -215,6 +216,30 @@ func TestStartWaitsForRunners(t *testing.T) {
 	gate.back.Store(true)
 	if o := rn.offer(); o.Turn != sent.Turn.ID {
 		t.Fatalf("got turn %s; want %s", o.Turn, sent.Turn.ID)
+	}
+}
+
+// The threads of a tenant that wait for a pause to be over keep no other thread of
+// it back, also if they are as many as a look takes of one tenant.
+func TestPausedThreadsKeepNoOtherBack(t *testing.T) {
+	later := time.Now().Add(time.Hour) // as if they had failed then, so no pause ends here
+	for name, pause := range map[string]func(e *engine.Engine, thread, turn string){
+		"after hand-overs that failed":  func(e *engine.Engine, thread, _ string) { e.WentBack(thread, 1, later) },
+		"after offers that were let go": func(e *engine.Engine, thread, turn string) { e.Refused(thread, turn, "r1", later) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			for range config.Tuned().QueuePerTenant {
+				thread, turn := r.submit("agent")
+				pause(r.e, thread, turn)
+			}
+			rn := r.connect("r1", "agent", "v1", 5)
+			_, id := r.submit("agent")
+			if a := rn.assignment(); a.Turn.ID != id {
+				t.Errorf("got turn %s; want %s", a.Turn.ID, id)
+			}
+			rn.idle()
+		})
 	}
 }
 

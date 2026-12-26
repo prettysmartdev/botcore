@@ -22,3 +22,18 @@ func Filled(o Options) Options {
 	o.Logger = cmp.Or(o.Logger, slog.New(slog.DiscardHandler))
 	return o
 }
+
+// WentBack makes the thread one that couldn't be handed over that many times in a
+// row, the last time at last.
+func (e *Engine) WentBack(thread string, times int, last time.Time) {
+	e.offers.mu.Lock()
+	defer e.offers.mu.Unlock()
+	e.offers.back[thread] = &back{rest: rest{times: times, last: last}}
+}
+
+// Refused makes the turn one that the runner has let go once, at last.
+func (e *Engine) Refused(thread, turn, runner string, last time.Time) {
+	e.offers.mu.Lock()
+	defer e.offers.mu.Unlock()
+	e.offers.past[thread] = &passed{rest: rest{times: 1, last: last}, turn: turn, runners: map[string]bool{runner: true}}
+}

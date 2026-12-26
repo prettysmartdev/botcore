@@ -53,18 +53,37 @@ type unsent struct {
 // failed at the offer. The commit that gives it back wakes it, here too, so without
 // a pause the next try would come at once, for as long as the failure stays.
 type back struct {
+	rest
+}
+
+// rest is the pause before the next try. It grows with each one.
+type rest struct {
 	times   int // in a row
 	last    time.Time
 	pausing bool // somebody will look when the pause is over
 }
 
+// longer notes one more try that came to nothing.
+func (r *rest) longer() { *r = rest{times: r.times + 1, last: time.Now()} }
+
+// left is what is left of the pause.
+func (r *rest) left() time.Duration { return offerPause.After(r.times) - time.Since(r.last) }
+
+// waits reports whether the pause goes on, and then has due called at its end.
+func (r *rest) waits(due func()) bool {
+	left := r.left()
+	if left > 0 && !r.pausing {
+		r.pausing = true
+		time.AfterFunc(left, due)
+	}
+	return left > 0
+}
+
 // passed is a turn that runners were offered and didn't accept.
 type passed struct {
+	rest
 	turn    string
 	runners map[string]bool
-	times   int
-	last    time.Time
-	pausing bool // somebody will look when the pause is over
 }
 
 const (
@@ -123,8 +142,26 @@ func (o *offers) goesBack(thread, runner string) {
 		b = &back{}
 		o.back[thread] = b
 	}
-	b.times++
-	b.last, b.pausing = time.Now(), false
+	b.longer()
+}
+
+// paused counts the threads that wait for a pause here to be over. They are ready
+// all the same, so a look for ready threads finds them.
+func (o *offers) paused() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, b := range o.back {
+		if b.left() > 0 {
+			n++
+		}
+	}
+	for thread, p := range o.past {
+		if b := o.back[thread]; p.left() > 0 && (b == nil || b.left() <= 0) {
+			n++
+		}
+	}
+	return n
 }
 
 // handedOver notes that nothing failed at the thread this time.
@@ -185,15 +222,13 @@ func (o *offers) lapsed(thread string, p store.Peeked) (runner string, again boo
 		return "", false
 	}
 	delete(o.out, thread)
-	now := time.Now()
 	past := o.past[thread]
 	if past == nil || past.turn != p.Head {
 		past = &passed{turn: p.Head, runners: map[string]bool{}}
 		o.past[thread] = past
 	}
 	past.runners[runner] = true
-	past.times++
-	past.last, past.pausing = now, false
+	past.longer()
 	return runner, past.times > 1
 }
 
@@ -203,27 +238,24 @@ func (o *offers) lapsed(thread string, p store.Peeked) (runner string, again boo
 func (o *offers) order(thread, turn string, runners []*dispatch.Runner) []*dispatch.Runner {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if b := o.back[thread]; b != nil && len(runners) > 0 {
-		if pause := offerPause.After(b.times) - time.Since(b.last); pause > 0 {
-			if !b.pausing {
-				b.pausing = true
-				time.AfterFunc(pause, o.due)
-			}
-			return nil
-		}
+	if len(runners) == 0 {
+		return nil
 	}
-	past := o.past[thread]
-	if past == nil || past.turn != turn || len(runners) == 0 {
-		return runners
+	if b := o.back[thread]; b != nil && b.waits(o.due) {
+		return nil
 	}
-	fresh := slices.DeleteFunc(slices.Clone(runners), func(rn *dispatch.Runner) bool { return past.runners[rn.ID] })
-	pause := offerPause.After(past.times) - time.Since(past.last)
-	if pause > 0 {
-		if !past.pausing {
-			past.pausing = true
-			time.AfterFunc(pause, o.due)
-		}
-		return fresh
+	if past := o.past[thread]; past != nil && past.turn == turn {
+		runners = last(runners, past.runners, past.waits(o.due))
 	}
-	return append(fresh, slices.DeleteFunc(slices.Clone(runners), func(rn *dispatch.Runner) bool { return !past.runners[rn.ID] })...)
+	return runners
+}
+
+// last returns the runners with those in the set behind the others, or without them.
+func last(runners []*dispatch.Runner, set map[string]bool, without bool) []*dispatch.Runner {
+	in := func(rn *dispatch.Runner) bool { return set[rn.ID] }
+	out := slices.DeleteFunc(slices.Clone(runners), in)
+	if without {
+		return out
+	}
+	return append(out, slices.DeleteFunc(slices.Clone(runners), func(rn *dispatch.Runner) bool { return !in(rn) })...)
 }
