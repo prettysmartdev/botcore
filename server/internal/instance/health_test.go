@@ -563,7 +563,8 @@ func TestReadyInAStop(t *testing.T) {
 func TestNotReadyWithoutTheDatabase(t *testing.T) {
 	r := newRig(t, true, command.AppOptions{}, nil)
 	await.Until(t, "it to be ready", func() bool { status, _ := ask(t, "GET", r.url+"/readyz", ""); return status == 200 })
-	r.db.Exec(t, `UPDATE botcore_schema SET version = version + 1000 WHERE version = (SELECT max(version) FROM botcore_schema)`)
+	// An older one. After a newer one it would never be ready again: TestOutdatedInstance.
+	r.db.Exec(t, `UPDATE botcore_schema SET version = version - 1000 WHERE version = (SELECT max(version) FROM botcore_schema)`)
 	var text string
 	await.Until(t, "it to see another schema", func() (over bool) {
 		var status int
@@ -573,7 +574,7 @@ func TestNotReadyWithoutTheDatabase(t *testing.T) {
 	if text != "the database has another version of botcore's tables" {
 		t.Errorf("it says %q", text)
 	}
-	r.db.Exec(t, `UPDATE botcore_schema SET version = version - 1000 WHERE version > 1000`)
+	r.db.Exec(t, `UPDATE botcore_schema SET version = version + 1000 WHERE version < 0`)
 	await.Until(t, "it to be ready again", func() bool { status, _ := ask(t, "GET", r.url+"/readyz", ""); return status == 200 })
 	r.db.Exec(t, `ALTER TABLE botcore_schema RENAME COLUMN version TO gone`)
 	await.Until(t, "it to miss the database", func() (over bool) {
@@ -640,8 +641,24 @@ func (l *link) join(c net.Conn) {
 		return
 	}
 	l.conns = append(l.conns, db)
-	go func() { _, _ = io.Copy(db, c); _ = db.Close() }()
-	go func() { _, _ = io.Copy(c, db); _ = c.Close() }()
+	go func() { _, _ = io.Copy(whileOpen{db, l}, c); _ = db.Close() }()
+	go func() { _, _ = io.Copy(whileOpen{c, l}, db); _ = c.Close() }()
+}
+
+// whileOpen drops what is written while the link is mute.
+type whileOpen struct {
+	io.Writer
+	l *link
+}
+
+func (w whileOpen) Write(p []byte) (int, error) {
+	w.l.mu.Lock()
+	mute := w.l.mute
+	w.l.mu.Unlock()
+	if mute {
+		return len(p), nil
+	}
+	return w.Writer.Write(p)
 }
 
 // set changes what happens to connections, and ends those that are there.

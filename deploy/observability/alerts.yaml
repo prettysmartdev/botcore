@@ -78,6 +78,14 @@ groups:
         annotations:
           summary: "The instance finds everything by polling, which is slower. Not with `BOTCORE_BUS=poll`"
           description: "The instance {{ $labels.instance }} has not heard the others for 10 minutes. With BOTCORE_BUS=poll that is how it should be: leave this alert out."
+      - alert: BotcoreOldInstance
+        expr: max by (instance) (botcore_schema_outdated) == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The instance is older than the tables and does nothing any more. Replace it"
+          description: "A newer botcore has migrated the database, and the instance {{ $labels.instance }} still runs."
       - alert: BotcoreGenerationRaised
         expr: changes(max(botcore_store_generation)[10m:1m]) > 0
         labels:

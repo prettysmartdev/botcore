@@ -319,7 +319,7 @@ func (p *cluster) refused() {
 	} else if !strings.Contains(err.Error(), "primary") {
 		p.Errorf("opening a standby: %v; want it to say what to do", err)
 	}
-	if _, err := database.Migrate(ctx, p.url()); !errors.Is(err, postgres.ErrStandby) {
+	if _, err := database.Migrate(ctx, p.url(), false); !errors.Is(err, postgres.ErrStandby) {
 		p.Errorf("migrating a standby: %v; want ErrStandby", err)
 	}
 	// Nor does a store read there whose connections were made another way.

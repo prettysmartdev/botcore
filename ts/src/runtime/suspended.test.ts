@@ -105,7 +105,7 @@ function suspendable(t: TestContext) {
   const spans = new InMemorySpanExporter();
   const tracerProvider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: spans })] });
   const conn = new Conn({ url: "http://127.0.0.1:1", token: "secret", tracerProvider });
-  const h = new Hold(running, running, conn, offer, runtime, new Log(silent));
+  const h = new Hold(running, running, running, conn, offer, runtime, new Log(silent));
   t.after(() => h.release());
   h.accepted(moment(), longTTL);
   return { h, conn, spans, sleep: (ms: number, seen = true) => ((day += ms), void (up += seen ? ms : 1)) };

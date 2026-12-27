@@ -481,10 +481,17 @@ type Fenced interface {
 	// If that was its only one, the turn is as if it had never started, and
 	// any runtime version can have it. For every other turn it changes
 	// nothing.
-	// It returns the number of the attempt it has undone, or 0.
-	UnstartTurn(ctx context.Context, turn string) (int, error)
-	// ParkTurn sets a running turn parked and its attempts to zero. It clears
-	// the turn's Resume, which an answer, the end or delete of a child sets.
+	// It returns the number of the attempt it has undone, or 0. It and UncountTurn
+	// together do so most times at most since the turn last parked, and change
+	// nothing after that.
+	UnstartTurn(ctx context.Context, turn string, most int) (int, error)
+	// UncountTurn takes back the attempt of a turn that ran under this lease. The turn
+	// stays running with the epoch 0, which says that its runner has handed it back.
+	// For every other turn it changes nothing.
+	UncountTurn(ctx context.Context, turn string, most int) error
+	// ParkTurn sets a running turn parked, and its attempts and how often
+	// UnstartTurn and UncountTurn took one back to zero. It clears the turn's Resume, which an
+	// answer, the end or delete of a child sets.
 	ParkTurn(ctx context.Context, turn string) error
 	// EndTurn stores the turn's final status, result and error.
 	EndTurn(ctx context.Context, turn string, status model.TurnStatus, result json.RawMessage, errMsg string) error

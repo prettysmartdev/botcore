@@ -1220,6 +1220,7 @@ func TestRunRefusals(t *testing.T) {
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt, rt}},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, MaxThreads: -1},
 		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, PauseTimeout: -1},
+		{URL: s.URL, Runtimes: []runtime.Runtime{rt}, FinishTimeout: -1},
 	} {
 		if err := runtime.Run(t.Context(), cfg); !errors.Is(err, core.ErrInvalid) {
 			t.Errorf("got %v", err)

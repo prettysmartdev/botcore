@@ -1,7 +1,8 @@
-# Only what the Dockerfile copies.
+# Only what Dockerfile and Dockerfile.operator copy.
 *
 !LICENSE
 !Makefile
+!operator
 !proto
 !sdk
 !server

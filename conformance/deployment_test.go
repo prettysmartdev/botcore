@@ -41,6 +41,7 @@ type deployment struct {
 	url      string
 	token    string // of an administrator; no other deployment knows it
 	lease    time.Duration
+	attempts int     // that a turn has
 	database string  // its URL
 	db       *sql.DB // which only reads
 	log      string
@@ -63,13 +64,13 @@ func deploy(t *testing.T, s settings) *deployment {
 func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 	t.Helper()
 	url := testkit.Database(t, "conformance")
-	d := &deployment{t: t, database: url, programs: build(t), token: testkit.Token(tokenName), lease: s.lease,
+	d := &deployment{t: t, database: url, programs: build(t), token: testkit.Token(tokenName), lease: s.lease, attempts: s.attempts,
 		db: testkit.Reader(t, url), log: filepath.Join(t.TempDir(), "botcore.log")}
 	if d.lease == 0 {
 		d.lease = 2 * time.Minute
 	}
-	if s.attempts == 0 {
-		s.attempts = 5
+	if d.attempts == 0 {
+		d.attempts = 5
 	}
 	if s.traced || findLeaks {
 		s.env = append(s.env, d.collect()...)
@@ -80,17 +81,20 @@ func tryDeploy(t *testing.T, s settings) (*deployment, error) {
 	d.env = append(append(os.Environ(), "BOTCORE_DATABASE_URL="+url, "BOTCORE_TOKEN="+d.token), s.env...)
 	testkit.Migrate(t, d.programs.botcore, d.env)
 	var err error
-	d.Botcore, err = testkit.Serve(t, s.addr, d.log, func(listen string) *exec.Cmd {
-		cmd := exec.Command(d.programs.botcore, "serve", "--listen", listen, "--lease-ttl", d.lease.String(),
-			"--sweep-interval", "100ms", "--max-attempts", fmt.Sprint(s.attempts))
-		cmd.Env = d.env
-		return cmd
-	})
+	d.Botcore, err = testkit.Serve(t, s.addr, d.log, d.command)
 	d.url = d.URL()
 	if err == nil && findLeaks {
 		t.Cleanup(d.scrape)
 	}
 	return d, err
+}
+
+// command is what starts its botcore.
+func (d *deployment) command(listen string) *exec.Cmd {
+	cmd := exec.Command(d.programs.botcore, "serve", "--listen", listen, "--lease-ttl", d.lease.String(),
+		"--sweep-interval", "100ms", "--max-attempts", fmt.Sprint(d.attempts))
+	cmd.Env = d.env
+	return cmd
 }
 
 // tokenName is what the tokens of all deployments begin with, those of other runs

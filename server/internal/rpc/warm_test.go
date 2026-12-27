@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/connect"
 	botcorev1 "github.com/prettysmartdev/botcore/proto/gen/botcore/v1"
+	"github.com/prettysmartdev/botcore/server/internal/await"
 	"github.com/prettysmartdev/botcore/server/internal/command"
 	"github.com/prettysmartdev/botcore/server/internal/data/config"
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
@@ -261,6 +262,99 @@ func TestUnstartedTurnOverTheWire(t *testing.T) {
 		}
 		back.Release = true
 		call(t, s.runtime.SaveRefs, back)
+	}
+}
+
+// A runner that has to stop hands back a turn that runs, and that doesn't use up its
+// attempts. A turn that is given up without that word does.
+func TestStoppedTurnOverTheWire(t *testing.T) {
+	s := newServer(t, config.Config{MaxAttempts: 2}, command.AppOptions{})
+	caps := &botcorev1.Capabilities{Replay: true}
+	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+	turn := call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
+	work := s.work(t, "r1", caps)
+	for i := range 7 {
+		a := s.assigned(t, work, caps)
+		if want := int32(max(1, i-4)); a.GetTurn().GetId() != turn || a.GetTurn().GetAttempt() != want {
+			t.Fatalf("got %v; want attempt %d of turn %s", a, want, turn)
+		}
+		step := call(t, s.runtime.BeginStep, &botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "k",
+			Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}})
+		if got := step.GetRun().GetAttempt(); got != int32(i+1) {
+			t.Errorf("the step is at attempt %d; want %d", got, i+1)
+		}
+		back := &botcorev1.SaveRefsRequest{Lease: a.GetLease(), StoppedTurnId: turn}
+		for _, wrong := range []func(){func() {}, func() { back.Release, back.UnstartedTurnId = true, turn }} {
+			wrong()
+			if _, err := s.runtime.SaveRefs(t.Context(), connect.NewRequest(back)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatalf("%v: %v; want it refused", back, err)
+			}
+		}
+		back.UnstartedTurnId = ""
+		if i >= 5 {
+			back.StoppedTurnId = ""
+		}
+		call(t, s.runtime.SaveRefs, back)
+	}
+	s.awaitFailed(t, thread, "the turn to fail after two counted attempts")
+}
+
+// awaitFailed waits until the first turn of a thread has failed.
+func (s *server) awaitFailed(t *testing.T, thread, what string) {
+	t.Helper()
+	await.Until(t, what, func() bool {
+		turns := call(t, s.client.ListTurns, &botcorev1.ListTurnsRequest{ThreadId: thread}).GetTurns()
+		return turns[0].GetStatus() == botcorev1.TurnStatus_TURN_STATUS_FAILED
+	})
+}
+
+// A turn that makes its runner stop, and is handed back each time as one that isn't at
+// fault, ends all the same.
+func TestTurnThatStopsEveryRunner(t *testing.T) {
+	s := newServer(t, config.Config{MaxAttempts: 2}, command.AppOptions{})
+	caps := &botcorev1.Capabilities{Replay: true}
+	thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+		Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+	turn := call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
+	work := s.work(t, "r1", caps)
+	for i := range 12 { // 10 that don't count, and 2 that do
+		a := s.assigned(t, work, caps)
+		if want := int32(max(1, i-9)); a.GetTurn().GetId() != turn || a.GetTurn().GetAttempt() != want {
+			t.Fatalf("start %d: got %v; want attempt %d of turn %s", i+1, a, want, turn)
+		}
+		call(t, s.runtime.SaveRefs, &botcorev1.SaveRefsRequest{Lease: a.GetLease(), Release: true, StoppedTurnId: turn})
+	}
+	s.awaitFailed(t, thread, "the turn to fail after ten stops and two attempts")
+}
+
+// The same for a runner that stops each time before the turn begins, as when to open its
+// instance is too much for the host. A turn that has a step from an earlier run goes on
+// after as many of these, and neither has a limit of its own.
+func TestTurnThatStopsEveryRunnerBeforeItBegins(t *testing.T) {
+	for name, before := range map[string]int{"never ran": 0, "ran before": 1} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t, config.Config{MaxAttempts: 2}, command.AppOptions{})
+			caps := &botcorev1.Capabilities{Replay: true}
+			thread := call(t, s.client.CreateThread, &botcorev1.CreateThreadRequest{Scope: []string{"acme"},
+				Agent: &botcorev1.CreateThreadRequest_Runtime{Runtime: "echo"}}).GetThreadId()
+			turn := call(t, s.client.Submit, &botcorev1.SubmitRequest{ThreadId: thread, Input: said("hi")}).GetTurnId()
+			work := s.work(t, "r1", caps)
+			for i := range 12 { // 10 that don't count, and 2 that do
+				a := s.assigned(t, work, caps)
+				if want := int32(max(1, i-9)); a.GetTurn().GetId() != turn || a.GetTurn().GetAttempt() != want {
+					t.Fatalf("start %d: got %v; want attempt %d of turn %s", i+1, a, want, turn)
+				}
+				back := &botcorev1.SaveRefsRequest{Lease: a.GetLease(), Release: true, UnstartedTurnId: turn}
+				if i < before {
+					call(t, s.runtime.BeginStep, &botcorev1.BeginStepRequest{Lease: a.GetLease(), TurnId: turn, Key: "k",
+						Step: &botcorev1.BeginStepRequest_Effect{Effect: botcorev1.Effect_EFFECT_PURE}})
+					back.UnstartedTurnId, back.StoppedTurnId = "", turn
+				}
+				call(t, s.runtime.SaveRefs, back)
+			}
+			s.awaitFailed(t, thread, "the turn to fail after ten returns and two attempts")
+		})
 	}
 }
 

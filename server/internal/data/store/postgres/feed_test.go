@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -237,5 +238,64 @@ func TestNoRaiseInAnotherCluster(t *testing.T) {
 			t.Errorf("%s: raised %v, %v; want it left to the operator", change, raised, err)
 		}
 		m.refused("after " + change)
+	}
+}
+
+// After a promotion every instance finds the new history at about the same time. The
+// generation is raised once, by one of them, so readers load their threads again once.
+func TestOneOfManyRaisesTheGeneration(t *testing.T) {
+	m := newMovedLog(t)
+	var instances []*postgres.Store
+	for range 6 {
+		pool, err := pgxpool.NewWithConfig(t.Context(), m.db.Pool().Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := postgres.New(pool)
+		t.Cleanup(st.Close)
+		instances = append(instances, st)
+	}
+	for range 5 {
+		before := m.all(2).Generation
+		m.db.Exec(t, `UPDATE feed SET database = 0`)
+		pages, raised, errs := make([]store.Page, len(instances)), make([]string, len(instances)), make([]error, len(instances))
+		start := make(chan struct{})
+		var wg, seen sync.WaitGroup
+		seen.Add(len(instances))
+		for i, st := range instances {
+			wg.Go(func() {
+				read := func() (store.Page, error) { return st.Tail(t.Context(), model.Position{}, 10) }
+				// All have seen the change before one of them does something about it.
+				first, err := read()
+				seen.Done()
+				<-start
+				used := false
+				pages[i], raised[i], errs[i] = noted(t.Context(), st, func() (store.Page, error) {
+					if !used {
+						used = true
+						return first, err
+					}
+					return read()
+				})
+			})
+		}
+		seen.Wait()
+		close(start)
+		wg.Wait()
+		times := 0
+		for i := range instances {
+			if errs[i] != nil || len(pages[i].Events) != 2 {
+				t.Fatalf("instance %d: %d events, %v; want 2", i, len(pages[i].Events), errs[i])
+			}
+			if raised[i] != "" {
+				times++
+			}
+			if g := pages[i].Generation; g <= before || g != pages[0].Generation {
+				t.Errorf("instance %d has the generation %d and the first %d; it was %d", i, g, pages[0].Generation, before)
+			}
+		}
+		if times != 1 {
+			t.Errorf("%d instances raised the generation; want 1", times)
+		}
 	}
 }

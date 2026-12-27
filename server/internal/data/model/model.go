@@ -136,7 +136,7 @@ type Turn struct {
 	RuntimeVersion  string // set when the turn first starts
 	CanPark         bool   // the capabilities of the runtime that started it
 	CanSteer        bool
-	Epoch           int64 // the thread's epoch when the turn last started
+	Epoch           int64 // the thread's epoch when the turn last started; 0 if that was taken back
 	CancelRequested bool
 	// Resume is set on a parked turn once something it may wait for has
 	// happened.

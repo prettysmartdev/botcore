@@ -3,12 +3,16 @@ package conformance
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -104,6 +108,7 @@ type clientOptions struct {
 	streams   int           // how many a login can have; the default is the SDK's
 	token     string        // the default is the right one
 	slow      bool          // its answers come late; see slowRelay
+	tls       bool          // it uses https, and so HTTP/2 if it can
 }
 
 // client starts a client. name is new for each in the world.
@@ -116,17 +121,23 @@ func (w *world) client(s sdk, name string, o clientOptions) *client {
 		o.streamAge = 10 * time.Minute
 	}
 	o.token = cmp.Or(o.token, w.d.token)
-	way := w.relay
+	var way *relay
 	if o.slow {
-		way = w.slowRelay
+		way = w.slowRelay()
+	} else {
+		way = w.relay(o.token, o.tls)
 	}
-	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: way(o.token),
+	c := &client{w: w, log: filepath.Join(w.dir, name+"-"+s.name+".log"), relay: way,
 		ready: make(chan struct{}), replies: map[int]chan returned{}, follows: map[string][]followed{}}
 	cmd := exec.Command(s.Client[0], s.Client[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "CONFORMANCE_CONFIG="+string(encode(map[string]any{"botcore_url": c.relay.url, "token": o.token,
 		"heartbeat_ms": o.heartbeat.Milliseconds(), "max_stream_age_ms": o.streamAge.Milliseconds(), "login_recheck_ms": o.recheck.Milliseconds(), "max_streams_per_login": o.streams,
 		"traces_url": w.d.telemetry.address(w.runtime(name), "traces"), "metrics_url": w.d.telemetry.address(w.runtime(name), "metrics")})))
+	if c.relay.authority != "" {
+		// The first is for Go on Linux, the second for Node.
+		cmd.Env = append(cmd.Env, "SSL_CERT_FILE="+c.relay.authority, "NODE_EXTRA_CA_CERTS="+c.relay.authority)
+	}
 	cmd.Stdout = c
 	var err error
 	if c.in, err = cmd.StdinPipe(); err != nil {
@@ -319,11 +330,14 @@ func (c *client) stop() {
 // relay is a client's way to botcore, which the suite can cut, or answer itself.
 type relay struct {
 	url string
+	// authority is the file with the certificate of a relay with TLS.
+	authority string
 
 	mu    sync.Mutex
 	conns map[net.Conn]bool
 	fault error // what the next calls get instead of an answer of botcore
 	times int   // how many calls
+	calls map[*http.Request]context.CancelFunc
 }
 
 // fail has the next calls fail with err, as botcore writes an error.
@@ -350,7 +364,7 @@ func (r *relay) takeFault() error {
 	return r.fault
 }
 
-func (w *world) relay(token string) *relay {
+func (w *world) relay(token string, secure bool) *relay {
 	w.t.Helper()
 	target, err := url.Parse(w.d.url)
 	if err != nil {
@@ -360,7 +374,7 @@ func (w *world) relay(token string) *relay {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	r := &relay{url: "http://" + ln.Addr().String(), conns: map[net.Conn]bool{}}
+	r := &relay{url: "http://" + ln.Addr().String(), conns: map[net.Conn]bool{}, calls: map[*http.Request]context.CancelFunc{}}
 	proxy := &httputil.ReverseProxy{
 		Rewrite:       func(p *httputil.ProxyRequest) { p.SetURL(target) },
 		Transport:     direct.Transport,
@@ -391,9 +405,34 @@ func (w *world) relay(token string) *relay {
 		// Without this, Go's HTTP/1 server is done with the request's body when the
 		// answer begins, which can cut a stream short.
 		_ = http.NewResponseController(rw).EnableFullDuplex()
-		proxy.ServeHTTP(rw, req)
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		r.mu.Lock()
+		r.calls[req] = cancel
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			delete(r.calls, req)
+		}()
+		proxy.ServeHTTP(rw, req.WithContext(ctx))
 	})}
-	go func() { _ = srv.Serve(ln) }()
+	if secure {
+		// The certificate that httptest has is for 127.0.0.1.
+		sample := httptest.NewTLSServer(nil)
+		sample.Close()
+		r.authority = filepath.Join(w.dir, fmt.Sprintf("relay-%d.pem", ln.Addr().(*net.TCPAddr).Port))
+		if err := os.WriteFile(r.authority, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sample.Certificate().Raw}), 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+		r.url = "https://" + ln.Addr().String()
+		protocols.SetHTTP2(true)
+		srv.TLSConfig = &tls.Config{Certificates: sample.TLS.Certificates}
+		srv.ErrorLog = log.New(io.Discard, "", 0) // it tells of every reset
+		go func() { _ = srv.ServeTLS(ln, "", "") }()
+	} else {
+		go func() { _ = srv.Serve(ln) }()
+	}
 	w.t.Cleanup(func() { _ = srv.Close() })
 	return r
 }
@@ -402,7 +441,7 @@ func (w *world) relay(token string) *relay {
 // botcore has answered long before the client can know, and if botcore resets the
 // connection meanwhile, that is all the client sees. The suite can't cut it or
 // have it fail.
-func (w *world) slowRelay(string) *relay {
+func (w *world) slowRelay() *relay {
 	w.t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -470,6 +509,17 @@ func (r *relay) cut() {
 	defer r.mu.Unlock()
 	for c := range r.conns {
 		_ = c.Close()
+	}
+}
+
+// reset ends every call that is under way, as a proxy does at its time limit. The
+// connections stay. Over HTTP/2 that is RST_STREAM with INTERNAL_ERROR. HTTP/1.1 has no
+// such thing, so there the call's connection closes.
+func (r *relay) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, cancel := range r.calls {
+		cancel()
 	}
 }
 

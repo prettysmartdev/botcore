@@ -145,7 +145,11 @@ func (t *Turns) Accept(ctx context.Context, l model.Lease, turnID string, rt mod
 	}
 	t.Offered(began, next, OfferHeld)
 	if lost != nil {
-		t.o.Logger.WarnContext(telemetry.Resume(ctx, lost.Trace), "turn: a turn lost its runner, and another one takes it over", append(about(th, lost), "runner", l.Owner)...)
+		level, what := slog.LevelWarn, "turn: a turn lost its runner, and another one takes it over"
+		if handedBack(*lost) {
+			level, what = slog.LevelInfo, "turn: a turn goes on with another runner, after one that stopped had handed it back"
+		}
+		t.o.Logger.Log(telemetry.Resume(ctx, lost.Trace), level, what, append(about(th, lost), "runner", l.Owner)...)
 	}
 	return out, next, nil
 }
@@ -218,6 +222,10 @@ func (t *Turns) settle(ctx context.Context, f store.Fenced, l model.Lease, rt *m
 func accepted(head *model.Turn, l model.Lease) bool {
 	return head != nil && head.Status == model.TurnRunning && head.Epoch == l.Epoch
 }
+
+// handedBack reports whether the last runner of a running turn stopped in order and
+// said so, and the start didn't count.
+func handedBack(turn model.Turn) bool { return turn.Status == model.TurnRunning && turn.Epoch == 0 }
 
 // notRunning refuses what only the runner of a turn may do with it.
 func notRunning(turn model.Turn) error {
@@ -827,10 +835,30 @@ func (t *Turns) Commit(ctx context.Context, l model.Lease, turnID, key string, v
 // SaveRefs stores refs outside a step. With release, it gives the thread up
 // in the same transaction. The thread stays ready if it has a turn to run,
 // and one that is still running is then a turn that lost its runner.
-// unstarted names a turn that the runner was given and never began. If that
-// turn has no step, it is queued again, its attempt doesn't count, and the log
-// says that the start was undone.
+// unstarted names a turn that the runner was given and never began. Its attempt
+// doesn't count, up to maxHandbacks times. If the turn has no step, it is queued
+// again, and the log says that the start was undone. With one, from an earlier
+// run, it stays running as with GiveUp.
 func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted string) (int64, error) {
+	return t.saveRefs(ctx, l, refs, release, unstarted, "")
+}
+
+// maxHandbacks is how often a turn is handed back by runners that have to stop before
+// each further time counts as an attempt, whether it had begun there or not. A turn can
+// be the reason that its runner stops, and without a limit it would go through all
+// runners for ever. It leaves room for some deploys during one turn, and MaxAttempts
+// comes on top.
+const maxHandbacks = 10
+
+// GiveUp stores refs and gives the thread up for a runner that has to stop. stopped
+// is the turn that it ran until then. That one goes on like any that lost its runner,
+// but its last start doesn't count, up to maxHandbacks times: otherwise a long turn
+// would fail after a few restarts of the runners.
+func (t *Turns) GiveUp(ctx context.Context, l model.Lease, refs map[string]string, stopped string) (int64, error) {
+	return t.saveRefs(ctx, l, refs, true, "", stopped)
+}
+
+func (t *Turns) saveRefs(ctx context.Context, l model.Lease, refs map[string]string, release bool, unstarted, stopped string) (int64, error) {
 	var last int64
 	n := t.notes()
 	err := t.st.Fenced(ctx, l, func(f store.Fenced) error {
@@ -839,12 +867,20 @@ func (t *Turns) SaveRefs(ctx context.Context, l model.Lease, refs map[string]str
 		if err := f.SaveRefs(ctx, refs); err != nil || !release {
 			return err
 		}
-		undone, err := f.UnstartTurn(ctx, unstarted)
+		undone, err := f.UnstartTurn(ctx, unstarted, maxHandbacks)
 		if err != nil {
 			return err
 		}
+		uncount := stopped
 		if undone > 0 {
 			if last, err = f.Append(ctx, unstarted, "", event(model.EventTurnRequeued, map[string]any{"attempt": undone})); err != nil {
+				return err
+			}
+		} else if unstarted != "" {
+			uncount = unstarted
+		}
+		if uncount != "" {
+			if err := f.UncountTurn(ctx, uncount, maxHandbacks); err != nil {
 				return err
 			}
 		}

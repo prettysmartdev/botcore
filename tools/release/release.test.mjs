@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 
-import { archives } from "../../npm/cli/lib/binary.js";
+import { archives, unpack } from "../../npm/cli/lib/binary.js";
+import { packChart, stamped } from "./chart.mjs";
 import { checkPackage, complete, expected, filesOf, parseSums, publishable, repack } from "./npm.mjs";
 import { archive, pack } from "./pack.mjs";
 import { checkDigest, checkFiles, digestOf, publisher } from "./publish.mjs";
@@ -138,6 +139,10 @@ function world(state) {
       return good(JSON.stringify(versions.length === 1 ? versions[0] : versions));
     }
     const tagOf = (image) => image.slice(image.lastIndexOf(":") + 1);
+    if (command === "skopeo" && args[1] === "--raw") {
+      const revision = state.charts?.[args[2]];
+      return revision ? good(JSON.stringify({ annotations: { "org.opencontainers.image.revision": revision } })) : bad("invalid status code from registry 403 (Forbidden)");
+    }
     if (command === "skopeo" && args[0] === "inspect") {
       const revision = state.images[tagOf(args[2])];
       if (revision) return good(JSON.stringify({ config: { Labels: { "org.opencontainers.image.revision": revision } } }));
@@ -145,7 +150,10 @@ function world(state) {
     }
     did.push(line);
     if (command === "skopeo") state.images[tagOf(args.at(-1))] = args.at(-2).startsWith("oci-archive:") ? commit : state.images[tagOf(args.at(-2))];
-    else if (command === "npm") {
+    else if (command === "helm") {
+      const [, name, number] = /^([a-z]+)-(.*)\.tgz$/.exec(basename(args[1]));
+      (state.charts ??= {})[`${args[2].replace("oci:", "docker:")}/${name}:${number}`] = commit;
+    } else if (command === "npm") {
       const [, name, number] = /^botcore-(sdk|cli)-(.*)\.tgz$/.exec(basename(args[1]));
       (state.npm[`@botcore/${name}`] ??= {})[number] = args.at(-1);
       state.tarballs[`@botcore/${name}@${number}`] = state.swapped ?? readFileSync(args[1]);
@@ -268,6 +276,16 @@ test("a question that fails is not a no", () => {
   }
 });
 
+test("the operator's image is one of its own, with the same rules", () => {
+  const files = built("operator", `botcore of ${commit}`);
+  const { state, did, at } = world(empty({ releases: [public_("v0.1.0", { files })] }));
+  at("v0.1.0")["operator-image"]("operator.tar");
+  assert.deepEqual(state.images, { "0.1.0": commit, latest: commit });
+  assert.ok(did.length === 2 && did.every((l) => l.startsWith("skopeo copy ") && l.includes(" docker://ghcr.io/o/r-operator:")), did.join("\n"));
+  const old = world(empty({ images: { "0.1.0": "other" }, releases: [public_("v0.1.0")] }));
+  assert.throws(() => old.at("v0.1.0")["operator-image"]("x"), /from the commit other/);
+});
+
 test("git that can't answer doesn't say no", () => {
   const clone = mkdtempSync(join(dir, "clone-"));
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: clone, stdio: "pipe" });
@@ -302,15 +320,42 @@ test("an image of the version from another commit is refused", () => {
 });
 
 // A job that is run again days later doesn't run the checks at the beginning again.
-test("without its public release a version gets no image, and latest stays", () => {
+test("without its public release a version gets no image and no chart, and latest stays", () => {
   const others = [public_("v0.0.9"), public_("v0.1.0-rc.1")];
   for (const releases of [others, [...others, public_("v0.1.0", { draft: true })]]) {
     for (const images of [{}, { "0.1.0": commit }]) {
-      const { did, at } = world(empty({ releases, images }));
-      assert.throws(() => at("v0.1.0").image("x"), /release v0\.1\.0 isn't public/);
-      assert.deepEqual(did, []);
+      for (const step of ["image", "operator-image", "chart"]) {
+        const { did, at } = world(empty({ releases, images }));
+        assert.throws(() => at("v0.1.0")[step]("x"), /release v0\.1\.0 isn't public/);
+        assert.deepEqual(did, []);
+      }
     }
   }
+});
+
+test("a chart is pushed once, and one from another commit is refused", () => {
+  const { state, did, at } = world(empty({ releases: [public_("v0.1.0")] }));
+  at("v0.1.0").chart("charts");
+  at("v0.1.0").chart("charts");
+  assert.deepEqual(did, [`helm push ${join("charts", "botcore-0.1.0.tgz")} oci://ghcr.io/o/charts`]);
+  assert.deepEqual(state.charts, { "docker://ghcr.io/o/charts/botcore:0.1.0": commit });
+  state.charts["docker://ghcr.io/o/charts/botcore:0.1.0"] = "other";
+  assert.throws(() => at("v0.1.0").chart("charts"), /from the commit other/);
+  const broken = world(empty({ broken: /--raw/, releases: [public_("v0.1.0")] }));
+  assert.throws(() => broken.at("v0.1.0").chart("charts"), /can't ask/);
+  assert.deepEqual(broken.did, []);
+});
+
+test("the chart of a release has its version and its commit", () => {
+  const packed = packChart("v1.2.3-rc.1", commit);
+  assert.deepEqual(packed, packChart("v1.2.3-rc.1", commit));
+  const text = unpack(packed, "botcore/Chart.yaml").toString();
+  assert.match(text, /^version: 1\.2\.3-rc\.1$/m);
+  assert.match(text, /^appVersion: 1\.2\.3-rc\.1$/m);
+  assert.match(text, new RegExp(`^  org\\.opencontainers\\.image\\.revision: ${commit}$`, "m"));
+  assert.throws(() => unpack(packed, "botcore/ci/plain.yaml"), /has no/);
+  assert.throws(() => packChart("v1.2.3", "main"), /commit/);
+  assert.throws(() => stamped("version: 1\n", "1.2.3", commit), /appVersion/);
 });
 
 test("a prerelease can't be the first version on npm", () => {
@@ -509,4 +554,11 @@ test("files that another job replaced are found", () => {
   checkFiles(other, commit); // complete, and right in itself
   assert.throws(() => checkDigest(other, digest), /not what the job before made/);
   for (const none of ["", undefined]) assert.throws(() => checkDigest(files, none), /needs DIGEST/);
+});
+
+test("each step that asks or tells GitHub something has the token for it", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
+  const steps = workflow.split(/^ {6}- /m).filter((s) => /^ *(?:run: )?node tools\/release\/publish\.mjs /m.test(s));
+  assert.ok(steps.length >= 5, `${steps.length} steps`);
+  for (const step of steps) assert.match(step, /^ {10}GH_TOKEN: /m, step.split("\n")[0]);
 });

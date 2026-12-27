@@ -1,0 +1,75 @@
+{{- if .Values.operator.enabled }}
+{{- $name := printf "%s-remove" (include "botcore.fullname" .) }}
+{{- $labels := include "botcore.labels" (list . "remove") }}
+{{- /* Helm would take the operator away together with the Botcore, and then nobody would
+revoke the tokens, which their finalizers wait for. So this deletes all of them first. */}}
+{{- range list "ServiceAccount" "Role" "RoleBinding" "Job" }}
+---
+apiVersion: {{ get (dict "ServiceAccount" "v1" "Job" "batch/v1") . | default "rbac.authorization.k8s.io/v1" }}
+kind: {{ . }}
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: {{ ternary "0" "-5" (eq . "Job") | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- if eq . "ServiceAccount" }}
+automountServiceAccountToken: false
+{{- else if eq . "Role" }}
+rules:
+  - apiGroups: [botcore.prettysmart.dev]
+    resources: [botcores, runnerpools, botcoretokens]
+    verbs: [get, list, watch, delete]
+{{- else if eq . "RoleBinding" }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- else }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 280
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "botcore.selector" (list $ "remove") | nindent 8 }}
+        app.kubernetes.io/part-of: botcore
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- include "botcore.podSecurityContext" $ | nindent 8 }}
+      containers:
+        - name: remove
+          image: {{ include "botcore.imageOf" (list $.Values.operator.image $.Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $.Values.operator.image.pullPolicy }}
+          args:
+            - remove
+            - --namespace={{ $.Release.Namespace }}
+            - --name={{ include "botcore.fullname" $ }}
+            - --timeout=2m
+          resources:
+            {{- toYaml $.Values.operator.resources | nindent 12 }}
+          securityContext:
+            {{- include "botcore.securityContext" $ | nindent 12 }}
+          terminationMessagePolicy: FallbackToLogsOnError
+      {{- include "botcore.placement" $ | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

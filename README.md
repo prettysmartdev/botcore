@@ -84,7 +84,7 @@ bin/botcore serve
 
 For Postgres, use a URL such as `postgres://localhost/botcore`.
 
-To upgrade, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. An upgrade without one is planned ([#17](https://github.com/prettysmartdev/botcore/issues/17)). [Operations](aspec/devops/operations.md) has the details.
+To upgrade, first run `botcore migrate --check` with the new version. If the tables are right for it, replace the instances one after the other, without a downtime. If not, stop all instances, run `botcore migrate` and start the new ones. That is a full downtime: nothing is lost, but nothing is answered or run until they are back. On Kubernetes, the [Helm chart and its operator](docs/kubernetes.md) do these steps. [Operations](aspec/devops/operations.md) has the details.
 
 ### A runner
 

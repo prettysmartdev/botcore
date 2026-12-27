@@ -1,0 +1,118 @@
+{{- if .Values.operator.enabled }}
+{{- $v := .Values }}
+{{- $tls := include "botcore.tlsSecret" . }}
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: Botcore
+metadata:
+  name: {{ include "botcore.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "botcore.labels" (list . "server") | nindent 4 }}
+spec:
+  image: {{ include "botcore.image" . | quote }}
+  imagePullPolicy: {{ $v.image.pullPolicy }}
+  {{- with $v.image.pullSecrets }}
+  imagePullSecrets:
+    {{- range . }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
+  database:
+    urlSecret:
+      name: {{ $v.database.existingSecret.name }}
+      key: {{ ternary $v.pooler.urlKey $v.database.existingSecret.key $v.pooler.enabled }}
+    {{- if $v.pooler.enabled }}
+    directURLSecret:
+      name: {{ $v.database.existingSecret.name }}
+      key: {{ $v.database.existingSecret.key }}
+    {{- end }}
+    {{- if $v.database.caSecret.name }}
+    caSecret:
+      {{- toYaml $v.database.caSecret | nindent 6 }}
+    {{- end }}
+    {{- with $v.database.schema }}
+    schema: {{ . }}
+    {{- end }}
+    poolSize: {{ int $v.database.poolSize }}
+    {{- if not (kindIs "invalid" $v.database.catchUps) }}
+    catchUps: {{ int $v.database.catchUps }}
+    {{- end }}
+    # With the pooler, its size is the bound, and the chart has checked that.
+    maxConnections: {{ ternary 0 (int $v.database.maxConnections) $v.pooler.enabled }}
+    reservedConnections: {{ int $v.database.reservedConnections }}
+  migration:
+    activeDeadlineSeconds: {{ int $v.migration.activeDeadlineSeconds }}
+  bus: {{ include "botcore.bus" . }}
+  {{- if $v.autoscaling.enabled }}
+  autoscaling:
+    minReplicas: {{ int $v.autoscaling.minReplicas }}
+    maxReplicas: {{ int $v.autoscaling.maxReplicas }}
+    targetCPUUtilizationPercentage: {{ int (default 0 $v.autoscaling.targetCPU) }}
+    {{- with $v.autoscaling.metrics }}
+    metrics:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $v.autoscaling.behavior }}
+    behavior:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- else }}
+  replicas: {{ int $v.replicas }}
+  {{- end }}
+  env:
+    {{- include "botcore.moreEnv" . | nindent 4 }}
+  {{- if $v.telemetry.endpoint }}
+  telemetry:
+    endpoint: {{ $v.telemetry.endpoint | quote }}
+    {{- if $v.telemetry.headersSecret.name }}
+    headersSecret:
+      {{- toYaml $v.telemetry.headersSecret | nindent 6 }}
+    {{- end }}
+  {{- end }}
+  {{- with $tls }}
+  tls:
+    secretName: {{ . }}
+  {{- end }}
+  service:
+    type: {{ $v.service.type }}
+    port: {{ int $v.service.port }}
+    {{- with $v.service.annotations }}
+    annotations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  resources:
+    {{- toYaml $v.resources | nindent 4 }}
+  {{- $pods := dict }}
+  {{- range $from, $to := dict "podAnnotations" "annotations" "podLabels" "labels" "nodeSelector" "nodeSelector" "tolerations" "tolerations" "affinity" "affinity" "priorityClassName" "priorityClassName" }}
+  {{- with index $v $from }}{{ $_ := set $pods $to . }}{{ end }}
+  {{- end }}
+  {{- if not (kindIs "invalid" $v.topologySpreadConstraints) }}{{ $_ := set $pods "topologySpreadConstraints" $v.topologySpreadConstraints }}{{ end }}
+  {{- with $pods }}
+  pods:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if not $v.serviceAccount.create }}
+  serviceAccount:
+    name: {{ include "botcore.serviceAccountName" . }}
+  {{- else if $v.serviceAccount.annotations }}
+  serviceAccount:
+    annotations:
+      {{- toYaml $v.serviceAccount.annotations | nindent 6 }}
+  {{- end }}
+  stop:
+    drainDelaySeconds: {{ int $v.lifecycle.drainDelaySeconds }}
+    timeoutSeconds: {{ int $v.lifecycle.stopTimeoutSeconds }}
+  podDisruptionBudget:
+    enabled: {{ $v.podDisruptionBudget.enabled }}
+    maxUnavailable: {{ $v.podDisruptionBudget.maxUnavailable }}
+  networkPolicy:
+    enabled: {{ $v.networkPolicy.enabled }}
+    {{- with $v.networkPolicy.clients }}
+    clientsFrom:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $v.networkPolicy.monitoring }}
+    opsFrom:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}

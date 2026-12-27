@@ -19,7 +19,8 @@ Authentication:
   - Whoever reaches the API can reach them. If those are people who mustn't know that, set `BOTCORE_OPS_LISTEN` to an address that only the monitoring reaches: they are nowhere else then. That address has no TLS and no token. A proxy in front can also leave the paths out.
 - One token can have a limited number of streams open at an instance (`BOTCORE_MAX_STREAMS`), so a caller that opens them without end shuts out only itself.
 - The token is checked by the headers alone, before the body of the request is read. What a refused caller still sends is thrown away, up to a bound. The size of everything that a caller sends is limited: [`operations.md`](../devops/operations.md) has the table.
-- A token is `bct_<id>_<secret>`. The id finds the row and is no secret: it is what `botcore token list` shows and `revoke` takes. The secret has 130 random bits, so a plain hash is enough. The hashes are compared in constant time.
+- A token is `bct_<id>_<secret>`. The id finds the row and is no secret: it is what `botcore token list` shows and `revoke` takes. The secret has 130 random bits, so a plain hash is enough: SHA-256 of the whole token, stored in hex. The hashes are compared in constant time.
+- A token can also be made by whoever hands it out, and botcore gets the id and the hash only: `botcore token add`. Then the process that has the database's password never sees the token, and the one that makes the token needs no access to the database. The id has 12 characters of `a-z` and `0-9`, and the secret from `server/token` is 26 of `A-Z` and `2-7`, from the system's random numbers. botcore can't tell how a secret was made, because it only sees the hash. So whoever makes tokens in another way has to take care that nobody can guess them.
 - `BOTCORE_TOKEN` in the server's environment is one more admin token, for local use and the first start. It is in no list, and goes away only with the variable. It must have at least 16 bytes, or botcore doesn't start, and a warning at every start says that it is in use. With none set and none in the database, every call over a network is refused.
 - `botcore dev` has a token that is the same everywhere and in this repository: `botcore-dev-token-not-a-secret`. It is an admin token there, and no other botcore starts with it. So what protects a `botcore dev` is that nobody else can reach it:
   - It listens on `127.0.0.1`, and refuses an address that isn't a loopback one unless `--unsafe-listen` is given.
@@ -80,6 +81,29 @@ RBAC:
   - It can disturb the bus, for example by filling Postgres's notification queue. The instances then find everything by polling, later than usual.
 - In a database that is shared with programs that aren't trusted, give botcore a database of its own: Postgres has no privilege that keeps a role from `NOTIFY`.
 - Early text is checked against the lease like a write, so a runner that lost its thread can't show text to readers. [`design.md`](design.md) says what that check can't do.
+
+## Kubernetes
+
+What the [Helm chart](../../deploy/chart/botcore/README.md) gives and takes:
+
+- Every pod keeps to the profile `restricted` of Pod Security: no root, no privileges, no way to more of them, a read-only file system, and the seccomp profile of the runtime.
+- The pods of botcore, of the migration and of the pooler have a ServiceAccount without rights, and no token for the cluster's API. Only the operator has one, and the Job that deletes its resources before it is uninstalled.
+- The URL of the database, the tokens and the keys come from Secrets. The chart has no value for one, because Helm stores the values in the cluster and prints them.
+- NetworkPolicies limit who may connect, where the network enforces them. The metrics and the health need no token, so only the namespace `monitoring` gets at them. The API is open to every pod, because it asks for a token.
+- They can't name a host. For a database outside of the cluster, the policy allows its port at any address until `networkPolicy.database` has the addresses. The operator may connect anywhere, because the address of the cluster's API differs everywhere.
+- The pooler gets the password of the database in the same Secret, as PgBouncer needs it. The connection from botcore to it has no TLS and stays in the cluster, where the policy lets only botcore at it.
+
+The operator:
+
+- It works with the account that it runs as, and does what the resources say. So whoever may write a `Botcore`, a `BotcoreToken` or a `RunnerPool` in a namespace can run any image there and have any token of the botcore there, an admin one too. Give that right only to people who may do both.
+- It reads the database's URL only to see whether that has changed. What it keeps, in an annotation of the instances, is a checksum with a random key. The key is in the Secret `NAME-fingerprint` of the installation. It never connects to the database: the botcore image does, in the instances and in the operator's Jobs.
+- Kubernetes can't limit reading to the Secrets that the operator makes. So its account can read and write all Secrets in the namespaces that it works in. By default that is its own namespace alone. Whoever may start a pod in such a namespace can read its Secrets, with the operator or without, so give botcore a namespace of its own.
+- With `operator.watchNamespaces: ["*"]` in the chart it may do that in the whole cluster. Whoever takes the operator over then has every Secret there is.
+- It may create Deployments and Jobs, and so run programs as any account of these namespaces. It has no right to change roles, nodes or anything of the cluster.
+- It makes the tokens itself, from the system's random numbers. The token is in the operator's memory and in the Secret. A Job stores the id and the SHA-256, which are no secret, so the token is never in the arguments of a pod, in a status, in an Event or in the log.
+- It has no token of its own. It reads the metrics, which need none. What they call the runtimes of a pool it hears from the Job that stores the token of that pool: `botcore token add` says it for the runtimes of the token that it adds.
+- The pods that it makes keep to the same profile as those of the chart and have no token of the cluster. Only for runners is the file system not read-only.
+- Its metrics listen on a loopback address. On another one they have TLS, and the cluster is asked whether the caller may read them.
 
 ## Data
 

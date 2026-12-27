@@ -207,7 +207,8 @@ function routes(router: ConnectRouter, b: Backend | (Backend & ClientBackend)): 
       return toNext(await answer(b.nextTurn(fromLease(req.lease), runtime)));
     },
     saveRefs: async (req) => {
-      await answer(b.saveRefs(fromLease(req.lease), { refs: req.refs, release: req.release, unstarted: req.unstartedTurnId }));
+      const stopped = req.stoppedTurnId && { stopped: req.stoppedTurnId };
+      await answer(b.saveRefs(fromLease(req.lease), { refs: req.refs, release: req.release, unstarted: req.unstartedTurnId, ...stopped }));
       return {};
     },
     heartbeat: async (req) => {

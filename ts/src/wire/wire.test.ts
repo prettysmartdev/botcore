@@ -3,8 +3,12 @@ import * as http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { after, test } from "node:test";
 
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { ROOT_CONTEXT } from "@opentelemetry/api";
+
 import { Bell, BotcoreError, hasCode, Lifetime, sleep, TransportError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
+import { SubscribeRequestSchema, SubscribeResponseSchema } from "../gen/botcore/v1/client_pb.js";
 import { plain, Server, state, unreachable } from "../wiretest/index.js";
 import type { Hooks } from "../wiretest/index.js";
 import { Conn } from "./index.js";
@@ -132,6 +136,51 @@ for (const [name, first] of Object.entries<(socket: Socket, res: http.ServerResp
     assert.equal(s.calls(), 2);
   });
 }
+
+// A proxy can end a stream in many ways, as at a time limit of its own. That says nothing about
+// botcore. An internal error that botcore returns is something else. The SDK for Go has the same
+// test with a reset of HTTP/2, which this SDK doesn't speak.
+test("a subscription goes on however its stream is cut, and ends with an internal error", async () => {
+  const envelope = (flags: number, data: Uint8Array): Uint8Array => {
+    const head = Buffer.alloc(5);
+    head.writeUInt8(flags);
+    head.writeUInt32BE(data.length, 1);
+    return Buffer.concat([head, data]);
+  };
+  const event = (seq: number): Uint8Array =>
+    envelope(0, toBinary(SubscribeResponseSchema, create(SubscribeResponseSchema, {
+      cursor: `1.${seq}`, message: { case: "event", value: { threadId: "th", seq: BigInt(seq), type: "new.kind" } },
+    })));
+  const failure = envelope(2, Buffer.from(JSON.stringify({ error: { code: "internal", message: "a bug" } })));
+  const cursors: string[] = [];
+  const script: ((res: http.ServerResponse) => void)[] = [
+    (res) => res.end(), // over, before anything came
+    (res) => void (res.write(event(1)), res.write(event(2), () => res.socket!.resetAndDestroy())),
+    (res) => void (res.write(event(3)), res.end()), // over, without a message that says so
+    (res) => void (res.write(event(4)), res.end(event(5).subarray(0, 3))),
+    (res) => void res.end(event(5).subarray(0, 9)),
+    (res) => void (res.write(event(5)), res.end(failure)),
+  ];
+  const server = http.createServer(async (req, res) => {
+    const body: Buffer[] = [];
+    for await (const part of req) body.push(part as Buffer);
+    cursors.push(fromBinary(SubscribeRequestSchema, Buffer.concat(body).subarray(5)).cursor);
+    res.writeHead(200, { "content-type": "application/connect+proto" }).flushHeaders();
+    script.shift()!(res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closing.push(() => (server.closeAllConnections(), server.close()));
+  const c = new Conn({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: "" });
+  closing.push(() => c.close());
+  const seqs: number[] = [];
+  await assert.rejects(async () => {
+    for await (const u of c.subscribe(never, { selector: { thread: "th" }, cursor: "", beginning: true }, ROOT_CONTEXT)) {
+      if (u.type === "event") seqs.push(u.event.seq);
+    }
+  }, { code: "internal", message: "a bug" });
+  assert.deepEqual(seqs, [1, 2, 3, 4, 5]);
+  assert.deepEqual(cursors, ["", "", "1.2", "1.3", "1.4", "1.4"]);
+});
 
 const assignment: t.Assignment = {
   lease,

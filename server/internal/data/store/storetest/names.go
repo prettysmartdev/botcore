@@ -367,6 +367,8 @@ func testNamesMigration(t *testing.T, db *dbtest.DB) {
 	db.Exec(t, undoNames(db))
 	db.Exec(t, `DROP TABLE known_names`)
 	db.Exec(t, `DROP TABLE known_runtimes`)
+	db.Exec(t, `ALTER TABLE turns DROP COLUMN handbacks`)
+	db.Exec(t, `ALTER TABLE turns DROP COLUMN ran`)
 	db.Exec(t, `DELETE FROM botcore_schema WHERE version > 102`)
 	s.ok(db.Migrate(ctx))
 	slices.Sort(tenants)

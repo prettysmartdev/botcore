@@ -8,6 +8,7 @@ import (
 	"github.com/prettysmartdev/botcore/server/internal/data/model"
 	"github.com/prettysmartdev/botcore/server/internal/data/store"
 	"github.com/prettysmartdev/botcore/server/internal/engine"
+	tokenform "github.com/prettysmartdev/botcore/server/token"
 )
 
 const (
@@ -133,7 +134,7 @@ func listLimit(limit int) (int, *Error) {
 // owns threads; see Identity.owner.
 func ownName(owner string) string {
 	if token, runner, ok := strings.Cut(owner, "/"); ok {
-		if _, stored := tokenID(tokenPrefix + token + "_s"); stored {
+		if err := tokenform.CheckID(token); err == nil {
 			return runner
 		}
 	}

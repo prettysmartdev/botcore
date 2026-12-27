@@ -6,14 +6,16 @@
 // Usage: node publish.mjs before                 before anything is public
 //        node publish.mjs github <directory>     the GitHub release, with the archives
 //        node publish.mjs image <OCI archive>    the image
+//        node publish.mjs operator-image <OCI archive>    the image of the Kubernetes operator
+//        node publish.mjs chart <directory>      the Helm chart
 //        node publish.mjs npm <directory>        the npm packages
 //        node publish.mjs digest <path>          prints what DIGEST has to be for these files
 //
-// The last three steps take DIGEST from the environment too, which the job that made the files hands
+// The steps with files take DIGEST from the environment too, which the job that made the files hands
 // over beside them. Every job of a run can replace the files that another one left for the next.
 //
-// It takes VERSION, COMMIT and GITHUB_REPOSITORY from the environment, and uses gh, skopeo and npm,
-// which find their credentials there by themselves. It needs no package of npm.
+// It takes VERSION, COMMIT and GITHUB_REPOSITORY from the environment, and uses gh, skopeo, helm and
+// npm, which find their credentials there by themselves. It needs no package of npm.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -94,6 +96,12 @@ export function publisher({ version, commit, repository, token, run = start, wai
   };
 
   /**
+   * Whether the registry has no such thing. It forbids it too for a name that nobody has pushed. If
+   * it means it, then the push fails as well: who may write may read.
+   */
+  const missing = (stderr) => /manifest unknown|name unknown|\bdenied\b|registry 403/i.test(stderr);
+
+  /**
    * What GitHub says that a draft lacks, if anything. A download can't tell: gh fails for a release
    * without files as it does without a network.
    */
@@ -111,6 +119,32 @@ export function publisher({ version, commit, repository, token, run = start, wai
       return use(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  /** Fails for what the registry must not get, because this version has no public release. */
+  const checkReleased = (what) => {
+    // The job can run again long after the one that made the release, which may be gone since.
+    if (!released()) throw new Error(`the release ${version} isn't public, so its ${what} isn't pushed either`);
+  };
+
+  /** Pushes an image under this version, unless it is there, and as `latest` if it is that. */
+  const push = (image, archive) => {
+    checkReleased("image");
+    const there = run("skopeo", "inspect", "--config", `${image}:${number}`);
+    if (there.ok) {
+      const revision = JSON.parse(there.stdout).config?.Labels?.["org.opencontainers.image.revision"];
+      if (revision !== commit) throw new Error(`${image}:${number} is there already, from the commit ${revision}`);
+      say(`The image ${number} is there already.`);
+    } else if (missing(there.stderr)) {
+      must("skopeo", "copy", "--all", "--preserve-digests", `oci-archive:${archive}`, `${image}:${number}`);
+      say(`The image ${number} is public.`);
+    } else {
+      throw new Error(`can't ask for ${image}:${number}: ${there.stderr.trim()}`);
+    }
+    if (latest()) {
+      must("skopeo", "copy", "--all", "--preserve-digests", `${image}:${number}`, `${image}:latest`);
+      say(`It is \`latest\`.`);
     }
   };
 
@@ -162,26 +196,28 @@ export function publisher({ version, commit, repository, token, run = start, wai
     },
 
     image(archive) {
-      // The job can run again long after the one that made the release, which may be gone since.
-      if (!released()) throw new Error(`the release ${version} isn't public, so its image isn't pushed either`);
-      const image = `docker://ghcr.io/${repository.toLowerCase()}`;
-      const there = run("skopeo", "inspect", "--config", `${image}:${number}`);
+      push(`docker://ghcr.io/${repository.toLowerCase()}`, archive);
+    },
+
+    "operator-image"(archive) {
+      push(`docker://ghcr.io/${repository.toLowerCase()}-operator`, archive);
+    },
+
+    chart(dir) {
+      checkReleased("chart");
+      const charts = `ghcr.io/${repository.toLowerCase().split("/")[0]}/charts`;
+      const there = run("skopeo", "inspect", "--raw", `docker://${charts}/botcore:${number}`);
       if (there.ok) {
-        const revision = JSON.parse(there.stdout).config?.Labels?.["org.opencontainers.image.revision"];
-        if (revision !== commit) throw new Error(`${image}:${number} is there already, from the commit ${revision}`);
-        say(`The image ${number} is there already.`);
-      } else if (/manifest unknown|name unknown|\bdenied\b|registry 403/i.test(there.stderr)) {
-        // The registry forbids it too for an image that nobody has pushed. If it means it, then the
-        // push fails as well: who may write may read.
-        must("skopeo", "copy", "--all", "--preserve-digests", `oci-archive:${archive}`, `${image}:${number}`);
-        say(`The image ${number} is public.`);
+        const revision = JSON.parse(there.stdout).annotations?.["org.opencontainers.image.revision"];
+        if (revision !== commit) throw new Error(`the chart ${number} is there already, from the commit ${revision}`);
+        say(`The chart ${number} is there already.`);
+      } else if (missing(there.stderr)) {
+        must("helm", "push", join(dir, `botcore-${number}.tgz`), `oci://${charts}`);
+        say(`The chart ${number} is public.`);
       } else {
-        throw new Error(`can't ask for ${image}:${number}: ${there.stderr.trim()}`);
+        throw new Error(`can't ask for the chart ${number}: ${there.stderr.trim()}`);
       }
-      if (latest()) {
-        must("skopeo", "copy", "--all", "--preserve-digests", `${image}:${number}`, `${image}:latest`);
-        say(`It is \`latest\`.`);
-      }
+      // Helm takes the highest version by itself, so there is no `latest`.
     },
 
     npm(dir) {
@@ -265,7 +301,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(digestOf(from));
       process.exit();
     }
-    if (!["before", "github", "image", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
+    if (!["before", "github", "image", "operator-image", "chart", "npm"].includes(step)) throw new Error(`there is no step ${step}`);
     if (!/^[0-9a-f]{40}$/.test(commit ?? "") || !repository) throw new Error("it needs COMMIT and GITHUB_REPOSITORY");
     if (step !== "before") checkDigest(from, digest);
     publisher({ version, commit, repository, token })[step](from);

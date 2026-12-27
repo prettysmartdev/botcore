@@ -81,6 +81,26 @@ func TestHowOftenTheCommandLayerLooks(t *testing.T) {
 			s.want(t, "it asked", 0, 1000, 2000, 3000)
 		})
 	})
+	t.Run("whether the tables are newer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := &timed{began: time.Now()}
+			// An outage, and a look that finds nothing after one that did, begin again.
+			said := []error{nil, model.ErrUnreachable, model.ErrSchemaTooNew, nil, model.ErrSchemaTooNew, model.ErrSchemaTooNew}
+			newer := awaitNewer(t.Context(), quiet, func(context.Context) error {
+				_ = s.ask()
+				return said[len(s.at)-1]
+			})
+			if !newer {
+				t.Error("it gave up")
+			}
+			s.want(t, "it looked", 0, 5000, 10000, 11000, 16000, 17000)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if awaitNewer(ctx, quiet, func(context.Context) error { return nil }) {
+				t.Error("tables that stay as they are became newer")
+			}
+		})
+	})
 	t.Run("a bridge that fails", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s, calls := &timed{began: time.Now()}, make(brittle)

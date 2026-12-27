@@ -258,7 +258,8 @@ func (s runtimeService) NextTurn(_ context.Context, req *connect.Request[botcore
 }
 
 func (s runtimeService) SaveRefs(_ context.Context, req *connect.Request[botcorev1.SaveRefsRequest]) (*connect.Response[botcorev1.SaveRefsResponse], error) {
-	save := wire.Save{Refs: req.Msg.GetRefs(), Release: req.Msg.GetRelease(), Unstarted: core.TurnID(req.Msg.GetUnstartedTurnId())}
+	save := wire.Save{Refs: req.Msg.GetRefs(), Release: req.Msg.GetRelease(), Unstarted: core.TurnID(req.Msg.GetUnstartedTurnId()),
+		Stopped: core.TurnID(req.Msg.GetStoppedTurnId())}
 	return answer(&botcorev1.SaveRefsResponse{}, s.b.SaveRefs(fromLease(req.Msg.GetLease()), save))
 }
 

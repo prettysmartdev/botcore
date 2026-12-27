@@ -1,0 +1,456 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: botcoretokens.botcore.prettysmart.dev
+spec:
+  group: botcore.prettysmart.dev
+  names:
+    kind: BotcoreToken
+    listKind: BotcoreTokenList
+    plural: botcoretokens
+    shortNames:
+    - bct
+    singular: botcoretoken
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .spec.botcore.name
+      name: Botcore
+      type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .status.secretName
+      name: Secret
+      type: string
+    - description: The id of the token, as botcore token list has it
+      jsonPath: .status.active.id
+      name: Token
+      type: string
+    - jsonPath: .status.active.since
+      name: Rotated
+      type: date
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Status
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          BotcoreToken is a token of an installation. The operator makes it, writes it into a
+          Secret and stores only its SHA-256 with botcore. It rotates the token when it is
+          asked to, and revokes it when the resource is deleted.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              BotcoreTokenSpec says what a token may do and where it goes. What it may do can't
+              be changed in a token that is stored, so a change of these fields rotates it.
+            properties:
+              botcore:
+                description: Botcore is the installation, in the same namespace.
+                properties:
+                  name:
+                    description: Name of the resource.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: botcore can't be changed; make another BotcoreToken
+                  rule: self == oldSelf
+              kind:
+                description: Kind is service for an app, runner for a runner and admin
+                  for everything.
+                enum:
+                - service
+                - runner
+                - admin
+                type: string
+                x-kubernetes-validations:
+                - message: kind can't be changed; make another BotcoreToken
+                  rule: self == oldSelf
+              overlap:
+                default: 10m
+                description: |-
+                  Overlap is how long the old token goes on working after the Secret has the new
+                  one, so that whoever uses it can load it. With 0s it is revoked at once. That of a
+                  RunnerPool also works for as long as a pod is there that may have it.
+                type: string
+                x-kubernetes-validations:
+                - message: overlap must be between 0s and 720h
+                  rule: duration(self) >= duration('0s') && duration(self) <= duration('720h')
+              rotation:
+                description: |-
+                  Rotation is any text. When it changes, the token is replaced by a new one. A date
+                  says best why.
+                maxLength: 256
+                type: string
+              runtimes:
+                description: Runtimes are those that a runner token may serve.
+                items:
+                  minLength: 1
+                  type: string
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: set
+              scope:
+                description: |-
+                  Scope is what a service token may see at most, as tiers with slashes between them,
+                  such as acme/eng. The first is the tenant.
+                maxLength: 2063
+                minLength: 1
+                type: string
+              secretName:
+                description: |-
+                  SecretName is the Secret that the operator makes, by default with the name of this
+                  resource. It has the keys token and url. The operator doesn't touch one that
+                  somebody else has made.
+                maxLength: 253
+                minLength: 1
+                type: string
+              spawns:
+                description: Spawns are more runtimes on which the turns of a runner
+                  token may start children.
+                items:
+                  minLength: 1
+                  type: string
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: set
+              tenants:
+                description: Tenants are those whose threads a runner token may have.
+                items:
+                  minLength: 1
+                  type: string
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: set
+              verbs:
+                description: Verbs are what a service token may do there.
+                items:
+                  enum:
+                  - read
+                  - write
+                  - decide
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+            required:
+            - botcore
+            - kind
+            type: object
+            x-kubernetes-validations:
+            - message: a service token needs scope and verbs, and no other kind has
+                them
+              rule: 'self.kind == ''service'' ? has(self.scope) && has(self.verbs)
+                && size(self.verbs) > 0 : !has(self.scope) && !has(self.verbs)'
+            - message: a runner token needs runtimes and tenants, and no other kind
+                has runtimes, tenants or spawns
+              rule: 'self.kind == ''runner'' ? has(self.runtimes) && size(self.runtimes)
+                > 0 && has(self.tenants) && size(self.tenants) > 0 : !has(self.runtimes)
+                && !has(self.tenants) && !has(self.spawns)'
+            - message: secretName can't be changed; make another BotcoreToken
+              rule: has(self.secretName) == has(oldSelf.secretName) && (!has(self.secretName)
+                || self.secretName == oldSelf.secretName)
+          status:
+            description: |-
+              BotcoreTokenStatus is where a token is. It never has a token, only ids and the
+              SHA-256 that botcore stores.
+            properties:
+              active:
+                description: Active is the token in the Secret.
+                properties:
+                  grant:
+                    description: Grant is a checksum of what the token may do.
+                    type: string
+                  id:
+                    description: ID of the token, which is no secret. "botcore token
+                      list" shows it.
+                    type: string
+                  rotation:
+                    description: Rotation is the one in the spec that the token was
+                      made for.
+                    type: string
+                  runtimeIDs:
+                    description: |-
+                      RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a
+                      runner token. The pools are scaled by them.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  sha256:
+                    description: SHA256 of the token, in hexadecimal, as botcore stores
+                      it.
+                    type: string
+                  since:
+                    description: Since is when it was made or, for the active one,
+                      when it came into the Secret.
+                    format: date-time
+                    type: string
+                  storeGeneration:
+                    description: |-
+                      StoreGeneration is that of the database that is known to have the token. When it
+                      changes, the operator stores the same token again, because a restored database may
+                      not have it.
+                    type: string
+                required:
+                - grant
+                - id
+                - sha256
+                - since
+                type: object
+              conditions:
+                description: Conditions are Ready, Progressing and Degraded.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              installation:
+                description: |-
+                  Installation is what the last Job for this token ran with, so that the token can be
+                  revoked although the Botcore is gone.
+                properties:
+                  caSecret:
+                    description: CASecret is the authority of the database's certificate.
+                    properties:
+                      key:
+                        description: Key in the Secret. What it is by default is said
+                          where the reference is.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  image:
+                    description: Image of botcore.
+                    type: string
+                  imagePullPolicy:
+                    description: ImagePullPolicy of the image.
+                    type: string
+                  imagePullSecrets:
+                    description: ImagePullSecrets for the image.
+                    items:
+                      description: |-
+                        LocalObjectReference contains enough information to let you locate the
+                        referenced object inside the same namespace.
+                      properties:
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  schema:
+                    description: Schema of Postgres.
+                    type: string
+                  serviceAccountName:
+                    description: ServiceAccountName that the Job runs as.
+                    type: string
+                  urlSecret:
+                    description: URLSecret is where the database URL is.
+                    properties:
+                      key:
+                        description: Key in the Secret. What it is by default is said
+                          where the reference is.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - image
+                - urlSecret
+                type: object
+              observedGeneration:
+                description: ObservedGeneration is the generation of the resource
+                  that this is about.
+                format: int64
+                type: integer
+              pending:
+                description: Pending is a token that is being stored and is in no
+                  Secret yet.
+                properties:
+                  grant:
+                    description: Grant is a checksum of what the token may do.
+                    type: string
+                  id:
+                    description: ID of the token, which is no secret. "botcore token
+                      list" shows it.
+                    type: string
+                  rotation:
+                    description: Rotation is the one in the spec that the token was
+                      made for.
+                    type: string
+                  runtimeIDs:
+                    description: |-
+                      RuntimeIDs are the runtime_id that botcore's metrics have for the runtimes of a
+                      runner token. The pools are scaled by them.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  sha256:
+                    description: SHA256 of the token, in hexadecimal, as botcore stores
+                      it.
+                    type: string
+                  since:
+                    description: Since is when it was made or, for the active one,
+                      when it came into the Secret.
+                    format: date-time
+                    type: string
+                  storeGeneration:
+                    description: |-
+                      StoreGeneration is that of the database that is known to have the token. When it
+                      changes, the operator stores the same token again, because a restored database may
+                      not have it.
+                    type: string
+                required:
+                - grant
+                - id
+                - sha256
+                - since
+                type: object
+              retiring:
+                description: |-
+                  Retiring are tokens that are to be revoked, and when. Those that were in the Secret
+                  are in the order in which they came there.
+                items:
+                  description: RetiringToken is a token that is to be revoked.
+                  properties:
+                    id:
+                      description: ID of the token.
+                      type: string
+                    revokeAt:
+                      description: RevokeAt is when.
+                      format: date-time
+                      type: string
+                    since:
+                      description: Since is when it came into the Secret. Without
+                        it, it never was there.
+                      format: date-time
+                      type: string
+                  required:
+                  - id
+                  - revokeAt
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
+              secretName:
+                description: SecretName is the Secret with the token.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the name must be at most 52 lower-case letters, digits and hyphens,
+            because the names of the Jobs are made from it
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]{0,50}[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

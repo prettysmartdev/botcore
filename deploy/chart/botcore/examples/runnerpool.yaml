@@ -1,0 +1,39 @@
+# Runners, and a token for a service, with the operator. Put your own image, runtime and
+# tenant in. The operator makes the runners' token itself, and starts and stops them with the
+# turns that wait.
+#
+#   kubectl -n botcore apply -f runnerpool.yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: RunnerPool
+metadata:
+  name: echo
+spec:
+  botcore:
+    name: botcore # what "kubectl get botcore" shows
+  image: registry.example.com/echo-runner:1.0.0
+  runtimes: [echo]
+  tenants: [acme]
+  # How many turns one runner runs at a time.
+  slots: 10
+  scaling:
+    min: 1
+    max: 5
+  # What a runner reaches besides botcore and the DNS. This is HTTPS anywhere, for the API
+  # of a model.
+  networkPolicy:
+    egress:
+      - ports:
+          - port: 443
+            protocol: TCP
+---
+# The service's token is in the Secret echo-service, under the key "token".
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: BotcoreToken
+metadata:
+  name: echo-service
+spec:
+  botcore:
+    name: botcore
+  kind: service
+  scope: acme
+  verbs: [read, write, decide]

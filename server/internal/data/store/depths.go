@@ -25,6 +25,11 @@ type Depths struct {
 	// long the first of them has waited for one: since it was ready, or since the lease
 	// of its last runner ran out.
 	Ready []TenantWait
+	// Runtimes says how much each runtime has to do, also of one that has nothing now.
+	// One has a name if a runner token that isn't revoked names it, or if a runner that
+	// is connected offers it: clients can make up others. DepthsRuntimes have one at
+	// most, those of tokens first. The others are added up under an empty name.
+	Runtimes []RuntimeLoad
 	// Inbox are the rows that wait to be decided, and Outbox all jobs that nobody has
 	// accepted yet. DepthsMost of the outbox are counted at most, the oldest ones.
 	Inbox, Outbox Backlog
@@ -47,6 +52,20 @@ type TenantWait struct {
 	Tenant string
 	Waited time.Duration
 }
+
+// RuntimeLoad counts the threads of a runtime. Each runs one turn at a time.
+type RuntimeLoad struct {
+	Runtime string
+	// Ready are those that a runner could take now, and Oldest is how long the first of
+	// them has waited, counted as in Depths.Ready.
+	Ready  int
+	Oldest time.Duration
+	// Running are those with a turn that a runner has.
+	Running int
+}
+
+// DepthsRuntimes is how many runtimes have a name in Depths.
+const DepthsRuntimes = 600
 
 // Backlog is how many rows wait, and how long the oldest one has.
 type Backlog struct {

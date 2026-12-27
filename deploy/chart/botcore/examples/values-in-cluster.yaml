@@ -1,0 +1,10 @@
+# With the Postgres of postgres.yaml, in the same namespace. For trying botcore out.
+database:
+  existingSecret:
+    name: botcore-database
+    key: url
+networkPolicy:
+  database:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: botcore-postgres

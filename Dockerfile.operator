@@ -1,0 +1,28 @@
+# The operator for Kubernetes and nothing else. See docs/kubernetes.md for what it
+# does. `make operator-image` builds it with the version and the commit.
+
+# As in Dockerfile: the build runs on this machine's own processor, and the digest has a
+# build of an old commit get the same Go again.
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+WORKDIR /src
+COPY proto/go.mod proto/go.sum proto/
+COPY sdk/go.mod sdk/go.sum sdk/
+COPY server/go.mod server/go.sum server/
+COPY operator/go.mod operator/go.sum operator/
+RUN go work init ./proto ./sdk ./server ./operator && cd operator && go mod download
+COPY . .
+ARG TARGETOS TARGETARCH VERSION COMMIT
+RUN make operator-binary GOOS="$TARGETOS" GOARCH="$TARGETARCH" VERSION="$VERSION" COMMIT="$COMMIT" OUT=/out/botcore-operator
+RUN mkdir -p /out/etc && echo 'botcore:x:65532:65532::/:/' > /out/etc/passwd && cp LICENSE /out/
+
+FROM scratch
+COPY --from=build /out/ /
+USER 65532:65532
+ENTRYPOINT ["/botcore-operator"]
+ARG VERSION COMMIT
+LABEL org.opencontainers.image.title="botcore-operator" \
+	org.opencontainers.image.description="Runs botcore and its runners on Kubernetes" \
+	org.opencontainers.image.source="https://github.com/prettysmartdev/botcore" \
+	org.opencontainers.image.licenses="Apache-2.0" \
+	org.opencontainers.image.version="$VERSION" \
+	org.opencontainers.image.revision="$COMMIT"

@@ -1,0 +1,590 @@
+---
+# Source: botcore/templates/networkpolicy.yaml
+# What the instances and the migration may connect to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-egress
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [server, migrate]
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+
+---
+# Source: botcore/templates/operator/operator.yaml
+# Nobody has to reach the operator but Prometheus, if its metrics are on. What it may reach
+# isn't limited: it needs the cluster's API, whose address differs everywhere.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-operator
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: operator
+  policyTypes: [Ingress]
+  ingress: []
+
+---
+# Source: botcore/templates/operator/operator.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: botcore-operator
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+
+---
+# Source: botcore/templates/operator/operator.yaml
+# The lease by which several pods of the operator choose the one that works.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: botcore-operator-leader
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  - apiGroups: ["", events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+
+---
+# Source: botcore/templates/operator/operator.yaml
+# In the namespaces of operator.watchNamespaces and in no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: botcore-operator
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+rules:
+  - apiGroups:
+    - ""
+    resources:
+    - pods
+    verbs:
+    - get
+    - list
+  - apiGroups:
+    - ""
+    resources:
+    - secrets
+    verbs:
+    - create
+    - get
+    - list
+    - update
+    - watch
+  - apiGroups:
+    - ""
+    resources:
+    - serviceaccounts
+    - services
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+  - apiGroups:
+    - apps
+    resources:
+    - deployments
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+  - apiGroups:
+    - apps
+    resources:
+    - replicasets
+    verbs:
+    - get
+    - list
+  - apiGroups:
+    - autoscaling
+    resources:
+    - horizontalpodautoscalers
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+  - apiGroups:
+    - batch
+    resources:
+    - jobs
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - botcore.prettysmart.dev
+    resources:
+    - botcores
+    - runnerpools
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
+    - botcore.prettysmart.dev
+    resources:
+    - botcores/finalizers
+    - botcoretokens/finalizers
+    - runnerpools/finalizers
+    verbs:
+    - update
+  - apiGroups:
+    - botcore.prettysmart.dev
+    resources:
+    - botcores/status
+    - botcoretokens/status
+    - runnerpools/status
+    verbs:
+    - get
+    - patch
+  - apiGroups:
+    - botcore.prettysmart.dev
+    resources:
+    - botcoretokens
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+  - apiGroups:
+    - events.k8s.io
+    resources:
+    - events
+    verbs:
+    - create
+    - patch
+  - apiGroups:
+    - keda.sh
+    resources:
+    - scaledobjects
+    verbs:
+    - create
+    - delete
+    - get
+    - patch
+  - apiGroups:
+    - networking.k8s.io
+    resources:
+    - networkpolicies
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+  - apiGroups:
+    - policy
+    resources:
+    - poddisruptionbudgets
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - watch
+
+---
+# Source: botcore/templates/operator/operator.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: botcore-operator-leader
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: botcore-operator-leader
+subjects:
+  - kind: ServiceAccount
+    name: botcore-operator
+    namespace: botcore
+
+---
+# Source: botcore/templates/operator/operator.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: botcore-operator
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: botcore-operator
+subjects:
+  - kind: ServiceAccount
+    name: botcore-operator
+    namespace: botcore
+
+---
+# Source: botcore/templates/operator/operator.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: botcore-operator
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+      app.kubernetes.io/component: operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: botcore
+        app.kubernetes.io/component: operator
+        app.kubernetes.io/part-of: botcore
+    spec:
+      serviceAccountName: botcore-operator
+      # This one does talk to the cluster's API.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: "ghcr.io/prettysmartdev/botcore-operator:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --watch-namespaces=botcore
+            - --leader-elect=true
+            - --metrics-bind-address=0
+            - --health-probe-bind-address=:8081
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: probes
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            periodSeconds: 5
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+      
+
+---
+# Source: botcore/templates/botcore.yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: Botcore
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev"
+  imagePullPolicy: IfNotPresent
+  database:
+    urlSecret:
+      name: botcore-database
+      key: url
+    poolSize: 8
+    # With the pooler, its size is the bound, and the chart has checked that.
+    maxConnections: 100
+    reservedConnections: 5
+  migration:
+    activeDeadlineSeconds: 1800
+  bus: postgres
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  env:
+    - name: BOTCORE_METRICS_TENANT_LABELS
+      value: "true"
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+  stop:
+    drainDelaySeconds: 10
+    timeoutSeconds: 15
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+  networkPolicy:
+    enabled: true
+    opsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+automountServiceAccountToken: false
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [botcore.prettysmart.dev]
+    resources: [botcores, runnerpools, botcoretokens]
+    verbs: [get, list, watch, delete]
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: botcore-remove
+subjects:
+  - kind: ServiceAccount
+    name: botcore-remove
+    namespace: botcore
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 280
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: botcore
+        app.kubernetes.io/component: remove
+        app.kubernetes.io/part-of: botcore
+    spec:
+      restartPolicy: Never
+      serviceAccountName: botcore-remove
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remove
+          image: "ghcr.io/prettysmartdev/botcore-operator:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          args:
+            - remove
+            - --namespace=botcore
+            - --name=botcore
+            - --timeout=2m
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+      
+

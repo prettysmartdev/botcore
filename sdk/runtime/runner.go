@@ -52,11 +52,18 @@ type Config struct {
 	// thread up. The default, for 0, is 5 minutes. Below 0, it gives a thread
 	// up as soon as it has no turn to run.
 	IdleTimeout time.Duration
+	// FinishTimeout is how long running turns may go on after the runner was told to
+	// stop, before they are told to stop too. The runner takes no new turns meanwhile
+	// and gives its idle threads up at once. The default, 0, tells them at once. A turn
+	// that is told to stop goes on from its journal on another runner, or fails if its
+	// runtime can't replay. So set this for such a runtime, to longer than a turn takes.
+	// Your platform has to wait for FinishTimeout and PauseTimeout together.
+	FinishTimeout time.Duration
 	// PauseTimeout bounds one Pause and the storing of its refs. The default
-	// is 30 seconds. When the runner stops, it waits this long at most for
-	// its running turns to stop and all its instances to pause, together. If
-	// your platform kills a process some time after asking it to stop, use less
-	// than that.
+	// is 30 seconds. When the runner stops, it waits this long at most, after
+	// FinishTimeout, for its running turns to stop and all its instances to pause,
+	// together. If your platform kills a process some time after asking it to stop,
+	// use less than that.
 	PauseTimeout time.Duration
 	// RunnerID names this process. It must be new each time a runner starts,
 	// so leave it empty for a random one unless something needs to know it.
@@ -88,11 +95,19 @@ type Config struct {
 // reconnects by itself when the connection breaks, and turns that are running
 // carry on meanwhile.
 //
-// When ctx ends, the running turns are told to stop. Then the runner pauses its
-// instances, stores their refs and gives its threads up, so that other runners
-// can carry on at once. Run returns nil when that is done. After
+// When ctx ends, the runner takes no new turns. Those that run have
+// Config.FinishTimeout to end by themselves, and are then told to stop. The runner
+// pauses its instances, stores their refs and gives its threads up, so that other
+// runners can carry on at once. Being stopped like that is no attempt that counts
+// against a turn, up to 10 times. Run returns nil when all is done. After
 // Config.PauseTimeout it gives up on what is left, whose leases then run out by
 // themselves. It does wait for the runtime's own code to return.
+//
+// To stop when the platform says so:
+//
+//	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+//	defer stop()
+//	err := runtime.Run(ctx, cfg)
 //
 // Run returns an error if the configuration is wrong, or if botcore refuses the
 // runner in a way that trying again won't change.
@@ -112,8 +127,10 @@ type runner struct {
 	hello    wire.Hello
 	runtimes map[string]Runtime
 
-	idleTimeout, pauseTimeout time.Duration
+	idleTimeout, finishTimeout, pauseTimeout time.Duration
 
+	// turns is what turns run under. It ends FinishTimeout after the context of Run.
+	turns context.Context
 	// grace outlives the context of Run, for giving the threads up.
 	grace context.Context
 	wg    sync.WaitGroup
@@ -146,6 +163,9 @@ func newRunner(cfg Config) (*runner, error) {
 	if cfg.MaxThreads < 0 {
 		return nil, invalid("MaxThreads is negative")
 	}
+	if cfg.FinishTimeout < 0 {
+		return nil, invalid("FinishTimeout is negative")
+	}
 	if cfg.PauseTimeout < 0 {
 		return nil, invalid("PauseTimeout is negative")
 	}
@@ -159,8 +179,9 @@ func newRunner(cfg Config) (*runner, error) {
 		held:     make(map[core.ThreadID]*hold),
 		deleting: make(map[int64]string),
 
-		idleTimeout:  cmp.Or(cfg.IdleTimeout, defaultIdleTimeout),
-		pauseTimeout: cmp.Or(cfg.PauseTimeout, defaultPauseTimeout),
+		idleTimeout:   cmp.Or(cfg.IdleTimeout, defaultIdleTimeout),
+		finishTimeout: cfg.FinishTimeout,
+		pauseTimeout:  cmp.Or(cfg.PauseTimeout, defaultPauseTimeout),
 	}
 	if r.hello.MaxTurns == 0 {
 		r.hello.MaxTurns = defaultMaxThreads
@@ -194,6 +215,18 @@ func (r *runner) run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(wire.Untraced(ctx))
 	grace, endGrace := context.WithCancelCause(context.WithoutCancel(ctx))
 	r.grace = grace
+	turns, stopTurns := context.WithCancelCause(context.WithoutCancel(ctx))
+	r.turns = turns
+	// late ends the time that turns have to finish.
+	late := time.AfterFunc(time.Hour, func() { stopTurns(context.Canceled) })
+	late.Stop()
+	context.AfterFunc(ctx, func() {
+		if cause := context.Cause(ctx); r.finishTimeout == 0 || errors.Is(cause, wire.ErrCrashed) {
+			stopTurns(cause)
+			return
+		}
+		late.Reset(r.finishTimeout)
+	})
 	var beating sync.WaitGroup
 	beating.Go(func() { r.heartbeats(grace) })
 	tel := r.conn.Telemetry()
@@ -201,12 +234,23 @@ func (r *runner) run(ctx context.Context) error {
 	defer tel.ThreadsMax(-r.hello.MaxTurns)
 	defer func() {
 		stop()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.wg.Wait()
+		}()
+		select {
+		case <-done:
+		case <-turns.Done():
+		}
 		r.mu.Lock()
 		r.stopBy = time.Now().Add(r.pauseTimeout)
 		r.mu.Unlock()
 		limit := time.AfterFunc(r.pauseTimeout, func() { endGrace(errOutOfTime) })
-		r.wg.Wait()
+		<-done
 		limit.Stop()
+		late.Stop()
+		stopTurns(nil)
 		// The leases are renewed until the last thread is given up.
 		endGrace(nil)
 		beating.Wait()
@@ -225,6 +269,7 @@ func (r *runner) run(ctx context.Context) error {
 			return nil
 		}
 		if errors.Is(err, core.ErrDenied) || errors.Is(err, core.ErrUnsupportedVersion) || errors.Is(err, core.ErrInvalid) {
+			stopTurns(context.Canceled) // it would refuse what they store too
 			return fmt.Errorf("botcore refused the runner: %w", err)
 		}
 		if opened {
@@ -252,7 +297,7 @@ func (r *runner) offered(ctx context.Context, o wire.Offer) {
 		log.Warn("ignored an offer that is not newer than the lease held")
 		return
 	}
-	h := newHold(ctx, r.grace, r.conn, o, log)
+	h := newHold(ctx, r.turns, r.grace, r.conn, o, log)
 	h.rush = r.margin()
 	if old != nil {
 		// A newer epoch means that the older one is over.
@@ -303,76 +348,91 @@ func (r *runner) serve(h *hold, o wire.Offer) {
 		}
 	}()
 	for {
-		a, next, unstarted, stay := r.accept(h, o)
+		a, next, back, stay := r.accept(h, o)
 		if a != nil {
-			s, next, unstarted, stay = r.turn(h, s, *a)
+			s, next, back, stay = r.turn(h, s, *a)
 		}
 		if stay && next == nil && s != nil {
 			next = r.idle(h)
 		}
 		if next == nil {
-			r.giveUp(h, s, unstarted)
+			r.giveUp(h, s, back)
 			return
 		}
 		o = *next
 	}
 }
 
+// handBack is a turn that goes back with its thread, because the runner stops.
+type handBack struct {
+	// unstarted is one that botcore may have started and that never began here.
+	unstarted core.TurnID
+	// stopped is one that ran here until the runner told it to stop.
+	stopped core.TurnID
+}
+
 // accept tells botcore that the turn is about to run here, and returns it. If the
 // turn is not to be run any more, it returns what botcore offers instead, if
-// anything, and whether the thread can stay here without a turn. unstarted is the
-// turn's id if botcore may have started it although it won't run here.
+// anything, and whether the thread can stay here without a turn. back has the turn
+// if botcore may have started it although it won't run here.
 //
 // Until botcore answers, nothing of the turn runs here. So this goes on for as
 // long as botcore doesn't say that the thread is lost.
-func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.Offer, unstarted core.TurnID, stay bool) {
-	if h.work.Err() != nil {
-		return nil, nil, "", false // the runner is stopping, so another one can have it
+func (r *runner) accept(h *hold, o wire.Offer) (a *wire.Assignment, next *wire.Offer, back handBack, stay bool) {
+	if h.taking.Err() != nil {
+		return nil, nil, back, false // the runner is stopping, so another one can have it
 	}
 	if h.runtime.Name == "" {
 		h.log.Error("ignored an offer of a turn for a runtime that this runner doesn't have, giving the thread back", "turn", o.Turn, "runtime", o.Runtime)
-		return nil, nil, "", false
+		return nil, nil, back, false
 	}
 	h.unrely()
 	h.setAccepting(o.Turn)
-	a, next, sent, err := h.calls.AcceptTurn(h.work, o.Turn, h.runtime)
+	a, next, sent, err := h.calls.AcceptTurn(h.taking, o.Turn, h.runtime)
 	switch {
 	case errors.Is(err, core.ErrLeaseLost):
 		h.log.Info("the offered turn is not this runner's any more", "turn", o.Turn)
 		h.lose(core.ErrLeaseLost)
-		return nil, nil, "", false
+		return nil, nil, back, false
 	case err != nil:
-		if h.work.Err() == nil {
+		if h.taking.Err() == nil {
 			h.log.Error("botcore refused to start the turn that it offered, letting go of the thread", "turn", o.Turn, "error", err)
 		}
-		return nil, nil, o.Turn, false
+		return nil, nil, handBack{unstarted: o.Turn}, false
 	case a == nil:
-		return nil, next, "", true
+		return nil, next, back, true
 	}
 	if a.TTL > 0 { // otherwise the length it had has to do
 		h.calls = r.conn.Held(h.lease, a.TTL)
 	}
 	h.accepted(a.TTL, sent)
-	return a, nil, "", false
+	return a, nil, back, false
 }
 
 // turn runs one turn, on s or on a new instance if s is nil. It returns the
 // instance, the next turn if botcore offered one, and whether the thread can
-// stay here without one. unstarted is this turn's id if the runner stopped
-// before RunTurn was called for it.
-func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Offer, unstarted core.TurnID, stay bool) {
+// stay here without one. back has this turn if it ends here only because the runner
+// stops.
+func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *wire.Offer, back handBack, stay bool) {
 	t := newTurn(h, r.conn.Telemetry(), a)
 	defer t.finish()
+	unbegun := func() {
+		if h.taking.Err() != nil { // no turn begins any more, although others may go on
+			t.cancel(context.Cause(h.taking))
+		}
+	}
+	unbegun()
 	err := context.Cause(t.ctx) // a cancel can come before the turn does
 	if err == nil && s == nil {
 		s, err = r.open(h, t, a)
+		unbegun()
 	}
 	if err == nil && t.ctx.Err() != nil {
 		err = context.Cause(t.ctx)
 	}
-	unstarted = a.Turn.ID
+	back.unstarted = a.Turn.ID
 	if err == nil {
-		unstarted = ""
+		back.unstarted = ""
 		err = guard(h.log, func() error { return s.RunTurn(t.ctx, t) })
 	}
 	// From here on nothing runs. A result can still be stored after the lease has
@@ -381,10 +441,13 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	end := t.conclude(err)
 	if t.dropped {
 		r.handBack(h, s)
-		return nil, nil, "", false
+		return nil, nil, handBack{}, false
 	}
 	if end == nil {
-		return s, nil, unstarted, false
+		if t.status == wire.StatusStopped && back.unstarted == "" {
+			back.stopped = a.Turn.ID
+		}
+		return s, nil, back, false
 	}
 	next, err = r.end(t.span.In(h.owned), h, end)
 	t.unconfirmed(err)
@@ -396,7 +459,7 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 				t.failure = core.ErrInvalid // it was done, and botcore refused the result
 			}
 		}
-		return s, next, "", true
+		return s, next, back, true
 	case errors.Is(err, core.ErrLeaseLost):
 		t.log.Warn("the thread was lost before the turn's end was stored")
 		h.lose(core.ErrLeaseLost)
@@ -407,7 +470,7 @@ func (r *runner) turn(h *hold, s Session, a wire.Assignment) (_ Session, next *w
 	default:
 		t.log.Error("botcore refused the turn's end, so it is not stored. Letting go of the thread", "error", err)
 	}
-	return s, nil, "", false
+	return s, nil, back, false
 }
 
 // idle waits until the thread has a turn to run, and returns its offer. It
@@ -426,7 +489,7 @@ func (r *runner) idle(h *hold) *wire.Offer {
 		h.rest(since)
 		r.makeRoom()
 		select {
-		case <-h.work.Done():
+		case <-h.taking.Done():
 			return nil
 		case <-h.leave:
 			h.log.Debug("the runner is full, giving the idle thread back")
@@ -439,7 +502,7 @@ func (r *runner) idle(h *hold) *wire.Offer {
 		if !h.resume() {
 			return nil
 		}
-		next, err := h.calls.NextTurn(h.work, h.runtime)
+		next, err := h.calls.NextTurn(h.taking, h.runtime)
 		again = nil
 		switch {
 		case next != nil:
@@ -447,7 +510,7 @@ func (r *runner) idle(h *hold) *wire.Offer {
 		case errors.Is(err, core.ErrLeaseLost):
 			h.lose(core.ErrLeaseLost)
 			return nil
-		case err != nil && h.work.Err() == nil:
+		case err != nil && h.taking.Err() == nil:
 			h.log.Warn("asking for the next turn failed", "error", err)
 			again = time.After(wire.Backoff(failures, minReconnect, maxReconnect))
 			failures++
@@ -470,9 +533,9 @@ func (r *runner) handBack(h *hold, s Session) {
 }
 
 // giveUp pauses the instance, if there is one, and hands the thread back with
-// the refs, and with a turn that never began, if there is one. It does nothing if
-// the thread is not this runner's any more.
-func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
+// the refs, and with a turn that never began or was told to stop, if there is one. It
+// does nothing if the thread is not this runner's any more.
+func (r *runner) giveUp(h *hold, s Session, back handBack) {
 	if !h.depart() {
 		return
 	}
@@ -495,10 +558,10 @@ func (r *runner) giveUp(h *hold, s Session, unstarted core.TurnID) {
 	}
 	h.unrely()
 	h.handedBack()
-	if unstarted != "" {
-		h.log.Info("handing back a turn that never began", "turn", unstarted)
+	if back.unstarted != "" {
+		h.log.Info("handing back a turn that never began", "turn", back.unstarted)
 	}
-	r.release(h, wire.Save{Refs: refs, Release: true, Unstarted: unstarted})
+	r.release(h, wire.Save{Refs: refs, Release: true, Unstarted: back.unstarted, Stopped: back.stopped})
 }
 
 func (r *runner) release(h *hold, save wire.Save) {

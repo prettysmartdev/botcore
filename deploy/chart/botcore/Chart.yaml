@@ -1,0 +1,20 @@
+apiVersion: v2
+name: botcore
+description: A persistent runtime for agents
+type: application
+# A release stamps both from its tag. In the repository they stand for a build that
+# nobody has published.
+version: 0.0.0-dev
+appVersion: 0.0.0-dev
+# The oldest one with everything that the chart uses, in its standard set-up. The
+# last to come was the preStop action "sleep".
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/prettysmartdev/botcore
+sources:
+  - https://github.com/prettysmartdev/botcore
+keywords:
+  - agents
+  - postgres
+annotations:
+  org.opencontainers.image.source: https://github.com/prettysmartdev/botcore
+  org.opencontainers.image.licenses: Apache-2.0

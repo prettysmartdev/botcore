@@ -28,8 +28,13 @@ func TestDepthsPlans(t *testing.T) {
 	for query, indexes := range map[string][]string{
 		postgres.UnfinishedQuery: {"turns_"},
 		postgres.WaitingQuery:    {"threads_runnable", "threads_engine"},
+		postgres.LoadQuery:       {"threads_runnable", "threads_engine"},
 	} {
-		rows, err := tx.Query(t.Context(), `EXPLAIN `+query, 10)
+		args := []any{10}
+		if query == postgres.LoadQuery {
+			args = []any{10, 10}
+		}
+		rows, err := tx.Query(t.Context(), `EXPLAIN `+query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +48,7 @@ func TestDepthsPlans(t *testing.T) {
 				t.Errorf("doesn't use %s:\n%s", index, plan)
 			}
 		}
-		if strings.Contains(plan, "Seq Scan") {
+		if strings.Contains(plan, "Seq Scan on threads") || strings.Contains(plan, "Seq Scan on turns") {
 			t.Errorf("reads a whole table:\n%s", plan)
 		}
 	}

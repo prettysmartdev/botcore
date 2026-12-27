@@ -1,0 +1,231 @@
+---
+# Source: botcore/templates/networkpolicy.yaml
+# What the instances and the migration may connect to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: botcore-egress
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [server, migrate]
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 5432
+          protocol: TCP
+
+---
+# Source: botcore/templates/botcore.yaml
+apiVersion: botcore.prettysmart.dev/v1alpha1
+kind: Botcore
+metadata:
+  name: botcore
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+spec:
+  image: "ghcr.io/prettysmartdev/botcore:0.0.0-dev"
+  imagePullPolicy: IfNotPresent
+  database:
+    urlSecret:
+      name: botcore-database
+      key: url
+    schema: second
+    poolSize: 8
+    # With the pooler, its size is the bound, and the chart has checked that.
+    maxConnections: 100
+    reservedConnections: 5
+  migration:
+    activeDeadlineSeconds: 1800
+  bus: postgres
+  replicas: 3
+  env:
+    - name: BOTCORE_METRICS_TENANT_LABELS
+      value: "true"
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+  serviceAccount:
+    name: agents
+  stop:
+    drainDelaySeconds: 10
+    timeoutSeconds: 15
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+  networkPolicy:
+    enabled: true
+    opsFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+automountServiceAccountToken: false
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [botcore.prettysmart.dev]
+    resources: [botcores, runnerpools, botcoretokens]
+    verbs: [get, list, watch, delete]
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: botcore-remove
+subjects:
+  - kind: ServiceAccount
+    name: botcore-remove
+    namespace: botcore
+
+---
+# Source: botcore/templates/operator/remove.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: botcore-remove
+  namespace: botcore
+  labels:
+    app.kubernetes.io/name: botcore
+    app.kubernetes.io/instance: botcore
+    app.kubernetes.io/component: remove
+    app.kubernetes.io/part-of: botcore
+    app.kubernetes.io/version: "0.0.0-dev"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: botcore-0.0.0-dev
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 280
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: botcore
+        app.kubernetes.io/instance: botcore
+        app.kubernetes.io/component: remove
+        app.kubernetes.io/part-of: botcore
+    spec:
+      restartPolicy: Never
+      serviceAccountName: botcore-remove
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: remove
+          image: "ghcr.io/prettysmartdev/botcore-operator:0.0.0-dev"
+          imagePullPolicy: IfNotPresent
+          args:
+            - remove
+            - --namespace=botcore
+            - --name=botcore
+            - --timeout=2m
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+      
+

@@ -10,7 +10,7 @@ import (
 // database.
 func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
 	for _, database := range []string{"postgres", "sqlite"} {
-		all, err := migrations(database, 0)
+		all, err := migrations(database, 0, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -18,14 +18,21 @@ func TestMigrationsAreNumberedUpToVersion(t *testing.T) {
 			t.Errorf("%s has %d migrations from version %d on; want them from %d to %d",
 				database, len(all), all[0].version, first, Version)
 		}
+		if fresh, err := migrations(database, 0, true); err != nil || len(fresh) != len(all) {
+			t.Errorf("a new %s gets %d migrations, %v; want %d", database, len(fresh), err, len(all))
+		}
 		for found := first; found <= Version; found++ {
-			left, err := migrations(database, found)
+			left, err := migrations(database, found, false)
 			if err != nil || len(left) != Version-found {
 				t.Errorf("%s at version %d needs %d migrations, %v; want %d", database, found, len(left), err, Version-found)
 			}
+			_, err = migrations(database, found, true)
+			if errors.Is(err, model.ErrNotMigrated) != (found < Version) {
+				t.Errorf("%s at version %d, if only a new one may be migrated: %v", database, found, err)
+			}
 		}
 		for found, want := range map[int]error{1: model.ErrOldLayout, 11: model.ErrOldLayout, 99: model.ErrOldLayout, Version + 1: model.ErrSchemaTooNew} {
-			_, err := migrations(database, found)
+			_, err := migrations(database, found, false)
 			for _, err := range []error{err, checkVersion(found, nil)} {
 				var wrong *model.SchemaError
 				if !errors.As(err, &wrong) || wrong.Found != found {

@@ -11,6 +11,8 @@ export const threadId = "thread-1";
 // without a word doesn't fail the test.
 const leaseTTL = 5_000;
 const maxAttempts = 5;
+/** How often a runner that stops can hand a turn back uncounted. */
+const maxHandbacks = 10;
 const maxRefBytes = 4 << 10;
 const eventsPage = 100;
 
@@ -79,6 +81,7 @@ interface TurnState {
   /** The runtime that started the turn last. */
   runtime: core.RuntimeInfo;
   attempts: number;
+  handbacks: number;
   cancelled: boolean;
   /** What a parked turn waits for has arrived. */
   woken: boolean;
@@ -204,7 +207,7 @@ export class Botcore implements Backend {
   #queue(input: Message[]): string {
     const id = `turn-${this.#turns.length + 1}`;
     const runtime = { name: "", version: "", replay: false, steer: false, park: false };
-    this.#turns.push({ id, input, status: "queued", epoch: 0n, runtime, attempts: 0, cancelled: false, woken: false, steps: [], steer: [] });
+    this.#turns.push({ id, input, status: "queued", epoch: 0n, runtime, attempts: 0, handbacks: 0, cancelled: false, woken: false, steps: [], steer: [] });
     return id;
   }
 
@@ -538,6 +541,7 @@ export class Botcore implements Backend {
     if (!turn.runtime.park) return { decision: "wait", retryAfter: 5 };
     turn.status = "parked";
     turn.attempts = 0;
+    turn.handbacks = 0;
     turn.woken = false;
     this.#append(turn, s.key, "turn.parked", "", { on: s.kind, key: s.key });
     this.#release();
@@ -629,16 +633,19 @@ export class Botcore implements Backend {
     return this.#fenced(l, () => this.#next(runtime.replay));
   }
 
-  async saveRefs(l: t.Lease, { refs, release, unstarted }: t.Save): Promise<void> {
+  async saveRefs(l: t.Lease, { refs, release, unstarted, stopped = "" }: t.Save): Promise<void> {
     this.#fenced(l, () => {
       checkRefs(refs);
       this.#saveRefs(refs);
       if (!release) return;
-      const turn = this.turn(unstarted);
-      if (turn && this.#accepted(turn) && turn.steps.length === 0) {
-        this.#append(turn, "", "turn.requeued", "", { attempt: turn.attempts });
-        turn.status = "queued";
+      const turn = this.turn(unstarted || stopped);
+      if (turn && this.#accepted(turn) && turn.handbacks < maxHandbacks) {
+        if (unstarted && turn.steps.length === 0) {
+          this.#append(turn, "", "turn.requeued", "", { attempt: turn.attempts });
+          turn.status = "queued";
+        }
         turn.attempts--;
+        turn.handbacks++;
       }
       this.#release();
     });

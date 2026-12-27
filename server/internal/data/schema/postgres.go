@@ -36,6 +36,17 @@ const nextTransaction = "\n-- next transaction\n"
 // is left alone. It returns the versions that it applied, in order, and none if the
 // tables were at Version already.
 func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
+	return migrateAllPostgres(ctx, conn, false)
+}
+
+// MigrateNewPostgres is MigratePostgres for a database without tables, or with those of
+// Version. Older ones are a model.SchemaError and are left alone, also if another
+// botcore makes them while this one waits.
+func MigrateNewPostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) {
+	return migrateAllPostgres(ctx, conn, true)
+}
+
+func migrateAllPostgres(ctx context.Context, conn PostgresBeginner, onlyNew bool) ([]int, error) {
 	var applied []int
 	var at step
 	for !at.done {
@@ -44,7 +55,7 @@ func MigratePostgres(ctx context.Context, conn PostgresBeginner) ([]int, error) 
 		// Read committed, so that what is read after waiting for the lock is
 		// what the instance before us committed.
 		err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
-			next, now, err = migratePostgres(ctx, tx, at)
+			next, now, err = migratePostgres(ctx, tx, at, onlyNew)
 			return err
 		})
 		if err != nil {
@@ -86,7 +97,7 @@ type step struct {
 
 // migratePostgres does what goes in one transaction, and returns how far that is and
 // the versions that are reached with it.
-func migratePostgres(ctx context.Context, tx pgx.Tx, at step) (_ step, applied []int, _ error) {
+func migratePostgres(ctx context.Context, tx pgx.Tx, at step, onlyNew bool) (_ step, applied []int, _ error) {
 	var target *string
 	if err := tx.QueryRow(ctx, `SELECT current_schema()::text`).Scan(&target); err != nil {
 		return at, nil, err
@@ -104,7 +115,7 @@ func migratePostgres(ctx context.Context, tx pgx.Tx, at step) (_ step, applied [
 	if err != nil {
 		return at, nil, err
 	}
-	todo, err := migrations("postgres", found)
+	todo, err := migrations("postgres", found, onlyNew)
 	if err != nil {
 		return at, nil, err
 	}

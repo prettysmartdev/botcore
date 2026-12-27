@@ -106,3 +106,43 @@ func TestConformanceErrorCodes(t *testing.T) {
 		c.stop()
 	})
 }
+
+// A proxy that has a time limit for a call ends a stream with a reset, as often as it
+// likes. A subscription goes on from its place then, without a gap or a repeat. An
+// internal error that botcore returns ends it.
+func TestConformanceStreamsThatAProxyResets(t *testing.T) {
+	t.Parallel()
+	d := deploy(t, settings{})
+	eachClient(t, func(t *testing.T, s sdk) {
+		w := d.world(t)
+		c := w.client(s, "c", clientOptions{tls: true})
+		th := w.thread("root", "script")
+		c.follow("all", nil, op{"selector": op{"thread": th.id}, "start": "beginning"})
+		w.start(s, "a", options{})
+		for range 4 {
+			turn := th.run()
+			th.end(turn, "done")
+			c.relay.reset() // some of the turn may have come
+			c.awaitUpdate("all", "the end of the turn", func(u updated) bool {
+				return u.Type == "event" && strings.Contains(string(u.Event), turn) && strings.Contains(string(u.Event), "turn.ended")
+			})
+			c.relay.reset() // all of it has
+		}
+		got := w.seen("the subscription")
+		for _, f := range c.said("all") {
+			if f.Update != nil && f.Update.Type == "event" {
+				got.event(f.Update.Event)
+			}
+		}
+		if want := len(th.events()); len(got.seqs) != want {
+			t.Errorf("it saw %d events of %d", len(got.seqs), want)
+		}
+
+		c.relay.fail(coded(connect.CodeInternal, botcorev1.ErrorCode_ERROR_CODE_INTERNAL), 1)
+		c.relay.reset()
+		if end := c.awaitEnd("all"); end != "internal" {
+			t.Errorf("after an internal error of botcore it ended with %q", end)
+		}
+		c.stop()
+	})
+}

@@ -1,0 +1,59 @@
+# Runners without the operator. With it, a RunnerPool does all of this and scales them.
+# Put your own image, runtime and tenant in. The token comes first:
+#
+#   kubectl -n botcore exec deploy/botcore -c botcore -- /botcore token create runner --runtime echo --tenant acme
+#   kubectl -n botcore create secret generic echo-runner --from-literal=token=bct_…
+#
+# The three labels app.kubernetes.io/ put the pods under the NetworkPolicy of the chart:
+# nobody reaches them, and they reach botcore, the DNS and what
+# networkPolicy.runners.extraEgress has, such as the API of a model.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: echo-runner
+spec:
+  replicas: 2
+  # A new pod has to run for this long before an old one is stopped, so that an image that
+  # ends right after its start doesn't replace one that works.
+  minReadySeconds: 10
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/name: botcore
+      app.kubernetes.io/instance: botcore # the name of botcore's Deployment
+      app.kubernetes.io/component: runner
+      runner: echo
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      # At least the runner's FinishTimeout and PauseTimeout (30 seconds by default) and 5
+      # more, so that it can finish its turns or give them back.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: registry.example.com/echo-runner:1.0.0
+          env:
+            - name: BOTCORE_URL
+              value: http://botcore:8080
+            - name: BOTCORE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: echo-runner
+                  key: token
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

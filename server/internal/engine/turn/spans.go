@@ -83,8 +83,8 @@ func (f noting) PutStep(ctx context.Context, s model.Step) error {
 	return f.Fenced.PutStep(ctx, s)
 }
 
-func (f noting) UnstartTurn(ctx context.Context, turn string) (int, error) {
-	n, err := f.Fenced.UnstartTurn(ctx, turn)
+func (f noting) UnstartTurn(ctx context.Context, turn string, most int) (int, error) {
+	n, err := f.Fenced.UnstartTurn(ctx, turn, most)
 	f.n.undone = n
 	return n, err
 }

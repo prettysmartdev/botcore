@@ -22,7 +22,7 @@ var announceNothing = map[string]string{
 		Ready Peek Claim Renew Held HeldBy CancelledOf
 		Now PageKey ListThreads ListTurns KnownNames Depths
 		PutRunners RemoveRunners ConnectedRunners PurgeRunners`,
-	"Fenced": `Thread HeadTurn Turn CancelledTurns UnstartTurn
+	"Fenced": `Thread HeadTurn Turn CancelledTurns UnstartTurn UncountTurn
 		Step PutStep StepAge SaveRefs Refs TakeAnswer TakeSteer TreeSize Children
 		Settled Idle KeepIdle Extend Changes`,
 }

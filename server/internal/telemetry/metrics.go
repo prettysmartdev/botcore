@@ -24,6 +24,9 @@ type Metrics struct {
 	turnsLost      metric.Int64Counter
 	unfinished     metric.Int64ObservableGauge
 	oldestReady    metric.Float64ObservableGauge
+	runtimeReady   metric.Int64ObservableGauge
+	runtimeOldest  metric.Float64ObservableGauge
+	runtimeRunning metric.Int64ObservableGauge
 	tenantLimit    metric.Int64Gauge
 	busy           metric.Int64Counter
 
@@ -54,6 +57,9 @@ type Metrics struct {
 	outboxRows   metric.Int64ObservableGauge
 	outboxOldest metric.Float64ObservableGauge
 	outboxSends  metric.Int64Counter
+
+	calls    metric.Int64Counter
+	outdated metric.Int64ObservableGauge
 
 	busSent      metric.Int64Counter
 	busReceived  metric.Int64Counter
@@ -148,6 +154,12 @@ const (
 	DroppedStream = "stream" // the stream took nothing any more
 )
 
+// What a call is, for LabelKind.
+const (
+	CallUnary  = "unary"
+	CallStream = "stream"
+)
+
 // Who a read of the feed is for, for LabelKind.
 const (
 	ReadShared = "shared" // for all live readers together
@@ -213,11 +225,17 @@ func (m *Metrics) build(b *builder) {
 	m.turnRun = b.seconds("botcore_turn_run_seconds", long,
 		"How long turns took from their first start to their end, parked time included.", LabelTenant, LabelRuntime)
 	m.turnsLost = b.counter("botcore_turns_lost_total", "{turn}",
-		"How often a running turn lost its runner, by what was done about it.", LabelTenant, LabelRuntime, LabelOutcome)
+		"How often a running turn lost its runner, by what was done about it. One that a stopping runner handed back is in it if it failed, and also each time after the first 10 since the turn last parked.", LabelTenant, LabelRuntime, LabelOutcome)
 	m.unfinished = ofDatabase(b, b.gauge("botcore_turns_unfinished", "{turn}",
 		"Turns that have not ended.", LabelTenant, LabelStatus))
 	m.oldestReady = ofDatabase(b, b.ageGauge("botcore_turn_oldest_ready_seconds",
 		"How long the thread that has waited longest for a runner has done so.", LabelTenant))
+	m.runtimeReady = ofDatabase(b, b.gauge("botcore_runtime_turns_ready", "{turn}",
+		"Turns that a runner of the runtime could start now, one for each thread.", LabelRuntime))
+	m.runtimeOldest = ofDatabase(b, b.ageGauge("botcore_runtime_oldest_ready_seconds",
+		"How long the one of them that has waited longest has done so.", LabelRuntime))
+	m.runtimeRunning = ofDatabase(b, b.gauge("botcore_runtime_turns_running", "{turn}",
+		"Turns of the runtime that a runner has now.", LabelRuntime))
 	m.tenantLimit = b.setGauge("botcore_tenant_turns_max", "{turn}",
 		"Turns that have not ended that a tenant may have.")
 	m.busy = b.counter("botcore_busy_total", "{call}",
@@ -274,6 +292,11 @@ func (m *Metrics) build(b *builder) {
 		"How long the oldest of them has been there."))
 	m.outboxSends = b.counter("botcore_outbox_sends_total", "{job}",
 		"Tries to send a job from the outbox, by how they went.", LabelOutcome)
+
+	m.calls = b.counter("botcore_calls_total", "{call}",
+		"Calls over the network that were let in, by whether they are streams.", LabelKind)
+	m.outdated = b.gauge("botcore_schema_outdated", "{instance}",
+		"1 if a newer botcore has migrated the database, so that this instance does nothing any more, and else 0.")
 
 	m.busSent = b.counter("botcore_bus_sent_total", "{message}",
 		"Messages sent to the other instances.")
@@ -353,6 +376,34 @@ func (m *Metrics) TurnEnded(ctx context.Context, tenant, runtime, status string)
 		return
 	}
 	m.turnsEnded.Add(ctx, 1, m.labels(tenant, m.runtime(runtime), attribute.String(LabelStatus, status)))
+}
+
+// Call counts a call that was let in. kind is CallUnary or CallStream.
+func (m *Metrics) Call(ctx context.Context, kind string) {
+	if m == nil {
+		return
+	}
+	m.calls.Add(ctx, 1, metric.WithAttributes(attribute.String(LabelKind, kind)))
+}
+
+// ObserveSchema reads with each scrape whether the instance is older than the database's
+// tables, until stop is called.
+func (m *Metrics) ObserveSchema(outdated func() bool) (stop func(), err error) {
+	if m == nil {
+		return func() {}, nil
+	}
+	r, err := m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		is := int64(0)
+		if outdated() {
+			is = 1
+		}
+		o.ObserveInt64(m.outdated, is)
+		return nil
+	}, m.outdated)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = r.Unregister() }, nil
 }
 
 // Pool is what a pool of connections to the database looks like now.

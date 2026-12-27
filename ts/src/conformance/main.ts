@@ -20,6 +20,7 @@ interface Config extends TelemetryConfig {
   runner_id: string;
   max_turns: number;
   idle_ms: number;
+  finish_ms?: number;
   runtimes: Spec[];
 }
 
@@ -81,6 +82,7 @@ await run({
   runtimes: config.runtimes.map(runtime),
   maxThreads: config.max_turns,
   idleTimeout: config.idle_ms,
+  finishTimeout: config.finish_ms ?? 0,
   logger,
   signal: stop.signal,
   ...telemetry.providers,

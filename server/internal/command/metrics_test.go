@@ -292,13 +292,15 @@ func events() []event {
 		{what: "a turn", moves: []string{"botcore_turns_submitted_total", "botcore_turns_started_total", "botcore_turns_ended_total",
 			"botcore_turn_queue_seconds", "botcore_turn_run_seconds", "botcore_step_attempts_total", "botcore_steps_total",
 			"botcore_lease_claims_total", "botcore_lease_renewals_total", "botcore_lease_refused_writes_total", "botcore_db_transaction_seconds",
-			"botcore_db_lock_wait_seconds", "botcore_inbox_moves_total", "botcore_runners", "botcore_runner_slots", "botcore_runner_slots_in_use"},
+			"botcore_db_lock_wait_seconds", "botcore_inbox_moves_total", "botcore_runners", "botcore_runner_slots", "botcore_runner_slots_in_use",
+			"botcore_runtime_turns_running"},
 			happens: func(r *metricsRig) {
 				work, _ := r.work(r.id, "w", 3, markRuntime)
 				r.until("botcore_runners", is(1))
 				r.until("botcore_runner_slots", is(3))
 				a := r.begin(work)
 				r.until("botcore_runner_slots_in_use", is(1))
+				r.until("botcore_runtime_turns_running", is(1), r.runtime())
 				r.step(a, "good", model.EffectPure)
 				r.commit(a, "good", StepCommit{Value: []byte("1")})
 				r.step(a, "bad", model.EffectIdempotent)
@@ -354,6 +356,34 @@ func events() []event {
 				if n, found := sum(r.collect(), "botcore_turn_run_seconds"); found {
 					r.Errorf("%v turns that never started have run", n)
 				}
+			}},
+		{what: "turns that wait for a runtime", moves: []string{"botcore_runtime_turns_ready", "botcore_runtime_oldest_ready_seconds"},
+			happens: func(r *metricsRig) {
+				if _, _, e := r.tok.Create(r.Context(), r.id, NewToken{Kind: "runner", Name: "pool", Runtimes: []string{markRuntime}, Tenants: []string{markTenant}}); e != nil {
+					r.Fatal(e)
+				}
+				// A pool without a runner has its series, so that it can grow from nothing.
+				r.until("botcore_runtime_turns_ready", is(0), r.runtime())
+				r.until("botcore_runtime_oldest_ready_seconds", is(0), r.runtime())
+				r.submit(r.thread(markRuntime, markTenant))
+				r.submit(r.thread(markRuntime, markTenant))
+				r.submit(r.thread(markNobody, markTenant))
+				r.until("botcore_runtime_turns_ready", is(2), r.runtime())
+				r.until("botcore_runtime_oldest_ready_seconds", some, r.runtime())
+				r.until("botcore_runtime_turns_ready", is(1), "runtime_id=other")
+			}},
+		{what: "calls", moves: []string{"botcore_calls_total"},
+			happens: func(r *metricsRig) {
+				r.app.Access.Called(r.Context(), false)
+				r.app.Access.Called(r.Context(), true)
+				r.until("botcore_calls_total", is(1), "kind=unary")
+				r.until("botcore_calls_total", is(1), "kind=stream")
+			}},
+		{what: "a newer botcore that migrates the database", moves: []string{"botcore_schema_outdated"},
+			happens: func(r *metricsRig) {
+				r.until("botcore_schema_outdated", is(0))
+				r.app.Retire()
+				r.until("botcore_schema_outdated", is(1))
 			}},
 		{what: "a runner that is gone", moves: []string{"botcore_turns_lost_total", "botcore_runners_dropped_total"},
 			change: func(c *config.Config, _ *AppOptions) { c.LeaseTTL = time.Second },
@@ -736,5 +766,37 @@ func TestLostTurnsThatEnd(t *testing.T) {
 	r.no(r.c.Cancel(t.Context(), r.id, model.CancelTarget{Turn: a.Turn.ID}))
 	r.until("botcore_turns_lost_total", is(1), r.tenant(), r.runtime(), "outcome=cancelled")
 	go r.c.Work(t.Context(), r.id, RunnerHello{RunnerID: "other", MaxTurns: 1, Runtimes: map[string]model.RuntimeInfo{markRuntime: {Version: "v1"}}}, make(mail, 100))
+	r.until("botcore_turns_lost_total", is(1), r.tenant(), r.runtime(), "outcome=failed")
+}
+
+// A turn that a runner handed back because it had to stop was not lost, unless nobody can
+// go on with it.
+func TestTurnsHandedBackAreNotLost(t *testing.T) {
+	t.Parallel()
+	r := newMetricsRig(t, dbtest.Open(t), nil)
+	work, _ := r.work(r.id, "w", 1, markRuntime)
+	a := r.begin(work)
+	r.step(a, "k", model.EffectPure)
+	_, e := r.c.GiveUp(t.Context(), r.id, a.Lease, nil, a.Turn.ID)
+	r.no(e)
+	a = r.accept(r.id, r.offered(work))
+	r.until("botcore_turns_started_total", is(2))
+	if n, found := sum(r.collect(), "botcore_turns_lost_total"); found && n > 0 {
+		t.Errorf("%v turns count as lost; want none", n)
+	}
+
+	r = newMetricsRig(t, dbtest.Open(t), nil)
+	bare := model.RuntimeInfo{Version: "v1"} // it can't replay
+	in := make(mail, 100)
+	r.calls.Go(func() {
+		r.c.Work(r.Context(), r.id, RunnerHello{RunnerID: "w", MaxTurns: 1, Runtimes: map[string]model.RuntimeInfo{markRuntime: bare}}, in)
+	})
+	r.submit(r.thread(markRuntime, markTenant))
+	o := r.offered(in)
+	if _, _, e := r.c.AcceptTurn(t.Context(), r.id, o.Lease, o.Turn, bare); e != nil {
+		t.Fatal(e)
+	}
+	_, e = r.c.GiveUp(t.Context(), r.id, o.Lease, nil, o.Turn)
+	r.no(e)
 	r.until("botcore_turns_lost_total", is(1), r.tenant(), r.runtime(), "outcome=failed")
 }

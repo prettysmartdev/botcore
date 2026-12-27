@@ -1,0 +1,4 @@
+# The least that the chart takes, with the operator.
+database:
+  existingSecret:
+    name: botcore-database

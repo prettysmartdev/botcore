@@ -196,6 +196,11 @@ export interface Save {
    * run, or empty. It goes back to the queue, as if nobody had it.
    */
   unstarted: string;
+  /**
+   * With release and without unstarted: the turn that ran here and was told to stop because the
+   * runner stops. That run counts as no attempt then.
+   */
+  stopped?: string;
 }
 
 /** A thread to create. */

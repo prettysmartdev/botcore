@@ -164,7 +164,7 @@ func (d *Dev) prepare(ctx context.Context) error {
 	if d.o.Postgres != "" {
 		d.cfg.DatabaseURL = d.o.Postgres
 	}
-	applied, err := database.Migrate(ctx, d.cfg.DatabaseURL)
+	applied, err := database.Migrate(ctx, d.cfg.DatabaseURL, false)
 	if err != nil {
 		return d.advise(err)
 	}

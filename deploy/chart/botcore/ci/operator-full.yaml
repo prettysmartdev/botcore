@@ -1,0 +1,39 @@
+# With the operator for all namespaces, its metrics, the pooler and more.
+database:
+  existingSecret:
+    name: botcore-database
+  caSecret:
+    name: botcore-database-ca
+image:
+  tag: 1.2.3
+  pullSecrets: [registry]
+pooler:
+  enabled: true
+  host: db.example.com
+operator:
+  replicas: 2
+  watchNamespaces: ["*"]
+  metrics: true
+settings:
+  BOTCORE_MAX_TEXT_BYTES: 8388608
+certificate:
+  enabled: true
+  issuerRef:
+    name: internal
+telemetry:
+  endpoint: http://collector.monitoring:4318
+  headersSecret:
+    name: collector
+    key: headers
+networkPolicy:
+  clients:
+    - podSelector: {}
+service:
+  annotations:
+    example.com/owner: agents
+serviceAccount:
+  annotations:
+    example.com/role: botcore
+podLabels:
+  team: agents
+topologySpreadConstraints: []
