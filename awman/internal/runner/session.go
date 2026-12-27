@@ -51,6 +51,10 @@ type session struct {
 	// botcore has it stored, in RefUnsaved.
 	only, unsaved string
 
+	// since is the number of an event. All that a journal needs of the thread's
+	// log is after it.
+	since int64
+
 	// tidying is the newest clean-up of snapshots, or nil. Only the goroutine
 	// of the thread's turns reads and sets it.
 	tidying *cleanup
@@ -112,29 +116,31 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 	}
 	// An earlier turn can have left the session broken: its command behind,
 	// because awman was away when it was to be cancelled, or the session closed.
-	if err := s.repair(ctx); err != nil {
+	if err := s.ready(ctx, t); err != nil {
 		return err
-	}
-	// The refs name this session and its files before the agent can change
-	// them: a session that the refs don't name counts as older.
-	if err := s.sync(ctx, t); err != nil {
-		return err
-	}
-	if s.only != "" && s.only != s.id {
-		// The clone that alone had files of an earlier turn is not this one.
-		// The ref goes with the next write, which is after this turn has
-		// failed: the turn after this one goes on. If the runner dies in
-		// between, the next turn says it once more, and never nobody does.
-		s.only = ""
-		return errLost
 	}
 	late := &after{turn: ctx, o: s.rt.o}
 	defer late.close()
 	rec := &recorder{s: s, t: t}
 	var forgot, closed bool // what was done to get a refused command through
+	starts := 1
 	for next := 1; ; {
 		end, recovered, try, err := s.command(ctx, t, late, rec, prompt, next)
 		next = try + 1
+		if s.rt.cfg.Journal && starts < maxStarts && ctx.Err() == nil && (errors.Is(err, errRerun) || err == nil && wasInterrupted(end)) {
+			starts++
+			// A new command, whose agent gets back what is stored.
+			failure := ""
+			if end.Result != nil {
+				failure = end.Result.FailureCode
+			}
+			s.log.Warn("the agent's command was interrupted, starting another one", "turn", t.ID(), "command", end.ID, "code", failure, "start", starts)
+			if err := s.ready(ctx, t); err != nil {
+				return err
+			}
+			rec.rerun, closed = true, false
+			continue
+		}
 		if err != nil {
 			s.keep(ctx, t)
 			return err
@@ -163,6 +169,58 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 		}
 		return s.finish(ctx, t, end, recovered, log)
 	}
+}
+
+// maxStarts is how many commands a journaled turn gets on one runner if they are
+// interrupted. An agent that takes its sandbox down each time would otherwise
+// be started for ever.
+const maxStarts = 3
+
+// interruptions has awman's codes for a command that ended for a reason that
+// isn't the agent's.
+var interruptions = map[string]bool{
+	"execution_lost":      true,
+	"secrets_lost":        true,
+	"runtime_wait_failed": true,
+}
+
+// killed is how awman's text for an agent ends whose sandbox was killed. It gives
+// the exit code nowhere else.
+const killed = "exited with status 137"
+
+// wasInterrupted reports whether a command that ended was cut off, and has not failed
+// by itself.
+func wasInterrupted(end daemon.Command) bool {
+	switch {
+	case end.Attempt > 1:
+		return true
+	case end.Status != daemon.Failed || end.Result == nil:
+		return false
+	}
+	return interruptions[end.Result.FailureCode] ||
+		end.Result.FailureCode == "agent_turn_failed" && strings.HasSuffix(strings.TrimSpace(end.Result.FailureMessage), killed)
+}
+
+// ready makes the session fit for a command of the turn, and has the thread's
+// refs say so.
+func (s *session) ready(ctx context.Context, t runtime.Turn) error {
+	if err := s.repair(ctx); err != nil {
+		return err
+	}
+	// The refs name this session and its files before the agent can change
+	// them: a session that the refs don't name counts as older.
+	if err := s.sync(ctx, t); err != nil {
+		return err
+	}
+	if s.only != "" && s.only != s.id {
+		// The clone that alone had files of an earlier turn is not this one.
+		// The ref goes with the next write, which is after this turn has
+		// failed: the turn after this one goes on. If the runner dies in
+		// between, the next turn says it once more, and never nobody does.
+		s.only = ""
+		return errLost
+	}
+	return nil
 }
 
 // resumeRefused reports whether awman refused the command because of the
@@ -247,7 +305,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		// own are the labels that only this command has.
 		own = map[string]string{LabelTurn: string(t.ID())}
 	)
-	a, err := s.begin(ctx, t)
+	a, err := s.begin(ctx, t, prompt)
 	if err != nil {
 		return end, recovered, next, err
 	}
@@ -315,7 +373,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		return end, recovered, try, errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
-	rec.command(try, a)
+	rec.a = a
 
 	// following ends with the turn, and also when something can't be stored:
 	// the agent must not work on without a record.
@@ -370,18 +428,23 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 	if s.rt.cfg.Journal {
 		// The turn must not end well before all that the agent was given an
 		// answer for is stored.
-		failed := a.settle()
+		last, failed := a.settle()
 		switch {
 		case ctx.Err() != nil:
 			return end, recovered, try, context.Cause(ctx)
 		case failed != nil:
 			return end, recovered, try, failed
 		}
-		if r := end.Result; r != nil {
-			shown := *r
-			shown.Message, shown.FailureMessage = a.hide(r.Message), a.hide(r.FailureMessage)
-			end.Result = &shown
+		shown := daemon.Result{}
+		if end.Result != nil {
+			shown = *end.Result
 		}
+		shown.Message, shown.FailureMessage = a.hide(shown.Message), a.hide(shown.FailureMessage)
+		if end.Status == daemon.Done && last != "" {
+			// awman has no message of aw's, and the journal has the answer.
+			shown.Message = clip(last)
+		}
+		end.Result = &shown
 	}
 	return end, recovered, try, nil
 }
@@ -797,10 +860,6 @@ type recorder struct {
 	t     runtime.Turn
 	steps int
 	tools int
-	// space comes before the number of a step or a tool call, and is empty
-	// without a journal. With one it names the command, so that a turn that runs
-	// again uses no number of an earlier run.
-	space string
 	a     *attempt // of the command
 	// rerun says that an earlier run of the turn had a command.
 	rerun bool
@@ -809,18 +868,24 @@ type recorder struct {
 	found string
 }
 
-// command says that what follows belongs to the turn's command with this
-// number.
-func (r *recorder) command(n int, a *attempt) {
-	r.a = a
-	if r.s.rt.cfg.Journal {
-		r.steps, r.tools, r.space = 0, 0, strconv.Itoa(n)+"/"
-	}
-}
-
 // run stores the events until there are no more. It returns an error if
 // something could not be stored.
 func (r *recorder) run(ctx context.Context, events <-chan daemon.Event) error {
+	if r.s.rt.cfg.Journal {
+		// The journal has all that the agent does, once each. What it prints
+		// comes again each time it is started, so that is not for the thread.
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					return nil
+				}
+				r.s.log.Debug("agent", "kind", ev.Kind, "text", r.a.hide(ev.Text))
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
 	for {
 		var first daemon.Event
 		select {
@@ -834,7 +899,7 @@ func (r *recorder) run(ctx context.Context, events <-chan daemon.Event) error {
 		}
 		r.steps++
 		// Once, because what the agent does can't be repeated.
-		_, err := r.t.Step(ctx, "awman/"+r.space+strconv.Itoa(r.steps), runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+		_, err := r.t.Step(ctx, "awman/"+strconv.Itoa(r.steps), runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
 			r.record(st, first)
 			due := time.NewTimer(r.s.rt.o.Settle)
 			defer due.Stop()
@@ -864,7 +929,6 @@ func (r *recorder) run(ctx context.Context, events <-chan daemon.Event) error {
 
 // record adds one event of awman to the step.
 func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
-	ev.Text = r.a.hide(ev.Text)
 	switch ev.Kind {
 	case daemon.EventOutput:
 		// What goes to stderr is for the operator: it can name paths of the
@@ -875,7 +939,7 @@ func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
 		}
 		st.Text(ev.Text + "\n")
 	case daemon.EventConversation:
-		if ev.Text != "" && ev.Text != r.s.conversation && !r.s.rt.cfg.Journal {
+		if ev.Text != "" && ev.Text != r.s.conversation {
 			// Stored now and not at the end: if the turn is cut off, the next one
 			// goes on in this conversation.
 			r.found = ev.Text
@@ -887,7 +951,7 @@ func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
 			st.Emit(EventThinking, "", Text{ev.Text})
 		case daemon.ActivityToolUse:
 			r.tools++
-			id := r.space + strconv.Itoa(r.tools)
+			id := strconv.Itoa(r.tools)
 			st.Emit(EventToolCall, id, ToolCall{ID: id, Title: ev.Text, Status: "in_progress"})
 		case daemon.ActivityMessage:
 			// The whole message comes as text and at the end.

@@ -58,7 +58,7 @@ func TestWhatAJournalNeeds(t *testing.T) {
 // agent did. So the runtime is refused.
 func TestJournalNeedsAHost(t *testing.T) {
 	err := New(config.Runtime{Name: "coder", Journal: true}, nil, Options{}).Fits(daemon.Status{Secrets: true, Snapshots: true, HostAddress: "127.0.0.1"})
-	if err == nil || !strings.Contains(err.Error(), "has no journal to serve yet") {
+	if err == nil || !strings.Contains(err.Error(), "without a journal to serve") {
 		t.Errorf("got %v", err)
 	}
 }

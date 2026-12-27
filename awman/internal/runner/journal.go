@@ -36,7 +36,7 @@ func (r *Runtime) Fits(st daemon.Status) error {
 	// Without the journal the agent would do again what it had done, each time
 	// the turn runs again.
 	if r.o.Journal == nil {
-		return fmt.Errorf("the runtime %q has journal = true, and this runner has no journal to serve yet: take journal = true out", r.cfg.Name)
+		return fmt.Errorf("the runtime %q has journal = true, and this runner was started without a journal to serve", r.cfg.Name)
 	}
 	// The journal has what the agents see, so it is served on one address and
 	// never on all of the machine.
@@ -67,7 +67,7 @@ func (s *session) reach(ctx context.Context) error {
 }
 
 // maxNumber is the highest number that a step of a turn can get. botcore lets a
-// turn run a few times, and each run has three commands at most.
+// turn run a few times, and each run has a few commands at most.
 const maxNumber = 50
 
 // numbered is the key of the step with a number. The first has none.

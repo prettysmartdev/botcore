@@ -33,10 +33,11 @@ type JournalHost interface {
 	// return once all that the agent was given an answer for is stored or can't
 	// be. When ctx is over it must return soon, since the thread can be another
 	// runner's in a moment. It is called once, but possibly while Begin's caller
-	// goes on.
+	// goes on. It returns the text of the last answer that the agent's model gave
+	// in the turn, if any, which is what the turn has to say in the end.
 	//
 	// The token must not be in a step, a ref, an event, a log or an error.
-	Begin(ctx context.Context, token string, a Attempt) (end func(), err error)
+	Begin(ctx context.Context, token string, a Attempt) (end func() string, err error)
 }
 
 // Attempt is one command of a turn, whose agent uses the journal.
@@ -58,6 +59,13 @@ type Attempt struct {
 	// because something can't be stored. It returns at once, and the first
 	// error counts. Everyone who can read the thread sees it.
 	Fail func(error)
+	// Prompt is what the agent is given.
+	Prompt string
+
+	// turn is the turn's own ctx. That of Begin is also over when the journal has
+	// failed.
+	turn    context.Context
+	session *session
 }
 
 // attempt is what a command has of the journal. Without one it does nothing.
@@ -70,14 +78,14 @@ type attempt struct {
 	// variables are for the agent too, and not secret.
 	variables map[string]string
 	// settle ends the attempt, waits until the journal has let go of it, and
-	// returns why it failed, if it did.
-	settle func() error
+	// returns the last answer of the model, or why it failed, if it did.
+	settle func() (last string, err error)
 	// end does the same and ends ctx too.
 	end func()
 }
 
 // begin makes a token for one command and has the journal accept it.
-func (s *session) begin(ctx context.Context, t runtime.Turn) (*attempt, error) {
+func (s *session) begin(ctx context.Context, t runtime.Turn, prompt string) (*attempt, error) {
 	a := &attempt{ctx: ctx, turn: ctx, end: func() {}}
 	if !s.rt.cfg.Journal {
 		return a, nil
@@ -93,6 +101,7 @@ func (s *session) begin(ctx context.Context, t runtime.Turn) (*attempt, error) {
 	a.ctx, fail = context.WithCancelCause(ctx)
 	end, err := s.rt.o.Journal.Begin(a.ctx, a.token, Attempt{
 		Turn: t, Thread: s.thread, Runtime: s.rt.cfg, Session: s.id, Address: s.address,
+		Prompt: prompt, turn: ctx, session: s,
 		Fail: func(err error) {
 			if err == nil {
 				err = errors.New("the journal failed, and didn't say why")
@@ -107,12 +116,12 @@ func (s *session) begin(ctx context.Context, t runtime.Turn) (*attempt, error) {
 		}
 		return nil, a.hidden(err)
 	}
-	once := sync.OnceFunc(end)
-	a.settle = func() error { once(); return a.failed() }
+	once := sync.OnceValue(end)
+	a.settle = func() (string, error) { return once(), a.failed() }
 	a.end = func() { once(); fail(nil) }
 	// The token is refused in the moment the turn has to stop, and not only
 	// once awman has stopped the agent.
-	context.AfterFunc(ctx, once)
+	context.AfterFunc(ctx, func() { once() })
 	return a, nil
 }
 

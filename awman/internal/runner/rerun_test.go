@@ -69,7 +69,7 @@ func TestJournaledTurnRunsAgain(t *testing.T) {
 	})
 	turn := f.Submit("one")
 	f.untilDone("one/1")
-	f.WaitEvent(turn, EventToolCall)
+	f.WaitEvent(turn, EventStart)
 	f.crash(p)
 	f.fresh()
 	f.end(turn, runtimetest.Done)
@@ -87,32 +87,23 @@ func TestJournaledTurnRunsAgain(t *testing.T) {
 	if got := f.keys(turn, "awman/start"); !slices.Equal(got, []string{"awman/start", "awman/start/2"}) {
 		t.Errorf("the steps of the starts are %q", got)
 	}
-	if len(f.keys(turn, "awman/1/")) == 0 || len(f.keys(turn, "awman/2/")) == 0 {
-		t.Errorf("the steps are %q", f.keys(turn, ""))
-	}
-	if got := f.text(turn); got != "try 1\ntry 2\ndone\n" {
+	// What it prints would come twice. The thread gets that from the journal.
+	f.wantTypes(turn, EventStart, EventStart, EventMessage, EventStop)
+	if got := f.text(turn); got != "" {
 		t.Errorf("the text is %q", got)
 	}
 	var starts []string
-	calls := map[string]bool{}
 	for _, e := range f.Events() {
-		switch e.Type {
-		case EventStart:
+		if e.Type == EventStart {
 			var s Start
 			if err := json.Unmarshal(e.Data, &s); err != nil {
 				t.Fatal(err)
 			}
 			starts = append(starts, s.Conversation)
-		case EventToolCall:
-			var c ToolCall
-			if err := json.Unmarshal(e.Data, &c); err != nil {
-				t.Fatal(err)
-			}
-			calls[c.ID] = true
 		}
 	}
-	if !slices.Equal(starts, []string{Fresh, Replayed}) || len(calls) != 2 {
-		t.Errorf("the starts are %q and the calls %v", starts, calls)
+	if !slices.Equal(starts, []string{Fresh, Replayed}) {
+		t.Errorf("the starts are %q", starts)
 	}
 	if s := find[Stop](f, turn, EventStop); s != (Stop{Recovered: Replayed}) {
 		t.Errorf("stop is %+v", s)
@@ -218,19 +209,12 @@ func TestJournaledTurnRunsAgainAndAgain(t *testing.T) {
 // that in the next.
 func TestJournaledRetryAndRerun(t *testing.T) {
 	f, p := startJournaled(t)
-	// A command that is lost with the daemon leaves its sandbox and a busy
-	// profile behind.
-	f.holds("zero", nil)
-	zero := f.Submit("zero")
-	f.untilDone("zero/first")
-	f.d.Restart()
-	f.end(zero, runtimetest.Failed)
-	started := make(chan struct{}, 2)
+	started := make(chan struct{}, 3)
 	n := 0
 	f.agent("one", func(ctx context.Context, run *daemontest.Run) error {
 		n++
 		started <- struct{}{}
-		if n == 1 {
+		if n <= 2 {
 			<-ctx.Done()
 			return ctx.Err()
 		}
@@ -238,11 +222,15 @@ func TestJournaledRetryAndRerun(t *testing.T) {
 	})
 	turn := f.Submit("one")
 	<-started
+	// A command that is lost with the daemon leaves its sandbox and a busy
+	// profile behind, so the second one is refused and the third runs.
+	f.d.Restart()
+	<-started
 	f.crash(p)
 	f.fresh()
 	f.end(turn, runtimetest.Done)
-	f.want(t, "zero/first", "one")
-	want := []string{"awman/start", "awman/start/2", "awman/start/3"}
+	f.want(t, "one")
+	want := []string{"awman/start", "awman/start/2", "awman/start/3", "awman/start/4"}
 	if got := f.keys(turn, "awman/start"); !slices.Equal(got, want) {
 		t.Errorf("the steps of the starts are %q, want %q", got, want)
 	}

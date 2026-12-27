@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +57,9 @@ const (
 	// works in another session while it is set, the files are lost; the ref is
 	// cleared only after a turn has failed to say so.
 	RefUnsaved = "awman.unsaved"
+	// RefJournal is the number of an event in the thread's log. What the next
+	// turn has to know of the agent's conversation is after it.
+	RefJournal = "awman.journal"
 )
 
 // LabelThread is the label that a thread's awman session carries, with the
@@ -208,6 +212,8 @@ func (r *Runtime) open(ctx context.Context, th runtime.Thread, log *slog.Logger)
 		snapshot: th.Refs[RefSnapshot].Value, last: th.Refs[RefSession].Value,
 		unsaved: th.Refs[RefUnsaved].Value, only: th.Refs[RefUnsaved].Value,
 	}
+	// If the ref can't be read, the whole log is.
+	s.since, _ = strconv.ParseInt(th.Refs[RefJournal].Value, 10, 64)
 	if err := s.reach(ctx); err != nil {
 		return nil, err
 	}

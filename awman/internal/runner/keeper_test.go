@@ -1,0 +1,389 @@
+package runner
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prettysmartdev/botcore/awman/internal/config"
+	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
+	"github.com/prettysmartdev/botcore/awman/internal/journal/fakeaw"
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime/runtimetest"
+)
+
+// moments keeps what happened to the calls.
+type moments struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (m *moments) see(now fakeaw.Moment, _ func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seen = append(m.seen, now.What+" "+now.Key)
+}
+
+func (m *moments) has(what string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.seen, what)
+}
+
+// state is that of a step, or empty.
+func (x *hosted) state(turn core.TurnID, key string) string {
+	for _, s := range x.Steps(turn) {
+		if s.Key == key {
+			return s.State
+		}
+	}
+	return ""
+}
+
+// While a snapshot isn't stored, aw goes on, and nothing that builds on the call
+// gets out.
+func TestNothingPassesAPendingSnapshot(t *testing.T) {
+	t.Run("model", func(t *testing.T) {
+		x := startHosted(t, setup{})
+		x.says("one", "act:a:first")
+		var m moments
+		x.watch(m.see)
+		x.d.HoldSnapshots(true)
+		turn := x.Submit("one")
+		// The answer to the result is made meanwhile.
+		x.until("the second answer", func() bool { return m.has("ran model/2") })
+		time.Sleep(100 * time.Millisecond)
+		if !m.has("stored a") {
+			t.Error("the agent waits for the snapshot")
+		}
+		if m.has("stored model/2") || x.state(turn, "model/2") == "done" || x.state(turn, "a") != "begun" {
+			t.Errorf("model/2 is %s and a is %s before the snapshot is stored", x.state(turn, "model/2"), x.state(turn, "a"))
+		}
+		if _, ok := x.Refs()[RefSnapshot]; ok {
+			t.Error("the ref has a snapshot that is pending")
+		}
+		x.d.HoldSnapshots(false)
+		x.end(turn, runtimetest.Done)
+	})
+	t.Run("tool", func(t *testing.T) {
+		x := startHosted(t, setup{})
+		x.oneByOne = true
+		x.says("one", "act:a:first look:b:x act:c:second")
+		var m moments
+		x.watch(m.see)
+		x.d.HoldSnapshots(true)
+		turn := x.Submit("one")
+		// A call that only reads needn't wait.
+		x.until("the second call to be done", func() bool { return m.has("stored b") })
+		time.Sleep(100 * time.Millisecond)
+		if m.has("began c") || x.count("second") > 0 {
+			t.Error("an outside action began before the files of the one before it were safe")
+		}
+		if got := x.keys(turn, "awman/asked/c"); len(got) > 0 {
+			t.Error("the call is recorded before those that it waits for")
+		}
+		x.d.HoldSnapshots(false)
+		x.end(turn, runtimetest.Done)
+		x.want(t, "first", "second")
+	})
+	t.Run("turn", func(t *testing.T) {
+		x := startHosted(t, setup{})
+		x.says("one", "act:a:first")
+		x.d.HoldSnapshots(true)
+		// The agent ends after the call, and without another answer.
+		x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+			ctx, stop := context.WithCancel(ctx)
+			defer stop()
+			x.watch(func(m fakeaw.Moment, _ func()) {
+				if m.What == fakeaw.Stored && m.Key == "a" {
+					stop()
+				}
+			})
+			_ = x.aw(ctx, run)
+			return nil
+		})
+		turn := x.Submit("one")
+		x.until("the command to end", func() bool {
+			all := x.d.Commands()
+			return len(all) == 1 && all[0].Status == daemon.Done
+		})
+		time.Sleep(100 * time.Millisecond)
+		if x.state(turn, "awman/end") != "" {
+			t.Error("the turn ended before the call was stored")
+		}
+		x.d.HoldSnapshots(false)
+		x.end(turn, runtimetest.Done)
+		if x.state(turn, "a") != "done" {
+			t.Errorf("the call is %s", x.state(turn, "a"))
+		}
+	})
+}
+
+// Each stored call goes with the snapshot that has its files, in the order in
+// which aw was told that they are taken.
+func TestCallsAreStoredInTheirOrder(t *testing.T) {
+	x := startHosted(t, setup{})
+	x.oneByOne = true
+	x.says("one", "edit:a:1 look:b:x look:c:x look:d:x", "edit:e:2")
+	var m moments
+	x.watch(m.see)
+	x.d.HoldSnapshots(true)
+	turn := x.Submit("one")
+	x.until("the calls", func() bool {
+		return m.has("stored a") && m.has("stored b") && m.has("stored c") && m.has("stored d")
+	})
+	x.d.HoldSnapshots(false)
+	x.end(turn, runtimetest.Done)
+	var stored []string
+	for _, e := range x.Events() {
+		if e.Type == EventJournalResult {
+			stored = append(stored, e.StepKey)
+		}
+	}
+	if !slices.Equal(stored, []string{"a", "b", "c", "d", "e"}) {
+		t.Errorf("the results are of %q", stored)
+	}
+	if left := x.d.Snapshots(testRepo, string(x.ID())); len(left) > 1 {
+		t.Errorf("%d snapshots are left", len(left))
+	}
+}
+
+// If a snapshot can't be stored, the turn fails with the reason, and the call
+// counts as cut off, not as failed.
+func TestSnapshotOfACallFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		break_ func(*hosted)
+		want   string
+	}{
+		"refused": {func(x *hosted) { x.d.FailSnapshots("push_failed") }, "awman could not store a snapshot of the thread's files (push_failed)"},
+		"missing": {func(x *hosted) { x.d.MissFiles("big", "too large") }, "(snapshot_incomplete)"},
+		"slow":    {func(x *hosted) { x.d.HoldSnapshots(true) }, "in time"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := startHosted(t, setup{o: Options{SnapshotWait: 300 * time.Millisecond}})
+			x.says("one", "act:a:first", "act:b:second")
+			tc.break_(x)
+			turn := x.fails("one", tc.want)
+			x.want(t, "first")
+			x.wantNothingAlive()
+			x.wantStarts("one", 1)
+			for _, s := range x.Steps(turn) {
+				if s.Key == "a" && s.State != "begun" && s.State != "unknown" {
+					t.Errorf("the call's step is %s: %s", s.State, s.Error)
+				}
+			}
+			x.d.FailSnapshots("")
+			x.d.MissFiles("", "")
+			x.d.HoldSnapshots(false)
+			x.must("two")
+			if !strings.Contains(x.lastAsked(), cutOff) {
+				t.Errorf("the next turn is told %s", x.lastAsked())
+			}
+		})
+	}
+}
+
+// A snapshot that is lost with the daemon is taken again, and the call is
+// stored with the new one.
+func TestSnapshotIsLostWithTheDaemon(t *testing.T) {
+	x := startHosted(t, setup{})
+	x.says("one", "edit:a:files", "act:b:second")
+	x.d.HoldSnapshots(true)
+	var once sync.Once
+	taken := make(chan struct{})
+	x.watch(func(m fakeaw.Moment, _ func()) {
+		if m.What == fakeaw.Stored && m.Key == "a" {
+			once.Do(func() { close(taken) })
+		}
+	})
+	turn := x.Submit("one")
+	x.untilClosed("the first call", taken)
+	x.d.Restart()
+	x.d.HoldSnapshots(false)
+	x.end(turn, runtimetest.Done)
+	x.want(t, "second")
+	if x.d.Starts("one") != 2 || x.state(turn, "a") != "done" {
+		t.Errorf("%d starts, and a is %s", x.d.Starts("one"), x.state(turn, "a"))
+	}
+	if strings.Contains(x.lastAsked(), cutOff) {
+		t.Error("a call that was stored counts as cut off")
+	}
+}
+
+// If only the sandbox dies, the runner stores what aw was told is taken.
+func TestSandboxDiesWithAPendingSnapshot(t *testing.T) {
+	x := startHosted(t, setup{})
+	x.says("one", "act:a:first")
+	x.d.HoldSnapshots(true)
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Stored && m.Key == "a" {
+			die()
+			time.AfterFunc(50*time.Millisecond, func() { x.d.HoldSnapshots(false) })
+		}
+	})
+	turn := x.must("one")
+	x.want(t, "first")
+	if strings.Contains(x.lastAsked(), cutOff) || x.state(turn, "a") != "done" {
+		t.Errorf("a is %s, and the model was told %s", x.state(turn, "a"), x.lastAsked())
+	}
+	x.wantStarts("one", 2)
+}
+
+// With snapshot = "turn", an output is stored and then taken, without a
+// snapshot.
+func TestCallsWithoutSnapshots(t *testing.T) {
+	x := startHosted(t, setup{cfg: func(c *config.Runtime) { c.Snapshot, c.AllowOlderFiles = config.SnapshotTurn, true }})
+	x.says("one", "act:a:first")
+	x.d.FailSnapshots("push_failed")
+	var turn core.TurnID
+	early := false
+	x.watch(func(m fakeaw.Moment, _ func()) {
+		if m.What == fakeaw.Stored && m.Key == "a" {
+			early = x.state(x.Events()[0].Turn, "a") != "done"
+		}
+	})
+	turn = x.must("one")
+	if early || x.state(turn, "a") != "done" {
+		t.Error("the output was taken before it was stored")
+	}
+	if left := x.d.Snapshots(testRepo, string(x.ID())); len(left) > 0 {
+		t.Errorf("there are snapshots: %+v", left)
+	}
+}
+
+// What another call has stored counts, also if this run of the turn has not
+// asked for it yet. Writing a whole file again would undo a later edit.
+func TestCutOffWriteAfterALaterEdit(t *testing.T) {
+	x := startHosted(t, setup{})
+	x.says("one", "edit:a:old edit:b:new")
+	later := make(chan struct{})
+	var once sync.Once
+	first := true
+	x.watch(func(m fakeaw.Moment, die func()) {
+		x.mu.Lock()
+		now := first
+		x.mu.Unlock()
+		if !now {
+			return
+		}
+		switch {
+		case m.What == fakeaw.Began && m.Key == "a":
+			// It is cut off before it writes, and the other one is stored.
+			<-later
+			x.mu.Lock()
+			first, x.oneByOne = false, true
+			x.mu.Unlock()
+			die()
+		case m.What == fakeaw.Began && m.Key == "b":
+			x.until("the first call to be recorded", func() bool { return x.state("turn-1", "awman/asked/a") == "done" })
+		case m.What == fakeaw.Stored && m.Key == "b":
+			once.Do(func() {
+				x.until("the other call to be stored", func() bool { return x.state("turn-1", "b") == "done" })
+				close(later)
+			})
+		}
+	})
+	x.must("one")
+	if got := x.d.Files(x.d.Sessions()[0].ID); got != "new" {
+		t.Errorf("the files are %q: the cut-off write was made again after the later one", got)
+	}
+	if !strings.Contains(x.lastAsked(), cutOff) {
+		t.Errorf("the model was told %s", x.lastAsked())
+	}
+}
+
+// What the operator says of a tool counts, and not what the tool declares.
+func TestConfiguredEffects(t *testing.T) {
+	x := startHosted(t, setup{cfg: func(c *config.Runtime) { c.Effects = map[string]string{"look": config.Once, "act": config.Pure} }})
+	x.says("one", "look:a:x", "act:b:second")
+	cut := map[string]bool{}
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Ran && m.Tool && !cut[m.Key] {
+			cut[m.Key] = true
+			die()
+		}
+	})
+	x.must("one")
+	if n := strings.Count(x.lastAsked(), cutOff); n != 1 || x.count("second") != 2 {
+		t.Errorf("%d calls were cut off, and the action was done %d times", n, x.count("second"))
+	}
+}
+
+// A tool that has become stricter is not run again on the word of its earlier
+// self.
+func TestEffectBecomesStricter(t *testing.T) {
+	x := startHosted(t, setup{o: Options{CancelWait: 30 * time.Millisecond}, cfg: func(c *config.Runtime) { c.Effects = map[string]string{"act": config.Pure} }})
+	x.o.CancelWait = 5 * time.Second
+	x.says("one", "act:a:first")
+	ran := make(chan struct{})
+	var once sync.Once
+	x.watch(func(m fakeaw.Moment, die func()) {
+		if m.What == fakeaw.Ran && m.Key == "a" {
+			once.Do(func() { close(ran); time.Sleep(200 * time.Millisecond); die() })
+		}
+	})
+	turn := x.Submit("one")
+	x.untilClosed("the call", ran)
+	x.crash(x.p)
+	x.cfg.Effects = nil // the tool declares "once"
+	x.fresh()
+	x.end(turn, runtimetest.Done)
+	x.want(t, "first")
+	if !strings.Contains(x.lastAsked(), cutOff) {
+		t.Errorf("the model was told %s", x.lastAsked())
+	}
+}
+
+// An agent that asks for something else than before can't be given what is
+// stored.
+func TestRunAsksForSomethingElse(t *testing.T) {
+	for what, again := range map[string]func(*hosted, context.Context, *daemontest.Run){
+		"tool call a differs": func(x *hosted, _ context.Context, run *daemontest.Run) {
+			input := `{"id":"a","name":"act","arguments":{"text":"other"}}`
+			body := fmt.Sprintf(`{"kind":"tool","key":"a","name":"act","effect":"once","input":%s,"input_sha256":"%x"}`, input, sha256.Sum256([]byte(input)))
+			req, err := http.NewRequest("POST", "http://"+x.h.Addr().String()+"/v1/calls/begin", strings.NewReader(body))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+run.Env[TokenSecret])
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusConflict && res.StatusCode != http.StatusUnauthorized {
+				t.Errorf("the call got %s", res.Status)
+			}
+		},
+		"the conversation of call model/1 differs": func(x *hosted, ctx context.Context, run *daemontest.Run) {
+			run.Prompt = "other"
+			_ = x.aw(ctx, run)
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			x := startHosted(t, setup{})
+			x.says("one", "act:a:first")
+			x.dies(fakeaw.Stored, "model/2")
+			start := 0
+			x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+				if start++; start == 1 {
+					return x.aw(ctx, run)
+				}
+				again(x, ctx, run)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			x.fails("one", "the agent asks for something else than when the turn ran before: "+what)
+			x.want(t, "first")
+		})
+	}
+}

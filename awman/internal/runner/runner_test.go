@@ -429,7 +429,10 @@ func (f *fixture) failed(turn core.TurnID, want string) {
 func (f *fixture) wantNoLeak(turn core.TurnID, end runtimetest.End) {
 	f.t.Helper()
 	secrets := append([]string{f.d.Socket(), f.d.Home()}, f.secrets...)
-	for _, r := range f.Refs() {
+	for name, r := range f.Refs() {
+		if name == RefJournal {
+			continue // a number, which is in many texts
+		}
 		secrets = append(secrets, r.Value)
 		secrets = append(secrets, strings.Fields(r.Value)...)
 	}

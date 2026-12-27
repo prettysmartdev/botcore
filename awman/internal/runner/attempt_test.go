@@ -35,7 +35,7 @@ type begun struct {
 	ends  int
 }
 
-func (h *host) Begin(ctx context.Context, token string, a Attempt) (func(), error) {
+func (h *host) Begin(ctx context.Context, token string, a Attempt) (func() string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.refuse != nil {
@@ -43,7 +43,7 @@ func (h *host) Begin(ctx context.Context, token string, a Attempt) (func(), erro
 	}
 	n := len(h.begun)
 	h.begun = append(h.begun, begun{Attempt: a, token: token, ctx: ctx})
-	return func() {
+	return func() string {
 		h.mu.Lock()
 		h.begun[n].ends++
 		ending := h.ending
@@ -51,6 +51,7 @@ func (h *host) Begin(ctx context.Context, token string, a Attempt) (func(), erro
 		if ending != nil {
 			ending(a)
 		}
+		return ""
 	}, nil
 }
 
@@ -132,13 +133,13 @@ func TestTokenOfAnAttempt(t *testing.T) {
 	f, p := startJournaled(t)
 	f.needsToken("one", hold)
 	turn := f.Submit("one")
-	f.WaitEvent(turn, EventToolCall)
+	f.until("the agent to say its token", func() bool { return strings.Contains(f.log.String(), "[token]") })
 	f.crash(p)
 	f.needsToken("one", func(context.Context, *daemontest.Run) error { return nil })
 	f.fresh()
 	f.end(turn, runtimetest.Done)
-	if !strings.Contains(f.text(turn), "my token is [token]") {
-		t.Errorf("the text is %q", f.text(turn))
+	if got := find[Text](f, turn, EventMessage); got.Text != "it was [token]" {
+		t.Errorf("the message is %q", got.Text)
 	}
 	f.needsToken("two", func(context.Context, *daemontest.Run) error { return nil })
 	f.must("two")
@@ -217,6 +218,7 @@ func TestAttemptIsAlwaysEnded(t *testing.T) {
 		change func(*fixture, *process)
 		during func(*fixture, core.TurnID)
 		want   string // how the turn ends, or empty if it goes on elsewhere
+		starts int    // if it isn't one
 	}{
 		"success": {agent: func(context.Context, *daemontest.Run) error { return nil }, want: runtimetest.Done},
 		"failure": {agent: func(context.Context, *daemontest.Run) error {
@@ -226,8 +228,14 @@ func TestAttemptIsAlwaysEnded(t *testing.T) {
 		"runner stop": {agent: hold, during: func(f *fixture, _ core.TurnID) { f.Stop() }},
 		"lost lease":  {agent: hold, during: func(f *fixture, _ core.TurnID) { f.Kill() }},
 		"killed sandbox": {agent: hold, during: func(f *fixture, _ core.TurnID) {
-			f.d.KillSandbox(f.commandOf("one").ID)
-		}, want: runtimetest.Failed},
+			for n := 1; n <= maxStarts; n++ {
+				f.until("the next agent", func() bool {
+					all := f.d.Commands()
+					return len(all) == n && slices.Equal(f.d.Alive(), []string{all[n-1].ID})
+				})
+				f.d.KillSandbox(f.d.Alive()[0])
+			}
+		}, want: runtimetest.Failed, starts: maxStarts},
 		"cancel in awman": {agent: hold, during: func(f *fixture, _ core.TurnID) {
 			if err := f.d.Client().Cancel(f.t.Context(), f.commandOf("one").ID); err != nil {
 				f.t.Error(err)
@@ -261,7 +269,7 @@ func TestAttemptIsAlwaysEnded(t *testing.T) {
 			if tc.want != "" {
 				f.end(turn, tc.want)
 			}
-			f.wantAttempts(1)
+			f.wantAttempts(max(tc.starts, 1))
 			f.until("the agent to go", func() bool { return len(f.d.Alive()) == 0 })
 		})
 	}
@@ -339,7 +347,7 @@ func TestTurnWaitsForTheJournal(t *testing.T) {
 }
 
 // awman loses the token of a command that waits when it is started again. The
-// agent never starts without one.
+// agent never starts without one: the turn gets another command.
 func TestTokenIsLostWithTheDaemon(t *testing.T) {
 	f := start(t, setup{cfg: journaled})
 	f.d.MaxJobs(0)
@@ -348,8 +356,9 @@ func TestTokenIsLostWithTheDaemon(t *testing.T) {
 	f.WaitEvent(turn, EventStart)
 	f.d.Restart()
 	f.d.MaxJobs(1)
-	f.failed(turn, "(secrets_lost)")
-	f.wantStarts("one", 0)
-	f.wantAttempts(1)
+	f.end(turn, runtimetest.Done)
+	f.wantStarts("one", 1)
+	f.wantAttempts(2)
+	f.want(t, "one")
 	f.must("two")
 }
