@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -82,7 +83,7 @@ func TestSecretsStaySecret(t *testing.T) {
 			if !strings.Contains(string(body), hush) {
 				t.Errorf("awman got %s", body)
 			}
-			data, _ := json.Marshal(map[string]string{"error": string(body), "code": hush})
+			data, _ := json.Marshal(map[string]string{"error": string(body), "code": "invalid_secrets"})
 			w.WriteHeader(400)
 			_, _ = w.Write(data)
 		},
@@ -102,6 +103,58 @@ func TestSecretsStaySecret(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&out, nil)).Info("a", "command", n, "secret", n.Secrets["TOKEN"])
 	if s := out.String(); strings.Contains(s, hush) || strings.Contains(s, fmt.Sprintf("%x", hush)) {
 		t.Errorf("printed: %s", s)
+	}
+}
+
+// awman can repeat the request in an error, and both awman and the client cut a
+// long one. The error's code, and what is no secret, stay as they are.
+func TestWhatAnErrorKeeps(t *testing.T) {
+	const secret = "Zq3xV8mK1tLw9RbN"
+	for _, test := range []struct{ about, said, want string }{
+		{"a manifest that is not there", "no manifest named aw is installed", "no manifest named aw is installed"},
+		{"the whole secret", "bad " + secret + " in aw", "bad [secret] in aw"},
+		{"a secret that awman cut", "bad " + secret[:15], "bad [secret]"},
+		{"one that awman cut and marked", "bad " + secret[:8] + "…", "bad [secret]…"},
+		{"a few letters that begin like it", "bad " + secret[:7], "bad " + secret[:7]},
+		{"a piece that is not at the end", secret[:8] + " is bad", secret[:8] + " is bad"},
+		// The client's own cut is at 4096 bytes.
+		{"a secret where the text is cut", strings.Repeat("x", 4090) + secret, strings.Repeat("x", 4090) + "[secre"},
+	} {
+		c := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			data, _ := json.Marshal(map[string]string{"error": test.said, "code": "aw_manifest_not_found"})
+			w.WriteHeader(400)
+			_, _ = w.Write(data)
+		})
+		_, err := c.Submit(t.Context(), "k", daemon.NewCommand{
+			Session: "s", Agent: "aw", Prompt: "x",
+			Secrets: map[string]daemon.Secret{"AW_JOURNAL_TOKEN": secret}, Variables: map[string]string{"AW_MANIFEST": "aw"},
+		})
+		var e *daemon.Error
+		if !errors.As(err, &e) || e.Code != "aw_manifest_not_found" || e.Message != test.want {
+			t.Errorf("%s: got %v, want %q", test.about, err, test.want)
+		}
+	}
+}
+
+// A variable reaches the agent like a secret, and has the same limits.
+func TestVariablesReachTheAgent(t *testing.T) {
+	d := daemontest.Start(t)
+	c := d.Client()
+	got := make(chan map[string]string, 1)
+	d.Agent(func(_ context.Context, r *daemontest.Run) error { got <- r.Env; return nil })
+	n := daemon.NewCommand{Session: session(t, c), Agent: "aw", Prompt: "x", Secrets: map[string]daemon.Secret{"TOKEN": hush}}
+	for _, bad := range []map[string]string{{"TOKEN": "x"}, {"a": "x"}, {"A": ""}} {
+		n.Variables = bad
+		if _, err := c.Submit(t.Context(), "k", n); err == nil || strings.Contains(err.Error(), hush) {
+			t.Errorf("%v: got %v", bad, err)
+		}
+	}
+	n.Variables = map[string]string{"MANIFEST": "aw"}
+	if _, err := c.Submit(t.Context(), "k", n); err != nil {
+		t.Fatal(err)
+	}
+	if env := <-got; !reflect.DeepEqual(env, map[string]string{"TOKEN": hush, "MANIFEST": "aw"}) {
+		t.Errorf("the agent has %v", env)
 	}
 }
 

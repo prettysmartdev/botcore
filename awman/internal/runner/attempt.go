@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"strings"
 	"sync"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
@@ -19,7 +18,6 @@ const TokenSecret = "AW_JOURNAL_TOKEN"
 
 // ManifestVariable has the name of the manifest that aw uses, one of awman's
 // machine. Without it aw takes the repository's own, and awman refuses that.
-// It is no secret, but a command has no other way to give the agent a variable.
 const ManifestVariable = "AW_MANIFEST"
 
 // JournalHost serves the journal to the agents in awman's sandboxes, each of
@@ -69,6 +67,8 @@ type attempt struct {
 	turn    context.Context
 	token   string
 	secrets map[string]daemon.Secret
+	// variables are for the agent too, and not secret.
+	variables map[string]string
 	// settle ends the attempt, waits until the journal has let go of it, and
 	// returns why it failed, if it did.
 	settle func() error
@@ -87,10 +87,8 @@ func (s *session) begin(ctx context.Context, t runtime.Turn) (*attempt, error) {
 		return nil, err
 	}
 	a.token = base64.RawURLEncoding.EncodeToString(random)
-	a.secrets = map[string]daemon.Secret{
-		TokenSecret:      daemon.Secret(a.token),
-		ManifestVariable: daemon.Secret(s.rt.cfg.Manifest),
-	}
+	a.secrets = map[string]daemon.Secret{TokenSecret: daemon.Secret(a.token)}
+	a.variables = map[string]string{ManifestVariable: s.rt.cfg.Manifest}
 	var fail context.CancelCauseFunc
 	a.ctx, fail = context.WithCancelCause(ctx)
 	end, err := s.rt.o.Journal.Begin(a.ctx, a.token, Attempt{
@@ -127,13 +125,8 @@ func (a *attempt) failed() error {
 }
 
 // hide takes the token out of a text. The agent has it in its environment, so
-// it can print it.
-func (a *attempt) hide(text string) string {
-	if a.token == "" {
-		return text
-	}
-	return strings.ReplaceAll(text, a.token, "[token]")
-}
+// it can print it. awman cuts long texts, so there can be only a piece of it.
+func (a *attempt) hide(text string) string { return daemon.Hide(text, a.token, "[token]") }
 
 func (a *attempt) hidden(err error) error {
 	if text := err.Error(); a.hide(text) != text {

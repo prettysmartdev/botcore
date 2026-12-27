@@ -169,6 +169,10 @@ type NewCommand struct {
 	// keeps the values in memory and nowhere else. If it is started again
 	// before the command has begun, the command fails with SecretsLost.
 	Secrets map[string]Secret
+	// Variables reach the agent in the same way, and are lost in the same way,
+	// but are not secret: errors can have their values. awman has no other way to
+	// give the agent a variable.
+	Variables map[string]string
 	// Traceparent is the W3C header of the turn's trace, or empty.
 	Traceparent string
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -152,6 +153,61 @@ func TestTokenOfAnAttempt(t *testing.T) {
 			t.Errorf("the command has the secrets %q", c.SecretNames)
 		}
 	}
+}
+
+// awman cuts the summary of a tool call, and the text of a failure, wherever that
+// is.
+func TestPieceOfATokenIsHidden(t *testing.T) {
+	f := start(t, setup{cfg: journaled})
+	const code = "agent_turn_failed"
+	pieces := make(chan string, 1)
+	f.agent("one", func(_ context.Context, run *daemontest.Run) error {
+		token := run.Env[TokenSecret]
+		pieces <- token[:8]
+		run.Activity("tool_use", strings.Repeat("x", 180)+token)
+		run.Activity("tool_use", "curl "+token[:42]+"…")
+		run.Activity("tool_result", "curl "+token[:8])
+		return &daemontest.Failure{Code: code, Message: "it said " + token[:30]}
+	})
+	turn := f.Submit("one")
+	f.failed(turn, "("+code+")")
+	piece := <-pieces
+	f.secrets = append(f.secrets, piece)
+	if strings.Contains(f.log.String(), piece) {
+		t.Error("the log has a piece of the token")
+	}
+	f.wantAttempts(1)
+	a := &attempt{token: "the-token-of-an-attempt"}
+	for text, want := range map[string]string{
+		"curl " + a.token + " x":    "curl [token] x",
+		"curl " + a.token[:8]:       "curl [token]",
+		"curl " + a.token[:9] + "…": "curl [token]…",
+		"curl " + a.token[:7]:       "curl " + a.token[:7],
+	} {
+		if got := a.hide(text); got != want {
+			t.Errorf("%q became %q, want %q", text, got, want)
+		}
+	}
+	if got := (&attempt{}).hide("any text"); got != "any text" {
+		t.Errorf("without a token: %q", got)
+	}
+}
+
+// The name of the manifest is not given as a secret: it can be part of awman's
+// code for what is wrong with it.
+func TestManifestIsNoSecret(t *testing.T) {
+	var given daemon.NewCommand
+	f := start(t, setup{cfg: journaled, api: func(_ *fixture, p *process) {
+		p.submit = func(_ context.Context, n daemon.NewCommand, _ func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
+			given = n
+			return daemon.Command{}, &daemon.Error{HTTP: 400, Code: "aw_manifest_not_found"}
+		}
+	}})
+	f.fails("one", "(aw_manifest_not_found)")
+	if len(given.Secrets) != 1 || given.Secrets[TokenSecret] == "" || !maps.Equal(given.Variables, map[string]string{ManifestVariable: "journaled"}) {
+		t.Errorf("awman was given the secrets %v and the variables %v", slices.Collect(maps.Keys(given.Secrets)), given.Variables)
+	}
+	f.wantAttempts(1)
 }
 
 // However a command ends, its token is good no longer.

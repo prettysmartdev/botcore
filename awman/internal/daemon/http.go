@@ -61,6 +61,9 @@ type request struct {
 	header http.Header
 	// body is sent as JSON, unless it is nil.
 	body any
+	// secrets are in the body, and must not be in an error. awman may repeat the
+	// request in what it says.
+	secrets map[string]Secret
 	// wait is how much longer than usual the call may take, because awman was
 	// asked to wait before it answers.
 	wait time.Duration
@@ -109,7 +112,7 @@ func (c *Client) send(ctx context.Context, r request) (*http.Response, error) {
 	}
 	if res.StatusCode/100 != 2 {
 		defer res.Body.Close()
-		return nil, refusal(res)
+		return nil, refusal(res, r.secrets)
 	}
 	return res, nil
 }
@@ -148,8 +151,10 @@ func (c *Client) call(ctx context.Context, r request, out any) (int, error) {
 	return res.StatusCode, nil
 }
 
-// refusal reads an answer that isn't a 2xx.
-func refusal(res *http.Response) error {
+// refusal reads an answer that isn't a 2xx. The secrets are taken out of its text,
+// and before that is cut, since a piece of one is harder to find. The code stays
+// as it is: it is a word of awman's own, and the runner goes by it.
+func refusal(res *http.Response, secrets map[string]Secret) error {
 	e := &Error{HTTP: res.StatusCode}
 	var body struct {
 		Error string `json:"error"`
@@ -157,6 +162,9 @@ func refusal(res *http.Response) error {
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody))
 	if err == nil && json.Unmarshal(data, &body) == nil {
+		for _, value := range secrets {
+			body.Error = Hide(body.Error, string(value), hidden)
+		}
 		e.Code, e.Message = body.Code, cut(body.Error, maxErrorText)
 	}
 	if e.Message == "" {
