@@ -174,8 +174,13 @@ type Turn interface {
 	// nothing is stored, and Step returns fn's own error.
 	//
 	// botcore can't store everything that JSON allows: a string must not have
-	// a zero character. If it refuses what fn returned or added, the step
-	// fails. A Once step stores that failure too, because its work was done.
+	// a zero character. If it refuses what fn returned or added, text included,
+	// or if that can't be encoded, the step fails. A Once step stores that failure
+	// too, because its work was done. Once that work is done, Step waits until botcore
+	// has stored the outcome or refused it, or the thread is lost, also if ctx ends
+	// or the turn is cancelled. The text waits for a minute at most, and for a few
+	// seconds if the turn has to stop. After that the step is stored without the end
+	// of its text.
 	//
 	// The error matches core.ErrOutcomeUnknown if the step is a Once step that
 	// began earlier and never reported back, or if fn failed after the runner
@@ -204,7 +209,8 @@ type Turn interface {
 	// turn ended runs as the thread's next turn.
 	Steer(ctx context.Context, key string) ([]core.Message, error)
 	// SetResult sets what a parent's Join receives from this turn. It is
-	// encoded as JSON and stored when the turn ends well.
+	// encoded as JSON and stored when the turn ends well, so v must not change after
+	// the call. If it can't be encoded, the turn fails.
 	SetResult(v any)
 	// Send adds a job for the app's own workers, like Step.Send, that is stored
 	// when the turn ends well. A turn that fails, is cancelled or is ended by

@@ -1,0 +1,79 @@
+{
+  "threads": [
+    {
+      "name": "root",
+      "runtime": "script",
+      "turns": [
+        {
+          "status": "done",
+          "result": {
+            "pay": "paid"
+          },
+          "steps": [
+            {
+              "key": "pay",
+              "kind": "step",
+              "effect": "once",
+              "state": "done",
+              "attempts": 1,
+              "value": "paid"
+            }
+          ]
+        }
+      ],
+      "refs": {
+        "receipt": {
+          "value": "r-1",
+          "seq": 3
+        }
+      },
+      "jobs": [
+        {
+          "turn": 1,
+          "queue": "mail",
+          "data": "paid"
+        }
+      ],
+      "events": [
+        {
+          "turn": 1,
+          "type": "turn.started",
+          "data": {
+            "attempt": 1,
+            "input": [
+              {
+                "role": "user",
+                "text": "[{\"as\":\"pay\",\"catch\":true,\"effect\":\"once\",\"events\":[{\"data\":42,\"type\":\"payment\"}],\"jobs\":[{\"data\":\"paid\",\"queue\":\"mail\"}],\"key\":\"pay\",\"op\":\"step\",\"refs\":{\"receipt\":\"r-1\"},\"text\":[\"paid in full\"],\"value\":\"paid\"}]"
+              }
+            ]
+          }
+        },
+        {
+          "turn": 1,
+          "type": "step.text",
+          "step": "pay",
+          "data": {
+            "offset": 0,
+            "text": "paid in full"
+          }
+        },
+        {
+          "turn": 1,
+          "type": "payment",
+          "step": "pay",
+          "data": 42
+        },
+        {
+          "turn": 1,
+          "type": "turn.ended",
+          "data": {
+            "result": {
+              "pay": "paid"
+            },
+            "status": "done"
+          }
+        }
+      ]
+    }
+  ]
+}

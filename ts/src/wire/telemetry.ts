@@ -18,7 +18,7 @@
 import { context, createContextKey, createTraceState, diag, INVALID_SPAN_CONTEXT, isSpanContextValid, metrics, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, ValueType } from "@opentelemetry/api";
 import type { Attributes, Context, Counter, MeterProvider, Span as ApiSpan, SpanContext, Tracer, TracerProvider } from "@opentelemetry/api";
 
-import { BotcoreError, findCause, isUnreachable, parseTraceparent } from "../core/index.js";
+import { BotcoreError, findCause, isUnreachable, parseTraceparent, toError } from "../core/index.js";
 import type { ErrorCode } from "../core/index.js";
 import type { TraceContext } from "./types.js";
 
@@ -151,10 +151,13 @@ function errorType(err: unknown): string {
 /** Reports whether err is what a signal of AbortSignal.timeout has as its reason. */
 const isLate = (err: unknown) => findCause(err, (e): e is Error => e instanceof Error && e.name === "TimeoutError") !== undefined;
 
-/** Reports whether err says no more than that the caller ended the signal itself, before a deadline did. */
+/**
+ * Reports whether err says no more than that the caller ended the signal itself, before a deadline
+ * did. Both the reason and err can be the caller's own, and break when they are read.
+ */
 export function aborted(signal: AbortSignal, err: unknown): boolean {
-  if (!signal.aborted || isLate(signal.reason)) return false;
-  return err === signal.reason || (err instanceof Error && err.name === "AbortError");
+  if (!signal.aborted || isLate(toError(signal.reason))) return false;
+  return err === signal.reason || toError(err).name === "AbortError";
 }
 
 /**
@@ -214,7 +217,7 @@ export class Span {
 
   #fail(err: unknown): void {
     this.#describe(() => {
-      const code = errorType(err);
+      const code = errorType(toError(err)); // it can be one that breaks when it is read
       this.#span.setStatus({ code: SpanStatusCode.ERROR, message: code });
       this.#span.setAttribute(keyError, code);
     });

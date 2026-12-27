@@ -31,6 +31,8 @@ export interface Hooks {
   begin?(b: t.Begin): Awaitable<t.Outcome>;
   /** By default a step is stored. */
   commit?(c: t.Commit): Awaitable<void>;
+  /** By default text is stored. Early text isn't for this hook. */
+  text?(text: Text): Awaitable<void>;
   /** By default a turn that was assigned is handed out, each time it is asked for, and any other is not to be run. */
   accept?(a: Accept): Awaitable<t.Accepted>;
   /** By default there is no next turn. An assignment is offered as by assign. */
@@ -203,6 +205,7 @@ export class Server implements Backend, ClientBackend {
   async streamText(_lease: t.Lease, _turn: string, text: Text): Promise<void> {
     if (text.early) return void this.early.push(text);
     this.#enter("streamText");
+    await this.#hooks.text?.(text);
     this.texts.push(text);
   }
 

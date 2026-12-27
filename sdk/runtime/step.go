@@ -3,7 +3,9 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -28,6 +30,7 @@ type Step struct {
 	turn    *turn
 	key     string
 	attempt int
+	once    bool // the work must not be done again
 	span    wire.Span
 
 	mu       sync.Mutex
@@ -66,7 +69,7 @@ func (s *Step) Interrupted() bool { return s.turn.ctx.Err() != nil || s.turn.lap
 // result, or not at all. id is the runtime's own id for the event and may be
 // empty. If data can't be encoded as JSON, the step fails.
 func (s *Step) Emit(typ, id string, data any) {
-	raw, err := json.Marshal(data)
+	raw, err := encode(s.turn.log, data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -102,7 +105,7 @@ func (s *Step) SetRef(key, value string) {
 // same id. kind is for queues whose workers go by it, and may be empty. If data
 // can't be encoded as JSON, the step fails.
 func (s *Step) Send(queue, kind string, data any) {
-	j, err := newJob(queue, kind, data)
+	j, err := newJob(s.turn.log, queue, kind, data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -117,8 +120,8 @@ func (s *Step) Send(queue, kind string, data any) {
 	s.jobs = append(s.jobs, j)
 }
 
-func newJob(queue, kind string, data any) (wire.Job, error) {
-	raw, err := json.Marshal(data)
+func newJob(log *slog.Logger, queue, kind string, data any) (wire.Job, error) {
+	raw, err := encode(log, data)
 	if err != nil {
 		return wire.Job{}, fmt.Errorf("encoding a job for queue %q: %w", queue, err)
 	}
@@ -193,7 +196,8 @@ func (s *Step) stop() {
 }
 
 // flush stores the text collected so far. After an error it sends the same piece
-// again, with what came since: botcore leaves out what it has stored.
+// again, with what came since: botcore leaves out what it has stored. all says that this
+// is the last of it.
 func (s *Step) flush(ctx context.Context, all bool) error {
 	s.sending.Lock()
 	defer s.sending.Unlock()
@@ -201,7 +205,7 @@ func (s *Step) flush(ctx context.Context, all bool) error {
 	if s.piece == "" {
 		return nil
 	}
-	err := s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece)
+	err := s.turn.hold.calls.StreamText(ctx, s.turn.info.ID, s.key, s.offset, s.piece, all && s.once)
 	if err != nil && !all && wire.IsPassing(err) {
 		return err // the piece is sent again, and only the last try counts
 	}
@@ -211,6 +215,28 @@ func (s *Step) flush(ctx context.Context, all bool) error {
 	s.offset += int64(len(s.piece))
 	s.piece, s.early = "", 0
 	return nil
+}
+
+// lastTextFor bounds the last text of a Once step, whose result waits for it.
+const lastTextFor = time.Minute
+
+// errTextLate ends the last text of a Once step.
+var errTextLate = errors.New("botcore took too long to store the text")
+
+// flushLast stores the last of the text. For a Once step it gives a passing fault some
+// time, but not for ever, as the result counts for more. If the turn has to stop, the time
+// is short: the runner may be about to end, and the result has to be stored before that.
+func (s *Step) flushLast() error {
+	owned := s.span.In(s.turn.hold.owned)
+	if !s.once {
+		return s.flush(owned, true)
+	}
+	ctx, end := context.WithCancelCause(owned)
+	defer end(nil)
+	late := func() { end(errTextLate) }
+	defer time.AfterFunc(lastTextFor, late).Stop()
+	defer context.AfterFunc(s.turn.ctx, func() { time.AfterFunc(s.turn.hold.rush, late) })()
+	return s.flush(ctx, true)
 }
 
 // takeText removes and returns the collected text. Unless all is set, it leaves
@@ -239,11 +265,12 @@ func (s *Step) takeText(all bool) string {
 // that couldn't be.
 func (s *Step) encode(v any) (json.RawMessage, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return nil, s.err
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	raw, err := json.Marshal(v)
+	raw, err := encode(s.turn.log, v)
 	if err != nil {
 		return nil, &core.Error{Code: core.CodeInvalid, Message: fmt.Sprintf("encoding the result of step %q: %v", s.key, err)}
 	}

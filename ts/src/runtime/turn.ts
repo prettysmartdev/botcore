@@ -21,7 +21,7 @@ import type { Assignment, Begin, Context, End, Fate, Held, Job, Outcome, Result,
 import type { Hold } from "./hold.js";
 import { StepError } from "./runtime.js";
 import type { CallOptions, Child, ChildResult, Effect, Question, StepFunction, Turn } from "./runtime.js";
-import { newJob, StepRun } from "./step.js";
+import { newJob, StepRun, textLate } from "./step.js";
 
 // How many events history asks for at a time. 0 leaves it to botcore.
 const historyPage = 0;
@@ -51,6 +51,11 @@ export class TurnRun implements Turn {
   // What became of the turn here, for the telemetry, and why.
   #status: Fate = "failed";
   #failure: unknown;
+
+  /** What the turn runs under. It is no property of its own, so that a turn can still be written as JSON: it has a BigInt in it. */
+  get hold(): Hold {
+    return this.#hold;
+  }
 
   constructor(hold: Hold, telemetry: Telemetry, { thread, turn: info }: Assignment) {
     this.id = info.id;
@@ -131,13 +136,13 @@ export class TurnRun implements Turn {
 
     if (hasCode(reason, "parked") || hasCode(err, "parked")) {
       this.log.debug("turn parked");
-      this.#hold.handedBack();
+      this.hold.handedBack();
       this.#ended("parked");
       return undefined;
     }
-    if (this.#hold.owned.ended || hasCode(err, "lease_lost")) {
+    if (this.hold.owned.ended || hasCode(err, "lease_lost")) {
       this.log.warn("lease lost, dropping the turn");
-      this.#hold.loseLease();
+      this.hold.loseLease();
       this.#ended("lost", leaseLost);
       return undefined;
     }
@@ -180,7 +185,7 @@ export class TurnRun implements Turn {
    * stored.
    */
   #noFailure(): string {
-    if (!this.#hold.runtime.replay) return "";
+    if (!this.hold.runtime.replay) return "";
     if (this.lapsed) return "the lease was not renewed in time";
     if (this.#unanswered) return "botcore gave no answer to one of its calls";
     return "";
@@ -191,7 +196,7 @@ export class TurnRun implements Turn {
    * can run again.
    */
   get lapsed(): boolean {
-    return this.#hold.runtime.replay && this.#hold.lapsed;
+    return this.hold.runtime.replay && this.hold.lapsed;
   }
 
   #done(): End {
@@ -220,7 +225,7 @@ export class TurnRun implements Turn {
     try {
       for (;;) {
         lifetime.signal.throwIfAborted();
-        const page = this.call(ctx, (calls) => calls.listEvents(lifetime.signal, this.#hold.lease.thread, after, historyPage));
+        const page = this.call(ctx, (calls) => calls.listEvents(lifetime.signal, this.hold.lease.thread, after, historyPage));
         const { events, lastSeq } = await page.catch((err: unknown) => {
           this.#limited(lifetime.signal, err);
           throw err;
@@ -247,10 +252,10 @@ export class TurnRun implements Turn {
    */
   async call<T>(ctx: Context, fn: (calls: Held) => Promise<T>, final = true): Promise<T> {
     try {
-      return await fn(this.#hold.calls.under(ctx));
+      return await fn(this.hold.calls.under(ctx));
     } catch (err) {
-      if (hasCode(err, "lease_lost")) this.#hold.loseLease();
-      else if (hasCode(err, "parked")) this.#hold.park();
+      if (hasCode(err, "lease_lost")) this.hold.loseLease();
+      else if (hasCode(err, "parked")) this.hold.park();
       else if (final && isPassing(err)) this.#unanswered = true;
       throw err;
     }
@@ -268,7 +273,7 @@ export class TurnRun implements Turn {
 
   /** Sends text to live readers. It is no call that counts, so its errors change nothing. */
   early(ctx: Context, signal: AbortSignal, key: string, offset: number, text: string): Promise<void> {
-    return this.#hold.calls.under(ctx).earlyText(signal, this.id, key, offset, text);
+    return this.hold.calls.under(ctx).earlyText(signal, this.id, key, offset, text);
   }
 
   /**
@@ -296,7 +301,7 @@ export class TurnRun implements Turn {
       case "unknown":
         throw outcomeUnknown(key);
       case "parked":
-        this.#hold.park();
+        this.hold.park();
         throw new BotcoreError("parked", "the turn is parked");
       default:
         throw new BotcoreError("internal", `botcore gave an answer for step ${quote(key)} that this SDK can't handle`, "update the SDK");
@@ -304,14 +309,15 @@ export class TurnRun implements Turn {
   }
 
   /** What became of a step that threw. Its signal ends with the turn's, or when the runtime gives the step up. */
-  #fate(signal: AbortSignal, err: unknown): Fate {
+  #fate(signal: AbortSignal, thrown: unknown): Fate {
+    const err = toError(thrown); // what a step's function throws can break when it is read
     const reason: unknown = this.signal.reason;
     if (hasCode(err, "parked") || hasCode(reason, "parked")) return "parked";
-    if (hasCode(err, "lease_lost") || this.#hold.owned.ended) return "lost";
+    if (hasCode(err, "lease_lost") || this.hold.owned.ended) return "lost";
     if (hasCode(err, "outcome_unknown")) return "unknown";
     if (hasCode(reason, "cancelled")) return "cancelled";
     if (this.signal.aborted) return "stopped";
-    return aborted(signal, err) ? "cancelled" : "failed";
+    return aborted(signal, thrown) ? "cancelled" : "failed";
   }
 
   /** Runs fn in the span of a step, below the active one if that is of this turn. fn returns what became of it too. */
@@ -416,76 +422,112 @@ export class TurnRun implements Turn {
     this.#began.add(key);
     span.set({ attempt: o.attempt });
 
-    const step = new StepRun(this, span.context, key, o.attempt, signal);
-    let value: string;
+    const step = new StepRun(this, span.context, key, o.attempt, signal, effect === "once");
+    let result: unknown;
     try {
-      let result: unknown;
       try {
         result = await within(span.context, () => fn(step));
       } finally {
         await step.stop();
       }
-      value = step.encode(result);
     } catch (thrown) {
-      throw await this.#stepFailed(step, effect, thrown);
+      throw await this.#stepFailed(step, thrown);
     }
 
     // From here on the work is done, so it is stored even if the turn was cancelled or
-    // the runner began to stop meanwhile.
-    let flushed: unknown;
+    // the runner began to stop meanwhile. A once step is stored as failed only if what came of it
+    // can never be stored, so that a rerun hears that. Whatever passes is waited for, and what this
+    // run is told is what every rerun hears.
+    let value: string;
     try {
-      await step.flush(this.#hold.owned.signal, true);
+      value = step.encode(result);
     } catch (err) {
-      flushed = new Error(`storing the text of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
-      if (effect !== "once" || hasCode(err, "lease_lost")) throw flushed;
+      throw step.once ? await this.#notStored(step, true, toError(err)) : err;
+    }
+    try {
+      await step.flushLast();
+    } catch (err) {
+      // botcore said no, so asking again won't help.
+      if (step.once && hasCode(err, "invalid")) throw await this.#notStored(step, false, refused(err));
+      if (!step.once || (err !== textLate && !hasCode(err, "internal"))) throw this.#unstored(step, `storing the text of step ${quote(key)}`, err);
+      // botcore can't store this text, or not in time. The result counts for more: without it, nobody
+      // would know that the work was done.
+      this.log.error("a step is stored without the last of its text", { step: key, error: err });
     }
     try {
       await this.#commit(step, { value });
     } catch (err) {
-      if (effect === "once" && hasCode(err, "invalid")) {
-        // botcore said no, so asking again won't help. A rerun has to hear that the work was
-        // done, not that nobody knows.
-        const why = `the work was done, but what came of it can't be stored: ${errorText(toError(err))}`;
-        throw await this.#storeFailure(step, new Error(why, { cause: err }));
-      }
-      throw new Error(`storing the result of step ${quote(key)}: ${errorText(toError(err))}`, { cause: err });
+      if (step.once && hasCode(err, "invalid")) throw await this.#notStored(step, false, refused(err));
+      throw this.#unstored(step, `storing the result of step ${quote(key)}`, err);
     }
-    if (flushed) throw flushed;
     return { value, status: "done" };
   }
 
+  /**
+   * The error of a step whose work is done and whose outcome isn't known to be stored. For a once
+   * step it says what a rerun hears: that the outcome is unknown. If the turn is over for this
+   * runner, the error says that instead.
+   */
+  #unstored(step: StepRun, what: string, err: unknown): Error {
+    const why = `${what}: ${errorText(toError(err))}`;
+    if (!step.once || hasCode(err, "lease_lost") || hasCode(err, "parked") || this.hold.owned.ended) return new Error(why, { cause: err });
+    const message = `the outcome of step ${quote(step.key)} could not be stored, so it is unknown: ${why}`;
+    return new BotcoreError("outcome_unknown", message, "", { cause: err });
+  }
+
   /** Stores the failure of a step if that is due, and returns the error to throw. */
-  async #stepFailed(step: StepRun, effect: Effect, thrown: unknown): Promise<unknown> {
+  async #stepFailed(step: StepRun, thrown: unknown): Promise<unknown> {
     if (this.signal.aborted) {
       // The work was probably cut short. Whether it took effect isn't known, so nothing
       // is stored that says it failed.
-      return thrown instanceof Error && thrown.name === "AbortError" ? this.signal.reason : thrown;
+      return toError(thrown).name === "AbortError" ? this.signal.reason : thrown;
     }
-    if (effect !== "once") return thrown;
+    if (!step.once) return thrown;
     if (this.lapsed) {
       // It was cut short too, in its own way. A rerun hears the same.
-      const why = errorText(toError(thrown));
-      return new BotcoreError(
-        "outcome_unknown",
-        `step ${quote(step.key)} broke after its runner had stood still, so its outcome is unknown: ${why}`,
-        "",
-        { cause: thrown },
-      );
+      const why = `step ${quote(step.key)} broke after its runner had stood still, so its outcome is unknown: ${errorText(toError(thrown))}`;
+      return new BotcoreError("outcome_unknown", why, "", { cause: thrown });
     }
-    try {
-      await step.flush(this.#hold.owned.signal, true);
-    } catch (err) {
-      this.log.warn("storing the text of a failed step failed", { step: step.key, error: err });
+    return this.#storeFailure(step, true, toError(thrown));
+  }
+
+  /**
+   * Stores the failure of a once step whose work was done, because what came of it can't be stored.
+   * withText is as for #storeFailure.
+   */
+  async #notStored(step: StepRun, withText: boolean, failure: Error): Promise<Error> {
+    if (this.lapsed) {
+      // No failure is stored then. A rerun hears no more than that nobody knows.
+      const why = `the work of step ${quote(step.key)} was done, but its runner had stood still and could not store the outcome: ${errorText(failure)}`;
+      return new BotcoreError("outcome_unknown", why, "", { cause: failure });
     }
-    return this.#storeFailure(step, toError(thrown));
+    return this.#storeFailure(step, withText, failure);
   }
 
   /**
    * Stores that a once step failed, so that every rerun gets the same error, and returns that
-   * error.
+   * error. withText stores the rest of its text first.
    */
-  async #storeFailure(step: StepRun, failure: Error): Promise<Error> {
+  async #storeFailure(step: StepRun, withText: boolean, failure: Error): Promise<Error> {
+    if (withText) {
+      try {
+        await step.flushLast();
+      } catch (err) {
+        this.log.warn("storing the text of a failed step failed", { step: step.key, error: err });
+      }
+    }
     let message = storedText(failure);
+    if (isUnreachable(failure)) {
+      // Nobody else gets the error itself, with the address that was tried.
+      const said = "a step failed because botcore couldn't be reached";
+      try {
+        this.log.warn(said, { step: step.key, error: failure });
+      } catch {
+        // The logger read more of the error than its text and its causes, and that broke. The
+        // failure has to be stored anyway.
+        this.log.warn(said, { step: step.key, error: errorText(failure) });
+      }
+    }
     try {
       try {
         await this.#commit(step, { error: message });
@@ -495,7 +537,7 @@ export class TurnRun implements Turn {
         await this.#commit(step, { error: (message = short) });
       }
     } catch (err) {
-      return new Error(`step ${quote(step.key)} failed (${message}), and storing that failed: ${errorText(toError(err))}`, { cause: err });
+      return this.#unstored(step, `step ${quote(step.key)} failed (${message}), and storing that failed`, err);
     }
     return new StepError(step.key, message);
   }
@@ -506,7 +548,7 @@ export class TurnRun implements Turn {
    */
   #commit(step: StepRun, result: Result): Promise<void> {
     const added = "error" in result ? { events: [], refs: {}, outbox: [] } : { events: step.events, refs: step.refs, outbox: step.jobs };
-    return this.call(step.context, (calls) => calls.commitStep(this.#hold.owned.signal, { turn: this.id, key: step.key, result, ...added }));
+    return this.call(step.context, (calls) => calls.commitStep(this.hold.owned.signal, { turn: this.id, key: step.key, result, ...added }, step.once));
   }
 }
 
@@ -526,6 +568,11 @@ const leaseLost = new BotcoreError("lease_lost");
 
 function outcomeUnknown(key: string): BotcoreError {
   return new BotcoreError("outcome_unknown", `step ${quote(key)} began earlier and never reported back, so its outcome is unknown`);
+}
+
+/** The failure of a step of which botcore refuses what came of it. */
+function refused(err: unknown): Error {
+  return new Error(`the work was done, but what came of it can't be stored: ${errorText(toError(err))}`, { cause: err });
 }
 
 /** Decodes what a step stored. There is nothing if the step stored nothing. */

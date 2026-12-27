@@ -14,6 +14,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import {
   backoff,
   BotcoreError,
+  Log,
   decodeJSON,
   formatGrant,
   hasCode,
@@ -28,7 +29,7 @@ import {
   TransportError,
 } from "../core/index.js";
 import type * as core from "../core/index.js";
-import type { Event, Grant, Moment, Selector, Update } from "../core/index.js";
+import type { Event, Grant, Logger, Moment, Selector, Update } from "../core/index.js";
 import { AnswerRefusal, ClientService, StepStatus, SubmitMode, SubscribeStart, ThreadStatus } from "../gen/botcore/v1/client_pb.js";
 import { TurnStatus } from "../gen/botcore/v1/common_pb.js";
 import type { Bot, ConnectedRunner, ListEventsResponse, SelectorSchema, SubscribeResponse, ThreadSummary, TurnSummary } from "../gen/botcore/v1/client_pb.js";
@@ -59,6 +60,13 @@ export const grantHeader = "Botcore-Grant";
 const clientRetryFor = 5_000;
 // How long insist repeats a call that botcore answers with nothing but internal errors.
 const internalFor = 60_000;
+// How long a call that insists goes without an answer before it is logged. A restart of botcore is
+// mostly over by then.
+const firstWarning = 10_000;
+// The longest time between two such warnings. It doubles up to that.
+const maxWarning = 600_000;
+
+const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 // Ends one attempt of a call that may be repeated, so that a dead connection
 // doesn't use up all the time there is.
 const attemptTimeout = 10_000;
@@ -492,9 +500,12 @@ export class Conn {
     }
   }
 
-  /** Returns the calls for one lease, which lasts ttl milliseconds. */
-  held(lease: t.Lease, ttl: number): Held {
-    return new Held(this.#runtime, this.#client, toLease(lease), ttl);
+  /**
+   * Returns the calls for one lease, which lasts ttl milliseconds. They say in log when they have to
+   * wait for botcore.
+   */
+  held(lease: t.Lease, ttl: number, log = new Log(silent)): Held {
+    return new Held(this.#runtime, this.#client, toLease(lease), ttl, log);
   }
 }
 
@@ -507,23 +518,31 @@ export class Held {
   readonly #calls: Client<typeof pb.RuntimeService>;
   readonly #client: Client<typeof ClientService>;
   readonly #lease: ReturnType<typeof toLease>;
+  readonly #log: Log;
   readonly #for: For;
   #limit: number;
 
   constructor(
     calls: Client<typeof pb.RuntimeService>, client: Client<typeof ClientService>, lease: ReturnType<typeof toLease>, ttl: number,
-    own = nothing,
+    log: Log, own = nothing,
   ) {
     this.#calls = calls;
     this.#client = client;
     this.#lease = lease;
     this.#limit = ttl;
+    this.#log = log;
     this.#for = own;
   }
 
   /** Returns the same calls for the span in a context. */
   under(ctx: Context): Held {
-    return new Held(this.#calls, this.#client, this.#lease, this.#limit, { context: ctx, headers: traceHeaders(ctx) });
+    return new Held(this.#calls, this.#client, this.#lease, this.#limit, this.#log, { context: ctx, headers: traceHeaders(ctx) });
+  }
+
+  /** Makes a call that stores something, with insist or with repeat. */
+  #persist<I, O>(signal: AbortSignal, insisting: boolean, name: string, call: Unary<I, O>, request: I): Promise<O> {
+    if (insisting) return insist(signal, this.#limit, this.#log.with({ call: name }), call, request, this.#for);
+    return repeat(signal, this.#limit, call, request, this.#for);
   }
 
   /** Notes how long the lease lasts from now on. The lease of an offer is shorter than that of a turn. */
@@ -545,7 +564,7 @@ export class Held {
       sent = moment();
       return this.#calls.acceptTurn(request, options);
     };
-    const { assignment, offer } = await insist(signal, this.#limit, call, {
+    const { assignment, offer } = await insist(signal, this.#limit, this.#log.with({ call: "AcceptTurn" }), call, {
       lease: this.#lease,
       turnId: turn,
       runtimeVersion: runtime.version,
@@ -582,9 +601,15 @@ export class Held {
     }
   }
 
-  /** Stores a step's result, events, refs and jobs together. */
-  async commitStep(signal: AbortSignal, c: t.Commit): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.commitStep, {
+  /**
+   * Stores a step's result, events, refs and jobs together. botcore stores only the first outcome of
+   * a step, and answers a repeat of it with a success.
+   *
+   * With insisting, it is repeated until botcore gives a definite answer or the signal ends: for work
+   * that must not be done again.
+   */
+  async commitStep(signal: AbortSignal, c: t.Commit, insisting: boolean): Promise<void> {
+    await this.#persist(signal, insisting, "CommitStep", this.#calls.commitStep, {
       lease: this.#lease,
       turnId: c.turn,
       key: c.key,
@@ -597,18 +622,21 @@ export class Held {
       events: c.events.map((e) => ({ type: e.type, id: e.id, data: bytes(e.data) })),
       refs: c.refs,
       outbox: toOutbox(c.outbox),
-    }, this.#for);
+    });
   }
 
-  /** Stores a piece of a step's text. offset is where it starts in the step's text, in bytes. */
-  async streamText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string): Promise<void> {
-    await repeat(signal, this.#limit, this.#calls.streamText, {
+  /**
+   * Stores a piece of a step's text. offset is where it starts in the step's text, in bytes.
+   * insisting is as for commitStep.
+   */
+  async streamText(signal: AbortSignal, turn: string, key: string, offset: number, piece: string, insisting: boolean): Promise<void> {
+    await this.#persist(signal, insisting, "StreamText", this.#calls.streamText, {
       lease: this.#lease,
       turnId: turn,
       stepKey: key,
       offset: BigInt(offset),
       text: piece,
-    }, this.#for);
+    });
   }
 
   /** Sends a piece of a step's text to live readers without storing it. It is tried once. */
@@ -638,7 +666,7 @@ export class Held {
       error: (e.error ?? "").toWellFormed(),
       outbox: toOutbox(e.outbox),
     };
-    const { offer } = await insist(signal, this.#limit, this.#calls.endTurn, request, this.#for);
+    const { offer } = await insist(signal, this.#limit, this.#log.with({ call: "EndTurn" }), this.#calls.endTurn, request, this.#for);
     return offer && fromOffer(offer);
   }
 
@@ -667,7 +695,7 @@ export class Held {
    */
   async saveRefs(signal: AbortSignal, s: t.Save): Promise<void> {
     const request = { lease: this.#lease, refs: s.refs, release: s.release, unstartedTurnId: s.unstarted };
-    await (s.unstarted ? insist : repeat)(signal, this.#limit, this.#calls.saveRefs, request);
+    await this.#persist(signal, !!s.unstarted, "SaveRefs", this.#calls.saveRefs, request);
   }
 
   /**
@@ -713,12 +741,15 @@ function attemptFor(limit: number): number {
  * Makes a call whose answer matters more than anything else the caller could do. It repeats it
  * until botcore gives a definite answer or the signal ends, however long that takes. Being
  * unavailable or busy is none. An internal error counts as definite when nothing else came for a
- * minute: a lasting fault in botcore must not hold the caller for good.
+ * minute: a lasting fault in botcore must not hold the caller for good. While it waits, it says so in
+ * the log now and then: from outside, the caller looks healthy.
  */
 async function insist<I, O>(
-  signal: AbortSignal, limit: number, call: Unary<I, O>, request: I, of = nothing,
+  signal: AbortSignal, limit: number, log: Log, call: Unary<I, O>, request: I, of = nothing,
 ): Promise<O> {
   let broken: number | undefined; // since when there were only internal errors
+  const begun = now();
+  let [warned, pause] = [begun, firstWarning];
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
@@ -729,6 +760,11 @@ async function insist<I, O>(
       if (isRetryable(err)) broken = undefined;
       else if (!hasCode(err, "internal")) throw err;
       else if (now() - (broken ??= now()) >= internalFor) throw err;
+      if (now() - warned >= pause) {
+        const waited = `${Math.round((now() - begun) / 1_000)}s`;
+        log.warn("botcore gives no definite answer, trying again", { for: waited, error: err });
+        [warned, pause] = [now(), Math.min(2 * pause, maxWarning)];
+      }
     }
     await sleep(backoff(attempt, minBackoff, maxBackoff), signal);
   }

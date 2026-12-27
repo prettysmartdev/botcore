@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -502,6 +503,63 @@ func TestStepThatTheRuntimeGivesUp(t *testing.T) {
 	}
 	if len(s.Commits()) != 0 {
 		t.Error("something was stored of it")
+	}
+}
+
+// The cause that a runtime ends its context with can panic when it is read. The span of the
+// step still ends, once.
+func TestStepWithACauseThatCantBeRead(t *testing.T) {
+	question := func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Ask(ctx, "ask", runtime.Question{})
+		return err
+	}
+	work := func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Step(ctx, "work", runtime.Pure, func(context.Context, *runtime.Step) (any, error) { return 1, nil })
+		return err
+	}
+	for name, tc := range map[string]struct {
+		span   string
+		during bool
+		run    func(context.Context, runtime.Turn) error
+	}{
+		"before a step":     {"step", false, work},
+		"before a question": {"ask", false, question},
+		"during a question": {"ask", true, question},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			ends := map[string]int{}
+			tel := &wiretest.Telemetry{OnEnd: func(name string) {
+				mu.Lock()
+				defer mu.Unlock()
+				ends[name]++
+			}}
+			var cancel context.CancelCauseFunc
+			over := make(chan struct{})
+			hooks := wiretest.Hooks{Begin: func(wire.Begin) (wire.Outcome, error) {
+				cancel(mute{})
+				<-over // so that no answer comes before the end of the context is noticed
+				return wire.Outcome{}, core.ErrInternal
+			}}
+			observe(t, tel, hooks, traced(1), func(ctx context.Context, tn runtime.Turn) error {
+				ctx, cancel = context.WithCancelCause(ctx)
+				if !tc.during {
+					cancel(mute{})
+				}
+				defer close(over)
+				err := tc.run(ctx, tn)
+				if err != error(mute{}) {
+					t.Errorf("it returned %v, want the cause", err)
+				}
+				return nil
+			})
+			if sp := one(t, tel, tc.span); sp.Attrs["botcore.status"] != "cancelled" || sp.Error != "" {
+				t.Errorf("%+v", sp)
+			}
+			if ends[tc.span] != 1 || ends["turn"] != 1 {
+				t.Errorf("the spans ended so often: %v", ends)
+			}
+		})
 	}
 }
 

@@ -97,8 +97,12 @@ message Lease {
   - `lease_lost` says that the offer is over. Nothing was counted.
   - An offer that is not accepted lapses with its lease. One that came with a claim, on the stream, lasts at most 10 seconds, and no heartbeat extends it. One in the answer to `EndTurn` or `NextTurn` stands under the lease that the runner has. Heartbeats extend that until the turn has waited for one lease.
 - `BeginStep` records the intent, or returns the stored result of a finished step. `CommitStep` stores the result, events, refs and any outbox jobs together.
+  - A repeated `CommitStep` for a finished step changes nothing and is a success, whatever it carries. Its first outcome stays.
+  - Once the work of a `once` step is done, the SDKs repeat `CommitStep` until botcore answers, with a success or a definite refusal, or the lease is lost or the runner's time to stop is over. `internal` counts as definite after a minute of nothing else. For other steps they give up after about as long as a lease lasts.
 - `BeginStep` with `rerun` says that the runner ran the step before under the same lease, and that it failed. It counts as a new attempt. Without it, a repeated call is the same attempt, because an answer may have been lost.
 - `StreamText` stores the text of a step from where the last stored piece ended, at least once a second and before the step commits. With `early`, the piece is not stored. It only goes to the live readers of the instance that gets the call, after a check that the runner still holds the thread, and is `lease_lost` otherwise. The SDK sends that at once and then every 100 ms, and doesn't repeat it.
+  - A repeat of a piece is safe: botcore leaves out what it has stored.
+  - The last text of a `once` step is repeated for a minute at most, whatever the fault, and for about 5 seconds if the turn has to stop. Then the SDKs commit the step without it. A refusal with `invalid` is stored as the step's failure instead.
 - `Ask`, `Spawn`, `Join` and `Steer` in the SDK are journaled steps carried by the same calls.
 - `BeginStep` with a spawn over a tree limit is `limit_exceeded`, and the turn goes on. The refusal is stored as the step's outcome: a repeat or a rerun with the same key gets it again, even if there is room by then. A spawn with a new key can pass.
 - `BeginStep` with a spawn is `denied` if the runner's token doesn't allow the child's runtime. Nothing is stored, and the turn goes on. [`security.md`](security.md) has the rule.

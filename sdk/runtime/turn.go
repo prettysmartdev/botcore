@@ -110,20 +110,25 @@ func (t *turn) conclude(err error) *wire.End {
 		return nil
 	case err == nil:
 		t.mu.Lock()
-		defer t.mu.Unlock()
+		result, hasResult := t.result, t.hasResult
+		t.mu.Unlock()
 		end.Status, t.status = wire.TurnDone, wire.StatusDone
-		if t.hasResult {
-			end.Result, err = json.Marshal(t.result)
+		if hasResult {
+			end.Result, err = encode(t.log, result)
 		}
+		// Only now: the methods of the result can call Send too.
+		t.mu.Lock()
+		jobs, jobErr := t.jobs, t.jobErr
+		t.mu.Unlock()
 		if err != nil {
 			err = fmt.Errorf("encoding the turn's result: %w", err)
 		}
-		if err = errors.Join(err, t.jobErr); err != nil {
+		if err = errors.Join(err, jobErr); err != nil {
 			end.Status, end.Result, end.Error = wire.TurnFailed, nil, err.Error()
 			t.status, t.failure = wire.StatusFailed, err
 			break
 		}
-		end.Outbox = t.jobs
+		end.Outbox = jobs
 	case errors.Is(cause, core.ErrCancelled):
 		end.Status, t.status = wire.TurnCancelled, wire.StatusCancelled
 	case stopped:
@@ -169,6 +174,10 @@ func (t *turn) noFailure() string {
 // stood still, and the turn can run again.
 func (t *turn) lapsed() bool { return t.hold.runtime.Replay && t.hold.lapsed() }
 
+// Logger is where the runner logs what concerns the turn. It isn't part of Turn. The
+// adapters of the SDK look for it.
+func (t *turn) Logger() *slog.Logger { return t.log }
+
 func (t *turn) ID() core.TurnID { return t.info.ID }
 
 func (t *turn) Input() []core.Message { return append([]core.Message(nil), t.info.Input...) }
@@ -180,7 +189,7 @@ func (t *turn) SetResult(v any) {
 }
 
 func (t *turn) Send(queue, kind string, data any) {
-	j, err := newJob(queue, kind, data)
+	j, err := newJob(t.log, queue, kind, data)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err != nil {
@@ -254,7 +263,7 @@ func (t *turn) check(err error) error {
 // that a time limit has ended: the runtime wanted the call no more. ctx is the call's,
 // and err what it returned. If ctx was over before that, there was no call.
 func (t *turn) limited(ctx context.Context, err error) {
-	cause := context.Cause(ctx)
+	cause := guard(t.log, func() error { return context.Cause(ctx) })
 	late := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded)
 	if late && t.ctx.Err() == nil && errors.Is(err, cause) {
 		t.unanswered.Store(true)
@@ -268,7 +277,18 @@ func (t *turn) begin(ctx context.Context, b wire.Begin, again bool) (wire.Outcom
 		return wire.Outcome{}, context.Cause(ctx)
 	}
 	b.Turn = t.info.ID
-	o, err := t.hold.calls.BeginStep(ctx, b)
+	var o wire.Outcome
+	returned := false
+	err := guard(t.log, func() (err error) {
+		o, err = t.hold.calls.BeginStep(ctx, b)
+		returned = true
+		return err
+	})
+	if !returned && ctx.Err() != nil {
+		// The cause that the runtime ended ctx with panicked when the call read it. The
+		// runtime gets it back.
+		return wire.Outcome{}, context.Cause(ctx)
+	}
 	if err != nil && !again {
 		t.limited(ctx, err)
 	}
@@ -304,7 +324,10 @@ func outcomeUnknown(key string) error {
 }
 
 // fate is what became of a step that ran under ctx, from its error.
-func (t *turn) fate(ctx context.Context, err error) string {
+func (t *turn) fate(ctx context.Context, ended error) string {
+	// It can be the cause that the runtime ended its context with, which can break when
+	// it is read.
+	err := guard(t.log, func() error { return ended })
 	cause := context.Cause(t.ctx)
 	switch {
 	case err == nil:
@@ -319,7 +342,7 @@ func (t *turn) fate(ctx context.Context, err error) string {
 		return wire.StatusCancelled
 	case cause != nil:
 		return wire.StatusStopped
-	case wire.Aborted(ctx, err): // by the runtime, which goes on without it
+	case wire.Aborted(ctx, ended): // by the runtime, which goes on without it
 		return wire.StatusCancelled
 	}
 	return wire.StatusFailed
@@ -327,11 +350,19 @@ func (t *turn) fate(ctx context.Context, err error) string {
 
 // await begins a step whose work botcore does, and asks again for as long as
 // botcore says to wait. name is that of its span.
-func (t *turn) await(ctx context.Context, name string, b wire.Begin) (_ json.RawMessage, err error) {
+func (t *turn) await(ctx context.Context, name string, b wire.Begin) (json.RawMessage, error) {
 	ctx, done := t.bind(ctx)
 	defer done()
 	ctx, span := t.telemetry.Step(ctx, name, t.about())
-	defer func() { span.End(t.fate(ctx, err), err) }()
+	status, failure := wire.StatusFailed, error(nil) // what it is if something panics
+	defer func() { span.End(status, failure) }()
+	value, err := t.ask(ctx, b)
+	status, failure = t.fate(ctx, err), err
+	return value, err
+}
+
+// ask is await under its span, which is in ctx.
+func (t *turn) ask(ctx context.Context, b wire.Begin) (json.RawMessage, error) {
 	for again := false; ; again = true {
 		o, err := t.begin(ctx, b, again)
 		if err != nil {
@@ -465,42 +496,71 @@ func (t *turn) runStep(ctx context.Context, span wire.Span, key string, e Effect
 		return nil, true, outcomeUnknown(key)
 	}
 	span.Set(wire.Attrs{Attempt: o.Attempt})
-	value, err = t.work(ctx, &Step{turn: t, key: key, attempt: o.Attempt, span: span}, e, fn)
+	value, err = t.work(ctx, &Step{turn: t, key: key, attempt: o.Attempt, once: e == Once, span: span}, fn)
 	return value, false, err
 }
 
 // work does the work of a step, and stores what came of it.
-func (t *turn) work(ctx context.Context, s *Step, e Effect, fn StepFunc) (json.RawMessage, error) {
+func (t *turn) work(ctx context.Context, s *Step, fn StepFunc) (json.RawMessage, error) {
 	key := s.key
 	defer s.stop() // also when fn panics
 	v, err := fn(ctx, s)
 	s.stop()
-	var value json.RawMessage
-	if err == nil {
-		value, err = s.encode(v)
-	}
 	if err != nil {
-		return nil, t.stepFailed(s, e, err)
+		// The guard is for the methods of the error. A panic of fn itself goes on to
+		// whoever called Step.
+		return nil, t.stepFailed(s, guard(t.log, func() error { return err }))
 	}
 
 	// From here on the work is done, so it is stored even if the turn was
-	// cancelled or the runner began to stop meanwhile.
-	flushed := s.flush(s.span.In(t.hold.owned), true)
-	if flushed != nil && (e != Once || errors.Is(flushed, core.ErrLeaseLost)) {
-		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
+	// cancelled or the runner began to stop meanwhile. A Once step is stored as failed
+	// only if what came of it can never be stored, so that a rerun hears that. Whatever
+	// passes is waited for, and what this run is told is what every rerun hears.
+	value, err := s.encode(v)
+	if err != nil {
+		if !s.once {
+			return nil, err
+		}
+		return nil, t.notStored(s, true, err)
+	}
+	if err := s.flushLast(); err != nil {
+		switch {
+		case s.once && errors.Is(err, core.ErrInvalid):
+			// botcore said no, so asking again won't help.
+			return nil, t.notStored(s, false, refused(err))
+		case s.once && (errors.Is(err, core.ErrInternal) || errors.Is(err, errTextLate)):
+			// botcore can't store this text, or not in time. The result counts for more:
+			// without it, nobody would know that the work was done.
+			t.log.Error("a step is stored without the last of its text", "step", key, "error", err)
+		default:
+			return nil, t.unstored(s, fmt.Errorf("storing the text of step %q: %w", key, err))
+		}
 	}
 	if err := t.commit(s, wire.Result{Value: value}); err != nil {
-		if e == Once && errors.Is(err, core.ErrInvalid) {
-			// botcore said no, so asking again won't help. A rerun has to
-			// hear that the work was done, not that nobody knows.
-			return nil, t.storeFailure(s, fmt.Errorf("the work was done, but what came of it can't be stored: %w", err))
+		if s.once && errors.Is(err, core.ErrInvalid) {
+			return nil, t.notStored(s, false, refused(err))
 		}
-		return nil, fmt.Errorf("storing the result of step %q: %w", key, err)
-	}
-	if flushed != nil {
-		return nil, fmt.Errorf("storing the text of step %q: %w", key, flushed)
+		return nil, t.unstored(s, fmt.Errorf("storing the result of step %q: %w", key, err))
 	}
 	return value, nil
+}
+
+// unstored is the error of a step whose work is done and whose outcome isn't known to be
+// stored. For a Once step it says what a rerun hears: that the outcome is unknown. If the
+// turn is over for this runner, the error says that instead.
+func (t *turn) unstored(s *Step, err error) error {
+	if !s.once || errors.Is(err, core.ErrLeaseLost) || errors.Is(err, core.ErrParked) || t.hold.owned.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", &core.Error{
+		Code:    core.CodeOutcomeUnknown,
+		Message: fmt.Sprintf("the outcome of step %q could not be stored, so it is unknown", s.key),
+	}, err)
+}
+
+// refused is the failure of a step of which botcore refuses what came of it.
+func refused(err error) error {
+	return fmt.Errorf("the work was done, but what came of it can't be stored: %w", err)
 }
 
 // hasBegun reports whether this turn has run the step before, here.
@@ -518,7 +578,7 @@ func (t *turn) setBegun(key string) (again bool) {
 	return again
 }
 
-func (t *turn) stepFailed(s *Step, e Effect, err error) error {
+func (t *turn) stepFailed(s *Step, err error) error {
 	if t.ctx.Err() != nil {
 		// The work was probably cut short. Whether it took effect isn't known,
 		// so nothing is stored that says it failed.
@@ -527,7 +587,7 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 		}
 		return err
 	}
-	if e != Once {
+	if !s.once {
 		return err
 	}
 	if t.lapsed() {
@@ -537,23 +597,46 @@ func (t *turn) stepFailed(s *Step, e Effect, err error) error {
 			Message: fmt.Sprintf("step %q broke after its runner had stood still, so its outcome is unknown: %v", s.key, err),
 		}
 	}
-	if ferr := s.flush(s.span.In(t.hold.owned), true); ferr != nil {
-		t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
+	return t.storeFailure(s, true, err)
+}
+
+// notStored stores the failure of a Once step whose work was done, because what came of
+// it can't be stored. withText is as for storeFailure.
+func (t *turn) notStored(s *Step, withText bool, err error) error {
+	if t.lapsed() {
+		// No failure is stored then. A rerun hears no more than that nobody knows.
+		return &core.Error{
+			Code:    core.CodeOutcomeUnknown,
+			Message: fmt.Sprintf("the work of step %q was done, but its runner had stood still and could not store the outcome: %v", s.key, err),
+		}
 	}
-	return t.storeFailure(s, err)
+	return t.storeFailure(s, withText, err)
 }
 
 // storeFailure stores that a Once step failed, so that every rerun gets the
-// same error, and returns that error.
-func (t *turn) storeFailure(s *Step, err error) error {
+// same error, and returns that error. withText stores the rest of its text first.
+func (t *turn) storeFailure(s *Step, withText bool, err error) error {
+	if withText {
+		if ferr := s.flushLast(); ferr != nil {
+			t.log.Warn("storing the text of a failed step failed", "step", s.key, "error", ferr)
+		}
+	}
 	message := wire.StoredText(err) // as every rerun gets it
+	if wire.IsTransport(err) {
+		// Nobody else gets the error itself, with the address that was tried. The guard is
+		// for its methods, which the logger calls: the failure has to be stored anyway.
+		_ = guard(t.log, func() error {
+			t.log.Warn("a step failed because botcore couldn't be reached", "step", s.key, "error", err)
+			return nil
+		})
+	}
 	cerr := t.commit(s, wire.Result{Failed: true, Error: message})
 	if short := wire.ShortError(message); errors.Is(cerr, core.ErrInvalid) && short != message {
 		message = short
 		cerr = t.commit(s, wire.Result{Failed: true, Error: message})
 	}
 	if cerr != nil {
-		return fmt.Errorf("step %q failed (%v), and storing that failed: %w", s.key, err, cerr)
+		return t.unstored(s, fmt.Errorf("step %q failed (%s), and storing that failed: %w", s.key, message, cerr))
 	}
 	return &StepError{Key: s.key, Message: message}
 }
@@ -565,5 +648,5 @@ func (t *turn) commit(s *Step, r wire.Result) error {
 	if !r.Failed {
 		c.Events, c.Refs, c.Outbox = s.events, s.refs, s.jobs
 	}
-	return t.check(t.hold.calls.CommitStep(s.span.In(t.hold.owned), c))
+	return t.check(t.hold.calls.CommitStep(s.span.In(t.hold.owned), c, s.once))
 }

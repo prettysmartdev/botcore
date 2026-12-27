@@ -1,6 +1,8 @@
 // What Go's context gives the Go SDK: work that ends with something else, and a
 // reason why it did.
 
+import { readError, toError } from "./errors.js";
+
 /**
  * Calls fn when the signal is aborted, or at once if it is already. The returned function
  * undoes that. It reports false if fn was called already.
@@ -30,7 +32,7 @@ export class Lifetime {
 
   constructor(...parents: (AbortSignal | undefined)[]) {
     for (const p of parents) {
-      if (p) this.#undo.push(onAbort(p, () => this.end(p.reason)));
+      if (p) this.#undo.push(onAbort(p, () => this.end(readable(p.reason))));
       if (this.ended) break;
     }
     if (this.ended) this.#detach();
@@ -49,6 +51,20 @@ export class Lifetime {
 
   #detach(): void {
     for (const undo of this.#undo.splice(0)) undo();
+  }
+}
+
+/**
+ * The reason of a signal that somebody else ended. It is the app's own, and its getters can throw. Who
+ * listens to a signal reads its reason, the HTTP client too, and there nobody would catch that. So
+ * one that can't be read is replaced.
+ */
+function readable(reason: unknown): unknown {
+  try {
+    readError(reason);
+    return reason;
+  } catch {
+    return toError(reason);
   }
 }
 

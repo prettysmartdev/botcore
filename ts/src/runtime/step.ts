@@ -4,10 +4,12 @@ import {
   errorText,
   hasCode,
   now,
+  onAbort,
   quote,
   Lifetime,
   sleep,
   storableText,
+  timer,
   toError,
 } from "../core/index.js";
 import type { Context, Held, Job, NewEvent } from "../wire/index.js";
@@ -19,6 +21,12 @@ const flushEvery = 1_000;
 const earlyEvery = 100;
 // How long such a piece may take, as a later one is worth more.
 const earlyWithin = 500;
+
+// Bounds the last text of a once step, whose result waits for it.
+const lastTextFor = 60_000;
+
+/** Ends the last text of a once step. */
+export const textLate = new Error("botcore took too long to store the text");
 
 /** What a step's function can add to its step. It is of no use after the function has returned. */
 export interface Step {
@@ -101,6 +109,8 @@ export class StepRun implements Step {
     readonly key: string,
     readonly attempt: number,
     readonly signal: AbortSignal,
+    /** Whether the work must not be done again. */
+    readonly once: boolean,
   ) {
     this.#turn = turn;
     this.idempotencyKey = `${turn.id}/${key}`;
@@ -118,8 +128,7 @@ export class StepRun implements Step {
       // Encoded now, so that a later change to data doesn't count.
       this.events.push({ type, id, data: encodeJSON(data) });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.#failure ??= new Error(`encoding event ${quote(type)}: ${message}`, { cause: err });
+      this.#failure ??= new Error(`encoding event ${quote(type)}: ${toError(err).message}`, { cause: err });
     }
   }
 
@@ -192,18 +201,39 @@ export class StepRun implements Step {
 
   /**
    * Stores the text collected so far. After an error it sends the same piece again, with what came
-   * since: botcore leaves out what it has stored. Only one call runs at a time: the sender's, or
-   * after stop the turn's.
+   * since: botcore leaves out what it has stored. all says that this is the last of it. Only one call
+   * runs at a time: the sender's, or after stop the turn's.
    */
   async flush(signal: AbortSignal, all: boolean): Promise<void> {
     this.#piece += this.#takeText(all);
     if (!this.#piece) return;
-    const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece);
+    const send = (calls: Held) => calls.streamText(signal, this.#turn.id, this.key, this.#offset, this.#piece, all && this.once);
     // Before the end, the piece is sent again, and only the last try counts.
     await this.#turn.call(this.context, send, all);
     this.#offset += Buffer.byteLength(this.#piece);
     this.#piece = "";
     this.#early = 0;
+  }
+
+  /**
+   * Stores the last of the text. For a once step it gives a passing fault some time, but not for
+   * ever, as the result counts for more. If the turn has to stop, the time is short: the runner may be
+   * about to end, and the result has to be stored before that.
+   */
+  async flushLast(): Promise<void> {
+    const { owned, rush } = this.#turn.hold;
+    if (!this.once) return this.flush(owned.signal, true);
+    const lifetime = new Lifetime(owned.signal);
+    const late = () => lifetime.end(textLate);
+    const timers = [timer(late, lastTextFor)];
+    const undo = onAbort(this.#turn.signal, () => void timers.push(timer(late, rush)));
+    try {
+      await this.flush(lifetime.signal, true);
+    } finally {
+      undo();
+      timers.forEach(clearTimeout);
+      lifetime.end(undefined);
+    }
   }
 
   /**

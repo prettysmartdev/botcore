@@ -34,7 +34,7 @@ func TestURLs(t *testing.T) {
 		_, submit := c.Submit(t.Context(), wire.Submit{Thread: "th"})
 		_, _, events := c.ListEvents(t.Context(), "th", 0, 0)
 		for call, err := range map[string]error{
-			"submit": submit, "events": events, "commit": c.Held(wire.Lease{}, time.Minute).CommitStep(t.Context(), wire.Commit{}),
+			"submit": submit, "events": events, "commit": c.Held(wire.Lease{}, time.Minute).CommitStep(t.Context(), wire.Commit{}, true),
 			"subscribe": c.WithGrant(core.Grant{}).Subscribe(t.Context(), wire.Subscribe{}, func(wire.Update) bool { return true }),
 			"work":      c.Work(t.Context(), wire.Hello{}, wire.Notices{}),
 		} {

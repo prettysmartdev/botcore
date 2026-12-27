@@ -1,12 +1,18 @@
-// Command outside checks that the modules which other people use work outside of
-// this repository. In here go.work joins the modules, so a build says nothing
-// about that.
+// Command outside checks that the modules which other people use would work
+// outside of this repository, in a release of this copy. In here go.work joins the
+// modules, so a build says nothing about that.
 //
 // It does what a release will do, on this machine: it packs proto, sdk and
 // server as they are in the working tree, gives all three one version, and has
-// sdk and server require proto at that version. Then it installs the botcore
+// sdk and server require the others at that version. Then it installs the botcore
 // binary and builds a program on the public packages from nothing but these
 // packed modules and the ones that they need from elsewhere.
+//
+// So the versions that the committed go.mod files name are replaced before
+// anything is built, and it says which. It has to do that, because a change to
+// proto and to what uses it is one commit, and no go.mod can name that commit
+// before it is on main. Whether the committed versions work is what
+// "make committed" checks, on main.
 //
 // Usage: outside -root <repository>
 package main
@@ -44,7 +50,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "outside:", err)
 		os.Exit(1)
 	}
-	fmt.Println("outside: the binary installs and a program builds from the packed modules")
+	fmt.Println("outside: the binary installs and a program builds from the packed modules, as in a release of this copy")
 }
 
 func run(root string) error {
@@ -61,8 +67,12 @@ func run(root string) error {
 		if err != nil {
 			return err
 		}
-		if err := checkMod(tmp, m, mod); err != nil {
+		named, err := checkMod(tmp, m, mod)
+		if err != nil {
 			return err
+		}
+		for _, other := range named {
+			fmt.Printf("outside: %s/go.mod names %s. That one isn't checked here: the one of this copy takes its place\n", m, other)
 		}
 		files, err := pack(root, m)
 		if err != nil {
@@ -117,32 +127,38 @@ func run(root string) error {
 }
 
 // checkMod refuses what works only in here: a replaced module, or a version of
-// one of ours that nobody can get.
-func checkMod(tmp, module string, mod []byte) error {
+// one of ours that nobody can get. It returns which of ours the module names.
+func checkMod(tmp, module string, mod []byte) ([]string, error) {
 	path := filepath.Join(tmp, "check.mod")
 	if err := os.WriteFile(path, mod, 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	out, err := output(tmp, nil, "go", "mod", "edit", "-json", path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var parsed struct {
 		Replace []struct{ Old struct{ Path string } }
 		Require []struct{ Path, Version string }
 	}
 	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
-		return err
+		return nil, err
 	}
 	for _, r := range parsed.Replace {
-		return fmt.Errorf("%s/go.mod replaces %s; that counts only in here, and \"go install\" refuses it. go.work joins the modules", module, r.Old.Path)
+		return nil, fmt.Errorf("%s/go.mod replaces %s; that counts only in here, and \"go install\" refuses it. go.work joins the modules", module, r.Old.Path)
 	}
+	var named []string
 	for _, r := range parsed.Require {
-		if strings.HasPrefix(r.Path, base) && (r.Version == "v0.0.0" || strings.HasPrefix(r.Version, "v0.0.0-00010101000000-")) {
-			return fmt.Errorf("%s/go.mod requires %s at %s, which doesn't exist; name a tag or a commit on main", module, r.Path, r.Version)
+		ours, ok := strings.CutPrefix(r.Path, base)
+		if !ok {
+			continue
+		}
+		named = append(named, ours+" "+r.Version)
+		if r.Version == "v0.0.0" || strings.HasPrefix(r.Version, "v0.0.0-00010101000000-") {
+			return nil, fmt.Errorf("%s/go.mod requires %s at %s, which doesn't exist; name a tag or a commit on main", module, r.Path, r.Version)
 		}
 	}
-	return nil
+	return named, nil
 }
 
 type file struct {

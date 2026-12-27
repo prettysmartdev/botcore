@@ -1,4 +1,4 @@
-import { BotcoreError } from "./errors.js";
+import { BotcoreError, toError } from "./errors.js";
 
 // JSON leaves and enters the SDK here, and only here, so that botcore stores the
 // same bytes for a value whichever SDK it came from. The Go SDK's encoder,
@@ -46,7 +46,7 @@ export function encodePlainJSON(value: unknown): string {
     });
   } catch (err) {
     if (err instanceof BotcoreError) throw err;
-    throw new BotcoreError("invalid", err instanceof Error ? err.message : String(err), "", { cause: err });
+    throw new BotcoreError("invalid", toError(err).message, "", { cause: err });
   }
   if (text === undefined) throw unsupported(typeof value);
   // JSON.stringify writes \ud800 to \udfff only for half of a surrogate pair,

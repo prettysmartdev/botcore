@@ -42,6 +42,23 @@ jobs:
       - run: make outside
       - run: make observability
 
+  # Each Go module as it is committed, with the versions of the others that its
+  # go.mod names, as "go get" of this commit has it. Not on pull requests: one that
+  # changes proto/ or sdk/ and what uses them can't pass, because a go.mod can only
+  # name a commit that is on main already. If this fails, main needs the commit
+  # that names it: "Between releases" in aspec/devops/cicd.md.
+  committed:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: make committed
+
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 20

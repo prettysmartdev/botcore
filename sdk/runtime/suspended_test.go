@@ -114,6 +114,17 @@ func TestCallsPastTheLease(t *testing.T) {
 		}
 		return errors.New("the agent gave up")
 	}
+	once := func(ctx context.Context, tn runtime.Turn) error {
+		_, err := tn.Step(ctx, "pay", runtime.Once, func(_ context.Context, s *runtime.Step) (any, error) {
+			s.Text("paid")
+			return 1, nil
+		})
+		var stored *runtime.StepError
+		if err == nil || errors.As(err, &stored) {
+			t.Errorf("the step returned %v, want an error that claims no outcome", err)
+		}
+		return err
+	}
 	for _, tc := range []struct {
 		name, hang string
 		run        func(ctx context.Context, tn runtime.Turn) error
@@ -121,6 +132,8 @@ func TestCallsPastTheLease(t *testing.T) {
 		{"beginning a step", "begin", step},
 		{"storing a step", "commit", step},
 		{"and the runtime makes an error of its own of that", "commit", wrapped},
+		{"storing a once step", "commit", once},
+		{"storing the last text of a once step", "text", once},
 		{"opening the instance", "open", step},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,6 +151,7 @@ func TestCallsPastTheLease(t *testing.T) {
 						return wire.Outcome{Decision: wire.Run, Attempt: 1}, hang("begin")
 					},
 					Commit:    func(wire.Commit) error { return hang("commit") },
+					Text:      func(wiretest.Text) error { return hang("text") },
 					Heartbeat: func([]wire.Lease) ([]wire.LeaseState, error) { <-over; return nil, nil },
 				})
 				back := make(chan struct{})
@@ -156,8 +170,8 @@ func TestCallsPastTheLease(t *testing.T) {
 				s.Assign(assignment("turn", longTTL))
 				<-back
 				stop()
-				if len(s.Ends()) != 0 || len(s.Saves()) != 0 {
-					t.Errorf("ends %+v and saves %+v, want none", s.Ends(), s.Saves())
+				if len(s.Ends()) != 0 || len(s.Saves()) != 0 || len(s.Commits()) != 0 {
+					t.Errorf("ends %+v, saves %+v and commits %+v, want none", s.Ends(), s.Saves(), s.Commits())
 				}
 			})
 		})

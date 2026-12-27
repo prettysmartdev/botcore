@@ -40,6 +40,8 @@ type Hooks struct {
 	Begin func(wire.Begin) (wire.Outcome, error)
 	// Commit: by default a step is stored.
 	Commit func(wire.Commit) error
+	// Text: by default text is stored. Early text isn't for this hook.
+	Text func(Text) error
 	// End: by default there is no next turn. One that it returns is offered.
 	End func(wire.End) (*wire.Assignment, error)
 	// Heartbeat: by default every lease is renewed.
@@ -330,6 +332,11 @@ func (s scripted) StreamText(_ wire.Lease, _ core.TurnID, t Text) error {
 	}
 	if err := s.enter("StreamText"); err != nil {
 		return err
+	}
+	if s.hooks.Text != nil {
+		if err := s.hooks.Text(t); err != nil {
+			return err
+		}
 	}
 	s.record(func() { s.texts = append(s.texts, t) })
 	return nil
