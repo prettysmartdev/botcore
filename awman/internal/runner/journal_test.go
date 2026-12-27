@@ -29,16 +29,18 @@ func TestWhatAJournalNeeds(t *testing.T) {
 		change func(*daemon.Status)
 		want   string // empty if it fits
 	}{
-		"all":                 {func(*daemon.Status) {}, ""},
-		"IPv6":                {func(s *daemon.Status) { s.HostAddress = "fd00::1" }, ""},
-		"no secrets":          {func(s *daemon.Status) { s.Secrets = false }, "(command_secrets)"},
-		"no snapshots":        {func(s *daemon.Status) { s.Snapshots = false }, "(workspace_snapshots)"},
-		"no address":          {func(s *daemon.Status) { s.HostAddress = "" }, "(host_access)"},
-		"nothing":             {func(s *daemon.Status) { *s = daemon.Status{} }, "(command_secrets, workspace_snapshots, host_access)"},
-		"every address":       {func(s *daemon.Status) { s.HostAddress = "0.0.0.0" }, "not the address of one interface"},
-		"every IPv6 address":  {func(s *daemon.Status) { s.HostAddress = "::" }, "not the address of one interface"},
-		"a name":              {func(s *daemon.Status) { s.HostAddress = "localhost" }, "not the address of one interface"},
-		"an address and port": {func(s *daemon.Status) { s.HostAddress = "127.0.0.1:1" }, "not the address of one interface"},
+		"all":                            {func(*daemon.Status) {}, ""},
+		"IPv6":                           {func(s *daemon.Status) { s.HostAddress = "fd00::1" }, ""},
+		"no secrets":                     {func(s *daemon.Status) { s.Secrets = false }, "(command_secrets)"},
+		"no snapshots":                   {func(s *daemon.Status) { s.Snapshots = false }, "(workspace_snapshots)"},
+		"no address":                     {func(s *daemon.Status) { s.HostAddress = "" }, "(host_access)"},
+		"nothing":                        {func(s *daemon.Status) { *s = daemon.Status{} }, "(command_secrets, workspace_snapshots, host_access)"},
+		"every address":                  {func(s *daemon.Status) { s.HostAddress = "0.0.0.0" }, "not the address of one interface"},
+		"every IPv6 address":             {func(s *daemon.Status) { s.HostAddress = "::" }, "not the address of one interface"},
+		"every IPv6 address with a zone": {func(s *daemon.Status) { s.HostAddress = "::%lo" }, "not the address of one interface"},
+		"every address, mapped":          {func(s *daemon.Status) { s.HostAddress = "::ffff:0.0.0.0" }, "not the address of one interface"},
+		"a name":                         {func(s *daemon.Status) { s.HostAddress = "localhost" }, "not the address of one interface"},
+		"an address and port":            {func(s *daemon.Status) { s.HostAddress = "127.0.0.1:1" }, "not the address of one interface"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := all

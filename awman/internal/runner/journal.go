@@ -40,7 +40,7 @@ func (r *Runtime) Fits(st daemon.Status) error {
 	}
 	// The journal has what the agents see, so it is served on one address and
 	// never on all of the machine.
-	if a, err := netip.ParseAddr(st.HostAddress); err != nil || a.IsUnspecified() || a.IsMulticast() {
+	if a, err := netip.ParseAddr(st.HostAddress); err != nil || a.WithZone("").Unmap().IsUnspecified() || a.IsMulticast() {
 		return fmt.Errorf("the runtime %q has journal = true, and what awman gives as host_access is not the address of one interface", r.cfg.Name)
 	}
 	return nil
