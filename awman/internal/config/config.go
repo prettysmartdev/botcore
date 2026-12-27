@@ -86,7 +86,7 @@ type Runtime struct {
 	// that an interrupted turn runs again and gets the finished ones back.
 	Journal bool `toml:"journal"`
 	// Manifest is the name of the aw manifest on awman's machine that the agent
-	// uses. It has to be given with a journal, because otherwise the
+	// uses, without ".toml": the one in manifests/ of aw's home, which aw trusts. It has to be given with a journal, because otherwise the
 	// repository's own aw.toml would win, which need not name the journal.
 	Manifest string `toml:"manifest"`
 	// Effects says what repeating a call does, by the name of the tool: "pure",
@@ -246,6 +246,8 @@ func journal(r *Runtime, what string, bad func(string, ...any)) {
 			bad(`%s: "manifest" is missing: journal = true needs the name of the aw manifest on awman's machine that names the journal`, what)
 		case !manifestName.MatchString(r.Manifest):
 			bad(`%s: "manifest" is %q, and must be a plain name of letters, digits, "-", "_" and ".", not a path, that begins with a letter, a digit or "_"`, what, r.Manifest)
+		case strings.HasSuffix(r.Manifest, ".toml"):
+			bad(`%s: "manifest" is %q, and must be the name without ".toml": aw takes it for a path otherwise, and runs no manifest that it got as a path before somebody has approved it`, what, r.Manifest)
 		}
 	} else {
 		if r.Manifest != "" {

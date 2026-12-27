@@ -153,6 +153,7 @@ func TestProblems(t *testing.T) {
 		"unnamed tool":       {aw("effects = { \"\" = \"once\" }\n"), "a tool without a name"},
 		"no manifest":        {head + "[[runtime]]\nname = \"a\"\nagent = \"aw\"\njournal = true\n", `"manifest" is missing`},
 		"manifest path":      {journalOf("../aw.toml"), `"manifest" is "../aw.toml", and must be a plain name`},
+		"manifest file":      {journalOf("botcore.toml"), `"manifest" is "botcore.toml", and must be the name without ".toml"`},
 		"manifest dots":      {journalOf(".."), "must be a plain name"},
 		"manifest dash":      {journalOf("-m"), "must be a plain name"},
 		"manifest backslash": {journalOf(`a\\b`), "must be a plain name"},
