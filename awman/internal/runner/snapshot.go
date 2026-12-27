@@ -129,7 +129,7 @@ func (s *session) keep(ctx context.Context, t runtime.Turn) {
 		return
 	}
 	var confirm func()
-	_, err := t.Step(ctx, "awman/snapshot", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+	_, err := s.step(ctx, t, "awman/snapshot", 1, func(st *runtime.Step, _ int) (any, error) {
 		confirm = s.point(st)
 		return nil, nil
 	})
@@ -151,7 +151,7 @@ func (s *session) sync(ctx context.Context, t runtime.Turn) error {
 		return nil
 	}
 	var confirm func()
-	_, err := t.Step(ctx, "awman/files", runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+	_, err := s.step(ctx, t, "awman/files", 1, func(st *runtime.Step, _ int) (any, error) {
 		confirm = s.point(st)
 		return nil, nil
 	})

@@ -2,11 +2,15 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
+	"github.com/prettysmartdev/botcore/sdk/core"
+	"github.com/prettysmartdev/botcore/sdk/runtime"
 )
 
 // Fits checks that awman, by its status, has what the runtime's configuration
@@ -55,4 +59,40 @@ func (s *session) reach(ctx context.Context) error {
 	}
 	s.address = st.HostAddress
 	return nil
+}
+
+// maxNumber is the highest number that a step of a turn can get. botcore lets a
+// turn run a few times, and each run has three commands at most.
+const maxNumber = 50
+
+// numbered is the key of the step with a number. The first has none.
+func numbered(key string, n int) string {
+	if n > 1 {
+		key += "/" + strconv.Itoa(n)
+	}
+	return key
+}
+
+// step runs a step of the runner's own, which is never repeated, and returns
+// the number that it got. Without a journal that is always from.
+//
+// With a journal the turn can run again, and what the runner does for one run
+// says nothing about the next: the command of a run that was cut off is over,
+// and the refs that it stored may be older than the session is now. So a step
+// that an earlier run began, whatever became of it, is passed over, and the
+// next number is used.
+func (s *session) step(ctx context.Context, t runtime.Turn, key string, from int, fn func(st *runtime.Step, n int) (any, error)) (int, error) {
+	for n := from; n <= maxNumber; n++ {
+		ran := false
+		_, err := t.Step(ctx, numbered(key, n), runtime.Once, func(_ context.Context, st *runtime.Step) (any, error) {
+			ran = true
+			return fn(st, n)
+		})
+		var stored *runtime.StepError
+		earlier := err == nil || errors.Is(err, core.ErrOutcomeUnknown) || errors.As(err, &stored)
+		if ran || !earlier || !s.rt.cfg.Journal {
+			return n, err
+		}
+	}
+	return maxNumber, fmt.Errorf("this turn has run too often: its step %q has had %d numbers, and gets no other", key, maxNumber)
 }
