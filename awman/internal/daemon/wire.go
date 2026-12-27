@@ -116,6 +116,7 @@ type wireResult struct {
 		Message string `json:"message"`
 	} `json:"failure"`
 	Error   string `json:"error"`
+	Exit    int    `json:"exit_code"`
 	Message string `json:"final_message"`
 	// Pushed is null if there was nothing to push or the push failed, and not
 	// there at all if none was tried.
@@ -141,7 +142,7 @@ func (w *wireResult) result() *Result {
 	if w == nil {
 		return r
 	}
-	r.Message = w.Message
+	r.Message, r.ExitCode = w.Message, w.Exit
 	r.FailureMessage = w.Error
 	if f := w.Failure; f != nil {
 		r.FailureCode, r.FailureMessage = f.Code, or(f.Message, w.Error)

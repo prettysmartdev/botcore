@@ -343,7 +343,8 @@ func Hide(text, secret, word string) string {
 // without a terminal always does. The other value, auto, would let awman fall
 // back to guessing if it ever ran one of these commands with a terminal. awman
 // takes the option only with a profile, so a command without a profile has
-// neither, and awman does start that one again after a crash.
+// neither, and awman does start that one again after a crash. awman refuses the
+// option for aw, so a command can be Plain.
 //
 // awman puts a secret into the agent's environment only if an overlay asks for
 // its name. awman stores the arguments, so they have the name and never the
@@ -358,7 +359,7 @@ func arguments(n NewCommand) []string {
 	option("agent", n.Agent)
 	option("model", n.Model)
 	option("settings-profile", n.Profile)
-	if n.Profile != "" {
+	if n.Profile != "" && !n.Plain {
 		option("automation", "require_full")
 	}
 	if n.Yolo {

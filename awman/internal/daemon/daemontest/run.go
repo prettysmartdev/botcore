@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -235,6 +236,10 @@ func (d *Daemon) launch(c *command) {
 		refuse(daemon.SecretsLost, "the command's secrets were lost when awman was started again; submit it again")
 		return
 	}
+	if c.opts.agent == "aw" && c.opts.automation != "" {
+		refuse("status_support_insufficient", "exec prompt --automation="+c.opts.automation+": agent `aw` has no lifecycle that awman can go by")
+		return
+	}
 	if c.opts.profile != "" {
 		p := c.profile()
 		if p.closing {
@@ -362,12 +367,14 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 			cleanup = "pending"
 			p.left = r
 		}
-		result["automation"] = map[string]any{
-			"execution_id": c.execution, "native_session_id": r.conversation, "last_turn_id": newID("turn"),
-			"native_start_mode": "default", "workspace_access": "read_write", "status_support": "full",
-			"completion_verified": err == nil, "output_status": "complete", "cleanup_status": cleanup,
+		if c.opts.automation != "" {
+			result["automation"] = map[string]any{
+				"execution_id": c.execution, "native_session_id": r.conversation, "last_turn_id": newID("turn"),
+				"native_start_mode": "default", "workspace_access": "read_write", "status_support": "full",
+				"completion_verified": err == nil, "output_status": "complete", "cleanup_status": cleanup,
+			}
+			c.log("agent_identity", map[string]any{"execution_id": c.execution, "native_session_id": r.conversation})
 		}
-		c.log("agent_identity", map[string]any{"execution_id": c.execution, "native_session_id": r.conversation})
 	}
 	if r.killed {
 		err = errors.New("the agent exited with status 137")
@@ -385,7 +392,16 @@ func (d *Daemon) exited(c *command, r *Run, err error) {
 		result["cancelled_at"] = c.cancelled
 	case err != nil:
 		var f *Failure
-		if errors.As(err, &f) {
+		isFailure := errors.As(err, &f)
+		if c.opts.agent == "aw" && !(isFailure && f.Code != "agent_turn_failed") {
+			// Without its automation mode, awman knows only the exit code.
+			exit := 1
+			if strings.HasSuffix(err.Error(), "exited with status 137") {
+				exit = 137
+			}
+			fail("step", "step_failed", fmt.Sprintf("Command exited with code %d", exit))
+			result["exit_code"] = exit
+		} else if isFailure {
 			fail("step", f.Code, f.Message)
 		} else {
 			fail("step", "agent_turn_failed", "agent_turn_failed: "+err.Error())

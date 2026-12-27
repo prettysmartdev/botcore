@@ -5,7 +5,7 @@
 Transport:
 - TLS for every connection to botcore, ended at botcore (`BOTCORE_TLS_CERT` and `BOTCORE_TLS_KEY`) or at a proxy in front of it. Without the two, botcore serves plain HTTP, by default on 127.0.0.1 only. Embedded mode is in memory and opens no port.
 - An embedded botcore trusts the calls that the SDK makes through its `Handler` field, because they come from the program that holds the database. The SDK gets a second handler for them, by calling the method `InMemory` of the one that the program passes. Only code in the process can call a method, so nothing about a connection, an address or a header makes a call trusted. A program that puts the handler on a port gets the rules of `botcore serve`: every call from there needs a token, from the database or `BOTCORE_TOKEN`. Such a program must not serve what `InMemory` returns, or pass requests from outside to it.
-- Runners dial out, so they need no inbound port.
+- Runners dial out, so they need no inbound port. The one exception is the awman runner with `journal = true`, whose port is for the sandboxes on its own machine. See "The runner's journal" below.
 
 Authentication:
 - Every call over a network carries a token: `Authorization: Bearer <token>`. The database holds tokens of three kinds, and only the SHA-256 of each:
@@ -35,6 +35,13 @@ Authentication:
 - A runner chooses its own id. botcore keeps the token's id with it as the owner of a lease, so a lease is of no use with another token, and a runner can't push out one of another token by taking its id.
 - Browsers never talk to botcore. They talk to the app's BFF, which uses the app's own login.
 - Only the SDK's `/browser` package may be bundled for a browser. The other packages hold a service token, so their browser build throws on import.
+
+The runner's journal:
+- An awman runner with `journal = true` answers the agent aw over plain HTTP, on `journal_port` of the address by which awman's sandboxes reach their host. It listens on no other address. What is sent doesn't leave the machine, but other sandboxes and programs there may reach the port, so it should be closed to everything outside of the machine.
+- Every call needs a token of its own kind. The runner makes one of 256 random bits for each command and gives it to awman as a secret of that command. The runner keeps it only in memory, and compares hashes in constant time. It works from before the command is submitted until it is over, the lease is lost or the turn ends.
+- A token gets the conversation of its thread, and may read and record the calls of its one turn. It is of no use for another thread, or for botcore's API.
+- What runs in the sandbox can read the token, as it can read all that aw has. So the journal protects against a crash and not against the agent: a tool that wants to can record calls that never happened, in its own turn. The token is refused in what is recorded, so it doesn't get into the thread's log.
+- What a sandbox sends is limited by size, and in how much of it is held or answered at once, for each token. The connections are limited for each address and in all, before a token has been looked at. If awman's network shows all sandboxes under one address, one of them can keep the others out for as long as it holds those connections. The turns of the others wait or fail then, and nothing is done twice.
 
 RBAC:
 - The app builds a grant from its own login: a scope to stay within, and the verbs `read`, `write` and `decide`. botcore checks each client call against it, with the thread's own scope.

@@ -25,7 +25,7 @@ func TestSecretsReachTheAgent(t *testing.T) {
 	c := d.Client()
 	got := make(chan map[string]string, 1)
 	d.Agent(func(_ context.Context, r *daemontest.Run) error { got <- r.Env; return nil })
-	n := daemon.NewCommand{Session: session(t, c), Agent: "aw", Profile: "p", Prompt: "x", Secrets: map[string]daemon.Secret{"TOKEN": hush, "_2": "two"}}
+	n := daemon.NewCommand{Session: session(t, c), Agent: "aw", Profile: "p", Plain: true, Prompt: "x", Secrets: map[string]daemon.Secret{"TOKEN": hush, "_2": "two"}}
 	cmd, err := c.Submit(t.Context(), "k", n)
 	if err != nil {
 		t.Fatal(err)

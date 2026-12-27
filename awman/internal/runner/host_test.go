@@ -327,7 +327,7 @@ func TestHostedAgentFails(t *testing.T) {
 	x.d.Agent(func(context.Context, *daemontest.Run) error {
 		return &daemontest.Failure{Code: "agent_turn_failed", Message: "the agent exited with status 1"}
 	})
-	x.fails("one", "(agent_turn_failed)")
+	x.fails("one", "(step_failed)")
 	x.wantStarts("one", 1)
 }
 
@@ -401,7 +401,7 @@ func TestHostedAgentIsKilledTooOften(t *testing.T) {
 			die()
 		}
 	})
-	x.fails("one", "(agent_turn_failed)")
+	x.fails("one", "(step_failed)")
 	x.wantStarts("one", maxStarts)
 	x.want(t, "first")
 }

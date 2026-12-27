@@ -199,15 +199,18 @@ func (r *record) note(a answer) (keys []string) {
 		for _, c := range a.calls {
 			id, _ := c["id"].(string)
 			r.uses[id]++
-			// As aw numbers them.
-			key := id
-			if n := r.uses[id]; n > 1 {
-				key = fmt.Sprintf("%s#%d", id, n)
-			}
-			keys = append(keys, key)
+			keys = append(keys, numberedCall(id, r.uses[id]))
 		}
 	})
 	return keys
+}
+
+// numberedCall is the key of the n-th tool call with an id, as aw numbers them.
+func numberedCall(id string, n int) string {
+	if n > 1 {
+		return fmt.Sprintf("%s#%d", id, n)
+	}
+	return id
 }
 
 // storeAnswer stores the output of a model call. That waits until the results that

@@ -231,7 +231,8 @@ func snapshots(r *Runtime, what string, bad func(string, ...any)) {
 	}
 }
 
-var manifestName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+// manifestName is what awman takes as the name of a manifest.
+var manifestName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // journal checks what belongs to a journal.
 func journal(r *Runtime, what string, bad func(string, ...any)) {
@@ -244,10 +245,10 @@ func journal(r *Runtime, what string, bad func(string, ...any)) {
 		switch {
 		case r.Manifest == "":
 			bad(`%s: "manifest" is missing: journal = true needs the name of the aw manifest on awman's machine that names the journal`, what)
-		case !manifestName.MatchString(r.Manifest):
-			bad(`%s: "manifest" is %q, and must be a plain name of letters, digits, "-", "_" and ".", not a path, that begins with a letter, a digit or "_"`, what, r.Manifest)
-		case strings.HasSuffix(r.Manifest, ".toml"):
+		case strings.HasSuffix(r.Manifest, ".toml") && !strings.Contains(r.Manifest, "/"):
 			bad(`%s: "manifest" is %q, and must be the name without ".toml": aw takes it for a path otherwise, and runs no manifest that it got as a path before somebody has approved it`, what, r.Manifest)
+		case !manifestName.MatchString(r.Manifest):
+			bad(`%s: "manifest" is %q, and must be a plain name, not a path: awman takes up to 64 small letters, digits, "-" and "_", and a letter or a digit first`, what, r.Manifest)
 		}
 	} else {
 		if r.Manifest != "" {

@@ -43,6 +43,7 @@ func (h *host) Begin(ctx context.Context, token string, a Attempt) (func() strin
 	}
 	n := len(h.begun)
 	h.begun = append(h.begun, begun{Attempt: a, token: token, ctx: ctx})
+	a.Heard()
 	return func() string {
 		h.mu.Lock()
 		h.begun[n].ends++
@@ -171,7 +172,7 @@ func TestPieceOfATokenIsHidden(t *testing.T) {
 		return &daemontest.Failure{Code: code, Message: "it said " + token[:30]}
 	})
 	turn := f.Submit("one")
-	f.failed(turn, "("+code+")")
+	f.failed(turn, "(step_failed)")
 	piece := <-pieces
 	f.secrets = append(f.secrets, piece)
 	if strings.Contains(f.log.String(), piece) {

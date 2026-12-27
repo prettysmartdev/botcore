@@ -60,8 +60,12 @@ type record struct {
 	stricter map[string]bool
 	// uses counts how often a tool call's id came in the answers.
 	uses map[string]int
-	// history is the conversation before the turn.
+	// began are the keys of the tool calls that the agent asked for.
+	began map[string]bool
+	// history is the conversation before the turn, and given says that the agent
+	// has asked for it.
 	history []json.RawMessage
+	given   bool
 	// last is the text of the last answer.
 	last string
 }
@@ -129,7 +133,7 @@ func newRecord(a Attempt, token string, log *slog.Logger) *record {
 	return &record{
 		a: a, log: log, token: token, steps: context.WithoutCancel(a.turn),
 		changed: make(chan struct{}), fresh: map[string]link{}, told: map[string]bool{},
-		asks: map[string]bool{}, stricter: map[string]bool{}, uses: map[string]int{},
+		asks: map[string]bool{}, stricter: map[string]bool{}, uses: map[string]int{}, began: map[string]bool{},
 	}
 }
 
@@ -334,7 +338,10 @@ func (r *record) begin(ctx context.Context) error {
 }
 
 // History implements journal.Log.
-func (r *record) History(context.Context) ([]json.RawMessage, error) { return r.history, nil }
+func (r *record) History(context.Context) ([]json.RawMessage, error) {
+	r.change(func() { r.given = true })
+	return r.history, nil
+}
 
 // Ended implements journal.Log. An output that aw was told is taken counts, also
 // while it waits for its snapshot.
@@ -350,6 +357,8 @@ func (r *record) Ended() int {
 // Asked implements journal.Log.
 func (r *record) Asked(ctx context.Context, key string, now journal.Asked) (journal.Asked, bool, error) {
 	none := journal.Asked{}
+	r.a.Heard()
+	r.change(func() { r.began[key] = true })
 	if strings.HasPrefix(key, "model/") {
 		return none, false, &journal.Refusal{Status: http.StatusBadRequest,
 			Text: fmt.Sprintf("tool call %s cannot be recorded: keys that begin with `model/` are for model calls", key)}
@@ -443,8 +452,56 @@ func effectOf(e journal.Effect) runtime.Effect {
 	return runtime.Once
 }
 
+// unrecorded says why the agent can't go on, if its manifest has the journal and
+// doesn't use all of it. Without the history the agent forgets what was said
+// before the turn. And a tool that the journal isn't asked for works again each
+// time the turn runs again. The model's next question shows that: it has a result
+// with its content, of a call that never began. Only a call that aw itself refused
+// is like that too, and its result is a failure.
+func (r *record) unrecorded(q journal.Request) error {
+	manifest := fmt.Sprintf("aw's manifest %q on awman's machine", r.a.Runtime.Manifest)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.given {
+		return errors.New("the agent did not ask for the conversation before this turn: the journal in " + manifest + " needs history = true")
+	}
+	for _, m := range q.Asks.New {
+		if r.told[m.Name.String()] {
+			continue // of the history, or looked at before
+		}
+		message, _ := decodeObject(string(m.JSON))
+		for _, p := range partsOf(message) {
+			part, _ := p.(object)
+			id, _ := part["call-id"].(string)
+			if part["type"] != "tool-result" || part["stored"] != nil || part["is-error"] == true || r.uses[id] == 0 || r.beganWith(id) {
+				continue
+			}
+			return fmt.Errorf("the agent ran the tool call %s without asking the journal, so an interrupted turn would do it again: the journal in %s has to be the first hook, and to record tool calls", id, manifest)
+		}
+	}
+	return nil
+}
+
+// beganWith reports whether the agent has asked for a call with an id. r.mu is
+// held.
+func (r *record) beganWith(id string) bool {
+	for n := 1; n <= r.uses[id]; n++ {
+		if key := numberedCall(id, n); r.began[key] {
+			return true
+		}
+	}
+	return false
+}
+
 // Open implements journal.Log.
 func (r *record) Open(ctx context.Context, q journal.Request) (journal.Opened, error) {
+	r.a.Heard()
+	if q.Kind == journal.Model {
+		if err := r.unrecorded(q); err != nil {
+			r.refuse(err)
+			return journal.Opened{}, &journal.Refusal{Status: http.StatusConflict, Text: err.Error()}
+		}
+	}
 	if r.asksWithToken(q) {
 		return journal.Opened{}, r.withToken(http.StatusBadRequest, q.Key, "input")
 	}

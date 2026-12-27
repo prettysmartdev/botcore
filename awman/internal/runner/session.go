@@ -193,9 +193,12 @@ var interruptions = map[string]bool{
 	"runtime_wait_failed": true,
 }
 
-// killed is how awman's text for an agent ends whose sandbox was killed. It gives
-// the exit code nowhere else.
-const killed = "exited with status 137"
+// killed is the exit code of an agent whose sandbox was killed.
+const killed = 137
+
+// agentEnded is awman's code for a command whose agent ended with an exit code of its
+// own.
+const agentEnded = "step_failed"
 
 // wasInterrupted reports whether a command that ended was cut off, and has not failed
 // by itself.
@@ -207,7 +210,7 @@ func wasInterrupted(end daemon.Command) bool {
 		return false
 	}
 	return interruptions[end.Result.FailureCode] ||
-		end.Result.FailureCode == "agent_turn_failed" && strings.HasSuffix(strings.TrimSpace(end.Result.FailureMessage), killed)
+		end.Result.FailureCode == agentEnded && end.Result.ExitCode == killed
 }
 
 // ready makes the session fit for a command of the turn, and has the thread's
@@ -371,7 +374,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		c, err := s.rt.api.Submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
 			Session: s.id, Agent: s.rt.cfg.Agent, Model: s.rt.cfg.Model, Prompt: prompt,
 			Profile: profile(s.thread.ID), Resume: s.conversation,
-			Labels: own, Secrets: a.secrets, Variables: a.variables, Yolo: s.rt.cfg.Journal,
+			Labels: own, Secrets: a.secrets, Variables: a.variables, Yolo: s.rt.cfg.Journal, Plain: s.rt.cfg.Journal,
 		})
 		if err != nil {
 			if daemon.Code(err) == "" && !errors.Is(err, daemon.ErrPromptTooLong) {
@@ -454,6 +457,8 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 			return end, recovered, try, context.Cause(ctx)
 		case failed != nil:
 			return end, recovered, try, failed
+		case end.Status == daemon.Done && !a.heard.Load():
+			return end, recovered, try, s.unheard()
 		}
 		shown := daemon.Result{}
 		if end.Result != nil {
@@ -482,7 +487,7 @@ func (s *session) finish(ctx context.Context, t runtime.Turn, end daemon.Command
 		stop.Error = "second_attempt"
 		outcome = errRerun
 	case end.Status == daemon.Done:
-		if res.Sandbox != daemon.SandboxGone {
+		if res.Sandbox != daemon.SandboxGone && !s.rt.cfg.Journal {
 			log.Warn("awman did not confirm that the command's sandbox is gone")
 		}
 	case end.Status == daemon.Cancelled:

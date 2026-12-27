@@ -362,13 +362,13 @@ func (d *Daemon) Kill() {
 // Restart starts the daemon again, and kills it first if it runs. It does with
 // what it finds what awman does:
 //
-//   - A command with a profile whose sandbox had started ends with the error
+//   - A command with --automation whose sandbox had started ends with the error
 //     execution_lost. Its sandbox is not stopped. While that runs, awman
 //     refuses every command with the same profile, with settings_profile_busy.
 //   - If such a command was being cancelled, it ends as cancelled. Its sandbox
 //     is not stopped either.
 //   - Any other running command is queued again, with the next attempt. Its old
-//     sandbox is stopped first.
+//     sandbox is stopped first, or keeps the profile busy if it has one.
 //   - A queued command stays queued. If it had secrets, they are lost, and it
 //     fails with secrets_lost when its turn comes.
 //   - A session that was being set up has failed, and is closed.
@@ -427,11 +427,8 @@ func (d *Daemon) recover(c *command) {
 	started := c.run != nil
 	c.events = c.events[:c.read]
 	switch {
-	case started && c.opts.profile != "":
-		c.profile().left = c.run
-		if !c.run.alive() {
-			c.profile().left = nil
-		}
+	case started && c.opts.automation != "":
+		c.leave()
 		automation := map[string]any{
 			"execution_id": c.execution, "native_session_id": nil, "last_turn_id": nil,
 			"native_start_mode": "default", "workspace_access": "read_write", "status_support": "none",
@@ -448,16 +445,29 @@ func (d *Daemon) recover(c *command) {
 		})
 	case c.cancelled != "":
 		if started {
-			c.run.stop()
+			c.leave()
 		}
 		d.end(c, daemon.Cancelled, "cancelled", cancelledResult("step"))
 	default:
 		if started {
-			c.run.stop()
+			c.leave()
 		}
 		c.run = nil
 		c.status, c.started = daemon.Queued, ""
 		c.attempt++
+	}
+}
+
+// leave has a command's sandbox outlive the daemon. With a profile, it goes on and
+// keeps that busy. Without one, awman stops it.
+func (c *command) leave() {
+	if c.opts.profile == "" {
+		c.run.stop()
+		return
+	}
+	c.profile().left = nil
+	if c.run.alive() {
+		c.profile().left = c.run
 	}
 }
 

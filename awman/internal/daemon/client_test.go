@@ -124,14 +124,14 @@ func TestRecordedCommands(t *testing.T) {
 			Pushed: true, Commit: "9f2c1d5e7a3b4c6d8e0f1a2b3c4d5e6f7a8b9c0d",
 		}},
 		"command_cancelled.json": {daemon.Cancelled, daemon.Result{
-			FailureCode: "cancelled", FailureMessage: "cancelled", Conversation: conversation, Sandbox: daemon.SandboxGone,
+			FailureCode: "cancelled", FailureMessage: "cancelled", ExitCode: 130, Conversation: conversation, Sandbox: daemon.SandboxGone,
 		}},
 		"command_failed.json": {daemon.Failed, daemon.Result{
 			FailureCode: "agent_turn_failed", FailureMessage: "agent_turn_failed: the agent exited with status 137",
-			Conversation: conversation, Sandbox: daemon.SandboxGone,
+			ExitCode: 1, Conversation: conversation, Sandbox: daemon.SandboxGone,
 		}},
 		"command_lost.json": {daemon.Failed, daemon.Result{
-			FailureCode: "execution_lost", FailureMessage: lost, Sandbox: daemon.SandboxLeft,
+			FailureCode: "execution_lost", FailureMessage: lost, ExitCode: 1, Sandbox: daemon.SandboxLeft,
 		}},
 	} {
 		t.Run(file, func(t *testing.T) {
@@ -168,6 +168,9 @@ func TestCommandShapes(t *testing.T) {
 			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: left}},
 		{"nothing pushed", `{"id":"c","status":"done","result":{"pushed":null,"git":{"head_sha":"abc"}}}`,
 			daemon.Command{ID: "c", Status: daemon.Done, Attempt: 1, Result: left}},
+		{"exit code", `{"id":"c","status":"error","result":{"exit_code":137,"failure":{"code":"step_failed","message":"Command exited with code 137"}}}`,
+			daemon.Command{ID: "c", Status: daemon.Failed, Attempt: 1, Result: &daemon.Result{
+				FailureCode: "step_failed", FailureMessage: "Command exited with code 137", ExitCode: 137, Sandbox: daemon.SandboxLeft}}},
 		{"only an error", `{"id":"c","status":"error","result":{"error":"no"}}`,
 			daemon.Command{ID: "c", Status: daemon.Failed, Attempt: 1, Result: &daemon.Result{FailureMessage: "no", Sandbox: daemon.SandboxLeft}}},
 	} {
@@ -517,6 +520,8 @@ func TestArguments(t *testing.T) {
 		{"no profile", daemon.NewCommand{Agent: "a", Prompt: "x"}, []string{"--agent=a", "--", "x"}},
 		{"yolo", daemon.NewCommand{Agent: "a", Profile: "p", Prompt: "x", Yolo: true},
 			[]string{"--agent=a", "--settings-profile=p", "--automation=require_full", "--yolo", "--", "x"}},
+		{"plain", daemon.NewCommand{Agent: "aw", Profile: "p", Prompt: "x", Plain: true},
+			[]string{"--agent=aw", "--settings-profile=p", "--", "x"}},
 		{"secrets", daemon.NewCommand{Agent: "a", Prompt: "x", Secrets: map[string]daemon.Secret{"B": "hush", "A": "hush"}},
 			[]string{"--agent=a", "--overlay=env(A)", "--overlay=env(B)", "--", "x"}},
 	} {

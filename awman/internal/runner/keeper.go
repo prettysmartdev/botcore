@@ -96,6 +96,25 @@ var errLate = errors.New("awman did not store a snapshot of the thread's files i
 // too much to do.
 var again = map[string]bool{"snapshot_workspace_changed": true, "daemon_restarted": true, busy: true}
 
+// missed says what the thread can do about a snapshot that would leave out files.
+// Every tool call of the thread fails until then, so its readers have to know.
+var missed = map[string]string{
+	"nested_repository": "%q is a Git repository inside the thread's clone",
+	"submodule_changes": "the submodule %q has changes",
+	"sparse_checkout":   "%q is left out by a sparse checkout",
+}
+
+// notTaken is the error for a snapshot that awman refused to take.
+func notTaken(err error) error {
+	var e *daemon.Error
+	if text := ""; errors.As(err, &e) && e.Code == daemon.SnapshotIncomplete && e.Path != "" {
+		if text = missed[e.Reason]; text != "" {
+			return fmt.Errorf("%w: "+text+", and awman can't store that. Every tool call of the thread fails until one has put it right", refusedSnapshot(e.Code), e.Path)
+		}
+	}
+	return refusedSnapshot(daemon.Code(err))
+}
+
 // refusedSnapshot is the error for a code of awman's.
 func refusedSnapshot(c string) error {
 	return fmt.Errorf("awman could not store a snapshot of the thread's files (%s)", code(c))
@@ -121,7 +140,8 @@ func (k *keeper) save(until time.Time) (string, error) {
 		case err == nil && snap.State != daemon.SnapshotFailed:
 			return snap.ID, nil
 		case err != nil && c != "" && !again[c]:
-			return "", refusedSnapshot(c)
+			k.r.log.Error("awman did not take a snapshot", "error", err)
+			return "", notTaken(err)
 		}
 		if sleep(ctx, s.rt.o.Poll) != nil {
 			return "", errLate

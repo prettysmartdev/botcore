@@ -66,7 +66,7 @@ journal_port = 7100
 [[runtime]]
 name = "coder"
 agent = "aw"
-manifest = "botcore-1.x_y"
+manifest = "botcore-1_y"
 journal = true
 
 [runtime.effects]
@@ -77,7 +77,7 @@ write_file = "idempotent"
 [[runtime]]
 name = "older"
 agent = "aw"
-manifest = "botcore-1.x_y"
+manifest = "botcore-1_y"
 journal = true
 snapshot = "turn"
 allow_older_files = true
@@ -85,7 +85,7 @@ allow_older_files = true
 [[runtime]]
 name = "call"
 agent = "aw"
-manifest = "botcore-1.x_y"
+manifest = "botcore-1_y"
 journal = true
 snapshot = "call"
 
@@ -111,7 +111,7 @@ snapshot = "turn"
 			t.Errorf("on_interrupt of %s is %q, want %q", c.Runtimes[i].Name, got, want)
 		}
 	}
-	if got := c.Runtimes[0].Manifest; got != "botcore-1.x_y" {
+	if got := c.Runtimes[0].Manifest; got != "botcore-1_y" {
 		t.Errorf("the manifest is %q", got)
 	}
 	if got := c.Runtimes[0].Effects; !maps.Equal(got, map[string]string{"bash": Once, "mcp/list": Pure, "write_file": Idempotent}) {
@@ -158,6 +158,8 @@ func TestProblems(t *testing.T) {
 		"manifest dash":      {journalOf("-m"), "must be a plain name"},
 		"manifest backslash": {journalOf(`a\\b`), "must be a plain name"},
 		"manifest line":      {journalOf(`a\n`), "must be a plain name"},
+		"manifest capital":   {journalOf("Runner"), "must be a plain name"},
+		"manifest dot":       {journalOf("runner.v1"), "must be a plain name"},
 		"manifest space":     {journalOf("a b"), "must be a plain name"},
 		"manifest alone":     {entry("manifest = \"m\"\n"), `"manifest" has a meaning only with journal = true`},
 		"effects alone":      {entry("effects = { bash = \"pure\" }\n"), `"effects" has a meaning only with journal = true`},

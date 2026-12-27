@@ -165,6 +165,12 @@ type NewCommand struct {
 	// itself for the commands of a runner, but not for aw, which wants to be
 	// told.
 	Yolo bool
+	// Plain has awman run the agent without its automation mode, although the
+	// command has a profile. awman refuses that mode for aw, which has nothing
+	// that awman could go by. A plain command that is cut off by awman's end is
+	// queued again, so it needs Secrets: awman has lost them by then, and ends
+	// it with SecretsLost before anything starts.
+	Plain bool
 	// Secrets are more variables for the agent's environment, by name. awman
 	// keeps the values in memory and nowhere else. If it is started again
 	// before the command has begun, the command fails with SecretsLost.
@@ -200,6 +206,10 @@ const (
 // SecretsLost is awman's code for a command that it did not start, because it
 // was started again itself and no longer had the command's secrets.
 const SecretsLost = "secrets_lost"
+
+// SnapshotIncomplete is awman's code for a snapshot that it didn't take, because
+// it would leave out files. The Error says which.
+const SnapshotIncomplete = "snapshot_incomplete"
 
 // MaxPrompt is the longest prompt that awman takes, in bytes. A prompt that
 // begins with a dash is sent with one more byte before it.
@@ -246,6 +256,9 @@ const (
 type Result struct {
 	// FailureCode and FailureMessage are awman's, and empty if it ended well.
 	FailureCode, FailureMessage string
+	// ExitCode is the agent's own if it ran Plain, unless its work could not be
+	// pushed. For any other command it says little.
+	ExitCode int
 	// Message is the agent's last message.
 	Message string
 	// Pushed says that awman pushed the session's branch after this command,
@@ -256,6 +269,7 @@ type Result struct {
 	// Conversation is the agent's own id of the conversation it ran in.
 	Conversation string
 	// Sandbox is SandboxGone or SandboxLeft.
+	// awman tells it only of a command that isn't Plain.
 	Sandbox string
 }
 
@@ -336,6 +350,9 @@ type Error struct {
 	HTTP    int
 	Code    string
 	Message string
+	// Path and Reason say what a snapshot would miss, if that is the problem.
+	// The path is within the clone.
+	Path, Reason string
 }
 
 func (e *Error) Error() string {

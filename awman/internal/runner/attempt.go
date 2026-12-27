@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon"
@@ -59,6 +61,10 @@ type Attempt struct {
 	// because something can't be stored. It returns at once, and the first
 	// error counts. Everyone who can read the thread sees it.
 	Fail func(error)
+	// Heard is called when the agent has asked the journal for a call. An agent
+	// that ends well without that has not used the journal at all. It may be
+	// called more than once.
+	Heard func()
 	// Prompt is what the agent is given.
 	Prompt string
 
@@ -75,6 +81,8 @@ type attempt struct {
 	turn    context.Context
 	token   string
 	secrets map[string]daemon.Secret
+	// heard says that the agent has asked the journal for a call.
+	heard atomic.Bool
 	// variables are for the agent too, and not secret.
 	variables map[string]string
 	// settle ends the attempt, waits until the journal has let go of it, and
@@ -101,7 +109,7 @@ func (s *session) begin(ctx context.Context, t runtime.Turn, prompt string) (*at
 	a.ctx, fail = context.WithCancelCause(ctx)
 	end, err := s.rt.o.Journal.Begin(a.ctx, a.token, Attempt{
 		Turn: t, Thread: s.thread, Runtime: s.rt.cfg, Session: s.id, Address: s.address,
-		Prompt: prompt, turn: ctx, session: s,
+		Prompt: prompt, turn: ctx, session: s, Heard: func() { a.heard.Store(true) },
 		Fail: func(err error) {
 			if err == nil {
 				err = errors.New("the journal failed, and didn't say why")
@@ -131,6 +139,13 @@ func (a *attempt) failed() error {
 		return err
 	}
 	return nil
+}
+
+// unheard is how a turn fails whose agent has done its work without the journal.
+// Nobody knows what it did, and a turn that is cut off runs again and would do all
+// of that twice. So it must not look as if all were well.
+func (s *session) unheard() error {
+	return fmt.Errorf("the agent finished without asking the journal, so nothing that it did is recorded, and an interrupted turn would do it again: aw's manifest %q on awman's machine has to name the journal as its first hook", s.rt.cfg.Manifest)
 }
 
 // errAttemptOver ends the ctx of an attempt whose journal has not failed.

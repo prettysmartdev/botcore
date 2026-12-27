@@ -36,8 +36,14 @@ func (x *hosted) raw(run *daemontest.Run, method, path, body string) (status int
 }
 
 // ask has a model call begin, with the conversation of messages, and returns its
-// name.
+// name. Like aw, the agent has asked for the conversation before the turn then.
 func (x *hosted) ask(run *daemontest.Run, key string, messages ...string) (name journal.Hash, status int, answer string) {
+	x.t.Helper()
+	x.raw(run, "GET", "/v1/history", "")
+	return x.askOnly(run, key, messages...)
+}
+
+func (x *hosted) askOnly(run *daemontest.Run, key string, messages ...string) (name journal.Hash, status int, answer string) {
 	x.t.Helper()
 	for _, m := range messages {
 		name = journal.Chain(name, []byte(m))

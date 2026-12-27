@@ -159,6 +159,8 @@ func refusal(res *http.Response, secrets map[string]Secret) error {
 	var body struct {
 		Error string `json:"error"`
 		Code  string `json:"code"`
+		// It has another form for each code, so it is read by itself.
+		Details json.RawMessage `json:"details"`
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody))
 	if err == nil && json.Unmarshal(data, &body) == nil {
@@ -166,6 +168,10 @@ func refusal(res *http.Response, secrets map[string]Secret) error {
 			body.Error = Hide(body.Error, string(value), hidden)
 		}
 		e.Code, e.Message = body.Code, cut(body.Error, maxErrorText)
+		var missed struct{ Path, Reason string }
+		if body.Code == SnapshotIncomplete && json.Unmarshal(body.Details, &missed) == nil {
+			e.Path, e.Reason = cut(missed.Path, maxErrorText), missed.Reason
+		}
 	}
 	if e.Message == "" {
 		e.Message = strings.ToLower(http.StatusText(res.StatusCode))
