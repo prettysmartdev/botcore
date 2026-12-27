@@ -533,6 +533,23 @@ type openCall struct {
 	step   *heldStep
 }
 
+// finish has the step's function return an outcome, unless it has returned
+// already, and waits until the step is done. It returns false if the turn is over
+// before that: the SDK may still be at it, and nobody can wait for that.
+func (c *openCall) finish(o outcome) bool {
+	select {
+	case c.step.outcome <- o:
+	case <-c.step.done:
+	case <-c.r.a.turn.Done():
+	}
+	select {
+	case <-c.step.done:
+		return true
+	case <-c.r.a.turn.Done():
+		return false
+	}
+}
+
 // store ends the call's step and returns once that is stored. If it can't be,
 // the attempt is over.
 func (c *openCall) store(o outcome) error {
@@ -540,11 +557,7 @@ func (c *openCall) store(o outcome) error {
 	if r.isBroken() {
 		return errOver
 	}
-	c.step.outcome <- o
-	select {
-	case <-c.step.done:
-	case <-r.a.turn.Done():
-		// The SDK may still be at it, and nobody can wait for that.
+	if !c.finish(o) {
 		return errOver
 	}
 	err := c.step.err
@@ -640,9 +653,5 @@ func (c *openCall) Abandon(reason error) {
 	}
 	// A Pure or Idempotent step is as if it had not run. For a Once step this is
 	// stored, and read as unknown. If the turn is over, nothing is.
-	c.step.outcome <- outcome{err: errors.New("the agent's command ended before this call did, so its outcome is unknown")}
-	select {
-	case <-c.step.done:
-	case <-c.r.a.turn.Done():
-	}
+	c.finish(outcome{err: errors.New("the agent's command ended before this call did, so its outcome is unknown")})
 }
