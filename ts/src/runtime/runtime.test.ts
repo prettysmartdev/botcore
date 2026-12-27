@@ -739,3 +739,9 @@ test("custom makes a runtime of a function", async () => {
   assert.deepEqual(s.ends, [{ ...done, result: `"hi"` }]);
   assert.deepEqual(s.hellos[0]?.runtimes, [{ name: "agent", version: "2", replay: false, steer: false, park: true }]);
 });
+
+// A runtime may log its turn as it is.
+test("a turn can be written as JSON, for a log", async () => {
+  const s = await runTurn({}, async (turn) => void JSON.stringify(turn));
+  assert.deepEqual(s.ends, [done]);
+});

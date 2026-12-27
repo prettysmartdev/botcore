@@ -32,7 +32,7 @@ export class TurnRun implements Turn {
   readonly log: Log;
   // Ends when the turn has to stop.
   readonly #lifetime: Lifetime;
-  readonly hold: Hold;
+  readonly #hold: Hold;
   readonly #input: Message[];
   /** The steps that ran here. */
   readonly #began = new Set<string>();
@@ -52,13 +52,18 @@ export class TurnRun implements Turn {
   #status: Fate = "failed";
   #failure: unknown;
 
+  /** What the turn runs under. It is no property of its own, so that a turn can still be written as JSON: it has a BigInt in it. */
+  get hold(): Hold {
+    return this.#hold;
+  }
+
   constructor(hold: Hold, telemetry: Telemetry, { thread, turn: info }: Assignment) {
     this.id = info.id;
     this.#telemetry = telemetry;
     this.#about = { thread: thread.id, turn: info.id, tenantId: info.tenantId, runtimeId: info.runtimeId };
     this.#span = telemetry.turn(info.trace, { ...this.#about, attempt: info.attempt });
     this.#input = info.input;
-    this.hold = hold;
+    this.#hold = hold;
     this.log = hold.log.with({ turn: info.id });
     this.#lifetime = new Lifetime(hold.work.signal);
     hold.setTurn(info.id, this.#lifetime);
