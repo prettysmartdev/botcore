@@ -462,7 +462,8 @@ func Listen(address string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the journal needs an IP address and a port to listen on, and %q is not that", address)
 	}
-	if at.Addr().Unmap().IsUnspecified() {
+	// An address with a zone is never equal to "::", so the zone is taken off first.
+	if at.Addr().WithZone("").Unmap().IsUnspecified() {
 		return nil, fmt.Errorf("the journal must not listen on all interfaces, as %q asks for", address)
 	}
 	network := "tcp6"
