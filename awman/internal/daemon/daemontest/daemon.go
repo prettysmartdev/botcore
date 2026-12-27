@@ -85,6 +85,7 @@ type Daemon struct {
 	hostAddress   string // empty if awman gives none
 	snapshotsOff  bool
 	holdSnapshots bool
+	look          func(session string) (string, bool) // see Look
 	failSnapshots string
 	busyReleases  int
 	incomplete    [2]string // the path and the reason of what a snapshot would miss

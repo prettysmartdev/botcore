@@ -254,3 +254,46 @@ func TestBranchComesAfterSnapshots(t *testing.T) {
 		t.Errorf("with somebody else's push on top, a clone from the older snapshot has %q, want the branch as it is", got)
 	}
 }
+
+// awman gives the exit code of a killed container, and a runner knows by it that
+// the agent has not failed by itself.
+func TestKilledProcess(t *testing.T) {
+	c, dir := shell(t)
+	for script, want := range map[string]string{
+		"kill -9 $$": "exited with status 137",
+		"exit 137":   "ended: exit status 137",
+		"kill $$":    "ended: signal: terminated",
+	} {
+		cmd := ended(t, c, submit(t, c, newSession(t, c), "p", script))
+		if cmd.Status != daemon.Failed || cmd.Result.FailureCode != "agent_turn_failed" || !strings.HasSuffix(cmd.Result.FailureMessage, "the agent in "+dir+" "+want) {
+			t.Errorf("%s: %+v", script, cmd.Result)
+		}
+	}
+}
+
+// With Look, a snapshot has the files that are there, and not those that the
+// agent spoke of.
+func TestSnapshotLooks(t *testing.T) {
+	d, dir := shellDaemon(t)
+	c := d.Client()
+	s := newSnapshots(t, c, "")
+	d.Look(func(session string) (string, bool) {
+		b, err := os.ReadFile(filepath.Join(dir, "f"))
+		return session[:3] + string(b), err == nil
+	})
+	d.SetFiles(s, "spoken of")
+	for _, want := range []string{"spoken of", "ses1", "ses2"} {
+		if want != "spoken of" {
+			if err := os.WriteFile(filepath.Join(dir, "f"), []byte(want[3:]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, err := c.TakeSnapshot(t.Context(), s, daemon.TakeSnapshot{Epoch: 1, Wait: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Files(s); got != want || n.State != daemon.SnapshotStored || !n.Changed {
+			t.Errorf("the snapshot %+v has %q, want %q", n, got, want)
+		}
+	}
+}
