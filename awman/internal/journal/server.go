@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +29,22 @@ const (
 	// them at once.
 	rate  = 100
 	burst = 200
+	// maxHeld is how much the bodies of the open requests may have together. A
+	// body stays in memory until its request is answered, and an `end` can be
+	// held for long. A request that finds too little room waits.
+	maxHeld = 8 * maxBody
+)
+
+// The limits of all tokens together, so that the memory a server needs doesn't grow
+// with the number of runs. What finds no room waits.
+const (
+	// maxRead is how much the bodies may have that are arriving or being looked
+	// at. It is more than one token can fill, so that no run can keep the others
+	// waiting.
+	maxRead = 4 * maxHeld
+	// maxParsed is how many bodies may be looked at, once they have arrived. That
+	// can take several times the size of a body, and is over in a moment.
+	maxParsed = 8
 )
 
 // transferTime is how long a body may take to arrive, and an answer to leave.
@@ -41,6 +56,8 @@ const transferTime = 30 * time.Second
 type Server struct {
 	logger *slog.Logger
 	now    func() time.Time
+	// reading has maxRead, and parsing maxParsed.
+	reading, parsing *room
 
 	mu sync.Mutex
 	// attempts are by the SHA-256 of their token.
@@ -52,6 +69,8 @@ type Attempt struct {
 	server  *Server
 	token   Hash
 	journal *Journal
+	// held has maxHeld.
+	held *room
 
 	mu    sync.Mutex
 	open  int
@@ -65,7 +84,7 @@ func NewServer(logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{logger: logger, now: time.Now, attempts: map[Hash]*Attempt{}}
+	return &Server{logger: logger, now: time.Now, reading: newRoom(maxRead), parsing: newRoom(maxParsed), attempts: map[Hash]*Attempt{}}
 }
 
 // Register lets the requests with this token in. Each attempt needs a token of
@@ -76,7 +95,7 @@ func (s *Server) Register(token string, log Log) (*Attempt, error) {
 	if token == "" || strings.ContainsFunc(token, odd) {
 		return nil, errors.New("a token has to be printable ASCII without spaces")
 	}
-	a := &Attempt{server: s, token: sha256.Sum256([]byte(token)), spare: burst, last: s.now()}
+	a := &Attempt{server: s, token: sha256.Sum256([]byte(token)), held: newRoom(maxHeld), spare: burst, last: s.now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.attempts[a.token] != nil {
@@ -171,6 +190,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// this waits for the Log in any case.
 	defer a.leave()
 
+	// What waits doesn't wait longer than aw or the attempt.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(a.journal.ctx, cancel)()
+	size := r.ContentLength
+	switch {
+	case size < 0: // it doesn't say
+		size = maxBody
+	case size > maxBody: // it is refused
+		size = 0
+	}
+	if err := a.held.take(ctx, size); err != nil {
+		respond(w, token, nil, a.gone(err))
+		return
+	}
+	defer a.held.give(size)
+	if err := s.reading.take(ctx, size); err != nil {
+		respond(w, token, nil, a.gone(err))
+		return
+	}
+	arrived := sync.OnceFunc(func() { s.reading.give(size) })
+	defer arrived()
+
 	body, err := a.read(w, r)
 	if err != nil {
 		respond(w, token, nil, err)
@@ -189,7 +231,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				done <- result{err: refuse(http.StatusInternalServerError, "the journal could not answer")}
 			}
 		}()
-		answer, err := a.answer(r.Context(), r.Method+" "+r.URL.Path, token, body)
+		if err := s.parsing.take(ctx, 1); err != nil {
+			done <- result{err: a.gone(err)}
+			return
+		}
+		read := sync.OnceFunc(func() { s.parsing.give(1); arrived() })
+		defer read()
+		answer, err := a.answer(r.Context(), r.Method+" "+r.URL.Path, token, body, read)
 		done <- result{answer, err}
 	}()
 	var got result
@@ -204,6 +252,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	respond(w, token, got.answer, got.err)
 }
 
+// gone is why a request stopped waiting: the attempt has ended, or err.
+func (a *Attempt) gone(err error) error {
+	if a.journal.ctx.Err() != nil {
+		return ErrEnded
+	}
+	return err
+}
+
 // read reads the body of a request.
 func (a *Attempt) read(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	tooLarge := refuse(http.StatusRequestEntityTooLarge, "the body is larger than %d bytes", maxBody)
@@ -214,7 +270,12 @@ func (a *Attempt) read(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	conn := http.NewResponseController(w)
 	_ = conn.SetReadDeadline(time.Now().Add(transferTime))
 	stop := context.AfterFunc(a.journal.ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	var buffer bytes.Buffer
+	if r.ContentLength > 0 {
+		// Otherwise it is copied several times while it grows.
+		buffer.Grow(int(r.ContentLength) + bytes.MinRead)
+	}
+	_, err := buffer.ReadFrom(http.MaxBytesReader(w, r.Body, maxBody))
 	stop()
 	if err != nil || a.journal.ctx.Err() != nil {
 		// Otherwise the server would wait for the rest before it answers.
@@ -232,17 +293,19 @@ func (a *Attempt) read(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	// From here on nothing is read but whether aw is still there, and an answer
 	// can take long.
 	_ = conn.SetReadDeadline(time.Time{})
-	return body, nil
+	return buffer.Bytes(), nil
 }
 
-// answer is the body of a success. It is empty for an `end`.
-func (a *Attempt) answer(ctx context.Context, function, token string, body []byte) ([]byte, error) {
+// answer is the body of a success. It is empty for an `end`. read is called once
+// all of the request's body was looked at.
+func (a *Attempt) answer(ctx context.Context, function, token string, body []byte, read func()) ([]byte, error) {
 	switch function {
 	case "POST /v1/calls/begin":
-		return a.journal.begin(ctx, body, token)
+		return a.journal.begin(ctx, body, token, read)
 	case "POST /v1/calls/end":
-		return nil, a.journal.End(ctx, body)
+		return nil, a.journal.end(ctx, body, read)
 	case "GET /v1/history":
+		read()
 		return a.journal.History(ctx)
 	default:
 		return nil, refuse(http.StatusNotFound, "the journal has no such request")

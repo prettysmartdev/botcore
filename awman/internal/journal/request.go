@@ -3,6 +3,7 @@ package journal
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,6 +26,11 @@ func refuse(status int, format string, args ...any) *Refusal {
 // maxKey is how long a key may be, in bytes. It ends up in an index of botcore's
 // database.
 const maxKey = 512
+
+// maxNew is how many messages may come with one call. The first call after a
+// restart brings the whole conversation, and no model takes one with nearly as
+// many.
+const maxNew = 1 << 16
 
 // begin is the body of a `begin`.
 type begin struct {
@@ -228,7 +234,17 @@ func (b *begin) readModel() error {
 	if raw, err = messages.need("new"); err != nil {
 		return fmt.Errorf("its `messages`: %w", err)
 	}
-	if m.messages, err = items(raw); err != nil {
+	err = items(raw, func(message []byte) error {
+		if len(m.messages) == maxNew {
+			return fmt.Errorf("it has more than %d messages", maxNew)
+		}
+		if message[0] != '{' {
+			return errors.New("one of its messages is not an object")
+		}
+		m.messages = append(m.messages, message)
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("its `new`: %w", err)
 	}
 	if messages["base"] == nil {
@@ -255,32 +271,26 @@ func (b *begin) readModel() error {
 // references are the keys of the tool calls whose stored results a message
 // names.
 func references(message json.RawMessage) ([]string, error) {
-	if message[0] != '{' {
-		return nil, nil
-	}
 	f, err := readFields(message, "parts")
 	if err != nil || f["parts"] == nil || f["parts"][0] != '[' {
 		return nil, err
 	}
-	parts, err := items(f["parts"])
-	if err != nil {
-		return nil, err
-	}
 	var keys []string
-	for _, part := range parts {
+	err = items(f["parts"], func(part []byte) error {
 		if part[0] != '{' {
-			continue
+			return nil
 		}
 		f, err := readFields(part, "type", "stored")
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if f["type"] == nil || f["stored"] == nil || f["type"][0] != '"' || f["stored"][0] != '"' {
-			continue
+			return nil
 		}
 		if unquote(f["type"]) == "tool-result" {
 			keys = append(keys, unquote(f["stored"]))
 		}
-	}
-	return keys, nil
+		return nil
+	})
+	return keys, err
 }

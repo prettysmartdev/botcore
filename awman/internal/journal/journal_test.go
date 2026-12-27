@@ -290,8 +290,11 @@ func TestTheBodiesOfTheProtocolPage(t *testing.T) {
 
 	// The run after it, which builds on the history.
 	log = newMemory()
-	var err error
-	if log.history, err = items([]byte(part(read("history"), "messages"))); err != nil {
+	err := items([]byte(part(read("history"), "messages")), func(message []byte) error {
+		log.history = append(log.history, message)
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	j = attempt(t, log)

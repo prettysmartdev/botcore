@@ -159,12 +159,13 @@ func (j *Journal) leave() {
 // Begin answers a `begin` with the body of a success. Its errors are a
 // *Refusal, ErrEnded, or that of ctx, which is the request's.
 func (j *Journal) Begin(ctx context.Context, body []byte) ([]byte, error) {
-	return j.begin(ctx, body, "")
+	return j.begin(ctx, body, "", func() {})
 }
 
 // begin is Begin for a request that came with token. A call must not be named
-// after it: names are logged and shown to everyone who can read the thread.
-func (j *Journal) begin(ctx context.Context, body []byte, token string) ([]byte, error) {
+// after it: names are logged and shown to everyone who can read the thread. read
+// is called once all of the body was looked at.
+func (j *Journal) begin(ctx context.Context, body []byte, token string, read func()) ([]byte, error) {
 	if err := j.enter(); err != nil {
 		return nil, err
 	}
@@ -177,8 +178,17 @@ func (j *Journal) begin(ctx context.Context, body []byte, token string) ([]byte,
 		return nil, refuse(http.StatusBadRequest, "a call cannot be named after the run's token")
 	}
 	if b.kind == Model {
-		return j.beginModel(ctx, b)
+		q, err := j.question(b)
+		if err != nil {
+			return nil, err
+		}
+		if q == nil {
+			return []byte(answerWhole), nil
+		}
+		read()
+		return j.beginModel(ctx, b, q)
 	}
+	read()
 	return j.beginTool(ctx, b)
 }
 
@@ -235,14 +245,7 @@ func (j *Journal) beginTool(ctx context.Context, b *begin) ([]byte, error) {
 	}
 }
 
-func (j *Journal) beginModel(ctx context.Context, b *begin) ([]byte, error) {
-	q, err := j.question(b)
-	if err != nil {
-		return nil, err
-	}
-	if q == nil {
-		return []byte(answerWhole), nil
-	}
+func (j *Journal) beginModel(ctx context.Context, b *begin, q *Question) ([]byte, error) {
 	c, err := j.take(ctx, b.kind, b.key)
 	if err != nil {
 		return nil, err
@@ -339,16 +342,15 @@ func (j *Journal) question(b *begin) (*Question, error) {
 	if missing {
 		return nil, nil
 	}
-	q.New = make([]Message, 0, len(m.messages))
+	// What is kept of each message is only made once it is known that they are
+	// the right ones.
+	q.Names.Messages = last
 	for _, message := range m.messages {
-		next := Chain(last, message)
-		q.New = append(q.New, Message{Name: next, Before: last, JSON: message})
-		last = next
+		q.Names.Messages = Chain(q.Names.Messages, message)
 	}
-	if last.String() != m.name {
+	if q.Names.Messages.String() != m.name {
 		return nil, refuse(http.StatusBadRequest, "the conversation of call %s is not the one its `sha256` names", b.key)
 	}
-	q.Names.Messages = last
 	for _, message := range m.messages {
 		keys, err := references(message)
 		if err != nil {
@@ -359,6 +361,12 @@ func (j *Journal) question(b *begin) (*Question, error) {
 				return nil, refuse(http.StatusConflict, "the conversation of call %s has the result of call %s, which is not stored in this run", b.key, shorten(key))
 			}
 		}
+	}
+	q.New = make([]Message, 0, len(m.messages))
+	for _, message := range m.messages {
+		next := Chain(last, message)
+		q.New = append(q.New, Message{Name: next, Before: last, JSON: message})
+		last = next
 	}
 	return q, nil
 }
@@ -453,6 +461,11 @@ func (j *Journal) open(ctx context.Context, c *call, r Request) (Opened, error) 
 // End answers an `end`: without an error, the output is stored, or its Log
 // allows to say so. The errors are those of Begin.
 func (j *Journal) End(ctx context.Context, body []byte) error {
+	return j.end(ctx, body, func() {})
+}
+
+// end is End. read is as for begin.
+func (j *Journal) end(ctx context.Context, body []byte, read func()) error {
 	if err := j.enter(); err != nil {
 		return err
 	}
@@ -461,6 +474,7 @@ func (j *Journal) End(ctx context.Context, body []byte) error {
 	if err != nil {
 		return err
 	}
+	read()
 	never := refuse(http.StatusConflict, "call %s never began in this run", e.key)
 	if !j.has(id{e.kind, e.key}) {
 		return never

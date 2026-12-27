@@ -622,7 +622,9 @@ func TestAnInputWithoutAValueIsRefused(t *testing.T) {
 	setup := fmt.Sprintf(`,"system":[],"tools":[],"system_sha256":%q,"tools_sha256":%q`, empty, empty)
 	unreadable(model("[]", setup), "m")
 	unreadable(model(`{"base":null,"new":[1e999],"sha256":""}`, setup), "m")
-	odd := `{"base":null,"new":["x",{"parts":1}],"sha256":""}`
+	// The example takes a message that is not an object as far as its hash.
+	unreadable(model(`{"base":null,"new":["x"],"sha256":""}`, setup), "m")
+	odd := `{"base":null,"new":[{"role":"x"},{"parts":1}],"sha256":""}`
 	c.want(model(odd, setup), result{400, "the conversation of call m is not the one its `sha256` names"})
 	if got := model(odd, ""); got.status != 400 {
 		t.Errorf("without the hashes: %v", got)

@@ -23,6 +23,18 @@ import (
 // maxDepth is how deep a body may nest.
 const maxDepth = 512
 
+// What a body may be made of. Values that take a few bytes in a body cost far more
+// time and memory to read than their bytes, so there is a limit beside that of the
+// size. A conversation of aw's has about one value for each 20 bytes, and a body of
+// 8 MiB with nothing but short tool calls has half of these.
+const (
+	maxValues = 1_000_000
+	// maxFields is for the objects in what is compared by its value: a call's
+	// arguments, params and meta. All their fields are in memory at once. A model
+	// writes the arguments, and would need hours for this many.
+	maxFields = 100_000
+)
+
 // Hash is a SHA-256.
 type Hash [sha256.Size]byte
 
@@ -46,6 +58,9 @@ type reader struct {
 	data  []byte
 	at    int
 	depth int
+	// values counts the items of arrays and the fields of objects, and fields
+	// those that hash keeps.
+	values, fields int
 	// strict refuses what is well formed and has no value: a number that is
 	// too large, and half of a surrogate pair. It could not be compared with
 	// what a rerun sends.
@@ -166,6 +181,9 @@ func (r *reader) list(open, end byte, item func() error) error {
 		return nil
 	}
 	for {
+		if r.values++; r.values > maxValues {
+			return r.fail("it has more than %d values", maxValues)
+		}
 		r.space()
 		if err := item(); err != nil {
 			return err
@@ -364,19 +382,20 @@ func (f fields) text(name string) (string, error) {
 	return unquote(raw), nil
 }
 
-// items are the values in an array.
-func items(raw []byte) ([]json.RawMessage, error) {
+// items calls item for each value in an array.
+func items(raw []byte, item func(value []byte) error) error {
 	r := &reader{data: raw}
-	var list []json.RawMessage
 	err := r.array(func() error {
 		value, err := r.value()
-		list = append(list, value)
-		return err
+		if err != nil {
+			return err
+		}
+		return item(value)
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return list, r.end()
+	return r.end()
 }
 
 // valueHash is a hash that two JSON texts share only if they have the same
@@ -409,6 +428,9 @@ func (r *reader) hash() (Hash, error) {
 		}
 		var members []member
 		err := r.object(func(quoted []byte) error {
+			if r.fields++; r.fields > maxFields {
+				return r.fail("it has more than %d fields", maxFields)
+			}
 			value, err := r.hash()
 			members = append(members, member{unquote(quoted), value})
 			return err
