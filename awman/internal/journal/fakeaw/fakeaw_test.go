@@ -31,7 +31,7 @@ const (
  "output": [{"type": "text-delta", "text": "Let me look."},
             {"type": "tool-call", "id": "toolu_01", "name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"},
             {"type": "usage", "input-tokens": 412, "output-tokens": 38, "cache-read-tokens": null,
-             "cache-write-tokens": null, "model": "claude-opus-5-5", "cost-usd": null, "reasoning-tokens": null},
+             "cache-write-tokens": null, "model": "some-model", "cost-usd": null, "reasoning-tokens": null},
             {"type": "stop", "reason": "tool-use"}]}`
 	pageEndTool = `{"kind": "tool", "key": "toolu_01",
  "output": {"call-id": "toolu_01", "content": [{"type": "text", "text": "buy milk"}],
@@ -74,7 +74,7 @@ func TestTheExamplesOfThePage(t *testing.T) {
 	o := pageOptions(j)
 	o.Model = func(_ context.Context, c []Message) ([]Event, error) {
 		if len(c) == 1 && c[0].Text() == "what do my notes say?" {
-			model := "claude-opus-5-5"
+			model := "some-model"
 			a := Answer("Let me look.", Call{"toolu_01", "read_file", `{"path":"notes.txt"}`})
 			a[2].Usage = &Usage{Input: 412, Output: 38, Model: &model}
 			same(t, "the end of model/1", endModel("model/1", last(sentAs(c)), a), compact(t, pageEndModel))
