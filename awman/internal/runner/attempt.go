@@ -86,7 +86,7 @@ type attempt struct {
 
 // begin makes a token for one command and has the journal accept it.
 func (s *session) begin(ctx context.Context, t runtime.Turn, prompt string) (*attempt, error) {
-	a := &attempt{ctx: ctx, turn: ctx, end: func() {}}
+	a := &attempt{ctx: ctx, turn: ctx, end: func() {}, settle: func() (string, error) { return "", nil }}
 	if !s.rt.cfg.Journal {
 		return a, nil
 	}
@@ -118,7 +118,7 @@ func (s *session) begin(ctx context.Context, t runtime.Turn, prompt string) (*at
 	}
 	once := sync.OnceValue(end)
 	a.settle = func() (string, error) { return once(), a.failed() }
-	a.end = func() { once(); fail(nil) }
+	a.end = func() { once(); fail(errAttemptOver) }
 	// The token is refused in the moment the turn has to stop, and not only
 	// once awman has stopped the agent.
 	context.AfterFunc(ctx, func() { once() })
@@ -127,11 +127,14 @@ func (s *session) begin(ctx context.Context, t runtime.Turn, prompt string) (*at
 
 // failed is why the journal had the attempt stopped, or nil.
 func (a *attempt) failed() error {
-	if a.turn.Err() != nil || a.ctx.Err() == nil {
-		return nil
+	if err := context.Cause(a.ctx); a.turn.Err() == nil && !errors.Is(err, errAttemptOver) {
+		return err
 	}
-	return context.Cause(a.ctx)
+	return nil
 }
+
+// errAttemptOver ends the ctx of an attempt whose journal has not failed.
+var errAttemptOver = errors.New("the attempt is over")
 
 // hide takes the token out of a text. The agent has it in its environment, so
 // it can print it. awman cuts long texts, so there can be only a piece of it.

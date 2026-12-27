@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -461,6 +462,60 @@ func TestRunAsksForSomethingElse(t *testing.T) {
 			})
 			x.fails("one", "the agent asks for something else than when the turn ran before: "+what)
 			x.want(t, "first")
+		})
+	}
+}
+
+// Another command is as good as the one that was interrupted. But if a snapshot
+// has failed, what the turn did is not safe, and it has to stop.
+func TestAFailureOutlastsTheCommand(t *testing.T) {
+	for name, answered := range map[string]bool{"no answer to the submission": false, "a second attempt": true} {
+		t.Run(name, func(t *testing.T) {
+			var x *hosted
+			submitted := 0
+			taken := make(chan struct{})
+			x = startHosted(t, setup{o: Options{StopWait: time.Second}, api: func(_ *fixture, p *process) {
+				p.submit = func(ctx context.Context, _ daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
+					submitted++
+					c, err := next(ctx)
+					if answered || submitted > 1 || err != nil {
+						return c, err
+					}
+					<-taken
+					return daemon.Command{}, errors.New("the connection broke")
+				}
+				p.again = func(ev daemon.Event) bool { return answered && ev.Text == "again" }
+			}})
+			x.says("one", "act:a:first")
+			x.d.HoldSnapshots(true)
+			x.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
+				var once sync.Once
+				x.watch(func(m fakeaw.Moment, _ func()) {
+					if m.What == fakeaw.Stored && m.Key == "a" {
+						once.Do(func() { close(taken); run.Output("again") })
+					}
+				})
+				return x.aw(ctx, run)
+			})
+			turn := x.Submit("one")
+			x.untilClosed("the call", taken)
+			// The snapshot is still on its way when the runner has stopped the agent.
+			x.until("the agent to be stopped", func() bool {
+				all := x.d.Commands()
+				return len(all) > 0 && (daemon.Command{Status: all[0].Status}).Ended()
+			})
+			x.d.FailSnapshots("push_failed")
+			x.d.HoldSnapshots(false)
+			x.failed(turn, "awman could not store a snapshot of the thread's files (push_failed)")
+			if submitted != 1 || x.state(turn, "a") == "done" {
+				t.Errorf("%d commands were submitted, and a is %s", submitted, x.state(turn, "a"))
+			}
+			x.want(t, "first")
+			x.d.FailSnapshots("")
+			x.must("two")
+			if !strings.Contains(x.lastAsked(), cutOff) {
+				t.Errorf("the next turn was told %s", x.lastAsked())
+			}
 		})
 	}
 }

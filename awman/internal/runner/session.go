@@ -325,6 +325,20 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		go a.end()
 		s.stop(late.context(), own, cmd.ID)
 	}
+	// instead waits until the journal has let go of the attempt, and returns err,
+	// or why the journal has failed. That can still happen after the agent was
+	// stopped, for an output that is only taken by then, and no other command may
+	// follow it.
+	instead := func(err error) error {
+		_, failed := a.settle()
+		switch {
+		case ctx.Err() != nil:
+			return context.Cause(ctx)
+		case failed != nil:
+			return failed
+		}
+		return err
+	}
 	// Once: if this step began and never ended, and a turn without a journal ever
 	// ran again, it would fail here instead of giving the agent the same prompt
 	// twice. If the step had ended, the check after it does the same.
@@ -374,7 +388,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 			s.sweep(late.context(), own)
 			// With a journal it can be tried again: should awman have the command
 			// after all, its agent can do nothing, because its token is refused.
-			err = &unanswered{err}
+			err = instead(&unanswered{err})
 		}
 		return end, recovered, try, err
 	}
@@ -404,37 +418,26 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		}
 	}
 	lost := <-followed
-	broken := a.failed()
 	switch {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil, a.failed() != nil:
 		stop()
-		return end, recovered, try, context.Cause(ctx)
-	case broken != nil:
-		stop()
-		return end, recovered, try, broken
+		return end, recovered, try, instead(errOver)
 	case failed != nil:
 		stop()
-		return end, recovered, try, failed
+		return end, recovered, try, instead(failed)
 	case lost != nil:
 		log.Error("lost the command", "error", a.hidden(lost))
 		stop()
 		if errors.Is(lost, errRerun) {
-			return end, recovered, try, errRerun
+			return end, recovered, try, instead(errRerun)
 		}
-		return end, recovered, try, fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost))
+		return end, recovered, try, instead(fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost)))
 	}
 
 	end, err = s.ended(a.ctx, cmd.ID)
 	if err != nil {
-		failed := a.failed()
 		stop()
-		switch {
-		case ctx.Err() != nil:
-			return end, recovered, try, context.Cause(ctx)
-		case failed != nil:
-			return end, recovered, try, failed
-		}
-		return end, recovered, try, fmt.Errorf("asking awman how the command ended: %w", clean(err))
+		return end, recovered, try, instead(fmt.Errorf("asking awman how the command ended: %w", clean(err)))
 	}
 	if s.rt.cfg.Journal {
 		// The turn must not end well before all that the agent was given an

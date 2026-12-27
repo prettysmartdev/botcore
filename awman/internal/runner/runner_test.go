@@ -127,6 +127,7 @@ type process struct {
 	command    func(ctx context.Context, id string, next func() (daemon.Command, error)) (daemon.Command, error)
 	unfinished func(next func() ([]daemon.Command, error)) ([]daemon.Command, error)
 	events     func(daemon.Event)                     // sees each one before the runner does
+	again      func(daemon.Event) bool                // makes one of a second attempt
 	release    func(ctx context.Context, keep string) // runs before a release reaches awman
 	create     func(daemon.Session) daemon.Session    // changes awman's answer
 
@@ -231,6 +232,9 @@ func (p *process) Events(ctx context.Context, id, after string) iter.Seq2[daemon
 			}
 			if err == nil && p.events != nil {
 				p.events(ev)
+			}
+			if err == nil && p.again != nil && p.again(ev) {
+				ev.Attempt = 2
 			}
 			if !yield(ev, err) || err != nil {
 				return
