@@ -63,6 +63,11 @@ type session struct {
 // errRerun says that awman started a command a second time.
 var errRerun = errors.New("awman started the agent's command again by itself, so the runner stopped it")
 
+// unanswered is the error of a command that awman may have or not.
+type unanswered struct{ error }
+
+func (u *unanswered) Unwrap() error { return u.error }
+
 // conversationRefused has awman's codes for a command that it refused because
 // of the conversation to go on in: the agent has no files of it, or awman
 // can't hand it to the agent any more. awman refuses before it starts
@@ -120,15 +125,18 @@ func (s *session) run(ctx context.Context, t runtime.Turn) error {
 		return err
 	}
 	late := &after{turn: ctx, o: s.rt.o}
-	defer late.close()
+	defer func() { late.close() }()
 	rec := &recorder{s: s, t: t}
 	var forgot, closed bool // what was done to get a refused command through
 	starts := 1
 	for next := 1; ; {
 		end, recovered, try, err := s.command(ctx, t, late, rec, prompt, next)
 		next = try + 1
-		if s.rt.cfg.Journal && starts < maxStarts && ctx.Err() == nil && (errors.Is(err, errRerun) || err == nil && wasInterrupted(end)) {
+		if s.rt.cfg.Journal && starts < maxStarts && ctx.Err() == nil && (errors.Is(err, errRerun) || errors.As(err, new(*unanswered)) || err == nil && wasInterrupted(end)) {
 			starts++
+			// The next command gets the whole time to be stopped in.
+			late.close()
+			late = &after{turn: ctx, o: s.rt.o}
 			// A new command, whose agent gets back what is stored.
 			failure := ""
 			if end.Result != nil {
@@ -364,6 +372,9 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		case unknown:
 			go a.end()
 			s.sweep(late.context(), own)
+			// With a journal it can be tried again: should awman have the command
+			// after all, its agent can do nothing, because its token is refused.
+			err = &unanswered{err}
 		}
 		return end, recovered, try, err
 	}

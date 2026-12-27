@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prettysmartdev/botcore/awman/internal/config"
+	"github.com/prettysmartdev/botcore/awman/internal/daemon"
 	"github.com/prettysmartdev/botcore/awman/internal/daemon/daemontest"
 	"github.com/prettysmartdev/botcore/awman/internal/journal/fakeaw"
 	"github.com/prettysmartdev/botcore/sdk/core"
@@ -327,6 +328,68 @@ func TestHostedAgentFails(t *testing.T) {
 	})
 	x.fails("one", "(agent_turn_failed)")
 	x.wantStarts("one", 1)
+}
+
+// A command whose submission got no answer is stopped, if awman has it, and
+// the turn gets another one.
+func TestHostedSubmitGetsNoAnswer(t *testing.T) {
+	for name, arrives := range map[string]bool{"arrived": true, "lost": false} {
+		t.Run(name, func(t *testing.T) {
+			var x *hosted
+			n := 0
+			x = startHosted(t, setup{o: Options{StopWait: time.Second}, api: func(_ *fixture, p *process) {
+				p.submit = func(ctx context.Context, _ daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
+					if n++; n > 1 {
+						return next(ctx)
+					}
+					if arrives {
+						if _, err := next(ctx); err != nil {
+							t.Error(err)
+						}
+					}
+					return daemon.Command{}, errors.New("the connection broke")
+				}
+			}})
+			x.says("one", "act:a:first")
+			x.must("one")
+			if n != 2 {
+				t.Errorf("%d commands were submitted", n)
+			}
+			// The first agent can have begun the call before it was refused.
+			if got := x.total(); got > 1 {
+				t.Errorf("the action happened %d times", got)
+			}
+			x.wantNothingAlive()
+		})
+	}
+}
+
+// Stopping an agent has all of its time also after an earlier one of the turn has
+// used it up.
+func TestHostedAgentIsStoppedAfterAnother(t *testing.T) {
+	n := 0
+	x := startHosted(t, setup{o: Options{StopWait: 300 * time.Millisecond}, api: func(_ *fixture, p *process) {
+		p.submit = func(ctx context.Context, _ daemon.NewCommand, next func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
+			if n++; n > 1 {
+				return next(ctx)
+			}
+			return daemon.Command{}, errors.New("the connection broke")
+		}
+	}})
+	alive := make(chan struct{})
+	x.d.Agent(func(ctx context.Context, _ *daemontest.Run) error {
+		close(alive)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	turn := x.Submit("one")
+	x.untilClosed("the second agent", alive)
+	x.Cancel(turn)
+	x.end(turn, runtimetest.Cancelled)
+	x.wantNothingAlive()
+	if strings.Contains(x.log.String(), "could not cancel the command") {
+		t.Error("the runner had no time left to stop the agent before the turn ended")
+	}
 }
 
 func TestHostedAgentIsKilledTooOften(t *testing.T) {
