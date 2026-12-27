@@ -246,7 +246,7 @@ func TestAttemptIsAlwaysEnded(t *testing.T) {
 				_, _ = next(ctx)
 				return daemon.Command{}, errors.New("the connection broke")
 			}
-		}, want: runtimetest.Failed},
+		}, want: runtimetest.Failed, starts: maxStarts},
 		"a refused submission": {agent: hold, change: func(_ *fixture, p *process) {
 			p.submit = func(context.Context, daemon.NewCommand, func(context.Context) (daemon.Command, error)) (daemon.Command, error) {
 				return daemon.Command{}, &daemon.Error{HTTP: 400, Code: "invalid_secrets"}
