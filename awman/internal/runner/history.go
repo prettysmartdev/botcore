@@ -78,6 +78,7 @@ const (
 	notRun  = "not run: the session ended before this call finished"
 	tooBig  = "This was too large to be kept in the conversation."
 	leftOut = "The call finished. Its result was left out here, because the conversation has grown too long."
+	unread  = "A part of the conversation was left out here, because it could not be read."
 )
 
 const (
@@ -248,11 +249,7 @@ func (r *said) conversation() ([]object, error) {
 			results = append(results, failedResult(part["id"], notRun))
 			continue
 		}
-		result, err := r.result(calls[at], part["id"])
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, result)
+		results = append(results, r.result(calls[at], part["id"]))
 		calls = slices.Delete(calls, at, at+1) // an answer may use an id twice
 	}
 	if len(results) > 0 {
@@ -275,19 +272,23 @@ func callWith(keys []string, id string) int {
 }
 
 // result is the stored output of a call as the model is told of it.
-func (r *said) result(key string, id any) (object, error) {
+func (r *said) result(key string, id any) object {
 	output, ok := r.results[key]
 	if !ok {
-		return failedResult(id, cutOff), nil
+		return failedResult(id, cutOff)
 	}
-	result, err := decodeObject(output)
+	whole, err := decodeObject(output)
+	if err == nil {
+		whole, err = readResult(whole)
+	}
 	if err != nil {
-		return nil, err
+		// Nothing says what the call gave.
+		return failedResult(id, cutOff)
 	}
 	// The status was for the user: the model never sees it.
-	delete(result, "status")
-	result["type"] = "tool-result"
-	return result, nil
+	delete(whole, "status")
+	whole["call-id"] = id
+	return whole
 }
 
 // lastAsked is the last conversation that the model was about to be asked and
@@ -334,9 +335,7 @@ func (r *said) told(name string) ([]object, error) {
 			if !ok || part["type"] != "tool-result" {
 				continue
 			}
-			if parts[i], err = r.result(key, part["call-id"]); err != nil {
-				return nil, err
-			}
+			parts[i] = r.result(key, part["call-id"])
 		}
 		messages = append(messages, message)
 		name = m.before

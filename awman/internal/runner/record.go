@@ -450,11 +450,11 @@ func (r *record) Open(ctx context.Context, q journal.Request) (journal.Opened, e
 		if out.Asked.Messages != q.Asks.Names.Messages {
 			r.fail(fmt.Errorf("the agent asks for something else than when the turn ran before: the conversation of call %s differs", q.Key))
 		}
-		answer, err := r.readAnswer(out.JSON)
+		events, err := decode(string(out.JSON))
 		if err != nil {
 			return journal.Opened{}, err
 		}
-		r.note(answer)
+		r.note(r.readAnswer(events))
 	}
 	return journal.Opened{Decision: journal.Replay, Output: out}, nil
 }
@@ -566,6 +566,10 @@ func (c *openCall) Store(ctx context.Context, o journal.Output) error {
 
 func (c *openCall) storeResult(o journal.Output) error {
 	r := c.r
+	if err := checkResult(o.JSON); err != nil {
+		// Neither a rerun nor the next turn could read it.
+		return &journal.Refusal{Status: http.StatusConflict, Text: fmt.Sprintf("the output of call %s is not that of a tool: %v", c.key, err)}
+	}
 	value := stored{Output: string(o.JSON)}
 	var problem string
 	switch {

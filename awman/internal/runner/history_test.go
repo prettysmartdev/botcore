@@ -98,9 +98,9 @@ func TestHistoryEndsWhereTheRunDid(t *testing.T) {
 		l.event(EventJournalCall, journalCall{"a"})
 		l.want(userOne, twoCalls, `{"parts":[`+failedText("a", cutOff)+`,`+failedText("b", notRun)+`],"role":"tool"}`)
 		l.event(EventJournalCall, journalCall{"b#2"})
-		l.event(EventJournalResult, journalResult{"b#2", `{"call-id":"b","content":[],"is-error":false,"status":"shown","ext":{"n":12345678901234567890}}`})
+		l.event(EventJournalResult, journalResult{"b#2", `{"call-id":"b","content":[],"is-error":false,"status":"shown","ext":[["n","1"]]}`})
 		l.want(userOne, twoCalls, `{"parts":[`+failedText("a", cutOff)+
-			`,{"call-id":"b","content":[],"ext":{"n":12345678901234567890},"is-error":false,"type":"tool-result"}],"role":"tool"}`)
+			`,{"call-id":"b","content":[],"ext":[["n","1"]],"is-error":false,"type":"tool-result"}],"role":"tool"}`)
 	})
 	t.Run("a stored result in the conversation", func(t *testing.T) {
 		l := newTalk(t)
@@ -108,6 +108,15 @@ func TestHistoryEndsWhereTheRunDid(t *testing.T) {
 		asked := l.messages(none, userOne, twoCalls, `{"parts":[{"call-id":"a","stored":"a","type":"tool-result"},`+failedText("b", "no")+`],"role":"tool"}`)
 		l.event(EventJournalAnswer, journalAnswer{"model/2", asked, assistantA})
 		l.want(userOne, twoCalls, `{"parts":[{"call-id":"a","content":[],"is-error":false,"type":"tool-result"},`+failedText("b", "no")+`],"role":"tool"}`, assistantA)
+	})
+	t.Run("a stored output that is none", func(t *testing.T) {
+		for _, bad := range []string{`"boo"`, `{`, ``, `null`, `{}`, `{"call-id":"a","content":{},"is-error":false}`} {
+			l := newTalk(t)
+			l.event(EventJournalAnswer, journalAnswer{"model/1", l.messages(none, userOne), twoCalls})
+			l.event(EventJournalCall, journalCall{"a"})
+			l.event(EventJournalResult, journalResult{"a", bad})
+			l.want(userOne, twoCalls, `{"parts":[`+failedText("a", cutOff)+`,`+failedText("b", notRun)+`],"role":"tool"}`)
+		}
 	})
 	t.Run("an empty answer", func(t *testing.T) {
 		l := newTalk(t)

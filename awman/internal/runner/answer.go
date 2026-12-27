@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -141,14 +140,8 @@ type answer struct {
 	calls          []object
 }
 
-func (r *record) readAnswer(output json.RawMessage) (answer, error) {
-	events, err := decode(string(output))
-	if err != nil {
-		return answer{}, err
-	}
-	if _, ok := events.([]any); !ok {
-		return answer{}, errors.New("the output of a model call is not a list")
-	}
+// readAnswer reads the events of a model call's output.
+func (r *record) readAnswer(events any) answer {
 	a := answer{message: answerMessage(events)}
 	var text, thinking []string
 	for _, p := range partsOf(a.message) {
@@ -166,7 +159,7 @@ func (r *record) readAnswer(output json.RawMessage) (answer, error) {
 		}
 	}
 	a.text, a.thinking = strings.Join(text, "\n\n"), strings.Join(thinking, "\n\n")
-	return a, nil
+	return a
 }
 
 // note keeps what later calls and the end of the turn need of an answer, and
@@ -195,10 +188,14 @@ func (c *openCall) storeAnswer(ctx context.Context, o journal.Output) error {
 	if r.has(o.JSON) {
 		return r.withToken(http.StatusConflict, c.key, "output")
 	}
-	a, err := r.readAnswer(o.JSON)
-	if err != nil {
-		return &journal.Refusal{Status: http.StatusConflict, Text: fmt.Sprintf("the output of call %s is not that of a model: it is not a list of events", c.key)}
+	events, err := decode(string(o.JSON))
+	if err == nil {
+		err = checkEvents(events)
 	}
+	if err != nil {
+		return &journal.Refusal{Status: http.StatusConflict, Text: fmt.Sprintf("the output of call %s is not that of a model: %v", c.key, err)}
+	}
+	a := r.readAnswer(events)
 	value := stored{Asked: written(o.Asked), Output: string(o.JSON)}
 	// The pieces of a text make the token only once they are one.
 	if strings.Contains(encode(a.message), r.token) {
