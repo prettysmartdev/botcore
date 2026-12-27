@@ -3,7 +3,7 @@ module github.com/prettysmartdev/botcore/testkit
 go 1.26.0
 
 require (
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	modernc.org/sqlite v1.64.0
 )
 

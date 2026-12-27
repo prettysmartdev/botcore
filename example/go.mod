@@ -3,7 +3,7 @@ module github.com/prettysmartdev/botcore/example
 go 1.26.0
 
 require (
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/prettysmartdev/botcore/sdk v0.0.0
 	github.com/prettysmartdev/botcore/server v0.0.0
 	github.com/prettysmartdev/botcore/testkit v0.0.0
