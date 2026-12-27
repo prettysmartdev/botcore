@@ -431,6 +431,8 @@ func respond(w http.ResponseWriter, token string, answer []byte, err error) {
 	}
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
+		// Whoever has no token has no use for the connection either.
+		w.Header().Set("Connection", "close")
 	}
 	if len(answer) == 0 {
 		w.WriteHeader(http.StatusNoContent)
@@ -453,7 +455,8 @@ func errorBody(text string) []byte {
 
 // Listen opens the one address that sandboxes reach the server at, as an IP
 // address and a port. It refuses to listen on all interfaces, because the
-// journal is plain HTTP and has all that the model sees.
+// journal is plain HTTP and has all that the model sees. Connections over a limit are
+// closed at once.
 func Listen(address string) (net.Listener, error) {
 	at, err := netip.ParseAddrPort(address)
 	if err != nil {
@@ -467,12 +470,17 @@ func Listen(address string) (net.Listener, error) {
 		network = "tcp4"
 		at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
 	}
-	return net.Listen(network, at.String())
+	l, err := net.Listen(network, at.String())
+	if err != nil {
+		return nil, err
+	}
+	return limit(l, maxConns, maxConnsEach), nil
 }
 
 // NewHTTP is an HTTP server for the handler, with the times that a journal
 // needs. There is none for writing: an `end` can be held for as long as storing
-// takes. The handler sets one for the answer itself.
+// takes. The handler sets one for the answer itself. aw opens a connection for each
+// request, so one that rests is of no use to it.
 func NewHTTP(handler http.Handler, logger *slog.Logger) *http.Server {
 	if logger == nil {
 		logger = slog.Default()
@@ -481,7 +489,7 @@ func NewHTTP(handler http.Handler, logger *slog.Logger) *http.Server {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       transferTime,
-		IdleTimeout:       2 * time.Minute,
+		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
