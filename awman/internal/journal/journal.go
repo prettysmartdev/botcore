@@ -24,6 +24,21 @@ const (
 	maxQuestions = 64
 )
 
+// How much one attempt may do in all. Each call is kept in memory until the attempt
+// ends, and what it asks and gives is stored for good. Over a limit no further call
+// begins, but the output of one that is open is still taken: its work is done.
+const (
+	// maxCalls is of model and tool calls, those that are replayed included. At one
+	// in a second, which is fast for an agent, these take more than a day.
+	maxCalls = 100_000
+	// maxStored is of the bytes of inputs and outputs. It is 40 KiB for each of
+	// that many calls, and a call sends only what is new in the conversation.
+	maxStored = 4 << 30
+	// maxLate is what the outputs of the calls that are open then can add. An
+	// honest agent has far fewer open than would fill it: 512 of the largest.
+	maxLate = 4 << 30
+)
+
 const (
 	answerRun     = `{"action":"run"}`
 	answerUnknown = `{"action":"unknown"}`
@@ -57,6 +72,8 @@ type Journal struct {
 	// setups has the name of each `system` and `tools`.
 	setups map[Hash]struct{}
 	calls  map[id]*call
+	// stored is how many bytes of inputs and outputs came for the Log.
+	stored int64
 	// outputs are the keys of the tool calls that have an output.
 	outputs map[string]struct{}
 	// history is the name of the whole history, once it was asked for.
@@ -198,6 +215,9 @@ func (j *Journal) beginTool(ctx context.Context, b *begin) ([]byte, error) {
 		return nil, err
 	}
 	defer c.release()
+	if err := j.spend(c, b); err != nil {
+		return nil, err
+	}
 	asked, first, err := j.log.Asked(j.ctx, b.key, Asked{Name: b.name, Arguments: b.arguments, Effect: b.effect})
 	if err != nil {
 		return nil, j.failed(b.key, err)
@@ -251,6 +271,9 @@ func (j *Journal) beginModel(ctx context.Context, b *begin, q *Question) ([]byte
 		return nil, err
 	}
 	defer c.release()
+	if err := j.spend(c, b); err != nil {
+		return nil, err
+	}
 	r := Request{Kind: b.kind, Key: b.key, Input: b.input, Asks: q}
 	if c.open != nil && c.tried == nil {
 		// Either the answer to the first one failed, or its `begin` was late.
@@ -514,6 +537,9 @@ func (j *Journal) end(ctx context.Context, body []byte, read func()) error {
 		// It is sent again when the answer was lost.
 		return nil
 	}
+	if !j.count(len(e.output), maxStored+maxLate) {
+		return refuse(http.StatusConflict, "the output of call %s cannot be stored: this attempt of the run has stored over %d bytes", e.key, int64(maxStored+maxLate))
+	}
 	if err := c.open.Store(j.ctx, o); err != nil {
 		c.tried = &given
 		return j.failed(e.key, err)
@@ -590,6 +616,25 @@ func (j *Journal) failed(key string, err error) error {
 	}
 }
 
+// spend counts the input of a call that may run, or says why it can't.
+func (j *Journal) spend(c *call, b *begin) error {
+	if c.output != nil || c.unknown || j.count(len(b.input), maxStored) {
+		return nil
+	}
+	return refuse(http.StatusTooManyRequests, "call %s cannot run: the calls of this attempt of the run may have %d bytes of inputs and outputs in all, and it would have more", b.key, int64(maxStored))
+}
+
+// count adds to what was stored, unless it would be more than most then.
+func (j *Journal) count(size int, most int64) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.stored+int64(size) > most {
+		return false
+	}
+	j.stored += int64(size)
+	return true
+}
+
 func (j *Journal) has(call id) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -602,6 +647,10 @@ func (j *Journal) take(ctx context.Context, kind Kind, key string) (*call, error
 	j.mu.Lock()
 	c := j.calls[id{kind, key}]
 	if c == nil {
+		if len(j.calls) >= maxCalls {
+			j.mu.Unlock()
+			return nil, refuse(http.StatusTooManyRequests, "call %s cannot run: this attempt of the run has begun %d calls, and may not have more", key, maxCalls)
+		}
 		c = &call{lock: make(chan struct{}, 1)}
 		j.calls[id{kind, key}] = c
 	}

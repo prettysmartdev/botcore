@@ -205,3 +205,60 @@ func TestAnEndThatIsHeldLeavesTheRoom(t *testing.T) {
 	release()
 	want(t, "the end", get(t, "the end", held), "No Content")
 }
+
+// An attempt that has done as much as it may begins nothing new. What it has done
+// is still stored, and still replayed.
+func TestHowMuchAnAttemptMayDo(t *testing.T) {
+	const input = `{"id":"i","name":"t","arguments":{"n":1}}`
+	for _, test := range []struct {
+		about string
+		// fill leaves the attempt with no room but for one more call.
+		fill    func(j *Journal)
+		refused string // after the call's name
+	}{
+		{"calls", func(j *Journal) {
+			for i := len(j.calls); i < maxCalls-1; i++ {
+				j.calls[id{Tool, fmt.Sprint(i)}] = &call{lock: make(chan struct{}, 1)}
+			}
+		}, " cannot run: this attempt of the run has begun 100000 calls, and may not have more"},
+		{"bytes", func(j *Journal) { j.stored = maxStored - int64(len(input)) },
+			" cannot run: the calls of this attempt of the run may have 4294967296 bytes of inputs and outputs in all, and it would have more"},
+	} {
+		log := newMemory()
+		j := attempt(t, log)
+		want(t, "done", begins(j, toolBody("done", "once")), "run")
+		want(t, "its end", ends(j, endBody("done", "0")), "stored")
+		want(t, "open", begins(j, toolBody("open", "once")), "run")
+		want(t, "model/1", begins(j, modelBody("model/1", 0, message("a"))), "run")
+		j.mu.Lock()
+		test.fill(j)
+		j.mu.Unlock()
+		want(t, test.about+": the last one", begins(j, toolBody("last", "once")), "run")
+		did := len(log.did)
+		want(t, test.about+": one more", begins(j, toolBody("more", "once")), "429 call more"+test.refused)
+		want(t, test.about+": a model call more", begins(j, modelBody("model/2", 1, message("a"), message("b"))), "429 call model/2"+test.refused)
+		if len(log.did) != did {
+			t.Errorf("%s: the log was asked %v", test.about, log.did[did:])
+		}
+		want(t, test.about+": the end of one more", ends(j, endBody("more", "1")), "409 call more never began in this run")
+		want(t, test.about+": the end of open", ends(j, endBody("open", "1")), "stored")
+		want(t, test.about+": the end of the last one", ends(j, endBody("last", `"`+strings.Repeat("x", 1000)+`"`)), "stored")
+		want(t, test.about+": the end of model/1", ends(j, modelEnd("model/1", "[]", message("a"))), "stored")
+		want(t, test.about+": done again", begins(j, toolBody("done", "once")), "replay 0")
+	}
+}
+
+// Calls that are open don't let an attempt store without an end.
+func TestHowMuchOpenCallsMayStore(t *testing.T) {
+	log := newMemory()
+	j := attempt(t, log)
+	want(t, "a", begins(j, toolBody("a", "once")), "run")
+	want(t, "b", begins(j, toolBody("b", "once")), "run")
+	want(t, "model/1", begins(j, modelBody("model/1", 0, message("a"))), "run")
+	j.stored = maxStored + maxLate - 1
+	want(t, "the same question with another conversation", begins(j, modelBody("model/1", 0, message("b"))),
+		"429 call model/1 cannot run: the calls of this attempt of the run may have 4294967296 bytes of inputs and outputs in all, and it would have more")
+	want(t, "the end of a", ends(j, endBody("a", "1")), "stored")
+	want(t, "the end of b", ends(j, endBody("b", "1")), "409 the output of call b cannot be stored: this attempt of the run has stored over 8589934592 bytes")
+	want(t, "the end of a again", ends(j, endBody("a", "1")), "stored")
+}
