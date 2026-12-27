@@ -247,6 +247,18 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		// own are the labels that only this command has.
 		own = map[string]string{LabelTurn: string(t.ID())}
 	)
+	a, err := s.begin(ctx, t)
+	if err != nil {
+		return end, recovered, next, err
+	}
+	// Each way out waits until the journal has stored what it can.
+	defer a.end()
+	// stop stops the agent. The journal takes nothing more from it, and that
+	// isn't waited for first: the agent must go now.
+	stop := func() {
+		go a.end()
+		s.stop(late.context(), own, cmd.ID)
+	}
 	// Once: if this step began and never ended, and a turn without a journal ever
 	// ran again, it would fail here instead of giving the agent the same prompt
 	// twice. If the step had ended, the check after it does the same.
@@ -273,7 +285,7 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		c, err := s.rt.api.Submit(submitting, st.IdempotencyKey(), daemon.NewCommand{
 			Session: s.id, Agent: s.rt.cfg.Agent, Model: s.rt.cfg.Model, Prompt: prompt,
 			Profile: profile(s.thread.ID), Resume: s.conversation,
-			Labels: own,
+			Labels: own, Secrets: a.secrets,
 		})
 		if err != nil {
 			if daemon.Code(err) == "" && !errors.Is(err, daemon.ErrPromptTooLong) {
@@ -290,8 +302,9 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		switch {
 		case cmd.ID != "":
 			// The command runs, and botcore doesn't know. Nobody would follow it.
-			s.stop(late.context(), own, cmd.ID)
+			stop()
 		case unknown:
+			go a.end()
 			s.sweep(late.context(), own)
 		}
 		return end, recovered, try, err
@@ -302,11 +315,11 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		return end, recovered, try, errors.New("this turn was started before and had its command then; it is not started again")
 	}
 	log := s.log.With("turn", t.ID(), "command", cmd.ID)
-	rec.command(try)
+	rec.command(try, a)
 
 	// following ends with the turn, and also when something can't be stored:
 	// the agent must not work on without a record.
-	following, abort := context.WithCancelCause(ctx)
+	following, abort := context.WithCancelCause(a.ctx)
 	defer abort(nil)
 	events := make(chan daemon.Event, 64)
 	followed := make(chan error, 1)
@@ -322,29 +335,53 @@ func (s *session) command(ctx context.Context, t runtime.Turn, late *after, rec 
 		}
 	}
 	lost := <-followed
+	broken := a.failed()
 	switch {
 	case ctx.Err() != nil:
-		s.stop(late.context(), own, cmd.ID)
+		stop()
 		return end, recovered, try, context.Cause(ctx)
+	case broken != nil:
+		stop()
+		return end, recovered, try, broken
 	case failed != nil:
-		s.stop(late.context(), own, cmd.ID)
+		stop()
 		return end, recovered, try, failed
 	case lost != nil:
 		log.Error("lost the command", "error", lost)
-		s.stop(late.context(), own, cmd.ID)
+		stop()
 		if errors.Is(lost, errRerun) {
 			return end, recovered, try, errRerun
 		}
 		return end, recovered, try, fmt.Errorf("the runner could not follow the agent's command: %w", clean(lost))
 	}
 
-	end, err = s.ended(ctx, cmd.ID)
+	end, err = s.ended(a.ctx, cmd.ID)
 	if err != nil {
-		s.stop(late.context(), own, cmd.ID)
-		if ctx.Err() != nil {
+		failed := a.failed()
+		stop()
+		switch {
+		case ctx.Err() != nil:
 			return end, recovered, try, context.Cause(ctx)
+		case failed != nil:
+			return end, recovered, try, failed
 		}
 		return end, recovered, try, fmt.Errorf("asking awman how the command ended: %w", clean(err))
+	}
+	if s.rt.cfg.Journal {
+		// The turn must not end well before all that the agent was given an
+		// answer for is stored.
+		failed := a.settle()
+		switch {
+		case ctx.Err() != nil:
+			return end, recovered, try, context.Cause(ctx)
+		case failed != nil:
+			return end, recovered, try, failed
+		}
+		if r := end.Result; r != nil {
+			shown := *r
+			shown.Message, shown.FailureMessage = a.hide(r.Message), a.hide(r.FailureMessage)
+			end.Result = &shown
+		}
 	}
 	return end, recovered, try, nil
 }
@@ -764,6 +801,7 @@ type recorder struct {
 	// without a journal. With one it names the command, so that a turn that runs
 	// again uses no number of an earlier run.
 	space string
+	a     *attempt // of the command
 	// rerun says that an earlier run of the turn had a command.
 	rerun bool
 	// found is the agent's own id of its conversation, once awman has given
@@ -773,7 +811,8 @@ type recorder struct {
 
 // command says that what follows belongs to the turn's command with this
 // number.
-func (r *recorder) command(n int) {
+func (r *recorder) command(n int, a *attempt) {
+	r.a = a
 	if r.s.rt.cfg.Journal {
 		r.steps, r.tools, r.space = 0, 0, strconv.Itoa(n)+"/"
 	}
@@ -825,6 +864,7 @@ func (r *recorder) run(ctx context.Context, events <-chan daemon.Event) error {
 
 // record adds one event of awman to the step.
 func (r *recorder) record(st *runtime.Step, ev daemon.Event) {
+	ev.Text = r.a.hide(ev.Text)
 	switch ev.Kind {
 	case daemon.EventOutput:
 		// What goes to stderr is for the operator: it can name paths of the

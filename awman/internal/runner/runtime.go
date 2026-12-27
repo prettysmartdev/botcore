@@ -99,6 +99,9 @@ type Options struct {
 	// DaemonWait is for how long the awman daemon may be away during a turn
 	// before the turn fails. The default is 30 seconds.
 	DaemonWait time.Duration
+	// Journal serves the runtimes with journal = true. They are refused without
+	// it.
+	Journal JournalHost
 	// Logger is optional. The default is slog.Default().
 	Logger *slog.Logger
 }

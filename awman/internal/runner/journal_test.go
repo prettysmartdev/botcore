@@ -42,7 +42,7 @@ func TestWhatAJournalNeeds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st := all
 			tc.change(&st)
-			err := New(config.Runtime{Name: "coder", Journal: true}, nil, Options{}).Fits(st)
+			err := New(config.Runtime{Name: "coder", Journal: true}, nil, Options{Journal: &host{}}).Fits(st)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("got %v, want %q", err, tc.want)
 			}
@@ -50,6 +50,15 @@ func TestWhatAJournalNeeds(t *testing.T) {
 				t.Errorf("without a journal: %v", err)
 			}
 		})
+	}
+}
+
+// Without a journal to serve, a turn that runs again would repeat all that its
+// agent did. So the runtime is refused.
+func TestJournalNeedsAHost(t *testing.T) {
+	err := New(config.Runtime{Name: "coder", Journal: true}, nil, Options{}).Fits(daemon.Status{Secrets: true, Snapshots: true, HostAddress: "127.0.0.1"})
+	if err == nil || !strings.Contains(err.Error(), "has no journal to serve yet") {
+		t.Errorf("got %v", err)
 	}
 }
 

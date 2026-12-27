@@ -33,6 +33,11 @@ func (r *Runtime) Fits(st daemon.Status) error {
 		return fmt.Errorf("the runtime %q has journal = true, and the awman on this machine lacks what that needs (%s): install one that has it, or take journal = true out",
 			r.cfg.Name, strings.Join(missing, ", "))
 	}
+	// Without the journal the agent would do again what it had done, each time
+	// the turn runs again.
+	if r.o.Journal == nil {
+		return fmt.Errorf("the runtime %q has journal = true, and this runner has no journal to serve yet: take journal = true out", r.cfg.Name)
+	}
 	// The journal has what the agents see, so it is served on one address and
 	// never on all of the machine.
 	if a, err := netip.ParseAddr(st.HostAddress); err != nil || a.IsUnspecified() || a.IsMulticast() {

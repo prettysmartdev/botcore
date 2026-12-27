@@ -142,10 +142,17 @@ func TestServeRefusesAJournal(t *testing.T) {
 	d.SecretsOff(true)
 	d.HostAddress("")
 	journal := "\n[[runtime]]\nname = \"replays\"\nagent = \"aw\"\njournal = true\n"
-	err := serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
-	if err == nil || !strings.Contains(err.Error(), `the runtime "replays" has journal = true`) || !strings.Contains(err.Error(), "(command_secrets, host_access)") {
-		t.Errorf("serve returned %v", err)
+	refused := func(want string) {
+		t.Helper()
+		err := serve(t.Context(), write(t, d.Socket(), journal), io.Discard, withToken)
+		if err == nil || !strings.Contains(err.Error(), `the runtime "replays" has journal = true`) || !strings.Contains(err.Error(), want) {
+			t.Errorf("serve returned %v, want %q", err, want)
+		}
 	}
+	refused("(command_secrets, host_access)")
+	d.SecretsOff(false)
+	d.HostAddress("127.0.0.1")
+	refused("no journal to serve yet")
 }
 
 func TestFits(t *testing.T) {

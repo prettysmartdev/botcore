@@ -249,6 +249,8 @@ type fixture struct {
 	o   Options
 	log *logbook
 	ledger
+	// host is the journal of a runtime that has one.
+	host host
 	// secrets are more texts that nobody may see in the thread.
 	secrets []string
 
@@ -290,6 +292,9 @@ func start(t *testing.T, s setup) *fixture {
 	f.o.Logger = slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if s.cfg != nil {
 		s.cfg(&f.cfg)
+	}
+	if f.cfg.Journal && f.o.Journal == nil {
+		f.o.Journal = &f.host
 	}
 	f.d.Agent(func(ctx context.Context, run *daemontest.Run) error {
 		f.mu.Lock()
