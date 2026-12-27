@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -341,27 +342,66 @@ func TestEffectBecomesStricter(t *testing.T) {
 	}
 }
 
+// begin asks the journal by hand whether a call of the tool act may run.
+func (x *hosted) begin(run *daemontest.Run, key, effect, text string) (status int, answer string) {
+	input := fmt.Sprintf(`{"id":%q,"name":"act","arguments":{"text":%q}}`, key, text)
+	body := fmt.Sprintf(`{"kind":"tool","key":%q,"name":"act","effect":%q,"input":%s,"input_sha256":"%x"}`, key, effect, input, sha256.Sum256([]byte(input)))
+	req, err := http.NewRequest("POST", "http://"+x.h.Addr().String()+"/v1/calls/begin", strings.NewReader(body))
+	if err != nil {
+		x.t.Error(err)
+		return 0, ""
+	}
+	req.Header.Set("Authorization", "Bearer "+run.Env[TokenSecret])
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		x.t.Error(err)
+		return 0, ""
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// A call that was unknown once stays so, whatever its effect is said to be
+// later.
+func TestUnknownStays(t *testing.T) {
+	const runs, unknown = `{"action":"run"}`, `{"action":"unknown"}`
+	type step struct{ effect, want string }
+	for name, attempts := range map[string][][]step{
+		"stricter in the same run": {{{"pure", runs}, {"once", unknown}}, {{"pure", unknown}}, {{"pure", unknown}}},
+		"stricter in the next one": {{{"pure", runs}}, {{"once", unknown}}, {{"pure", unknown}}},
+		"once":                     {{{"once", runs}}, {{"once", unknown}}, {{"pure", unknown}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := startHosted(t, setup{})
+			n := 0
+			x.d.Agent(func(_ context.Context, run *daemontest.Run) error {
+				n++
+				for i, s := range attempts[n-1] {
+					if status, got := x.begin(run, "c", s.effect, "x"); status != http.StatusOK || got != s.want {
+						t.Errorf("run %d, request %d: %d %s, want %s", n, i+1, status, got, s.want)
+					}
+				}
+				if n < len(attempts) {
+					return &daemontest.Failure{Code: "agent_turn_failed", Message: "the agent exited with status 137"}
+				}
+				return nil
+			})
+			x.must("one")
+			if n != len(attempts) {
+				t.Errorf("there were %d runs", n)
+			}
+		})
+	}
+}
+
 // An agent that asks for something else than before can't be given what is
 // stored.
 func TestRunAsksForSomethingElse(t *testing.T) {
 	for what, again := range map[string]func(*hosted, context.Context, *daemontest.Run){
 		"tool call a differs": func(x *hosted, _ context.Context, run *daemontest.Run) {
-			input := `{"id":"a","name":"act","arguments":{"text":"other"}}`
-			body := fmt.Sprintf(`{"kind":"tool","key":"a","name":"act","effect":"once","input":%s,"input_sha256":"%x"}`, input, sha256.Sum256([]byte(input)))
-			req, err := http.NewRequest("POST", "http://"+x.h.Addr().String()+"/v1/calls/begin", strings.NewReader(body))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			req.Header.Set("Authorization", "Bearer "+run.Env[TokenSecret])
-			res, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			res.Body.Close()
-			if res.StatusCode != http.StatusConflict && res.StatusCode != http.StatusUnauthorized {
-				t.Errorf("the call got %s", res.Status)
+			if status, _ := x.begin(run, "a", "once", "other"); status != http.StatusConflict && status != http.StatusUnauthorized {
+				t.Errorf("the call got %d", status)
 			}
 		},
 		"the conversation of call model/1 differs": func(x *hosted, ctx context.Context, run *daemontest.Run) {
