@@ -19,6 +19,7 @@ type Client struct {
 	// limit is callLimit, and silence the longest wait for the next byte of an
 	// event stream. Tests shorten them.
 	limit, silence time.Duration
+	find           func() (string, error)
 }
 
 var _ API = (*Client)(nil)
@@ -35,8 +36,12 @@ func Dial(socket string) (*Client, error) {
 	if _, err := find(); err != nil {
 		return nil, err
 	}
-	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit}, nil
+	return &Client{http: newHTTP(find), limit: callLimit, silence: silenceLimit, find: find}, nil
 }
+
+// Socket is the path of the daemon's socket as it is now. A daemon that
+// starts again can use another one.
+func (c *Client) Socket() (string, error) { return c.find() }
 
 // Close lets go of the connections that the client keeps for the next call.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -131,6 +136,36 @@ func (c *Client) CloseSession(ctx context.Context, id string) error {
 		return nil
 	}
 	return err
+}
+
+// Recent returns the commands that were submitted to a session last. awman
+// lists the newest first.
+func (c *Client) Recent(ctx context.Context, session string, n int) ([]Command, error) {
+	if session == "" || n < 1 || n > pageSize {
+		return nil, errors.New("a session and a number that fits on a page are needed")
+	}
+	var p page[wireCommand]
+	q := url.Values{"session_id": {session}, "limit": {strconv.Itoa(n)}}
+	if _, err := c.call(ctx, request{method: "GET", path: "/worker/commands", query: q}, &p); err != nil {
+		return nil, err
+	}
+	out := make([]Command, 0, len(p.Items))
+	for _, w := range p.Items {
+		id := w.command().ID
+		if id == "" {
+			return nil, errNoID
+		}
+		// The command itself, since it has the whole result.
+		cmd, err := c.Command(ctx, id)
+		if NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cmd)
+	}
+	return out, nil
 }
 
 // Unfinished lists a session's queued and running commands.

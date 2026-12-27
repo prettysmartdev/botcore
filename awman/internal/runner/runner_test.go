@@ -276,6 +276,8 @@ func start(t *testing.T, s setup) *fixture {
 	limit(&f.o.Poll, 2*time.Millisecond)
 	limit(&f.o.Settle, 15*time.Millisecond)
 	limit(&f.o.CancelWait, 5*time.Second)
+	limit(&f.o.StopWait, f.o.CancelWait)
+	limit(&f.o.Chase, 10*time.Second)
 	limit(&f.o.DaemonWait, 5*time.Second)
 	f.o.Logger = slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if s.cfg != nil {

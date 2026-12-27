@@ -219,6 +219,13 @@ var rules = []rule{
 		shows: []string{core, "sdk/client", "sdk/bff/..."},
 	},
 
+	// Its kill tests are a client too: they submit turns and read the log.
+	{
+		layer: "awman kill tests",
+		pkgs:  []string{"awman/killtest/..."},
+		may:   []string{core, runtime, "awman/..."},
+		tests: []string{"sdk/client"},
+	},
 	// The awman runner is a runtime on the public API, like a user's own.
 	{
 		layer: "awman runner",

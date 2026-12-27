@@ -321,7 +321,9 @@ func TestDaemonStaysAway(t *testing.T) {
 // awman can start a command after its runner has given up on it. The next turn
 // stops it first.
 func TestDaemonReturnsWithWork(t *testing.T) {
-	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond}})
+	// Chase: the runner has given up cancelling the command by the time awman
+	// is back, as it has after an hour, or after a crash of its own.
+	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond, Chase: time.Nanosecond}})
 	f.must("zero")
 	f.holds("one", nil)
 	f.d.MaxJobs(0)
@@ -506,4 +508,117 @@ func TestStoringTheEndFails(t *testing.T) {
 	f.must("two")
 	f.wantStarts("one", 1)
 	f.want(t, "one", "two")
+}
+
+// awman gives an agent time to stop before it kills the sandbox. A runner that
+// still holds the thread, because a client cancelled the turn, waits for that,
+// longer than it could if it had lost the thread.
+func TestCancelWaitsForASlowStop(t *testing.T) {
+	f := start(t, setup{o: Options{CancelWait: 20 * time.Millisecond, StopWait: 5 * time.Second}})
+	f.d.SlowCancel(300 * time.Millisecond)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.Cancel(turn)
+	f.end(turn, runtimetest.Cancelled)
+	f.wantNothingAlive()
+	if strings.Contains(f.log.String(), "its sandbox may still run") {
+		t.Error("the runner gave up on the sandbox")
+	}
+}
+
+// A command that awman had not started when it went away is still its to
+// start when it is back, after the turn has failed. The runner goes on
+// cancelling it, so that it never starts.
+func TestQueuedCommandIsCancelledOnceAwmanIsBack(t *testing.T) {
+	f := start(t, setup{o: Options{DaemonWait: 50 * time.Millisecond, CancelWait: 50 * time.Millisecond}})
+	f.d.HoldLaunch(true)
+	turn := f.Submit("one")
+	f.WaitEvent(turn, EventStart)
+	f.d.Kill()
+	f.failed(turn, "the awman daemon did not answer")
+	f.d.Restart()
+	f.until("the command to be cancelled", func() bool { return f.commandOf("one").Status == daemon.Cancelled })
+	f.d.HoldLaunch(false)
+	f.wantStarts("one", 0)
+	f.wantNothingAlive()
+	f.until("the runner to log that it cancelled the command", func() bool {
+		return strings.Contains(f.log.String(), "after awman came back")
+	})
+}
+
+// The conversation of a first turn that was cut off is in no ref. awman has
+// it once the command has ended, and the thread's next owner takes it from
+// there.
+func TestConversationOfAnInterruptedFirstTurn(t *testing.T) {
+	f, p := startCrashable(t)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.crash(p)
+	// What a starting runner does: it stops what the dead one left.
+	if n, err := Clean(t.Context(), f.d.Client(), f.o); err != nil || n != 1 {
+		t.Fatalf("Clean = %d, %v", n, err)
+	}
+	f.fresh()
+	f.failed(turn, "lost its runner")
+	f.acts("two")
+	f.wantConversation(f.must("two"), Resumed)
+}
+
+// Two turns in a row can be cut off. The conversation is then that of the
+// newest command that has one, and not lost because the newest has none.
+func TestConversationBehindACommandWithoutOne(t *testing.T) {
+	f, p := startCrashable(t)
+	f.holds("one", nil)
+	turn := f.Submit("one")
+	f.untilDone("one/first")
+	f.crash(p)
+	if n, err := Clean(t.Context(), f.d.Client(), f.o); err != nil || n != 1 {
+		t.Fatalf("Clean = %d, %v", n, err)
+	}
+	// The second runner crashes as well, and awman loses the run with its
+	// result.
+	second := newProcess(f.d.Client())
+	f.StartRunner(New(f.cfg, second, f.o))
+	f.failed(turn, "lost its runner")
+	f.holds("two", nil)
+	turn = f.Submit("two")
+	f.untilDone("two/first")
+	f.crash(second)
+	f.d.Kill()
+	f.d.Restart()
+	if c := f.commandOf("two"); c.Code != "execution_lost" || c.Resume == "" {
+		t.Fatalf("the command ended as %+v, so this test shows nothing", c)
+	}
+	f.fresh()
+	f.failed(turn, "lost its runner")
+	f.acts("three")
+	// The lost run left the profile busy, so the turn has two commands.
+	if got := find[Stop](f, f.must("three"), EventStop); got.Recovered != Resumed || got.Error != "" {
+		t.Errorf("the turn stops as %+v, want the conversation of the first turn and no error", got)
+	}
+	if c := f.d.Commands(); c[len(c)-1].Resume != f.commandOf("two").Resume {
+		t.Errorf("the last command goes on in %q, want the first turn's conversation", c[len(c)-1].Resume)
+	}
+}
+
+// awman restarts in a few seconds. A turn that comes meanwhile waits for it,
+// both when its thread is to be opened and when it is held.
+func TestTurnWaitsForAShortRestart(t *testing.T) {
+	for name, held := range map[string]bool{"open": false, "held": true} {
+		t.Run(name, func(t *testing.T) {
+			f := start(t, setup{o: Options{DaemonWait: 5 * time.Second}})
+			if held {
+				f.must("zero")
+			}
+			f.d.Kill()
+			f.acts("one")
+			turn := f.Submit("one")
+			time.Sleep(100 * time.Millisecond)
+			f.d.Restart()
+			f.end(turn, runtimetest.Done)
+			f.wantStarts("one", 1)
+		})
+	}
 }

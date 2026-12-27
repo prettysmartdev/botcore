@@ -26,6 +26,9 @@ type API interface {
 	// command finish first, so cancel before.
 	CloseSession(ctx context.Context, id string) error
 
+	// Recent returns the commands that were submitted to a session last, the
+	// newest first and n at most, each with its result if it has ended.
+	Recent(ctx context.Context, session string, n int) ([]Command, error)
 	// CloseProfile submits the command that has awman finish with an agent's
 	// settings profile in a session, which awman left busy. It stops a sandbox
 	// of that profile, so it is only for the one who holds the thread. The
